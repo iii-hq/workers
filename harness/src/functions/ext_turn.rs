@@ -510,6 +510,8 @@ pub async fn send(
         .or(init_root)
         .or_else(stored_root)
         .or_else(|| cfg.resolved_default_filesystem_root());
+    // Until its turn is stored, or its place in the queue.
+    let _arriving = cwd.as_deref().map(|cwd| deps.arriving.enter(cwd));
     let opts = TurnOpts {
         model: req.model,
         provider: req.provider,

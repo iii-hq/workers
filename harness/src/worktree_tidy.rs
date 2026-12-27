@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -53,6 +54,81 @@ const EVERY_MS: i64 = 22 * HOUR_MS;
 /// clean-up for those projects began, `{ started_at }`. Harnesses that share
 /// the projects share the row. Private: an agent could put clean-ups off.
 pub(crate) const SCOPE: &str = "harness_worktree_tidy";
+
+/// The folders that messages on their way name: each from before its message
+/// is stored until its turn, or the queue, names it.
+#[derive(Clone, Default)]
+pub struct Arriving {
+    marks: Arc<Mutex<Marks>>,
+}
+
+#[derive(Default)]
+struct Marks {
+    now: Vec<String>,
+    /// The looks under way, and what was there since the first of them began.
+    looks: usize,
+    seen: BTreeSet<String>,
+}
+
+/// Marks a folder until it is dropped.
+pub struct Arrival {
+    arriving: Arriving,
+    folder: String,
+}
+
+/// Sees every folder that is marked while it lives, however briefly.
+struct Look(Arriving);
+
+impl Arriving {
+    fn marks(&self) -> MutexGuard<'_, Marks> {
+        self.marks.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn enter(&self, folder: &str) -> Arrival {
+        let mut marks = self.marks();
+        marks.now.push(folder.to_string());
+        if marks.looks > 0 {
+            marks.seen.insert(folder.to_string());
+        }
+        Arrival {
+            arriving: self.clone(),
+            folder: folder.to_string(),
+        }
+    }
+
+    fn look(&self) -> Look {
+        let mut marks = self.marks();
+        marks.looks += 1;
+        let now = marks.now.clone();
+        marks.seen.extend(now);
+        Look(self.clone())
+    }
+}
+
+impl Look {
+    fn folders(&self) -> BTreeSet<String> {
+        self.0.marks().seen.clone()
+    }
+}
+
+impl Drop for Arrival {
+    fn drop(&mut self) {
+        let mut marks = self.arriving.marks();
+        if let Some(at) = marks.now.iter().position(|f| *f == self.folder) {
+            marks.now.swap_remove(at);
+        }
+    }
+}
+
+impl Drop for Look {
+    fn drop(&mut self) {
+        let mut marks = self.0.marks();
+        marks.looks -= 1;
+        if marks.looks == 0 {
+            marks.seen.clear();
+        }
+    }
+}
 
 /// The last turn of a session, whichever harness ran it.
 #[derive(Debug, Clone, PartialEq)]
@@ -194,6 +270,15 @@ async fn foreign_turns(deps: &Deps, timeout_ms: u64) -> Result<Vec<LastTurn>, Ha
             folder: row["cwd"].as_str().map(str::to_string),
         })
         .collect())
+}
+
+/// The folders that queued messages for other harnesses name for their turns.
+/// iii's own run where their session's turn does.
+async fn queued_folders(deps: &Deps, timeout_ms: u64) -> Result<Vec<String>, HarnessError> {
+    let scope = crate::state::QUEUE_SCOPE;
+    let rows: Vec<Value> = crate::state::list_values(&deps.iii, scope, timeout_ms).await?;
+    let folder = |row: &Value| row["turn_opts"]["cwd"].as_str().map(str::to_string);
+    Ok(rows.iter().filter_map(folder).collect())
 }
 
 /// What one clean-up did.
@@ -474,7 +559,7 @@ async fn repositories(
 struct InUse {
     /// Every folder a chat works in: of each session that is not archived, its
     /// sub-agents and side chats included, of each running turn, and of each
-    /// message on its way.
+    /// message that is queued or on its way.
     folders: BTreeSet<String>,
     /// A session got something just now and runs no turn: that can be a message
     /// whose turn is about to be stored, in a folder of its own.
@@ -482,9 +567,10 @@ struct InUse {
 }
 
 /// Where the chats work. An error when one of the lists can't be read whole.
-/// `turns` can be from a while ago, and is brought up to date here; the turns of
-/// other harnesses are one call, so they come last. `worktree` is the one that is
-/// about to go.
+/// `turns` can be from a while ago, and is brought up to date here. A message
+/// goes from the queue to its session to its turn, so they are read in that
+/// order: one that moves on meanwhile is still found. `worktree` is the one that
+/// is about to go.
 async fn in_use(
     deps: &Deps,
     turns: &mut LocalTurns,
@@ -492,9 +578,9 @@ async fn in_use(
     worktree: Option<&str>,
 ) -> Result<InUse, HarnessError> {
     let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let look = deps.arriving.look();
+    let queued = queued_folders(deps, timeout_ms).await?;
     let sessions = deps.session().await.list_summaries(None).await?;
-    // Before the turns are read: one of these can be in its turn by then.
-    let mut arriving = deps.arriving.keys();
     turns.refresh(deps, &sessions, worktree).await?;
     let mut others = foreign_turns(deps, timeout_ms).await?;
     let runs = |id: &str| {
@@ -514,9 +600,8 @@ async fn in_use(
     }));
     let turns: Vec<&LastTurn> = turns.turns.values().chain(&others).collect();
     let mut folders = folders_in_use(&sessions, &turns, now);
-    // And those that came meanwhile.
-    arriving.extend(deps.arriving.keys());
-    folders.extend(arriving);
+    folders.extend(queued);
+    folders.extend(look.folders());
     Ok(InUse { folders, unknown })
 }
 

@@ -1631,11 +1631,11 @@ goes: a turn may be about to start, in a folder nobody knows yet. The harness
 waits and looks again, three times at most in a clean-up; after that such a
 worktree stays for the day. The folders still in use stay whatever their age:
 of every session that is not archived, sub-agents and side chats included, of
-every running turn, of every message on its way to one, and the projects' own. A
-chat archived in the last 24 hours still counts as open. A chat that works in a
+every running turn, of every message queued or on its way, and the projects' own.
+A chat archived in the last 24 hours still counts as open. A chat that works in a
 folder above the worktrees (the home folder, say) keeps none of them.
 
-When the sessions or the turns can't be read whole, nothing more is removed.
+When the sessions, the turns or the queue can't be read, nothing more is removed.
 One turn is enough that another version of the harness wrote and that names no
 folder, until its chat runs again or is deleted; the log names the chat.
 Turning `tidy_after_days` off, or changing it, ends a clean-up that is under

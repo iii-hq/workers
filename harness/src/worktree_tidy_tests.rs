@@ -319,7 +319,7 @@ async fn a_worktree_that_a_running_turn_is_sent_to_stays() {
         }
     });
     let waits = async {
-        while deps.arriving.keys().is_empty() {
+        while deps.arriving.look().folders().is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     };
@@ -334,11 +334,44 @@ async fn a_worktree_that_a_running_turn_is_sent_to_stays() {
     drop(step);
     let (outcome, _) = sending.await.unwrap().unwrap();
     assert!(outcome.merged);
-    assert!(deps.arriving.keys().is_empty());
+    assert!(deps.arriving.look().folders().is_empty());
     let mut turns = LocalTurns::read(deps).await.unwrap();
     let used = in_use(deps, &mut turns, NOW, None).await.unwrap();
     assert!(used.folders.contains("/w/shop.chat-2"));
     assert!(!used.unknown);
+}
+
+// Prevents: a message missed because it came and was taken in during one look.
+#[test]
+fn a_look_sees_what_came_and_went_meanwhile() {
+    let arriving = Arriving::default();
+    let folders = |look: &Look| look.folders().into_iter().collect::<Vec<_>>();
+    drop(arriving.enter("/w/before"));
+    let there = arriving.enter("/w/there");
+    let look = arriving.look();
+    drop(there);
+    drop(arriving.enter("/w/brief"));
+    assert_eq!(folders(&look), ["/w/brief", "/w/there"]);
+    drop(look);
+    assert!(folders(&arriving.look()).is_empty());
+}
+
+// Prevents: a worktree that goes while a message for it waits behind a turn of
+// another harness, which works elsewhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worktree_that_a_queued_message_names_stays() {
+    let yard = Yard::new().await;
+    let turn = json!({ "session_id": "open", "status": "running", "cwd": "/w/shop" });
+    let row = json!({ "session_id": "open", "turn_opts": { "cwd": "/w/shop.chat-2" } });
+    let keep = |scope: &str, key: &str, value: Value| {
+        let mut data = yard.stack.data.lock().unwrap();
+        data.state.insert((scope.into(), key.into()), value);
+    };
+    keep(ext_turn::SCOPE, "open", turn);
+    keep(crate::state::QUEUE_SCOPE, "open:q_1", row);
+    let report = yard.run(NOW).await;
+    assert_eq!((report.removed, report.error), (0, None));
+    assert!(yard.stack.calls(REMOVE_FN).is_empty());
 }
 
 // Prevents: a project's folder removed because it became one after the
