@@ -755,7 +755,9 @@ async fn settle(deps: &Deps, call: &Call, said: Said) -> Result<(), HarnessError
     let mut over = BTreeSet::new();
     if said == Said::No {
         for no in change(deps, &root, |count, _| count.refused.clone()).await? {
-            if !crate::deferred::waits(deps, &no.session_id, &no.turn_id, &no.call_id).await? {
+            // One that can't be looked up stays: this no does not depend on it.
+            let waits = crate::deferred::waits(deps, &no.session_id, &no.turn_id, &no.call_id);
+            if matches!(waits.await, Ok(false)) {
                 over.insert(no.key());
             }
         }
