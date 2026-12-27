@@ -282,6 +282,195 @@ async fn fail_over_moves_to_the_next_exit_node() {
     assert_eq!(state.exit_node.name, "hub");
 }
 
+/// The daemon's answer to a `CONNECT` through the route's port to `to` on this machine; `None`
+/// when the connection ends without one. The stand-in daemon dials it straight from here, as a real
+/// one does when it has no exit node.
+#[cfg(target_os = "linux")]
+async fn dialled(route: u16, to: u16) -> Option<u8> {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", route))
+        .await
+        .unwrap();
+    stream.write_all(&[5, 1, 0]).await.unwrap();
+    stream.read_exact(&mut [0; 2]).await.unwrap();
+    let [high, low] = to.to_be_bytes();
+    let request = [5, 1, 0, 1, 127, 0, 0, 1, high, low];
+    stream.write_all(&request).await.unwrap();
+    let mut reply = [0; 10];
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        stream.read_exact(&mut reply),
+    );
+    answered.await.expect("an end").ok().map(|_| reply[1])
+}
+
+/// Whether this machine can lock a route: says why where it cannot, as the route does.
+#[cfg(target_os = "linux")]
+async fn can_lock() -> bool {
+    let rig = rig_with(OnDown::FailClosed, &["home"], |route| route.locked = true).await;
+    let state = first_pass(&rig).await;
+    let reason = state.reason.unwrap_or_default();
+    // No Landlock here, a proxy it would need, or a name server of its own. Anything else that keeps
+    // the route down is ours.
+    let cannot = [
+        "a locked route needs Linux",
+        "through no other proxy",
+        "listens on this machine, on",
+        "leads to a name server",
+    ]
+    .iter()
+    .any(|why| reason.contains(why));
+    if cannot {
+        eprintln!("skipped: {reason}");
+    }
+    !cannot
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_locked_routes_daemon_cannot_dial_from_this_machine() {
+    if !can_lock().await {
+        return;
+    }
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let to = server.local_addr().unwrap().port();
+    for (locked, answer) in [(false, Some(0)), (true, None)] {
+        let rig = rig_with(OnDown::FailClosed, &["home"], |route| route.locked = locked).await;
+        let args = start(&rig).await;
+        assert_eq!(args.contains("--no-logs-no-support"), locked, "{args}");
+        report(&rig, &[("home", true, true)]).await;
+        let state = status(&rig);
+        assert!(state.up && state.locked == locked, "{state:?}");
+        assert_eq!(dialled(rig.port, to).await, answer, "locked: {locked}");
+    }
+    let refused = std::time::Duration::from_millis(200);
+    server.accept().await.expect("the one without the lock");
+    assert!(
+        tokio::time::timeout(refused, server.accept())
+            .await
+            .is_err(),
+        "nothing from the locked one"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_locked_route_takes_its_lock_on_again_with_each_daemon() {
+    if !can_lock().await {
+        return;
+    }
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let to = server.local_addr().unwrap().port();
+    let rig = rig_with(OnDown::FailClosed, &["home"], |route| route.locked = true).await;
+    start(&rig).await;
+    report(&rig, &[("home", true, true)]).await;
+    let pid = std::fs::read_to_string(rig.dir.join("tailscaled.pid")).unwrap();
+    let first: libc::pid_t = pid.trim().parse().unwrap();
+    // SAFETY: kill(2) on the daemon this rig started, which its worker has not reaped.
+    unsafe { libc::kill(first, libc::SIGKILL) };
+    tick_until(&rig, 100, |state| !state.up).await;
+    tick_until(&rig, 100, |state| state.up).await;
+    let pid = std::fs::read_to_string(rig.dir.join("tailscaled.pid")).unwrap();
+    assert_ne!(pid.trim().parse(), Ok(first));
+    assert_eq!(dialled(rig.port, to).await, None);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_locked_route_says_when_the_tailnet_requires_logs_and_comes_back_after() {
+    if !can_lock().await {
+        return;
+    }
+    let rig = rig_with(OnDown::FailClosed, &["home"], |route| route.locked = true).await;
+    start(&rig).await;
+    report(&rig, &[("home", true, true)]).await;
+    let running = std::fs::read_to_string(rig.dir.join("status.json")).unwrap();
+    let mut asked: serde_json::Value = serde_json::from_str(&running).unwrap();
+    asked["Self"]["CapMap"] = json!({"https://tailscale.com/cap/data-plane-audit-logs": null});
+    write_state(&rig.dir, asked.clone());
+    let state = tick_until(&rig, 50, |state| !state.up).await;
+    let reason = state.reason.unwrap();
+    assert!(reason.contains("network flow logs"), "{reason}");
+    assert!(!gate_forwards(rig.port).await);
+
+    // The node stops, as the daemon was told to, and then hears no more of the tailnet: it goes on
+    // reporting what it last heard. Only starting it tells whether that still holds.
+    let up_args = rig.dir.join("up.args");
+    std::fs::remove_file(&up_args).unwrap();
+    asked["BackendState"] = "Stopped".into();
+    write_state(&rig.dir, asked);
+    rig.egress.tick().await;
+    let up = std::fs::read_to_string(&up_args).unwrap();
+    assert!(up.contains("--shields-up"), "{up}");
+    assert!(!up.contains("--auth-key"), "{up}");
+    let state = status(&rig);
+    assert!(!state.up && state.reason.unwrap().contains("network flow logs"));
+    write_state(&rig.dir, serde_json::from_str(&running).unwrap());
+    tick_until(&rig, 50, |state| state.up).await;
+
+    // One that somebody stops by hand stays stopped.
+    std::fs::remove_file(&up_args).unwrap();
+    write_state(&rig.dir, json!({"BackendState": "Stopped"}));
+    let state = tick_until(&rig, 50, |state| !state.up).await;
+    assert_eq!(state.reason.as_deref(), Some("the route's node is Stopped"));
+    rig.egress.tick().await;
+    assert!(!up_args.exists());
+}
+
+#[tokio::test]
+async fn a_daemons_log_is_moved_aside_when_it_has_grown_long() {
+    let rig = rig(OnDown::FailClosed, &["home"]).await;
+    start(&rig).await;
+    let (log, older) = ["tailscaled.log", "tailscaled.log.old"]
+        .map(|name| rig.dir.join(name))
+        .into();
+    let long = vec![b'x'; 10 * 1024 * 1024 + 1];
+    std::fs::write(&log, &long).unwrap();
+    rig.egress.tick().await;
+    assert_eq!(std::fs::metadata(&older).unwrap().len(), long.len() as u64);
+    assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
+    // A short one stays.
+    std::fs::write(&log, "short").unwrap();
+    rig.egress.tick().await;
+    assert_eq!(std::fs::read(&log).unwrap(), b"short");
+}
+
+#[test]
+fn a_locked_route_has_no_http_proxy_and_its_ports_hold_the_check_pages() {
+    let refused = |change: fn(&mut RouteConfig)| {
+        let mut config = WorkerConfig::default();
+        let mut route = RouteConfig {
+            exit_nodes: vec!["home".into()],
+            socks5_port: 1055,
+            ..RouteConfig::default()
+        };
+        change(&mut route);
+        config.egress.routes.insert("home".into(), route);
+        config.validate().err()
+    };
+    assert_eq!(refused(|route| route.locked = true), None);
+    assert_eq!(refused(|route| route.ports = vec![443, 8443]), None);
+    type Change = fn(&mut RouteConfig);
+    let cases: [(Change, &str); 4] = [
+        (
+            |route| (route.locked, route.http_port) = (true, 1056),
+            "http_port must be 0",
+        ),
+        (
+            |route| (route.ports, route.http_port) = (vec![443], 1056),
+            "http_port must be 0",
+        ),
+        (|route| route.ports = vec![8443], "ports must hold 443"),
+        (
+            |route| route.ports = vec![443, 0],
+            "ports must be 1 to 65535",
+        ),
+    ];
+    for (change, reason) in cases {
+        let error = refused(change).expect(reason);
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
 #[tokio::test]
 async fn an_unknown_route_says_which_exist() {
     let rig = rig(OnDown::FailClosed, &["home"]).await;

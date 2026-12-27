@@ -107,7 +107,8 @@ pub fn observe_config_changes(
                 let _one = reloading.lock().await;
                 let ok = match fetch_config(&engine).await {
                     Ok(next) => {
-                        shared.store(std::sync::Arc::new(crate::guard::on_reload(&started, next)));
+                        let held = crate::guard::on_reload(&started, &shared.load(), next);
+                        shared.store(std::sync::Arc::new(held));
                         applied();
                         tracing::info!("tailscale configuration reloaded");
                         true

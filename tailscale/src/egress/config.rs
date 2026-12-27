@@ -77,6 +77,13 @@ pub struct RouteConfig {
     pub auth_key: String,
     /// Host name of the route's node on the tailnet. Empty: `iii-egress-<route>`.
     pub hostname: String,
+    /// Keep the route's node from ever connecting past its exit node, whatever state it is in:
+    /// the kernel lets it open TCP connections to Tailscale's control server and relays only.
+    /// Needs Linux 6.7 or newer with Landlock; elsewhere the route stays down. Its callers may
+    /// ask for TCP only, and it has no HTTP proxy.
+    pub locked: bool,
+    /// Destination ports the route's callers may ask for, over TCP only. Empty: any.
+    pub ports: Vec<u16>,
     /// Addresses `egress::verify` must see. Empty: the check page must see one of the exit
     /// node's public endpoints, as the route's own node reports them.
     pub expect_addresses: Vec<String>,
@@ -95,6 +102,8 @@ impl Default for RouteConfig {
             probe_failures: 2,
             auth_key: String::new(),
             hostname: String::new(),
+            locked: false,
+            ports: Vec::new(),
             expect_addresses: Vec::new(),
         }
     }
@@ -169,6 +178,23 @@ impl EgressConfig {
             if route.http_port != 0 && !ports.insert(route.http_port) {
                 return Err(format!("{at}.http_port is used by another port of a route"));
             }
+            // What an HTTP proxy is asked for is not read, so nothing could be refused there.
+            if route.http_port != 0 && (route.locked || !route.ports.is_empty()) {
+                return Err(format!(
+                    "{at}.http_port must be 0 on a route that is locked or names its ports"
+                ));
+            }
+            if route.ports.contains(&0) {
+                return Err(format!("{at}.ports must be 1 to 65535"));
+            }
+            if !route.ports.is_empty()
+                && let Some(port) = self.check_port()
+                && !route.ports.contains(&port)
+            {
+                return Err(format!(
+                    "{at}.ports must hold {port}, the port of egress.check_url"
+                ));
+            }
             if route.switch_back_minutes > MAX_SWITCH_BACK_MINUTES {
                 return Err(format!(
                     "{at}.switch_back_minutes must be {MAX_SWITCH_BACK_MINUTES} at most"
@@ -193,6 +219,13 @@ impl EgressConfig {
             }
         }
         Ok(())
+    }
+
+    /// The port of the check page, when there is one.
+    pub fn check_port(&self) -> Option<u16> {
+        url::Url::parse(&self.check_url)
+            .ok()?
+            .port_or_known_default()
     }
 
     /// The folder that holds each route's own.

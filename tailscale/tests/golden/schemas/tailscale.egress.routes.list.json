@@ -168,6 +168,10 @@
             ],
             "description": "Whether the worker holds the route's ports and accepts on them now. It binds them as soon as the route is defined, so a program pointed at `proxy` reaches this worker's gate and nothing else; `reason` says why when it could not."
           },
+          "locked": {
+            "description": "That daemon cannot connect past its exit node, whatever state its node is in: it runs under the kernel's rules (`locked` in the route's settings).",
+            "type": "boolean"
+          },
           "proxy": {
             "description": "The route's SOCKS5 proxy (`socks5h`: the route's node resolves names, through the exit node when it offers DNS).",
             "type": "string"
@@ -199,6 +203,7 @@
           "daemon",
           "exit_node",
           "listening",
+          "locked",
           "proxy",
           "route",
           "since",

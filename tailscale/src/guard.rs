@@ -16,9 +16,43 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::config::WorkerConfig;
+use crate::egress::config::EgressConfig;
 
 /// Set to `required` (any other text counts as that too), the worker never runs unguarded.
 pub const REQUIRED_ENV: &str = "III_TAILSCALE_NODE_GUARD";
+
+/// The ports, separated by commas, that every egress route is locked to, whatever its settings say.
+/// Those do not change, so a worker started without this has them as before.
+pub const LOCK_ENV: &str = "III_TAILSCALE_LOCK_ROUTES";
+
+/// The ports [`LOCK_ENV`] names; `None` when it is not set. Read before anything starts: a list that
+/// cannot be read locks nothing, so the worker must not start on it.
+pub fn locked_ports() -> Result<Option<Vec<u16>>, String> {
+    let Some(value) = std::env::var_os(LOCK_ENV) else {
+        return Ok(None);
+    };
+    let ports = value.to_string_lossy();
+    let ports = ports.split(',').map(|port| port.trim().parse());
+    match ports.collect::<Result<Vec<u16>, _>>() {
+        Ok(ports) if !ports.contains(&0) => Ok(Some(ports)),
+        _ => Err(format!(
+            "{LOCK_ENV} must be ports from 1 to 65535, separated by commas"
+        )),
+    }
+}
+
+/// `config` with every egress route locked to the ports of [`LOCK_ENV`], if it is set.
+fn lock_routes(mut config: WorkerConfig) -> WorkerConfig {
+    if let Ok(Some(ports)) = locked_ports() {
+        for route in config.egress.routes.values_mut() {
+            route.locked = true;
+            route.ports.clone_from(&ports);
+            // A locked route has none.
+            route.http_port = 0;
+        }
+    }
+    config
+}
 
 /// A node-wide change the guard can allow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -97,9 +131,10 @@ pub fn required() -> bool {
     std::env::var_os(REQUIRED_ENV).is_some_and(|value| !value.to_string_lossy().trim().is_empty())
 }
 
-/// The configuration the worker starts with: a required guard that is missing allows nothing.
+/// The configuration the worker starts with: a required guard that is missing allows nothing, and
+/// [`LOCK_ENV`] locks every egress route.
 pub fn at_start(config: WorkerConfig) -> WorkerConfig {
-    settle(config, required())
+    settle(lock_routes(config), required())
 }
 
 fn settle(mut config: WorkerConfig, required: bool) -> WorkerConfig {
@@ -115,30 +150,61 @@ fn settle(mut config: WorkerConfig, required: bool) -> WorkerConfig {
 /// A configuration read later. A required guard stays as the worker started with it, and so do
 /// the settings that could undo it: the programs the worker runs (`tailscale_binary`,
 /// `egress.tailscaled_binary`), the folder its routes write in (`egress.state_dir`),
-/// `allow_funnel` and `default_https_port`.
-pub fn on_reload(started: &WorkerConfig, next: WorkerConfig) -> WorkerConfig {
-    hold(started, next, required())
+/// `allow_funnel` and `default_https_port`. What locks an egress route in `current`, the settings
+/// in force, stays too ([`keeps_locks`]).
+pub fn on_reload(
+    started: &WorkerConfig,
+    current: &WorkerConfig,
+    next: WorkerConfig,
+) -> WorkerConfig {
+    hold(started, current, lock_routes(next), required())
 }
 
-fn hold(started: &WorkerConfig, next: WorkerConfig, required: bool) -> WorkerConfig {
+/// Whether every route that is locked in `current` is there in `next` as well, on the port its
+/// callers know, locked to the same ports, and checked as often and against the same page.
+fn keeps_locks(current: &EgressConfig, next: &EgressConfig) -> bool {
+    let mut locked = current.routes.iter().filter(|(_, route)| route.locked);
+    locked.all(|(name, before)| {
+        next.check_url == current.check_url
+            && next.check_seconds == current.check_seconds
+            && next.routes.get(name).is_some_and(|after| {
+                after.locked
+                    && after.ports == before.ports
+                    && after.socks5_port == before.socks5_port
+            })
+    })
+}
+
+fn hold(
+    started: &WorkerConfig,
+    current: &WorkerConfig,
+    next: WorkerConfig,
+    required: bool,
+) -> WorkerConfig {
     if !required {
         return next;
     }
+    // All of them or none: a route put back beside the new ones could want a port one of those has.
+    let egress = if keeps_locks(&current.egress, &next.egress) {
+        next.egress.clone()
+    } else {
+        current.egress.clone()
+    };
     let held = WorkerConfig {
         node_guard: started.node_guard.clone(),
         tailscale_binary: started.tailscale_binary.clone(),
         allow_funnel: started.allow_funnel,
         default_https_port: started.default_https_port,
-        egress: crate::egress::config::EgressConfig {
+        egress: EgressConfig {
             tailscaled_binary: started.egress.tailscaled_binary.clone(),
             state_dir: started.egress.state_dir.clone(),
-            ..next.egress.clone()
+            ..egress
         },
         ..next.clone()
     };
     if held != next {
         tracing::warn!(
-            "node_guard, tailscale_binary, allow_funnel, default_https_port, egress.tailscaled_binary and egress.state_dir stay as they were until the worker restarts"
+            "node_guard, tailscale_binary, allow_funnel, default_https_port, egress.tailscaled_binary and egress.state_dir stay as they were until the worker restarts, and all of egress does when a change would unlock, move or remove a locked route"
         );
     }
     held
@@ -353,7 +419,7 @@ mod tests {
             ..WorkerConfig::default()
         };
         assert_eq!(
-            hold(&started, next.clone(), true),
+            hold(&started, &started, next.clone(), true),
             WorkerConfig {
                 command_timeout_ms: 5000,
                 egress: crate::egress::config::EgressConfig {
@@ -364,7 +430,7 @@ mod tests {
             },
             "only the rest reloads"
         );
-        assert_eq!(hold(&started, next.clone(), false), next);
+        assert_eq!(hold(&started, &started, next.clone(), false), next);
     }
 
     #[test]

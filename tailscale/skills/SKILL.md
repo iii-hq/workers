@@ -165,5 +165,6 @@ iii.observe(
 The event carries the route's whole state (`get function info` has its shape)
 and follows a change at the worker's next check, usually within
 `egress.check_seconds`. The route's proxy refuses connections while the route
-is down. What can still leave directly: name lookups, when the exit node offers
-no DNS, and what is sent before the route's daemon reports a change.
+is down. What can still leave directly, on a route that is not `locked` in the
+settings: name lookups, when the exit node offers no DNS, and what is sent
+before the route's daemon reports a change.
