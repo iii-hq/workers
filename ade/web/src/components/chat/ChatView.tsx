@@ -293,6 +293,7 @@ import {
   ConversationDetailsDialog,
   type ConversationDetailsSection,
 } from './ConversationDetailsDialog'
+import { isCaretAtStart } from './caret-at-start'
 import { isSessionSubmitBlockedByHydration } from './chat-submit-blocking'
 import { ChecklistDock, ChecklistStatus } from './checklist/ChecklistDock'
 import { checklistRefreshKey, checklistShown } from './checklist/checklist'
@@ -1265,7 +1266,7 @@ export function ChatView({
     }
   }, [streamingIndicator])
 
-  // Messages queued mid-stream (MOT-3837): shown above the composer until the
+  // Messages queued mid-stream (MOT-3837): shown at the end of the chat until the
   // harness drains them into the transcript. Each draft carries the predicted
   // entry id of its eventual transcript row.
   const [queuedDrafts, setQueuedDrafts] = useState<UserMessage[]>([])
@@ -1796,7 +1797,7 @@ export function ChatView({
     [queuedDrafts, serverQueued, conversation.messages, heldQueue.order],
   )
 
-  // The order the person last arranged (drag, send next), by id; rows it
+  // The order the person last arranged (drag, arrows), by id; rows it
   // does not name keep their place after the ones it does.
   const [queueOrder, setQueueOrder] = useState<readonly string[]>([])
   const visibleQueued = useMemo(() => {
@@ -1818,7 +1819,7 @@ export function ChatView({
   }, [queuedStrip, browsedQueuedId, heldQueued, removingQueued, queueOrder])
   const visibleQueuedRef = useRef(visibleQueued)
   visibleQueuedRef.current = visibleQueued
-  // The strip's drag and send next: shown in the new order at once, then
+  // The strip's drag, arrows and send next: shown in the new order at once, then
   // the harness moves the row; one that already went puts the order back.
   const moveQueuedRow = useCallback(
     async (id: string, beforeId: string | null) => {
@@ -5257,25 +5258,51 @@ export function ChatView({
   // The queue's two keys, for the chat that has the focus and before its message
   // box hears them.
   const onQueueKey = (event: React.KeyboardEvent) => {
-    if (!queue || event.nativeEvent.isComposing) return
     const target = event.target as HTMLElement
-    if (target.closest('.xterm')) return
+    const inBox = target.closest('.composer-shell') !== null
+    if (
+      !queue ||
+      event.nativeEvent.isComposing ||
+      // A dialog's keys come through here too, though it stands elsewhere.
+      !event.currentTarget.contains(target) ||
+      // Another field's, a terminal's among them.
+      (!inBox && target.closest('input, textarea, [contenteditable="true"]'))
+    ) {
+      return
+    }
     if (matchesKeybinding('queue.sendFirst', event.nativeEvent)) {
-      // The chord of the opposite send, too: that is about what is written.
-      const draft = sendKey === 'mod-enter' ? storedDraft?.() : undefined
-      const written = draft?.text.trim() || draft?.attachments.length
-      if (written || (sendKey === 'mod-enter' && browsedQueuedId)) return
+      // The chord of the opposite send, too, while a turn runs that a message
+      // could join: that is about what is written.
+      const isOpposite =
+        sendKey === 'mod-enter' && canJoin && (isStreaming || serverWorking)
+      const draft = isOpposite ? storedDraft?.() : undefined
+      if (
+        inBox &&
+        (draft?.text.trim() ||
+          draft?.attachments.length ||
+          (isOpposite && browsedQueuedId))
+      ) {
+        return
+      }
       event.preventDefault()
       event.stopPropagation()
-      const { id } = visibleQueued[0]
-      if (!event.repeat && id !== browsedQueuedId && canSendQueuedNow(id)) {
+      const { id, held } = visibleQueued[0]
+      const delivering = drainingQueue && !held
+      if (
+        !event.repeat &&
+        !delivering &&
+        id !== browsedQueuedId &&
+        canSendQueuedNow(id)
+      ) {
         void sendQueuedNow(id)
       }
       return
     }
     if (
       matchesKeybinding('queue.editLatest', event.nativeEvent) &&
-      target.closest('.composer-shell') &&
+      inBox &&
+      // Elsewhere the key moves the caret.
+      isCaretAtStart(target) &&
       browsedQueuedId === null
     ) {
       const { id } = visibleQueued[visibleQueued.length - 1]
@@ -5287,7 +5314,6 @@ export function ChatView({
   }
 
   const view = (
-    // biome-ignore lint/a11y/noStaticElementInteractions: only listens for what bubbles from the controls in it
     <section
       ref={viewRef}
       onKeyDownCapture={onQueueKey}

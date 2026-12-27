@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { ATTACHMENTS_ONLY } from './held-queue'
 import { QueuedStrip, type QueuedStripProps } from './QueuedStrip'
 
 let root: Root
@@ -121,7 +122,7 @@ it('moves a message by one place, over what is hidden as well', async () => {
   expect(onMove).toHaveBeenLastCalledWith('1', '0')
   await act(async () => all('Move down')[1].click())
   expect(onMove).toHaveBeenLastCalledWith('1', '3')
-  // Where it went is in sight.
+  // It went behind the last that showed, so the rest shows, too.
   expect(texts()).toHaveLength(5)
   await act(async () => all('Move down')[3].click())
   expect(onMove).toHaveBeenLastCalledWith('3', null)
@@ -151,8 +152,35 @@ it('drops a dragged message before the one it is over', async () => {
   expect(onMove).toHaveBeenCalledExactlyOnceWith('2', '0')
 })
 
+it('drops into the gap between two, and shows where', async () => {
+  const onMove = vi.fn()
+  await show({ rows: many(5), onMove })
+  const list = host.querySelector('ol')
+  const items = [...host.querySelectorAll('li')]
+  items.forEach((item, i) => {
+    item.getBoundingClientRect = () => new DOMRect(0, i * 52, 100, 40)
+  })
+  const drag = (target: Element | null, type: string, clientY = 0) =>
+    act(async () => {
+      const event = new Event(type, { bubbles: true, cancelable: true })
+      Object.assign(event, {
+        clientY,
+        dataTransfer: { setData() {}, setDragImage() {} },
+      })
+      target?.dispatchEvent(event)
+    })
+  await drag(items[0].querySelector('[data-queued-grip]'), 'dragstart')
+  // Under the last one that shows: before the first hidden one.
+  await drag(list, 'dragover', 100)
+  expect(items[1].dataset.drop).toBe('after')
+  await drag(list, 'drop', 100)
+  expect(onMove).toHaveBeenCalledExactlyOnceWith('0', '2')
+})
+
 it('names the files of a message without words', async () => {
   const file = { id: 'f', name: 'plan.txt', type: 'text/plain', size: 1 }
-  await show({ rows: [{ id: 'a', text: '', attachments: [file] }] })
+  await show({
+    rows: [{ id: 'a', text: ATTACHMENTS_ONLY, attachments: [file] }],
+  })
   expect(texts()).toEqual(['plan.txt'])
 })

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { LexicalEditor } from 'lexical'
-import { act } from 'react'
+import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -45,7 +45,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
 }))
 vi.mock('./MessageList', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  MessageList: () => null,
+  MessageList: ({ queue }: { queue?: ReactNode }) => queue ?? null,
 }))
 
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
@@ -188,7 +188,9 @@ async function show(
 const strip = () =>
   host.querySelector<HTMLElement>('[aria-label="queued messages"]')
 const rows = () =>
-  [...(strip()?.querySelectorAll('li') ?? [])].map((li) => li.textContent)
+  [...(strip()?.querySelectorAll('[data-queued-bubble]') ?? [])].map(
+    (bubble) => bubble.textContent,
+  )
 const resume = () =>
   [...(strip()?.querySelectorAll('button') ?? [])].find(
     (button) => button.textContent === 'Resume',
@@ -947,7 +949,18 @@ describe("the queue's keys", () => {
     return event.defaultPrevented
   }
   const sendFirst = { ctrlKey: true, shiftKey: true }
-  beforeEach(() => setChatCapabilitiesForTests({ sendQueued: true }))
+  /** The caret in the first line of the draft. */
+  const caret = (offset: number) => {
+    const box = host.querySelector('[contenteditable="true"]')
+    const walker = box && document.createTreeWalker(box, NodeFilter.SHOW_TEXT)
+    const text = walker?.nextNode()
+    if (!text) throw new Error('nothing is written')
+    document.getSelection()?.collapse(text, offset)
+  }
+  beforeEach(() => {
+    localStorage.clear()
+    setChatCapabilitiesForTests({ sendQueued: true })
+  })
 
   it('sends the first one, and only once while the keys are held', async () => {
     queue = [
@@ -970,11 +983,36 @@ describe("the queue's keys", () => {
     ]
     await show('idle')
     await write('my draft')
+    // From the middle of the words it is the caret's.
+    caret(3)
+    expect(await press('ArrowUp', { altKey: true })).toBe(false)
+    caret(0)
     expect(await press('ArrowUp', { altKey: true })).toBe(true)
     expect(
       host.querySelector('[contenteditable="true"]')?.textContent,
     ).toContain('Pears')
-    expect(rows()[1]).toContain('Editing in the message box')
+    expect(strip()?.querySelectorAll('li')[1].textContent).toContain(
+      'Editing in the message box',
+    )
+  })
+
+  it('is not for what is typed elsewhere: a card in the chat, or a dialog', async () => {
+    queue = [plums({ held: true, plain: true })]
+    await show('idle')
+    const field = document.createElement('textarea')
+    strip()?.append(field)
+    await press('Enter', sendFirst, field)
+    expect(sendQueued).not.toHaveBeenCalled()
+  })
+
+  it('goes before the opposite send only while nothing is written', async () => {
+    localStorage.setItem('iii-send-key', 'mod-enter')
+    queue = [plums({ afterTurn: true, plain: true })]
+    await show('working')
+    await write('And the pears')
+    mocks.draft = 'And the pears'
+    await press('Enter', sendFirst)
+    expect(sendQueued).not.toHaveBeenCalled()
   })
 
   it('leaves the keys alone when nothing waits', async () => {

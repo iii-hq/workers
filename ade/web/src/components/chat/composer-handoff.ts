@@ -3,7 +3,7 @@
  * words were as it submits; the chat binds that spot to the user row it
  * appends; the row, on its first layout, starts its bubble there and
  * travels to its place in the thread, the bubble filling in around the
- * words as it lands. A send that queues (the strip above the composer) or
+ * words as it lands. A send that queues (it waits at the end of the chat) or
  * lands later than a breath after the submit never claims the spot.
  */
 

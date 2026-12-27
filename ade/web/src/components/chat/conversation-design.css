@@ -140,7 +140,19 @@
    without its fill. */
 .chat-queued .chat-user-bubble,
 [data-theme="dark"] .chat-queued .chat-user-bubble {
+  border-color: color-mix(in oklab, var(--muted-foreground) 40%, transparent);
   background: transparent;
+  color: var(--color-ink-faint);
+}
+
+.chat-queued[aria-current] .chat-user-bubble,
+[data-theme="dark"] .chat-queued[aria-current] .chat-user-bubble {
+  border-color: color-mix(in oklab, var(--primary) 60%, transparent);
+  color: var(--color-ink);
+}
+
+/* Prose names its own ink. */
+.chat-queued .chat-user-bubble :is(p, ul, ol) {
   color: inherit;
 }
 

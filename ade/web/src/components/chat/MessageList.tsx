@@ -1189,7 +1189,7 @@ export function MessageList({
   )
 
   const hasScrollableContent =
-    messages.length > 0 || Boolean(header) || waitingMounted
+    messages.length > 0 || Boolean(header) || waitingMounted || Boolean(queue)
 
   /* Opening a session lands on the latest exchange before paint. ChatView is
  keyed by conversation id, so every open gets a fresh initializing state;
@@ -1430,13 +1430,14 @@ export function MessageList({
 
   const handleMouseDown = useCallback(() => {
     mouseHeldRef.current = true
-    window.addEventListener(
-      'mouseup',
-      () => {
-        mouseHeldRef.current = false
-      },
-      { once: true },
-    )
+    // A drag ends without a `mouseup`.
+    const release = () => {
+      mouseHeldRef.current = false
+      window.removeEventListener('mouseup', release)
+      window.removeEventListener('dragend', release)
+    }
+    window.addEventListener('mouseup', release)
+    window.addEventListener('dragend', release)
   }, [])
 
   const handleTouchStart = useCallback((event: TouchEvent<HTMLElement>) => {
@@ -1682,6 +1683,7 @@ export function MessageList({
   if (
     messages.length === 0 &&
     header === undefined &&
+    !queue &&
     !isThinking &&
     transcriptHydrated
   ) {
@@ -1983,7 +1985,9 @@ export function MessageList({
             aria-label={
               hasPendingApproval
                 ? 'jump to action required'
-                : 'jump to latest message'
+                : queuedCount > 0
+                  ? `jump to latest message, ${queuedCount} queued`
+                  : 'jump to latest message'
             }
             icon={<ArrowDown aria-hidden="true" className="text-current" />}
           >

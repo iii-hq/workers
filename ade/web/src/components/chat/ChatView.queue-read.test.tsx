@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { $getRoot, $getSelection, type LexicalEditor } from 'lexical'
-import { act } from 'react'
+import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -46,7 +46,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
 }))
 vi.mock('./MessageList', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  MessageList: () => null,
+  MessageList: ({ queue }: { queue?: ReactNode }) => queue ?? null,
 }))
 
 import { reloadReady } from '@/lib/reload-hold'

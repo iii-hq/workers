@@ -9,6 +9,9 @@ import type { Attachment, Message, UserMessage } from '@/types/chat'
 import type { QueuedStripRow } from './QueuedStrip'
 import { isPersonQueuedRow } from './queued-strip'
 
+/** What stands for the words of a message that has none. */
+export const ATTACHMENTS_ONLY = '(attachments only)'
+
 /**
  * Whether an edit can be saved into the queued message as it stands. Files,
  * mentions and skills are read into a message while it is sent, so one that
@@ -89,7 +92,7 @@ export function queuedStripRows(
 ): QueuedStripRow[] {
   const row = (id: string, text: string, queued?: QueuedMessagePreview) => ({
     id,
-    text: text || '(attachments only)',
+    text: text || ATTACHMENTS_ONLY,
     ...(queued?.held ? { held: true } : {}),
     ...(queued?.unconfirmed ? { unconfirmed: true } : {}),
   })
