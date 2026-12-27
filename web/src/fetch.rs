@@ -101,11 +101,9 @@ pub fn try_parse_json(text: &str) -> Result<serde_json::Value, String> {
     serde_json::from_str(text).map_err(|e| e.to_string())
 }
 
-/// Read a byte stream up to `cap`, marking truncation. A transport error
-/// before the cap is reached surfaces as `Err` — the caller maps it to a
-/// transport error rather than returning partial data as a success. Once the
-/// cap is reached the result is terminal: a subsequent stream error (e.g.
-/// reset on drop) is ignored — the cap is the contract.
+/// Stop at the first chunk that exceeds the cap. An exact fit needs
+/// another read to distinguish EOF from truncation. Any error we read
+/// is a transport error, even if the buffer is already full.
 pub async fn read_capped<S>(mut stream: S, cap: u64) -> Result<(Vec<u8>, bool), String>
 where
     S: futures::Stream<Item = reqwest::Result<bytes::Bytes>> + Unpin,
@@ -115,7 +113,7 @@ where
     while let Some(item) = stream.next().await {
         let chunk = match item {
             Ok(c) => c,
-            Err(e) => return Err(e.to_string()), // pre-cap transport error: surface to caller
+            Err(e) => return Err(e.to_string()),
         };
         if buf.len() + chunk.len() > cap {
             let remaining = cap.saturating_sub(buf.len());
@@ -145,6 +143,19 @@ fn error_envelope(code: &str, message: impl Into<String>) -> Value {
     json!({ "ok": false, "error": code, "message": message.into() })
 }
 
+pub(crate) fn timeout_envelope(timeout_ms: u64, offset: Option<u64>) -> Value {
+    // When paging, a smaller window need not shrink the download.
+    let hint = if offset.is_some() {
+        "raise timeout_ms"
+    } else {
+        "raise timeout_ms or shrink response with smaller max_bytes"
+    };
+    error_envelope(
+        "timeout",
+        format!("request timed out after {timeout_ms}ms ({hint})"),
+    )
+}
+
 /// Flatten reqwest headers into a lower-cased string map, joining repeated
 /// headers (e.g. set-cookie) with ", ".
 fn flatten_headers(h: &reqwest::header::HeaderMap) -> BTreeMap<String, String> {
@@ -171,6 +182,15 @@ fn without_host(headers: &BTreeMap<String, String>) -> BTreeMap<String, String> 
         .collect()
 }
 
+/// How much of a response body is read: `max`, `html` for an HTML one and
+/// `image` for an image.
+#[derive(Clone, Copy)]
+struct ReadCap {
+    max: u64,
+    html: u64,
+    image: u64,
+}
+
 /// One HTTP request, pinned to `address`. SNI/cert/Host stay on the URL
 /// hostname; only the TCP target is overridden (DNS-rebinding defense).
 async fn perform_request(
@@ -180,7 +200,7 @@ async fn perform_request(
     headers: &BTreeMap<String, String>,
     body: Option<&str>,
     timeout: Duration,
-    max_bytes: u64,
+    cap: ReadCap,
 ) -> Outcome {
     let client = match reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -219,6 +239,14 @@ async fn perform_request(
     let status = resp.status().as_u16();
     let status_text = resp.status().canonical_reason().unwrap_or("").to_string();
     let headers = flatten_headers(resp.headers());
+    let content_type = headers.get("content-type");
+    let max_bytes = if is_html(content_type) {
+        cap.html
+    } else if is_image_mime(&bare_mime(content_type)) {
+        cap.image
+    } else {
+        cap.max
+    };
     // Box::pin so the `Unpin` bound on read_capped holds regardless of
     // reqwest's internal stream type.
     let (bytes, truncated) = match read_capped(Box::pin(resp.bytes_stream()), max_bytes).await {
@@ -243,8 +271,33 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
     } else {
         payload.response_format.unwrap_or(ResponseFormat::Text)
     };
-    let timeout = Duration::from_millis(resolve_timeout(&payload, cfg));
-    let max_bytes = resolve_max_bytes(&payload, cfg);
+    let timeout_ms = resolve_timeout(&payload, cfg);
+    let timeout = Duration::from_millis(timeout_ms);
+    // With `offset` the answer is a window of the page's text, so the page
+    // is read up to the ceiling and the window, not the download, is
+    // `max_bytes` long.
+    let offset = page_format.and(payload.offset);
+    let window = offset.map(|offset| (offset, resolve_max_bytes(&payload, cfg)));
+    let max_bytes = if window.is_some() {
+        cfg.max_response_bytes
+    } else {
+        resolve_max_bytes(&payload, cfg)
+    };
+    let content_opts = page_format.map(|f| build_content_opts(&payload, f));
+    // HTML that is converted (markdown, text, or the content options) is
+    // read for a window only as far as it is converted.
+    let converts = matches!(page_format, Some(PageFormat::Markdown | PageFormat::Text))
+        || content_opts.as_ref().is_some_and(ContentOpts::is_enriched);
+    let read_cap = ReadCap {
+        max: max_bytes,
+        html: if window.is_some() && converts {
+            max_bytes.min(cfg.max_transform_bytes)
+        } else {
+            max_bytes
+        },
+        // Images use the same streaming cap with or without `offset`.
+        image: window.map_or(max_bytes, |(_, len)| len),
+    };
     let policy = SsrfPolicy {
         allow_loopback: cfg.allow_loopback,
     };
@@ -307,7 +360,7 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
             &current_headers,
             effective_body.as_deref(),
             timeout,
-            max_bytes,
+            read_cap,
         )
         .await;
 
@@ -328,21 +381,13 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
                 &retry_headers,
                 effective_body.as_deref(),
                 timeout,
-                max_bytes,
+                read_cap,
             )
             .await;
         }
 
         let resp = match outcome {
-            Outcome::Timeout => {
-                return error_envelope(
-                    "timeout",
-                    format!(
-                        "request timed out after {}ms (raise timeout_ms or shrink response with smaller max_bytes)",
-                        timeout.as_millis()
-                    ),
-                );
-            }
+            Outcome::Timeout => return timeout_envelope(timeout_ms, offset),
             Outcome::Transport(m) => return error_envelope("transport_error", m),
             Outcome::Response(r) => r,
         };
@@ -374,8 +419,13 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
         }
         // 3xx without Location: fall through and return the response.
 
-        let content_opts = page_format.map(|f| build_content_opts(&payload, f));
-        return shape_response(
+        let html_cap = (read_cap.html < read_cap.max).then_some(read_cap.html);
+        let (resp, cut_html) = match window {
+            Some((_, max)) => fit_for_window(resp, max, html_cap),
+            None => (resp, false),
+        };
+        let cut = resp.truncated;
+        let out = shape_response(
             resp,
             page_format,
             response_format,
@@ -385,12 +435,143 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
             &current_url,
         )
         .await;
+        return match window {
+            Some((offset, max)) => paged(renote(out, cut, cut_html), offset, max),
+            None => out,
+        };
     }
 
     error_envelope(
         "too_many_redirects",
         format!("exceeded max_redirects ({})", cfg.max_redirects),
     )
+}
+
+/// The window of `len` bytes of `body` that starts at `offset`, both ends on
+/// character boundaries, and where the next window starts while the text
+/// goes on.
+/// A window shorter than the character at its start holds that character
+/// whole, so every window moves the reading on.
+pub fn window_of(body: &str, offset: u64, len: u64) -> (&str, Option<u64>) {
+    let total = body.len();
+    let mut start = usize::try_from(offset).unwrap_or(usize::MAX).min(total);
+    while !body.is_char_boundary(start) {
+        start += 1;
+    }
+    let mut end = start
+        .saturating_add(usize::try_from(len).unwrap_or(usize::MAX))
+        .min(total);
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == start && start < total {
+        end += 1;
+        while !body.is_char_boundary(end) {
+            end += 1;
+        }
+    }
+    let next = (end < total).then_some(end as u64);
+    (&body[start..end], next)
+}
+
+/// A response read for a window, cut back to what page reading handles:
+/// an image to the window's length, as without `offset`. `html_cap` is
+/// where HTML that is converted stops being read, when that is short of the
+/// ceiling; says whether it was cut there.
+fn fit_for_window(
+    mut resp: RawResponse,
+    window: u64,
+    html_cap: Option<u64>,
+) -> (RawResponse, bool) {
+    let content_type = resp.headers.get("content-type");
+    if is_html(content_type) {
+        let cut = html_cap.is_some_and(|cap| resp.truncated && resp.bytes.len() as u64 >= cap);
+        return (resp, cut);
+    }
+    let mime = bare_mime(content_type);
+    let cap = usize::try_from(window).unwrap_or(usize::MAX);
+    if is_image_mime(&mime) && resp.bytes.len() > cap {
+        resp.bytes.truncate(cap);
+        resp.truncated = true;
+    }
+    (resp, false)
+}
+
+/// A content type's media type alone, lower-cased.
+fn bare_mime(content_type: Option<&String>) -> String {
+    content_type
+        .and_then(|ct| ct.split(';').next())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase()
+}
+
+fn is_html(content_type: Option<&String>) -> bool {
+    let mime = content_type
+        .and_then(|ct| ct.split(';').next())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    mime == "text/html" || mime == "application/xhtml+xml"
+}
+
+const MAX_BYTES_NOTE: &str =
+    "\n\n[Content truncated at max_bytes — the page continues beyond this point]";
+const MAX_TRANSFORM_NOTE: &str = "\n\n[Content truncated at max_transform_bytes, the most of a page that is converted — the page continues beyond this point]";
+const CEILING_NOTE: &str = "\n\n[Content truncated at max_response_bytes, the most of a page that is read — the page continues beyond this point]";
+
+/// With `offset`, `max_bytes` is the window, not where the page was cut: a
+/// page is cut at `max_transform_bytes` (HTML that is converted) or at the
+/// ceiling, and the note names the one that applied. Only a body `web` cut
+/// and converted to markdown or text carries the note it added, as
+/// `shape_response` adds it; any other page whose own text ends that way is
+/// left as it is.
+fn renote(mut out: Value, cut: bool, cut_html: bool) -> Value {
+    let noted = matches!(out["transformed"].as_str(), Some("markdown" | "text"));
+    if !(cut && noted) {
+        return out;
+    }
+    if let Some(body) = out["body"].as_str()
+        && let Some(text) = body.strip_suffix(MAX_BYTES_NOTE)
+    {
+        let note = if cut_html {
+            MAX_TRANSFORM_NOTE
+        } else {
+            CEILING_NOTE
+        };
+        out["body"] = json!(format!("{text}{note}"));
+    }
+    out
+}
+
+/// A page-reading envelope cut to its window. An image, a base64 body and a
+/// failure pass as they are. The links and media of the page come with its
+/// first window only.
+fn paged(mut out: Value, offset: u64, len: u64) -> Value {
+    if out.get("ok") != Some(&Value::Bool(true)) {
+        return out;
+    }
+    // A base64 body is not windowed: it is all there is, and the text ends here.
+    if out.get("response_format").and_then(Value::as_str) == Some("base64") {
+        out["next_offset"] = Value::Null;
+        return out;
+    }
+    let Some(body) = out.get("body").and_then(Value::as_str).map(str::to_owned) else {
+        return out;
+    };
+    let (part, next) = window_of(&body, offset, len);
+    out["body"] = json!(part);
+    out["next_offset"] = json!(next);
+    if next.is_some() {
+        out["bytes_truncated"] = json!(true);
+    }
+    if offset > 0
+        && let Some(o) = out.as_object_mut()
+    {
+        o.remove("links");
+        o.remove("media");
+    }
+    out
 }
 
 async fn shape_response(
@@ -734,12 +915,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_capped_truncation_wins_over_later_error() {
-        // a chunk that overflows the cap, then an error that must be ignored
-        let chunks: Vec<reqwest::Result<bytes::Bytes>> =
-            vec![Ok(bytes::Bytes::from_static(b"aaaaaaaa"))];
-        let (bytes, truncated) = read_capped(futures::stream::iter(chunks), 4).await.unwrap();
-        assert_eq!(bytes, b"aaaa");
+    async fn read_capped_stops_only_after_overflow() {
+        let chunk = bytes::Bytes::from_static(b"abcd");
+        // Get a reqwest error without making a network request.
+        let failure = || reqwest::Client::new().get("invalid").build().unwrap_err();
+        let mut chunks = futures::stream::iter([Ok(chunk.clone()), Err(failure())]);
+        let (bytes, truncated) = read_capped(&mut chunks, 3).await.unwrap();
+        assert_eq!(bytes, b"abc");
         assert!(truncated);
+        assert!(chunks.next().await.unwrap().is_err());
+
+        let chunks = futures::stream::iter([Ok(chunk.clone()), Err(failure())]);
+        assert!(read_capped(chunks, 4).await.is_err());
+
+        let chunks = futures::stream::iter([Ok(chunk)]);
+        let (bytes, truncated) = read_capped(chunks, 4).await.unwrap();
+        assert_eq!(bytes, b"abcd");
+        assert!(!truncated);
     }
 }

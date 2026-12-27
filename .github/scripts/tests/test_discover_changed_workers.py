@@ -343,7 +343,8 @@ def test_the_web_host_and_docs_site_skip_the_other_package_jobs(path: str) -> No
         "packages/editor-prefs/index.ts",
         "packages/terminal-font/src/index.ts",
         "crates/mention-contract/fixtures/tokens.json",
-        "cursor/src/provider-icon.ts",
+        "acp-client/src/builtin.rs",
+        "judge/assets/marks/laya.svg",
         "provider-openai/assets/icon.svg",
         "pnpm-lock.yaml",
         "package.json",
@@ -393,3 +394,26 @@ def test_sdk_docs_alone_rebuild_no_worker(
     assert discover.main(["--base", "main"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["changed_workers"] == []
+
+
+def test_a_draft_selects_no_heavy_job(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    # ci.yml turns every suite on; a worker and a crate fill the matrices.
+    files = [".github/workflows/ci.yml", "harness/src/main.rs", "crates/llama-native/src/lib.rs"]
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: files)
+
+    def outputs(*args: str) -> dict[str, object]:
+        path = tmp_path / f"output{len(args)}"
+        monkeypatch.setenv("GITHUB_OUTPUT", str(path))
+        assert discover.main(["--base", "main", *args]) == 0
+        capsys.readouterr()
+        return {k: json.loads(v) for k, v in (line.split("=", 1) for line in path.read_text().splitlines())}
+
+    ready, draft = outputs(), outputs("--draft")
+    light = {"changed_workers", "source_changed"}
+    assert "harness" in draft["changed_workers"]
+    assert {key: draft[key] for key in light} == {key: ready[key] for key in light}
+    assert ready["rust"] and ready["crates"] and ready["integration_changed"]
+    assert not any(value for key, value in draft.items() if key not in light | {"any"})
