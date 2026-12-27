@@ -758,6 +758,8 @@ async fn a_question_without_an_entry_answered_by_a_message_takes_no_other() {
         assert_eq!(kept.len(), 1, "{sent}");
         assert_eq!(json!(kept[0])["question_id"], "q", "{sent}");
         assert_eq!(json!(kept[0])["outcome"], outcome, "{sent}");
+        // Said too: another window still offers the card.
+        until_settled_is_said(&db, outcome).await;
     }
     db.lock().unwrap().rows.clear();
     // One the harness delivered, whose entry is lost with the state store.
@@ -792,6 +794,23 @@ async fn a_question_without_an_entry_answered_by_a_message_takes_no_other() {
         AskState::Answered
     );
     server.abort();
+}
+
+async fn until_settled_is_said(db: &Arc<Mutex<Store>>, state: &str) {
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let said = std::mem::take(&mut db.lock().unwrap().events);
+            if said
+                .iter()
+                .any(|event| event["question_id"] == "q" && event["state"] == state)
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("nobody was told");
 }
 
 // Prevents: an answer reserved for a conversation whose harness is gone, which
@@ -875,15 +894,15 @@ async fn an_earlier_dismissal_settles_only_the_card_that_must_have_sent_it() {
         (
             vec![other(1), answered()],
             None,
-            true,
-            "answered in the chat",
+            false,
+            "answered in the chat, but a card could send twice",
         ),
         (vec![copied()], None, true, "of the chat this one copied"),
         (
             vec![other(1), dismissed(4)],
             None,
-            true,
-            "dismissed on its own",
+            false,
+            "dismissed twice, or once each",
         ),
         (vec![other(1)], None, false, "still open"),
         (
@@ -952,6 +971,192 @@ async fn a_closed_question_keeps_no_previews_and_is_still_known_as_the_same_card
         );
         assert!(same_card(&closed, "t", &asked, &card, None), "{question}");
     }
+    server.abort();
+}
+
+// Prevents: the answer of one old card, sent through the chat with nothing that
+// names it, closing another that asks the same: its answer was then refused and
+// never reached the agent.
+#[tokio::test]
+async fn an_earlier_message_answers_only_the_card_that_must_have_sent_it() {
+    let (deps, db, server) = fixture().await;
+    let twin = |asked_at: i64| {
+        let mut row = asked_before_entries("twin");
+        row["message"]["timestamp"] = json!(asked_at);
+        row
+    };
+    let other = |asked_at: i64| {
+        let mut row = asked_before_entries("other");
+        row["message"]["timestamp"] = json!(asked_at);
+        row
+    };
+    let said = |at: i64| user_row(&format!("e_{at}"), "Builds: Isolate", at, None);
+    let delivered = |at: i64| {
+        let id = crate::ids::idem_user_entry_id("ask:s/twin");
+        user_row(&id, "Builds: Isolate", at, None)
+    };
+    let recorded =
+        |outcome: &str| Some(json!([{"question_id":"twin","outcome":outcome,"settled_at":4}]));
+    for (rows, settlements, refused, why) in [
+        (
+            vec![twin(1), said(3)],
+            None,
+            false,
+            "either may have sent it",
+        ),
+        (
+            vec![twin(1), said(3)],
+            recorded("answered"),
+            false,
+            "recorded as answered, maybe by it",
+        ),
+        (
+            vec![twin(1), said(3), said(4)],
+            None,
+            false,
+            "sent twice, or once each",
+        ),
+        (vec![twin(9), said(3)], None, true, "asked after it"),
+        (
+            vec![twin(1), delivered(2), said(3)],
+            None,
+            true,
+            "answered by the harness, which names it",
+        ),
+        (
+            vec![twin(1), other(1), said(3), delivered(5), said(6)],
+            None,
+            false,
+            "closed between two messages: the first may be its, the second the third card's",
+        ),
+        (
+            vec![
+                twin(1),
+                user_row("e_2", "Builds: Allow-list", 2, None),
+                said(4),
+            ],
+            None,
+            false,
+            "it sent the other message before this card, and maybe this one too",
+        ),
+    ] {
+        {
+            let mut db = db.lock().unwrap();
+            db.rows.clear();
+            if let Some(settlements) = settlements {
+                db.rows.insert("s".into(), settlements);
+            }
+            let mut ours = asked_before_entries("q");
+            if why.contains("before this card") {
+                ours["message"]["timestamp"] = json!(3);
+            }
+            let mut path = vec![ours];
+            path.extend(rows);
+            db.transcripts.insert("s".into(), path);
+        }
+        let req = AnswerRequest {
+            turn_id: Some("t".into()),
+            ..response("s", "q")
+        };
+        match answer(&deps, req).await {
+            Ok(_) => assert!(!refused, "the twin: {why}"),
+            Err(error) => {
+                assert!(refused, "the twin: {why}: {error}");
+                assert!(error.to_string().contains("already answered"), "{error}");
+            }
+        }
+        purge(&deps, "s").await.unwrap();
+    }
+    server.abort();
+}
+
+// Prevents: a card that got an entry since, with its answer, counting as one
+// that can't have sent an old message, so that the next card is closed by it.
+#[tokio::test]
+async fn a_card_answered_since_may_still_have_sent_an_earlier_message() {
+    for text in [EARLIER_DISMISS_TEXT, "Builds: Isolate"] {
+        let (deps, db, server) = fixture().await;
+        let mut twin = asked_before_entries("twin");
+        twin["message"]["details"]["question_id"] = json!("twin");
+        db.lock().unwrap().transcripts.insert(
+            "s".into(),
+            vec![
+                asked_before_entries("q"),
+                twin,
+                user_row("e_3", text, 3, None),
+            ],
+        );
+        for question in ["q", "twin"] {
+            let req = AnswerRequest {
+                turn_id: Some("t".into()),
+                ..response("s", question)
+            };
+            let answered = answer(&deps, req).await;
+            assert!(answered.is_ok(), "{text}, {question}: {answered:?}");
+        }
+        assert_eq!(db.lock().unwrap().sends.len(), 2, "{text}");
+        server.abort();
+    }
+}
+
+// Prevents: a dismissal that is acknowledged although the answer won.
+#[tokio::test]
+async fn a_dismissal_after_the_answer_is_refused() {
+    let (deps, db, server) = fixture().await;
+    db.lock()
+        .unwrap()
+        .transcripts
+        .insert("s".into(), vec![asked_before_entries("q")]);
+    let settle = |outcome: &str| {
+        serde_json::from_value::<crate::functions::ask_settle::SettleRequest>(json!({
+            "session_id": "s", "question_id": "q", "outcome": outcome, "turn_id": "t",
+        }))
+        .unwrap()
+    };
+    let req = AnswerRequest {
+        turn_id: Some("t".into()),
+        ..response("s", "q")
+    };
+    // Reserved, and not delivered yet.
+    db.lock().unwrap().fail_close = true;
+    assert!(answer(&deps, req).await.is_err());
+    let dismissed = crate::functions::ask_settle::settle(&deps, settle("dismissed")).await;
+    let error = dismissed.unwrap_err().to_string();
+    assert!(error.contains("already answered"), "{error}");
+    assert!(
+        crate::ask_settlement::list(&deps, "s")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // The console's own record of an answer still goes through.
+    crate::functions::ask_settle::settle(&deps, settle("answered"))
+        .await
+        .unwrap();
+    server.abort();
+}
+
+// Prevents: every open question keeping an earlier harness from closing its
+// card, for a field that says what is true of all of them.
+#[tokio::test]
+async fn only_a_workers_question_stores_that_it_takes_files() {
+    let (deps, _db, server) = fixture().await;
+    let asked = request(json!({ "takes_files": true }));
+    accept(&deps, "s", "t", "own", &asked).await.unwrap();
+    accept_with(&deps, "s", "t", "worker", &asked, Some("codex".into()))
+        .await
+        .unwrap();
+    for (question, stored) in [("own", Value::Null), ("worker", json!(true))] {
+        let key = format!("s/{question}");
+        let row = crate::state::state_get(&deps.iii, SCOPE, &key, 1000)
+            .await
+            .unwrap();
+        assert_eq!(row["state"], "open", "{question}");
+        assert_eq!(row["takes_files"], stored, "{question}");
+        assert!(get(&deps, "s", question).await.unwrap().takes_files);
+    }
+    let listed = list(&deps, ListRequest::default()).await.unwrap().entries;
+    assert!(listed.iter().all(|entry| entry.takes_files), "{listed:?}");
     server.abort();
 }
 

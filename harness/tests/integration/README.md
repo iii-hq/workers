@@ -69,6 +69,7 @@ No provider key or network access is required.
 | INT-059 | `todo-deny-removes-tool` | direct | a send that denies `harness::todo` is not offered it, its policy line ends "Deny-listed on top: harness::todo.", and a forged call is refused with `details.error: "policy_denied"` and stores no list |
 | INT-063 | `ask-keep-working` | direct | a `harness::ask` with `keep_working` goes on to the next generation, which is held while the person answers; the generation after it reads the answer in the same turn. That turn asks again and ends with the question open: the session reads `awaiting answer`, and the second answer starts one new turn |
 | INT-065 | `ask-without-entry` | direct | the conversation holds a question as an older harness recorded it, with no stored entry; of two answers sent at once one is delivered as the next message and the other is refused |
+| INT-086 | `ask-answer-files` | direct | an answer with a file and a picture just under the 6 MiB limit crosses the engine and arrives as the blocks of one message; the question is listed after it with the picture's type and no bytes |
 | UI-001 | `console-streamed-text` | playground | a message sent by the Console streams to durable completion |
 | UI-002 | `multi-turn-traces` | playground | a native function turn and a Console turn expose distinct traces and function-call events |
 | UI-003 | `console-anthropic-messages-error` | playground | an Anthropic Messages permanent provider failure is shown and the chat recovers |
