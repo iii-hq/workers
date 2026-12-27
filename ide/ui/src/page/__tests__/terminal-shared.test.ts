@@ -115,6 +115,8 @@ beforeEach(async () => {
   ;({ createTerminalConnectionCoordinator } = await import('../terminal-session-state'))
   vi.useFakeTimers()
   vi.stubGlobal('window', {
+    atob,
+    btoa,
     setTimeout: (run: () => void, ms: number) => setTimeout(run, ms),
     clearTimeout: (id: number) => clearTimeout(id),
     setInterval: () => 0,
