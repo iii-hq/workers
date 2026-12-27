@@ -109,9 +109,18 @@ impl JobSignals {
     /// Whether `pid`, which the job's process got, still stands for the job: it is
     /// that process, or nobody has the number. Then the group may still have what
     /// the process left behind, since no other one gets the number before the group
-    /// is empty.
+    /// is empty. Without a start to compare, the number alone counts.
     fn still_has(&self, pid: u32) -> bool {
-        start_token(pid).is_none_or(|now| self.start == Some(now))
+        still_stands_for(self.start, start_token(pid))
+    }
+}
+
+/// [`JobSignals::still_has`], for a job's process that started at `start` when the
+/// one that has its number started at `now`.
+pub fn still_stands_for(start: Option<u64>, now: Option<u64>) -> bool {
+    match (start, now) {
+        (Some(its), Some(now)) => its == now,
+        _ => true,
     }
 }
 
@@ -236,16 +245,37 @@ pub static GAUGE_TEST_GUARD: Lazy<tokio::sync::Mutex<()>> =
     Lazy::new(|| tokio::sync::Mutex::new(()));
 
 /// The chat of a project's script, which its job's ID names:
-/// `project-script:<chat>:<script>:<name>:<uuid>`, each part percent-encoded
-/// (the console builds it, `ade/web/src/lib/script-jobs.ts`). `None` for any
-/// other job.
+/// `project-script:<chat>:<script>:<name>:<run>`. The README has the format
+/// ("The job of a project's script"), `tests/golden/script-job-ids.json` the cases
+/// for whoever builds or reads one. `None` for any other job and for an ID that
+/// isn't quite of that form: a guess could be another chat.
 pub fn script_chat(job_id: &str) -> Option<String> {
     let parts: Vec<&str> = job_id.split(':').collect();
-    let ["project-script", chat, _, _, _] = parts.as_slice() else {
+    let ["project-script", chat, script, name, run] = parts.as_slice() else {
         return None;
     };
-    let (chat, _) = url::form_urlencoded::parse(chat.as_bytes()).next()?;
-    Some(chat.into_owned()).filter(|chat| !chat.is_empty())
+    for part in [script, name, run] {
+        percent_decoded(part)?;
+    }
+    percent_decoded(chat).filter(|chat| !chat.is_empty() && !chat.contains(char::is_control))
+}
+
+/// As JavaScript's `decodeURIComponent`: `None` for a broken escape, and for what
+/// isn't UTF-8.
+fn percent_decoded(part: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(part.len());
+    let mut rest = part.as_bytes();
+    while let Some((byte, after)) = rest.split_first() {
+        rest = after;
+        if *byte != b'%' {
+            bytes.push(*byte);
+            continue;
+        }
+        let digit = |at: usize| (*after.get(at)? as char).to_digit(16);
+        bytes.push((digit(0)? * 16 + digit(1)?) as u8);
+        rest = &after[2..];
+    }
+    String::from_utf8(bytes).ok()
 }
 
 pub fn now_ms() -> u64 {
@@ -469,19 +499,33 @@ fn program(argv: &[String]) -> String {
     own
 }
 
-/// The running jobs with a process on this host: its pid, which leads a session
-/// and group of its own, the job's id and its owner. Not one whose output is still
-/// collected when its pid is another process's by now.
-pub async fn running_on_host() -> Vec<(u32, String, Option<String>)> {
+/// A running job that got a process on this host.
+#[derive(Debug)]
+pub struct HostJob {
+    /// It leads, or led, a session and a group of its own. By now the number can be
+    /// another process's, while the job's output is still collected: compare the
+    /// start ([`still_stands_for`]).
+    pub pid: u32,
+    /// `iii_processes::start_token` of its process, if that could be read.
+    pub start: Option<u64>,
+    pub id: String,
+    pub owner_session_id: Option<String>,
+}
+
+/// The running jobs that got a process on this host.
+pub async fn running_on_host() -> Vec<HostJob> {
     let mut out = Vec::new();
     for (id, handle) in snapshot().await {
         let h = handle.lock().await;
         if h.record.status == JobStatus::Running
             && let Some(pid) = h.host_pid
-            // Not registered yet: it was started just now.
-            && kill_signal_for(&id).is_none_or(|signals| signals.still_has(pid))
         {
-            out.push((pid, id, h.owner_session_id.clone()));
+            out.push(HostJob {
+                pid,
+                start: kill_signal_for(&id).and_then(|signals| signals.start),
+                id,
+                owner_session_id: h.owner_session_id.clone(),
+            });
         }
     }
     out
@@ -591,18 +635,36 @@ mod tests {
 
     #[test]
     fn a_scripts_job_names_its_chat() {
-        assert_eq!(
-            script_chat("project-script:chat%3A1:dev:Dev%20server:0b1c").as_deref(),
-            Some("chat:1")
-        );
-        for other in [
-            "job-0b1c",
-            "project-script:chat",
-            "project-script::dev:Dev:0b1c",
-            "my-project-script:chat:dev:Dev:0b1c",
-        ] {
-            assert_eq!(script_chat(other), None, "{other}");
+        let cases = include_str!("../tests/golden/script-job-ids.json");
+        let cases: serde_json::Value = serde_json::from_str(cases).unwrap();
+        let of = |key: &str| cases[key].as_array().unwrap().clone();
+        assert!(!of("built").is_empty() && !of("read").is_empty());
+        for case in of("built").into_iter().chain(of("read")) {
+            let chat = script_chat(case["id"].as_str().unwrap());
+            assert_eq!(chat.as_deref(), case["chat"].as_str(), "{case}");
+            assert!(chat.is_some(), "{case}");
         }
+        assert!(!of("refused").is_empty());
+        for id in of("refused") {
+            assert_eq!(script_chat(id.as_str().unwrap()), None, "{id}");
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_number_stands_for_the_job_unless_another_process_is_known_to_have_it() {
+        let me = std::process::id();
+        let start = start_token(me);
+        let still_has = |start, pid| {
+            let id = format!("still-has-{}", uuid::Uuid::new_v4());
+            let (signals, _) = register_kill_signal(&id, start);
+            unregister_kill_signal(&id);
+            signals.still_has(pid)
+        };
+        assert!(still_has(start, me));
+        assert!(!still_has(start.map(|start| start - 1), me));
+        assert!(still_has(None, me), "its start couldn't be read");
+        assert!(still_has(start, u32::MAX), "nobody has the number");
     }
 
     // Prevents: a password on the command line shown to every client of the list.

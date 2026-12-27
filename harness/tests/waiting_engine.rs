@@ -16,6 +16,7 @@ mod engine;
 use engine::{Engine, isolated_engine_028, worker_options};
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -149,6 +150,8 @@ async fn backends(engine: &Engine, rows: &Rows) -> IIIClient {
 struct Runs {
     commands: Arc<Mutex<Vec<Value>>>,
     servers: Arc<Mutex<Vec<Value>>>,
+    /// The machine doesn't say who listens on its ports.
+    no_ports: Arc<AtomicBool>,
     stops: Arc<Mutex<Vec<(String, Value)>>>,
 }
 
@@ -217,11 +220,10 @@ async fn shell(engine: &Engine, runs: &Runs) -> IIIClient {
         json!({ "jobs": jobs.collect::<Vec<_>>() })
     });
     let of = runs.clone();
-    does(
-        &worker,
-        "list_servers",
-        move |_| json!({ "servers": *of.servers.lock().unwrap() }),
-    );
+    does(&worker, "list_servers", move |_| {
+        let supported = !of.no_ports.load(Ordering::SeqCst);
+        json!({ "servers": *of.servers.lock().unwrap(), "supported": supported })
+    });
     let of = runs.clone();
     does(&worker, "stop_job", move |data| {
         of.stopped("shell::stop-job", data, json!({}))
@@ -395,6 +397,13 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
 
     let unknown = client.list("s").await["unknown"].clone();
     assert_eq!(unknown, json!(["commands", "servers"]));
+    // Not "it is gone": nobody could say.
+    for id in ["command:build", "server:42-1:5173"] {
+        let refused = client.stop("s", id, false).await.unwrap_err();
+        assert!(refused.contains("unread"), "{refused}");
+    }
+    let gone = client.stop("s", "observer:o1", false).await.unwrap();
+    assert_eq!(gone, json!({ "stopped": false }));
 
     let runs = Runs::default();
     *runs.commands.lock().unwrap() = vec![job("build"), job("dev"), job("tests")];
@@ -460,6 +469,13 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
             .all(|(k, v)| &data[k] == v),
         "{data}"
     );
+
+    // Without the ports any command can be such a server.
+    runs.no_ports.store(true, Ordering::SeqCst);
+    let refused = client.stop("s", "command:tests", false).await.unwrap_err();
+    assert!(refused.contains("ask_first"), "{refused}");
+    assert!(runs.stops().is_empty());
+    runs.no_ports.store(false, Ordering::SeqCst);
 
     // A job goes to the shell, an observer is the harness's own.
     assert_eq!(

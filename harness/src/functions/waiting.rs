@@ -108,8 +108,9 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_id: Option<String>,
     pub can_stop: bool,
-    /// Something ends with it that iii did not start: the person is asked before
-    /// harness::waiting::stop, which then gets `asked`.
+    /// Something ends with it that iii did not start, or can, as long as nobody can say
+    /// whether it is a server: the person is asked before harness::waiting::stop, which
+    /// then gets `asked`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ask_first: bool,
     /// Why the last stop of it failed, where its worker says so afterwards.
@@ -164,6 +165,19 @@ pub enum Part {
     /// nobody can tell from a server is `running`.
     Servers,
     Observers,
+}
+
+impl Part {
+    /// Whether the entry `id` is missing from a list because this part of it is.
+    fn holds(self, id: &str) -> bool {
+        let of = |kind: &str| id.starts_with(kind);
+        match self {
+            Part::Subagents => of("agent:"),
+            Part::Commands => of("command:"),
+            Part::Servers => of("server:"),
+            Part::Observers => of("observer:"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -404,7 +418,8 @@ pub struct WaitingStopRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WaitingStopResponse {
-    /// False when the chat does not wait for it any more.
+    /// False when the chat does not wait for it any more. When that could not be read, the
+    /// call fails as `unread`.
     pub stopped: bool,
 }
 
@@ -422,12 +437,19 @@ pub async fn stop(
     ))
     .await?;
     let Some(entry) = listed.items.into_iter().find(|item| item.id == req.id) else {
+        if listed.unknown.iter().any(|part| part.holds(&req.id)) {
+            return Err(HarnessError::rejected(
+                "unread",
+                "Whether it still runs could not be read just now. Try again.",
+                json!({ "id": req.id, "unknown": listed.unknown }),
+            ));
+        }
         return Ok(WaitingStopResponse { stopped: false });
     };
     if entry.ask_first && !req.asked {
         return Err(HarnessError::rejected(
             "ask_first",
-            "Something ends with it that iii did not start. Ask the person first.",
+            "Something may end with it that iii did not start. Ask the person first.",
             json!({ "id": entry.id }),
         ));
     }
