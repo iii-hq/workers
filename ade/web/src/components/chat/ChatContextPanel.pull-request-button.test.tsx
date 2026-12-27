@@ -798,6 +798,38 @@ describe('"Merge when ready" beside the button', () => {
   })
 })
 
+describe('a merge queue that is gone', () => {
+  it('is not spoken of again once GitHub said so', async () => {
+    github.item = { ...SQUASHED, pull: { ...SQUASHED.pull, queue: true } }
+    await render({ capabilities: { pullRequestItem: true } })
+    await press('Merge #9')
+    await press('Cancel')
+    // One that isn't required has failed: the button is another one.
+    github.checks = FAILED
+    Object.assign(github.pr, { mergeStateStatus: 'UNSTABLE' })
+    await reread()
+    github.item = SQUASHED
+    const twice = async () => {
+      await press('Actions for o/r#9')
+      await act(async () => mergeItem()?.click())
+      const asked = mergeItem()?.textContent
+      const later = Date.now() + 1_000
+      const now = vi.spyOn(Date, 'now').mockReturnValue(later)
+      await act(async () => mergeItem()?.click())
+      now.mockRestore()
+      await settle()
+      return asked
+    }
+    expect(await twice()).toContain('when its turn comes')
+    expect(wrote()).toEqual([])
+    expect(section()?.textContent).toContain('main has no merge queue any more')
+    expect(await twice()).toContain('Merges at once.')
+    expect(wrote()).toEqual([
+      'pr merge 9 -R o/r --squash --match-head-commit c0ffee1234567890',
+    ])
+  })
+})
+
 describe('dismissed pull requests', () => {
   it('can be brought back one by one', async () => {
     await render({

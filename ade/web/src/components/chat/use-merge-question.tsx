@@ -38,6 +38,8 @@ export function useMergeQuestion(
   dialog: ReactNode
   /** The branch turned out to have a merge queue when a merge was asked about. */
   hasQueue: (pr: PullRequestRef, base?: string) => boolean
+  /** And that it has none any more. */
+  forgetQueue: (pr: PullRequestRef, base: string) => void
 } {
   const [queues, setQueues] = useState<ReadonlySet<string>>(new Set())
   const [asked, setAsked] = useState<{
@@ -48,6 +50,14 @@ export function useMergeQuestion(
   } | null>(null)
   // From the click until the question is closed.
   const underWay = useRef(false)
+
+  const noteQueue = (pr: PullRequestRef, base: string, is: boolean) =>
+    setQueues((known) => {
+      const next = new Set(known)
+      if (is) next.add(`${pr.repo}@${base}`)
+      else next.delete(`${pr.repo}@${base}`)
+      return next
+    })
 
   const ask = async (gh: GhRunner, pr: PullRequestRef) => {
     if (underWay.current) return null
@@ -68,8 +78,7 @@ export function useMergeQuestion(
       if ('problem' in subject) return subject.problem
       return 'problem' in rules ? rules.problem : subject.blocked
     }
-    if (rules.method === 'queue')
-      setQueues((known) => new Set(known).add(`${pr.repo}@${subject.base}`))
+    noteQueue(pr, subject.base, rules.method === 'queue')
     setAsked({
       gh,
       pr,
@@ -111,5 +120,6 @@ export function useMergeQuestion(
     ask,
     dialog,
     hasQueue: (pr, base) => queues.has(`${pr.repo}@${base}`),
+    forgetQueue: (pr, base) => noteQueue(pr, base, false),
   }
 }

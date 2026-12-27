@@ -800,14 +800,12 @@ export function ChatContextPanel({
         if (problem) answered(pr, problem)
         return
       }
+      const { merge } = pr
       const error =
         action === 'merge-when-ready'
-          ? pr.merge &&
-            (await mergeWhenReady(
-              gh,
-              pr,
-              pr.merge,
-              hasQueue(pr, pr.merge.base),
+          ? merge &&
+            (await mergeWhenReady(gh, pr, merge, hasQueue(pr, merge.base), () =>
+              forgetQueue(pr, merge.base),
             ))
           : await runPullRequestAction(gh, pr, action)
       answered(pr, error)
@@ -833,6 +831,7 @@ export function ChatContextPanel({
     ask: askToMerge,
     dialog: mergeDialog,
     hasQueue,
+    forgetQueue,
   } = useMergeQuestion(beginRead, answered, (asked, subject) => {
     const key = pullRequestKey(asked)
     const row = listedPrs.find((pr) => pullRequestKey(pr) === key)

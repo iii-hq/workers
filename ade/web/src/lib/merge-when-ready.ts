@@ -334,6 +334,8 @@ export async function mergeWhenReady(
   asked: MergeFacts,
   /** The question said that it goes into the merge queue. */
   queues = false,
+  /** That queue turned out to be gone. */
+  onNoQueue?: () => void,
 ): Promise<string | null> {
   const [now, rules] = await Promise.all([
     readAgain(gh, pr, asked),
@@ -341,6 +343,11 @@ export async function mergeWhenReady(
   ])
   if ('problem' in now) return now.problem
   if ('problem' in rules) return rules.problem
+  // The other way round the question says that it may go into one.
+  if (queues && rules.method !== 'queue') {
+    onNoQueue?.()
+    return `${now.base} has no merge queue any more, so it would not wait its turn. Nothing was merged. Look at it first.`
+  }
   const other = otherStep(asked, now, now.blocked)
   if (other) return other
   const does = stepOf(asked)
