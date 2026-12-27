@@ -812,6 +812,7 @@ export const TerminalWorkspace = forwardRef<
             : closePane(state.focusedPaneId)
         void closing.then(focusSoon)
       },
+      canFind: () => sessionsRef.current.get(state.focusedPaneId ?? '')?.canFind() ?? false,
       find: () => {
         const { focusedPaneId: paneId } = state
         if (paneId) setFinding((last) => ({ paneId, id: last?.paneId === paneId ? last.id + 1 : 0 }))

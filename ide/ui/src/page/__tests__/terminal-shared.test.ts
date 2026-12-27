@@ -301,6 +301,27 @@ describe('a console that publishes the shared terminal', () => {
     expect(pane.result.atBottom).toBe(false)
   })
 
+  it('searches where the terminal can', async () => {
+    const { pane } = mountPane()
+    expect(pane.result.canFind()).toBe(false)
+    const find = vi.fn(() => ({ index: 0, total: 2 }))
+    const endFind = vi.fn()
+    capturedRef()(Object.assign(fakeHandle(true), { find, endFind, canFind: () => true }))
+    expect(pane.result.canFind()).toBe(true)
+    expect(pane.result.find('error', 'newest')).toEqual({ index: 0, total: 2 })
+    expect(find).toHaveBeenCalledWith('error', 'newest')
+    pane.result.endFind()
+    expect(endFind).toHaveBeenCalledOnce()
+  })
+
+  it('offers no search on a console from before it', () => {
+    const { pane } = mountPane()
+    capturedRef()(fakeHandle(true))
+    expect(pane.result.canFind()).toBe(false)
+    expect(pane.result.find('error', 'newest')).toBeNull()
+    expect(() => pane.result.endFind()).not.toThrow()
+  })
+
   it('changes the type without mounting another terminal', () => {
     const { pane, props } = mountPane()
     capturedRef()(fakeHandle(true))

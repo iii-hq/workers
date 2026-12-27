@@ -8,6 +8,8 @@ export interface TerminalVerbs {
   split: (direction: 'horizontal' | 'vertical') => void
   close: () => void
   find: () => void
+  /** Whether that terminal can be searched: if not, the key stays the browser's. */
+  canFind: () => boolean
   step: (delta: 1 | -1) => void
 }
 
@@ -42,7 +44,10 @@ export function terminalCommands(verbs: () => TerminalVerbs, enabled: () => bool
       TERMINAL_KEYS.close,
       () => verbs().close(),
     ),
-    command('terminal-find', 'Find in the terminal', ['search', 'scrollback'], TERMINAL_KEYS.find, () => verbs().find()),
+    {
+      ...command('terminal-find', 'Find in the terminal', ['search', 'scrollback'], TERMINAL_KEYS.find, () => verbs().find()),
+      enabled: () => enabled() && verbs().canFind(),
+    },
     command('terminal-next', 'Next terminal', ['tab', 'switch'], TERMINAL_KEYS.next, () => verbs().step(1)),
     command('terminal-previous', 'Previous terminal', ['tab', 'switch'], TERMINAL_KEYS.previous, () => verbs().step(-1)),
   ]

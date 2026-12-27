@@ -11,7 +11,7 @@ import { isTerminalPageKey } from '../terminal-keys'
 
 afterEach(() => vi.unstubAllGlobals())
 
-const verbs = () => ({ create: vi.fn(), split: vi.fn(), close: vi.fn(), find: vi.fn(), step: vi.fn() })
+const verbs = () => ({ create: vi.fn(), split: vi.fn(), close: vi.fn(), find: vi.fn(), canFind: vi.fn(() => true), step: vi.fn() })
 
 describe('the terminal keys', () => {
   it('act on the verbs of the moment, not on those they were registered with', () => {
@@ -92,6 +92,8 @@ describe('the terminal keys', () => {
     expect(press('BracketLeft', 'ctrl alt')).toBe(true)
     expect(press('KeyD', 'meta', true)).toBe(true)
     expect(press('KeyJ', 'meta', true)).toBe(true)
+    expect(press('KeyF', 'meta', true)).toBe(true)
+    expect(press('KeyF', 'ctrl shift')).toBe(true)
     // Dvorak types a Q where X is.
     const held = { metaKey: false, ctrlKey: false, altKey: true, shiftKey: true }
     expect(isTerminalPageKey({ key: 'Q', code: 'KeyX', ...held }, false)).toBe(false)
@@ -105,5 +107,18 @@ describe('the terminal keys', () => {
       ['KeyA', ''],
     ])
       expect(press(code, held), code).toBe(false)
+  })
+
+  it('leave find to the browser where the terminal cannot be searched', () => {
+    const at = { ...verbs(), canFind: vi.fn(() => false) }
+    const commands = terminalCommands(
+      () => at,
+      () => true,
+    )
+    const enabled = (id: string) => commands.find((command) => command.id === id)?.enabled?.()
+    expect(enabled('terminal-find')).toBe(false)
+    expect(enabled('terminal-new')).toBe(true)
+    at.canFind.mockReturnValue(true)
+    expect(enabled('terminal-find')).toBe(true)
   })
 })

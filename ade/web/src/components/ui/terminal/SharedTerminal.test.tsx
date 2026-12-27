@@ -73,6 +73,10 @@ interface FakeSurface {
   setTheme: ReturnType<typeof vi.fn>
   setFont: ReturnType<typeof vi.fn>
   resetAndWrite: ReturnType<typeof vi.fn>
+  findMatches: ReturnType<typeof vi.fn>
+  revealMatch: ReturnType<typeof vi.fn>
+  clearSelection: ReturnType<typeof vi.fn>
+  clearFindCache: ReturnType<typeof vi.fn>
   scrollToBottom: ReturnType<typeof vi.fn>
   isAtBottom: ReturnType<typeof vi.fn>
   getSelection: ReturnType<typeof vi.fn>
@@ -105,6 +109,10 @@ beforeEach(() => {
         setTheme: vi.fn(),
         setFont: vi.fn(async () => {}),
         resetAndWrite: vi.fn(),
+        findMatches: vi.fn(() => []),
+        revealMatch: vi.fn(),
+        clearSelection: vi.fn(),
+        clearFindCache: vi.fn(),
         scrollToBottom: vi.fn(),
         isAtBottom: vi.fn(() => true),
         getSelection: vi.fn(() => ''),
@@ -462,12 +470,28 @@ describe('SharedTerminal', () => {
     expect(changed).toHaveBeenCalledOnce()
   })
 
-  it('searches with the engine, and says when it cannot', async () => {
+  it('searches with the engine', async () => {
+    const terminal = mount()
+    expect(terminal.canFind()).toBe(false)
+    await surfaces[0].ready()
+    expect(terminal.canFind()).toBe(true)
+    surfaces[0].findMatches.mockReturnValue([{ row: 3, index: 0 }])
+    expect(terminal.find('error', 'newest')).toEqual({ index: 0, total: 1 })
+    expect(surfaces[0].revealMatch).toHaveBeenCalledWith(
+      { row: 3, index: 0 },
+      'error',
+    )
+    terminal.endFind()
+    expect(surfaces[0].clearSelection).toHaveBeenCalledOnce()
+  })
+
+  it('says where it cannot search', async () => {
     const terminal = mount()
     expect(terminal.find('error', 'newest')).toBeNull()
     await surfaces[0].fail(new Error('no WebAssembly'))
     await settle()
     expect(terminal.find('error', 'newest')).toBeNull()
+    expect(terminal.canFind()).toBe(false)
     expect(() => terminal.endFind()).not.toThrow()
   })
 

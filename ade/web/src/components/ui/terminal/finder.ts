@@ -13,6 +13,7 @@ export interface TerminalFindResult {
 interface FindSurface {
   findMatches(query: string): readonly TerminalFindMatch[]
   revealMatch(match: TerminalFindMatch, query: string): void
+  getSelection(): string
   clearSelection(): void
   clearFindCache(): void
 }
@@ -31,12 +32,17 @@ export function createFinder(surface: FindSurface): {
   end: () => void
 } {
   let shown: TerminalFindMatch | null = null
+  let marked = ''
+  // Not what the person has marked since, to copy it.
+  const unmark = () => {
+    if (shown && surface.getSelection() === marked) surface.clearSelection()
+    shown = null
+  }
   return {
     find(query, step) {
       const matches = surface.findMatches(query)
       if (matches.length === 0) {
-        if (shown) surface.clearSelection()
-        shown = null
+        unmark()
         return { index: -1, total: 0 }
       }
       let index = matches.length - 1
@@ -51,13 +57,13 @@ export function createFinder(surface: FindSurface): {
       }
       shown = matches[index]
       surface.revealMatch(shown, query)
+      marked = surface.getSelection()
       return { index, total: matches.length }
     },
     end() {
       surface.clearFindCache()
       // A match left selected would turn the next Ctrl+C into a copy.
-      if (shown) surface.clearSelection()
-      shown = null
+      unmark()
     },
   }
 }

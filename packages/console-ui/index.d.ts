@@ -2067,8 +2067,10 @@ export interface SharedTerminalHandle {
     query: string,
     step: 'newest' | 'next' | 'previous',
   ): { index: number; total: number } | null
-  /** Ends the search: nothing stays marked. */
+  /** Ends the search: the match is no longer marked. */
   endFind?(): void
+  /** Whether `find` can search now. */
+  canFind?(): boolean
   /** Ends the terminal for good; unmounting does the same. */
   dispose(): void
   /** Bytes for the PTY (typed input and the terminal's own query answers);

@@ -24,7 +24,7 @@ export interface TerminalBackend {
   getSelection(): string
   /** Searches the scrollback and the screen; absent where the engine can't. */
   find?(query: string, step: TerminalFindStep): TerminalFindResult
-  /** Ends the search: nothing stays marked. */
+  /** Ends the search: the match is no longer marked. */
   endFind?(): void
   /** Ends the backend for good. */
   dispose(): void

@@ -46,7 +46,8 @@ export function TerminalFindBar({
   }
   // Captured: the field's own Escape only empties it.
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.nativeEvent.isComposing) return
+    // Safari ends a composition before the Enter that confirms it: code 229.
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
@@ -60,7 +61,7 @@ export function TerminalFindBar({
   }
   const none = !result || result.total === 0
   return (
-    <search className="shui-terminal-find" onKeyDownCapture={onKeyDown}>
+    <search className="shui-terminal-find" aria-label="Find in the terminal" onKeyDownCapture={onKeyDown}>
       <SearchField
         ref={inputRef}
         value={query}
@@ -71,7 +72,7 @@ export function TerminalFindBar({
         spellCheck={false}
         autoComplete="off"
       />
-      <span className="shui-terminal-find-count" aria-live="polite" data-none={none || undefined}>
+      <span className="shui-terminal-find-count" aria-live="polite" data-none={(query !== '' && none) || undefined}>
         {findCount(query, result)}
       </span>
       <IconButton size="xs" label="Previous match" disabled={none} onClick={() => step(false)}>

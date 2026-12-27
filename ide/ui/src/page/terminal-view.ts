@@ -22,6 +22,7 @@ export interface TerminalView {
   /** Absent where this terminal can't be searched. */
   find?: SharedTerminalHandle['find']
   endFind?: () => void
+  canFind?: () => boolean
 }
 
 const TEXT_FIELD = 'input, textarea, [contenteditable="true"]'
@@ -126,6 +127,7 @@ export function createSharedView(options: SharedViewOptions): {
       setFontSize: render,
       find: next.find ? (query, step) => next.find?.(query, step) ?? null : undefined,
       endFind: () => next.endFind?.(),
+      canFind: () => next.canFind?.() ?? false,
     })
   }
 

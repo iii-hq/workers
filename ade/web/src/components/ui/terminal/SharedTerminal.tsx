@@ -119,8 +119,10 @@ export interface SharedTerminalHandle {
    * where it can't search: before the engine is there, and in the xterm fallback.
    */
   find(query: string, step: TerminalFindStep): TerminalFindResult | null
-  /** Ends the search: nothing stays marked. */
+  /** Ends the search: the match is no longer marked. */
   endFind(): void
+  /** Whether `find` can search now. */
+  canFind(): boolean
   /** Ends the terminal for good; unmounting does the same. */
   dispose(): void
   /**
@@ -286,6 +288,9 @@ export function SharedTerminal({
           giveUpRef.current?.(error)
           return null
         }
+      },
+      canFind() {
+        return backendRef.current?.find !== undefined
       },
       endFind() {
         try {

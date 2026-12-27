@@ -4,11 +4,16 @@ import { createFinder } from './finder'
 const at = (row: number, index = 0) => ({ row, index })
 
 function searching(matches: ReturnType<typeof at>[]) {
-  const state = { matches }
+  const state = { matches, selection: '' }
   const surface = {
     findMatches: vi.fn(() => state.matches),
-    revealMatch: vi.fn(),
-    clearSelection: vi.fn(),
+    revealMatch: vi.fn((_match: object, query: string) => {
+      state.selection = query
+    }),
+    getSelection: () => state.selection,
+    clearSelection: vi.fn(() => {
+      state.selection = ''
+    }),
     clearFindCache: vi.fn(),
   }
   return { state, surface, finder: createFinder(surface) }
@@ -50,5 +55,14 @@ describe('finding in the terminal', () => {
     finder.end()
     expect(surface.clearSelection).toHaveBeenCalledTimes(2)
     expect(surface.clearFindCache).toHaveBeenCalled()
+  })
+
+  it('keeps what the person has marked since', () => {
+    const { state, surface, finder } = searching([at(1)])
+    finder.find('error', 'newest')
+    state.selection = 'at main.ts:3'
+    finder.end()
+    expect(surface.clearSelection).not.toHaveBeenCalled()
+    expect(state.selection).toBe('at main.ts:3')
   })
 })
