@@ -892,19 +892,19 @@ pub(crate) async fn copy_session(
     let forked = match forked {
         Ok(forked) => forked,
         Err(error) => {
-            let code = match &error {
-                iii_sdk::Error::Remote { code, .. } => code.as_str(),
-                _ => "",
-            };
+            // The worker's own code is in the text.
+            let error = error.to_string();
+            let gone = ["session/entry_not_found", "session/not_found"];
+            let gone = gone.iter().any(|code| error.contains(code));
             // After any other error the copy may still come.
-            let noted = match code.starts_with("session/") {
+            let noted = match gone || error.contains("session/invalid_request") {
                 true => delete_session_tree::release(deps, &id).await,
                 false => delete_session_tree::give_up(deps, &id).await,
             };
             if let Err(error) = noted {
                 tracing::warn!(session_id = id, %error, "could not note that no copy was made");
             }
-            return Err(match code.contains("not_found") {
+            return Err(match gone {
                 true => not_found(&format!("entry {entry_id} of session {from}")),
                 false => HarnessError::Dependency(format!("session::fork: {error}")),
             });

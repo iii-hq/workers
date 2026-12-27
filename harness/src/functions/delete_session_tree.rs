@@ -1255,6 +1255,7 @@ mod tests {
             name: "Research".into(),
             planned: true,
             notified: false,
+            given_up: false,
         };
         let text = notification(&op);
         for required in [

@@ -161,9 +161,11 @@ impl Data {
                 let entry = p["entry_id"].as_str().unwrap_or_default();
                 let source = self.entries.get(&sid).cloned().unwrap_or_default();
                 let Some(at) = source.iter().position(|e| e["entry_id"] == entry) else {
+                    // As the SDK sends a worker's error.
+                    let gone = format!("entry {entry} does not exist in session {sid}");
                     return Err((
-                        "session/entry_not_found".into(),
-                        format!("entry {entry} does not exist in session {sid}"),
+                        "invocation_failed".into(),
+                        format!("handler error: session/entry_not_found: {gone}"),
                     ));
                 };
                 self.forks += 1;
