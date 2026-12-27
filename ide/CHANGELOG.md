@@ -4,6 +4,37 @@
 
 ### Added
 
+- **The harness can ask which commands of a chat still run.**
+  `shell::list-session-jobs {session_ids}`, internal like
+  `shell::kill-session-jobs`, names the running background jobs of these chats:
+  program, start and process group, never the command line. `shell::stop-job {job_id}`, internal
+  too, is a person's Stop on one of them: `shell::kill`, and the job says
+  `stopped_by: "person"`.
+- **Running servers, by chat.** `shell::servers::list` says which programs
+  listen on a port, on which address, in which folder and from which chat they
+  were started, also when the command that started them has ended;
+  `shell::servers::on-changed` brings it live, without naming any chat. No
+  request is sent to any port, no argument is shown, and nothing is read while
+  nobody asks or observes. The answer names the `localhost` the ports are on, for
+  a worker that may run elsewhere.
+  `shell::servers::stop {id, asked?}` is the person's click and ends one server
+  with what it started, never iii, a terminal or an agent that iii started; of
+  agents started by hand it knows Claude Code, Codex, OpenCode and Gemini CLI by
+  their names (`also_ends` has the ports of others that end with it). It is
+  `stopped` once its process group is empty, also of one it started in its place
+  when it was asked to end;
+  `shell::servers::stop-own {id}` is an agent's, for its own chat's servers
+  only, and refused when a program of another chat or of none would end with
+  one. Linux and macOS.
+- **A job says when a person stopped it.** `shell::status` and
+  `shell::on-job-finished` have `stopped_by: "person"` then, so that an agent
+  doesn't take it for a crash and start it again.
+- **A command carries the chat it was started from.** `shell::exec`,
+  `shell::exec_bg` and a project's scripts set `III_STARTED_FROM_SESSION` to the
+  iii session id of their chat, and everything they start inherits it: a server
+  that outlives the command can still be shown with its chat. The worker alone
+  sets it; a call's `env` that names it is refused (`S210`), and one the worker
+  inherited itself is taken out, as is an `III_SESSION_ID`.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

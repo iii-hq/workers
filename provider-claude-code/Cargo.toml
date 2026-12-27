@@ -36,6 +36,7 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 # Linux and macOS only (Unix sockets, PTYs); elsewhere the worker is the
 # provider alone.
 [target.'cfg(unix)'.dependencies]
+iii-processes = { path = "../crates/processes" }
 serde_yaml_ng = "0.10"
 anyhow = "1"
 base64 = "0.22"

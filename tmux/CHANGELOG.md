@@ -64,6 +64,13 @@
   the apps do, and "built-in account" for `default`. Fields, ids and logs stay, and so does the
   `move_error` of a pinned pane that went along with a switch, whose words the apps look for.
 
+### Fixed
+
+- On Linux a port is shown for the program that holds it now. When the one that opened it had
+  handed it to another and closed its own, the first one stayed there for as long as it ran.
+  A port whose program couldn't be read is looked at again once a minute.
+- On macOS a long list of ports or open files is read whole. It was given up after 5 seconds.
+
 ## 0.5.0
 
 ### Fixed

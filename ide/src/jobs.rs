@@ -1,12 +1,13 @@
+use iii_processes::start_token;
 use once_cell::sync::Lazy;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::process::Child;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard, mpsc, oneshot};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -15,6 +16,14 @@ pub enum JobStatus {
     Finished,
     Killed,
     Failed,
+}
+
+/// Who had a job stopped, where that says more than its status does.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StoppedBy {
+    /// A person, in the console (`shell::servers::stop`).
+    Person,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -29,6 +38,10 @@ pub struct JobRecord {
     pub stderr: String,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
+    /// Set when a person stopped it, so that it isn't taken for a crash and
+    /// started again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<StoppedBy>,
 }
 
 pub struct JobHandle {
@@ -69,6 +82,57 @@ impl Jobs {
 
 pub static JOBS: Lazy<Jobs> = Lazy::new(Jobs::new);
 
+/// How the rest of the worker asks a job's drain task to end its process.
+#[derive(Debug)]
+pub struct JobSignals {
+    /// End it at once (SIGKILL).
+    pub kill: tokio::sync::Notify,
+    /// Ask it to end (SIGTERM). [`request_end`] sends it.
+    end: mpsc::UnboundedSender<EndRequest>,
+    /// It was sent a signal because somebody asked it to end.
+    pub asked_to_end: AtomicBool,
+    /// It was a person who asked.
+    pub by_person: AtomicBool,
+    /// Tells the job's process from a later one with its number
+    /// (`iii_processes::start_token`).
+    start: Option<u64>,
+}
+
+impl JobSignals {
+    /// Said by whoever sent the signal, and before the job's record is finished:
+    /// one that ended by itself was stopped by nobody.
+    pub fn was_asked_to_end(&self, by_person: bool) {
+        self.by_person.store(by_person, Ordering::Relaxed);
+        self.asked_to_end.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether `pid`, which the job's process got, still stands for the job: it is
+    /// that process, or nobody has the number. Then the group may still have what
+    /// the process left behind, since no other one gets the number before the group
+    /// is empty. Without a start to compare, the number alone counts.
+    fn still_has(&self, pid: u32) -> bool {
+        still_stands_for(self.start, start_token(pid))
+    }
+}
+
+/// [`JobSignals::still_has`], for a job's process that started at `start` when the
+/// one that has its number started at `now`.
+pub fn still_stands_for(start: Option<u64>, now: Option<u64>) -> bool {
+    match (start, now) {
+        (Some(its), Some(now)) => its == now,
+        _ => true,
+    }
+}
+
+#[derive(Debug)]
+pub struct EndRequest {
+    /// A person asks.
+    pub by_person: bool,
+    /// Answered by the drain task once it has sent the signal. Dropped unanswered
+    /// when the command had ended: then the task has no process left to signal.
+    pub sent: oneshot::Sender<()>,
+}
+
 /// Per-job kill-signal channels for live host background jobs, keyed by job id.
 ///
 /// The detached drain task is the ONLY code that signals a host child, and it
@@ -80,25 +144,38 @@ pub static JOBS: Lazy<Jobs> = Lazy::new(Jobs::new);
 /// A `std::sync::Mutex` (not the tokio one) because every access is a short,
 /// non-async map operation; it is never held across an `.await`. Registered when
 /// a host bg job spawns and removed when its drain task finalizes.
-static KILL_SIGNALS: Lazy<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Notify>>>> =
+static KILL_SIGNALS: Lazy<std::sync::Mutex<HashMap<String, Arc<JobSignals>>>> =
     Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Register (or replace) a host bg job's kill-signal channel and return it for
-/// the drain task to await. Called once at spawn, before the drain task starts.
-pub fn register_kill_signal(id: &str) -> Arc<tokio::sync::Notify> {
-    let notify = Arc::new(tokio::sync::Notify::new());
+/// the drain task to await, with the requests to end it. The task drops those as
+/// soon as the command has ended. Called once at spawn, before the drain task
+/// starts, with the `start_token` of the job's process: it can't have been reaped
+/// yet, so the number is still its own.
+pub fn register_kill_signal(
+    id: &str,
+    start: Option<u64>,
+) -> (Arc<JobSignals>, mpsc::UnboundedReceiver<EndRequest>) {
+    let (end, end_requests) = mpsc::unbounded_channel();
+    let signals = Arc::new(JobSignals {
+        kill: tokio::sync::Notify::new(),
+        end,
+        asked_to_end: AtomicBool::new(false),
+        by_person: AtomicBool::new(false),
+        start,
+    });
     KILL_SIGNALS
         .lock()
         .expect("kill-signal map poisoned")
-        .insert(id.to_string(), notify.clone());
-    notify
+        .insert(id.to_string(), signals.clone());
+    (signals, end_requests)
 }
 
 /// Look up a live host bg job's kill-signal channel. `shell::kill` and the
-/// shutdown sweep call this and `notify_one()` the result to request termination.
+/// shutdown sweep call this and `notify_one()` its `kill` to request termination.
 /// Returns `None` once the drain task has finalized and unregistered (the job is
 /// already terminal, so there is nothing to kill).
-pub fn kill_signal_for(id: &str) -> Option<Arc<tokio::sync::Notify>> {
+pub fn kill_signal_for(id: &str) -> Option<Arc<JobSignals>> {
     KILL_SIGNALS
         .lock()
         .expect("kill-signal map poisoned")
@@ -166,6 +243,40 @@ pub static HOST_SWEEP_TEST_GUARD: Lazy<tokio::sync::Mutex<()>> =
 #[cfg(test)]
 pub static GAUGE_TEST_GUARD: Lazy<tokio::sync::Mutex<()>> =
     Lazy::new(|| tokio::sync::Mutex::new(()));
+
+/// The chat of a project's script, which its job's ID names:
+/// `project-script:<chat>:<script>:<name>:<run>`. The README has the format
+/// ("The job of a project's script"), `tests/golden/script-job-ids.json` the cases
+/// for whoever builds or reads one. `None` for any other job and for an ID that
+/// isn't quite of that form: a guess could be another chat.
+pub fn script_chat(job_id: &str) -> Option<String> {
+    let parts: Vec<&str> = job_id.split(':').collect();
+    let ["project-script", chat, script, name, run] = parts.as_slice() else {
+        return None;
+    };
+    for part in [script, name, run] {
+        percent_decoded(part)?;
+    }
+    percent_decoded(chat).filter(|chat| !chat.is_empty() && !chat.contains(char::is_control))
+}
+
+/// As JavaScript's `decodeURIComponent`: `None` for a broken escape, and for what
+/// isn't UTF-8.
+fn percent_decoded(part: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(part.len());
+    let mut rest = part.as_bytes();
+    while let Some((byte, after)) = rest.split_first() {
+        rest = after;
+        if *byte != b'%' {
+            bytes.push(*byte);
+            continue;
+        }
+        let digit = |at: usize| (*after.get(at)? as char).to_digit(16);
+        bytes.push((digit(0)? * 16 + digit(1)?) as u8);
+        rest = &after[2..];
+    }
+    String::from_utf8(bytes).ok()
+}
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -310,20 +421,148 @@ pub async fn list_all() -> Vec<JobRecord> {
     out
 }
 
-/// Ids of the running jobs owned by any of `session_ids`.
-pub async fn running_owned_by(session_ids: &[String]) -> Vec<String> {
+/// A running job that a harness session started.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct OwnedJob {
+    pub job_id: String,
+    pub session_id: String,
+    /// The program's name, never its arguments: they can hold a password.
+    pub program: String,
+    pub started_at_ms: u64,
+    /// Names its process group as `shell::servers::list` does: what it started in
+    /// another group doesn't end with it. Absent once its command has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+}
+
+/// The running jobs owned by any of `session_ids`.
+pub async fn running_owned_by(session_ids: &[String]) -> Vec<OwnedJob> {
+    let mut out = Vec::new();
+    for (job_id, handle) in snapshot().await {
+        let h = handle.lock().await;
+        if h.record.status == JobStatus::Running
+            && let Some(owner) = &h.owner_session_id
+            && session_ids.contains(owner)
+        {
+            out.push(OwnedJob {
+                job_id,
+                session_id: owner.clone(),
+                program: program(&h.record.argv),
+                started_at_ms: h.record.started_at_ms,
+                group: h.host_pid.and_then(iii_processes::group_key),
+            });
+        }
+    }
+    out
+}
+
+/// What `argv` runs, to call it by. For a shell with a script, the script's first
+/// program: `sh -c 'cd web && PORT=1 npm run dev'` is `npm`. Quotes and substitutions
+/// are not read: a part of what they hold could pass for the program.
+fn program(argv: &[String]) -> String {
+    let file = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
+    let plain = |text: &str| {
+        text.chars()
+            .all(|c| c.is_ascii_alphanumeric() || " ._-/+~=".contains(c))
+    };
+    let own = argv.first().map(|path| file(path)).unwrap_or_default();
+    let is_shell = matches!(&*own, "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish");
+    // Only what follows `-c`, `-lc` and the like is a script. After any other
+    // argument the rest is not looked at.
+    let mut args = argv.iter().skip(1);
+    let flags = args
+        .by_ref()
+        .find(|arg| !arg.starts_with('-') || (!arg.starts_with("--") && arg.contains('c')));
+    let script = flags.filter(|arg| is_shell && arg.starts_with('-'));
+    let Some(script) = script.and_then(|_| args.next()) else {
+        return own;
+    };
+    for command in script.split(['&', ';', '|', '\n']) {
+        // `PORT=1`, but not `/work/release=prod/serve`: that is the program.
+        let is_name = |name: &str| {
+            !name.starts_with(|c: char| c.is_ascii_digit())
+                && !name.is_empty()
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        let assigns = |word: &str| {
+            let name = word.split_once('=').map(|(name, _)| name);
+            name.is_some_and(is_name) && plain(word)
+        };
+        let Some(word) = command.split_whitespace().find(|word| !assigns(word)) else {
+            continue;
+        };
+        if word == "cd" && plain(command) {
+            continue;
+        }
+        return if plain(word) { file(word) } else { own };
+    }
+    own
+}
+
+/// A running job that got a process on this host.
+#[derive(Debug)]
+pub struct HostJob {
+    /// It leads, or led, a session and a group of its own. By now the number can be
+    /// another process's, while the job's output is still collected: compare the
+    /// start ([`still_stands_for`]).
+    pub pid: u32,
+    /// `iii_processes::start_token` of its process, if that could be read.
+    pub start: Option<u64>,
+    pub id: String,
+    pub owner_session_id: Option<String>,
+}
+
+/// The running jobs that got a process on this host.
+pub async fn running_on_host() -> Vec<HostJob> {
     let mut out = Vec::new();
     for (id, handle) in snapshot().await {
         let h = handle.lock().await;
         if h.record.status == JobStatus::Running
-            && h.owner_session_id
-                .as_ref()
-                .is_some_and(|owner| session_ids.contains(owner))
+            && let Some(pid) = h.host_pid
         {
-            out.push(id);
+            out.push(HostJob {
+                pid,
+                start: kill_signal_for(&id).and_then(|signals| signals.start),
+                id,
+                owner_session_id: h.owner_session_id.clone(),
+            });
         }
     }
     out
+}
+
+/// Asks job `id`, when its process leads group `group`, to end by itself. Its
+/// record then says `killed`, by a person if `by_person`. `true`: its drain task
+/// has sent the signal. `false`: nobody has, and the record says nothing of it,
+/// because no such job runs, or because its command has ended and only what it
+/// started runs on in the group ([`unfinished`]).
+pub async fn request_end(id: &str, group: u32, by_person: bool) -> bool {
+    // The drain task may need the job's lock before it can answer.
+    let Some(signals) = unfinished(id, group).await.map(|job| job.signals) else {
+        return false;
+    };
+    let (sent, answer) = oneshot::channel();
+    signals.end.send(EndRequest { by_person, sent }).is_ok() && answer.await.is_ok()
+}
+
+/// A job whose record isn't finished, and can't be while this is held.
+pub struct Unfinished {
+    pub signals: Arc<JobSignals>,
+    _held: OwnedMutexGuard<JobHandle>,
+}
+
+/// Job `id`, when its process leads or led group `group`, the group is still that
+/// one and the job's record isn't finished. For who signals the group itself, to say so in the record.
+pub async fn unfinished(id: &str, group: u32) -> Option<Unfinished> {
+    let held = get(id).await?.lock_owned().await;
+    if held.record.status != JobStatus::Running || held.host_pid != Some(group) {
+        return None;
+    }
+    let signals = kill_signal_for(id).filter(|signals| signals.still_has(group))?;
+    Some(Unfinished {
+        signals,
+        _held: held,
+    })
 }
 
 /// Best-effort terminate every still-running host-backed job. Called on shutdown
@@ -347,8 +586,8 @@ pub async fn kill_running_host_jobs() -> usize {
         let h = handle.lock().await;
         let is_running_host = h.record.status == JobStatus::Running && h.host_pid.is_some();
         drop(h);
-        if is_running_host && let Some(notify) = kill_signal_for(id) {
-            notify.notify_one();
+        if is_running_host && let Some(signals) = kill_signal_for(id) {
+            signals.kill.notify_one();
             requested.push(id.clone());
             tracing::info!(job_id = %id, "requested shutdown kill of running host job");
         }
@@ -393,6 +632,100 @@ pub async fn running_count() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scripts_job_names_its_chat() {
+        let cases = include_str!("../tests/golden/script-job-ids.json");
+        let cases: serde_json::Value = serde_json::from_str(cases).unwrap();
+        let of = |key: &str| cases[key].as_array().unwrap().clone();
+        assert!(!of("built").is_empty() && !of("read").is_empty());
+        for case in of("built").into_iter().chain(of("read")) {
+            let chat = script_chat(case["id"].as_str().unwrap());
+            assert_eq!(chat.as_deref(), case["chat"].as_str(), "{case}");
+            assert!(chat.is_some(), "{case}");
+        }
+        assert!(!of("refused").is_empty());
+        for id in of("refused") {
+            assert_eq!(script_chat(id.as_str().unwrap()), None, "{id}");
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_number_stands_for_the_job_unless_another_process_is_known_to_have_it() {
+        let me = std::process::id();
+        let start = start_token(me);
+        let still_has = |start, pid| {
+            let id = format!("still-has-{}", uuid::Uuid::new_v4());
+            let (signals, _) = register_kill_signal(&id, start);
+            unregister_kill_signal(&id);
+            signals.still_has(pid)
+        };
+        assert!(still_has(start, me));
+        assert!(!still_has(start.map(|start| start - 1), me));
+        assert!(still_has(None, me), "its start couldn't be read");
+        assert!(still_has(start, u32::MAX), "nobody has the number");
+    }
+
+    // Prevents: a password on the command line shown to every client of the list.
+    #[test]
+    fn a_program_is_named_without_its_arguments() {
+        let cases: [(&[&str], &str); 15] = [
+            (&["/usr/bin/npm", "run", "dev", "--token=s3cret"], "npm"),
+            (&["sh", "-c", "cd web && TOKEN=s3cret npm run dev"], "npm"),
+            (
+                &["/bin/bash", "-lc", "./scripts/serve.sh s3cret"],
+                "serve.sh",
+            ),
+            (&["zsh", "-c", "TOKEN=s3cret"], "zsh"),
+            (&["sh", "-c", "/work/release=prod/serve s3cret"], "serve"),
+            (&["sh", "-c", "TOKEN='my s3cret here' npm run dev"], "sh"),
+            (&["sh", "-c", "TOKEN=$(read s3cret here) npm run dev"], "sh"),
+            (&["sh", "-c", "cd 'a; s3cret b' && npm run dev"], "cd"),
+            (&["bash", "build.sh"], "bash"),
+            (&["bash", "-l", "--noprofile", "-c", "npm run dev"], "npm"),
+            (&["bash", "-o", "pipefail", "-c", "s3cret"], "bash"),
+            (&["./deploy.sh", "--token", "s3cret"], "deploy.sh"),
+            (&["./deploy.sh", "-c", "s3cret"], "deploy.sh"),
+            (&["ssh", "-c", "s3cret", "host"], "ssh"),
+            (&[], ""),
+        ];
+        for (argv, name) in cases {
+            let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
+            assert_eq!(program(&argv), name, "{argv:?}");
+        }
+    }
+
+    // Prevents: another chat's command listed, or one that has ended.
+    #[tokio::test]
+    async fn only_the_running_jobs_of_these_sessions_are_named() {
+        let _gate = GAUGE_TEST_GUARD.lock().await;
+        let mine = format!("s-{}", uuid::Uuid::new_v4());
+        let mut ids = Vec::new();
+        for (owner, status) in [
+            (Some(mine.clone()), JobStatus::Running),
+            (Some(mine.clone()), JobStatus::Finished),
+            (Some("another".into()), JobStatus::Running),
+            (None, JobStatus::Running),
+        ] {
+            let id = format!("owned-{}", uuid::Uuid::new_v4());
+            let mut handle = make_handle(&id, status);
+            handle.owner_session_id = owner;
+            assert!(try_reserve_and_insert(handle, usize::MAX).await.is_ok());
+            ids.push(id);
+        }
+
+        let jobs = running_owned_by(std::slice::from_ref(&mine)).await;
+
+        for id in &ids {
+            JOBS.map.lock().await.remove(id);
+        }
+        let named: Vec<_> = jobs
+            .iter()
+            .map(|job| (&job.job_id, &job.session_id))
+            .collect();
+        assert_eq!(named, [(&ids[0], &mine)]);
+    }
 
     #[tokio::test]
     async fn test_insert_and_get() {
@@ -476,6 +809,7 @@ mod tests {
                 stderr: String::new(),
                 stdout_truncated: false,
                 stderr_truncated: false,
+                stopped_by: None,
             },
             child: None,
             host_pid: None,
