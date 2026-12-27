@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -29,28 +31,32 @@ const chat = (id: string, extra: Partial<Conversation> = {}): Conversation => ({
 const three = [chat('one'), chat('two'), chat('three')]
 const failed = { status: 'error', statusReason: 'boom' } as const
 
-const html = (
+const list = (
   conversations: Conversation[],
   props: Partial<Parameters<typeof ConversationSidebar>[0]> = {},
-) =>
-  renderToStaticMarkup(
-    <TooltipProvider>
-      <ConversationSidebar
-        conversations={conversations}
-        activeId={null}
-        onSelect={vi.fn()}
-        onRename={vi.fn()}
-        onRemove={vi.fn()}
-        chatProjects={[project('acme')]}
-        {...props}
-      />
-    </TooltipProvider>,
-  )
+) => (
+  <TooltipProvider>
+    <ConversationSidebar
+      conversations={conversations}
+      activeId={null}
+      onSelect={vi.fn()}
+      onRename={vi.fn()}
+      onRemove={vi.fn()}
+      chatProjects={[project('acme')]}
+      {...props}
+    />
+  </TooltipProvider>
+)
+const html = (...of: Parameters<typeof list>) =>
+  renderToStaticMarkup(list(...of))
 
 /** What the headings and "N more" say, in the list's order. */
 function said(...of: Parameters<typeof html>) {
   const box = document.createElement('div')
   box.innerHTML = html(...of)
+  return saidIn(box)
+}
+function saidIn(box: HTMLElement) {
   return [...box.querySelectorAll('[data-heading-status]')].map((status) => [
     status.closest('button, [role="button"]')?.textContent,
     status.textContent,
@@ -59,7 +65,10 @@ function said(...of: Parameters<typeof html>) {
 const fold = (...keys: string[]) =>
   localStorage.setItem('iii-chat-groups-collapsed', JSON.stringify(keys))
 
-afterEach(() => localStorage.clear())
+afterEach(() => {
+  localStorage.clear()
+  vi.unstubAllGlobals()
+})
 
 describe('a folded heading', () => {
   it('says the most urgent status inside, and nothing when open', () => {
@@ -126,13 +135,23 @@ describe('a folded heading', () => {
       set: async () => null,
       bringBack: async () => [],
     }
+    // Mounted: only then is what this browser keeps read anew.
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const box = document.createElement('div')
+    const show = (conversations: Conversation[]) => {
+      const root = createRoot(box)
+      act(() => root.render(list(conversations, { archive })))
+      const shown = { text: box.textContent, says: saidIn(box) }
+      act(() => root.unmount())
+      return shown
+    }
     // Folded, the section counts it, though only this browser filed the project.
-    expect(html(asks, { archive })).toContain('1 waits for you')
-    expect(said(asks, { archive })).toEqual([])
+    expect(show(asks).text).toContain('1 waits for you')
+    expect(show(asks).says).toEqual([])
     fold('open:archived')
-    expect(said(asks, { archive })).toEqual([['acmeApproval', 'Approval']])
+    expect(show(asks).says).toEqual([['acmeApproval', 'Approval']])
     const works = [chat('a', { status: 'working' })]
-    expect(said(works, { archive })).toEqual([])
+    expect(show(works).says).toEqual([])
   })
 
   it('counts a sub-agent, and no failure that was looked at', () => {
@@ -157,7 +176,11 @@ describe('a folded heading', () => {
     const without = { chatProjects: undefined }
     fold('recent:today', 'project:/work/shop')
     expect(said([here], without)).toEqual([['TodayApproval', 'Approval']])
-    localStorage.setItem('iii-chat-grouping', 'project')
+    localStorage.setItem('iii-chat-grouping-chosen', '1')
+    localStorage.setItem(
+      'iii-chat-list-view',
+      JSON.stringify({ kinds: ['user'], grouping: 'project' }),
+    )
     expect(said([here], without)).toEqual([['shop1Approval', 'Approval']])
   })
 })
