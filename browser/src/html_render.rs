@@ -9,6 +9,7 @@
 
 mod page;
 mod room;
+mod sandbox;
 mod sealed;
 
 use std::sync::{Arc, Mutex};
@@ -20,7 +21,7 @@ use tokio::time::Instant;
 
 use crate::config::WorkerConfig;
 use crate::functions::render_html::{Job, PageError, PageSize};
-use sealed::Sealed;
+use sealed::{Kind, Sealed};
 
 /// Pages drawn at the same time.
 const AT_ONCE: usize = 2;
@@ -126,7 +127,12 @@ impl Renderer {
                 QUEUE.as_secs()
             ));
         };
-        let browser = self.take(config, &turn).await?;
+        let kind = if job.sandboxed {
+            Kind::Sandboxed
+        } else {
+            Kind::Any
+        };
+        let browser = self.take(config, kind, &turn).await?;
         let mut context = None;
         // All of it in the page's time: a browser that waited here for this
         // page may answer nothing any more.
@@ -142,8 +148,10 @@ impl Renderer {
                 job.timeout_ms
             )), true),
         };
+        // One whose page had no sandbox draws no other.
+        let open = matches!(&drawn, Err(why) if why.starts_with("no_sandbox:"));
         let clean = match &context {
-            Some(context) if !spent => browser.forget(context).await,
+            Some(context) if !spent && !open => browser.forget(context).await,
             _ => false,
         };
         if clean {
@@ -165,13 +173,23 @@ impl Renderer {
         Arc::new(turn.expect("the turns are never closed"))
     }
 
-    async fn take(&self, config: &WorkerConfig, turn: &Turn) -> Result<Sealed, String> {
-        let warm = loop {
-            match lock(&self.idle).pop() {
-                Some((browser, _)) if !browser.serves(config) => {}
-                other => break other.map(|(browser, _)| browser),
-            }
+    /// The warm one that fits, or a new one: what drew without a sandbox never
+    /// gets a page that needs one.
+    async fn take(&self, config: &WorkerConfig, kind: Kind, turn: &Turn) -> Result<Sealed, String> {
+        let warm = {
+            let mut idle = lock(&self.idle);
+            let at = idle
+                .iter()
+                .rposition(|(browser, _)| browser.serves(config, kind));
+            at.map(|at| idle.remove(at).0)
         };
+        if warm.is_none() {
+            // Their memory is needed for the one that starts.
+            let others = std::mem::take(&mut *lock(&self.idle));
+            for (browser, _) in others {
+                browser.end().await;
+            }
+        }
         // What a warm one holds is the page's too.
         let held = warm.as_ref().and_then(Sealed::memory).unwrap_or(0);
         room::fits_one((self.free)().map(|free| free + held))?;
@@ -180,7 +198,7 @@ impl Renderer {
                 browser.set_turn(Some(turn.clone()));
                 Ok(browser)
             }
-            None => Sealed::launch(config, turn).await,
+            None => Sealed::launch(config, kind, turn).await,
         }
     }
 

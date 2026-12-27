@@ -291,9 +291,9 @@ pub const RENDER_HTML_DESC: &str = "Draw an HTML document given as text and retu
      another page, so what it shows must be inside it: pictures and fonts as data: addresses, \
      styles in <style>. measure runs a script beside the page's and returns what it found; \
      errors tells what the page's script threw and the addresses it didn't get, or only their \
-     scheme where Chromium tells no more. An error starts with a code: bad_request, too_big, \
-     timeout, too_much_memory, no_memory, crashed, left, measure_failed, busy, stopping, \
-     chromium_missing or failed. The function is not observable; SDK traces may include the document and the picture unless \
+     scheme where Chromium tells no more. app draws an MCP App's view with the call it shows. An \
+     error starts with a code: bad_request, too_big, timeout, too_much_memory, no_memory, \
+     no_sandbox, crashed, left, measure_failed, busy, stopping, chromium_missing or failed. The function is not observable; SDK traces may include the document, an app's call and the picture unless \
      III_DISABLE_TRACE_PAYLOADS=1 is set.";
 pub const HISTORY_LIST_ID: &str = "browser::history::list";
 pub const HISTORY_LIST_DESC: &str = "List the pages this session visited, newest first, for a history panel or address-bar \

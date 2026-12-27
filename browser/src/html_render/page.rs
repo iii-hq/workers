@@ -36,6 +36,18 @@ const NO_PEERS: &str = "delete globalThis.RTCPeerConnection; \
 
 const READY: &str = include_str!("ready.js");
 const SETTLE: &str = include_str!("settle.js");
+/// Stands in for the chat around an MCP App.
+const APP: &str = include_str!("app.js");
+/// Where the page's own world keeps the promise that the app has its result.
+const APP_HAS_IT: &str = "__iiiAppHasItsResult";
+/// How long a loaded app may take to ask for its call. One that never asks is
+/// drawn as it is.
+const APP_PATIENCE: Duration = Duration::from_secs(3);
+const QUIET: &str = include_str!("quiet.js");
+/// An app that has its result is drawn when nothing changed in it for this
+/// long, or once it had the longer time.
+const APP_STILL: Duration = Duration::from_millis(200);
+const APP_DRAWS: Duration = Duration::from_secs(3);
 /// How long a page may still be loading, or its fonts and pictures be on
 /// their way, before it is drawn as it is. All of it is in the document.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -375,6 +387,18 @@ async fn work(
             "Page.addScriptToEvaluateOnNewDocument",
             json!({ "source": NO_PEERS })
         ),
+        async {
+            let Some(app) = &job.app else {
+                return Ok(Value::Null);
+            };
+            // As a string: `{"__proto__": …}` says something else in a script.
+            let source = format!("{}({}, {})", APP.trim_end(), json!(APP_HAS_IT), json!(app));
+            call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({ "source": source }),
+            )
+            .await
+        },
         call(
             "Emulation.setDeviceMetricsOverride",
             json!({
@@ -440,6 +464,29 @@ async fn work(
     run(READY, json!([{ "value": PATIENCE.as_millis() as u64 }]))
         .await?
         .map_err(|why| format!("{REFUSED}{why}"))?;
+    if job.app.is_some() {
+        // The page can break this promise, or hold it for ever. Then it is
+        // drawn as it is.
+        let has_it = call(
+            "Runtime.evaluate",
+            json!({
+                "expression": format!("Promise.resolve(globalThis[{}]).then(() => {{}})", json!(APP_HAS_IT)),
+                "awaitPromise": true,
+            }),
+        );
+        let _ = tokio::time::timeout(APP_PATIENCE, has_it).await;
+        let quiet = json!([
+            { "value": APP_STILL.as_millis() as u64 },
+            { "value": APP_DRAWS.as_millis() as u64 },
+        ]);
+        run(QUIET, quiet)
+            .await?
+            .map_err(|why| format!("{REFUSED}{why}"))?;
+        // What the app drew has pictures and fonts too.
+        run(READY, json!([{ "value": PATIENCE.as_millis() as u64 }]))
+            .await?
+            .map_err(|why| format!("{REFUSED}{why}"))?;
+    }
     if job.wait_ms > 0 {
         tokio::time::sleep(Duration::from_millis(job.wait_ms)).await;
     }
@@ -487,6 +534,11 @@ async fn work(
         height: side("height", job.height),
     };
     let area = job.area(page)?;
+    // The document got a process of its own, later than the launch, when the
+    // browser was looked at: once more, before anybody sees the picture.
+    if job.sandboxed && !browser.is_sandboxed().await.map_err(failed)? {
+        return Err("no_sandbox: the page's process runs without a sandbox".into());
+    }
     let mut shot = json!({
         "format": job.format.as_str(),
         "captureBeyondViewport": true,

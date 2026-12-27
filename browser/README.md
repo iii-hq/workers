@@ -665,6 +665,54 @@ its scripts run, and nothing in it gets out.
   a message carries 64 MiB. Most documents that long are drawn, but not all:
   one unbroken word of 16 MiB takes over the 2 GiB a page has.
 
+**An MCP App.** The page an MCP server sends along with a tool (a `ui://` view)
+draws nothing until the chat around it says which call it shows. `app` says it:
+
+```json
+{
+  "html": "<!DOCTYPE html>…", "width": 760, "height": 600, "full_page": true,
+  "app": {
+    "arguments": { "season": "spring" },
+    "result": { "content": [{ "type": "text", "text": "Three beds" }] }
+  }
+}
+```
+
+- The app hears its tool's `arguments` (`{}` without them), then its `result`,
+  as [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) has it
+  (version 2026-01-26), and the theme `dark` asks for. Up to 4 MiB of JSON.
+- The picture is taken once nothing has changed in the document for 200 ms, 3 s
+  at most after the result. What is drawn in a canvas or inside a shadow root is
+  no change of the document: give such an app time with `wait_ms`. An app that
+  doesn't ask for its call within 3 s is drawn as it is.
+- It has no origin, so nothing it keeps lasts: `localStorage`, `sessionStorage`
+  and cookies are there and empty each time.
+- It is a picture: calling a tool, opening a link or sending a message is
+  answered "not supported" and reaches nobody. Addresses the app wants to load
+  from are refused like any page's, and are in `errors`.
+
+**For a page of somebody you don't know,** `sandboxed` is stricter; with `app`
+it always holds. Such a page is drawn only by a Chromium that runs in its
+sandbox, whichever Chromium that is, because the sandbox is what stands between
+a page that breaks Chromium and the worker's own access.
+
+- The one `browser::chromium::install` downloaded comes first, since its version
+  is known, then up to three Chromes or Chromiums of the machine's own, on `PATH`
+  and in the usual places. The settings' `executable` and `$CHROME` are the tabs'
+  and draw none.
+- On Linux the worker asks the system about Chromium's renderer processes: each
+  has a process namespace of its own, a filter of its own on its system calls,
+  and can gain no rights. It asks when Chromium has started, and again about the
+  page's own process before anybody gets the picture. Elsewhere it goes by the
+  arguments Chromium runs with. macOS and Windows weren't tried.
+- When none that was found has a sandbox, nothing is drawn, and the answer is
+  `no_sandbox`. On Ubuntu 23.10 and later that is so with only the downloaded
+  one: install Chrome or Chromium from the distribution, or allow unprivileged
+  user namespaces (in a container, `CLONE_NEWUSER` in its seccomp profile).
+- Chromium sees nothing of the worker's environment but `PATH`, where temporary
+  files, fonts and, on Windows, the system's folders are, the language and the
+  time zone.
+
 **No way out.** Pages are drawn in a Chromium of their own, not the tabs',
 that has no network: its proxy leads nowhere, it looks no name up, and WebRTC
 has no route. The document comes with the Content-Security-Policy of the iii
@@ -676,8 +724,8 @@ attributes. Downloads, permissions, pop-ups, dialogs, `file:` and links to other
 programs (`mailto:`) are refused. This is Chromium's own doing, not an
 operating-system sandbox. Where the machine lets a downloaded Chromium have no
 sandbox of its own either, it draws without one, as the tabs do: a page that
-broke Chromium itself would have the worker's access there. Put what the page
-shows inside it.
+broke Chromium itself would have the worker's access there, unless the call
+says `sandboxed`. Put what the page shows inside it.
 
 **One page can't hold the others for long.** Two are drawn at a time, each in
 its own Chromium; the others wait their turn. A page has `timeout_ms` from its
@@ -710,8 +758,8 @@ is ended and the others are left to end after it, and a killed worker leaves its
 Chromium running.
 
 A call can take nearly three minutes at worst: 90 s for its turn, 20 s for
-Chromium to start (twice, where it has to start again without its sandbox), 30 s
-for its page and some seconds to end it. So give it a `timeout_ms` on the bus of
+Chromium to start (again where it has to start without its sandbox, or where a
+`sandboxed` call tries the next Chromium), 30 s for its page and some seconds to end it. So give it a `timeout_ms` on the bus of
 180 s. An error starts with a code:
 
 | code | what happened |
@@ -721,6 +769,7 @@ for its page and some seconds to end it. So give it a `timeout_ms` on the bus of
 | `timeout:` | the page wasn't drawn in time |
 | `too_much_memory:` | the page took over 2 GiB, or nearly all that was free |
 | `no_memory:` | less than 768 MiB are free |
+| `no_sandbox:` | `sandboxed` or `app` was asked for, and no Chromium on the machine runs in a sandbox |
 | `crashed:` | Chromium, or the page's process, went |
 | `left:` | the page went to another one (`blob:`, `about:`), which isn't drawn in its place |
 | `measure_failed:` | `measure` threw, and what |
