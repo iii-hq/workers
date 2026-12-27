@@ -1,3 +1,5 @@
+import { isChatStarting } from '@/lib/chat-start'
+import { isMessageHeld } from '@/lib/held-message'
 import { getIiiClient } from '@/lib/iii-client'
 import type { Conversation } from '@/types/chat'
 import { getSession } from './api'
@@ -15,6 +17,7 @@ export interface RemovalPreview {
 function hasLocalContent(conversation: Conversation): boolean {
   return Boolean(
     conversation.started ||
+      isMessageHeld(conversation.id) ||
       conversation.messages.length ||
       conversation.draftText?.trim() ||
       conversation.draftAttachments?.length,
@@ -30,7 +33,8 @@ export async function getRemovalPreview(
     title: conversation.title,
     parentId: conversation.parentId,
     hasChildren: false,
-    hasRunningWork: conversation.status === 'working',
+    hasRunningWork:
+      conversation.status === 'working' || isChatStarting(conversation.id),
     empty: false,
   }
   if (conversation.draft) {

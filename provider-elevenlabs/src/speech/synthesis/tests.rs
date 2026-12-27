@@ -119,6 +119,7 @@ async fn unknown_voice_settings_are_refused_before_any_paid_request() {
             "style",
             "speed",
             "use_speaker_boost",
+            "accent",
         ] {
             assert!(error.contains(accepted), "{error}");
         }
@@ -444,4 +445,161 @@ fn inclusive_speed_limits_apply_only_to_the_winning_setting() {
             assert_eq!(plan.body["voice_settings"]["speed"], limit);
         }
     }
+}
+
+const OWN: &str = "abcdefghijABCDEFGHIJ";
+
+/// What ElevenLabs gets of `asks`, spoken by a voice with `labels`: how often
+/// its country was looked up, and each body.
+async fn told(labels: &str, asks: &[serde_json::Value]) -> (usize, Vec<serde_json::Value>) {
+    let voice = format!(r#"{{"voice_id":"{OWN}","name":"Mira",{labels}}}"#);
+    let (host, log) = server(move |asked| {
+        if asked.path.starts_with("/v1/voices/") {
+            return Reply::from((200, voice.clone()));
+        }
+        (200, "audio/mpeg", &b"audio"[..]).into()
+    })
+    .await;
+    let (http, voices) = (crate::register::http_client(), Voices::default());
+    for ask in asks {
+        let mut ask = ask.clone();
+        ask["voice"] = OWN.into();
+        ask["text"] = "O pedido saiu.".into();
+        let plan = SpeakPlan::new(request(ask)).unwrap();
+        let out = synthesize(&http, &voices, &connection(&host), plan).await;
+        out.expect("spoken");
+    }
+    let seen = log.lock().unwrap();
+    let (looked, spoken): (Vec<_>, Vec<_>) = seen
+        .iter()
+        .partition(|asked| asked.path == format!("/v1/voices/{OWN}"));
+    let body = |asked: &&crate::test_server::Asked| serde_json::from_str(&asked.body).unwrap();
+    (looked.len(), spoken.iter().map(body).collect())
+}
+
+fn from_brazil(model: &str, language: Option<&str>) -> serde_json::Value {
+    let settings = serde_json::json!({ "accent": "pt-BR" });
+    serde_json::json!({ "model": model, "language": language, "voice_settings": settings })
+}
+
+#[tokio::test]
+async fn a_voice_of_no_country_is_told_the_one_asked_for() {
+    const DESIGNED: &str = r#""category":"generated","labels":{"language":"pt"}"#;
+    let models = ["eleven_v3", "eleven_v4", "eleven_v4_turbo"];
+    let asks = models.map(|model| from_brazil(model, Some("pt-BR")));
+    let (looked, told) = told(DESIGNED, &asks).await;
+    for (model, body) in models.iter().zip(&told) {
+        assert_eq!(
+            *body,
+            serde_json::json!({ "model_id": model, "language_code": "pt",
+                "text": "[Brazilian Portuguese accent] O pedido saiu." })
+        );
+    }
+    assert_eq!((looked, told.len()), (1, 3), "one look for each voice");
+}
+
+#[tokio::test]
+async fn nobody_reads_the_country_aloud_nor_pays_for_one_that_was_not_asked() {
+    let mut asks = Vec::new();
+    // Models that would say the words between the brackets.
+    for model in [
+        "eleven_multilingual_v2",
+        "eleven_flash_v2_5",
+        "eleven_turbo_v2_5",
+    ] {
+        asks.push(from_brazil(model, Some("pt-BR")));
+    }
+    // A text in English, and one of which nobody knows the country's words.
+    asks.push(from_brazil("eleven_v3", Some("en")));
+    let nowhere = serde_json::json!({ "accent": "pt-XX" });
+    asks.push(serde_json::json!({ "model": "eleven_v3", "voice_settings": nowhere }));
+    // A region that merely came with the language.
+    asks.push(serde_json::json!({ "model": "eleven_v3", "language": "pt-BR" }));
+    let (looked, told) = told(r#""labels":{"language":"pt"}"#, &asks).await;
+    assert_eq!((looked, told.len()), (0, asks.len()));
+    for body in told {
+        assert_eq!(body["text"], "O pedido saiu.", "{body}");
+        assert!(body.get("voice_settings").is_none(), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn only_a_voice_from_there_is_left_alone() {
+    let from =
+        |locale: &str| format!(r#""verified_languages":[{{"language":"pt","locale":"{locale}"}}]"#);
+    for (labels, left_alone) in [
+        (
+            r#""labels":{"language":"pt","accent":"brazilian"}"#.to_string(),
+            true,
+        ),
+        (
+            r#""labels":{"language":"pt","accent":"european"}"#.to_string(),
+            false,
+        ),
+        (from("pt-BR"), true),
+        (from("pt-PT"), false),
+        (r#""labels":null"#.to_string(), false),
+    ] {
+        let (_, told) = told(&labels, &[from_brazil("eleven_v3", None)]).await;
+        let text = told[0]["text"].as_str().unwrap();
+        assert_eq!(!text.starts_with("[Brazilian"), left_alone, "{labels}");
+    }
+}
+
+#[tokio::test]
+async fn a_voice_that_may_not_be_looked_up_is_told_and_asked_for_once() {
+    let (host, log) = server(|asked| {
+        if asked.path.starts_with("/v1/voices/") {
+            return Reply::from((401, r#"{"detail":{"status":"missing_permissions"}}"#.into()));
+        }
+        (200, "audio/mpeg", &b"audio"[..]).into()
+    })
+    .await;
+    let (http, voices) = (crate::register::http_client(), Voices::default());
+    for _ in 0..3 {
+        let mut ask = from_brazil("eleven_v3", Some("pt"));
+        ask["voice"] = OWN.into();
+        ask["text"] = "Oi".into();
+        let plan = SpeakPlan::new(request(ask)).unwrap();
+        let out = synthesize(&http, &voices, &connection(&host), plan).await;
+        out.expect("spoken all the same");
+    }
+    let seen = log.lock().unwrap();
+    let looked = seen.iter().filter(|a| a.path.starts_with("/v1/voices/"));
+    assert_eq!(looked.count(), 1);
+    let told = seen.iter().filter(|a| a.body.contains("[Brazilian"));
+    assert_eq!(told.count(), 3);
+}
+
+/// Its words, their times and the text are the caller's; the charge is what
+/// ElevenLabs says, tag and all.
+#[tokio::test]
+async fn the_country_is_not_a_word_of_the_text() {
+    let sent = "[Brazilian Portuguese accent] Oi, Mira";
+    let chars: Vec<String> = sent.chars().map(String::from).collect();
+    let n = chars.len();
+    let reply = serde_json::json!({
+        "audio_base64": encode(&[0u8; 3200]),
+        "alignment": {
+            "characters": chars,
+            "character_start_times_seconds": (0..n).map(|i| i as f64 / 10.0).collect::<Vec<_>>(),
+            "character_end_times_seconds": (0..n).map(|i| (i + 1) as f64 / 10.0).collect::<Vec<_>>(),
+        }
+    });
+    let (host, _) = server(move |_| Reply {
+        character_cost: Some("21"),
+        ..(200, reply.to_string()).into()
+    })
+    .await;
+    let mut ask = from_brazil("eleven_v3", Some("pt"));
+    ask["text"] = "Oi, Mira".into();
+    ask["words"] = true.into();
+    let out = run(&host, SpeakPlan::new(request(ask)).unwrap())
+        .await
+        .unwrap();
+    let words = out.words.expect("words");
+    let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+    assert_eq!(texts, ["Oi,", "Mira"]);
+    assert!((words[0].start - 3.0).abs() < 1e-9, "{words:?}");
+    assert_eq!(out.characters_billed, Some(21));
 }

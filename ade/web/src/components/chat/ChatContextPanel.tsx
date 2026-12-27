@@ -255,6 +255,8 @@ interface ChatContextPanelProps {
   onAskAgent?: (text: string, send: boolean) => void
   /** List a dismissed pull request again (`repo#number`). */
   onRestorePullRequest?: (key: string) => void
+  /** Open a new chat that works in this chat's folder, a worktree included. */
+  onNewChatHere?: () => void
   /** Stop listing a pull request in this chat's panel (`repo#number`). */
   onDismissPullRequest?: (key: string) => void
   /** Start (a baseline) or stop (null) auto-fix on a PR (`repo#number`). */
@@ -389,6 +391,7 @@ export function ChatContextPanel({
   active = true,
   onAskAgent,
   onRestorePullRequest,
+  onNewChatHere,
   onDismissPullRequest,
   onAutoFixChange,
   items = null,
@@ -1257,6 +1260,12 @@ export function ChatContextPanel({
                 />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start">
+                {onNewChatHere ? (
+                  <DropdownMenuItem onSelect={onNewChatHere}>
+                    <Plus aria-hidden className="size-4 text-ink-faint" />
+                    New chat in this folder
+                  </DropdownMenuItem>
+                ) : null}
                 <DropdownMenuItem
                   onSelect={() =>
                     requestPanelOpen({

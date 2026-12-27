@@ -186,9 +186,8 @@ describe('ChatPanel contextual delete confirmation', () => {
     await click('Request removal')
     expect(dialog()).toBeNull()
     expect(mocks.remove).toHaveBeenCalledTimes(1)
-    expect(document.querySelector('[role="status"]')?.textContent).toBe(
-      'Deleting…',
-    )
+    const said = [...document.querySelectorAll('[role="status"]')]
+    expect(said.map((status) => status.textContent)).toContain('Deleting…')
     await act(async () => pending.resolve())
     expect(dialog()).toBeNull()
   })

@@ -36,6 +36,7 @@ import {
   arcPath,
   areaOpacity,
   BACKDROP_MIN,
+  barCorner,
   barPath,
   type ChartData,
   chartData,
@@ -50,7 +51,7 @@ import {
   gaugeThresholds,
   limit,
   linePath,
-  meterEnds,
+  meterParts,
   meterValues,
   nearest,
   percent,
@@ -244,6 +245,8 @@ function SeriesShapes({
   if (bars) {
     const slot = plot.width / n
     const w = (slot * 0.7) / data.series.length
+    // Side by side, 1 px between two.
+    const wide = data.series.length > 1 ? Math.max(w - 1, Math.min(w, 1)) : w
     return data.series.map((values, s) => (
       // biome-ignore lint/suspicious/noArrayIndexKey: series are positional
       <g key={s} className="nui-chart-series" data-series={s} style={{ fill: colors[s] }}>
@@ -255,7 +258,7 @@ function SeriesShapes({
           if (bottom - top < 0.5) return null
           return (
             // biome-ignore lint/suspicious/noArrayIndexKey: a bar is its point's index
-            <path key={i} className="nui-chart-bar" data-index={i} d={barPath(left, top, w, bottom - top, 2, v >= 0)} />
+            <path key={i} className="nui-chart-bar" data-index={i} d={barPath(left, top, wide, bottom - top)} />
           )
         })}
       </g>
@@ -903,7 +906,7 @@ function Meter({ p, parent }: NodeProps): ReactNode {
   useCut(Array.isArray(raw) && raw.length > maxSegments, 'Meter', 'segments', 'maxMeterSegments', maxSegments)
   const values = useMemo(() => meterValues(raw, maxSegments), [raw, maxSegments])
   const total = p.num('max')
-  const ends = meterEnds(values, total)
+  const [barRef, box] = useBox({ w: 320, h: 8 })
   const hues = p.strs('hues')
   const labels = p.strs('labels')
   const thickness = Math.max(1, p.num('thickness') ?? 8)
@@ -912,34 +915,30 @@ function Meter({ p, parent }: NodeProps): ReactNode {
     ...values.map((v, i) => [labels?.[i], fmt(v)].filter(Boolean).join(' ')),
     `total ${fmt(shownTotal)}`,
   ].join(', ')
-  // The segments in turn, a 1 px gap of the background between them, then what is left as the track.
-  const pieces: ReactNode[] = []
-  let at = 0
-  let drawn = false
-  const place = (from: number, to: number): CSSProperties =>
-    drawn
-      ? { insetInlineStart: `calc(${from * 100}% + 1px)`, width: `calc(${(to - from) * 100}% - 1px)` }
-      : { insetInlineStart: `${from * 100}%`, width: `${(to - from) * 100}%` }
-  for (let i = 0; i < values.length; i++) {
-    const end = ends[i]
-    if (end - at <= 0) continue
-    pieces.push(
+  // The segments in turn, 2 px of the background between them, then what is left as the track. Their corners are 2 px, or a
+  // third of the shorter side where that is less (a mark 3 px wide: 1): a radius in % would be an ellipse.
+  const share = (px: number) => `${Number(((px / box.w) * 100).toFixed(3))}%`
+  const pieces = meterParts(values, total, box.w).map(({ segment, from, width }) => {
+    const place: CSSProperties = {
+      insetInlineStart: share(from),
+      width: share(width),
+      borderRadius: Number(barCorner(width, thickness, 1 / 3).toFixed(3)),
+    }
+    if (segment === null)
+      return <span key="track" className="nui-meter-piece nui-meter-track" data-track="" style={place} />
+    return (
       <span
-        key={i}
+        key={segment}
         className="nui-meter-piece"
-        data-segment={i}
-        style={{ ...place(at, end), background: seriesHue(hues, i) }}
-      />,
+        data-segment={segment}
+        style={{ ...place, background: seriesHue(hues, segment) }}
+      />
     )
-    at = end
-    drawn = true
-  }
-  if (at < 1)
-    pieces.push(<span key="track" className="nui-meter-piece nui-meter-track" data-track="" style={place(at, 1)} />)
+  })
   const attrs = common(p, parent, 'nui-meter')
   return (
     <div {...attrs} role="img" aria-label={attrs['aria-label'] ?? description}>
-      <div className="nui-meter-bar" style={{ height: thickness }}>
+      <div ref={barRef} className="nui-meter-bar" style={{ height: thickness }}>
         {pieces}
       </div>
       {p.bool('legend') && values.length ? (

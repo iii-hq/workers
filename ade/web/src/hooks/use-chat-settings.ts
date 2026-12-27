@@ -20,6 +20,7 @@ import {
   setChatSettings,
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { type GlobalWorktrees, parseGlobalWorktrees } from '@/lib/chat-worktree'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   type ClaudeCodeSettings,
@@ -178,6 +179,10 @@ export interface ChatSettingsApi {
    * that key restored (the latest change only).
    */
   setSkipPermissions: (on: boolean) => Promise<void>
+  /** New chats in git worktrees; null until read, and on a harness without it. */
+  worktrees: GlobalWorktrees | null
+  /** Change it; a rejection is thrown back with the shown value restored. */
+  setWorktrees: (patch: Partial<GlobalWorktrees>) => Promise<void>
 }
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
@@ -223,6 +228,30 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       },
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
+      worktrees: parseGlobalWorktrees(current.settings),
+      setWorktrees: async (patch: Partial<GlobalWorktrees>) => {
+        const before = current.settings
+        const change = {
+          ...(patch.newChats === undefined
+            ? {}
+            : { new_chats: patch.newChats }),
+          ...(patch.fromRemote === undefined
+            ? {}
+            : { from_remote: patch.fromRemote }),
+        }
+        if (before) {
+          const shown = before.worktrees as Record<string, unknown> | undefined
+          set({ ...before, worktrees: { ...shown, ...change } })
+        }
+        try {
+          set(await setChatSettings({ worktrees: change }))
+        } catch (err) {
+          // Only this setting: another one may have changed meanwhile.
+          if (state.settings)
+            set({ ...state.settings, worktrees: before?.worktrees })
+          throw err
+        }
+      },
     }),
     [available, current],
   )

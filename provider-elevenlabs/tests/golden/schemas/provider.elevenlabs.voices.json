@@ -63,7 +63,7 @@
             "type": "string"
           },
           "languages": {
-            "description": "The languages ElevenLabs verified the voice in, and the one it is labelled with. Its models read the others with it too.",
+            "description": "Where the voice is from first, as `pt-BR`, when its labels or its first verified language say so; then the languages ElevenLabs verified it in, and the one it is labelled with. Its models read the others with it too.",
             "items": {
               "type": "string"
             },
