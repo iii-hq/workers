@@ -30,6 +30,7 @@ const TABLE: &[Builtin] = &[Builtin {
     protocol: 1,
     moves_sessions: true,
     account_family: None,
+    asks_in: &[],
     app_server: Some("fake-codex"),
 }];
 

@@ -37,6 +37,7 @@ const TABLE: &[Builtin] = &[Builtin {
     protocol: 1,
     moves_sessions: true,
     account_family: None,
+    asks_in: &["workspace-write", "read-only"],
     app_server: Some("real-codex"),
 }];
 
@@ -244,7 +245,7 @@ requires_openai_auth = false
                 worker: Some(bin.to_str().unwrap().to_string()),
                 ..PathSources::default()
             },
-            ..support::options(RunTimings::default(), None)
+            ..support::options(RunTimings::default(), Some("ws://127.0.0.1:1"))
         };
         let lab = Lab {
             manager: Manager::new(host.clone(), options),
@@ -271,10 +272,18 @@ requires_openai_auth = false
     }
 
     async fn start(&self, turn: &str, text: &str) {
+        self.start_as(turn, text, json!({})).await;
+    }
+
+    /// With `extra` in the turn's request.
+    async fn start_as(&self, turn: &str, text: &str, extra: Value) {
         let message =
             json!({"role": "user", "content": [{"type": "text", "text": text}], "timestamp": 0});
-        let payload = json!({"session_id": "s1", "turn_id": turn, "harness": "acp-found",
+        let mut payload = json!({"session_id": "s1", "turn_id": turn, "harness": "acp-found",
             "message": message, "user_entry_id": format!("e_{turn}_user"), "cwd": self.folder});
+        for (key, value) in extra.as_object().unwrap() {
+            payload[key] = value.clone();
+        }
         self.host
             .invoke("acp-found::harness::turn", payload)
             .await
@@ -381,6 +390,56 @@ async fn a_command_runs_after_a_yes_and_never_after_a_no() {
     lab.answer("t2", NO).await;
     lab.ended("t2").await;
     assert!(!lab.folder.join("no.txt").exists());
+    lab.end().await;
+}
+
+/// Prevents: a conversation with limits that they don't reach in Codex's own
+/// app server.
+#[ignore = "needs a real Codex, see the top of the file"]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversations_limits_decide_about_a_command_that_calls_iii() {
+    let lab = Lab::new("").await;
+    let check = "harness::limits::check";
+    lab.host.answer_with(check, |payload| {
+        let command = payload["command"].as_str().unwrap();
+        Ok(
+            match (command.contains("refused"), command.contains("mine")) {
+                (true, _) => json!({"calls_iii": true, "decision": "deny", "reason": "Not here."}),
+                (_, true) => json!({"calls_iii": false}),
+                _ => json!({"calls_iii": true, "decision": "allow"}),
+            },
+        )
+    });
+    let limited = || json!({"limited": true, "person": true});
+    // Inside the sandbox it can write there, but reaches no network.
+    lab.model.will([
+        Step::Run("echo 1 > allowed.txt".into()),
+        Step::Run("echo 1 > mine.txt".into()),
+        Step::Say("all done"),
+    ]);
+    lab.start_as("t1", "do it", limited()).await;
+    let card = lab.answer("t1", YES).await;
+    let labels = card["request"]["questions"][0]["options"].to_string();
+    assert!(card.to_string().contains("mine.txt"), "{card}");
+    // Codex would keep that for every conversation.
+    assert!(!labels.contains("ask again"), "{labels}");
+    assert_eq!(lab.ended("t1").await["status"], "completed");
+    for file in ["allowed.txt", "mine.txt"] {
+        assert!(lab.folder.join(file).exists(), "{file}");
+    }
+    let turns = recorded(&lab.home, "\"turn_context\"");
+    let sandbox = &turns.last().unwrap()["payload"]["sandbox_policy"];
+    assert_eq!(sandbox["type"], "workspace-write");
+    assert_ne!(sandbox["network_access"], true);
+
+    lab.model
+        .will([Step::Run("echo 1 > refused.txt".into()), Step::Say("fine")]);
+    lab.start_as("t2", "and this", limited()).await;
+    lab.ended("t2").await;
+    assert!(!lab.folder.join("refused.txt").exists());
+    assert!(lab.wrote("t2").contains("Not here."), "{}", lab.wrote("t2"));
+    let asked = lab.host.calls().into_iter().filter(|(id, _)| id == check);
+    assert_eq!(asked.count(), 3);
     lab.end().await;
 }
 
