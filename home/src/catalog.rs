@@ -75,6 +75,8 @@ pub struct Widget {
 struct Shown {
     widgets: Vec<Widget>,
     kinds: Kinds,
+    /// The names that people see of the workers that declare some.
+    workers: Vec<(String, String)>,
 }
 
 pub struct Catalog {
@@ -141,7 +143,8 @@ impl Catalog {
     pub fn titles(&self) -> Titles {
         let shown = self.shown();
         let each = shown.widgets.iter();
-        Titles::with(each.map(|widget| (widget.kind.clone(), widget.title.clone())))
+        let each = each.map(|widget| (widget.kind.clone(), widget.title.clone()));
+        Titles::with(each, shown.workers.clone())
     }
 
     /// The worker that feeds a kind.
@@ -457,17 +460,23 @@ fn shown(functions: &Value) -> Shown {
         .collect();
 
     let mut shapes = Vec::new();
+    let mut workers = Vec::new();
     let mut apps: Vec<_> = rows()
         .filter_map(|row| {
             let ns = id(row).strip_suffix(NATIVE_UI)?.to_string();
-            let declared = row["metadata"]["native_ui"]["widgets"].as_array()?;
-            Some((ns, declared))
+            let app = &row["metadata"]["native_ui"];
+            let declared = app["widgets"].as_array()?;
+            Some((ns, &app["app"]["title"], declared))
         })
         .collect();
     apps.sort_by(|a, b| a.0.cmp(&b.0));
     // One app a worker, whatever namespaces it runs in.
     apps.dedup_by(|a, b| a.0 == b.0);
-    for (ns, declared) in apps {
+    for (ns, name, declared) in apps {
+        let name = line(name.as_str().unwrap_or_default(), MAX_TITLE);
+        if !name.is_empty() {
+            workers.push((ns.clone(), name));
+        }
         for (widget, shape) in declared.iter().filter_map(|widget| declares(&ns, widget)) {
             shapes.push((widget.kind.clone(), shape));
             widgets.push(widget);
@@ -476,6 +485,7 @@ fn shown(functions: &Value) -> Shown {
     Shown {
         widgets,
         kinds: Kinds::with(shapes),
+        workers,
     }
 }
 

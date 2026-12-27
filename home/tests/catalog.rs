@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 
 use iii_home::bus::{Answer, Bus, Event, Outgoing};
 use iii_home::catalog::Catalog;
-use iii_home::look;
-use iii_home::model::Board;
+use iii_home::model::{Board, By};
 use iii_home::presence::{Device, Looking, Presence, Said};
+use iii_home::said::Telling;
+use iii_home::{deeds, look};
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
@@ -49,6 +50,36 @@ async fn catalog(functions: Value) -> Catalog {
 fn kinds(catalog: &Catalog, search: &str) -> Vec<String> {
     let found = catalog.found(Some(search)).into_iter();
     found.map(|widget| widget.kind).collect()
+}
+
+/// "Memory" of iii cloud says so by the name of its worker in the iii app, which
+/// is not its id.
+#[tokio::test]
+async fn a_sentence_has_the_name_that_people_see_of_a_worker() {
+    let mut cloud = app("iii-cloud", json!([widget("memory", "Memory", "")]));
+    let items = json!([{ "id": "m", "kind": "iii-cloud/memory", "size": "S" }]);
+    let view =
+        json!({ "id": "v", "name": "Today", "items": items, "created_at": 1, "updated_at": 1 });
+    let board = json!({ "v": 1, "rev": 7, "views": [view] });
+    let board: Board = serde_json::from_value(board).unwrap();
+    let to: By = serde_json::from_value(json!({ "kind": "agent" })).unwrap();
+    for (name, said) in [
+        ("iii cloud", "Pointed at Memory (iii cloud)"),
+        ("iii\n cloud", "Pointed at Memory (iii cloud)"),
+        ("", "Pointed at Memory (Iii-cloud)"),
+    ] {
+        cloud["metadata"]["native_ui"]["app"] = json!({ "title": name });
+        let titles = catalog(json!([cloud])).await.titles();
+        let telling = Telling {
+            board: &board,
+            changes: &[],
+            titles: &titles,
+            to: &to,
+        };
+        let lit = ["m".to_string()];
+        let did = deeds::pointed(&telling, None, board.views.first(), Some(&lit));
+        assert_eq!(did, said);
+    }
 }
 
 #[tokio::test]

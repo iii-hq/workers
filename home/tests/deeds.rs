@@ -14,11 +14,16 @@ use serde_json::{Value, json};
 
 fn titles() -> Titles {
     let each = [
-        ("queue/live", "Queue"),
+        ("queue/live", "Live"),
         ("system/machine", "Machine"),
+        ("cron/next", "Next run"),
+        ("acme/run", "Next run"),
+        ("acme/tides", "Acme Cloud"),
         ("acme/long", "Everything that\nleft the shop today"),
     ];
-    Titles::with(each.map(|(kind, title)| (kind.to_string(), title.to_string())))
+    let each = each.map(|(kind, title)| (kind.to_string(), title.to_string()));
+    let names = [("acme".to_string(), "Acme Cloud".to_string())];
+    Titles::with(each, names)
 }
 
 struct Shop(Worker);
@@ -80,27 +85,30 @@ async fn one_thing_is_said_as_it_was_done() {
         (more, "Added 3 widgets to Today"),
         (
             json!([live("remove", json!({}))]),
-            "Removed Queue from Shop",
+            "Removed Live (Queue) from Shop",
         ),
         (
             json!([live("move", json!({ "to_view": "today" }))]),
-            "Moved Queue to Today",
+            "Moved Live (Queue) to Today",
         ),
-        (json!([live("move", json!({ "at": 1 }))]), "Moved Queue"),
+        (
+            json!([live("move", json!({ "at": 1 }))]),
+            "Moved Live (Queue)",
+        ),
         (
             json!([live("resize", json!({ "size": "L" }))]),
-            "Made Queue bigger",
+            "Made Live (Queue) bigger",
         ),
         (
             json!([live("resize", json!({ "size": "S" }))]),
-            "Made Queue smaller",
+            "Made Live (Queue) smaller",
         ),
         (
             json!([live(
                 "params",
                 json!({ "params": { "queue": "inventory.sync" } })
             )]),
-            "Changed the settings of Queue",
+            "Changed the settings of Live (Queue)",
         ),
         (
             json!([{ "op": "add_view", "name": "Release 2.4", "items": [{ "kind": "chat" }] }]),
@@ -148,6 +156,31 @@ fn merged(mut one: Value, other: Value) -> Value {
     let (into, from) = (one.as_object_mut().unwrap(), other);
     into.extend(from.as_object().unwrap().clone());
     one
+}
+
+/// "Made Live bigger" says nothing to whoever has not that card in sight.
+#[tokio::test]
+async fn a_widget_has_its_workers_name_when_its_title_does_not_tell() {
+    let add = |kind: &str| json!([{ "op": "add", "view": "today", "kind": kind }]);
+    for (kind, did) in [
+        ("cron/next", "Added Next run to Today"),
+        ("folders", "Added Recent folders to Today"),
+        ("queue/live", "Added Live (Queue) to Today"),
+        // As people see the name, and once.
+        ("acme/run", "Added Next run (Acme Cloud) to Today"),
+        ("acme/tides", "Added Acme Cloud to Today"),
+        // The iii app's own have a worker too.
+        ("database", "Added Connections (Database) to Today"),
+        ("speak", "Added Speak (Voice) to Today"),
+        ("quick", "Added Quick actions to Today"),
+    ] {
+        assert_eq!(Shop::at_first(add(kind)).await, did);
+    }
+    // With another of the same title on Home, it does not tell either.
+    let shop = Shop::open().await;
+    shop.does(add("acme/run")).await;
+    let did = shop.does(add("cron/next")).await;
+    assert_eq!(did, "Added Next run (Cron) to Today");
 }
 
 #[tokio::test]
@@ -221,9 +254,9 @@ async fn an_undo_says_what_it_took_back_and_goes_back_and_forth() {
     let first = done.change.id;
     let mut last = first.clone();
     for did in [
-        "Undid “Made Queue bigger”",
-        "Did “Made Queue bigger” again",
-        "Undid “Made Queue bigger”",
+        "Undid “Made Live (Queue) bigger”",
+        "Did “Made Live (Queue) bigger” again",
+        "Undid “Made Live (Queue) bigger”",
     ] {
         let undone = shop.undo(Some(&last)).await;
         assert_eq!(undone.change.did.as_deref(), Some(did));
@@ -274,12 +307,15 @@ async fn it_is_told_kept_and_said_again() {
 async fn it_is_one_line_whatever_the_names_are() {
     let long = json!([{ "op": "add", "view": "today", "kind": "acme/long" }]);
     let did = Shop::at_first(long).await;
-    assert_eq!(did, "Added Everything that left the shop today to Today");
-    // One that no worker here gives a title goes by its worker.
-    let gone = json!([{ "op": "add", "view": "today", "kind": "tides/next" }]);
+    assert_eq!(
+        did,
+        "Added Everything that left the shop today (Acme Cloud) to Today"
+    );
+    // One that no worker here gives a title goes by its id.
+    let gone = json!([{ "op": "add", "view": "today", "kind": "tides/low-water" }]);
     let did = Shop::at_first(gone).await;
-    assert_eq!(did, "Added tides's next to Today");
-    let endless = Titles::with([("acme/x".to_string(), "blue ".repeat(100))]);
+    assert_eq!(did, "Added Low water (Tides) to Today");
+    let endless = Titles::with([("acme/x".to_string(), "blue ".repeat(100))], []);
     let ask = Asked {
         titles: endless,
         ..asked(today(), "")

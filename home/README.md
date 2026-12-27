@@ -123,8 +123,9 @@ of the person's own (`~/.codex/rules`) lets `iii`, or a shell, run without askin
 [`approval-gate`](https://github.com/iii-hq/workers/tree/main/approval-gate) on the engine, `gate` is the call by which the
 app tells it, before the chat's first message, that these lines do the asking here.
 
-For the empty chat, `ideas` has three things to ask, as `[{ "text": "Is inventory.sync behind, and why?" }, …]`: of the view
-that `device` shows, else of the one that is looking, and the last one changes Home.
+For the empty chat, `ideas` has three things to ask, as `[{ "text": "Is the inventory.sync queue behind, and why?" }, …]`:
+of what takes the most of the view that `device` shows, else of the one that is looking. The last one changes Home, and
+offers no view that is there already.
 
 `home::chat::fresh` begins a new conversation, and so does choosing another harness. When the one there is was deleted in
 Chats, another begins by itself. `home::chat::talk` has what

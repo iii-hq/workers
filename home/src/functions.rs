@@ -321,7 +321,10 @@ impl Home {
             let devices = self.presence.looking(&stored.board, Instant::now());
             open_at(&stored.board, &devices, device)
         });
-        let ideas = ideas::of(view, &self.catalog.kinds());
+        let views = stored
+            .as_ref()
+            .map_or(&[][..], |stored| &stored.board.views);
+        let ideas = ideas::of(views, view, &self.catalog.kinds());
         Chat { ideas, ..chat }
     }
 

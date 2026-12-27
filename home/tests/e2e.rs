@@ -128,7 +128,7 @@ async fn an_agents_undo_leaves_what_a_device_changed_after_it() {
             json!({ "op": "params", "view": "today", "id": "live" }),
             json!({ "params": { "queue": "webhooks.out" } }),
             json!({ "params": { "queue": "inventory.sync" } }),
-            "the settings of queue's live since, so they stay",
+            "the settings of Live (Queue) since, so they stay",
         ),
         (
             json!({ "op": "set_view", "view": "night" }),
@@ -614,8 +614,8 @@ async fn only_the_person_says_who_runs_the_chat_and_what_it_may_do() {
     assert_eq!(first["may"]["act"], "ask");
     // With nothing on Home yet.
     let ideas = json!([
-        { "text": "What waits for me?" },
-        { "text": "What happened since yesterday?" },
+        { "text": "What is waiting for me?" },
+        { "text": "What has happened since yesterday?" },
         { "text": "Make a view for what I'm working on" },
     ]);
     assert_eq!(first["ideas"], ideas);
@@ -671,7 +671,7 @@ async fn a_call_with_the_chat_knows_what_the_device_shows() {
         return;
     };
     let phone = live.connect_to_home("ide-android-1").await;
-    call(&phone, "home::import", today(&["chat"]))
+    call(&phone, "home::import", today(&["engine"]))
         .await
         .unwrap();
     let shop = json!({ "ops": [{ "op": "add_view", "name": "Shop" }] });
@@ -733,11 +733,11 @@ async fn a_call_with_the_chat_knows_what_the_device_shows() {
         // So does what the empty chat proposes.
         let get = call(&phone, "home::chat::get", json!({ "device": device }));
         let ideas = get.await.unwrap()["ideas"].clone();
-        let make = match opens {
-            "Today" => "Make a view of all that waits for me",
-            _ => "Make a view for what I'm working on",
+        let first = match opens {
+            "Today" => "Is this engine healthy?",
+            _ => "What is waiting for me?",
         };
-        assert_eq!(ideas[2]["text"], make, "{device}");
+        assert_eq!(ideas[0]["text"], first, "{device}");
     }
 }
 

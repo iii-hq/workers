@@ -29,6 +29,8 @@ pub struct BuiltIn {
     pub ideas: Vec<String>,
     #[serde(default)]
     pub make: Option<String>,
+    #[serde(default)]
+    pub alone: bool,
 }
 
 /// What is known of a worker's widget besides its declaration.
@@ -43,9 +45,13 @@ pub struct Known {
     /// `{setting}` it has. None is better than one nobody would ask.
     #[serde(default)]
     pub ideas: Vec<String>,
-    /// The view it makes one want.
+    /// The view it makes one want: of what answers the first of its `asks`.
     #[serde(default)]
     pub make: Option<String>,
+    /// Its title says by itself what it is: "Next release", and not "Live". Any
+    /// other has its worker's name with it in a sentence.
+    #[serde(default)]
+    pub alone: bool,
 }
 
 #[derive(Debug, Deserialize)]

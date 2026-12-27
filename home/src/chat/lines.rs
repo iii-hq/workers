@@ -51,8 +51,10 @@ const ARRANGE: [&str; 3] = ["home::apply", "home::undo", "home::show"];
 /// Says what there is and changes nothing. Not here, and so asked about: what
 /// is written in other chats and what the person has not sent there yet
 /// (`session::list` and `session::get` give the draft), what a queue's messages
-/// carry, logs and traces (they hold what every call was given), any file or
-/// address of its choosing.
+/// carry, logs, traces and what Sentinel keeps of one error (they hold what every
+/// call was given; its list has each problem's title with the values taken out,
+/// how often it came and its state, as its widgets do), any file or address of
+/// its choosing.
 const READ: &[&str] = &[
     "home::get",
     "home::look",
@@ -123,6 +125,9 @@ const READ: &[&str] = &[
     "database::describeTable",
     "database::describeSchema",
     "database::health",
+    // Problems.
+    "sentinel::status",
+    "sentinel::groups::list",
     // Time.
     "cron::schedules::list",
     "cron::schedules::get",

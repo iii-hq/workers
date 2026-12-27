@@ -246,7 +246,7 @@ const TWICE: [(&str, &str, &str); 23] = [
     (
         r#"[{"op": "params", "view": "today", "id": "jobs", "params": {"queue": "stock"}}]"#,
         r#"[{"op": "params", "view": "today", "id": "jobs", "params": {"queue": "orders"}}]"#,
-        "changed the settings of acme's jobs since, so they stay",
+        "changed the settings of Jobs (Acme) since, so they stay",
     ),
     (
         r#"[{"op": "move", "view": "today", "id": "tmux", "at": 0}]"#,
@@ -271,7 +271,7 @@ const TWICE: [(&str, &str, &str); 23] = [
     (
         r#"[{"op": "resize", "view": "today", "id": "jobs", "size": "M"}]"#,
         r#"[{"op": "remove", "view": "today", "id": "jobs"}]"#,
-        "removed acme's jobs from \"Today\" since, so that stays as it is",
+        "removed Jobs (Acme) from \"Today\" since, so that stays as it is",
     ),
     (
         r#"[{"op": "resize", "view": "night", "id": "engine", "size": "M"}]"#,
@@ -286,12 +286,12 @@ const TWICE: [(&str, &str, &str); 23] = [
     (
         r#"[{"op": "add", "view": "today", "kind": "acme/lag", "id": "lag"}]"#,
         r#"[{"op": "params", "view": "today", "id": "lag", "params": {"queue": "stock"}}]"#,
-        "changed the settings of acme's lag since, so it stays",
+        "changed the settings of Lag (Acme) since, so it stays",
     ),
     (
         r#"[{"op": "add", "view": "today", "kind": "acme/lag", "id": "lag"}]"#,
         r#"[{"op": "move", "view": "today", "id": "lag", "to_view": "night"}]"#,
-        "moved acme's lag to \"Night\" since, so it stays",
+        "moved Lag (Acme) to \"Night\" since, so it stays",
     ),
     (
         r#"[{"op": "remove", "view": "today", "id": "tmux"}]"#,
@@ -874,7 +874,7 @@ async fn an_earlier_change_is_what_can_be_undone_of_it() {
     assert_eq!(
         said,
         "Ana's mac changed the size of Chat since, so it stays. Your change before that, \
-         the size of tmux in \"Today\", the settings of acme's jobs, where \"Night shift\" shows and 2 more, \
+         the size of tmux in \"Today\", the settings of Jobs (Acme), where \"Night shift\" shows and 2 more, \
          can still be taken back."
     );
     let note = json!({ "change_id": "a", "note": "What runs, by night" });
@@ -908,7 +908,8 @@ fn titles() -> Titles {
         ("cron/live", "Live"),
         ("queue/failed", "Failed"),
     ];
-    Titles::with(each.map(|(kind, title)| (kind.to_string(), title.to_string())))
+    let each = each.map(|(kind, title)| (kind.to_string(), title.to_string()));
+    Titles::with(each, [])
 }
 
 #[tokio::test]
@@ -927,16 +928,15 @@ async fn a_widget_goes_by_the_title_on_its_card() {
         let refused = worker.keeper.undo(None, codex(), &titles()).await;
         refused.unwrap_err().message
     };
-    let said = "Ana's mac changed the size of Failed and the size of Live since, so they stay";
+    let said = "Ana's mac changed the size of Failed (Queue) and the size of Live (Queue) since, so they stay";
     assert_eq!(undo().await, said);
-    // With another one of that title, its worker's name tells them apart; with
-    // the same one in another view, the view's.
+    // The same one in another view: the view's name tells them apart.
     let ops = json!([
         { "op": "add", "view": "today", "id": "runs", "kind": "cron/live" },
         { "op": "add", "view": "night", "id": "other", "kind": "queue/failed" },
     ]);
     worker.does(on("phone"), ops).await;
-    let said = "Ana's mac changed the size of Failed in \"Today\" and the size of queue's Live since, so they stay";
+    let said = "Ana's mac changed the size of Failed (Queue) in \"Today\" and the size of Live (Queue) since, so they stay";
     assert_eq!(undo().await, said);
 }
 
@@ -952,7 +952,7 @@ async fn a_widget_that_came_and_went_in_one_change_has_its_name() {
     assert_eq!(
         said,
         "Ana's mac changed the size of tmux since, so it stays. Your change before that, \
-         the size of acme's jobs and acme's jobs removed from \"Today\", can still be taken back."
+         the size of Jobs (Acme) and Jobs (Acme) removed from \"Today\", can still be taken back."
     );
     assert_eq!(which, earlier(&mine));
 }
@@ -969,13 +969,13 @@ async fn a_widget_has_its_own_title_beside_another_of_its_id() {
     let size = |size: &str| json!([{ "op": "resize", "view": "night", "id": "x", "size": size }]);
     let mine = worker.does(codex(), size("L")).await;
     worker.does(ana(), size("S")).await;
-    let why = "Ana's mac changed the size of acme's lag since, so it stays";
+    let why = "Ana's mac changed the size of Lag (Acme) since, so it stays";
     assert_eq!(told(&worker, None, codex()).await.0, why);
     // Gone, it is not the other one either.
     let gone = json!([{ "op": "remove", "view": "night", "id": "x" }]);
     worker.does(ana(), gone).await;
     let (said, _) = told(&worker, Some(&mine.change.id), codex()).await;
-    let why = "Ana's mac removed acme's lag from \"Night\" since, so that stays as it is";
+    let why = "Ana's mac removed Lag (Acme) from \"Night\" since, so that stays as it is";
     assert_eq!(said, why);
 }
 
@@ -986,7 +986,7 @@ async fn a_widget_that_was_put_there_again_was_not_removed() {
     let gone = json!({ "op": "remove", "view": "night", "id": "x" });
     worker.does(codex(), json!([add("S")])).await;
     worker.does(ana(), json!([gone, add("L")])).await;
-    let why = "Ana's mac put acme's lag in \"Night\" since, so it stays";
+    let why = "Ana's mac put Lag (Acme) in \"Night\" since, so it stays";
     assert_eq!(told(&worker, None, codex()).await.0, why);
 }
 
@@ -1034,7 +1034,7 @@ async fn a_view_that_stays_says_for_what() {
     let refused = worker.keeper.undo(None, codex(), &titles()).await;
     assert_eq!(
         refused.unwrap_err().message,
-        "Ana's phone put Live in \"Emails\" since, so \"Emails\" stays"
+        "Ana's phone put Live (Queue) in \"Emails\" since, so \"Emails\" stays"
     );
 }
 
@@ -1131,7 +1131,7 @@ async fn several_reasons_are_one_sentence() {
         .await;
     assert_eq!(
         told(&worker, None, codex()).await.0,
-        "Ana's phone renamed \"Late\" to \"Ana's\", and Ana's mac removed acme's jobs from \"Today\", \
+        "Ana's phone renamed \"Late\" to \"Ana's\", and Ana's mac removed Jobs (Acme) from \"Today\", \
          and Ana's phone changed the size of tmux since, so that stays as it is"
     );
 

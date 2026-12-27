@@ -141,16 +141,19 @@ sorts by it; any other asks `home::get`. The answer of a change follows the same
   give a change that one, or a device would take the event for the answer to its own.
   `home::on-show` is of the moment: what the engine isn't there for is not told later.
 - **H76 `did` is what a call did, as a sentence for the person**, without a full stop: "Made the view Release 2.4, 8
-  widgets", "Made Queue bigger", "Looked at Today, 14 widgets", "Pointed at Engine and 2 more". It is the line of an
-  agent's transcript, and only this worker can write it: it knows the size there was, and the title of what is gone.
+  widgets", "Made Live (Queue) bigger", "Looked at Today, 14 widgets", "Pointed at Engine and 2 more". It is the line of
+  an agent's transcript, and only this worker can write it: it knows the size there was, and the title of what is gone.
+  A widget goes by its declared title, and with its worker's name as the apps show it when that title does not say by
+  itself what it is ("Live", "Next step") or when another widget on Home has the same. The table says which ones do
+  (`alone`): of one it does not know, the name is always there.
   Several ops of one call are one sentence for what was meant by them: what fills a new view is part of making it,
   moves and sizes in one view are "Rearranged Today", other ops of one view "Changed Today, 9 widgets"; of things that
   have nothing to do with each other, the first, "and 2 more changes". Titles and names are somebody's text: one line,
   160 characters in all, and what an undo puts around it. It is kept with the change, so a call sent again gets the
   same. A change nobody can say any more has none.
 - **H78 `undo_of` is the `change_id` that an undo took back.** A screen that offers to undo that one stops offering it,
-  whoever undid it and wherever. An undo reads "Undid “Made Queue bigger”", the undo of that one "Did “Made Queue bigger”
-  again", and one that left something as somebody has it since "Undid part of “…”".
+  whoever undid it and wherever. An undo reads "Undid “Made Live (Queue) bigger”", the undo of that one "Did “Made
+  Live (Queue) bigger” again", and one that left something as somebody has it since "Undid part of “…”".
 
 ## 4. Keeping it
 
@@ -318,8 +321,9 @@ Each has `kind, worker, title, blurb, icon, sizes, size, asks, words, say?`:
 - `words`: up to 16 lowercase words a person would type to find it, that its title and blurb don't have.
 - `say`: its settings as one sentence (H35).
 
-The table's rows have two more, for this worker alone (H77): `ideas`, questions a person would ask with the widget in
-sight, the first whose `{setting}` it has, and `make`, the view it makes one want.
+The table's rows have three more, for this worker alone. For H77, `ideas`, questions a person would ask with the widget
+in sight, the first whose `{setting}` it has, and `make`, the view it makes one want. For H76, `alone`: its title says by
+itself what it is.
 
 The declaration's own `asks` and `say` win; then the table's row; then a guess: the words of the blurb, and
 `Title: {key:}, label {key:}`, with the label where the value alone doesn't say what it is.
@@ -430,11 +434,15 @@ is asked nothing while the chat runs.
   another begins: a deleted id is never used again.
 - **H77 `ideas` is what to ask of the Home in sight**, `[{text}]`, for the empty chat: three, the last of which changes
   Home ("Make a view for the next release"). They come from the table of the kinds (section 7), by the view that `device`
-  shows, else the one looking last: two questions, of two workers where there are two, then what to make. A question has
-  the widget's own setting in it when it has one ("Is inventory.sync behind, and why?"), and never says as a fact what
-  only the widget's data knows. A kind without a good one has none: a poor suggestion is worse. What is missing is filled
-  with "What waits for me?", "What happened since yesterday?" and "Make a view for what I'm working on". They cost
-  nothing to make: the board is held, and nobody is asked.
+  shows, else the one looking last: two questions, then what to make. **What takes the most of the view goes first**, by
+  the room of all the widgets that make one ask the same (S 1, M 2, L 4, XL 8), and then the view's order. A question has
+  the setting of the largest of them in it when it has one ("Is the inventory.sync queue behind, and why?"), and never
+  says as a fact what only the widget's data knows. The view to make is the next widgets', never of what the two
+  questions are about, and **never one that is there**: a view, the open one or another, that has such a widget and gives
+  more than half of its room to what answers the same question first (`asks`). Another device's temporary view is not
+  there. A kind without a good question has none: a poor suggestion is worse. What is missing is filled with "What is
+  waiting for me?", "What has happened since yesterday?" and "Make a view for what I'm working on". They cost nothing to
+  make: the board is held, and nobody is asked.
 - **H45** The app says `home::here` right before it sends, so an answer's temporary view goes to the device that asked.
 - **H46 One text for every harness**, `send.options.system_prompt`, under 6 KB, made of this worker's own skill, so the two
   never differ: who it is, to look first, one `apply` for one intention, a temporary view for an answer. iii gets the
@@ -474,10 +482,12 @@ is asked nothing while the chat runs.
   - **`home/tests/golden/lines.txt` has every function whose schema the repository keeps, with its line**: a new one shows
     there in a diff. Those of workers without such files (cron, database, kanban, queue, state, storage, voice, web and a
     few more) are not in it, and were read once by hand.
-  - **What nobody classified asks**, also when it acts by itself, with "Always allow this here"; when it may not act it is
-    refused, since nobody can tell it from an act. Web pages, logs and traces (they hold what every call was given), what a
-    queue's messages carry, what is written in other chats or not sent there yet (`session::list` and `session::get` give
-    a chat's draft), `state::set` and the tools of MCP servers are such.
+  - **What nobody classified asks**, also when it acts by itself, with "Always allow this here"; when it may not act it
+    is refused, since nobody can tell it from an act. Web pages, logs and traces (they hold what every call was given),
+    what Sentinel keeps of one error, for the same reason (`sentinel::groups::list` and `sentinel::status` are read:
+    titles with their values taken out, counts and states, what its widgets show), what a queue's messages carry, what
+    is written in other chats or not sent there yet (`session::list` and `session::get` give a chat's draft),
+    `state::set` and the tools of MCP servers are such.
   - Never, whatever the lines say: `home::chat::*`, `home::import`, `home::here`, `approval::*`, writes of
     `configuration::*`, `harness::send`, `session::store::*` and the other writes of a chat, `voice::talk::*`.
   - Not to read is not to look either: with Read at "never" the chat arranges a Home it can't see.

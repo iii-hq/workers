@@ -651,7 +651,7 @@ sentinel::groups::get  asks
 sentinel::groups::history  asks
 sentinel::groups::ignore  asks
 sentinel::groups::link  asks
-sentinel::groups::list  asks
+sentinel::groups::list  read
 sentinel::groups::options  asks
 sentinel::groups::reopen  asks
 sentinel::groups::resolve  asks
@@ -674,7 +674,7 @@ sentinel::on-schedule  asks
 sentinel::on-trace-activity  asks
 sentinel::on-turn-completed  asks
 sentinel::source::read  asks
-sentinel::status  asks
+sentinel::status  read
 sentinel::trace::get  asks
 session::append  never
 session::append-many  never
