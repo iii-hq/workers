@@ -23,6 +23,7 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 mod placement;
+mod read_marks;
 
 use crate::archive::{self, ARCHIVED_AT_KEY, Forest};
 use crate::config::WorkerConfig;
@@ -63,6 +64,7 @@ use crate::functions::sizes::{SizesRequest, SizesResponse};
 use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageResponse};
 use crate::groups::{self, GROUP_KEY};
 use crate::pagination::{self, BlockKind};
+use crate::read_marks::{READ_AT_KEY, mark_first_result};
 use crate::reserved;
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
 use crate::snooze::{self, SNOOZED_KEY};
@@ -1187,6 +1189,7 @@ impl SessionService {
         // its reason all the time.
         if previous_status != meta.status {
             meta.status_since = Some(meta.updated_at);
+            mark_first_result(&mut meta);
         }
         self.store.put_meta(&meta).await?;
 
@@ -2360,11 +2363,13 @@ impl SessionService {
             // A fork continues the same transcript, so the same harness runs it.
             harness: source.harness.clone(),
             // Tenancy propagates: the fork belongs to the same owner. A fork
-            // is a new conversation, so it never starts archived or asleep.
+            // is a new conversation, so it never starts archived or asleep,
+            // and nobody has read it.
             metadata: source.metadata.clone().map(|mut metadata| {
                 metadata.remove(ARCHIVED_AT_KEY);
                 metadata.remove(SNOOZED_KEY);
                 metadata.remove(GROUP_KEY);
+                metadata.remove(READ_AT_KEY);
                 metadata
             }),
             forked_from: Some(req.session_id.clone()),

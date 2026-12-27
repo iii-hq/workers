@@ -97,7 +97,7 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (38 `session::*` functions: lifecycle,
+The full function surface (40 `session::*` functions: lifecycle,
 messages, branching/fork, attachments, archive) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
@@ -178,6 +178,19 @@ group with its members. A conversation is in one group at most, and
 `session::fork` keeps it in its source's; a sub-agent or a side chat is in none,
 and one that becomes a side chat leaves its group. Only these functions write the two
 keys, as with `archived_at`.
+
+What of a conversation the person has seen is `metadata.read_at` (epoch ms) on
+its root session. It is unread when its last turn came to its end after that:
+`status` `done`, `status_reason` not `stopped`, `status_since` later than
+`read_at`. `session::mark-read { session_id, at? }` moves the date forward,
+never back; a client sends the `status_since` it had on screen as `at`, so a
+turn that ended meanwhile stays unread. `session::mark-unread { session_id }`
+puts it right before the last result, and is refused
+(`session/invalid_request`) without one. Both take only a root, don't bump
+`updated_at`, and call `session::on-meta-updated` only when something changed.
+The first turn that comes to its end writes the key, so a conversation without
+it counts as read. Only these write it, as with `archived_at`, and
+`session::fork` drops it.
 
 `session::list` also takes `snoozed: "exclude" | "only" | "any"` (default
 `any`), `grouped: true` (only sessions in a group) and `order: "snoozed_asc"`

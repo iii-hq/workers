@@ -260,7 +260,7 @@ fn members_to_be(
     Ok((found, missing))
 }
 
-fn refuse_child(meta: &SessionMeta, what: &str) -> Result<(), SessionError> {
+pub(super) fn refuse_child(meta: &SessionMeta, what: &str) -> Result<(), SessionError> {
     if !archive::is_child(meta) {
         return Ok(());
     }
@@ -271,7 +271,7 @@ fn refuse_child(meta: &SessionMeta, what: &str) -> Result<(), SessionError> {
     )))
 }
 
-fn meta_updated(meta: &SessionMeta, now: i64) -> EmittableEvent {
+pub(super) fn meta_updated(meta: &SessionMeta, now: i64) -> EmittableEvent {
     EmittableEvent {
         event: SessionEvent::MetaUpdated(MetaUpdatedEvent {
             session_id: meta.session_id.clone(),

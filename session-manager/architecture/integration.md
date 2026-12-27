@@ -176,7 +176,7 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //   archive date changed between calls (dedupe by id)
 
 // session::set-meta — supplied fields replace; metadata replaces WHOLESALE, all but
-// metadata.archived_at, .snoozed and .chat_group, which keep their stored values (only
+// metadata.archived_at, .snoozed, .chat_group and .read_at, which keep their stored values (only
 // their own functions write them; create, ensure, patch-meta and set-harness refuse them).
 // Calls session::on-meta-updated (all-fields-absent request is a silent no-op).
 // Never touches SessionMeta.draft (that is session::set-draft's field) nor
@@ -201,6 +201,14 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // snooze alone that began later. No event when the time comes: compare until with now.
 { session_id, until? } -> { meta }
 { session_id, since? } -> { meta, changed: boolean }
+
+// session::mark-read / session::mark-unread — how far the person has seen a ROOT conversation,
+// metadata.read_at (epoch ms), written as archive writes its key: write lock, updated_at kept,
+// a child is session/invalid_request. Unread = status done, status_reason not "stopped", and
+// status_since > read_at; no read_at = read (set-status writes it with the first result).
+// mark-read only moves it forward, to `at` (the status_since the client showed) or now.
+// mark-unread puts it 1 ms before status_since; without a result it is refused.
+{ session_id, at? } -> { meta, changed: boolean }     // mark-unread: { session_id }
 
 // session::groups::* — chat groups. Every member carries the group whole
 // (metadata.chat_group = ChatGroup), so a group ends with its last member.

@@ -32,10 +32,12 @@
 //! - [`snooze`] — snoozed conversations (a root's `metadata.snoozed`, compared
 //!   with now when read).
 //! - [`groups`] — the person's chat groups, carried whole by each member.
+//! - [`read_marks`] — how far the person has seen a conversation (a root's
+//!   `metadata.read_at`).
 //! - [`reserved`] — the metadata keys only their own functions write.
 //! - [`pagination`] — block segmentation and elision behind the lazy
 //!   transcript readers (`session::messages-tail` / `messages-range`).
-//! - [`functions`] — the 38 `session::*` typed function handlers plus
+//! - [`functions`] — the 40 `session::*` typed function handlers plus
 //!   the internal `session::store::*` protocol.
 //! - [`runtime`] — the hot-swappable storage + event runtime built from
 //!   the `adapter` config, so an adapter change reloads live (no restart).
@@ -53,6 +55,7 @@ pub mod manifest;
 pub mod memory;
 pub mod observed;
 pub mod pagination;
+pub mod read_marks;
 pub mod reading;
 pub mod reserved;
 pub mod resync;

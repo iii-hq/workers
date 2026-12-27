@@ -23,8 +23,8 @@ pub struct CreateRequest {
     /// App-defined metadata persisted onto `SessionMeta` — the tenancy
     /// hook (e.g. `{ "owner": "u_1" }`) that `session::list` filters on and
     /// every session event carries as `session_metadata`. `archived_at`,
-    /// `snoozed` and `chat_group` are refused (`session/invalid_request`):
-    /// only their own functions write them.
+    /// `snoozed`, `chat_group` and `read_at` are refused
+    /// (`session/invalid_request`): only their own functions write them.
     pub metadata: Option<JsonMap>,
 }
 

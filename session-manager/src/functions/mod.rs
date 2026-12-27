@@ -1,8 +1,9 @@
-//! The 38 `session::*` functions: 34 session operations (among them
+//! The 40 `session::*` functions: 36 session operations (among them
 //! `session::read-attachment`, `session::search`, `session::archive`,
 //! `session::unarchive`, `session::snooze`, `session::unsnooze`,
-//! `session::groups::*` and `session::sizes`) plus the four functions of the two chat
-//! mention providers, `session::mention::*` (`@session`) and
+//! `session::groups::*`, `session::mark-read`, `session::mark-unread` and
+//! `session::sizes`) plus the four functions of the two chat mention
+//! providers, `session::mention::*` (`@session`) and
 //! `session::attachments::mention::*` (`@attachment`).
 //!
 //! Each `<verb>.rs` holds the request/response types (serde +
@@ -30,6 +31,8 @@ pub mod groups_list;
 pub mod groups_save;
 pub mod list;
 pub mod list_attachments;
+pub mod mark_read;
+pub mod mark_unread;
 pub mod mention;
 pub mod messages;
 pub mod messages_range;
@@ -263,6 +266,22 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "End a chat group: take it off its conversations, which stay. Answers with the group and their ids, which session::groups::save takes to bring it back. Calls session::on-meta-updated for each.",
         false,
         |d, r| async move { groups_delete::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        mark_read::FUNCTION_ID,
+        "The person has seen a root conversation up to `at` (epoch ms, now without it): move metadata.read_at forward, never back, under the session's write lock without bumping updated_at. It is unread when a turn came to its end (status done, not stopped) after that, by status_since. Seen as far before: changed false, no event. Calls session::on-meta-updated.",
+        false,
+        |d, r| async move { mark_read::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        mark_unread::FUNCTION_ID,
+        "Mark a root conversation's last result unread: put metadata.read_at right before status_since, without bumping updated_at. Refused without a finished turn. Unread already: changed false, no event. Calls session::on-meta-updated.",
+        false,
+        |d, r| async move { mark_unread::handle(&d, r).await },
     );
     register(
         iii,

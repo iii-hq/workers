@@ -82,6 +82,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::groups::save",
             "session::groups::assign",
             "session::groups::delete",
+            "session::mark-read",
+            "session::mark-unread",
             "session::set-harness",
             "session::set-draft",
             "session::set-status",

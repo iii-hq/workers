@@ -182,6 +182,9 @@ rules:
   - '!session::groups::save'
   - '!session::groups::assign'
   - '!session::groups::delete'
+  # What the person has read is theirs to say.
+  - '!session::mark-read'
+  - '!session::mark-unread'
   - '!session::set-harness'
   - '!session::set-draft'
   - '!session::set-status'
