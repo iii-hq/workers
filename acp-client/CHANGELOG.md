@@ -245,6 +245,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   knows the field. A text field that is not one choice's own free text (required, extending
   no choice, or one of several that extend the same choice) is a question of its own; before,
   the whole form was not shown.
+- **A permission card takes only the agent's options.** It showed the "Something else" row,
+  and what the person typed there never reached the agent: it declined the request. The
+  card says `free_text: false`, and the row is gone, with a harness worker that knows the
+  field.
 - **A turn the agent stops itself no longer says "stopped by user."** An agent that ends its
   prompt as cancelled with no stop sent to it (omp after a declined or unanswered question)
   left the chat's "stopped by user." line. The chat now says "The agent stopped the turn

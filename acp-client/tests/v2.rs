@@ -884,7 +884,7 @@ async fn a_permission_card_asks_the_agents_title_and_says_why() {
         opened,
         [json!({
             "questions": [{"header": "Permission", "question": "Run command? ls -la",
-                           "options": [{"label": "Yes, proceed"}, {"label": "No"}]}],
+                           "options": [{"label": "Yes, proceed"}, {"label": "No"}], "free_text": false}],
             "about": {"class": "security", "why": "It lists the files."},
         })]
     );
