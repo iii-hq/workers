@@ -12,8 +12,6 @@ import { errText } from '@/lib/errors'
 const POLL_MS = 700
 const RETRY_MS = 5_000
 
-/** What acp-client answers for an install of before its own start. */
-const GONE = 'Nothing was installed lately.'
 const FORGOTTEN =
   'The agent worker doesn’t know this install any more. It may have started anew.'
 
@@ -96,7 +94,21 @@ export function useInstalledAgents(active: boolean) {
       try {
         const install = await installStatus(id)
         if (over) return
-        if (install.step === 'done') {
+        if (!install) {
+          setInstalls((all) =>
+            all[id]
+              ? {
+                  ...all,
+                  [id]: {
+                    ...all[id],
+                    step: 'failed',
+                    problem: FORGOTTEN,
+                    lost: true,
+                  },
+                }
+              : all,
+          )
+        } else if (install.step === 'done') {
           // First the version it brought. A read that fails is tried again.
           const agents = await reload()
           if (over || !agents) return
@@ -106,21 +118,8 @@ export function useInstalledAgents(active: boolean) {
           else drop(id)
         } else if (install.stopped) drop(id)
         else put(install)
-      } catch (error) {
-        if (over || !errText(error).includes(GONE)) return
-        setInstalls((all) =>
-          all[id]
-            ? {
-                ...all,
-                [id]: {
-                  ...all[id],
-                  step: 'failed',
-                  problem: FORGOTTEN,
-                  lost: true,
-                },
-              }
-            : all,
-        )
+      } catch {
+        // A lost answer: the next look asks again.
       }
     }
     // Each on its own: a lost answer about one holds up no other.

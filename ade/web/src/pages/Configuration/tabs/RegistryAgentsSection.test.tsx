@@ -420,7 +420,7 @@ describe('an install that runs', () => {
     engine.answers.installed = running({})
     await render()
     await click('Show the install of ONE')
-    engine.answers.status = new Error('Nothing was installed lately.')
+    engine.answers.status = { id: 'one', step: 'unknown' }
     engine.answers.installed = { agents: [], installs: [] }
     await settle(800)
     expect(text()).toContain(

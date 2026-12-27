@@ -296,8 +296,10 @@ export async function installAgent(
   )
 }
 
-export async function installStatus(id: string): Promise<Install> {
-  return parseInstall(await call('status', { id }, SHORT_TIMEOUT_MS))
+/** Null when acp-client knows of no install of this agent since it started. */
+export async function installStatus(id: string): Promise<Install | null> {
+  const answer = await call('status', { id }, SHORT_TIMEOUT_MS)
+  return record(answer).step === 'unknown' ? null : parseInstall(answer)
 }
 
 /** The answer for a program nobody signed. */
