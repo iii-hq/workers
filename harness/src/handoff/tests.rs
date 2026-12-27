@@ -684,3 +684,37 @@ fn a_sent_message_is_told_before_a_question_asked_in_the_same_reply() {
     assert!(draft.is_some() && draft < question, "{text}");
     assert_eq!(text.matches("The draft").count(), 1, "{text}");
 }
+
+// Prevents: a call missing from the hand-off because a later turn's message
+// came with the same call id, which a provider keeps unique only within a turn.
+#[test]
+fn a_message_hides_no_other_call_that_had_its_id() {
+    let id = crate::functions::message::ID;
+    let call = |function_id: &str, arguments: Value| json!([{"type": "function_call", "id": "c1", "function_id": function_id, "arguments": arguments}]);
+    let wrapped = |function: &str, payload: Value| {
+        call(
+            "agent_call",
+            json!({"function": function, "payload": payload}),
+        )
+    };
+    let entries = [
+        person("e1", "Clean up."),
+        assistant("e2", "kimi", call("shell::exec", json!({"command": "ls"}))),
+        result("e3", "c1", "shell::exec", "files", false),
+        assistant(
+            "e4",
+            "kimi",
+            wrapped("shell::exec", json!({"command": "pwd"})),
+        ),
+        result("e5", "c1", "shell::exec", "/repo", false),
+        assistant("e6", "kimi", call(id, json!({"message": "Done"}))),
+        assistant("e7", "kimi", wrapped(id, json!({"message": "Done"}))),
+        assistant("e8", "kimi", json!([{"type": "text", "text": "Done"}])),
+        result("e9", "c1", id, "shown", false),
+    ];
+    let text = text(&entries, "end", &HashMap::new());
+    assert!(text.contains("[call kimi] e2"), "{text}");
+    assert!(text.contains("[call kimi] e4"), "{text}");
+    assert!(!text.contains("[call kimi] e6"), "{text}");
+    assert!(!text.contains("[call kimi] e7"), "{text}");
+}

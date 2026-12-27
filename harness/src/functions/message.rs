@@ -20,7 +20,7 @@ use crate::clients::SessionClient;
 use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::policy::CompiledPolicy;
+use crate::policy::{CompiledPolicy, is_agent_call_name};
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, FunctionResultMessage};
 use crate::types::model::AgentFunction;
@@ -184,6 +184,12 @@ async fn speaker(deps: &Deps, session_id: &str) -> Result<Speaker, HarnessError>
 /// Whether `message` was sent with this function.
 pub fn is_sent(message: &AgentMessage) -> bool {
     matches!(message, AgentMessage::Assistant(m) if m.native_stop_reason.as_deref() == Some(ID))
+}
+
+/// Whether a stored call targets this function, by its own name or through the
+/// `agent_call` wrapper.
+pub fn is_call(function_id: &str, arguments: &Value) -> bool {
+    function_id == ID || (is_agent_call_name(function_id) && arguments["function"] == ID)
 }
 
 /// Whether `result` answers a call whose message is an entry of its own.

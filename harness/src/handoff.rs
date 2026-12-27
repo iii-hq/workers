@@ -303,8 +303,11 @@ fn items(
                         told.insert(entry_id);
                         continue;
                     }
-                    // The same text again: told where it was first sent.
-                    if result.is_some_and(message::is_shown) {
+                    // The same text again: told where it was first sent. A
+                    // result alone can answer another turn's call of the same id.
+                    if message::is_call(function_id, arguments)
+                        && result.is_some_and(message::is_shown)
+                    {
                         continue;
                     }
                     let text = if function_id == ASK_FUNCTION {
