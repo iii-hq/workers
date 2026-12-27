@@ -29,7 +29,7 @@ pub const UPDATE_ID: &str = "github::pr::update-branch";
 pub const UPDATE_DESC: &str = "Bring a pull request's branch up to date: GitHub merges the newest commit of the base branch into it, a moment after the call. head_sha is the commit that was read: with a newer one on the branch the call fails with `head_moved` and nothing happens. A conflict is refused. With auto-merge on, this can be the last thing it waits for: GitHub merges it then, once its checks pass.";
 
 pub const RESOLVE_ID: &str = "github::pr::resolve";
-pub const RESOLVE_DESC: &str = "Resolve a review thread on the code of a pull request, or open it again. With auto-merge on, an open thread can be the last thing it waits for: GitHub merges it when that is resolved.";
+pub const RESOLVE_DESC: &str = "Resolve a review thread on the code of a pull request, or open it again. Reply in it first (github::pr::reply), and leave a person's thread open unless they agreed. With auto-merge on, an open thread can be the last thing it waits for: GitHub merges it when that is resolved.";
 
 /// Nothing was left to do.
 pub(crate) fn unchanged(note: String) -> TextResponse {

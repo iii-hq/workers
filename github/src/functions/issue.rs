@@ -17,7 +17,7 @@ pub const VIEW_DESC: &str = "View one issue with its body and comments.";
 pub const VIEW_JSON: &str = "number,title,state,url,author,labels,assignees,milestone,createdAt,updatedAt,body,stateReason,comments,closedAt";
 
 pub const CREATE_ID: &str = "github::issue::create";
-pub const CREATE_DESC: &str = "Open a new issue in a repository, with optional labels, assignees and milestone. github::repo::templates says what the repository wants in one.";
+pub const CREATE_DESC: &str = "Open a new issue in a repository, with optional labels, assignees and milestone. Read github::repo::templates first and answer what the fitting one asks.";
 
 pub const EDIT_ID: &str = "github::issue::edit";
 pub const EDIT_DESC: &str = "Edit an issue's title, body, labels, assignees, or milestone. Labels and people are added and taken off one by one, so nobody else's change is lost.";
