@@ -137,7 +137,6 @@ import {
   useHiddenSections,
 } from '@/lib/context-groups'
 import { openChatFile } from '@/lib/file-navigation'
-import { saveKeepFolderRow, useKeepFolderRow } from '@/lib/folder-row'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { requestPanelOpen } from '@/lib/panel-context'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
@@ -162,7 +161,6 @@ import {
   resolveSubagentAppearance,
   type SubagentVisualStatus,
 } from './active-subagents'
-import { type FolderRequest, focusProjectControl } from './ComposerFolderButton'
 import { ContextTrackingBody, useContextTracking } from './ContextTracking'
 import { ChecklistGroups } from './checklist/ChecklistDock'
 import {
@@ -182,7 +180,7 @@ import {
   shareEntry,
   subagentStatusText,
 } from './context-items-rows'
-import { DirectoryPicker, type FolderPickerProps } from './DirectoryPicker'
+import { focusProjectControl } from './folder-request'
 import {
   ObserverDetailDialog,
   ObserverStatus,
@@ -204,11 +202,8 @@ const CHECKLIST_CAP = 5
 /** One row of the four-across strip: three pictures and a "+N". */
 const IMAGE_CAP = 3
 
-/** The composer's folder choice, offered in the panel too. */
+/** What belongs to the chat's folder: chosen with the first message, shown here. */
 export interface ChatFolderChoice {
-  picker: FolderPickerProps
-  /** Why it can't be changed right now. */
-  lockReason: string | null
   /** The workers' controls that belong to the folder (its branch). */
   controls?: ReactNode
 }
@@ -242,11 +237,11 @@ interface ChatContextPanelProps {
    * chat's composer for the person to send.
    */
   onAskAgent?: (text: string, send: boolean) => void
-  /** Changing the folder and the branch; absent where the chat has no choice. */
+  /** What stands beside the folder; absent where the chat has none. */
   folder?: ChatFolderChoice
   /** What is to open there, until the Project section has taken it (null). */
-  folderAsk?: FolderRequest['part'] | null
-  onFolderAsk?: (ask: FolderRequest['part'] | null) => void
+  branchAsked?: boolean
+  onBranchAsked?: (asked: boolean) => void
   /** Stop listing a pull request in this chat's panel (`repo#number`). */
   onDismissPullRequest?: (key: string) => void
   /** Start (a baseline) or stop (null) auto-fix on a PR (`repo#number`). */
@@ -381,8 +376,8 @@ export function ChatContextPanel({
   active = true,
   onAskAgent,
   folder,
-  folderAsk = null,
-  onFolderAsk,
+  branchAsked = false,
+  onBranchAsked,
   onDismissPullRequest,
   onAutoFixChange,
   items = null,
@@ -394,16 +389,12 @@ export function ChatContextPanel({
   useDateTimeFormat()
   const [filter, setFilter] = useState<ContextFilter>('all')
   const workingDir = conversation.workingDir ?? null
-  const keepFolderRow = useKeepFolderRow()
   const projectFolded = useFoldedGroups().has('project')
   const folderRowRef = useRef<HTMLDivElement>(null)
-  // The menu gives the focus to the picker it opened, not back to its row.
-  const pickingFolder = useRef(false)
-  const chooseFolder = () => onFolderAsk?.('folder')
   // A phone's filter chip may leave the Project section out.
   useEffect(() => {
-    if (folderAsk) setFilter('all')
-  }, [folderAsk])
+    if (branchAsked) setFilter('all')
+  }, [branchAsked])
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const toggle = (key: string) =>
     setExpanded((current) => ({ ...current, [key]: !current[key] }))
@@ -1145,22 +1136,15 @@ export function ChatContextPanel({
         // Nor does a phone's filter drop it.
         hidden={filter !== 'all'}
       >
-        {folder ? (
-          <ProjectFolderPicker
-            folder={folder}
-            anchor={folderRowRef}
-            ask={active && !projectFolded ? folderAsk : null}
-            onTaken={() => onFolderAsk?.(null)}
-          />
-        ) : null}
+        <BranchAsk
+          anchor={folderRowRef}
+          asked={active && !projectFolded && branchAsked}
+          onTaken={() => onBranchAsked?.(false)}
+        />
         {workingDir ? (
           <>
             <div ref={folderRowRef} className="flex min-w-0 flex-col">
-              <DropdownMenu
-                onOpenChange={(open) => {
-                  if (open) pickingFolder.current = false
-                }}
-              >
+              <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Row
                     icon={<FolderGlyph />}
@@ -1175,40 +1159,7 @@ export function ChatContextPanel({
                     meta={<ChevronDown aria-hidden className="size-4" />}
                   />
                 </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="start"
-                  finalFocus={() => !pickingFolder.current}
-                >
-                  {folder ? (
-                    <>
-                      <DropdownMenuItem
-                        disabled={folder.lockReason !== null}
-                        onSelect={() => {
-                          pickingFolder.current = true
-                          chooseFolder()
-                        }}
-                      >
-                        <FolderOpen
-                          aria-hidden
-                          className="size-4 text-ink-faint"
-                        />
-                        <span className="flex flex-col">
-                          Change folder…
-                          {folder.lockReason ? (
-                            <span className="text-xs">{folder.lockReason}</span>
-                          ) : null}
-                        </span>
-                      </DropdownMenuItem>
-                      <DropdownMenuCheckboxItem
-                        box
-                        checked={keepFolderRow}
-                        onCheckedChange={saveKeepFolderRow}
-                      >
-                        Always show above the composer
-                      </DropdownMenuCheckboxItem>
-                      <DropdownMenuSeparator />
-                    </>
-                  ) : null}
+                <DropdownMenuContent align="start">
                   <DropdownMenuItem
                     onSelect={() =>
                       requestPanelOpen({
@@ -1361,15 +1312,7 @@ export function ChatContextPanel({
               compact
               icon={FolderOpen}
               title="No folder"
-              description={
-                folder?.lockReason ??
-                'Pick a folder to see its branch and changes here.'
-              }
-              action={
-                folder && !folder.lockReason
-                  ? { label: 'Choose folder', onClick: chooseFolder }
-                  : undefined
-              }
+              description="A folder is chosen before the first message."
             />
           </div>
         )}
@@ -2505,25 +2448,22 @@ const SectionMover = createContext<
 >(null)
 
 /**
- * The folder picker of the Project section, at the folder's row. An ask made
- * while the section is folded or out of sight waits (`ask` is null then).
+ * "Change branch" from the palette: the caret goes to the branch's control. An
+ * ask made while the section is folded or out of sight waits.
  */
-function ProjectFolderPicker({
-  folder,
+function BranchAsk({
   anchor,
-  ask,
+  asked,
   onTaken,
 }: {
-  folder: ChatFolderChoice
   anchor: RefObject<HTMLDivElement | null>
-  ask: FolderRequest['part'] | null
+  asked: boolean
   onTaken: () => void
 }) {
-  const [openRequest, setOpenRequest] = useState(0)
   const onTakenRef = useRef(onTaken)
   onTakenRef.current = onTaken
   useEffect(() => {
-    if (!ask) return
+    if (!asked) return
     let frame = 0
     const take = () => {
       // A drawer that stayed mounted while closed is still hidden for a
@@ -2533,21 +2473,12 @@ function ProjectFolderPicker({
         return
       }
       onTakenRef.current()
-      if (ask === 'folder') setOpenRequest((n) => n + 1)
-      else focusProjectControl(anchor.current?.closest('section') ?? null)
+      focusProjectControl(anchor.current?.closest('section') ?? null)
     }
     take()
     return () => cancelAnimationFrame(frame)
-  }, [ask, anchor])
-  return (
-    <DirectoryPicker
-      {...folder.picker}
-      anchor={anchor}
-      openRequest={openRequest}
-      disabled={folder.lockReason !== null}
-      popoverAlign="start"
-    />
-  )
+  }, [asked, anchor])
+  return null
 }
 
 /**

@@ -5,10 +5,9 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from '@iii-workers/icons'
-import { type ReactNode, useRef, useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { FullModeConfirmContent } from '@/components/permissions/FullModeConfirmDialog'
 import { PermissionModePickerPanel } from '@/components/permissions/PermissionModePicker'
-import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import {
   SheetMenuGroup,
@@ -32,7 +31,6 @@ import { agentOptionsLabel } from './agent-options/AgentOptionsMenu'
 import { AgentOptionsPanel } from './agent-options/AgentOptionsPanel'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPickerPanel } from './BankPicker'
-import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
 import { ModelIdentityMeta } from './ModelIdentity'
 import { ModelPickerPanel } from './ModelPicker'
 import {
@@ -51,7 +49,6 @@ type ChatSettingsPage =
   | 'full-permissions'
   | 'memory'
   | 'agent-options'
-  | 'directory'
 
 interface ChatSettingsSheetProps {
   open: boolean
@@ -66,20 +63,13 @@ interface ChatSettingsSheetProps {
   /** The chat's chosen speed; see `ModelPickerProps.speed`. */
   speed?: SpeedLevel
   onSpeedChange?: (next: SpeedLevel) => void
-  showWorkingDir?: boolean
-  workingDir?: string | null
   showMemoryBank?: boolean
   memoryBank?: string | null
-  workingDirLocked?: boolean
-  workingDirError?: string | null
-  defaultWorkingDir?: string | null
-  worktreePicker?: WorktreePickerOptions
   disabled?: boolean
   /** Disable only model/reasoning while leaving other chat settings usable. */
   modelDisabled?: boolean
   onModelChange: (next: ModelId, thinkingLevel?: ThinkingLevel) => unknown
   onMemoryBankChange?: (next: string | null) => void
-  onWorkingDirChange?: (next: string) => void
   onThinkingLevelChange: (next: ThinkingLevel) => void
   onPermissionModeChange: (next: PermissionMode) => void
   /** A phone composer has no attach button of its own: it lives here. */
@@ -92,8 +82,6 @@ interface ChatSettingsSheetProps {
    * live here, under the model, instead of on the one-row toolbar.
    */
   controls?: ReactNode
-  /** A worker's controls that belong to the folder (its branch). */
-  projectControls?: ReactNode
   /** An ACP agent's mode and other options for this chat; null hides them. */
   agentOptions?: AgentOptionsHandle | null
   /** A turn runs: an option changed now reaches the agent with the next message. */
@@ -128,11 +116,6 @@ function SettingsSection({
   )
 }
 
-function directoryName(path: string | null | undefined): string {
-  if (!path) return 'Choose directory'
-  return path.split('/').filter(Boolean).at(-1) ?? path
-}
-
 /**
  * Mobile chat settings as one dialog with an in-place navigation stack.
  * Every drill-in selector replaces the current page instead of opening a
@@ -150,25 +133,17 @@ export function ChatSettingsSheet({
   thinkingLevel,
   speed,
   onSpeedChange,
-  showWorkingDir,
-  workingDir,
   showMemoryBank,
   memoryBank,
-  workingDirLocked,
-  workingDirError,
-  defaultWorkingDir,
-  worktreePicker,
   disabled,
   modelDisabled,
   onModelChange,
   onMemoryBankChange,
-  onWorkingDirChange,
   onThinkingLevelChange,
   onPermissionModeChange,
   onAttachFiles,
   attachDisabled,
   controls,
-  projectControls,
   agentOptions,
   running = false,
   agentOptionsDisabled,
@@ -199,28 +174,11 @@ export function ChatSettingsSheet({
     })
   }
 
-  // Once a worker's control was here it stays, whatever page is shown and also
-  // after this closes: one that is making a worktree still moves the chat.
-  const hadControls = useRef(false)
-  if (open && projectControls) hadControls.current = true
-  const keeps = hadControls.current && Boolean(projectControls)
-  const atSettings = navigation.page === 'settings'
-
   return (
     <BottomSheet open={open} onOpenChange={handleOpenChange}>
-      <BottomSheetContent
-        keepMounted={keeps}
-        className={
-          navigation.page === 'directory'
-            ? 'mx-auto h-[min(36rem,calc(100dvh-1.5rem))] max-w-115'
-            : 'mx-auto max-w-115'
-        }
-      >
-        {atSettings || keeps ? (
+      <BottomSheetContent className="mx-auto max-w-115">
+        {navigation.page === 'settings' ? (
           <SheetPage
-            className={atSettings ? undefined : 'hidden'}
-            // The page in sight names the sheet.
-            dialogSemantics={atSettings}
             title="Chat settings"
             description="Applies to your next message."
             contentClassName="space-y-5 px-4 pb-1"
@@ -303,26 +261,6 @@ export function ChatSettingsSheet({
                       navigation.push('agent-options')
                     }}
                   />
-                ) : null}
-              </SettingsSection>
-            ) : null}
-
-            {showWorkingDir && onWorkingDirChange ? (
-              <SettingsSection
-                id="chat-settings-environment"
-                label="Environment"
-              >
-                <SheetMenuRow
-                  label="Working directory"
-                  value={directoryName(workingDir)}
-                  icon={<FolderGlyph className="size-4.5" />}
-                  disabled={disabled || workingDirLocked}
-                  onClick={() => navigation.push('directory')}
-                />
-                {projectControls ? (
-                  <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 has-[>[data-iii-ui]:only-child:empty]:hidden">
-                    {projectControls}
-                  </div>
                 ) : null}
               </SettingsSection>
             ) : null}
@@ -475,32 +413,6 @@ export function ChatSettingsSheet({
                 This agent has no options now.
               </p>
             )}
-          </SheetPage>
-        ) : null}
-
-        {navigation.page === 'directory' && onWorkingDirChange ? (
-          <SheetPage
-            title="Working directory"
-            description={
-              worktreePicker?.enabled
-                ? 'Choose a saved folder, browse for one, or pick a managed worktree.'
-                : 'Choose a saved folder or browse for one.'
-            }
-            onBack={navigation.back}
-            backLabel="Back to chat settings"
-            contentClassName="overflow-hidden"
-          >
-            <DirectoryPicker
-              value={workingDir ?? null}
-              onChange={onWorkingDirChange}
-              onSelect={navigation.back}
-              presentation="embedded"
-              locked={workingDirLocked}
-              disabled={disabled || workingDirLocked}
-              externalError={workingDirError}
-              defaultDir={defaultWorkingDir}
-              worktrees={worktreePicker}
-            />
           </SheetPage>
         ) : null}
       </BottomSheetContent>

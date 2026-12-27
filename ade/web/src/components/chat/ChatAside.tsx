@@ -102,7 +102,6 @@ import { PortalScope } from '@/lib/ui-scope'
 import type { Conversation, SystemMessage } from '@/types/chat'
 import { ChatContextPanel, type ChatFolderChoice } from './ChatContextPanel'
 import { ChatView } from './ChatView'
-import type { FolderRequest } from './ComposerFolderButton'
 import { ContextSectionsMenu } from './ContextSectionsMenu'
 import type { FinishedChecklist } from './checklist/checklist'
 import {
@@ -126,8 +125,8 @@ export interface AsideRequest {
   quote?: SideChatQuote
   /** A Context section to unfold and scroll to (`observers`). */
   section?: string
-  /** Of the Project section: open its folder picker, or go to its branch. */
-  folder?: FolderRequest['part']
+  /** Of the Project section: go to its branch. */
+  branch?: boolean
   /** Engine side chats: open a new one forked at this entry ("Side chat"). */
   fork?: { entryId?: string }
   /** Engine side chats: open this one (its mark in the transcript). */
@@ -232,8 +231,6 @@ interface ChatAsideProps {
   }) => void
   /** The pane or drawer came into sight or left it (the header's button). */
   onVisibleChange?: (visible: boolean) => void
-  /** Whether the Context panel itself is in sight, not a side chat instead. */
-  onContextShown?: (shown: boolean) => void
   /**
    * The engine has side chats (`harness::side-chat::open`): several per
    * conversation, listed in the Context pane, opened in a side-chat view
@@ -273,7 +270,6 @@ export function ChatAside({
   itemCount = 0,
   onShowInConversation,
   onVisibleChange,
-  onContextShown,
   engineSideChats = false,
   onSideChatsChanged,
 }: ChatAsideProps) {
@@ -306,8 +302,6 @@ export function ChatAside({
   const visible = phone ? sheetOpen : expanded
   const onVisibleChangeRef = useRef(onVisibleChange)
   onVisibleChangeRef.current = onVisibleChange
-  const onContextShownRef = useRef(onContextShown)
-  onContextShownRef.current = onContextShown
 
   // "Show in conversation" from the phone drawer: the drawer closes first
   // and the transcript lands once it has gone (§1.3.6), so the row's 1.2 s
@@ -757,7 +751,7 @@ export function ChatAside({
   // An outside request (a message's "Ask in side chat", the palette).
   const handledRequest = useRef(0)
   // What the Project section is asked to open; it takes it once in sight.
-  const [folderAsk, setFolderAsk] = useState<FolderRequest['part'] | null>(null)
+  const [branchAsked, setBranchAsked] = useState(false)
   useEffect(() => {
     if (!request || request.seq === handledRequest.current) return
     handledRequest.current = request.seq
@@ -778,7 +772,7 @@ export function ChatAside({
     }
     if (engine && openIdRef.current) leaveRef.current()
     show(request.tab)
-    if (request.folder) setFolderAsk(request.folder)
+    if (request.branch) setBranchAsked(true)
     const section = request.section
     if (section) {
       revealGroup(section)
@@ -972,9 +966,6 @@ export function ChatAside({
   // The Context pane itself, not a side chat in its place.
   const contextShown =
     visible && (engine ? phone || !sideOpen : tab === 'context')
-  useEffect(() => {
-    onContextShownRef.current?.(contextShown)
-  }, [contextShown])
   const contextPanel = (
     <ChatContextPanel
       sideChats={
@@ -1008,8 +999,8 @@ export function ChatAside({
       kanbanAvailable={ctx.kanbanAvailable}
       onAskAgent={onAskAgent}
       folder={folder}
-      folderAsk={folderAsk}
-      onFolderAsk={setFolderAsk}
+      branchAsked={branchAsked}
+      onBranchAsked={setBranchAsked}
       onAutoFixChange={(key, seen) => {
         const { [key]: _old, ...rest } = autoFixState(conversation)
         ctx.setSessionMetadata(conversation.id, {

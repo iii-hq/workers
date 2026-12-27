@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { resetFoldedGroups } from '@/lib/context-groups'
-import { loadKeepFolderRow } from '@/lib/folder-row'
 import { registerExtContextSection } from '@/lib/ui-slots'
 import type { Conversation, Message } from '@/types/chat'
 import type {
@@ -150,8 +149,10 @@ const say = (content: string): Message => ({
 
 /** The pane around it keeps what the Project section is asked to open. */
 function Panel(props: ComponentProps<typeof ChatContextPanel>) {
-  const [ask, setAsk] = useState<'folder' | 'branch' | null>(null)
-  return <ChatContextPanel {...props} folderAsk={ask} onFolderAsk={setAsk} />
+  const [asked, setAsked] = useState(false)
+  return (
+    <ChatContextPanel {...props} branchAsked={asked} onBranchAsked={setAsked} />
+  )
 }
 
 let root: Root | null = null
@@ -1099,7 +1100,7 @@ describe('ChatContextPanel', () => {
     })
   })
 
-  it('asks for a folder when the chat has none', async () => {
+  it('says so when the chat has no folder', async () => {
     const view = await render(chat('main'))
     expect(view.textContent).toContain('No folder')
     expect(mocks.call).toHaveBeenCalledExactlyOnceWith('ade::context::list', {
@@ -1108,11 +1109,8 @@ describe('ChatContextPanel', () => {
   })
 })
 
-describe('changing the folder in the Project section', () => {
-  const onChange = vi.fn()
+describe('the folder in the Project section', () => {
   const choice = (extra: Partial<ChatFolderChoice> = {}): ChatFolderChoice => ({
-    picker: { value: '/work/repo', onChange },
-    lockReason: null,
     controls: <button type="button">switch branch</button>,
     ...extra,
   })
@@ -1130,49 +1128,29 @@ describe('changing the folder in the Project section', () => {
     [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find(
       (el) => el.textContent?.includes(label),
     )
-  const other = () =>
-    document.querySelector<HTMLElement>('button[title="/work/other"]')
 
-  beforeEach(() => {
-    vi.useFakeTimers()
-    onChange.mockReset()
-  })
+  beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())
 
-  it('opens the folder picker from the folder menu', async () => {
-    await render(chat('main', { workingDir: '/work/repo' }), {
+  // A chat keeps the folder it was started in.
+  it('names it, and offers no other one', async () => {
+    const view = await render(chat('main', { workingDir: '/work/repo' }), {
       folder: choice(),
     })
+    const project = view.querySelector('[aria-label="Project"]')
+    expect(project?.textContent).toContain('repo')
     await openFolderMenu()
-    act(() => item('Change folder…')?.click())
-    await settle()
-    await settle()
-    // It is still open, with the focus in it, once the menu has gone.
-    expect(item('Change folder…')).toBeUndefined()
-    const picker = document.querySelector('[aria-label="Choose a folder"]')
-    expect(picker?.contains(document.activeElement)).toBe(true)
-    act(() => other()?.click())
-    await settle()
-    expect(onChange).toHaveBeenCalledExactlyOnceWith('/work/other')
+    expect(
+      document.querySelectorAll('[role^="menuitem"]').length,
+    ).toBeGreaterThan(0)
+    expect(item('Change folder')).toBeUndefined()
+    expect(document.querySelector('[aria-label="Choose a folder"]')).toBeNull()
   })
 
-  it('is off while the agent works, and says why', async () => {
-    await render(chat('main', { workingDir: '/work/repo' }), {
-      folder: choice({ lockReason: 'Not now.' }),
-    })
-    await openFolderMenu()
-    const row = item('Change folder…')
-    expect(row?.textContent).toContain('Not now.')
-    expect(row?.getAttribute('aria-disabled')).toBe('true')
-  })
-
-  it('keeps the row above the composer from the same menu', async () => {
-    await render(chat('main', { workingDir: '/work/repo' }), {
-      folder: choice(),
-    })
-    await openFolderMenu()
-    act(() => item('Always show above the composer')?.click())
-    expect(loadKeepFolderRow()).toBe(true)
+  it('offers none to a chat that was started without', async () => {
+    const view = await render(chat('main'), { folder: choice() })
+    expect(view.textContent).toContain('No folder')
+    expect(byText('Choose folder')).toBeUndefined()
   })
 
   it("shows the workers' controls at the branch", async () => {
@@ -1200,14 +1178,5 @@ describe('changing the folder in the Project section', () => {
     expect(project?.isConnected).toBe(true)
     expect(project?.textContent).toContain('switch branch')
     expect(project?.closest('[hidden]')).not.toBeNull()
-  })
-
-  it('offers a folder to a chat that has none', async () => {
-    await render(chat('main'), { folder: choice() })
-    act(() => byText('Choose folder')?.click())
-    await settle()
-    act(() => other()?.click())
-    await settle()
-    expect(onChange).toHaveBeenCalledExactlyOnceWith('/work/other')
   })
 })

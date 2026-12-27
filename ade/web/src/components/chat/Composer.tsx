@@ -66,7 +66,6 @@ import {
 } from '@/lib/composer-insert'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
-import { folderLockReason } from '@/lib/folder-row'
 import type { FunctionEntry } from '@/lib/functions'
 import {
   ALL_HARNESS_CAPABILITIES,
@@ -99,11 +98,7 @@ import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
-import {
-  ComposerFolderButton,
-  type FolderRequest,
-  focusProjectControl,
-} from './ComposerFolderButton'
+import { type FolderRequest, focusProjectControl } from './folder-request'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -509,21 +504,16 @@ interface ComposerProps {
   composerControls?: ReactNode
   /**
    * The same slot's `placement: 'project'` controls, rendered in the
-   * working-directory strip right after the folder, or with the folder
-   * behind its button and in the phone's sheet once that strip is gone.
+   * working-directory strip right after the folder.
    */
   projectControls?: ReactNode
   /** The chat's project colour: the folder chip's folder wears it. */
   projectColor?: ProjectColor
   /**
    * Off once the chat has started (`shouldShowFolderRow`): the folder and
-   * its controls are in the Context pane then, or behind one button here.
+   * its controls are in the Context pane then.
    */
   folderRow?: boolean
-  /** The folder is in sight nowhere else: a button for it here. */
-  folderButton?: boolean
-  /** The chat has a Context pane with the folder, open or not. */
-  folderInPane?: boolean
   /** An ask from the palette to change the folder or the branch here. */
   folderRequest?: FolderRequest
   functionEntries?: FunctionEntry[]
@@ -687,8 +677,6 @@ export function Composer({
   projectControls,
   projectColor,
   folderRow = true,
-  folderButton = false,
-  folderInPane = false,
   folderRequest,
   functionEntries,
   searchFiles,
@@ -1531,13 +1519,11 @@ export function Composer({
   useEffect(() => {
     if (!folderRequest || handledFolderRequest.current === folderRequest) return
     handledFolderRequest.current = folderRequest
-    if (!showTray) {
-      if (mobileLayout) setMobileSettingsOpen(true)
-    } else if (folderRequest.part === 'branch') {
+    if (showTray && folderRequest.part === 'branch') {
       // After the palette has given the focus back.
       requestAnimationFrame(() => focusProjectControl(trayRef.current))
     }
-  }, [folderRequest, showTray, mobileLayout])
+  }, [folderRequest, showTray])
 
   return (
     <div
@@ -1771,21 +1757,6 @@ export function Composer({
                   disabled={inputDisabled}
                 />
               ) : null}
-              {workingDirShown && !mobileLayout ? (
-                <ComposerFolderButton
-                  shown={folderButton && !showTray}
-                  inPane={folderInPane}
-                  picker={folderPicker}
-                  color={projectColor}
-                  controls={projectControls}
-                  lockReason={folderLockReason({
-                    working: !!isStreaming,
-                    blocked: !!blocked,
-                    loading: workingDirPending,
-                  })}
-                  request={folderRequest}
-                />
-              ) : null}
               {composerControls ? (
                 <span
                   className="composer-fold flex min-w-0 shrink-0 items-center gap-1"
@@ -1918,26 +1889,18 @@ export function Composer({
         thinkingLevel={thinkingLevel}
         speed={speed}
         onSpeedChange={onSpeedChange}
-        showWorkingDir={showWorkingDir}
-        workingDir={workingDir}
         showMemoryBank={showMemoryBank}
         memoryBank={memoryBank}
-        workingDirLocked={workingDirLocked}
-        workingDirError={workingDirError}
-        defaultWorkingDir={defaultWorkingDir}
-        worktreePicker={worktreePicker}
         disabled={optionsDisabled}
         modelDisabled={
           modelLocked || lockedModel !== undefined || !harnessControls.model
         }
         onModelChange={onModelChange}
         onMemoryBankChange={onMemoryBankChange}
-        onWorkingDirChange={onWorkingDirChange}
         onThinkingLevelChange={onThinkingLevelChange}
         onPermissionModeChange={onPermissionModeChange}
         attachDisabled={inputDisabled}
         controls={composerControls}
-        projectControls={projectControls}
         agentOptions={agentOptions}
         running={!!isStreaming}
         agentOptionsDisabled={blocked}

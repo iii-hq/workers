@@ -21,7 +21,6 @@ const shows = (
     awaitingSetup: false,
     undecided: false,
     folderProblem: false,
-    keep: false,
     ...rest,
   })
 
@@ -60,9 +59,8 @@ describe('shouldShowFolderRow', () => {
     expect(shows({ spawnedBy: {} as Conversation['spawnedBy'] })).toBe(false)
   })
 
-  it('stays with the setting, and comes back for a folder that is gone', () => {
+  it('comes back for a folder that is gone', () => {
     const chat = { started: true, messages: [said] }
-    expect(shows(chat, { keep: true })).toBe(true)
     expect(shows(chat, { folderProblem: true })).toBe(true)
   })
 })

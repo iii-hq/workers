@@ -17,19 +17,17 @@ test.beforeAll(async () => {
   files = await buildFixture('composer-width')
 })
 
-async function show(page: Page, width: number, inPane = true) {
+async function show(page: Page, width: number) {
   await page.setViewportSize({ width: 1200, height: 600 })
   await serveFixture(page, ADE, files)
   await page.goto(`${ADE}/`)
   await page.waitForFunction(() => 'showComposer' in window)
   await page.evaluate(
-    ([w, pane]) =>
-      (
-        window as unknown as {
-          showComposer(width: number, inPane: boolean): void
-        }
-      ).showComposer(w, pane),
-    [width, inPane] as const,
+    (w) =>
+      (window as unknown as { showComposer(width: number): void }).showComposer(
+        w,
+      ),
+    width,
   )
   await page.evaluate(() => document.fonts.ready)
   return page.locator('.composer-desktop-toolbar')
@@ -78,15 +76,3 @@ for (const width of [760, 560, 430]) {
     }
   })
 }
-
-test('a narrow composer leaves the folder button out only where the pane has the folder', async ({
-  page,
-}) => {
-  const button = page.getByRole('button', { name: /^folder and branch/ })
-  await show(page, 560)
-  await expect(button).toBeVisible()
-  await show(page, 430)
-  await expect(button).toBeHidden()
-  await show(page, 430, false)
-  await expect(button).toBeVisible()
-})
