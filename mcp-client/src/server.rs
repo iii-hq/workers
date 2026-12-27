@@ -1111,12 +1111,16 @@ impl Server {
             *self.spec.write().unwrap() = Arc::new(spec);
             self.new_identity();
         }
-        // A server that let the probe time out is asked again.
+        // A server that let the probe time out is asked again. One that answered
+        // it may have moved back since: it keeps the whole handshake time, but
+        // its failure is not the session's any more.
         {
             let mut discovers = self.discovers.lock().unwrap();
-            if *discovers == Discovers::Silent {
-                *discovers = Discovers::default();
-            }
+            *discovers = match *discovers {
+                Discovers::Silent => Discovers::default(),
+                Discovers::Yes => Discovers::Slow,
+                other => other,
+            };
         }
         let (state, stage, error) = first_status(&self.spec().checked);
         if state == State::Disabled {

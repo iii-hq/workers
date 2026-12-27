@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::FunctionRef;
@@ -95,7 +96,8 @@ pub trait Host: Send + Sync + 'static {
     ) -> Result<bool, SecretError>;
     fn emit(&self, event: ServerEvent);
     fn emit_form(&self, event: FormEvent);
-    /// Sends `text` into the chat `session`, where a harness runs.
+    /// Sends `text` into the chat `session`, where a harness runs. While none
+    /// is there it is tried again for some minutes, from memory.
     fn tell_chat(&self, session: &str, text: String);
     /// The engine's http port, when it runs the http worker.
     async fn http_port(&self) -> Option<u16>;
@@ -133,6 +135,42 @@ fn mcp_ids(list: &Value) -> HashSet<String> {
         .filter(|id| id.starts_with("mcp::"))
         .map(String::from)
         .collect()
+}
+
+/// The waits before a chat is told again that surely heard nothing.
+const TELL_AGAIN: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+    Duration::from_secs(30),
+    Duration::from_secs(120),
+    Duration::from_secs(600),
+];
+
+/// Whether a call never reached the function it names. After a timeout it may
+/// have, and a chat told twice would take a second turn for it.
+fn never_arrived(error: &Error) -> bool {
+    match error {
+        Error::NotConnected => true,
+        Error::Remote { code, .. } => code.eq_ignore_ascii_case("function_not_found"),
+        _ => false,
+    }
+}
+
+/// Runs `send` again after each of `waits` while it surely arrived nowhere.
+async fn until_arrived<F: Future<Output = Result<(), Error>>>(
+    waits: impl IntoIterator<Item = Duration>,
+    send: impl Fn() -> F,
+) -> Result<(), Error> {
+    let mut waits = waits.into_iter();
+    loop {
+        let Err(error) = send().await else {
+            return Ok(());
+        };
+        let Some(wait) = waits.next().filter(|_| never_arrived(&error)) else {
+            return Err(error);
+        };
+        tokio::time::sleep(wait).await;
+    }
 }
 
 /// Calls this worker's event function `id` when something observes it.
@@ -258,11 +296,15 @@ impl Host for EngineHost {
             "options": { "require_existing_session": true },
         });
         tokio::spawn(async move {
-            let request = CallRequest {
-                timeout_ms: Some(10_000),
-                ..CallRequest::new("harness::send", payload)
+            let send = || {
+                let request = CallRequest {
+                    timeout_ms: Some(10_000),
+                    ..CallRequest::new("harness::send", payload.clone())
+                };
+                let iii = iii.clone();
+                async move { iii.call(request).await.map(drop) }
             };
-            if let Err(error) = iii.call(request).await {
+            if let Err(error) = until_arrived(TELL_AGAIN, send).await {
                 tracing::debug!(%error, "a chat was not told how its form ended");
             }
         });
@@ -283,6 +325,8 @@ pub(crate) struct MemoryHost {
     pub vault: std::sync::Mutex<Option<String>>,
     pub refuse_next: std::sync::atomic::AtomicBool,
     pub told: std::sync::Mutex<Vec<String>>,
+    /// Runs once, when the next form is settled.
+    pub on_settled: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[cfg(test)]
@@ -315,7 +359,14 @@ impl Host for MemoryHost {
         Ok(true)
     }
     fn emit(&self, _: ServerEvent) {}
-    fn emit_form(&self, _: FormEvent) {}
+    fn emit_form(&self, event: FormEvent) {
+        if event.change == FormChange::Settled {
+            let then = self.on_settled.lock().unwrap().take();
+            if let Some(then) = then {
+                then();
+            }
+        }
+    }
     fn tell_chat(&self, _: &str, text: String) {
         self.told.lock().unwrap().push(text);
     }
@@ -354,6 +405,34 @@ mod tests {
             secret_error(&Error::Timeout),
             SecretError::Unreachable("invocation timed out".into())
         );
+    }
+
+    #[test]
+    fn a_chat_is_told_again_only_when_it_surely_heard_nothing() {
+        assert!(never_arrived(&Error::NotConnected));
+        assert!(never_arrived(&remote("function_not_found")));
+        assert!(!never_arrived(&Error::Timeout));
+        assert!(!never_arrived(&remote("SESSION_NOT_FOUND")));
+    }
+
+    #[tokio::test]
+    async fn a_send_is_repeated_only_while_nobody_is_there_to_take_it() {
+        let gone = || remote("function_not_found");
+        for (failures, sent, arrives) in [
+            (vec![], 1, true),
+            (vec![gone(), gone()], 3, true),
+            (vec![gone(), gone(), gone()], 3, false),
+            (vec![Error::Timeout], 1, false),
+        ] {
+            let (left, tried) = (std::cell::RefCell::new(failures), std::cell::Cell::new(0));
+            let send = || {
+                tried.set(tried.get() + 1);
+                let failure = left.borrow_mut().pop();
+                async move { failure.map_or(Ok(()), Err) }
+            };
+            let ended = until_arrived([Duration::ZERO; 2], send).await;
+            assert_eq!((tried.get(), ended.is_ok()), (sent, arrives));
+        }
     }
 
     #[test]

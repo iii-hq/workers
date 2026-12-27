@@ -229,6 +229,66 @@ async fn an_outage_of_a_2026_server_is_an_outage_and_not_a_legacy_server() {
     assert!(mock.requests("initialize").await.is_empty());
 }
 
+/// Answers the next `times` of `method` with an internal error.
+async fn breaks_on(mock: &McpMock, method: &str, times: u64) {
+    Mock::given(body_partial_json(json!({ "method": method })))
+        .respond_with(|request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let error = json!({"code": -32603, "message": "internal error"});
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"jsonrpc": "2.0", "id": body["id"], "error": error}))
+        })
+        .up_to_n_times(times)
+        .with_priority(1)
+        .mount(mock.server())
+        .await;
+}
+
+#[tokio::test]
+async fn an_internal_error_does_not_cost_a_2026_server_its_forms() {
+    let (mock, host, m) = modern_ready().await;
+    breaks_on(&mock, "server/discover", 1).await;
+    mock.http_status("tools/call", 503, &[]).await;
+    assert!(host.call(ECHO, json!({})).await.is_err());
+    eventually("asked again after the error", || async {
+        mock.requests("server/discover").await.len() >= 3
+    })
+    .await;
+    settle(&m, State::Ready).await;
+    assert!(mock.requests("initialize").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_reconnect_finds_out_that_a_server_moved_back() {
+    let (mock, _host, m) = modern_ready().await;
+    mock.legacy().await;
+    breaks_on(&mock, "server/discover", u64::MAX).await;
+    m.reconnect("srv").await.unwrap();
+    settle(&m, State::Ready).await;
+    assert_eq!(server(&m, "srv").await["protocol_version"], "2025-11-25");
+}
+
+#[tokio::test]
+async fn a_2026_server_that_wants_a_sign_in_for_the_probe_gets_one() {
+    let challenge = [("www-authenticate", r#"Bearer realm="srv""#)];
+    for refuse_with_http in [false, true] {
+        let mock = modern().await;
+        mock.http_status("server/discover", 401, &challenge).await;
+        if refuse_with_http {
+            mock.http_status("initialize", 400, &[]).await;
+        }
+        let m = connect(&FakeHost::new(), open(&mock)).await;
+        settle(&m, State::NeedsLogin).await;
+    }
+    // One that takes an `initialize` from anyone connects as it always did,
+    // also when it fails the first time.
+    let mock = echo_mock().await;
+    mock.http_status("server/discover", 401, &challenge).await;
+    breaks_on(&mock, "initialize", 1).await;
+    let m = connect(&FakeHost::new(), open(&mock)).await;
+    settle(&m, State::Ready).await;
+}
+
 #[tokio::test]
 async fn an_open_2026_server_that_refuses_a_key_is_auth_failed() {
     let mock = modern().await;

@@ -25,7 +25,8 @@ use crate::translate::Keep;
 const EXPIRED: &str =
     "expired without an answer, so the tool did not run. Calling it again asks anew";
 pub(crate) const DROPPED: &str = "was dropped without an answer, since the server's entry or sign-in changed or the worker stopped. The tool did not run. Calling it again asks anew";
-pub(crate) const LOST: &str = "was answered, but the server's answer never came: the outcome is unknown. Check before calling it again";
+const LOST: &str = "was answered, but the server's answer never came: the outcome is unknown. Check before calling it again";
+const LOST_REFUSAL: &str = "was declined, but the server's answer never came: whether it took that is unknown. Do not call it again unless the person asks, and check first";
 
 /// The most forms of one server that wait at once.
 pub const MAX_OPEN: usize = 20;
@@ -36,6 +37,7 @@ pub const MAX_ROUNDS: u32 = 5;
 pub const MAX_FORM_BYTES: usize = 65_536;
 
 pub(crate) const GONE: &str = "this form is not open any more: it was answered or it expired, the worker restarted, or the server's entry or sign-in changed. This answer did nothing";
+const CHANGED: &str = "the server's entry or sign-in changed during the call";
 const ANSWERING: &str = "this form is being answered already. This answer did nothing";
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -119,6 +121,15 @@ impl FormAction {
     }
 }
 
+/// What the chats of a call hear when its answer went out and nothing came
+/// back: a refusal stays one, whatever the server made of it.
+pub(crate) fn lost(action: FormAction) -> &'static str {
+    match action {
+        FormAction::Accept => LOST,
+        FormAction::Decline | FormAction::Cancel => LOST_REFUSAL,
+    }
+}
+
 /// No `Debug`: the content is a person's.
 #[derive(Deserialize, JsonSchema)]
 pub struct AnswerRequest {
@@ -185,6 +196,28 @@ pub(crate) struct Account {
     pub generation: Option<String>,
 }
 
+/// The chats a call came from. An answer on its way shares them with its
+/// form, so one that joins meanwhile hears the end too, whatever drops the
+/// form.
+#[derive(Clone, Default)]
+pub(crate) struct Chats(Arc<Mutex<BTreeSet<String>>>);
+
+impl Chats {
+    fn join(&self, more: impl IntoIterator<Item = String>) {
+        self.0.lock().unwrap().extend(more);
+    }
+
+    fn all(&self) -> BTreeSet<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl FromIterator<String> for Chats {
+    fn from_iter<T: IntoIterator<Item = String>>(chats: T) -> Chats {
+        Chats(Arc::new(Mutex::new(chats.into_iter().collect())))
+    }
+}
+
 /// A tool call that waits for its form. No `Debug`: it holds the arguments.
 #[derive(Clone)]
 pub(crate) struct Question {
@@ -192,8 +225,7 @@ pub(crate) struct Question {
     pub params: CallToolRequestParams,
     pub keep: Keep,
     pub account: Account,
-    /// The chats the call came from.
-    pub chats: BTreeSet<String>,
+    pub chats: Chats,
     /// How many forms the call asked for, this one included.
     pub round: u32,
     pub request_state: Option<String>,
@@ -236,18 +268,29 @@ impl Forms {
     /// Keeps `question` until it is answered, dropped or expired. A call
     /// that waits already gets no second form.
     pub fn ask(self: &Arc<Self>, question: Question) -> Result<(), String> {
+        self.put(question, None)
+    }
+
+    /// Keeps `question`, in the place of the form `answered` when the server
+    /// asks on: in one step, so that the same call made meanwhile joins one
+    /// or the other and never puts a form of its own in between.
+    fn put(self: &Arc<Self>, question: Question, answered: Option<&str>) -> Result<(), String> {
         self.expire();
         let id = crate::credential_store::random_id()?;
         let asked_at = crate::server::now_ms();
-        let event = event(&id, &question, FormChange::Opened);
+        let opened = event(&id, &question, FormChange::Opened);
+        let settled = answered.map(|old| event(old, &question, FormChange::Settled));
         {
             let mut open = self.open.lock().unwrap();
+            if let Some(old) = answered {
+                open.remove(old).ok_or(CHANGED)?;
+            }
             let (server, account) = (&question.server, &question.account);
             let same = open
                 .values_mut()
                 .find(|o| o.question.is(server, &question.params, account));
             if let Some(same) = same {
-                same.question.chats.extend(question.chats);
+                same.question.chats.join(question.chats.all());
                 return Ok(());
             }
             let waiting = open.values().filter(|o| o.question.server == *server);
@@ -265,7 +308,9 @@ impl Forms {
             };
             open.insert(id.clone(), entry);
         }
-        self.host.emit_form(event);
+        for event in settled.into_iter().chain([opened]) {
+            self.host.emit_form(event);
+        }
         // The arguments leave memory whether or not anyone looks. The timer
         // and the clock may disagree, after a sleep of the machine or a clock
         // that was set: it goes on until the form is gone.
@@ -304,7 +349,7 @@ impl Forms {
         let same = open
             .values_mut()
             .find(|o| o.question.is(server, params, account))?;
-        same.question.chats.extend(chat.cloned());
+        same.question.chats.join(chat.cloned());
         Some(same.answering)
     }
 
@@ -397,9 +442,9 @@ impl Forms {
     /// message the person wrote, so nothing the server said goes in it.
     pub fn tell(&self, question: &Question, ended: &str) {
         let id = crate::reconcile::function_id(&question.server, &question.params.name);
-        for chat in &question.chats {
+        for chat in question.chats.all() {
             let text = format!("[notification] mcp-client: the form of `{id}` {ended}.");
-            self.host.tell_chat(chat, text);
+            self.host.tell_chat(&chat, text);
         }
     }
 }
@@ -448,12 +493,18 @@ impl Answering {
     pub fn settle(&mut self) {
         self.over = true;
         let gone = self.forms.open.lock().unwrap().remove(&self.id);
-        if let Some(open) = gone {
-            // The same call may have come from another chat meanwhile.
-            self.question.chats = open.question.chats;
+        if gone.is_some() {
             let settled = event(&self.id, &self.question, FormChange::Settled);
             self.forms.host.emit_form(settled);
         }
+    }
+
+    /// The server asks on: `next`, the same call's next question, takes this
+    /// form's place. An error when the form was dropped meanwhile.
+    pub fn advance(&mut self, next: Question) -> Result<(), String> {
+        self.forms.put(next, Some(&self.id))?;
+        self.over = true;
+        Ok(())
     }
 
     /// Opens the form for another answer, since the server read none; false
@@ -477,7 +528,7 @@ impl Drop for Answering {
         if !self.over {
             if self.out {
                 self.settle();
-                self.forms.tell(&self.question, LOST);
+                self.forms.tell(&self.question, lost(self.action));
             } else {
                 self.release();
             }
@@ -1006,7 +1057,7 @@ mod tests {
                 identity: 1,
                 generation: None,
             },
-            chats: ["s".to_string()].into(),
+            chats: Chats::from_iter(["s".to_string()]),
             round: 1,
             request_state: None,
             parts: vec![],
@@ -1037,6 +1088,63 @@ mod tests {
         let told = host.told.lock().unwrap().clone();
         assert_eq!(told.len(), 1);
         assert!(told[0].contains("the outcome is unknown"), "{told:?}");
+    }
+
+    /// `question` with the state the server sent along with it.
+    fn stated(state: &str, round: u32) -> Question {
+        Question {
+            round,
+            request_state: Some(state.into()),
+            ..question("a")
+        }
+    }
+
+    #[tokio::test]
+    async fn a_next_form_takes_the_place_of_its_own_call_alone() {
+        let host = Arc::new(crate::host::MemoryHost::default());
+        let forms = Forms::new(host.clone(), Duration::from_secs(60));
+        forms.ask(stated("first", 1)).unwrap();
+        let id = forms.list().forms[0].id.clone();
+        let (mut answering, _) = forms.begin(&accept_all(&id)).unwrap();
+        // The same call from another chat is asked the moment the first form
+        // is over.
+        let other = Question {
+            chats: Chats::from_iter(["t".to_string()]),
+            ..stated("other", 1)
+        };
+        let again = forms.clone();
+        let ask = move || again.ask(other).unwrap();
+        *host.on_settled.lock().unwrap() = Some(Box::new(ask));
+        answering.advance(stated("second", 2)).unwrap();
+        drop(answering);
+        let open = forms.list().forms;
+        assert_eq!(open.len(), 1);
+        assert_ne!(open[0].id, id);
+        let (next, _) = forms.begin(&accept_all(&open[0].id)).unwrap();
+        assert_eq!(next.question.request_state.as_deref(), Some("second"));
+        assert_eq!(next.question.round, 2);
+        assert_eq!(next.question.chats.all().len(), 2);
+        assert!(host.told.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_form_dropped_while_its_answer_is_out_has_no_next_one_and_all_its_chats_hear() {
+        let host = Arc::new(crate::host::MemoryHost::default());
+        let forms = Forms::new(host.clone(), Duration::from_secs(60));
+        let asked = question("a");
+        forms.ask(asked.clone()).unwrap();
+        let id = forms.list().forms[0].id.clone();
+        let (mut answering, _) = forms.begin(&accept_all(&id)).unwrap();
+        let late = "t".to_string();
+        let waits = forms.waits("srv", &asked.params, &asked.account, Some(&late));
+        assert_eq!(waits, Some(true));
+        forms.drop_of("srv", |_| true);
+        assert!(host.told.lock().unwrap().is_empty(), "the answer tells");
+        assert_eq!(answering.advance(stated("second", 2)), Err(CHANGED.into()));
+        assert!(forms.list().forms.is_empty());
+        answering.settle();
+        forms.tell(&answering.question, "ended");
+        assert_eq!(host.told.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

@@ -2,7 +2,8 @@
 //! spoken to in MCP 2026-07-28, where every request says that this client
 //! shows forms; every other server gets the `initialize` it always got.
 use rmcp::model::{
-    ElicitationCapability, FormElicitationCapability, ServerNotification, SubscriptionFilter,
+    ElicitationCapability, ErrorCode, FormElicitationCapability, ServerNotification,
+    SubscriptionFilter,
 };
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt};
 use tokio::time::error::Elapsed;
@@ -26,7 +27,8 @@ pub(super) enum Discovers {
     /// to wait again.
     Silent,
     /// It kept the probe waiting and then refused the `initialize`, as a
-    /// 2026-07-28 server does: the next probe gets the whole handshake time.
+    /// 2026-07-28 server does, or it answered a probe before it was connected
+    /// afresh: the next probe gets the whole handshake time.
     Slow,
 }
 
@@ -39,6 +41,14 @@ fn refused(e: &ClientInitializeError) -> bool {
             | ClientInitializeError::NoCompatibleProtocolVersion { .. }
             | ClientInitializeError::ExpectedInitResult(_)
     )
+}
+
+/// Whether the server says that it does not speak this version. An internal
+/// error says nothing of the kind.
+fn not_spoken(e: &ClientInitializeError) -> bool {
+    let internal = matches!(e, ClientInitializeError::JsonRpcError(e)
+        if e.code == ErrorCode::INTERNAL_ERROR);
+    refused(e) && !internal
 }
 
 /// Whether an `initialize` met a plain HTTP refusal that no credential, rate
@@ -64,6 +74,8 @@ impl Server {
     /// server as it would without it, and what `initialize` answers decides
     /// the state. Only for a server that answered the probe before is its
     /// failure the session's: an outage must not cost the entry its forms.
+    /// And a server that wants a sign-in for the probe and then refuses the
+    /// `initialize` is one of 2026-07-28 that nobody signed in to yet.
     pub(super) async fn start_http<T, E, A>(
         &self,
         open: impl Fn() -> T,
@@ -75,6 +87,7 @@ impl Server {
     {
         *self.listed.lock().unwrap() = None;
         let known = *self.discovers.lock().unwrap();
+        let mut challenge = None;
         if known != Discovers::Silent {
             let patience = match known {
                 Discovers::Unknown => self.timings.discover.min(limit),
@@ -84,7 +97,7 @@ impl Server {
             let modern = *self.discovers.lock().unwrap() == Discovers::Yes;
             let learned = match probed {
                 Ok(Ok(session)) => return Ok(Ok(session)),
-                Ok(Err(e)) if modern && !refused(&e) => return Ok(Err(e)),
+                Ok(Err(e)) if modern && !not_spoken(&e) => return Ok(Err(e)),
                 Err(late) if modern => return Err(late),
                 Ok(Err(ClientInitializeError::ExpectedInitResult(_))) => {
                     if known != Discovers::Unread {
@@ -95,7 +108,10 @@ impl Server {
                     }
                     Discovers::Unread
                 }
-                Ok(Err(_)) => Discovers::Unknown,
+                Ok(Err(e)) => {
+                    challenge = unauthorized(&e).then_some(e);
+                    Discovers::Unknown
+                }
                 Err(_) => Discovers::Silent,
             };
             *self.discovers.lock().unwrap() = learned;
@@ -110,7 +126,12 @@ impl Server {
             };
         }
         drop(discovers);
-        served
+        match (served, challenge) {
+            (Ok(Err(e)), Some(challenge)) if not_spoken(&e) || turned_down(&e) => {
+                Ok(Err(challenge))
+            }
+            (served, _) => served,
+        }
     }
 
     /// `server/discover` within `patience`, then the tools: a server may

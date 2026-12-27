@@ -301,15 +301,18 @@ export function holdSnapshot(prev: Snapshot | null, next: Snapshot): Snapshot {
   const list = next.workerDown && prev?.list ? prev.list : next.list
   const config = next.configDown && prev?.config ? prev.config : next.config
   const fnsHeld = next.functionsDown && prev !== null && !prev.functionsDown
+  const formsHeld = next.formsDown && prev !== null && !prev.formsDown
   return {
     ...next,
     list,
     config,
     functions: fnsHeld ? prev.functions : next.functions,
+    forms: formsHeld ? prev.forms : next.forms,
     workerDown: next.workerDown && list === null,
     configDown: next.configDown && config === null,
     functionsDown: next.functionsDown && !fnsHeld,
-    stale: list !== next.list || config !== next.config || fnsHeld,
+    formsDown: next.formsDown && !formsHeld,
+    stale: list !== next.list || config !== next.config || fnsHeld || formsHeld,
   }
 }
 

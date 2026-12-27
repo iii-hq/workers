@@ -7,13 +7,17 @@ use tokio::time::{Instant, timeout_at};
 
 use super::{
     Arc, AtomicU64, BlockCtx, CallFailure, Conn, ErrorCode, Manager, Ordering, SESSION_UNREADABLE,
-    Server, ServiceError, Stage, State, failure_text, function_id, read_id, scrub, tool_result,
-    wire,
+    Server, ServiceError, Stage, State, failure_text, function_id, read_id, scrub, speaks_forms,
+    tool_result, wire,
 };
 use crate::forms::{
     Account, AnswerRequest, AnswerResponse, Answering, DROPPED, FormAction, FormOutcome, FormsList,
-    GONE, LOST, MAX_ROUNDS, Question, parts_of,
+    GONE, MAX_ROUNDS, Question, lost, parts_of,
 };
+
+/// An older server knows no answers to forms: it would read one, a refusal
+/// too, as the bare call, and could run it.
+const NO_FORMS: &str = "the server is connected without forms now, so the answer was not sent";
 
 /// Never the same twice, so no form outlives a server entry that is removed
 /// and added again.
@@ -59,8 +63,14 @@ impl Server {
         }
     }
 
-    /// Opens the form `asked` holds for `question`'s call.
-    fn open_form(&self, asked: InputRequiredResult, mut question: Question) -> Result<(), String> {
+    /// Opens the form `asked` holds for `question`'s call, in the place of
+    /// the one just `answered` when there was one.
+    fn open_form(
+        &self,
+        asked: InputRequiredResult,
+        mut question: Question,
+        answered: Option<&mut Answering>,
+    ) -> Result<(), String> {
         let account = question.account.clone();
         let changed = || {
             format!(
@@ -79,7 +89,10 @@ impl Server {
         }
         question.parts = parts_of(&asked, |text| scrub(text, &self.secrets.values()))?;
         question.request_state = asked.request_state;
-        self.forms.ask(question)?;
+        match answered {
+            Some(answered) => answered.advance(question)?,
+            None => self.forms.ask(question)?,
+        }
         // Changed since the check above: nothing else would drop this form.
         if !self.still(&account) {
             self.forms.drop_of(&self.name, |a| *a == account);
@@ -92,7 +105,7 @@ impl Server {
     /// the tool has not run.
     pub(super) fn wait_for_person(&self, asked: InputRequiredResult, question: Question) -> String {
         let tool = question.params.name.to_string();
-        match self.open_form(asked, question) {
+        match self.open_form(asked, question, None) {
             Ok(()) => self.waiting(&tool),
             Err(why) => format!("nothing was done: {why}"),
         }
@@ -164,8 +177,11 @@ impl Server {
                     (renewed, answering.out) = (true, false);
                     match timeout_at(deadline, self.recover(conn.clone())).await {
                         Ok(Ok(fresh)) if fresh.account() == question.account => {
-                            conn = fresh;
-                            continue;
+                            if speaks_forms(&fresh.peer) {
+                                conn = fresh;
+                                continue;
+                            }
+                            CallFailure::Rejected(NO_FORMS.into())
                         }
                         // Another key by now: not the account that was asked.
                         Ok(Ok(_)) => {
@@ -196,8 +212,12 @@ impl Server {
         };
         // Asked while the answer counts as out: cut short here, its chats hear.
         let read_registered = self.registry.target(&read_id(&self.name)).await.is_some();
-        // Before the next round's form, which takes its place.
-        answering.settle();
+        // A next form takes this one's place; every other end closes it here.
+        let asks_on = matches!(response, Ok(Some(CallToolResponse::InputRequired(_))))
+            && action == FormAction::Accept;
+        if !asks_on {
+            answering.settle();
+        }
         let question = answering.question.clone();
         let answer = |outcome, message: Option<String>, result| AnswerResponse {
             outcome,
@@ -224,9 +244,13 @@ impl Server {
             ),
             Ok(Some(CallToolResponse::InputRequired(asked))) => {
                 let round = question.round + 1;
-                match self.open_form(asked, Question { round, ..question }) {
+                let next = Question { round, ..question };
+                match self.open_form(asked, next, Some(&mut *answering)) {
                     Ok(()) => answer(FormOutcome::AskedAgain, None, None),
-                    Err(why) => failed(format!("the call did not finish: {why}")),
+                    Err(why) => {
+                        answering.settle();
+                        failed(format!("the call did not finish: {why}"))
+                    }
                 }
             }
             Ok(_) => unknown(self.unread()),
@@ -267,7 +291,7 @@ fn unread_by_server(failure: &CallFailure) -> bool {
         | CallFailure::SessionChanged
         // What a failed renewal of the session leaves behind.
         | CallFailure::Unavailable { .. } => true,
-        CallFailure::Rejected(why) => why == SESSION_UNREADABLE,
+        CallFailure::Rejected(why) => why == SESSION_UNREADABLE || why == NO_FORMS,
         _ => false,
     }
 }
@@ -276,6 +300,7 @@ fn unread_by_server(failure: &CallFailure) -> bool {
 fn chat_text(action: FormAction, outcome: FormOutcome) -> Option<&'static str> {
     Some(match (outcome, action) {
         (FormOutcome::AskedAgain | FormOutcome::NotSent, _) => return None,
+        (FormOutcome::Unknown, _) => lost(action),
         (_, FormAction::Decline | FormAction::Cancel) => {
             "was declined. Do not call it again unless the person asks"
         }
@@ -286,7 +311,6 @@ fn chat_text(action: FormAction, outcome: FormOutcome) -> Option<&'static str> {
         (FormOutcome::Failed, _) => {
             "was answered, and the server refused the call or it failed. The reason went to whoever answered, and this worker keeps no copy. Do not call it again unless the person asks"
         }
-        (FormOutcome::Unknown, _) => LOST,
     })
 }
 
@@ -321,9 +345,15 @@ impl Manager {
             let conn: Arc<Conn> = s.peer.read().unwrap().clone()?;
             s.ready_on(&conn).then_some((s, conn))
         });
+        let missing = match &ready {
+            None => "is not connected",
+            Some((_, conn)) if !speaks_forms(&conn.peer) => "is connected without forms now",
+            Some(_) => "",
+        };
+        let ready = ready.filter(|_| missing.is_empty());
         if ready.is_none() && request.action == FormAction::Accept {
             return Err(format!(
-                "`{name}` is not connected, so the answer was not sent. The form stays open"
+                "`{name}` {missing}, so the answer was not sent. The form stays open"
             ));
         }
         let (mut answering, responses) = self.forms.begin(&request)?;
@@ -335,9 +365,7 @@ impl Manager {
                 .tell(&answering.question, declined.unwrap_or(DROPPED));
             return Ok(AnswerResponse {
                 outcome: FormOutcome::Failed,
-                message: Some(format!(
-                    "Declined. `{name}` is not connected and was not told."
-                )),
+                message: Some(format!("Declined. `{name}` {missing} and was not told.")),
                 result: None,
             });
         };

@@ -46,6 +46,8 @@ function Field({
         value={text || undefined}
         options={field.options}
         onChange={onChange}
+        allowEmpty={!field.required}
+        onClear={() => onChange('')}
         placeholder="Choose"
         disabled={disabled}
       />
@@ -157,7 +159,10 @@ function FormCard({
                   field={field}
                   value={draft[part.key]?.[field.name]}
                   disabled={sending}
-                  onChange={(next) => setDraft((d) => ({ ...d, [part.key]: { ...d[part.key], [field.name]: next } }))}
+                  onChange={(next) => {
+                    setInvalid(null)
+                    setDraft((d) => ({ ...d, [part.key]: { ...d[part.key], [field.name]: next } }))
+                  }}
                 />
               ))
             )}

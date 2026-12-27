@@ -8,6 +8,7 @@ import {
   missingFields,
   soleChoice,
   splitForms,
+  stillOpen,
   unsafeFields,
   waitingText,
   withAnswer,
@@ -63,6 +64,33 @@ describe('forms', () => {
     expect(contentOf(f, { p: { string: '', number: 'abc', choices: [] } })).toEqual({ p: { number: 'abc' } })
   })
 
+  it('sends a whole number as it was typed, never one that rounding made whole', () => {
+    const f = form([other('integer')])
+    const sent = (integer: string) => contentOf(f, { p: { integer } }).p.integer
+    expect([sent('2'), sent(' -7 '), sent('+5')]).toEqual([2, -7, 5])
+    for (const typed of ['1e-324', '1.0000000000000001', '1.5', '1e3', 'x']) expect(sent(typed)).toBe(typed)
+  })
+
+  it('sends the empty text only where nothing else fits', () => {
+    const blank = (max: number | null, required = true) => {
+      const f = form([other('string', { required, max })])
+      return [contentOf(f, {}).p, missingFields(f, {})]
+    }
+    expect(blank(0)).toEqual([{ string: '' }, []])
+    expect(blank(3)).toEqual([{}, ['string']])
+    expect(blank(0, false)).toEqual([{}, []])
+  })
+
+  it('takes the names a server picks as they are', () => {
+    const named = (name: string) => other('string', { name, label: name, required: true })
+    const fields = [named('constructor'), named('__proto__')]
+    const f = form([], { parts: [{ key: '__proto__', message: '', fields }] })
+    expect(missingFields(f, {})).toEqual(['constructor', '__proto__'])
+    const typed = JSON.parse('{"__proto__": {"constructor": "a", "__proto__": "b"}}')
+    expect(missingFields(f, typed)).toEqual([])
+    expect(JSON.stringify(contentOf(f, typed))).toBe('{"__proto__":{"constructor":"a","__proto__":"b"}}')
+  })
+
   it('names the required fields still blank', () => {
     const f = form([field(), other('string')])
     expect(missingFields(f, {})).toEqual(['Allow this?'])
@@ -74,7 +102,7 @@ describe('forms', () => {
     const typed = (integer: string) => unsafeFields(f, { p: { integer, number: '9007199254740993' } })
     expect(typed('9007199254740991')).toEqual([])
     expect(typed('9007199254740993')).toEqual(['integer'])
-    expect(typed('-1e300')).toEqual(['integer'])
+    expect(typed(`-${'9'.repeat(400)}`)).toEqual(['integer'])
     expect(typed('1.5')).toEqual([])
   })
 
@@ -116,6 +144,13 @@ describe('forms', () => {
       ['f1', 'done'],
       ['f0', 'done'],
     ])
+    // A second click on a form that ended meanwhile is refused: the first answer still counts.
+    for (const first of ['done', 'failed', 'unknown'] as const)
+      expect(withAnswer([said(first)], said('not_sent'))).toEqual([said(first)])
+    expect(withAnswer([said('not_sent')], said('not_sent'))).toHaveLength(1)
+    // What is counted as waiting is what can be answered.
+    expect(stillOpen(open, [said('unknown')])).toEqual([])
+    expect(stillOpen(open, [said('not_sent')])).toEqual(open)
   })
 
   it('says what a field takes and how many forms wait', () => {

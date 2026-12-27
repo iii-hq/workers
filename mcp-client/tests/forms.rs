@@ -278,6 +278,37 @@ async fn a_disconnected_server_keeps_the_form_for_later_but_takes_a_decline() {
     assert_eq!(calls(&mock).await.len(), 1);
 }
 
+#[tokio::test]
+async fn a_server_that_lost_its_forms_gets_no_answer_as_a_bare_call() {
+    let (mock, host, m) = ready().await;
+    let id = ask(&host, &m).await;
+    mock.legacy().await;
+    m.reconnect("srv").await.unwrap();
+    settle(&m, State::Ready).await;
+    assert_eq!(server(&m, "srv").await["protocol_version"], "2025-11-25");
+    let refused = m.answer_form(allow(&id)).await.unwrap_err();
+    assert!(refused.contains("without forms"), "{refused}");
+    assert_eq!(m.forms().forms[0].id, id, "it stays open");
+    let declined = m.answer_form(answer(&id, "decline", json!({}))).await;
+    assert_eq!(outcome(&declined), FormOutcome::Failed);
+    assert!(m.forms().forms.is_empty());
+    assert_eq!(calls(&mock).await.len(), 1, "the tool was asked for once");
+}
+
+#[tokio::test]
+async fn a_renewed_session_without_forms_gets_no_answer_either() {
+    let (mock, host, m) = minted().await;
+    let id = ask(&host, &m).await;
+    mock.legacy().await;
+    mock.token_endpoint("tok-2").await;
+    mock.require_bearer("tok-2").await;
+    let refused = m.answer_form(answer(&id, "decline", json!({}))).await;
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("without forms"), "{refused}");
+    assert_eq!(m.forms().forms[0].id, id, "it stays open");
+    assert_eq!(calls(&mock).await.len(), 2, "asked, and refused unread");
+}
+
 /// `srv` signed in with client credentials, the server taking only `tok-1`.
 async fn minted() -> (McpMock, Arc<FakeHost>, Arc<Manager>) {
     let mock = google().await;
@@ -1014,4 +1045,21 @@ async fn the_chat_that_called_hears_how_it_ended_and_nothing_the_server_said() {
         && text.starts_with("[notification] mcp-client: the form of `mcp::srv::send_message` ")));
     assert!(told[0].1.contains("the call finished") && !told[0].1.contains("sent"));
     assert!(told[1].1.contains("was declined. Do not call it again"));
+}
+
+#[tokio::test]
+async fn a_decline_nobody_confirmed_stays_a_decline_for_the_chat() {
+    let (mock, host, m) = ready().await;
+    let id = iii_sdk::scope(from_chat("s_chat"), ask(&host, &m)).await;
+    mock.http_status("tools/call", 503, &[]).await;
+    let declined = m.answer_form(answer(&id, "decline", json!({}))).await;
+    assert_eq!(outcome(&declined), FormOutcome::Unknown);
+    let told = host.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    let text = &told[0].1;
+    assert!(text.contains("was declined, but"), "{text}");
+    assert!(
+        text.contains("unknown") && text.contains("check first"),
+        "{text}"
+    );
 }

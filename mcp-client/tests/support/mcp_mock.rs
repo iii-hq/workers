@@ -255,6 +255,11 @@ impl McpMock {
         self.settings().stateless = true;
     }
 
+    /// From now on it is a server from before 2026-07-28.
+    pub async fn legacy(&self) {
+        self.settings().stateless = false;
+    }
+
     /// Asks a person before `tool` runs, in the exchange of
     /// https://developers.google.com/workspace/guides/mcp-elicitation.
     pub async fn needs_approval(&self, tool: &str) {

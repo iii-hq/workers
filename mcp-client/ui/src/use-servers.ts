@@ -22,6 +22,8 @@ export interface ServersData {
   functions: Record<string, EngineFunction[]>
   /** The tool calls that wait for a person, oldest first. */
   forms: OpenForm[]
+  /** Which calls wait could not be read, and no earlier read is held. */
+  formsDown: boolean
   workerDown: boolean
   configDown: boolean
   /** Why the entry could not be read. */
@@ -35,7 +37,7 @@ export interface ServersData {
 
 export type Snapshot = Pick<
   ServersData,
-  'list' | 'config' | 'functions' | 'forms' | 'workerDown' | 'configDown' | 'configError' | 'stale'
+  'list' | 'config' | 'functions' | 'forms' | 'formsDown' | 'workerDown' | 'configDown' | 'configError' | 'stale'
 > & { functionsDown: boolean }
 
 /** The servers, the entry and the registered functions, re-read on every server or function change. */
@@ -63,7 +65,8 @@ export function useServers(host: Host): ServersData {
         list: list.status === 'fulfilled' ? list.value : null,
         config: config.status === 'fulfilled' ? config.value.mcpServers : null,
         functions,
-        forms: forms.status === 'fulfilled' ? forms.value : (held.current?.forms ?? []),
+        forms: forms.status === 'fulfilled' ? forms.value : [],
+        formsDown: forms.status === 'rejected',
         workerDown: list.status === 'rejected',
         configDown: config.status === 'rejected',
         functionsDown: fns.status === 'rejected',
@@ -78,6 +81,7 @@ export function useServers(host: Host): ServersData {
     config: data?.config ?? null,
     functions: data?.functions ?? {},
     forms: data?.forms ?? [],
+    formsDown: data?.formsDown ?? false,
     workerDown: data?.workerDown ?? false,
     configDown: data?.configDown ?? false,
     configError: data?.configError ?? null,

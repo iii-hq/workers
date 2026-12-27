@@ -39,7 +39,7 @@ import {
 } from './config-model'
 import { FormsView } from './FormsView'
 import { FunctionDetail } from './FunctionDetail'
-import { type Answered, formsOf, withAnswer } from './forms'
+import { type Answered, formsOf, stillOpen, withAnswer } from './forms'
 import { ImportDialog } from './ImportDialog'
 import { type GateRead, gateDeps, probeVerdicts, readGate, writeBlock } from './gate-io'
 import { gateStatus, orphanBlocks, type Verdict } from './gate-rules'
@@ -93,6 +93,7 @@ export function McpServersPage({
     },
     [data.refresh],
   )
+  const forms = stillOpen(data.forms, answers)
   const [selection, setSelection] = useState<Selection>({ server: null, item: null })
   const [level, setLevel] = useState<Level>('servers')
   const [announcement, setAnnouncement] = useState<LiveAnnouncement | null>(null)
@@ -604,6 +605,14 @@ export function McpServersPage({
             action={retry}
           />
         ) : null}
+        {state === 'ready' && data.formsDown ? (
+          <StatusPanel
+            className="mcp-ui-stale"
+            variant="warn"
+            headline="Could not read which calls wait for a person."
+            action={retry}
+          />
+        ) : null}
         <PageBody side={panelSide}>
           {state === 'config_down' && !jsonOpen ? (
             <PageMain className="mcp-ui-whole">
@@ -626,6 +635,7 @@ export function McpServersPage({
               >
                 <ServerList
                   data={data}
+                  forms={forms}
                   selection={selection}
                   onSelect={pickServer}
                   onAction={onAction}
@@ -713,7 +723,7 @@ export function McpServersPage({
                               onSelect={pickItem}
                               accessRow={accessRow}
                               accessAlert={status ? reviewAccessPanel(status, server.name) : null}
-                              waiting={formsOf(data.forms, server.name).length}
+                              waiting={formsOf(forms, server.name).length}
                               answered={answers.some((a) => a.server === server.name)}
                               onRetryLists={() => reconnect(server.name)}
                             />
@@ -844,7 +854,7 @@ export function McpServersPage({
             className="mcp-ui-status"
             end={narrow ? undefined : 'Arrow keys move between columns · Mod+Enter runs the test'}
           >
-            {statusBarText(data.list, data.forms.length)}
+            {statusBarText(data.list, forms.length)}
           </StatusBar>
         ) : null}
       </PageShell>
