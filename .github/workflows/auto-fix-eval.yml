@@ -32,7 +32,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      # A fork has no key. Nothing is asked then, and the run says so.
+      # Without the key nothing is asked. A fork has none, and its run says so.
+      # Here it's red: a missing secret must not look like a passed eval.
       - name: Look for the key
         id: key
         env:
@@ -43,6 +44,7 @@ jobs:
           else
             echo '::warning title=Auto-fix eval::Not run: there is no ANTHROPIC_API_KEY here.'
             printf '## Not run\n\nThere is no `ANTHROPIC_API_KEY` here, so no model was asked. This run says nothing about the messages.\n' >> "$GITHUB_STEP_SUMMARY"
+            [[ "$GITHUB_REPOSITORY" != 'iii-hq/workers' ]]
           fi
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5

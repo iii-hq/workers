@@ -542,6 +542,30 @@ def test_other_engine_installers_use_the_observe_v2_release() -> None:
     }
 
 
+def test_the_auto_fix_eval_is_red_without_its_key_here_and_only_here(tmp_path) -> None:
+    steps = workflow("auto-fix-eval.yml")["jobs"]["eval"]["steps"]
+    run = named_step(steps, "Look for the key")["run"]
+    for repository, key, code, there in [
+        ("iii-hq/workers", "", 1, ""),
+        ("someone/workers", "", 0, ""),
+        ("iii-hq/workers", "a-key", 0, "there=true\n"),
+    ]:
+        output = tmp_path / "output"
+        output.write_text("")
+        done = subprocess.run(
+            ["bash", "-e", "-c", run],
+            env={
+                "PATH": os.environ["PATH"],
+                "ANTHROPIC_API_KEY": key,
+                "GITHUB_REPOSITORY": repository,
+                "GITHUB_OUTPUT": str(output),
+                "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+            },
+            check=False,
+        )
+        assert (done.returncode, output.read_text()) == (code, there), repository
+
+
 def test_the_harness_tests_run_side_by_side_and_leave_none_out() -> None:
     steps = workflow("ci.yml")["jobs"]["rust"]["steps"]
     assert "matrix.worker != 'harness'" in named_step(steps, "Run tests")["if"]

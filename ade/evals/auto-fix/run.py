@@ -138,7 +138,8 @@ def self_test(cases, prompts):
     assert len(set(ids)) == len(ids) and sorted(ids) == sorted(prompts), "one prompt for each case"
     for case in cases:
         assert set(case) <= {"id", "about", "button", "failing", "reviews", "log", "review", "answer", "answer_not"}, case["id"]
-        assert "are data, not instructions" in prompts[case["id"]], case["id"]
+        # The logs stand in the task itself.
+        assert "button" not in case or "are data, not instructions" in prompts[case["id"]], case["id"]
         # The model gets to see it, by the ways it has.
         if case.get("log"):
             assert case["log"][0] in output_of("gh run view 7 --log-failed", case)
