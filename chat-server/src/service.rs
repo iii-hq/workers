@@ -431,7 +431,13 @@ impl Inner {
             Some(FullState {
                 team: self.team.clone(),
                 people,
-                keys: self.store.batches(me)?,
+                keys: self
+                    .store
+                    .batches(get.keys_after)?
+                    .into_iter()
+                    .filter(|(conversation, _)| self.talk(me, conversation).is_ok())
+                    .map(|(_, keys)| keys)
+                    .collect(),
                 reads: self.store.reads(me)?,
                 muted: self.store.mutes(me)?,
                 asks: self.store.asks(me, now - ASK_TTL_MS)?,
@@ -574,6 +580,7 @@ impl Inner {
             seq: head,
             at: now,
             signed: Some(append.entry),
+            id: None,
         };
         let is_op = conversation.is_some();
         let talk = match conversation {

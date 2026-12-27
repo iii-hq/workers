@@ -237,6 +237,16 @@ pub struct StateGet {
     /// The version the client has; the answer has no `full` when it is still the current one.
     #[serde(default)]
     pub known: Option<u64>,
+    /// The number of the last key batch the client has.
+    #[serde(default)]
+    pub keys_after: u64,
+}
+
+/// A signed [`crate::conversation::KeyBatch`] and its number.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StoredKeys {
+    pub n: u64,
+    pub signed: Signed,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -254,8 +264,8 @@ pub struct FullState {
     pub team: Vec<Member>,
     /// Who is in the chat, with their machines.
     pub people: Vec<PersonRecord>,
-    /// The key batches with a grant for this person.
-    pub keys: Vec<Signed>,
+    /// The key batches of the private conversations this person is in, after `keys_after`.
+    pub keys: Vec<StoredKeys>,
     pub reads: BTreeMap<String, u64>,
     pub muted: Vec<String>,
     /// New machines of this person that wait for an answer.
@@ -273,7 +283,7 @@ pub struct EntriesGet {
     pub limit: Option<u32>,
 }
 
-/// An entry with its place. `signed` is none when its author took it back.
+/// An entry with its place. When its author took it back `signed` is none, and `id` says which it was.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Stored {
     pub conversation: String,
@@ -281,6 +291,8 @@ pub struct Stored {
     /// When the server got it.
     pub at: i64,
     pub signed: Option<Signed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]

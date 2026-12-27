@@ -386,7 +386,10 @@ fn a_new_member_of_a_private_channel_gets_every_key() {
     ];
     let pushes = world.change("bia", chat, add("caio"), both).unwrap();
     assert_eq!(told(&pushes)[0], ("state", vec!["ana", "bia", "caio"]));
-    assert_eq!(world.state("caio").full.unwrap().keys.len(), 2);
+    let given = world.state("caio").full.unwrap().keys;
+    let batches = given.iter().map(|k| k.signed.read::<KeyBatch>().unwrap());
+    let to_caio = batches.filter(|b| b.grants.iter().any(|g| g.person == "caio"));
+    assert_eq!(to_caio.map(|b| b.epoch).collect::<Vec<_>>(), [1, 2]);
 
     // Dani is on the team without a key yet; a stranger is not on it.
     assert_eq!(

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use iii_chat_protocol::api::Stored;
+use iii_chat_protocol::api::{Stored, StoredKeys};
 use iii_chat_protocol::chain::PersonBox;
 use iii_chat_protocol::conversation::{Conversation, KeyBatch};
 use iii_chat_protocol::{ChatError, Res, Signed};
@@ -34,9 +34,6 @@ CREATE TABLE IF NOT EXISTS key_batches (
   n INTEGER PRIMARY KEY, conversation TEXT NOT NULL, epoch INTEGER NOT NULL, mark TEXT NOT NULL,
   payload TEXT NOT NULL, signature TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS key_epochs ON key_batches (conversation, epoch);
-CREATE TABLE IF NOT EXISTS key_grants (
-  person TEXT NOT NULL, batch INTEGER NOT NULL,
-  PRIMARY KEY (person, batch)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS reads (
   person TEXT NOT NULL, conversation TEXT NOT NULL, seq INTEGER NOT NULL,
   PRIMARY KEY (person, conversation)) WITHOUT ROWID;
@@ -272,13 +269,15 @@ impl Store {
     pub fn entries(&self, conversation: &str, after: u64, limit: u32) -> Res<Vec<Stored>> {
         Ok(rows!(
             self.db,
-            "SELECT seq, at, payload, signature FROM entries
+            "SELECT seq, at, payload, signature, id FROM entries
              WHERE conversation = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
             params![conversation, after, limit],
             |r| {
                 let payload: Option<String> = r.get(2)?;
                 let signature: Option<String> = r.get(3)?;
+                let id = if payload.is_none() { r.get(4)? } else { None };
                 Ok(Stored {
+                    id,
                     conversation: conversation.to_owned(),
                     seq: r.get(0)?,
                     at: r.get(1)?,
@@ -316,23 +315,21 @@ impl Store {
                 signed.signature
             ],
         )?;
-        let n = self.db.last_insert_rowid();
-        for grant in &batch.grants {
-            self.run(
-                "INSERT OR IGNORE INTO key_grants VALUES (?1, ?2)",
-                params![grant.person, n],
-            )?;
-        }
         Ok(())
     }
 
-    pub fn batches(&self, person: &str) -> Res<Vec<Signed>> {
+    pub fn batches(&self, after: u64) -> Res<Vec<(String, StoredKeys)>> {
         Ok(rows!(
             self.db,
-            "SELECT b.payload, b.signature FROM key_grants g JOIN key_batches b ON b.n = g.batch
-             WHERE g.person = ?1 ORDER BY b.n",
-            [person],
-            |r| signed(r, 0)
+            "SELECT conversation, n, payload, signature FROM key_batches WHERE n > ?1 ORDER BY n",
+            [after],
+            |r| Ok((
+                r.get(0)?,
+                StoredKeys {
+                    n: r.get(1)?,
+                    signed: signed(r, 2)?,
+                }
+            ))
         ))
     }
 
