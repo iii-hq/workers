@@ -5248,6 +5248,10 @@ pub(crate) async fn end_stopped_exchange(
         TurnStatus::Failed => "failed",
         _ => "cancelled",
     };
+    // A sub-agent was stopped, not this one: it may still carry on after its limit.
+    let waiting_for_limit =
+        crate::limit_wait::waiting_after(deps, &record.session_id, &record.turn_id, record.status)
+            .await;
     deps.events
         .emit_completed(
             &record.session_id,
@@ -5262,7 +5266,7 @@ pub(crate) async fn end_stopped_exchange(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
-            None,
+            waiting_for_limit.as_ref(),
         )
         .await;
     crate::child_report::on_completed(deps, record, true, status);

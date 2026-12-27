@@ -374,6 +374,11 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             "The switch to {to_name} did not finish: the harness could not clear its record of the chat's last turn. {tail}"
         )));
     }
+    // It waited for the old agent's usage limit: nobody carries that turn on, also
+    // when the switch fails from here.
+    if let Some(waited) = &waited {
+        crate::child_report::say_over(deps, waited).await;
+    }
     if let Err(error) = session.set_harness(id, to, &CLEARED_META_KEYS).await {
         tracing::warn!(session_id = id, %error, "harness switch: new harness not saved");
         let detail = match &error {
@@ -396,10 +401,6 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
     {
         // The chat already moved; a lost divider loses no data.
         tracing::warn!(session_id = id, %error, "harness switch entry not written");
-    }
-    // It waited for the old agent's usage limit: nobody carries that turn on.
-    if let Some(waited) = &waited {
-        crate::child_report::say_over(deps, waited).await;
     }
 
     Ok(SwitchResponse {
