@@ -1120,6 +1120,7 @@ export function ConversationSidebar({
   return (
     <div
       className={cn('flex min-h-0 flex-1 flex-col font-inter', NEUTRAL_SURFACE)}
+      data-own-css="sidebar"
     >
       <nav
         aria-label="Chat actions"

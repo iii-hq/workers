@@ -690,6 +690,7 @@ function UserMessage({
             <div
               ref={bubbleRef}
               className="chat-user-bubble chat-prose break-words"
+              data-own-css="message"
             >
               {/* What the person attached rides in their message, above
                   its words, not on a line of its own under the bubble. */}
@@ -865,7 +866,7 @@ function AssistantMessage({
         </header>
       ) : null}
       {message.content || !pictures.length ? (
-        <div className="chat-prose min-w-0 pr-1">
+        <div className="chat-prose min-w-0 pr-1" data-own-css="reply">
           {message.content ? (
             <StreamingMarkdown
               content={message.content}

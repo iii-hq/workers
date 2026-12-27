@@ -76,6 +76,7 @@ import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { AppearanceRows } from './AppearanceRows'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { OwnCssRow } from './OwnCssRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
@@ -130,6 +131,8 @@ interface ConsoleSettingsTabProps {
   /** Close settings: "Run setup" closes them before the wizard opens, so
    *  the chat or tour it starts is not hidden behind this page. */
   onClose?: () => void
+  /** A text typed in here isn't in use yet: ask before leaving. */
+  onDirtyChange?: (dirty: boolean) => void
 }
 
 /**
@@ -142,6 +145,7 @@ export function ConsoleSettingsTab({
   theme,
   onThemeChange,
   onClose,
+  onDirtyChange,
 }: ConsoleSettingsTabProps) {
   // The permissions section only applies when the optional approval-gate worker
   // is connected (it owns `approval::*` + the config entry). Absent → hide the
@@ -346,6 +350,7 @@ export function ConsoleSettingsTab({
           />
           <AppearanceRows />
           <DateTimeRows />
+          <OwnCssRow onDirtyChange={onDirtyChange} />
         </SettingsList>
       </SettingsSection>
 

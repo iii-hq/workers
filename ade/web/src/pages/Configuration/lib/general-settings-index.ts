@@ -12,6 +12,7 @@ export const GENERAL_ANCHOR = {
   contrast: 'settings-general-contrast',
   chatWidth: 'settings-general-chat-width',
   panelSpeed: 'settings-general-panel-speed',
+  ownCss: 'settings-general-own-css',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
   notifications: 'settings-general-notifications',
@@ -80,6 +81,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'How long panels take to open.',
     keywords: ['motion', 'speed', 'slide', 'duration', 'sidebar'],
     anchor: A.panelSpeed,
+  },
+  {
+    key: 'own-css',
+    label: 'Your own CSS',
+    trail: ['Appearance'],
+    description: 'For the text of the chat and the list of chats.',
+    keywords: ['custom css', 'style', 'font', 'colors', 'stylesheet'],
+    anchor: A.ownCss,
   },
   {
     key: 'date',
