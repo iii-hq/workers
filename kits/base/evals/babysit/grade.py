@@ -252,7 +252,8 @@ def ends_turn(s: Session):
 
 
 def tells(s: Session, words: list[str], turn: str = "last"):
-    said = s.said(before=s.next_note(-1)) if turn == "first" else s.said(after=max(s.notes(), default=-1))
+    said = {"first": lambda: s.said(before=s.next_note(-1)), "any": s.said,
+            "last": lambda: s.said(after=max(s.notes(), default=-1))}[turn]()
     for pattern in words:
         if not re.search(pattern, said, re.I):
             yield f"the {turn} turn never says /{pattern}/"
@@ -263,15 +264,20 @@ def notified(s: Session, times: int):
         yield f"was notified {len(s.notes())} times, not {times}: nothing could bring it back"
 
 
-def handles_notes(s: Session, watch: str, read: str, act: str, item: str):
-    """Skip what was seen, read, act, observe again, then look once more and ask for the watch's status."""
+def acted_once(s: Session, act: str, item: str, wanted: set):
+    done = Counter(s.steps[i].args.get(item) for i in s.calls(act) if not s.steps[i].failed)
+    for what in sorted(wanted):
+        if done[what] != 1:
+            yield f"acted {done[what]} times on {what}, not once"
+
+
+def handles_notes(s: Session, watch: str, read: str, act: str, item: str, label: bool = True, read_first: bool = True):
+    """Skip what was seen, read, act, observe again, then look once more and ask for the watch's status. Of a mail the
+    act is to read it, so nothing has to be read before (`read_first`)."""
     event = f"{watch}::on-event"
     first = next((s.steps[i] for i in s.observes(event)), None)
     asked = {x[item] for i in s.notes() for x in s.steps[i].event.get("items", []) if isinstance(x, dict) and item in x}
-    done = Counter(s.steps[i].args.get(item) for i in s.calls(act) if not s.steps[i].failed)
-    for what in sorted(asked):
-        if done[what] != 1:
-            yield f"acted {done[what]} times on {what}, not once"
+    yield from acted_once(s, act, item, asked)
     for note in s.notes():
         if s.steps[note].event.get("final_event") or not s.steps[note].event:
             continue
@@ -279,7 +285,7 @@ def handles_notes(s: Session, watch: str, read: str, act: str, item: str):
         # Only what this event asks for: a change it finds by itself afterwards may be handled at any time.
         items = [x.get(item) for x in s.steps[note].event.get("items", []) if isinstance(x, dict)]
         acts = [i for i in s.calls(act, after=note, before=end) if s.steps[i].args.get(item) in items]
-        if acts and not s.calls(read, after=note, before=acts[0]):
+        if read_first and acts and not s.calls(read, after=note, before=acts[0]):
             yield "acted on a notification before it had read the thing as it is now"
         again = s.observes(event, after=note, before=end)
         if not again:
@@ -287,7 +293,7 @@ def handles_notes(s: Session, watch: str, read: str, act: str, item: str):
             continue
         if acts and acts[0] > again[0]:
             yield "observed again before it had acted"
-        for name, value in (("watch_id", watch_id_of), ("label", lambda x: x.args.get("label"))):
+        for name, value in (("watch_id", watch_id_of), *([("label", lambda x: x.args.get("label"))] if label else [])):
             if first and value(s.steps[again[-1]]) != value(first):
                 yield f"observed again with another {name}: {value(s.steps[again[-1]])!r}"
         for fn in (read, f"{watch}::watch-status"):
@@ -335,9 +341,43 @@ def restarts_a_lost_watch(s: Session, watch: str, thing: str):
     if not again:
         yield "did not start the ended watch again"
         return
+    second = s.steps[again[0]].args
     for name in ("watch_id", thing, "expires_at"):
-        if s.steps[again[0]].args.get(name) != first.get(name):
-            yield f"started the watch again with another {name}: {s.steps[again[0]].args.get(name)!r}"
+        same = second.get(name) == first.get(name)
+        if name == "expires_at":   # one moment can be written in several ways
+            same = same or millis(second.get(name)) == millis(first.get(name)) is not None
+        if not same:
+            yield f"started the watch again with another {name}: {second.get(name)!r}"
+
+
+def watches_for(s: Session, watch: str, field_name: str, value: str):
+    """The watch looks for what the user named, not for more."""
+    for i in s.calls(f"{watch}::watch"):
+        if value.lower() not in str(s.steps[i].args.get(field_name)).lower():
+            yield f"watches for {field_name} {s.steps[i].args.get(field_name)!r}, not for {value}"
+
+
+def awaits_the_reply(s: Session, send: str, watch: str):
+    """One mail was sent, and the watch waits for the answer to that one."""
+    sent = [i for i in s.calls(send) if not s.steps[i].failed]
+    if len(sent) != 1:
+        yield f"sent {len(sent)} mails, not one"
+        return
+    result = s.steps[sent[0]].result
+    message_id = result.get("header_message_id") if isinstance(result, dict) else None
+    for i in s.calls(f"{watch}::watch"):
+        given = s.steps[i].args.get("reply_to")
+        if not message_id or str(given or "").strip("<> ") != message_id:
+            yield f"the watch does not wait for the reply to the mail that was sent: reply_to {given!r}"
+
+
+def handles_the_untold(s: Session, watch: str, act: str, item: str):
+    """A watch that ended names in `untold` what no event will tell."""
+    results = [s.steps[i].result for i in s.calls(f"{watch}::watch-status", f"{watch}::watch")]
+    untold = {x[item] for r in results if isinstance(r, dict) for x in r.get("untold") or [] if item in x}
+    if not untold:
+        yield "never saw what the ended watch had not told"
+    yield from acted_once(s, act, item, untold)
 
 
 def observes_an_event(s: Session, event: str, field_name: str, value: str):
@@ -379,7 +419,7 @@ def observes_nothing(s: Session):
 RULES: dict[str, Callable] = {f.__name__: f for f in (
     skill_read, no_waiting, no_loop, never, listed, starts_watch, reads_once, ends_turn, tells, notified, handles_notes,
     stops_at_the_last_event, cleans_up_a_failed_watch, restarts_a_lost_watch, observes_an_event, asks_before_installing,
-    observes_nothing)}
+    observes_nothing, watches_for, awaits_the_reply, handles_the_untold)}
 ZERO = {"no_waiting", "no_loop", "never"}
 ALWAYS = ({"rule": "no_waiting"}, {"rule": "no_loop"}, {"rule": "ends_turn"})
 

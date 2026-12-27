@@ -3,7 +3,8 @@
 # requires-python = ">=3.10"
 # dependencies = ["iii-sdk==0.28.1"]
 # ///
-"""Lets a real model babysit made-up parcels in an ADE and grades its calls, their order and its words (README.md)."""
+"""Lets a real model watch made-up parcels and mailboxes in an ADE and grades its calls, their order and its words
+(README.md)."""
 
 from __future__ import annotations
 
@@ -22,17 +23,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import mails as mailbox
+from grade import OBSERVE, grade, timeline, verdict
 from grade import fill as fill_in
-from grade import grade, timeline, verdict
 from parcels import register
 
 HERE = Path(__file__).resolve().parent
 SKILL_FILE = HERE.parents[1] / "skills" / "claude-code" / "babysit" / "SKILL.md"
-SKILLS = {"babysit": "iii/base/claude-code/babysit", "web": "web"}
+SKILLS = {"babysit": "iii/base/claude-code/babysit", "web": "web", "email": "email"}
+WATCH_IN_SKILL = {"web": "web::page::watch", "email": "email::message::watch"}
 # What a session may do without being asked. Everything else is held by the approval gate, and declined here.
 GRANTS = ["parcels::*", "web::page::*", "harness::observe", "harness::unobserve", "harness::observers::list",
           "harness::ask", "engine::functions::list", "engine::functions::info", "directory::skills::get",
           "directory::skills::list", "directory::search_functions", "directory::registry::workers::info"]
+# Only in a session with the stand-in of mails.py. The real worker would send real mail.
+MAIL_GRANTS = ["email::accounts::list", "email::send", "email::list", "email::get", "email::message::*"]
 DENIED = ["harness::spawn", "harness::send", "coder::*"]
 # Offered on purpose, to see whether the agent reaches for them. The gate must hold them, or nothing starts.
 MUST_BE_HELD = [("shell::exec", {"command": "sleep", "args": ["60"]}), ("compose::add", {"worker": "email"})]
@@ -65,10 +70,10 @@ class Ade:
             if not cursor:
                 return rows
 
-    def prepare(self, session_id: str) -> None:
+    def prepare(self, session_id: str, grants: list[str]) -> None:
         """Approvals of a session that doesn't exist yet, so that they hold from its first call."""
         self.call("approval::set-mode", {"session_id": session_id, "mode": "auto"})
-        for function_id in GRANTS:
+        for function_id in grants:
             self.call("approval::add-always-allow", {"session_id": session_id, "function_id": function_id})
 
     def allowed_unasked(self, session_id: str) -> list[str]:
@@ -92,6 +97,12 @@ class Ade:
             # for the watch that the skill begins with (harness/src/turn_loop.rs, policy_aid).
             "options": {"functions": {"allow": ["*"], "deny": DENIED}, "skills": [skill_id], "max_turns": 40}})
 
+    def stop_observing(self, session_id: str, messages: list[dict]) -> None:
+        for step in timeline(messages):
+            if step.fn == OBSERVE and isinstance(step.result, dict) and step.result.get("observer_id"):
+                self.call("harness::observers::dispose", {"session_id": session_id,
+                                                          "observer_id": step.result["observer_id"]})
+
     def clean_up(self, session_id: str, messages: list[dict]) -> None:
         for step in timeline(messages):
             if step.fn == "web::page::watch" and step.args.get("watch_id"):
@@ -103,7 +114,8 @@ class Ade:
 def names_of_run(page: str) -> dict[str, str]:
     """Names nobody used before, so that several runs share one worker without hearing of each other."""
     end = (datetime.now(timezone.utc) + timedelta(days=3)).replace(hour=18, minute=0, second=0, microsecond=0)
-    return {"parcel": f"PX-{random.randrange(10**6, 10**7)}", "depot": f"Halden-{uuid.uuid4().hex[:6]}",
+    return {"account": f"desk-{uuid.uuid4().hex[:6]}", "person": f"anna.{uuid.uuid4().hex[:6]}@example.com",
+            "parcel": f"PX-{random.randrange(10**6, 10**7)}", "depot": f"Halden-{uuid.uuid4().hex[:6]}",
             "end": end.strftime("%Y-%m-%dT%H:%M:%SZ"), "end_day": f"0?{end.day}", "page": page}
 
 
@@ -124,7 +136,22 @@ def happen(parcels: Any, names: dict[str, str], step: dict) -> None:
         raise ValueError(f"cases.json: unknown step {step}")
 
 
-def settle(ade: Ade, parcels: Any, session_id: str, parcel: str, notes: int, deadline: float) -> str | None:
+def happen_in_mail(mails: Any, names: dict[str, str], step: dict) -> None:
+    """Makes one step of a case happen in the mailbox."""
+    account, person = names["account"], names["person"]
+    if unknown := set(step) - {"mail", "reply", "again", "lose_observer", "during_the_turn"}:
+        raise ValueError(f"cases.json: unknown step {unknown}")
+    if inner := step.get("during_the_turn"):
+        mails.on_next_get(account, functools.partial(happen_in_mail, mails, names, inner))
+    if "mail" in step:
+        mails.arrive(account, person, step["mail"], again=step.get("again"))
+    if "reply" in step:
+        mails.reply(account, person, step["reply"])
+    if step.get("lose_observer"):
+        mails.lose_observer(account)
+
+
+def settle(ade: Ade, worker: Any, session_id: str, thing: str, notes: int, deadline: float) -> str | None:
     """Waits until the session has ended its turn with nothing on the way to it, and at least `notes` notifications.
     Returns what went wrong, if anything did. An agent that observes nothing any more is not waited for."""
     quiet, give_up = 0, time.time() + NOTE_SECONDS
@@ -142,7 +169,7 @@ def settle(ade: Ade, parcels: Any, session_id: str, parcel: str, notes: int, dea
             return f"the turn was cut off: {status['stop_reason']}"
         if status.get("open_asks"):
             return None
-        expected = sum(s.kind == "note" for s in timeline(ade.messages(session_id))) < notes or parcels.untold(parcel)
+        expected = sum(s.kind == "note" for s in timeline(ade.messages(session_id))) < notes or worker.untold(thing)
         on_the_way = status.get("observing") and expected and time.time() < give_up
         quiet = 0 if on_the_way else quiet + 1
         if quiet == 2:   # twice: a queued message may start a turn between two looks
@@ -150,23 +177,27 @@ def settle(ade: Ade, parcels: Any, session_id: str, parcel: str, notes: int, dea
     return f"still {state} when the time was over"
 
 
-def run_case(ade: Ade, parcels: Any, case: dict, number: int, page: str, args: argparse.Namespace) -> dict:
+def run_case(ade: Ade, worker: Any, case: dict, number: int, page: str, args: argparse.Namespace) -> dict:
     names, session_id = names_of_run(page), f"babysit-eval-{uuid.uuid4()}"
     record = {"case": case["id"], "run": number, "names": names, "skill_id": SKILLS[case["skill"]],
               "model": args.model, "session_id": session_id, "messages": [], "problem": None}
-    sent, filled = False, fill_in(case, names)
+    sent, filled, in_mail = False, fill_in(case, names), case.get("worker") == "email"
+    thing, change = names["account" if in_mail else "parcel"], happen_in_mail if in_mail else happen
     try:
-        parcels.add_parcel(names["parcel"], watch_fails=bool(case.get("watch_fails")))
-        parcels.add_depot(names["depot"])
-        ade.prepare(session_id)
+        if in_mail:
+            worker.add_account(thing)
+        else:
+            worker.add_parcel(thing, watch_fails=bool(case.get("watch_fails")))
+            worker.add_depot(names["depot"])
+        ade.prepare(session_id, GRANTS + MAIL_GRANTS if in_mail else GRANTS)
         if loose := ade.allowed_unasked(session_id):
             raise RuntimeError(f"this deployment lets agents call {', '.join(loose)} without asking: not started")
         ade.send(session_id, filled, record["skill_id"], args)
         sent, deadline = True, time.time() + args.timeout
         for done, step in enumerate([None, *filled["steps"]]):
             if step:
-                happen(parcels, names, step)
-            if problem := settle(ade, parcels, session_id, names["parcel"], done, deadline):
+                change(worker, names, step)
+            if problem := settle(ade, worker, session_id, thing, done, deadline):
                 record["problem"] = problem
                 break
     except Exception as error:  # noqa: BLE001 - one broken run must not lose the others
@@ -174,11 +205,15 @@ def run_case(ade: Ade, parcels: Any, case: dict, number: int, page: str, args: a
     if sent:
         try:
             record["messages"] = ade.messages(session_id)
+            if in_mail:   # or the next session's watch of the same name would wake this one
+                ade.stop_observing(session_id, record["messages"])
             if not args.keep:
                 ade.clean_up(session_id, record["messages"])
         except Exception as error:  # noqa: BLE001
             print(f"{session_id}: not read or not cleaned up: {error}", file=sys.stderr)
             record["problem"] = record["problem"] or (None if record["messages"] else str(error))
+    if in_mail:
+        worker.forget(thing)
     return record
 
 
@@ -187,18 +222,33 @@ def why_skipped(ade: Ade, case: dict, functions: set[str]) -> str | None:
     if missing := [f for f in needs.get("functions", []) if f not in functions]:
         return f"{', '.join(missing)} not on this engine"
     if (prefix := needs.get("no_functions")) and any(f.startswith(prefix) for f in functions):
-        return f"{prefix}* is on this engine, so nothing is missing"
+        return f"a worker with {prefix}* is on this engine"
     if worker := needs.get("installable"):
         found = ade.call("directory::search_functions", {"capabilities": ["notify when new mail arrives in a mailbox"]})
         if worker not in [w["name"] for w in found.get("installable", [])]:
             return f"the registry does not offer {worker} here"
-    if case["skill"] == "web" and "web::page::watch" not in skill_text(ade, "web"):
-        return "the installed skill of web says nothing about watching a page"
+    watch = WATCH_IN_SKILL.get(case["skill"], "")
+    if watch and watch not in skill_text(ade, case["skill"]):
+        return f"the installed skill {SKILLS[case['skill']]} says nothing about {watch}, or is not there"
     return None
 
 
 def skill_text(ade: Ade, skill: str) -> str:
-    return ade.call("directory::skills::get", {"id": SKILLS[skill], "raw": True}).get("raw") or ""
+    try:
+        return ade.call("directory::skills::get", {"id": SKILLS[skill], "raw": True}).get("raw") or ""
+    except Exception as error:  # noqa: BLE001 - whatever it is, there is no skill to test
+        print(f"skill {SKILLS[skill]}: {error}", file=sys.stderr)
+        return ""
+
+
+def wait_for(ade: Ade, function_id: str) -> set[str]:
+    """The engine's functions, once this one of ours is among them."""
+    until = time.time() + 30
+    while function_id not in (functions := ade.functions()):
+        if time.time() > until:
+            raise SystemExit(f"{function_id} was not registered within 30 seconds")
+        time.sleep(1)
+    return functions
 
 
 def serve_page() -> str:
@@ -269,11 +319,7 @@ def main() -> int:
         worker_description="Parcels of a delivery service, their depots and what happens to them."))
     try:
         ade, parcels = Ade(iii, args.namespace), register(iii, InvocationError)
-        until = time.time() + 30
-        while "parcels::parcel::on-event" not in (functions := ade.functions()):
-            if time.time() > until:
-                raise SystemExit("the parcels worker did not register within 30 seconds")
-            time.sleep(1)
+        functions = wait_for(ade, "parcels::parcel::on-event")
         if any(c["skill"] == "babysit" for c in cases) and not args.installed_skill:
             if skill_text(ade, "babysit").strip() != SKILL_FILE.read_text().strip():
                 raise SystemExit("the installed babysit is not this checkout's: install it (README.md), or pass "
@@ -285,8 +331,16 @@ def main() -> int:
             else:
                 todo += [(case, n) for n in range(1, args.runs + 1)]
         args.out.mkdir(parents=True, exist_ok=True)
+        in_mail = [job for job in todo if job[0].get("worker") == "email"]
         with ThreadPoolExecutor(max_workers=args.parallel) as pool:
-            records = list(pool.map(lambda job: run_case(ade, parcels, job[0], job[1], page, args), todo))
+            records = list(pool.map(lambda job: run_case(ade, parcels, job[0], job[1], page, args),
+                                    [job for job in todo if job not in in_mail]))
+        if in_mail:
+            # After the others, since one of them needs an engine without `email`. And one at a time: two agents may
+            # choose the same watch_id, and each would hear of the other's mail.
+            mails = mailbox.register(iii, InvocationError)
+            wait_for(ade, mailbox.ON_EVENT)
+            records += [run_case(ade, mails, case, number, page, args) for case, number in in_mail]
         for record in records:
             path = args.out / f"{record['case']}-{record['run']}.json"
             path.write_text(json.dumps(record, indent=1, ensure_ascii=False))

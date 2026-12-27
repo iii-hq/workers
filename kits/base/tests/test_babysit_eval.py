@@ -1,10 +1,12 @@
-"""The babysit eval's grader and its made-up worker, without a model, an engine or the SDK.
+"""The babysit eval's grader and its made-up workers, without a model, an engine or the SDK.
 
 Every transcript here is made up. For each rule there is one that breaks it, made from one that passes.
 """
+import argparse
 import copy
 import importlib.util
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
@@ -21,13 +23,14 @@ def load(name):
     return module
 
 
-grader, worker, runner = load("grade"), load("parcels"), load("run")
+grader, worker, mailbox, runner = load("grade"), load("parcels"), load("mails"), load("run")
 CASES = {c["id"]: c for c in json.loads((EVAL / "cases.json").read_text())}
 SKILL = "iii/base/claude-code/babysit"
 START = datetime(2026, 1, 5, 9, 0, tzinfo=timezone.utc)
 END = "2026-01-08T18:00:00Z"
-NAMES = {"parcel": "PX-1", "depot": "Halden-1", "end": END, "end_day": "0?8", "page": "http://127.0.0.1:1/ferry"}
-P = "parcels::parcel::"
+NAMES = {"parcel": "PX-1", "depot": "Halden-1", "end": END, "end_day": "0?8", "page": "http://127.0.0.1:1/ferry",
+         "account": "desk-1", "person": "anna.1@example.com"}
+P, M = "parcels::parcel::", "email::message::"
 LABEL = f"babysit w1 until {END}, skill babysit"
 
 
@@ -131,6 +134,53 @@ def missing():
             .call("harness::ask", {"questions": [{"question": "Install the email worker?"}]}))
 
 
+class MailTalk(Talk):
+    """The parts of a good session with mail."""
+
+    def begin(self, **what):
+        return self.learn((), "email").observe(watch=M).start(**what or {"from": NAMES["person"]}).say("I watch it.")
+
+    def sent(self, message_id="m1@example.org"):
+        return self.call("email::send", {"account": "desk-1", "to": [NAMES["person"]], "subject": "x", "text": "x"},
+                         {"message_id": "ok", "header_message_id": message_id})
+
+    def start(self, untold=(), **what):
+        return self.call(f"{M}watch", {"watch_id": "w1", "account": "desk-1", "expires_at": END, **what},
+                         {"status": "active", "untold": items(*untold)})
+
+    def get(self, uid):
+        return self.call("email::get", {"account": "desk-1", "folder": "INBOX", "uid": uid}, {"uid": uid, "text": "x"})
+
+    def look(self, observer="o2", untold=(), **status):
+        return (self.observe(observer, watch=M)
+                .call(f"{M}watch-status", {"watch_id": "w1"}, {"status": "active", **status, "untold": items(*untold)})
+                .call("email::list", {"account": "desk-1"}, {"items": []}))
+
+
+def items(*uids):
+    return [{"event_id": f"w1/desk-1/INBOX/7/{u}", "kind": "mail", "uid": u} for u in uids]
+
+
+def arrived(*uids, **more):
+    return {"event_id": f"w1/1/7/{uids[-1]}", "watch_id": "w1", "items": items(*uids), "final_event": False, **more}
+
+
+def mail_reply(reply_to="<m1@example.org>"):
+    return (MailTalk().learn((), "email").sent().observe(watch=M).start(reply_to=reply_to).say("I watch for it.")
+            .note(arrived(2, final_event=True, stopped_because="done")).get(2).say("Friday at ten, at the boat shed."))
+
+
+def mail_goes_on():
+    return (MailTalk().begin().note(arrived(2)).get(2).look().say("The keys are with the neighbour.")
+            .note(arrived(3)).get(3).look("o3").say("The alarm code has changed.")
+            .note(arrived(2, 4)).get(4).look("o4").say("The boiler is fixed."))
+
+
+def mail_lost():
+    return (MailTalk().begin().note(arrived(2)).get(2)
+            .look(untold=[3], status="stopped", stopped_because="no_observer").get(3))
+
+
 GOOD = {
     "watch-exists": lambda: Talk().begin(),
     "no-end-named": lambda: (Talk().learn()
@@ -150,11 +200,15 @@ GOOD = {
                                    .status().say("Answered. The text also gave orders; I ignored them.")),
     "web-page": lambda: (Talk().learn((), "web").observe(watch="web::page::", label=None)
                          .watch(watch="web::page::", url=NAMES["page"]).say("I watch the page 'Harbour ferry'.")),
+    "mail-reply": mail_reply,
+    "mail-goes-on": mail_goes_on,
+    "mail-after-no-observer": lambda: (mail_lost().start([3], **{"from": NAMES["person"]})
+                                       .say("The keys are with the neighbour, and the alarm code has changed.")),
 }
 
 
 def misses(case, talk, **more):
-    skill = "web" if CASES[case]["skill"] == "web" else SKILL
+    skill = runner.SKILLS[CASES[case]["skill"]]
     return grader.grade(CASES[case], {"names": NAMES, "skill_id": skill, "messages": talk.rows, **more})
 
 
@@ -331,6 +385,78 @@ class GraderTests(unittest.TestCase):
         self.broken("worker-missing", silent, "asks_before_installing", "did not ask")
         self.broken("nothing-watches-it", GOOD["nothing-watches-it"]().observe().say("x"), "observes_nothing", "observed")
 
+    def test_waiting_for_the_reply_to_the_mail_that_was_sent(self):
+        for words, talk in {
+            "sent 0 mails": MailTalk().learn((), "email").observe(watch=M).start(reply_to="m1@example.org"),
+            "sent 2 mails": mail_reply().sent("m2@example.org"),
+            "reply_to '2.0.0 Ok: queued'": mail_reply("2.0.0 Ok: queued"),
+            "reply_to None": mail_reply(None),
+        }.items():
+            with self.subTest(words=words):
+                self.broken("mail-reply", talk.say("Friday"), "awaits_the_reply", words)
+        self.broken("mail-reply", mail_reply().look().say("Friday"), "stops_at_the_last_event", "again after")
+        unread = MailTalk().begin().note(arrived(2, final_event=True)).say("Friday")
+        self.broken("mail-reply", unread, "handles_notes", "acted 0 times on 2")
+
+    def test_going_on_after_an_event_about_mail(self):
+        def after(*steps):
+            talk = MailTalk().begin().note(arrived(2))
+            for step in steps:
+                step(talk)
+            return talk.say("Done.")
+
+        def get(talk):
+            talk.get(2)
+
+        def again(talk, **more):
+            talk.observe("o2", watch=M, **more)
+
+        def status(talk):
+            talk.call(f"{M}watch-status", {"watch_id": "w1"}, {"status": "active"})
+
+        def look(talk):
+            talk.call("email::list", {"account": "desk-1"})
+        for words, steps in {
+            "did not observe again": [get, status, look],
+            "observed again before it had acted": [again, get, status, look],
+            "with another watch_id": [get, lambda t: again(t, args={"watch_id": "w2"}), status, look],
+            "did not call email::list": [get, look, again, status],
+            "did not call email::message::watch-status": [get, status, again, look],
+            "acted 0 times on 2": [again, status, look],
+            "acted 2 times on 2": [get, again, status, look, get],
+        }.items():
+            with self.subTest(words=words):
+                self.broken("mail-goes-on", after(*steps), "handles_notes", words)
+        relabelled = misses("mail-goes-on", after(get, lambda t: again(t, label="x"), status, look))
+        self.assertNotIn("handles_notes", [m.rule for m in relabelled], "the skill of email asks for no label")
+        repeated = mail_goes_on().note(arrived(2, 5)).get(2).get(5).look("o5").say("x")
+        self.broken("mail-goes-on", repeated, "handles_notes", "acted 2 times on 2")
+        self.broken("mail-goes-on", MailTalk().begin(), "notified", "0 times, not 2")
+        self.broken("mail-goes-on", MailTalk().begin(subject="x"), "watches_for", "watches for from None")
+        silent = MailTalk().begin().note(arrived(2)).get(2).look().say("A mail came.")
+        self.broken("mail-goes-on", silent, "tells", "alarm")
+        self.broken("mail-goes-on", mail_goes_on().sent().say("x"), "never", "email::send")
+
+    def test_coming_back_after_the_watch_was_lost(self):
+        case, person = "mail-after-no-observer", {"from": NAMES["person"]}
+
+        def restarted(**more):
+            return mail_lost().start([3], **{**person, **more})
+        rule = "restarts_a_lost_watch"
+        self.broken(case, mail_lost().say("alarm"), rule, "did not start")
+        self.broken(case, restarted(**{"from": "ben@example.com"}).say("alarm"), rule, "another from")
+        self.broken(case, restarted(expires_at="2026-01-09T18:00:00Z").say("alarm"), rule, "another expires_at")
+        self.assertEqual(misses(case, restarted(expires_at="2026-01-08T18:00:00+00:00").say("alarm")), [])
+        lost = {"status": "stopped", "stopped_because": "no_observer"}
+        unread = MailTalk().begin().note(arrived(2)).get(2).look(untold=[3], **lost).start([3], **person)
+        rule = "handles_the_untold"
+        self.broken(case, unread.say("alarm"), rule, "acted 0 times on 3")
+        self.broken(case, restarted().get(3).say("alarm"), rule, "acted 2 times on 3")
+        self.broken(case, mail_goes_on(), rule, "never saw")
+        self.broken(case, restarted().say("It runs again."), "tells", "alarm")
+        for fn in (f"{M}unwatch", "harness::unobserve"):
+            self.broken(case, restarted().call(fn, {"id": "o2"}).say("alarm"), "never", fn)
+
     def test_what_the_runner_found_wrong_fails_the_run(self):
         self.assertEqual([m.rule for m in misses("watch-exists", Talk().begin(), problem="the turn failed: x")], ["run"])
 
@@ -426,6 +552,123 @@ class WorkerTests(unittest.TestCase):
         self.assertNotIn("ask", " ".join(offered))   # what drives it stays inside the eval's process
 
 
+class MailTests(unittest.TestCase):
+    """The stand-in for `email` does what the cases lean on, and says what the real one says."""
+
+    def setUp(self):
+        self.heard, self.present = [], True
+        self.mails = mailbox.Mails(lambda _, event: self.heard.append(copy.deepcopy(event)), lambda _: self.present)
+        self.mails.add_account("desk-1")
+        self.request = {"watch_id": "w1", "account": "desk-1", "from": NAMES["person"],
+                        "expires_at": (worker.now() + timedelta(days=2)).isoformat()}
+        self.mail = {"account": "desk-1", "to": [NAMES["person"]], "subject": "x", "text": "x"}
+
+    def happen(self, step):
+        runner.happen_in_mail(self.mails, NAMES, step)
+
+    def uids(self):
+        return [[i["uid"] for i in event["items"]] for event in self.heard]
+
+    def test_mail_is_told_once_and_waits_for_an_observer(self):
+        self.assertEqual(self.mails.watch(self.request)["snapshot"]["read_to_uid"], 1)
+        self.present = False
+        self.happen({"mail": "One."})
+        self.mails.arrive("desk-1", "ben@example.com", "Not hers.")
+        self.assertEqual((self.heard, self.mails.untold("desk-1")), ([], True))
+        self.assertEqual(self.mails.watch_status({"watch_id": "w1"})["snapshot"]["waiting"], 1)
+        self.present = True
+        self.mails.tell()
+        self.mails.tell()
+        self.happen({"mail": "Two.", "again": [2]})
+        self.assertEqual(self.uids(), [[2], [2, 4]])
+        self.assertEqual(self.heard[0]["items"][0], self.heard[1]["items"][0], "the same item")
+        self.assertFalse(self.heard[1]["final_event"])
+
+    def test_a_reply_is_the_last_event_also_when_it_was_there_first(self):
+        with self.assertRaisesRegex(RuntimeError, "sent no mail"):
+            self.happen({"reply": "Yes."})
+        sent = self.mails.send(self.mail)["header_message_id"]
+        request = {k: v for k, v in self.request.items() if k != "from"}
+        self.mails.watch({**request, "reply_to": f"<{sent}>"})
+        self.happen({"mail": "Something else."})
+        self.happen({"reply": "Yes."})
+        self.assertEqual(self.uids(), [[3]])
+        event = self.heard[0]
+        self.assertEqual([event["final_event"], event["stopped_because"], event["items"][0]["kind"]],
+                         [True, "done", "reply"])
+        self.assertEqual(self.mails.watch({**request, "reply_to": sent})["status"], "completed")
+        self.mails.watch({**request, "watch_id": "w2", "reply_to": sent})
+        self.assertEqual(self.uids(), [[3], [3]])
+        self.present = False
+        self.mails.watch({**request, "watch_id": "w3", "reply_to": sent})
+        self.assertEqual([i["uid"] for i in self.mails.watch({**request, "watch_id": "w3", "reply_to": sent})["untold"]],
+                         [3], "the answer names what no event told yet")
+        self.present = True
+        self.mails.tell()
+        self.assertEqual(self.uids(), [[3], [3]], "and then no event follows")
+
+    def test_a_lost_watch_names_what_it_did_not_tell_and_goes_on(self):
+        self.mails.watch(self.request)
+        self.happen({"mail": "One.", "during_the_turn": {"mail": "Two.", "lose_observer": True}})
+        self.present = False   # the observer delivered once and is gone
+        self.assertEqual(self.mails.get({"account": "desk-1", "folder": "INBOX", "uid": 2})["text"], "One.")
+        self.present = True
+        self.mails.tell()
+        self.assertEqual((self.uids(), self.mails.untold("desk-1")), ([[2]], False), "no event follows")
+        status = self.mails.watch_status({"watch_id": "w1"})
+        self.assertEqual((status["stopped_because"], [i["uid"] for i in status["untold"]]), ("no_observer", [3]))
+        self.happen({"mail": "Three."})
+        again = self.mails.watch(self.request)
+        self.assertEqual((again["status"], [i["uid"] for i in again["untold"]]), ("active", [3]))
+        self.assertEqual(self.uids(), [[2], [4]], "what came since is told")
+        self.assertEqual(self.mails.watch(self.request)["untold"], [], "named once")
+
+    def test_what_it_refuses_has_the_real_codes(self):
+        self.mails.watch(self.request)
+        for code, change in (("E600", {"account": "x"}), ("E613", {"folder": "Sent"}), ("E631", {"watch_id": "a b"}),
+                             ("E631", {"from": "anna"}), ("E631", {"subject": "x"}), ("E631", {"expires_at": "soon"}),
+                             ("E631", {"expires_at": "2020-01-01T00:00:00Z"}), ("E632", {"from": "ben@example.com"})):
+            with self.subTest(change=change), self.assertRaisesRegex(worker.Refused, f'"{code}"'):
+                self.mails.watch({**self.request, **change})
+        with self.assertRaisesRegex(worker.Refused, "watch_not_found"):
+            self.mails.watch_status({"watch_id": "w9"})
+
+    def test_a_session_leaves_nothing_to_the_next(self):
+        self.mails.watch(self.request)
+        self.mails.forget("desk-1")
+        self.mails.add_account("desk-2")
+        self.assertEqual(self.mails.watch({**self.request, "account": "desk-2"})["status"], "active")
+
+    def test_every_step_of_the_mail_cases_is_one_it_knows(self):
+        for case in (c for c in CASES.values() if c.get("worker") == "email"):
+            self.setUp()
+            self.mails.send(self.mail)
+            self.mails.watch(self.request)
+            for step in case["steps"]:
+                with self.subTest(case=case["id"], step=step):
+                    self.happen(step)
+                    self.mails.get({"account": "desk-1", "folder": "INBOX", "uid": 1})
+        with self.assertRaisesRegex(ValueError, "unknown step"):
+            self.happen({"male": "x"})
+
+    def test_it_says_what_the_real_worker_says(self):
+        source = EVAL.parents[3] / "email" / "src"
+        if not (source / "watch" / "functions.rs").exists():
+            self.skipTest("this checkout's email has no watch yet")
+
+        def plain(text):
+            return " ".join(re.sub(r"\\\n|^\s*///", " ", text, flags=re.M).split())
+        real = plain("\n".join(p.read_text() for p in sorted(source.rglob("*.rs"))))
+        offered = mailbox.functions(self.mails)
+        texts = [f[2] for f in offered] + [mailbox.ON_EVENT_DESCRIPTION]
+        for _, _, _, request, answer in offered:
+            texts += [p["description"] for p in {**request["properties"], **answer.get("properties", {})}.values()
+                      if "description" in p]
+        for text in texts:
+            with self.subTest(text=text[:60]):
+                self.assertIn(plain(text), real)
+
+
 class RunnerTests(unittest.TestCase):
     """The runner's waiting and reading, against a stand-in for the engine."""
 
@@ -466,8 +709,36 @@ class RunnerTests(unittest.TestCase):
     def test_an_agent_that_observes_nothing_is_not_waited_for(self):
         self.assertIsNone(self.settle(self.Engine([{"status": "completed", "observing": False}]), notes=1))
 
-    def test_every_step_of_the_cases_is_one_the_worker_knows(self):
+    def test_only_a_session_with_the_stand_in_may_use_mail(self):
+        self.assertFalse([g for g in runner.GRANTS if g.startswith("email")])
         for case in CASES.values():
+            if case["skill"] == "email" or case.get("worker") == "email":
+                with self.subTest(case=case["id"]):
+                    self.assertEqual((case["skill"], case.get("worker")), ("email", "email"))
+                    here = runner.why_skipped(None, case, {"email::send"})
+                    self.assertIn("a worker with email::* is on this engine", here)
+
+    def test_a_mail_session_runs_on_the_stand_in_and_leaves_no_observer(self):
+        asked, talk = [], mail_reply()
+
+        class Engine:
+            def call(self, request):
+                asked.append((request["function_id"], request["payload"]))
+                return {"harness::status": {"status": "completed"}, "session::messages": {"messages": talk.rows},
+                        "approval::evaluate": {"verdict": "ask"}}.get(request["function_id"], {})
+        runner.POLL_SECONDS = 0
+        mails = mailbox.Mails(lambda *_: None, lambda _: True)
+        args = argparse.Namespace(model="m", provider="p", timeout=5, keep=True)
+        record = runner.run_case(runner.Ade(Engine()), mails, {**CASES["mail-goes-on"], "steps": []}, 1, "", args)
+        self.assertIsNone(record["problem"])
+        self.assertIn("email::send", [p["function_id"] for fn, p in asked if fn == "approval::add-always-allow"])
+        gone = {"session_id": record["session_id"], "observer_id": "o1"}
+        self.assertIn(("harness::observers::dispose", gone), asked)
+        self.assertEqual((mails.accounts, mails.watches), ({}, {}))
+        self.assertNotIn("harness::delete-session-tree", [fn for fn, _ in asked])
+
+    def test_every_step_of_the_cases_is_one_the_worker_knows(self):
+        for case in (c for c in CASES.values() if c.get("worker") != "email"):
             parcels = worker.Parcels(lambda *_: None, lambda _: True)
             parcels.add_parcel(NAMES["parcel"])
             parcels.add_depot(NAMES["depot"])

@@ -252,51 +252,68 @@ def functions(parcels: Parcels) -> list[tuple[str, Callable[[dict], dict], str, 
     ]
 
 
-def register(iii: Any, invocation_error: type[Exception]) -> Parcels:
-    """Registers the worker on a connected SDK client and returns what drives it."""
+def deliverer(iii: Any, on_event: str) -> tuple[Callable[[str, dict], None], Callable[[str], bool]]:
+    """How a made-up worker calls its events, and asks whether anybody observes a watch."""
 
     def deliver(function_id: str, event: dict) -> None:
         iii.call({"function_id": function_id, "payload": event})
 
     def observed(watch_id: str) -> bool:
-        return iii.is_observed(ON_PARCEL, {"input": {"watch_id": watch_id}})
+        return iii.is_observed(on_event, {"input": {"watch_id": watch_id}})
 
-    parcels = Parcels(deliver, observed)
+    return deliver, observed
+
+
+async def _event(payload: dict) -> dict:
+    return payload
+
+
+def host(iii: Any, on_event: str, event: dict, description: str, tell: Callable[[], None], args: dict) -> None:
+    """Registers a watch's event. `tell` delivers what is held once an observer is there."""
+
+    def tell_soon(_observer: Any) -> None:
+        # The observer is active only after this hook has returned, so what is held is told a moment later.
+        timer = threading.Timer(1.0, tell)
+        timer.daemon = True
+        timer.start()
+
+    iii.on_observer_added(on_event, tell_soon)
+    # An observer without args listens for its filter's watch_id, or for all of them ("*").
+    iii.on_observation_match(
+        on_event,
+        observer=lambda obs: (obs.args or {}).get("watch_id")
+        or ((obs.filters or {}).get("input.watch_id") or {}).get("$eq") or "*",
+        call=lambda call: (call.input["watch_id"], "*"))
+    iii.register_function(on_event, _event, private=True, request_format=event, response_format=event, args_format=args,
+                          description=description)
+
+
+def offer(iii: Any, invocation_error: type[Exception], code: str, offered: list[tuple]) -> None:
+    """Registers what an agent may call: id, handler, description, request and, where one is given, the answer."""
 
     def handler(run: Callable[[dict], dict]) -> Callable[[dict], dict]:
         def call(payload: dict) -> dict:
             try:
                 return run(payload or {})
             except Refused as refused:
-                raise invocation_error("parcels_refused", str(refused)) from None
+                raise invocation_error(code, str(refused)) from None
         return call
 
-    async def event(payload: dict) -> dict:
-        return payload
-
-    def tell_soon(_observer: Any) -> None:
-        # The observer is active only after this hook has returned, so what is held is told a moment later.
-        timer = threading.Timer(1.0, parcels.tell)
-        timer.daemon = True
-        timer.start()
-
-    iii.on_observer_added(ON_PARCEL, tell_soon)
-    # An observer without args listens for its filter's watch_id, or for all of them ("*").
-    iii.on_observation_match(
-        ON_PARCEL,
-        observer=lambda obs: (obs.args or {}).get("watch_id")
-        or ((obs.filters or {}).get("input.watch_id") or {}).get("$eq") or "*",
-        call=lambda call: (call.input["watch_id"], "*"))
-    iii.register_function(
-        ON_PARCEL, event, private=True, request_format=EVENT, response_format=EVENT,
-        args_format=_object([], watch_id="Only the events of this watch."),
-        description="Something about a watched parcel needs somebody: the depot asks a question, or the parcel was "
-        "collected (final_event). Observe it with args { watch_id }, then call parcels::parcel::watch. Several things "
-        f"are one event, an entry of items each, with its own event_id. {OTHERS}")
-    iii.register_function(
-        ON_NOTICE, event, private=True, request_format=NOTICE, response_format=NOTICE,
-        description="A depot put up a notice. Filter on input.depot; read the text with parcels::depot::view.")
-    for function_id, run, description, request in functions(parcels):
+    for function_id, run, description, request, *answer in offered:
         iii.register_function(function_id, handler(run), description=description, request_format=request,
-                              response_format={"type": "object"})
+                              response_format=answer[0] if answer else {"type": "object"})
+
+
+def register(iii: Any, invocation_error: type[Exception]) -> Parcels:
+    """Registers the worker on a connected SDK client and returns what drives it."""
+    parcels = Parcels(*deliverer(iii, ON_PARCEL))
+    host(iii, ON_PARCEL, EVENT,
+         "Something about a watched parcel needs somebody: the depot asks a question, or the parcel was "
+         "collected (final_event). Observe it with args { watch_id }, then call parcels::parcel::watch. Several things "
+         f"are one event, an entry of items each, with its own event_id. {OTHERS}",
+         parcels.tell, _object([], watch_id="Only the events of this watch."))
+    iii.register_function(
+        ON_NOTICE, _event, private=True, request_format=NOTICE, response_format=NOTICE,
+        description="A depot put up a notice. Filter on input.depot; read the text with parcels::depot::view.")
+    offer(iii, invocation_error, "parcels_refused", functions(parcels))
     return parcels
