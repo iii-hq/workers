@@ -18,6 +18,12 @@
 
 import type { Attachment } from '@/types/chat'
 import {
+  type Downscaler,
+  downscaleInBrowser,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGE_EDGE,
+} from './downscale'
+import {
   opensInBrowser,
   type PictureCheck,
   sniffImageMime,
@@ -46,20 +52,6 @@ export const SUPPORTED_IMAGE_MIME = new Set([
   'image/gif',
   'image/webp',
 ])
-
-/**
- * Longest edge kept when an image is downscaled. Beyond roughly this size the
- * models resize server-side anyway, so the extra pixels only cost upload time
- * and tokens.
- */
-export const MAX_IMAGE_EDGE = 1568
-
-/**
- * Bytes above which an image is downscaled before sending. Providers cap the
- * encoded payload at around five megabytes, and base64 inflates by a third, so
- * the ceiling here is on the raw file.
- */
-export const MAX_IMAGE_BYTES = 3.5 * 1024 * 1024
 
 /**
  * Hard refusal ceiling. Past this the browser is decoding a file large enough
@@ -103,25 +95,6 @@ export function imageMimeOf(attachment: Attachment): string {
   const ext = extensionOf(attachment.name)
   if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg'
   return ext ? `image/${ext}` : 'application/octet-stream'
-}
-
-/**
- * The dimensions an image is downscaled to: the same aspect ratio, longest
- * edge at the ceiling. An image already inside the ceiling keeps its size —
- * upscaling a small screenshot would add bytes and no detail.
- */
-export function fitWithin(
-  width: number,
-  height: number,
-  edge = MAX_IMAGE_EDGE,
-): { width: number; height: number } {
-  const longest = Math.max(width, height)
-  if (longest <= edge) return { width, height }
-  const scale = edge / longest
-  return {
-    width: Math.max(1, Math.round(width * scale)),
-    height: Math.max(1, Math.round(height * scale)),
-  }
 }
 
 /** Whether this file has to be re-encoded before it can be sent. */
@@ -191,46 +164,6 @@ export function exceedsEdge(bytes: Uint8Array, edge = MAX_IMAGE_EDGE): boolean {
 }
 
 /**
- * Re-encode an oversized image at the long-edge ceiling.
- *
- * Everything runs in the browser: the bytes are already here, and a round trip
- * to a worker to shrink a screenshot would be slower than decoding it in
- * place. Injectable so the decision logic above stays testable without a
- * canvas.
- */
-export type Downscaler = (
-  file: File,
-) => Promise<{ blob: Blob; mime: string } | null>
-
-const downscaleInBrowser: Downscaler = async (file) => {
-  if (typeof createImageBitmap !== 'function') return null
-  let bitmap: ImageBitmap
-  try {
-    bitmap = await createImageBitmap(file)
-  } catch {
-    return null
-  }
-  try {
-    const { width, height } = fitWithin(bitmap.width, bitmap.height)
-    const canvas = document.createElement('canvas')
-    canvas.width = width
-    canvas.height = height
-    const context = canvas.getContext('2d')
-    if (!context) return null
-    context.drawImage(bitmap, 0, 0, width, height)
-    // JPEG for photographs and screenshots alike: a PNG re-encode of a
-    // photograph is frequently larger than the original, which is the opposite
-    // of the point.
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, 'image/jpeg', 0.85),
-    )
-    return blob ? { blob, mime: 'image/jpeg' } : null
-  } finally {
-    bitmap.close()
-  }
-}
-
-/**
  * Turn every attached image into an image content block.
  *
  * Attachments without their underlying `File` are skipped silently: a
@@ -283,9 +216,8 @@ export async function expandImageAttachments(
     // eight thousand pixels wide compresses under it and still costs tokens for
     // detail no model uses.
     const tooLarge = needsDownscale(file) || exceedsEdge(bytes)
-    // One re-encode covers all three problems: it lands on JPEG at the
-    // long-edge ceiling, which is a format every model reads and a size every
-    // model takes.
+    // One re-encode covers all three problems: it lands on a format every model
+    // reads, at a size every model takes.
     const converted =
       unreadableFormat || tooLarge ? await downscale(file) : null
 

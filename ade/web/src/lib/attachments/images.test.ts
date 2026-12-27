@@ -1,15 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { Attachment } from '@/types/chat'
+import { MAX_IMAGE_BYTES } from './downscale'
 import {
   dimensionsOf,
   exceedsEdge,
   expandImageAttachments,
-  fitWithin,
   imageMimeOf,
   isImageAttachment,
-  MAX_IMAGE_BYTES,
-  MAX_IMAGE_EDGE,
   MAX_IMAGES_PER_SEND,
   MAX_SOURCE_IMAGE_BYTES,
   needsDownscale,
@@ -52,20 +50,6 @@ describe('imageMimeOf', () => {
   it('normalises jpg to the type providers expect', () => {
     expect(imageMimeOf(image('a.jpg', ''))).toBe('image/jpeg')
     expect(imageMimeOf(image('a.png', 'image/png'))).toBe('image/png')
-  })
-})
-
-describe('fitWithin', () => {
-  it('keeps the aspect ratio and caps the longest edge', () => {
-    expect(fitWithin(3200, 1600)).toEqual({
-      width: MAX_IMAGE_EDGE,
-      height: MAX_IMAGE_EDGE / 2,
-    })
-  })
-
-  /* Upscaling a small screenshot would add bytes and no detail. */
-  it('leaves an image inside the ceiling alone', () => {
-    expect(fitWithin(800, 600)).toEqual({ width: 800, height: 600 })
   })
 })
 
