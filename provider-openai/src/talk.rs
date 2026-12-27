@@ -72,7 +72,8 @@ const RATES: [u32; 2] = [16_000, 24_000];
 const MOST_HISTORY: usize = 128;
 /// 500 tokens of a text appended later. A token of any language they speak is
 /// at least a byte, and in common ones three or four: the caller cuts by
-/// sentence, this only refuses what cannot fit.
+/// sentence, this only cuts what cannot fit, for one long text is no reason to
+/// end what two are saying.
 const MOST_TOLD_CHARS: usize = 4_000;
 const MOST_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 /// Messages that wait to leave: more says they stopped taking them.
@@ -379,9 +380,13 @@ fn message_of(frame: ChannelItem) -> Result<Option<Value>, Error> {
         Ask::Mute => json!({ "type": "session.input_audio.mute" }),
         Ask::Unmute => json!({ "type": "session.input_audio.unmute" }),
         Ask::Tell { id, how, of, text } => {
-            if text.chars().count() > MOST_TOLD_CHARS {
-                return Err(invalid("a text told is 500 tokens at most"));
-            }
+            let text = match text.char_indices().nth(MOST_TOLD_CHARS) {
+                Some((end, _)) => {
+                    tracing::warn!("a text told is longer than 500 tokens and was cut");
+                    text[..end].to_string()
+                }
+                None => text,
+            };
             let kind = match how {
                 How::Answer => "session.commentary.append",
                 How::Progress => "session.thinking.append",
