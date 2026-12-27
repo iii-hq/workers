@@ -3,6 +3,8 @@ import {
   isAtTail,
   nextTailScrollTop,
   scrollTopAfterPrepend,
+  type TailScrollState,
+  tailCameToReader,
   tailDistanceFromBottom,
   tailScrollTarget,
   tailStateAfterScroll,
@@ -69,19 +71,112 @@ describe('tail scroll state', () => {
     expect(tailStateAfterScroll('paused', 397, atTail, false)).toBe('following')
   })
 
-  it('stays paused when the tail comes to the reader', () => {
-    // A closing keyboard gave 300px back: the browser clamps 380 to the end,
-    // and may say so more than once.
-    const grown = { scrollTop: 100, scrollHeight: 640, clientHeight: 540 }
-    expect(tailStateAfterScroll('paused', 380, grown, false, 20)).toBe('paused')
-    expect(tailStateAfterScroll('paused', 100, grown, false, 0)).toBe('paused')
-    // A row above gets its real height: offset and tail move down together.
-    const taller = { scrollTop: 220, scrollHeight: 760, clientHeight: 540 }
-    expect(tailStateAfterScroll('paused', 100, taller, false, 0)).toBe('paused')
-    // Up a little and down again is a way back.
-    expect(tailStateAfterScroll('paused', 60, grown, false, 40)).toBe(
-      'following',
-    )
+  describe('a tail that comes to a paused reader', () => {
+    /** Runs scroll events the way the list does; the offset first. */
+    function read(...events: [top: number, target: number][]) {
+      const [first, ...rest] = events
+      let previous = { scrollTop: first[0], target: first[1] }
+      let brought = false
+      let state: TailScrollState = 'paused'
+      for (const [scrollTop, target] of rest) {
+        const metrics = {
+          scrollTop,
+          scrollHeight: target + 100,
+          clientHeight: 100,
+        }
+        brought =
+          state === 'paused' && tailCameToReader(brought, previous, metrics)
+        state = tailStateAfterScroll(
+          state,
+          previous.scrollTop,
+          metrics,
+          false,
+          brought,
+        )
+        previous = { scrollTop, target }
+      }
+      return state
+    }
+
+    it.each<[string, Parameters<typeof read>]>([
+      [
+        'a keyboard closes',
+        [
+          [380, 400],
+          [100, 100],
+        ],
+      ],
+      [
+        'the message box folds after it, in steps the browser repeats',
+        [
+          [8541, 8583],
+          [8535, 8535],
+          [8491, 8491],
+          [8491, 8491],
+          [8490, 8491],
+        ],
+      ],
+      [
+        'it stops exactly where they read',
+        [
+          [360, 400],
+          [360, 360],
+          [360, 360],
+        ],
+      ],
+    ])('does not take them along when %s', (_, events) => {
+      expect(read(...events)).toBe('paused')
+    })
+
+    it.each<[string, Parameters<typeof read>]>([
+      [
+        'away and back',
+        [
+          [380, 400],
+          [100, 100],
+          [80, 100],
+          [100, 100],
+        ],
+      ],
+      [
+        'down after the reply grew',
+        [
+          [380, 400],
+          [100, 100],
+          [200, 200],
+        ],
+      ],
+    ])('follows again once they come back: %s', (_, events) => {
+      expect(read(...events)).toBe('following')
+    })
+
+    it.each<[string, Parameters<typeof read>]>([
+      [
+        'a jump the list wrote itself',
+        [
+          [400, 400],
+          [400, 400],
+        ],
+      ],
+      [
+        'a nudge of one pixel up and back',
+        [
+          [400, 400],
+          [399, 400],
+          [400, 400],
+        ],
+      ],
+      [
+        'the last half pixels of a smooth scroll',
+        [
+          [397.9, 400],
+          [398.3, 400],
+          [400, 400],
+        ],
+      ],
+    ])('leaves every other way to the end as it was: %s', (_, events) => {
+      expect(read(...events)).toBe('following')
+    })
   })
 
   it('does not finish initialization from its own instant scroll event', () => {

@@ -52,18 +52,16 @@ export function didScrollUp(
  * anything. So a decrease pauses only while `gesture` says an input the
  * caller saw start is driving the scroll (a held mouse button: scrollbar
  * drag, selection auto-scroll); wheel, touch and keyboard pause straight
- * from their own events. Re-arming needs no gesture, but a move down that ends
- * at the tail and began away from it (`previousDistance`). Where the tail comes
- * to the reader nobody went back to it: a viewport that grew, as when a phone's
- * keyboard closes, clamps the offset upward, and a row above that gets its real
- * height moves offset and tail down together.
+ * from their own events. Re-arming needs no gesture: reaching the tail by
+ * any route resumes following, unless the tail came to the reader (`brought`,
+ * see `tailCameToReader`).
  */
 export function tailStateAfterScroll(
   state: TailScrollState,
   previousScrollTop: number,
   metrics: TailScrollMetrics,
   gesture: boolean,
-  previousDistance = Number.POSITIVE_INFINITY,
+  brought = false,
 ): TailScrollState {
   if (gesture && didScrollUp(previousScrollTop, metrics.scrollTop)) {
     // Shrinking content (or a taller viewport) clamps scrollTop downward and
@@ -75,12 +73,35 @@ export function tailStateAfterScroll(
     }
     return 'paused'
   }
-  const down = didScrollUp(metrics.scrollTop, previousScrollTop)
-  const wasAway = previousDistance > TAIL_REARM_DISTANCE_PX
-  if (state === 'paused' && down && wasAway && isAtTail(metrics)) {
-    return 'following'
-  }
+  if (state === 'paused' && !brought && isAtTail(metrics)) return 'following'
   return state
+}
+
+/** Where the last scroll event left the offset, and the tail it saw. */
+export interface TailPlace {
+  scrollTop: number
+  target: number
+}
+
+/**
+ * Whether a paused reader is at the tail only because the tail came to them: a
+ * phone's keyboard closed, the message box folded or a card did, and the end
+ * of the chat moved up to where they read. That can take several scroll events,
+ * some without any movement, so it holds (`brought`) until they move away or
+ * down.
+ */
+export function tailCameToReader(
+  brought: boolean,
+  previous: TailPlace,
+  metrics: TailScrollMetrics,
+): boolean {
+  if (!isAtTail(metrics)) return false
+  if (didScrollUp(metrics.scrollTop, previous.scrollTop)) return false
+  const target = tailScrollTarget(metrics)
+  return (
+    brought ||
+    didScrollUp(Math.max(previous.target, previous.scrollTop), target)
+  )
 }
 
 /**
