@@ -233,6 +233,24 @@ describe('expandSlashInvocations gate', () => {
     setDynamicSlashEntries(null)
   })
 
+  it('takes a skill along that was asked for in words, once', async () => {
+    // No menu was open: the words were lit without one.
+    setDynamicSlashEntries(null)
+    const loaded = new Set(['babysit-pr', 'coder/index'])
+    const ids = async (text: string, said: string[]) =>
+      (await expandSlashInvocations(text, loaded, said)).map((expansion) =>
+        expansion.status === 'attached' ? expansion.inv.id : 'failed',
+      )
+    expect(await ids('babysit this PR', ['babysit-pr'])).toEqual(['babysit-pr'])
+    setDynamicSlashEntries([
+      { command: '/skill:coder/index', description: 'coder' },
+    ])
+    expect(
+      await ids('/skill:coder/index babysit', ['coder/index', 'babysit-pr']),
+    ).toEqual(['coder/index', 'babysit-pr'])
+    setDynamicSlashEntries(null)
+  })
+
   it('expands every offered invocation in the text, mid-sentence too', async () => {
     setDynamicSlashEntries([
       { command: '/skill:coder/index', description: 'coder' },
