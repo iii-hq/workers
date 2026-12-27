@@ -136,6 +136,34 @@ export async function searchSessions(
   }
 }
 
+/**
+ * The entries of one chat before `beforeEntryId` that can hold `query`, the
+ * newest page of them, `elided` to their text. The exact places are the
+ * reader's to count. Null from a session-manager that predates
+ * `session::find`.
+ */
+export async function findInSession(
+  sessionId: string,
+  query: string,
+  beforeEntryId: string,
+): Promise<{
+  messages: TranscriptItem[]
+  has_more: boolean
+  oldest_entry_id?: string
+} | null> {
+  const client = await getIiiClient()
+  try {
+    return await client.call(
+      'session::find',
+      { session_id: sessionId, query, before_entry_id: beforeEntryId },
+      { timeoutMs: 15_000 },
+    )
+  } catch (err) {
+    if (isMissingFunctionError(err)) return null
+    throw err
+  }
+}
+
 export async function getSession(
   sessionId: string,
 ): Promise<SessionMeta | null> {

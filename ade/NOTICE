@@ -37,7 +37,8 @@ SOFTWARE.
 web/src/components/chat/keep-reading-line.ts is adapted from T3 Code too
 (commit a8c6b102f7541d272ce7facf9d161c5715225a38,
 apps/web/src/lib/preserveReadingPosition.ts), Copyright (c) 2026 T3 Tools Inc.,
-under the same MIT License.
+under the same MIT License. So is web/src/components/chat/find/ChatFindBar.tsx
+(apps/web/src/components/chat/ThreadFindBar.tsx, the same commit).
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at

@@ -88,6 +88,8 @@ import { withChecklistMarkers } from './checklist/checklist'
 import { hasComposerHandoff } from './composer-handoff'
 import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
+import type { FindMarks } from './find/use-chat-find'
+import { type ReturnFromFind, useFindMarks } from './find/use-find-marks'
 import { functionCallGroups } from './function-call-groups'
 import { imageZoomTarget } from './image-zoom-target'
 import { KeptRow, later, useKept } from './kept-row'
@@ -231,6 +233,12 @@ interface MessageListProps {
    */
   focusMessageId?: string | null
   onFocusMessageHandled?: () => void
+  /** What "find in chat" looks for: marked in every drawn row, the active hit
+   *  in view. */
+  findMarks?: FindMarks | null
+  /** Its bar is open. */
+  finding?: boolean
+  returnFromFindRef?: Ref<ReturnFromFind>
   /**
    * Question cards (`harness::ask`) that still wait on the person, as
    * message ids, oldest first. Their rows stay mounted, and the list
@@ -608,6 +616,9 @@ export function MessageList({
   observersById,
   focusMessageId,
   onFocusMessageHandled,
+  findMarks = null,
+  finding = false,
+  returnFromFindRef,
   awaitingQuestionIds = NO_QUESTIONS,
   onQuestionsOffscreen,
   history,
@@ -1697,6 +1708,27 @@ export function MessageList({
       writeScrollTop(container, tailScrollTarget(container))
     })
   }, [cancelTailAnimation, leavePlace, transitionTailState, writeScrollTop])
+
+  useFindMarks({
+    open: finding,
+    mounted: flatRows.length > 0,
+    marks: findMarks,
+    returnRef: returnFromFindRef,
+    containerRef,
+    contentRef,
+    rowKeyOf: (messageId) => {
+      const index = rowIndexById.get(messageId)
+      return index === undefined ? undefined : flatRows[index]?.key
+    },
+    mountRow: setSteppedRow,
+    onVisit: () => {
+      leavePlace()
+      pauseTailFollow()
+    },
+    scrollTo: writeScrollTop,
+    followEnd: handleJumpToLatest,
+    isFollowing: useCallback(() => tailStateRef.current === 'following', []),
+  })
 
   // Without the focus: the person goes on typing.
   useImperativeHandle(

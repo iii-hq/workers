@@ -49,6 +49,7 @@ import {
   parseFileMentionInner,
 } from '@/lib/file-mention-token'
 import { useOpenMessageFile } from '@/lib/file-navigation'
+import { treeRuns } from '@/lib/find-text'
 import { inlineCodeKind, inlineFileIconSvg } from '@/lib/inline-code-kind'
 import {
   markdownFileLinkError,
@@ -688,6 +689,7 @@ function MarkdownImage({
         className="ml-1.5 h-auto min-h-control-xs max-w-full whitespace-normal wrap-anywhere align-middle"
         aria-label={`Show picture: ${alt || name}, ${from}`}
         ref={refused === src ? takeFocus : undefined}
+        data-find-skip=""
         onClick={(event) => {
           // Through the portal it would reach the link this picture is in.
           event.stopPropagation()
@@ -916,7 +918,11 @@ const components: Components = {
       const name = data['data-mention-name']
       const id = data['data-mention-id']
       if (typeof name === 'string' && typeof id === 'string') {
-        return <WorkerMentionPill name={name} id={id} openOnClick />
+        return (
+          <span className="contents" data-find-skip="">
+            <WorkerMentionPill name={name} id={id} openOnClick />
+          </span>
+        )
       }
     }
     if (
@@ -930,14 +936,18 @@ const components: Components = {
           : Array.isArray(children) && typeof children[0] === 'string'
             ? children[0]
             : ''
-      if (classes.includes('fn-mention')) {
-        return <FunctionMentionPill functionId={payload} />
-      }
-      if (classes.includes('skill-mention')) {
-        return <SlashCommandPill command={`${SKILL_PREFIX}${payload}`} />
-      }
       const ref = parseFileMentionInner(payload)
-      return <MarkdownFileMention path={ref.path} range={ref.range} />
+      return (
+        <span className="contents" data-find-skip="">
+          {classes.includes('fn-mention') ? (
+            <FunctionMentionPill functionId={payload} />
+          ) : classes.includes('skill-mention') ? (
+            <SlashCommandPill command={`${SKILL_PREFIX}${payload}`} />
+          ) : (
+            <MarkdownFileMention path={ref.path} range={ref.range} />
+          )}
+        </span>
+      )
     }
     return (
       <span className={className} {...rest}>
@@ -1086,6 +1096,24 @@ export function markdownTree(source: string, keep: boolean): ReactElement {
   return tree
 }
 
+/** A message's text as it is read, for `find-text`, without drawing it. */
+export function markdownRuns(source: string): string[] {
+  let runs: string[] = []
+  renderMarkdownTree({
+    children: source,
+    urlTransform,
+    remarkPlugins,
+    rehypePlugins: [
+      ...rehypePlugins,
+      () => (tree: Root) => {
+        runs = treeRuns(tree)
+      },
+    ],
+    components,
+  })
+  return runs
+}
+
 interface MarkdownNode {
   type: string
   children?: MarkdownNode[]
@@ -1139,7 +1167,9 @@ export const Markdown = memo(function Markdown({
   )
   return (
     <MermaidStreamingContext.Provider value={streaming}>
-      <div className={cn('text-ink', className)}>{tree}</div>
+      <div data-markdown="" className={cn('text-ink', className)}>
+        {tree}
+      </div>
     </MermaidStreamingContext.Provider>
   )
 })

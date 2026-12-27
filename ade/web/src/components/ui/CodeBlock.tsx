@@ -78,7 +78,7 @@ export function CodeBlock({ code, language, className }: CodeBlockProps) {
       data-language={language ?? undefined}
       data-shell={shell || undefined}
     >
-      <div className="chat-code-block__head">
+      <div className="chat-code-block__head" data-find-skip="">
         <span className="chat-code-block__lang">
           {language ?? (shell ? 'shell' : '')}
         </span>

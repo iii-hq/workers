@@ -918,6 +918,15 @@
     background-color: var(--color-surface-selected);
   }
 
+  /* What "find in chat" found (components/chat/find). */
+  ::highlight(chat-find) {
+    background-color: color-mix(in oklab, var(--color-warn) 28%, transparent);
+  }
+  ::highlight(chat-find-active) {
+    background-color: var(--color-warn);
+    color: var(--color-bg);
+  }
+
   /* Tailwind v4's preflight leaves buttons on `cursor: default`, so every
      button without an explicit `cursor-pointer` reads as inert text (the
      header's copy/export/close all did). Restore the v3 behavior once,

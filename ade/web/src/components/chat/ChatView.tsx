@@ -113,6 +113,7 @@ import {
   AskInSideChatContext,
   dismissedPullRequests,
   findSideChat,
+  isSummaryPrompt,
   SIDE_CHAT_LOCK_HINT,
   SIDE_CHAT_QUOTES_KEY,
   type SideChatMark,
@@ -124,6 +125,7 @@ import {
   sideChatQuote,
   sideChatQuotes,
   sideChatRows,
+  splitQuotedMessage,
   useQuoteHighlights,
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
@@ -157,6 +159,7 @@ import {
   useHarnessCatalog,
 } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
+import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
 import {
   dismissLimit,
   LockedAccountContext,
@@ -165,6 +168,7 @@ import {
   limitDismissed,
 } from '@/lib/limit-card'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
+import { splitMessageBlocks } from '@/lib/message-blocks'
 import {
   type ProviderListEntry,
   preferredStartingModel,
@@ -200,6 +204,7 @@ import { KICKOFF_FAILED_PREFIX, SEND_FAILED_CODE } from '@/lib/turn-failure'
 import {
   useExtComposerActions,
   useExtComposerControls,
+  useExtMessageBlockRenderers,
   useExtSessionChips,
   useExtSessionTurnSummaries,
 } from '@/lib/ui-slots'
@@ -295,6 +300,10 @@ import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
+import { ChatFindBar } from './find/ChatFindBar'
+import { entriesInView } from './find/spots'
+import { useChatFind } from './find/use-chat-find'
+import type { ReturnFromFind } from './find/use-find-marks'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
@@ -525,6 +534,11 @@ const unsureCopies = new Map<
  * view that is gone put back.
  */
 const composerRefills = new Map<string, Set<() => void>>()
+
+/** A chat whose messages are all here. */
+const NO_HISTORY = { hasMore: false }
+/** One whose messages are on their way. */
+const OPENING = { hasMore: false, opening: true }
 
 /** Coordinate a conversation's composer, transcript and file navigation using its own workspace. */
 export function ChatView({
@@ -4375,6 +4389,78 @@ export function ChatView({
   // palette lists these rows under "Chat" with their keys.
   useQuoteHighlights(viewRef, heldQuotes, conversation.messages)
   const agentProfileName = conversation.agentProfile?.name
+  const messageBlockRenderers = useExtMessageBlockRenderers()
+  // Keyed on the quotes themselves: the chat's object is a new one with every
+  // word of an answer, and what a message says would be read anew.
+  const sideQuotesKey = JSON.stringify(side?.quotes ?? [])
+  const sideQuotes = useMemo(
+    () => JSON.parse(sideQuotesKey) as SideChatQuote[],
+    [sideQuotesKey],
+  )
+  const summarizes = onBringBack !== undefined
+  const wordsOf = useCallback(
+    (message: Message): string | null => {
+      if (message.role === 'assistant') return message.content
+      if (message.role !== 'user') return null
+      // A worker's rows show what they say in their own way.
+      if (
+        message.notification ||
+        message.reaction ||
+        message.spawn ||
+        message.validation
+      )
+        return null
+      // Shown as "Asked for a summary".
+      if (summarizes && isSummaryPrompt(message.content)) return null
+      const quoted = splitQuotedMessage(message.content, sideQuotes)
+      return splitMessageBlocks(
+        quoted?.rest ?? message.content,
+        messageBlockRenderers,
+      ).prose
+    },
+    [messageBlockRenderers, sideQuotes, summarizes],
+  )
+  const returnFromFindRef = useRef<ReturnFromFind>(null)
+  const find = useChatFind({
+    sessionId: conversation.id,
+    messages: shownMessages,
+    wordsOf,
+    history:
+      conversation.hydrated === false
+        ? OPENING
+        : ((side ? undefined : conversation.history) ?? NO_HISTORY),
+    loadBackTo: useMemo(() => {
+      const load = conversationsCtx?.loadOlderMessages
+      return load
+        ? (untilEntryId: string) => load(conversation.id, { untilEntryId })
+        : undefined
+    }, [conversationsCtx?.loadOlderMessages, conversation.id]),
+    inView: () => entriesInView(viewRef.current),
+  })
+  const showFind = find.show
+  const showFindRef = useRef(showFind)
+  useEffect(() => {
+    showFindRef.current = showFind
+  })
+  // The pane's commands are the main chat's: a side chat listens by itself.
+  const inSideChat = side !== undefined
+  useEffect(() => {
+    const view = viewRef.current
+    if (!inSideChat || !view) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.repeat ||
+        !bindingMatchesEvent('Mod+F', event) ||
+        (event.target as Element).closest('[data-chat-find]')
+      )
+        return
+      event.preventDefault()
+      showFindRef.current()
+    }
+    view.addEventListener('keydown', onKeyDown)
+    return () => view.removeEventListener('keydown', onKeyDown)
+  }, [inSideChat])
   const readSelection = useCallback(() => {
     const picked = selectionQuote(
       viewRef.current,
@@ -4433,6 +4519,27 @@ export function ChatView({
         detail: 'Start typing a message',
         keywords: ['type', 'write', 'input', 'message', 'composer'],
         run: () => requestComposerFocus(composerId),
+      },
+      {
+        id: 'find',
+        title: 'Find in chat',
+        detail: 'Search your messages and the replies',
+        keywords: ['search', 'text', 'word', 'look'],
+        shortcut: 'Mod+F',
+        firesWhileTyping: true,
+        // Pressed again in the bar, the key is the browser's own search. A
+        // dialog keeps it, and a side chat has a bar of its own.
+        enabled: () => {
+          const focused = document.activeElement
+          const chat = focused?.closest('[data-chat-session-id]')
+          return (
+            !focused?.closest(
+              '[data-chat-find], [role="dialog"], [role="alertdialog"]',
+            ) &&
+            (!chat || chat === viewRef.current)
+          )
+        },
+        run: () => showFindRef.current(),
       },
       {
         id: 'next-message',
@@ -5052,9 +5159,16 @@ export function ChatView({
       ) : null}
       <div
         ref={conversationBodyRef}
-        className="chat-conversation-body flex min-h-0 flex-1 flex-col"
+        className="chat-conversation-body relative flex min-h-0 flex-1 flex-col"
         data-welcome={welcome || undefined}
       >
+        {find.open ? (
+          <ChatFindBar
+            find={find}
+            listRef={viewRef}
+            onEscape={() => returnFromFindRef.current?.()}
+          />
+        ) : null}
         <WelcomeHandoff
           bodyRef={conversationBodyRef}
           welcome={welcome}
@@ -5083,6 +5197,9 @@ export function ChatView({
                         <MessageList
                           stepRef={stepRef}
                           followEndRef={followEndRef}
+                          finding={find.open}
+                          findMarks={find.marks}
+                          returnFromFindRef={returnFromFindRef}
                           messages={shownMessages}
                           header={
                             side && shownMessages.length === 0
