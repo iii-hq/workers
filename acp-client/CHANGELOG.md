@@ -37,7 +37,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   keep their own mode. The options view has a new `mode_follows`, and
   `harness::describe` a capability of that name for new chats.
 - **The chat's permission mode sets Kiro's Autopilot and the mode of fx
-  0.0.13 too,** by the same rules. On Manual and Auto Autopilot is off, so Kiro
+  0.0.13 too,** by the same rules. Where Kiro has Autopilot, on its version 3
+  engine, it is off on Manual and Auto, so Kiro
   asks more often; on Full it is as it started. fx asks on Manual, and on Auto keeps
   `ask` or `code` (its automatic review), whichever it started in. **If nobody
   watches such a Kiro chat, it can wait at a card.** An agent of any other

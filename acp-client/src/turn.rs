@@ -116,6 +116,8 @@ enum Failure {
     SignIn,
     /// Text a person reads.
     Other(String),
+    /// The agent has no such method: text a person reads.
+    NoMethod(String),
     /// Another client has the agent session open: text a person reads.
     InUse(String),
     /// The agent exited or stalled: the reply ends with `message`, the
@@ -166,6 +168,8 @@ impl From<RpcError> for Failure {
             Failure::InUse(sentence)
         } else if error.is_auth_required() {
             Failure::SignIn
+        } else if error.is_unknown_method() {
+            Failure::NoMethod(error.to_string())
         } else {
             Failure::Other(error.to_string())
         }
@@ -769,8 +773,7 @@ impl Turn {
             // Never offered to an agent started another way.
             Some(_) if self.row.fingerprint != fingerprint => {
                 let name = &self.entry.name;
-                // A built-in's command changes with what is installed, or
-                // with this worker.
+                // A built-in's command changes only when what is installed does.
                 let why = if self.entry.builtin {
                     format!("{name} now starts with another command")
                 } else {
@@ -947,7 +950,7 @@ impl Turn {
                 Err(failure @ (Failure::SignIn | Failure::InUse(_) | Failure::Agent { .. })) => {
                     return Err(failure);
                 }
-                Err(Failure::Other(error)) => {
+                Err(Failure::Other(error) | Failure::NoMethod(error)) => {
                     tracing::warn!(session_id = %self.req.session_id, %method, %error, "the agent could not reopen its session");
                 }
             }
@@ -1341,7 +1344,7 @@ impl Turn {
             config.extend(theirs.cloned());
         };
         note(&live.values);
-        for id in ids {
+        'options: for id in ids {
             let is_ruled = Some(&id) == ruled.as_ref();
             let known = [live.values.chat_options(), shared.chat_options()];
             let known = known.into_iter().flatten().find(|o| o.id == id);
@@ -1391,6 +1394,7 @@ impl Turn {
             } else {
                 ""
             };
+            let unlisted = listed.is_none();
             let option = match listed {
                 Some(option) => option,
                 // The settings' mode alone is set only where the session lists it.
@@ -1460,7 +1464,16 @@ impl Turn {
                 // word, unless the agent reports another value than the one
                 // picked. That may be older than the set, so it is set again.
                 for _ in 0..2 {
-                    let listed = self.set(live, method, params.clone(), Some(&id)).await?;
+                    let set = self.set(live, method, params.clone(), Some(&id)).await;
+                    // The older engine of an agent that had Autopilot in the
+                    // newer one: it has no options, so none to follow with.
+                    let no_options = matches!(set, Err(Failure::NoMethod(_)));
+                    if no_options && unlisted && is_ruled && !person && Some(&id) != mode.as_ref() {
+                        live.values.give_back(&id);
+                        self.mode_rule = None;
+                        continue 'options;
+                    }
+                    let listed = set?;
                     note(&live.values);
                     if listed {
                         break;
@@ -1558,7 +1571,17 @@ impl Turn {
         let params = wire::set_config_option(rpc.wire(), session, id, Some("select"), model);
         let (fence, answer) = rpc.send_fenced(method, params);
         let answer = timeout(limit, answer).await;
-        let answer = answer.map_err(|_| too_late(method, limit))??;
+        let answer = match answer.map_err(|_| too_late(method, limit))? {
+            // Kiro's older engine, in a session that didn't list its models.
+            Err(error) if known.is_none() && error.is_unknown_method() => {
+                let method = "session/set_model";
+                let params = json!({"sessionId": session, "modelId": model});
+                let answer = timeout(limit, rpc.request(method, params)).await;
+                answer.map_err(|_| too_late(method, limit))??;
+                return Ok(true);
+            }
+            answer => answer?,
+        };
         self.read_until(live, true, Some(fence)).await;
         live.values.absorb_set_answer(&answer, true);
         let mut limit = pin!(sleep(self.timings().model_listed));
@@ -2712,7 +2735,7 @@ impl Turn {
                 let kind = Some(ErrorKind::AuthRequired);
                 (End::Error(text.clone()), Failed, Some(text), kind)
             }
-            Err(Failure::Other(text) | Failure::InUse(text)) => {
+            Err(Failure::Other(text) | Failure::NoMethod(text) | Failure::InUse(text)) => {
                 (End::Error(text.clone()), Failed, Some(text), None)
             }
             Err(Failure::Agent {

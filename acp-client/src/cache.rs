@@ -709,6 +709,13 @@ impl AgentCache {
         self.forget_option(id);
     }
 
+    /// Drops the option `id` that `take_option` took.
+    pub fn give_back(&mut self, id: &str) {
+        if self.lent.remove(id) {
+            self.config_options.retain(|o| o["id"] != id);
+        }
+    }
+
     /// Drops the current value of the chat option `id`.
     pub fn forget_option(&mut self, id: &str) {
         let option = self.config_options.iter_mut().find(|o| o["id"] == id);

@@ -2467,6 +2467,72 @@ async fn a_kiro_with_the_older_list_of_models_is_set_the_older_way() {
     assert_eq!(set[0]["modelId"], "smart");
 }
 
+/// The answers of an agent that has no config options, and says so.
+#[cfg(unix)]
+fn older_kiro(session: Value) -> Value {
+    let none = json!({"code": -32601, "message": "Method not found"});
+    json!({
+        "answers": {"session/new": {"result": session},
+            "session/set_config_option": {"error": none}},
+        "prompts": [{"updates": [msg("ok")]}],
+    })
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_older_kiro_that_lists_no_models_is_set_the_older_way_too() {
+    let (_dir, entry) = as_program("kiro-cli");
+    let s = boot(
+        older_kiro(json!({"sessionId": "fake-1"})),
+        entry,
+        fast_run(),
+    )
+    .await;
+    assert_eq!(run_on(&s, "t1", "smart").await["status"], "completed");
+    let set = logged(&s, "session/set_model");
+    assert_eq!(set.len(), 1);
+    assert_eq!(set[0]["modelId"], "smart");
+}
+
+/// The person went back to Kiro's older engine: the list with Autopilot is
+/// still the newer one's.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_chat_goes_on_when_kiros_engine_has_no_autopilot_any_more() {
+    for (switch, _, off_value) in autopilot_forms() {
+        let (_dir, entry) = as_program("kiro-cli");
+        let s = following(kiro(&switch), entry, "manual").await;
+        run(&s, "s1", "t1").await;
+        assert_eq!(sent(&s), [("autopilot".to_string(), off_value)]);
+        s.agent.rewrite(older_kiro(json!({"sessionId": "fake-2"})));
+        for (turn, chat) in [("t1", "manual"), ("t2", "full"), ("t3", "auto")] {
+            on(&s, chat);
+            let done = run(&s, "s2", turn).await;
+            assert_eq!(done["status"], "completed", "{chat}: {done}");
+        }
+        // Any other refusal still fails a chat that should ask.
+        let mut refuses = older_kiro(json!({"sessionId": "fake-3"}));
+        refuses["answers"]["session/set_config_option"]["error"]["code"] = json!(-32602);
+        s.agent.rewrite(refuses);
+        on(&s, "manual");
+        assert_eq!(run(&s, "s3", "t1").await["status"], "failed");
+    }
+}
+
+/// Nor is an autopilot a person picked dropped without a word.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_picked_autopilot_the_engine_does_not_have_fails_the_turn() {
+    let (switch, on_value, _) = autopilot_forms().into_iter().next().unwrap();
+    let (_dir, entry) = as_program("kiro-cli");
+    let s = following(kiro(&switch), entry, "manual").await;
+    run(&s, "s1", "t1").await;
+    s.agent.rewrite(older_kiro(json!({"sessionId": "fake-2"})));
+    set(&s, "s2", "autopilot", on_value).await.unwrap();
+    assert_eq!(run(&s, "s2", "t1").await["status"], "failed");
+    assert_eq!(logged(&s, "session/prompt").len(), 1);
+}
+
 /// A message that names no model leaves the agent's own, which isn't known
 /// then: the next one that names a model sets it.
 #[cfg(unix)]
