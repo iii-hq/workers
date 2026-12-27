@@ -1131,11 +1131,9 @@ async fn generate_step(
     let todo_notice = if todo_notice_wanted(&anchor, &entries, &window)
         || (partial_path && todo_notice_open(&anchor, &entries, &window))
     {
-        match boxed(|| crate::todo::get(
-            &deps.iii,
-            &record.session_id,
-            cfg.session_timeout_ms,
-        ))
+        match boxed(|| {
+            crate::todo::get(&deps.iii, &record.session_id, cfg.session_timeout_ms)
+        })
         .await
         {
             Ok(list) => match list.as_ref().and_then(crate::todo::notice_text) {

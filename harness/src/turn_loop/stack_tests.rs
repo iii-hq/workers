@@ -30,8 +30,8 @@ fn a_step_of_a_turn_fits_half_a_default_stack() {
         json!({"type": "function_call", "id": id, "function_id": "agent_call",
             "arguments": {"function": function, "payload": payload}})
     };
-    // A dispatched call, then the deepest one: a send to its own session runs
-    // inside the step that made it.
+    // A dispatched call, then a deep one: a send to its own session runs inside
+    // the step that made it.
     let mut reply = worktree_reply(false);
     reply["content"] = json!([
         call("call_exec", "shell::exec", json!({})),
