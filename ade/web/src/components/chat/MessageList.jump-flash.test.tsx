@@ -50,8 +50,9 @@ describe('Show in conversation lands with a 1.2 s flash (§1.3.6)', () => {
     expect(handled).toHaveBeenCalledOnce()
     expect(row('m1')?.dataset.flash).toBe('true')
     expect(row('m2')?.dataset.flash).toBeUndefined()
+    // The list shows itself after 120 ms: the flash starts over then.
     await act(async () => {
-      vi.advanceTimersByTime(1199)
+      vi.advanceTimersByTime(120 + 1199)
     })
     expect(row('m1')?.dataset.flash).toBe('true')
     await act(async () => {

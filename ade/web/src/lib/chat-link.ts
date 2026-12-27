@@ -1,9 +1,11 @@
 /**
  * Links to a chat and to one message in it: the chat's own address
  * (`#/chat/<session id>`), with `?message=<entry id>` for a message. A link
- * opens on the engine it was copied from and gives nobody access to it.
+ * names no engine, so it opens on the one its tab is on, and it gives nobody
+ * access to the chat.
  */
 
+import { createContext } from 'react'
 import {
   chatMessageFromHash,
   chatWindowFromHash,
@@ -14,37 +16,47 @@ import { chatWindowSession } from '@/lib/chat-window-identity'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { requestChatMessageFocus } from '@/lib/trace-links'
 
+/** The chat whose messages have links. `null` in a side chat, which opens
+ *  only from its chat's side panel, and in a chat that isn't saved yet. */
+export const LinkedChatContext = createContext<string | null>(null)
+
 export function chatLink(sessionId: string, entryId?: string): string {
   const { origin, pathname } = window.location
   return `${origin}${pathname}${hashForChatWindow(sessionId, entryId)}`
 }
 
-/** The link to a message on screen, or `null` while it isn't in the transcript yet. */
+/** Builds the link to a message; `null` while it isn't in the transcript yet. */
 export function messageLink(
-  sessionId: string | undefined,
+  sessionId: string | null,
   messageId: string,
-): string | null {
+): (() => string) | null {
   const entryId = entryIdOfMessage(messageId)
   return sessionId && entryId.startsWith('e_')
-    ? chatLink(sessionId, entryId)
+    ? () => chatLink(sessionId, entryId)
     : null
 }
 
-/**
- * Go to the message the address names, at the start and when the same chat's
- * address changes. The address then names the chat alone: a reload keeps the
- * reader's place, and the same link works again.
- */
+/** Go to the message the address names, at the start and when the open chat's address changes. */
 export function followMessageLinks(): () => void {
   const land = () => {
     const { hash } = window.location
     const sessionId = chatWindowFromHash(hash)
     const entryId = chatMessageFromHash(hash)
     if (!sessionId || !entryId || sessionId !== chatWindowSession()) return
-    replaceHash(hashForChatWindow(sessionId))
     requestChatMessageFocus({ sessionId, entryId })
   }
+  // After every other listener: one of them may take the change back (unsaved settings).
+  const onHashChange = () => window.setTimeout(land)
   land()
-  window.addEventListener('hashchange', land)
-  return () => window.removeEventListener('hashchange', land)
+  window.addEventListener('hashchange', onHashChange)
+  return () => window.removeEventListener('hashchange', onHashChange)
+}
+
+/** The message was reached, or isn't there: the address names the chat alone
+ *  again, so a reload doesn't jump and the same link works once more. */
+export function leaveMessageAddress(): void {
+  const { hash } = window.location
+  const sessionId = chatWindowFromHash(hash)
+  if (sessionId && chatMessageFromHash(hash))
+    replaceHash(hashForChatWindow(sessionId))
 }

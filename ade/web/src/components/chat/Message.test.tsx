@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AskInSideChatContext } from '@/lib/chat-aside'
+import { LinkedChatContext } from '@/lib/chat-link'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
 import { ScopedExtension } from '@/lib/ui-loader'
 import { registerExtMessageBlockRenderer } from '@/lib/ui-slots'
@@ -188,8 +189,12 @@ describe('Message in a chat with a side panel', () => {
 })
 
 describe('the link to a message', () => {
-  const labels = (message: UserMessage | AssistantMessage) =>
-    renderToStaticMarkup(<Message message={message} sessionId="s_1" />)
+  const labels = (message: UserMessage, chat: string | null = 's_1') =>
+    renderToStaticMarkup(
+      <LinkedChatContext.Provider value={chat}>
+        <Message message={message} sessionId="s_1" />
+      </LinkedChatContext.Provider>,
+    )
   const sent: UserMessage = {
     id: 'e_idem_1',
     role: 'user',
@@ -199,6 +204,10 @@ describe('the link to a message', () => {
 
   it('is beside the copy button of what the person sent', () => {
     expect(labels(sent)).toContain('aria-label="copy link to message"')
+  })
+
+  it('is not there in a side chat', () => {
+    expect(labels(sent, null)).not.toContain('copy link to message')
   })
 
   it('comes once the transcript has the message', () => {

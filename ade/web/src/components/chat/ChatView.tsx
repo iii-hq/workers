@@ -131,7 +131,11 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
-import { chatLink } from '@/lib/chat-link'
+import {
+  chatLink,
+  LinkedChatContext,
+  leaveMessageAddress,
+} from '@/lib/chat-link'
 import { beginChatSend, type HeldSend } from '@/lib/chat-sends'
 import { chatWindowSession } from '@/lib/chat-window-identity'
 import { becomeWindow } from '@/lib/chat-window-target'
@@ -4069,8 +4073,11 @@ export function ChatView({
     conversation.history?.hasMore,
     loadingOlderHistory,
   ])
+  const historyError = conversation.history?.error
+  const [messageMissing, setMessageMissing] = useState(false)
   useEffect(() => {
     if (!chatFocus) return
+    setMessageMissing(false)
     if (
       !shouldDropChatFocus({
         hydrated: conversation.hydrated,
@@ -4084,10 +4091,13 @@ export function ChatView({
     // Any dep change — anchor resolved, a turn (re)started, a new request —
     // cancels the pending drop; the id guard in clearChatMessageFocus keeps
     // a stale timer from ever dropping a newer request.
-    const timer = window.setTimeout(
-      () => clearChatMessageFocus(chatFocus.id),
-      CHAT_FOCUS_DROP_GRACE_MS,
-    )
+    const timer = window.setTimeout(() => {
+      clearChatMessageFocus(chatFocus.id)
+      // A failed read says so in the list; a reload tries the address again.
+      if (!chatFocus.entryId || historyError) return
+      leaveMessageAddress()
+      setMessageMissing(true)
+    }, CHAT_FOCUS_DROP_GRACE_MS)
     return () => window.clearTimeout(timer)
   }, [
     chatFocus,
@@ -4095,6 +4105,7 @@ export function ChatView({
     conversation.status,
     focusMessageId,
     loadingOlderHistory,
+    historyError,
   ])
   const chatFocusIdRef = useRef<number | null>(null)
   chatFocusIdRef.current = chatFocus?.id ?? null
@@ -4191,6 +4202,7 @@ export function ChatView({
   const handleFocusMessageHandled = useCallback(() => {
     if (chatFocusIdRef.current !== null) {
       clearChatMessageFocus(chatFocusIdRef.current)
+      leaveMessageAddress()
     }
   }, [])
 
@@ -4215,6 +4227,23 @@ export function ChatView({
         detail={modelSwitch.error ?? modelSwitch.notice}
       />
     ) : null
+  const messageMissingPanel = messageMissing ? (
+    <StatusPanel
+      role="status"
+      className="mb-2"
+      headline="That message isn't in this chat"
+      detail="It may belong to a version of the chat that was replaced."
+      action={
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => setMessageMissing(false)}
+        >
+          Dismiss
+        </Button>
+      }
+    />
+  ) : null
 
   // Resolve the working directory to its managed worktree so landed /
   // land-blocked events can be scoped to this conversation.
@@ -5217,6 +5246,7 @@ export function ChatView({
           <footer className={footerPad}>
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
+              {messageMissingPanel}
               {/* A sub-agent's transcript is read-only, and its
                   background items are its own: their tray, and the view its
                   chips and monitor cards open. */}
@@ -5241,6 +5271,7 @@ export function ChatView({
             ) : null}
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
+              {messageMissingPanel}
               {conversationsCtx ? (
                 <ActiveSubagentChips
                   className="mb-1 px-1"
@@ -5560,10 +5591,17 @@ export function ChatView({
       ) : null}
     </section>
   )
+  const linkedView = (
+    <LinkedChatContext.Provider
+      value={side || conversation.draft ? null : conversation.id}
+    >
+      {view}
+    </LinkedChatContext.Provider>
+  )
   if (!asideAvailable) {
     return (
       <ProviderAccountsProvider value={providerAccounts}>
-        {view}
+        {linkedView}
       </ProviderAccountsProvider>
     )
   }
@@ -5574,7 +5612,7 @@ export function ChatView({
       <div
         className={`flex min-h-0 min-w-0 flex-1${asideSide === 'left' ? ' flex-row-reverse' : ''}`}
       >
-        {view}
+        {linkedView}
         {asideEnabled ? (
           <>
             <SelectionToolbar read={readSelection} onAsk={askInSideChat} />

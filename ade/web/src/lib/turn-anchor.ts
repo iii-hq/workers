@@ -13,7 +13,10 @@ export function entryAnchorMessageId(
   entryId: string,
 ): string | null {
   if (!entryId) return null
-  const own = messages.find((m) => belongsToEntry(m.id, entryId))
+  const rows = messages.filter((m) => belongsToEntry(m.id, entryId))
+  // What was said, before the thought in the same entry.
+  const own =
+    rows.find((m) => m.role === 'user' || m.role === 'assistant') ?? rows[0]
   if (own) return own.id
   const call = messages.find(
     (m) => m.role === 'function-call' && m.resultEntryId === entryId,

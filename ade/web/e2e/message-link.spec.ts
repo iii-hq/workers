@@ -61,7 +61,9 @@ test('a copied link opens the chat at its message', async ({
   await expect(note(RECENT)).toBeVisible()
   await note(RECENT).hover()
   const link = chat
-    .locator('article', { has: note(RECENT) })
+    .locator('article', {
+      has: page.getByText(said(RECENT), { exact: true }),
+    })
     .getByRole('button', { name: 'copy link to message' })
   await expect(link).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('copy.png') })
@@ -75,18 +77,45 @@ test('a copied link opens the chat at its message', async ({
       await chat.getByRole('button', { name: 'jump to latest message' }).click()
       await expect(note(OLD)).not.toBeInViewport()
     }
+    // The mark is there for 1.2 s, so it is waited for before the address changes.
+    const marked = page.evaluate(
+      (text) =>
+        new Promise<boolean>((resolve) => {
+          const watch = new MutationObserver(() => {
+            const row = document.querySelector('[data-flash="true"]')
+            if (!row) return
+            watch.disconnect()
+            resolve(row.textContent?.includes(text) === true)
+          })
+          watch.observe(document.body, {
+            attributes: true,
+            attributeFilter: ['data-flash'],
+            subtree: true,
+          })
+        }),
+      said(OLD),
+    )
     await page.evaluate(
       (hash) => {
         window.location.hash = hash
       },
       new URL(address(OLD)).hash,
     )
+    expect(await marked).toBe(true)
     await expect(note(OLD)).toBeInViewport()
-    await expect(chat.locator('[data-flash="true"]')).toContainText(said(OLD))
     if (!again)
       await page.screenshot({ path: testInfo.outputPath('landed.png') })
   }
   await expect(page).toHaveURL(address())
+
+  // A message that isn't there: the chat opens at its end and says so.
+  await page.evaluate(
+    (hash) => {
+      window.location.hash = hash
+    },
+    `${new URL(address()).hash}?message=e_gone`,
+  )
+  await expect(chat.getByText("That message isn't in this chat")).toBeVisible()
 })
 
 test('and on a phone', async ({ browser, stack }, testInfo) => {

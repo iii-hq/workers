@@ -1111,6 +1111,39 @@ export function MessageList({
     animationFrameRef.current = requestAnimationFrame(step)
   }, [cancelTailAnimation, writeScrollTop])
 
+  // The landed row carries `data-flash="true"` for as long as it flashes:
+  // a mark the reduced-motion case, tests and reviewers can see.
+  const flashRef = useRef<{ node: HTMLElement; timer: number } | null>(null)
+  const endFlash = useCallback(() => {
+    const flash = flashRef.current
+    if (!flash) return
+    flashRef.current = null
+    window.clearTimeout(flash.timer)
+    delete flash.node.dataset.flash
+  }, [])
+  useEffect(() => endFlash, [endFlash])
+  const flashRow = useCallback(
+    (node: HTMLElement) => {
+      endFlash()
+      node.dataset.flash = 'true'
+      flashRef.current = {
+        node,
+        timer: window.setTimeout(endFlash, JUMP_FLASH_MS),
+      }
+      if (typeof node.animate !== 'function') return
+      node.animate(
+        [
+          {
+            backgroundColor: 'color-mix(in srgb, currentColor 5%, transparent)',
+          },
+          { backgroundColor: 'transparent' },
+        ],
+        // 1.2 s: the landing of a jump (chat-projects §1.3.6).
+        { duration: JUMP_FLASH_MS, easing: 'ease-out' },
+      )
+    },
+    [endFlash],
+  )
   /* Opening veil. From mount until the first page has landed AND its layout
  has gone quiet, the list is laid out and scrolled to the tail behind a
      `visibility: hidden` veil with a loading line in front. The loaded state
@@ -1134,7 +1167,9 @@ export function MessageList({
       openQuietTimerRef.current = null
     }
     setOpening(false)
-  }, [])
+    // Landed behind the veil: the flash starts where it can be seen.
+    if (flashRef.current) flashRow(flashRef.current.node)
+  }, [flashRow])
   /* Every layout change while opening re-arms the quiet timer; the open ends
  when it fires. Before hydration there is nothing to settle yet. */
   const noteOpeningLayout = useCallback(() => {
@@ -1602,17 +1637,6 @@ export function MessageList({
  gives the jump a visible landmark. Gated on hydration so it never
  centers against a partial history. */
   const focusAppliedRef = useRef<string | null>(null)
-  // The landed row carries `data-flash="true"` for as long as it flashes:
-  // a mark the reduced-motion case, tests and reviewers can see.
-  const flashRef = useRef<{ node: HTMLElement; timer: number } | null>(null)
-  const endFlash = useCallback(() => {
-    const flash = flashRef.current
-    if (!flash) return
-    flashRef.current = null
-    window.clearTimeout(flash.timer)
-    delete flash.node.dataset.flash
-  }, [])
-  useEffect(() => endFlash, [endFlash])
   // biome-ignore lint/correctness/useExhaustiveDependencies: message arrival is the retry trigger while the target row hasn't rendered yet.
   useEffect(() => {
     if (!focusMessageId) {
@@ -1641,24 +1665,7 @@ export function MessageList({
     // The request is handed back below; the row must outlive it to be landed on.
     pinRow(topLevelRowKey(node))
     scrollRowToCenter(container, node)
-    endFlash()
-    node.dataset.flash = 'true'
-    flashRef.current = {
-      node,
-      timer: window.setTimeout(endFlash, JUMP_FLASH_MS),
-    }
-    if (typeof node.animate === 'function') {
-      node.animate(
-        [
-          {
-            backgroundColor: 'color-mix(in srgb, currentColor 5%, transparent)',
-          },
-          { backgroundColor: 'transparent' },
-        ],
-        // 1.2 s: the landing of a jump (chat-projects §1.3.6).
-        { duration: JUMP_FLASH_MS, easing: 'ease-out' },
-      )
-    }
+    flashRow(node)
     onFocusMessageHandled?.()
   }, [
     focusMessageId,
@@ -1667,7 +1674,7 @@ export function MessageList({
     messages,
     onFocusMessageHandled,
     cancelTailAnimation,
-    endFlash,
+    flashRow,
     pinRow,
     scrollRowToCenter,
     transitionTailState,
