@@ -26,6 +26,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             .expect(
                 Request::new()
                     .turn_request_step(0)
+                    .system_prompt_sha256("{{system_prompt_sha256}}")
                     .messages_exact([Message::user(FIRST_MESSAGE)])
                     .tools_subset([]),
             )
@@ -36,6 +37,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             .expect(
                 Request::new()
                     .turn_request_step(0)
+                    .system_prompt_regex("agent_call")
                     // Exact: one more message from before, and nothing is answered.
                     .messages_exact([Message::user(SECOND_MESSAGE)])
                     .tools_subset([]),
