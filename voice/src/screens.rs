@@ -15,9 +15,12 @@ use crate::memory;
 use crate::models::ModelSpec;
 use crate::problem::Problem;
 
-/// How the person's screens are called on the engine: the ADE's page, the iii
-/// app on phones, tablets and Macs, and the one for desktops.
-const SCREENS: [&str; 3] = ["browser:", "ide-", "iii-desktop-"];
+/// How the names of the person's apps begin: the iii app on Android, on
+/// iPhone, iPad and Mac, the one for desktops, and a page in a browser, which
+/// the ADE is. The home worker knows them by the same (`home/src/caller.rs`).
+const APPS: [&str; 4] = ["ide-android-", "ide-apple-", "iii-desktop-", "browser:"];
+/// The digits a process id has at most.
+const PID: usize = 7;
 
 /// When to look for the name of a caller that had none yet. The engine keeps it
 /// a few milliseconds after the connection said it.
@@ -76,12 +79,17 @@ async fn is_from_a_screen<Answer: Future<Output = Option<Value>>>(
         }
     }
     // The list leaves out who gives no process id. The phones and the browsers
-    // don't; the harness, `iii call` and the workers do.
+    // don't; the harness, `iii call` and the workers do. The home worker, which
+    // writes who changed what, takes one that it can't name for nobody known.
     true
 }
 
 fn is_screen(name: &str) -> bool {
-    SCREENS.iter().any(|screen| name.starts_with(screen))
+    // `<host>:<process id>` is what the SDK calls a program that gave no name.
+    let pid = name.split_once(':').is_some_and(|(_, rest)| {
+        (1..=PID).contains(&rest.len()) && rest.bytes().all(|c| c.is_ascii_digit())
+    });
+    !pid && APPS.iter().any(|app| name.starts_with(app))
 }
 
 /// An error unless `size` is that of the `bytes` that `spec` brings. `again` is
@@ -123,16 +131,30 @@ mod tests {
     fn the_persons_screens_are_known_by_name_and_nobody_else() {
         for screen in [
             "browser:387093df",
+            "browser:38709312",
             "ide-android-1a2b-3c4d5e6f",
-            "ide-ios-1a2b-3c4d5e6f",
-            "ide-mac-1a2b-3c4d5e6f",
+            "ide-apple-1a2b-3c4d5e6f",
             "iii-desktop-1a2b3c4d",
         ] {
             assert!(is_screen(screen), "{screen}");
         }
-        for other in ["harness", "iii-cli:call", "fp", "mesh", "browser", "helper"] {
+        for other in [
+            "harness",
+            "iii-cli:call",
+            "fp",
+            "mesh",
+            "browser",
+            "browser:4242",
+            "helper",
+            "ide-tools",
+            "ide-android-emulator:812",
+            "iii-desktop",
+        ] {
             assert!(!is_screen(other), "{other}");
         }
+        // Who may talk is asked of both.
+        let home = include_str!("../../home/src/caller.rs");
+        assert!(home.contains(&format!("const APPS: [&str; 4] = {APPS:?};")));
     }
 
     #[tokio::test(start_paused = true)]

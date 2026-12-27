@@ -761,7 +761,15 @@ async fn a_conversation_of_the_persons_own_is_talked_in_itself() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_persons_own_screens_start_a_talk_in_their_chat() {
     let (engine, _worker, _dir) = voice().await;
-    for name in ["harness", "iii-cli:call", "host:4242", "shell", "browser"] {
+    for name in [
+        "harness",
+        "iii-cli:call",
+        "host:4242",
+        "shell",
+        "browser",
+        "browser:4242",
+        "ide-tools",
+    ] {
         let answer = engine
             .ask_as(name, "voice::talk::start", start_in_home())
             .await;
