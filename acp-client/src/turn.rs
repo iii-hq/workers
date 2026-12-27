@@ -1605,6 +1605,7 @@ impl Turn {
                         };
                         // Answered first (the harness waits under its lock); the row before the agent has it, so no reply lands above it.
                         if reply.send(refusal.map_or(Ok(()), Err)).is_ok() && refusal.is_none() {
+                            self.mapper.forget_notice();
                             self.write(vec![row]).await;
                             let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
                             let (id, answer) = rpc.send_fenced("session/prompt", params);
