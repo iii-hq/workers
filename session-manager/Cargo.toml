@@ -42,6 +42,8 @@ base64 = "0.22"
 # SHA-256 of stored attachment bytes (`AttachmentMeta.sha256`).
 sha2 = "0.10"
 dirs = "5"
+# `session::search` reads `café` and `cafe` as one word (src/search.rs).
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 serde_json = "1"

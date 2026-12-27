@@ -15,6 +15,10 @@
 //!   always right. Shorter words never match fuzzily — `cat` would find
 //!   half the dictionary. Neither does a number: `2616` is not `2617`.
 //!
+//! Accents don't count (`cafe` finds `café` and the other way round), an
+//! umlaut may be spelled out (`ueber` finds `über`), and Chinese, Japanese or
+//! Thai, written without spaces, is found inside a run of text.
+//!
 //! Results rank in tiers (see [`Tier`]): title hits first, then a message
 //! holding the query as a phrase, then a message holding every word, then
 //! anything looser; newest first inside a tier. Content hits carry a
@@ -33,6 +37,7 @@ use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::Serialize;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::types::{AgentMessage, ContentBlock, JsonMap, SessionEntry, metadata_matches};
 
@@ -71,8 +76,102 @@ struct DocMessage {
 #[derive(Debug, Clone, Default)]
 pub struct SearchDoc {
     messages: Vec<DocMessage>,
-    /// Every distinct lowercase word across `messages`.
-    vocabulary: HashSet<String>,
+    vocabulary: Vocabulary,
+}
+
+/// Every distinct lowercase word across a session's messages, with its
+/// spellings.
+type Vocabulary = HashMap<String, Option<Box<Spellings>>>;
+
+fn add_words(vocabulary: &mut Vocabulary, text: &str) {
+    for (start, end) in words(text) {
+        vocabulary
+            .entry(text[start..end].to_lowercase())
+            .or_insert_with_key(|word| spellings(word));
+    }
+}
+
+/// The other ways to write a word that isn't plain ASCII.
+#[derive(Debug, Clone)]
+struct Spellings {
+    /// Without accents: `uber` for `über`.
+    plain: String,
+    /// With its umlauts spelled out: `ueber`.
+    umlauts: Option<String>,
+}
+
+/// `None` for a word that has only one way.
+fn spellings(lower: &str) -> Option<Box<Spellings>> {
+    if lower.is_ascii() {
+        return None;
+    }
+    let plain = plain(lower);
+    let composed: String = lower.nfc().collect();
+    let umlauts = composed.contains(['ä', 'ö', 'ü']).then(|| {
+        composed
+            .replace('ä', "ae")
+            .replace('ö', "oe")
+            .replace('ü', "ue")
+            .replace('ß', "ss")
+    });
+    (umlauts.is_some() || plain != lower).then(|| Box::new(Spellings { plain, umlauts }))
+}
+
+/// `lower` without accents, whether they are part of a letter or follow it, as
+/// in file names from a Mac.
+fn plain(lower: &str) -> String {
+    let mut out = String::with_capacity(lower.len());
+    for ch in lower.nfd().filter(|&ch| !is_accent(ch)) {
+        match ch {
+            'ß' => out.push_str("ss"),
+            'æ' => out.push_str("ae"),
+            'œ' => out.push_str("oe"),
+            'ø' => out.push('o'),
+            'ł' => out.push('l'),
+            'đ' => out.push('d'),
+            _ => out.push(ch),
+        }
+    }
+    // Korean syllables were taken apart too.
+    out.nfc().collect()
+}
+
+/// An accent as a character of its own.
+fn is_accent(ch: char) -> bool {
+    ('\u{300}'..='\u{36f}').contains(&ch)
+}
+
+/// A word of a query or a title.
+#[derive(Debug, Clone)]
+struct Word {
+    lower: String,
+    spellings: Option<Box<Spellings>>,
+}
+
+impl Word {
+    fn new(text: &str) -> Self {
+        let lower = text.to_lowercase();
+        Self {
+            spellings: spellings(&lower),
+            lower,
+        }
+    }
+
+    /// How this query word matches `word`, by the closest of their spellings.
+    fn finds(&self, word: &str, other: Option<&Spellings>) -> Option<Strength> {
+        let as_written = strength(&self.lower, word);
+        let own = self.spellings.as_deref();
+        if as_written == Some(Strength::Exact) || (own.is_none() && other.is_none()) {
+            return as_written;
+        }
+        let own_plain = own.map_or(self.lower.as_str(), |own| &own.plain);
+        let other_plain = other.map_or(word, |other| &other.plain);
+        let spelled_out = |of: Option<&Spellings>| of.and_then(|of| of.umlauts.clone());
+        as_written
+            .max(strength(own_plain, other_plain))
+            .max(spelled_out(own).and_then(|own| strength(&own, other_plain)))
+            .max(spelled_out(other).and_then(|other| strength(own_plain, &other)))
+    }
 }
 
 impl SearchDoc {
@@ -106,7 +205,18 @@ impl SearchDoc {
                 m.text.len() + m.entry_id.len() + std::mem::size_of::<DocMessage>() + 32 + stamp
             })
             .sum();
-        let words: usize = self.vocabulary.iter().map(|w| w.len() + 56).sum();
+        let words: usize = self
+            .vocabulary
+            .iter()
+            .map(|(word, other)| {
+                let other = other.as_ref().map_or(0, |other| {
+                    std::mem::size_of::<Spellings>()
+                        + other.plain.len()
+                        + other.umlauts.as_ref().map_or(0, String::len)
+                });
+                word.len() + 64 + other
+            })
+            .sum();
         (messages + words) as u64
     }
 }
@@ -265,10 +375,7 @@ impl SearchDocBuilder {
         let mut doc = SearchDoc::default();
         for mut message in messages {
             message.stamp = stamps.get(message.entry_id.as_str()).cloned().flatten();
-            for (start, end) in words(&message.text) {
-                doc.vocabulary
-                    .insert(message.text[start..end].to_lowercase());
-            }
+            add_words(&mut doc.vocabulary, &message.text);
             doc.messages.push(message);
         }
         doc
@@ -454,10 +561,11 @@ pub struct DocMatch {
     pub match_count: Option<u32>,
 }
 
-/// A parsed query: its lowercase words and the phrase they make.
+/// A parsed query: its words and the phrase they make.
 #[derive(Debug, Clone)]
 pub struct Query {
-    terms: Vec<String>,
+    terms: Vec<Word>,
+    /// Lowercase and without accents.
     phrase: String,
 }
 
@@ -476,9 +584,9 @@ impl Query {
         if text.chars().count() > MAX_QUERY_CHARS {
             return Err(format!("query is longer than {MAX_QUERY_CHARS} characters"));
         }
-        let terms: Vec<String> = words(text)
+        let terms: Vec<Word> = words(text)
             .into_iter()
-            .map(|(start, end)| text[start..end].to_lowercase())
+            .map(|(start, end)| Word::new(&text[start..end]))
             .collect();
         if terms.len() > MAX_QUERY_TERMS {
             return Err(format!("query has more than {MAX_QUERY_TERMS} words"));
@@ -487,9 +595,21 @@ impl Query {
             return Ok(None);
         }
         Ok(Some(Self {
-            phrase: text.trim().to_lowercase(),
+            phrase: plain(&text.trim().to_lowercase()),
             terms,
         }))
+    }
+
+    /// The part of a matched word to mark: all of it, or what was asked for
+    /// in a run of text without spaces.
+    fn part(&self, word: &str) -> Range<usize> {
+        self.terms
+            .iter()
+            .map(|term| term.lower.as_str())
+            .filter(|term| is_unspaced(term))
+            .filter_map(|term| word.find(term).map(|start| start..start + term.len()))
+            .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+            .unwrap_or(0..word.len())
     }
 }
 
@@ -498,9 +618,9 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
     // Each query word's matches among the title words and the transcript
     // vocabulary: word -> strength, so scanning a message is a lookup per
     // word rather than an edit distance per word.
-    let title_words: Vec<String> = words(title)
+    let title_words: Vec<Word> = words(title)
         .into_iter()
-        .map(|(s, e)| title[s..e].to_lowercase())
+        .map(|(s, e)| Word::new(&title[s..e]))
         .collect();
     let mut title_best = Vec::with_capacity(query.terms.len());
     let mut content_hits: Vec<HashMap<&str, Strength>> = Vec::with_capacity(query.terms.len());
@@ -508,12 +628,12 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
         title_best.push(
             title_words
                 .iter()
-                .filter_map(|word| strength(term, word))
+                .filter_map(|word| term.finds(&word.lower, word.spellings.as_deref()))
                 .max(),
         );
         let mut hits = HashMap::new();
-        for word in &doc.vocabulary {
-            if let Some(s) = strength(term, word) {
+        for (word, other) in &doc.vocabulary {
+            if let Some(s) = term.finds(word, other.as_deref()) {
                 hits.insert(word.as_str(), s);
             }
         }
@@ -529,15 +649,17 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
         return None;
     }
 
-    let title_ranges = mark(title, |word| {
+    let title_ranges = mark(title, |text| {
+        let word = Word::new(text);
         query
             .terms
             .iter()
-            .any(|term| strength(term, &word.to_lowercase()).is_some())
+            .any(|term| term.finds(&word.lower, word.spellings.as_deref()).is_some())
+            .then(|| query.part(text))
     });
 
     if all_in_title {
-        let tier = if title.to_lowercase().contains(&query.phrase) {
+        let tier = if plain(&title.to_lowercase()).contains(&query.phrase) {
             Tier::TitlePhrase
         } else if title_best.iter().all(|s| *s >= Some(Strength::Prefix)) {
             Tier::TitleWords
@@ -611,7 +733,10 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
             .get(densest(&per_word, query.terms.len()))
             .map_or(0, |&(s, _)| s);
         let (text, ranges) = snippet_of(&message.text, anchor, |word| {
-            lookup(word).iter().any(Option::is_some)
+            lookup(word)
+                .iter()
+                .any(Option::is_some)
+                .then(|| query.part(word))
         });
         Snippet {
             entry_id: message.entry_id.clone(),
@@ -653,20 +778,16 @@ pub fn match_scoped(query: &Query, doc: &SearchDoc, want: &JsonMap) -> Option<Do
     if !query.terms.iter().all(|term| {
         doc.vocabulary
             .iter()
-            .any(|word| strength(term, word).is_some())
+            .any(|(word, other)| term.finds(word, other.as_deref()).is_some())
     }) {
         return None;
     }
     let messages: Vec<DocMessage> = in_scope.into_iter().cloned().collect();
     // shortcut: vocabulary rebuilt per filtered call, cache per (session, filter) if history gets hot
-    let vocabulary = messages
-        .iter()
-        .flat_map(|m| {
-            words(&m.text)
-                .into_iter()
-                .map(|(s, e)| m.text[s..e].to_lowercase())
-        })
-        .collect();
+    let mut vocabulary = Vocabulary::new();
+    for message in &messages {
+        add_words(&mut vocabulary, &message.text);
+    }
     let scoped = SearchDoc {
         messages,
         vocabulary,
@@ -735,6 +856,9 @@ fn strength(term: &str, word: &str) -> Option<Strength> {
     if word.starts_with(term) {
         return Some(Strength::Prefix);
     }
+    if !term.is_ascii() && word.contains(term) && is_unspaced(term) {
+        return Some(Strength::Prefix);
+    }
     // Cheap rejections before any allocation: this runs once per
     // vocabulary word per query word. A number a digit away is another
     // number, not a typo.
@@ -796,12 +920,27 @@ fn within(a: &[char], b: &[char], budget: usize) -> bool {
     prev[m] <= budget
 }
 
-/// Byte spans of the words in `text`: runs of alphanumeric characters.
+/// Whether `text` has letters of a script written without spaces: Thai,
+/// Japanese, Chinese. There a word stands anywhere in a run of text.
+fn is_unspaced(text: &str) -> bool {
+    text.chars().any(|ch| {
+        matches!(ch,
+            '\u{e00}'..='\u{e7f}'
+            | '\u{3040}'..='\u{30ff}'
+            | '\u{3400}'..='\u{4dbf}'
+            | '\u{4e00}'..='\u{9fff}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{20000}'..='\u{3ffff}')
+    })
+}
+
+/// Byte spans of the words in `text`: runs of alphanumeric characters, with
+/// the accents that follow a letter.
 fn words(text: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut start = None;
     for (at, ch) in text.char_indices() {
-        if ch.is_alphanumeric() {
+        if ch.is_alphanumeric() || (start.is_some() && is_accent(ch)) {
             start.get_or_insert(at);
         } else if let Some(s) = start.take() {
             spans.push((s, at));
@@ -813,19 +952,22 @@ fn words(text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-/// UTF-16 ranges of the words in `text` that `hit` accepts.
-fn mark(text: &str, hit: impl Fn(&str) -> bool) -> Vec<Range16> {
+/// UTF-16 ranges of the words in `text` that `hit` accepts, or of the part of
+/// one that it names.
+fn mark(text: &str, hit: impl Fn(&str) -> Option<Range<usize>>) -> Vec<Range16> {
     let mut ranges = Vec::new();
     let mut units = 0usize;
     let mut cursor = 0usize;
     for (start, end) in words(text) {
-        units += text[cursor..start].encode_utf16().count();
-        let len = text[start..end].encode_utf16().count();
-        if hit(&text[start..end]) {
-            ranges.push([units, units + len]);
-        }
+        let Some(part) = hit(&text[start..end]) else {
+            continue;
+        };
+        let (from, to) = (start + part.start, start + part.end);
+        units += text[cursor..from].encode_utf16().count();
+        let len = text[from..to].encode_utf16().count();
+        ranges.push([units, units + len]);
         units += len;
-        cursor = end;
+        cursor = to;
     }
     ranges
 }
@@ -836,9 +978,13 @@ const SNIPPET_BEFORE: usize = 40;
 const SNIPPET_LENGTH: usize = 160;
 
 /// A window of `text` opening a little before byte offset `first` (a word
-/// start), whitespace collapsed to single spaces, with the accepted words
-/// marked.
-fn snippet_of(text: &str, first: usize, hit: impl Fn(&str) -> bool) -> (String, Vec<Range16>) {
+/// start), whitespace collapsed to single spaces, with the accepted words, or
+/// the parts of them that `hit` names, marked.
+fn snippet_of(
+    text: &str,
+    first: usize,
+    hit: impl Fn(&str) -> Option<Range<usize>>,
+) -> (String, Vec<Range16>) {
     let spans = words(text);
 
     // Walk back SNIPPET_BEFORE characters, then forward to a word start.
@@ -875,8 +1021,8 @@ fn snippet_of(text: &str, first: usize, hit: impl Fn(&str) -> bool) -> (String, 
 
     let marked: Vec<(usize, usize)> = spans
         .iter()
-        .copied()
-        .filter(|&(s, e)| s >= start && e <= end && hit(&text[s..e]))
+        .filter(|&&(s, e)| s >= start && e <= end)
+        .filter_map(|&(s, e)| hit(&text[s..e]).map(|part| (s + part.start, s + part.end)))
         .collect();
 
     let mut out = String::new();
@@ -1026,9 +1172,7 @@ mod tests {
     fn doc(messages: &[(&str, SnippetRole)]) -> SearchDoc {
         let mut doc = SearchDoc::default();
         for (index, (text, role)) in messages.iter().enumerate() {
-            for (s, e) in words(text) {
-                doc.vocabulary.insert(text[s..e].to_lowercase());
-            }
+            add_words(&mut doc.vocabulary, text);
             doc.messages.push(DocMessage {
                 entry_id: format!("e{index}"),
                 role: *role,
@@ -1043,6 +1187,70 @@ mod tests {
     fn slice16(text: &str, [from, to]: Range16) -> String {
         let units: Vec<u16> = text.encode_utf16().collect();
         String::from_utf16(&units[from..to]).expect("valid utf-16 slice")
+    }
+
+    /// Marks the whole of each accepted word.
+    fn whole(hit: impl Fn(&str) -> bool) -> impl Fn(&str) -> Option<Range<usize>> {
+        move |word| hit(word).then_some(0..word.len())
+    }
+
+    /// The tier `asked` reaches in a message, and what its excerpt marks.
+    fn found(asked: &str, said: &str) -> Option<(Tier, Vec<String>)> {
+        let hit = match_doc(&query(asked), "Misc", &doc(&[(said, SnippetRole::User)]))?;
+        let snippet = hit.snippet.expect("a message was hit");
+        let marked = snippet.ranges.iter().map(|r| slice16(&snippet.text, *r));
+        Some((hit.tier, marked.collect()))
+    }
+
+    #[test]
+    fn accents_do_not_count() {
+        for (asked, said, marked) in [
+            ("cafe", "im Café", "Café"),
+            ("café", "the cafe", "cafe"),
+            // An accent of its own, as in file names from a Mac.
+            (
+                "resume",
+                "my Re\u{301}sume\u{301}.pdf",
+                "Re\u{301}sume\u{301}",
+            ),
+            (
+                "résumé",
+                "my Re\u{301}sume\u{301}.pdf",
+                "Re\u{301}sume\u{301}",
+            ),
+            ("uber", "Über uns", "Über"),
+            ("ueber", "Über uns", "Über"),
+            ("über", "Ueber uns", "Ueber"),
+            ("strasse", "die Straße", "Straße"),
+            ("groesse", "die Größenordnung", "Größenordnung"),
+            ("lodz", "nach Łódź", "Łódź"),
+        ] {
+            let hit = found(asked, said);
+            assert_eq!(
+                hit,
+                Some((Tier::ContentPhrase, vec![marked.to_string()])),
+                "{asked} in {said}"
+            );
+        }
+        // "ue" is an umlaut only where one is written.
+        assert_eq!(found("due", "durch"), None);
+        let title = match_doc(&query("ueber uns"), "Über uns", &SearchDoc::default()).unwrap();
+        assert_eq!(title.tier, Tier::TitleWords);
+        let title = match_doc(&query("uber uns"), "Über uns", &SearchDoc::default()).unwrap();
+        assert_eq!(title.tier, Tier::TitlePhrase);
+    }
+
+    #[test]
+    fn a_word_is_found_in_text_without_spaces() {
+        let hit = |marked: &str| Some((Tier::ContentPhrase, vec![marked.to_string()]));
+        assert_eq!(found("搜索", "请修复搜索结果。"), hit("搜索"));
+        assert_eq!(found("検索", "🚀 この検索を直す"), hit("検索"));
+        assert_eq!(found("搜索", "请修复结果"), None);
+        // Korean has spaces: a word is found by its start, not inside another.
+        assert_eq!(found("검색", "검색을 고쳐"), hit("검색을"));
+        assert_eq!(found("색을", "검색을 고쳐"), None);
+        let title = match_doc(&query("结果"), "搜索结果页面", &SearchDoc::default()).unwrap();
+        assert_eq!(title.title_ranges, [[2, 4]]);
     }
 
     #[test]
@@ -1136,7 +1344,7 @@ mod tests {
             "tail ".repeat(60)
         );
         let at = long.find("needle").unwrap();
-        let (text, ranges) = snippet_of(&long, at, |w| w == "needle");
+        let (text, ranges) = snippet_of(&long, at, whole(|w| w == "needle"));
         assert!(text.starts_with('…'), "{text}");
         assert!(text.ends_with('…'), "{text}");
         assert!(!text.contains("  "), "{text}");
@@ -1148,7 +1356,7 @@ mod tests {
     #[test]
     fn snippets_read_as_prose_not_markdown() {
         let text = "## Where to start\n- `onboarding.yaml`: the **setup** flow\n> quoted 2 * 3";
-        let (out, ranges) = snippet_of(text, 0, |w| w == "onboarding");
+        let (out, ranges) = snippet_of(text, 0, whole(|w| w == "onboarding"));
         assert_eq!(
             out,
             "Where to start onboarding.yaml: the setup flow quoted 2 * 3"
@@ -1160,7 +1368,7 @@ mod tests {
     fn the_anchor_word_stays_in_the_window_however_long() {
         let text = format!("before needle{}", "x".repeat(200));
         let at = text.find("needle").unwrap();
-        let (out, ranges) = snippet_of(&text, at, |w| w.starts_with("needle"));
+        let (out, ranges) = snippet_of(&text, at, whole(|w| w.starts_with("needle")));
         assert_eq!(ranges.len(), 1, "{out}");
         assert!(slice16(&out, ranges[0]).starts_with("needle"));
     }
@@ -1177,9 +1385,9 @@ mod tests {
 
     #[test]
     fn ranges_count_utf16_units() {
-        let (text, ranges) = snippet_of("🚀 ship the rocket", 0, |w| w == "rocket");
+        let (text, ranges) = snippet_of("🚀 ship the rocket", 0, whole(|w| w == "rocket"));
         assert_eq!(slice16(&text, ranges[0]), "rocket");
-        let ranges = mark("🚀 Rocket launch", |w| w == "Rocket");
+        let ranges = mark("🚀 Rocket launch", whole(|w| w == "Rocket"));
         assert_eq!(slice16("🚀 Rocket launch", ranges[0]), "Rocket");
     }
 
@@ -1388,8 +1596,8 @@ mod tests {
         .expect("entries deserialize");
         let doc = SearchDoc::from_entries(&entries);
         assert_eq!(doc.messages.len(), 2);
-        assert!(doc.vocabulary.contains("streamline"));
-        assert!(!doc.vocabulary.contains("secretword"));
+        assert!(doc.vocabulary.contains_key("streamline"));
+        assert!(!doc.vocabulary.contains_key("secretword"));
     }
 
     // Prevents: `github` finds every chat with a link, and the excerpt shows
