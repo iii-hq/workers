@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { File as NodeFile } from 'node:buffer'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -57,6 +58,8 @@ beforeEach(() => {
   window.history.replaceState(null, '', scope)
   storage = cacheStorage()
   vi.stubGlobal('caches', storage)
+  // jsdom's File is none that Node's Response can read.
+  vi.stubGlobal('File', NodeFile)
   handlers = new Map()
   const self = {
     registration: { scope },
@@ -84,9 +87,11 @@ interface Fields {
 
 /** Another app shares; the answer is what the phone then opens. */
 async function share({ files = [], ...words }: Fields, path = 'share') {
-  const form = new FormData()
-  for (const [name, value] of Object.entries(words)) form.set(name, value)
-  for (const file of files) form.append('files', file)
+  // Only what the service worker asks of a form.
+  const form = {
+    get: (name: string) => (words as Record<string, string>)[name] ?? null,
+    getAll: (name: string) => (name === 'files' ? files : []),
+  }
   let answer: Promise<Response> | undefined
   handlers.get('fetch')?.({
     request: {
@@ -113,14 +118,15 @@ async function openConsole(address = scope, composerId?: string | null) {
   const { SharedInStrip } = await import('./SharedInStrip')
   const words: string[] = []
   const files: string[] = []
+  const contents: string[] = []
   bus.onComposerInsert(({ text, submit }) => {
     expect(submit).toBe(false)
     words.push(text)
   }, 'box')
-  bus.onComposerAttach(
-    (added) => files.push(...added.map(({ name }) => name)),
-    'box',
-  )
+  bus.onComposerAttach((added) => {
+    files.push(...added.map(({ name }) => name))
+    for (const file of added) void file.text().then((it) => contents.push(it))
+  }, 'box')
   const arrived = shared.sharedInArrived()
   await shared.loadSharedIn()
   root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -135,6 +141,7 @@ async function openConsole(address = scope, composerId?: string | null) {
     arrived,
     words,
     files,
+    contents,
     rows: () =>
       [...document.querySelectorAll('li > span:first-child')].map(
         (row) => row.textContent,
@@ -166,6 +173,7 @@ describe('sharing into the console', () => {
     await page.press('Add to message')
     expect(page.words).toEqual(['Look at this'])
     expect(page.files).toEqual(['screen.png'])
+    expect(page.contents).toEqual(['pixels'])
     expect(document.querySelector('[role="status"]')?.textContent).toBe('Added')
     expect((await openConsole()).arrived).toBe(false)
   })
@@ -205,10 +213,15 @@ describe('sharing into the console', () => {
     const big = new File(['x'], 'film.mov')
     await share({ text: 'Look', files: [big] })
     const page = await openConsole()
-    const size = vi.spyOn(File.prototype, 'size', 'get')
-    size.mockReturnValue(60 * 1024 * 1024)
+    vi.stubGlobal(
+      'File',
+      class extends NodeFile {
+        override get size() {
+          return 60 * 1024 * 1024
+        }
+      },
+    )
     await page.press('Add to message')
-    size.mockRestore()
     expect(page.words).toEqual([])
     expect(document.body.textContent).toContain('Files can be up to 50 MB')
     expect(document.body.textContent).not.toContain('Added')
