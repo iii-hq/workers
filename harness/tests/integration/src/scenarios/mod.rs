@@ -32,6 +32,7 @@ mod engine_restart_recovery;
 mod exactly_once_function;
 mod function_call_id_collision;
 mod function_contract_reuse;
+mod go_back;
 mod harness_crash_recovery;
 mod held_queue_after_restart;
 mod idempotency_key_collision;
@@ -108,6 +109,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         function_call_id_collision::scenario(),
         function_contract_reuse::scenario(),
         harness_crash_recovery::scenario(),
+        go_back::scenario(),
         held_queue_after_restart::scenario(),
         idempotency_key_collision::scenario(),
         leaf_denied_control_plane::scenario(),
@@ -153,7 +155,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 65);
+        assert_eq!(fixtures.len(), 66);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {
