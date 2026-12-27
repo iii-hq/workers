@@ -384,6 +384,58 @@ describe('the open row', () => {
     expect(pressed).toHaveBeenCalledTimes(1)
   })
 
+  it('leaves a tap to what keeps its pointers to itself, as a badge does', () => {
+    const pressed = vi.fn()
+    draw(
+      {},
+      <button
+        type="button"
+        data-badge=""
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={pressed}
+      />,
+    )
+    const badge = host.querySelector('[data-badge]') as Element
+    swipe(20)
+    pass(300)
+    tap(badge)
+    expect(pressed).toHaveBeenCalledTimes(1)
+    swipe(60, { on: badge })
+    expect(swiped()).toBe(OPEN)
+    tap(badge)
+    pass(300)
+    expect(swiped()).toBe('0px')
+    expect(pressed).toHaveBeenCalledTimes(1)
+  })
+
+  it('pins once when it is tapped twice', () => {
+    act(() => changeRowSwipe('full', 'pin'))
+    draw()
+    swipe(60)
+    const [pin] = host.querySelectorAll('[data-row-actions] button')
+    tap(pin)
+    draw({ pinned: true })
+    pass(100)
+    tap(pin)
+    pass(1500)
+    expect(did.mock.calls).toEqual([['pin']])
+    expect(swiped()).toBe('0px')
+  })
+
+  it('archives once when its buttons change as it leaves', () => {
+    draw()
+    swipe(60)
+    const [archive] = host.querySelectorAll('[data-row-actions] button')
+    tap(archive)
+    pass(100)
+    draw({ canSnooze: false })
+    tap(archive)
+    expect(swiped()).toBe(`${WIDTH}px`)
+    pass(1500)
+    expect(did.mock.calls).toEqual([['archive']])
+    expect(swiped()).toBe('0px')
+  })
+
   it('stays open for Snooze tapped while it was closing', () => {
     draw()
     swipe(60)

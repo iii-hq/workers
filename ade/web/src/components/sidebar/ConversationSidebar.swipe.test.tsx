@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { currentUndo } from '@/lib/undo-offers'
-import { archive, button, chat, host, render, row } from './archive-list-kit'
+import { archive, chat, host, render, row } from './archive-list-kit'
 
 /* A finger on the real list: what row-swipe/ does to a chat of it. */
 
@@ -84,13 +84,17 @@ it('leaves a chat archived that another device archived meanwhile', async () => 
 })
 
 it('has no button to archive a chat that works', async () => {
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(300)
   render([chat('Alpha', { status: 'working' }), chat('Beta')])
+  const buttons = () =>
+    [...host.querySelectorAll('[data-row-actions] button')].map((b) =>
+      b.getAttribute('aria-label'),
+    )
   await swipe('Alpha', 80)
-  expect(host.querySelector('[data-row-actions]')).toBeNull()
+  expect(buttons()).toEqual([])
   await swipe('Beta', 80)
-  expect(
-    button('archive Beta', host.querySelector('[data-row-actions]') ?? host),
-  ).toBeDefined()
+  expect(buttons()).toEqual(['archive Beta'])
+  vi.restoreAllMocks()
 })
 
 it('changes nothing where a mouse is', () => {

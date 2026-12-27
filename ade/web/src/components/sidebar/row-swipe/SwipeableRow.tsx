@@ -86,6 +86,8 @@ export function SwipeableRow({
     else onTogglePin()
   }
   const run = (action: RowSwipeAction, button: 'first' | 'second') => {
+    // Its second tap would take the first one back.
+    if (action !== 'snooze' && swipe.isClosing()) return
     if (action === 'snooze') {
       swipe.open()
       setMenuOpen(true)
@@ -110,6 +112,7 @@ export function SwipeableRow({
   })
   /* It has other buttons now: put away, back again, or at work. */
   const { shown, close } = swipe
+  const isLeaving = useRef(swipe.isLeaving)
   const offered = `${full} ${second}`
   const lastOffered = useRef(offered)
   useLayoutEffect(() => {
@@ -117,7 +120,8 @@ export function SwipeableRow({
     lastOffered.current = offered
     // Whoever is choosing a time goes on; the row closes with the menu.
     if (menuOpen && offered.includes('snooze')) return
-    if (!shown) return
+    // One that leaves does what it left for, and comes back by itself.
+    if (!shown || isLeaving.current()) return
     setMenuOpen(false)
     close()
   }, [offered, menuOpen, shown, close])

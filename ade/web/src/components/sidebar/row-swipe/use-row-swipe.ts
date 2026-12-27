@@ -48,6 +48,11 @@ interface Drag {
   speed: number
 }
 
+/** `leaving` until its action is run, `left` until it is gone or back. */
+type Phase = 'rest' | 'closing' | 'leaving' | 'left'
+
+const isGoing = (phase: Phase) => phase === 'leaving' || phase === 'left'
+
 const still = () =>
   typeof matchMedia === 'function' && matchMedia(REDUCED_MOTION_QUERY).matches
 
@@ -74,10 +79,10 @@ export function useRowSwipe({
   const drag = useRef<Drag | null>(null)
   const reveal = useRef(0)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  /** The tap that ends a swipe is not one on the row. */
-  const swallowTap = useRef(false)
-  /** It is on its way out, and no finger holds it up. */
-  const leaving = useRef(false)
+  /** What the click after this touch is for: the row, or only to close it, or
+   *  nothing, as it was a swipe. */
+  const tap = useRef<'row' | 'closes' | 'swipe'>('row')
+  const phase = useRef<Phase>('rest')
   const now = useRef({ buttons, onFull, held })
   now.current = { buttons, onFull, held }
   const unfollow = useRef<() => void>(undefined)
@@ -105,12 +110,13 @@ export function useRowSwipe({
 
   const close = useCallback(() => {
     clearTimeout(timer.current)
-    leaving.current = false
+    phase.current = 'closing'
     letGo()
     arm(null)
     place(0, true)
     timer.current = setTimeout(
       () => {
+        phase.current = 'rest'
         place(0, false)
         setShown(false)
       },
@@ -119,6 +125,7 @@ export function useRowSwipe({
   }, [arm, place, letGo])
   const open = useCallback(() => {
     clearTimeout(timer.current)
+    phase.current = 'rest'
     arm(null)
     setShown(true)
     place(now.current.buttons * SWIPE_BUTTON_PX, true)
@@ -126,9 +133,9 @@ export function useRowSwipe({
   /** Off to the side, and then `act`: the row goes with what it does. */
   const away = useCallback(
     (act: () => void, button: 'first' | 'second') => {
-      if (leaving.current) return
+      if (isGoing(phase.current)) return
       clearTimeout(timer.current)
-      leaving.current = true
+      phase.current = 'leaving'
       const row = rowRef.current
       if (row) {
         arm(button)
@@ -137,6 +144,7 @@ export function useRowSwipe({
       // Not one of the row's own timers: a list that drops the row keeps it.
       setTimeout(
         () => {
+          phase.current = 'left'
           act()
           timer.current = setTimeout(close, COMES_BACK_MS)
         },
@@ -163,7 +171,8 @@ export function useRowSwipe({
   useEffect(() => {
     if (!shown) return
     const leave = () => {
-      if (now.current.held || leaving.current || drag.current?.moving) return
+      if (now.current.held || isGoing(phase.current) || drag.current?.moving)
+        return
       if (reveal.current > 0) close()
     }
     const elsewhere = (event: Event) => {
@@ -194,10 +203,13 @@ export function useRowSwipe({
   const onPointerDown = (event: ReactPointerEvent) => {
     // A second finger changes nothing for the first.
     if (!event.isPrimary || !isOnRow(event)) return
-    swallowTap.current = false
+    // One on the open row closes it, one on its buttons is for them.
+    const onButtons = (event.target as Element).closest('[data-row-actions]')
+    tap.current = reveal.current > 0 && !onButtons ? 'closes' : 'row'
     letGo()
     if (event.pointerType !== 'touch') return
-    if (now.current.buttons === 0 || now.current.held || leaving.current) return
+    if (now.current.buttons === 0 || now.current.held || isGoing(phase.current))
+      return
     drag.current = {
       pointer: event.pointerId,
       x: event.clientX,
@@ -224,7 +236,11 @@ export function useRowSwipe({
     const left = finger.x - event.clientX
     if (!finger.moving) {
       const down = Math.abs(event.clientY - finger.y)
-      if (down > SCROLL_PX || (finger.from === 0 && left < -START_PX)) {
+      if (
+        down > SCROLL_PX ||
+        (finger.from === 0 && left < -START_PX) ||
+        now.current.buttons === 0
+      ) {
         letGo()
         return
       }
@@ -232,7 +248,8 @@ export function useRowSwipe({
       finger.moving = true
       // From here on, so the row doesn't jump by what it took to be sure.
       finger.x = event.clientX
-      swallowTap.current = true
+      tap.current = 'swipe'
+      phase.current = 'rest'
       clearTimeout(timer.current)
       setShown(true)
       return
@@ -271,12 +288,10 @@ export function useRowSwipe({
   const isOurs = (event: ReactMouseEvent) => {
     if (!isOnRow(event)) return false
     // It is being done; a second tap would undo it, or do the other thing.
-    if (leaving.current) return true
+    if (isGoing(phase.current)) return true
     // The keyboard and a screen reader press what they are on.
     if (event.type === 'click' && event.detail === 0) return false
-    // A tap on the open row closes it, one on its buttons is for them.
-    const onButtons = (event.target as Element).closest('[data-row-actions]')
-    return swallowTap.current || (reveal.current > 0 && !onButtons)
+    return tap.current !== 'row'
   }
   /** A menu opens by this already, before the click. */
   const onMouseDownCapture = (event: ReactMouseEvent) => {
@@ -286,8 +301,13 @@ export function useRowSwipe({
     if (!isOurs(event)) return
     event.preventDefault()
     event.stopPropagation()
-    if (!swallowTap.current && !leaving.current) close()
-    swallowTap.current = false
+    if (
+      tap.current === 'closes' &&
+      !isGoing(phase.current) &&
+      reveal.current > 0
+    )
+      close()
+    tap.current = 'row'
   }
   /** A long press, for a menu or to lift the row: one or the other. */
   const onLongPress = (event: SyntheticEvent) => {
@@ -304,8 +324,12 @@ export function useRowSwipe({
     open,
     close,
     away,
+    /** Before its action was run. */
+    isLeaving: () => phase.current === 'leaving',
+    isClosing: () => phase.current === 'closing',
     swipeProps: {
-      onPointerDown,
+      // On the way down: a badge on the row keeps its own to itself.
+      onPointerDownCapture: onPointerDown,
       onMouseDownCapture,
       onContextMenuCapture: onLongPress,
       onDragStartCapture: onLongPress,
