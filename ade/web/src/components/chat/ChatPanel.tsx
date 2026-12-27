@@ -462,7 +462,13 @@ export function ChatPanel({
   // left in a blank chat's composer for the person to finish.
   const handleNewChat = useCallback(
     (draft: NewChatDraft, { send = true }: { send?: boolean } = {}) => {
-      const id = createNew({ text: draft.text, title: draft.title })
+      // It carries on a chat without a project: in its folder, in none.
+      const outside = draft.noProject ? draft.workingDir : null
+      const id = createNew({
+        text: draft.text,
+        title: draft.title,
+        ...(outside ? { outsideProjectsIn: outside } : {}),
+      })
       showInPane(id)
       setSystemPrompt(id, draft.systemPrompt)
       // The profile first: it sets its own model and effort, and the
@@ -471,7 +477,9 @@ export function ChatPanel({
       if (draft.model) setModel(id, draft.model)
       setThinkingLevel(id, draft.thinkingLevel)
       // The dialog's folder choice is the default for the next new chat.
-      if (draft.workingDir) {
+      if (outside) {
+        // Not where the next one starts.
+      } else if (draft.workingDir) {
         setWorkingDir(id, draft.workingDir)
         saveNewChatNoProject(false)
       } else if (draft.noProject) {

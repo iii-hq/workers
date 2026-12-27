@@ -79,7 +79,7 @@ pub(crate) fn root_bank(root: &Path) -> Option<String> {
     let root = root.canonicalize().ok()?;
     let hashed = match common_dir(&root) {
         Some(common) => common.canonicalize().ok()?,
-        None => root,
+        None => shared_by_scratch(&root).unwrap_or(root),
     };
     // `<checkout>/.git` names the checkout; a bare `<name>.git` itself.
     let named = match hashed.file_name() {
@@ -104,6 +104,24 @@ pub(crate) fn root_bank(root: &Path) -> Option<String> {
     let slug = if slug.is_empty() { "dir" } else { slug };
     let hash = fnv1a64(hashed.as_os_str().as_encoded_bytes()) & 0xff_ffff;
     Some(format!("{slug}-{hash:06x}"))
+}
+
+/// The folder that chats without a project share. The harness gives each of
+/// them one of its own in there, `scratch/<date>-<words>-<8 hex>`, but what
+/// they learn belongs together, as it did before.
+fn shared_by_scratch(root: &Path) -> Option<PathBuf> {
+    let scratch = root.parent().filter(|p| p.ends_with("scratch"))?;
+    let name = root.file_name()?.to_str()?;
+    let (start, id) = name.rsplit_once('-')?;
+    let is_id = id.len() == 8 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let date = start.as_bytes().get(..10)?;
+    let is_date = date.iter().enumerate().all(|(at, byte)| match at {
+        4 | 7 => *byte == b'-',
+        _ => byte.is_ascii_digit(),
+    });
+    (is_id && is_date)
+        .then(|| scratch.parent().map(Path::to_path_buf))
+        .flatten()
 }
 
 /// Whether `bank` has [`root_bank`]'s shape, `<slug>-<6 lowercase hex>`.
@@ -1310,6 +1328,20 @@ mod tests {
         let plain = tmp.path().join("Notes Dir");
         std::fs::create_dir_all(&plain).unwrap();
         assert!(root_bank(&plain).unwrap().starts_with("notes-dir-"));
+
+        // A chat's own scratch folder: the bank of the folder it lies in,
+        // unless a repository is in it.
+        let shared = root_bank(&plain).unwrap();
+        let scratch = |name: &str| {
+            let folder = plain.join("scratch").join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            root_bank(&folder).unwrap()
+        };
+        assert_eq!(scratch("2026-12-27-regex-for-logs-0a1b2c3d"), shared);
+        assert_eq!(scratch("2026-12-27-0a1b2c3d"), shared);
+        for own in ["regex", "2026-12-27-regex", "regex-0a1b2c3d", "é-0a1b2c3d"] {
+            assert_ne!(scratch(own), shared, "{own}");
+        }
         assert_eq!(root_bank(&tmp.path().join("missing")), None);
         assert_eq!(
             root_bank(&repo.join("missing")),

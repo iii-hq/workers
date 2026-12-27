@@ -188,7 +188,7 @@ impl Data {
                     }
                 }
                 Ok(
-                    json!({"meta":{"session_id":session,"metadata":metadata,"harness":self.harness,"forked_from":self.forked_from.get(session)}}),
+                    json!({"meta":{"session_id":session,"metadata":metadata,"harness":self.harness,"forked_from":self.forked_from.get(session),"message_count":self.messages.get(session).map_or(0, Vec::len)}}),
                 )
             }
             "session::patch-meta" => {
@@ -396,6 +396,58 @@ impl Stack {
 }
 fn request(session: &str, text: &str, key: Option<&str>, prior: Option<&str>) -> SendRequest {
     serde_json::from_value(json!({"session_id":session,"message":text,"idempotency_key":key,"options":{"continuation_entry_id":prior}})).unwrap()
+}
+
+/// A chat under "No project": its first message makes the folder, and the next
+/// ones stay in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_without_a_project_works_in_a_folder_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let stack = Stack::new().await;
+    let cfg = stack.deps.cfg().await;
+    *stack.deps.config.write().await = Arc::new(WorkerConfig {
+        default_filesystem_root: Some(root.to_str().unwrap().into()),
+        ..(*cfg).clone()
+    });
+    let folder_of = async |session: &str, text: &str| {
+        let mut req = request(session, text, None, None);
+        req.model = Some("m".into());
+        handle(&stack.deps, req).await.unwrap();
+        let turn = crate::state::get_turn(&stack.deps.iii, session, 1000).await;
+        let turn = turn.unwrap().unwrap();
+        turn.options.filesystem_root().map(str::to_string)
+    };
+
+    // One that says nothing of a project shares the default folder.
+    let shared = folder_of("schedule", "Any news?").await;
+    assert_eq!(shared.as_deref(), root.to_str());
+
+    stack.data.lock().unwrap().metadata = json!({ "project_id": "none" });
+    let own = folder_of("own", "Regex for log lines").await.unwrap();
+    let folders = root.join(crate::scratch::FOLDER);
+    assert_eq!(std::path::Path::new(&own).parent(), Some(folders.as_path()));
+    assert!(own.contains("-regex-for-log-lines-"), "{own}");
+    let marked = |calls: &[(String, Value)]| {
+        let scope = json!({ "root": own, "own": true });
+        let mut calls = calls.iter();
+        calls.any(|(_, payload)| payload["metadata"]["fs_scope"] == scope)
+    };
+    assert!(marked(&stack.data.lock().unwrap().calls));
+    assert_eq!(folder_of("own", "And dates?").await, Some(own.clone()));
+    // The first message was written down, and its turn was lost.
+    crate::state::delete_turn(&stack.deps.iii, "own", 1000)
+        .await
+        .unwrap();
+    assert_eq!(folder_of("own", "Once more").await, Some(own.clone()));
+    let other = folder_of("other", "Regex for log lines").await;
+    assert_ne!(other, Some(own.clone()));
+    assert_eq!(std::fs::read_dir(&folders).unwrap().count(), 2);
+
+    // A copy without a turn of its own, whose metadata a client wrote.
+    stack.data.lock().unwrap().metadata =
+        json!({ "project_id": "none", "fs_scope": { "root": own } });
+    assert_eq!(folder_of("copy", "Go on").await, Some(own));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -4,6 +4,14 @@
 
 ### Added
 
+- **A chat without a project gets a folder of its own.** The first message of a
+  new chat under "No project" makes
+  `scratch/<date>-<first words>-<id>` in `default_filesystem_root`, where that is
+  set and in no Git repository. Before, all of these chats shared the default
+  folder. Existing chats, and chats that say nothing of a project, stay where
+  they are. `scratch_folders: false` in `harness-chat` turns it off.
+  Memory keeps one bank for all of them, which takes a `memory` of the same
+  release; an older one gives each chat a bank of its own.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

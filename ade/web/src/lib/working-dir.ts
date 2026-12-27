@@ -185,6 +185,14 @@ export async function fetchNewChatWorkingDir(): Promise<string | null> {
   return fetchDefaultWorkingDir()
 }
 
+/**
+ * Whether the harness made this folder for one chat without a project
+ * (`scratch/<date>-<first words>-<id>` in the default folder).
+ */
+export function isScratchFolder(dir: string): boolean {
+  return /\/scratch\/\d{4}-\d{2}-\d{2}-([a-z0-9-]+-)?[0-9a-f]{8}\/?$/.test(dir)
+}
+
 type DefaultWorkingDirResolution =
   | { status: 'resolved'; path: string | null }
   | { status: 'unavailable' }

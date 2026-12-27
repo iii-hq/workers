@@ -82,6 +82,8 @@ struct LoadedSessionMeta {
     /// Milliseconds since epoch.
     #[serde(default)]
     created_at: i64,
+    #[serde(default)]
+    message_count: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -512,6 +514,13 @@ impl SessionClient {
             harness: meta.harness,
             metadata: meta.metadata.unwrap_or_default(),
         }))
+    }
+
+    /// Whether nobody has written in the session yet, or it does not exist. One
+    /// whose session-manager doesn't say counts as written in.
+    pub async fn is_unwritten(&self, session_id: &str) -> Result<bool, HarnessError> {
+        let meta = self.meta(session_id).await?;
+        Ok(meta.is_none_or(|meta| meta.message_count == Some(0)))
     }
 
     /// What `harness::metrics` reads of a session, in one `session::get`: when

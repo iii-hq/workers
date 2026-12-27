@@ -142,7 +142,7 @@ import {
   saveLastThinkingLevel,
   saveNewChatDraft,
 } from '@/lib/storage'
-import { workingDirScopeNotice } from '@/lib/working-dir'
+import { isScratchFolder, workingDirScopeNotice } from '@/lib/working-dir'
 import { releaseConsoleClaimIfAny } from '@/lib/worktree-claims'
 import {
   type AgentProfileChangeOptions,
@@ -312,10 +312,18 @@ export function deriveTitle(text: string): string {
     : clean
 }
 
+/** What a new chat starts with. */
+export interface NewChatSeed {
+  text: string
+  title?: string
+  /** A folder to work in while the chat stays out of every project. */
+  outsideProjectsIn?: string
+}
+
 export function emptyConversation(
   defaultModel: ModelId | null,
   defaultThinkingLevel: ThinkingLevel,
-  draft?: { text: string; title?: string },
+  draft?: NewChatSeed,
   defaultSpeed: SpeedLevel = DEFAULT_SPEED,
 ): Conversation {
   const now = Date.now()
@@ -338,7 +346,11 @@ export function emptyConversation(
     // Unless the last new chat was set to "No project": then this one
     // starts unscoped too, and is never pre-filled.
     workingDir: null,
-    ...(loadNewChatNoProject() ? { noProject: true } : {}),
+    ...(draft?.outsideProjectsIn
+      ? { workingDir: draft.outsideProjectsIn, projectId: NO_PROJECT }
+      : loadNewChatNoProject()
+        ? { noProject: true }
+        : {}),
     messages: [],
     started: false,
     status: 'idle',
@@ -1363,6 +1375,19 @@ function movedWorkingDir(
   return workingDir == null || workingDir === movedFrom ? root : null
 }
 
+/** The folder the harness made for this chat with its first message
+ * (`fs_scope.own`), while the chat shows none: a chat without a project. */
+function ownWorkingDir(
+  workingDir: string | null | undefined,
+  md: Record<string, unknown>,
+): string | null {
+  const scope = md.fs_scope
+  if (workingDir != null || typeof scope !== 'object' || scope === null)
+    return null
+  const { root, own } = scope as Record<string, unknown>
+  return own === true && typeof root === 'string' && root ? root : null
+}
+
 /** Apply one partial metadata event without letting unordered delivery roll
  * back a newer title or sub-agent presentation event. A harness move of the
  * working directory re-roots the chat and, when it is open, leaves a
@@ -1395,9 +1420,10 @@ export function applyConversationMetadataEvent(
       conversation.started === true && !conversation.legacySkillMigration,
     )
   const movedTo = movedWorkingDir(conversation.workingDir, md)
+  const workingDir = movedTo ?? ownWorkingDir(conversation.workingDir, md)
   const next: Conversation = {
     ...conversation,
-    ...(movedTo ? { workingDir: movedTo } : {}),
+    ...(workingDir ? { workingDir } : {}),
     title: event.title || conversation.title,
     titleManual: md.title_manual === true || conversation.titleManual,
     ...conversationProjectFields(event.description, md),
@@ -1865,7 +1891,7 @@ export interface ConversationsApi {
   retryConversations: () => void
   /** Exact session ids confirmed absent/deleted by session-manager. */
   missingConversationIds: ReadonlySet<string>
-  createNew: (draft?: { text: string; title?: string }) => string
+  createNew: (draft?: NewChatSeed) => string
   /**
    * Bring back an unsent draft under its own id (a column of the shared layout shows it, but this browser never
    * had it, or lost it in a reload): local only, materialised on its first send like any draft. Not selected.
@@ -3827,7 +3853,7 @@ export function useConversations(
   )
 
   const createNew = useCallback(
-    (draft?: { text: string; title?: string }) => {
+    (draft?: NewChatSeed) => {
       // A chat stays off the list until its first send, so an unsent draft is
       // the new chat already: hand it back (with whatever was typed in it)
       // instead of piling up invisible drafts, and put the caret in it.
@@ -4386,7 +4412,8 @@ export function useConversations(
       })
       // DirectoryPicker persists before selection; this also covers working
       // directory changes initiated by extensions and other control surfaces.
-      if (dir && serverEnabled)
+      // A chat's own folder is no place for the next new chat.
+      if (dir && serverEnabled && !isScratchFolder(dir))
         void upsertSavedFolder(dir).catch(() => undefined)
       // Moving the working directory away from a console-claimed worktree
       // releases the claim (keepPath guards the pick-this-worktree flow,

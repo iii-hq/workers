@@ -188,7 +188,7 @@ impl Data {
                     self.metadata.clone()
                 };
                 Ok(
-                    json!({"meta":{"session_id":session,"metadata":metadata,"harness":self.harness,"status":status}}),
+                    json!({"meta":{"session_id":session,"metadata":metadata,"harness":self.harness,"status":status,"message_count":self.messages.get(session).map_or(0, Vec::len)}}),
                 )
             }
             "session::list" if self.working => Ok(
@@ -1774,6 +1774,102 @@ async fn a_send_with_no_folder_anywhere_runs_in_the_default_folder() {
         stack.calls("session::ensure")[0]["metadata"]["fs_scope"],
         json!({ "root": "/default" })
     );
+}
+
+/// A chat under "No project" in an empty default folder.
+async fn chat_without_a_project(root: &std::path::Path) -> Stack {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    set_default_root(&stack, root.to_str().unwrap()).await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.metadata = json!({ "project_id": "none" });
+        data.patch_meta = true;
+    }
+    stack
+}
+
+/// Sends, ends the turn, and answers the folder it ran in.
+async fn ran_in(stack: &Stack, text: &str) -> String {
+    let turn_id = start(stack, text).await;
+    let completed = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+    report(&stack.deps, report_req(completed)).await.unwrap();
+    let turns = stack.calls("acp-fake::harness::turn");
+    turns.last().unwrap()["cwd"].as_str().unwrap().to_string()
+}
+
+// Prevents: chats without a project sharing one folder, and a later message
+// of one running somewhere else than the first: a client writes the chat's
+// metadata without its folder, or a switch forgets its last turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_without_a_project_works_in_a_folder_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let stack = chat_without_a_project(&root).await;
+
+    let own = ran_in(&stack, "Regex for log lines").await;
+    let folders = root.join(crate::scratch::FOLDER);
+    assert_eq!(std::path::Path::new(&own).parent(), Some(folders.as_path()));
+    assert!(own.contains("-regex-for-log-lines-"), "{own}");
+    let scope = json!({ "root": own, "own": true });
+    let written = || stack.data.lock().unwrap().metadata["fs_scope"].clone();
+    assert_eq!(written(), scope);
+
+    assert_eq!(ran_in(&stack, "And dates?").await, own);
+    stack.data.lock().unwrap().metadata = json!({ "project_id": "none" });
+    assert_eq!(ran_in(&stack, "And times?").await, own);
+    assert_eq!(written(), scope, "written once more");
+    stack.data.lock().unwrap().metadata = json!({ "project_id": "none" });
+    forget(&stack.deps, "s1").await.unwrap();
+    assert_eq!(ran_in(&stack, "And zones?").await, own);
+    assert_eq!(std::fs::read_dir(&folders).unwrap().count(), 1);
+}
+
+// Prevents: a chat the send itself created losing its folder with its
+// metadata: its name can't come from an id nobody knew yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_created_chat_without_a_project_keeps_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let stack = chat_without_a_project(&root).await;
+    let none = json!({ "project_id": "none" });
+    let sent = request(json!({
+        "message": "hello", "harness": "acp-fake", "session": { "metadata": none }
+    }));
+    let first = handle(&stack.deps, sent).await.unwrap();
+    let done = json!({
+        "session_id": first.session_id, "turn_id": first.turn_id, "kind": "completed"
+    });
+    report(&stack.deps, report_req(done)).await.unwrap();
+    assert_eq!(
+        stack.calls("session::create")[0]["metadata"]["fs_scope"]["own"],
+        true
+    );
+
+    stack.data.lock().unwrap().metadata = none;
+    let next = request(json!({ "session_id": first.session_id, "message": "go on" }));
+    handle(&stack.deps, next).await.unwrap();
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert!(turns[0]["cwd"].as_str().unwrap().contains("-hello-"));
+    assert_eq!(turns[1]["cwd"], turns[0]["cwd"]);
+}
+
+// Prevents: a chat from before these folders moving into an empty one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_exists_stays_in_the_default_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let stack = chat_without_a_project(&root).await;
+    let earlier = vec![json!({ "entry_id": "e_0" })];
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .messages
+        .insert("s1".into(), earlier);
+
+    assert_eq!(ran_in(&stack, "Go on").await, root.to_str().unwrap());
+    assert!(!root.join(crate::scratch::FOLDER).exists());
 }
 
 // Prevents: a folder made up when the harness has no default, instead of

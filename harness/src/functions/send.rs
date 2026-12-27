@@ -1154,6 +1154,18 @@ async fn start_with_delivery_lock(
         )
     });
 
+    // The first message of a chat under "No project" makes its folder; what
+    // follows treats it as one the send named.
+    if prev.is_none() && options.filesystem_root().is_none() {
+        let id = req.session_id.as_deref();
+        let own = crate::scratch::folder(deps, &cfg, id, settings, None, &message).await?;
+        if let Some(own) = own
+            && !is_held_copy(deps, &cfg, id).await?
+        {
+            options.set_filesystem_root(&own);
+        }
+    }
+
     // Resolve the session (ensure if id given, else create).
     let (title, metadata, kind) = req
         .session
@@ -1168,12 +1180,18 @@ async fn start_with_delivery_lock(
     // only. Mirror them into the session's metadata, under the keys the
     // console writes for its own chats, the way `harness::spawn` does for a
     // child. Keys the session already names are kept.
-    let mirror = session_route_mirror(
+    let mut mirror = session_route_mirror(
         &options,
         prev.as_ref().map(|record| &record.options),
         cfg.resolved_default_filesystem_root().as_deref(),
         is_side_chat,
     );
+    if let Some(scope) = mirror.get_mut(crate::types::turn::FS_SCOPE_KEY)
+        && let Some(root) = scope[crate::types::turn::FS_SCOPE_ROOT_KEY].as_str()
+        && crate::scratch::is_marked(settings, root)
+    {
+        scope[crate::types::turn::FS_SCOPE_OWN_KEY] = true.into();
+    }
     let metadata = session_metadata_with_mirror(metadata, &mirror);
     let topology = deps.topology.lock().await;
     if let Some(parent) = metadata
@@ -3020,6 +3038,18 @@ async fn hold_of_a_copy(
         at = source;
     }
     Ok(None)
+}
+
+/// Whether the session is a copy that is held to what another one could reach.
+async fn is_held_copy(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    session_id: Option<&str>,
+) -> Result<bool, HarnessError> {
+    let Some(session_id) = session_id else {
+        return Ok(false);
+    };
+    Ok(hold_of_a_copy(deps, cfg, session_id).await?.is_some())
 }
 
 /// Write what holds this turn into its session's metadata, for the copies a

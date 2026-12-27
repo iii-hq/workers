@@ -1,0 +1,216 @@
+use serde_json::json;
+
+use super::*;
+use crate::functions::send::{MessageInput, normalize_message};
+
+fn message(text: &str) -> AgentMessage {
+    normalize_message(MessageInput::Text(text.into())).unwrap()
+}
+
+fn config(root: &Path) -> WorkerConfig {
+    WorkerConfig {
+        default_filesystem_root: Some(root.to_string_lossy().into_owned()),
+        ..Default::default()
+    }
+}
+
+fn wants(metadata: Value) -> bool {
+    wants_one(metadata.as_object().unwrap())
+}
+
+/// The folder a first message gets.
+async fn made(cfg: &WorkerConfig, session_id: Option<&str>, text: &str) -> Option<String> {
+    find_or_make(cfg, session_id, Some(name_start(&message(text)))).await
+}
+
+#[test]
+fn only_a_chat_under_no_project_wants_one() {
+    assert!(wants(json!({ "project_id": "none" })));
+    assert!(!wants(json!({})), "a schedule's or a workflow's chat");
+    assert!(!wants(json!({ "project_id": "prj_a" })));
+    for key in ["parent_session_id", "side_chat_of", "side_chat_question"] {
+        assert!(!wants(json!({ "project_id": "none", key: "s_1" })), "{key}");
+    }
+}
+
+#[test]
+fn a_folder_made_here_is_known_by_its_name() {
+    for own in [
+        "/srv/chats/scratch/2026-12-27-regex-for-logs-0a1b2c3d",
+        "/elsewhere/scratch/2026-12-27-0a1b2c3d",
+    ] {
+        assert!(is_own(own), "{own}");
+    }
+    for other in [
+        "",
+        "/",
+        "/srv/chats",
+        "/srv/chats/scratch",
+        "/srv/chats/scratch/regex",
+        "/srv/chats/scratch/2026-12-27-regex",
+        "/srv/chats/scratch/regex-0a1b2c3d",
+        "/srv/chats/scratch/2026-12-27-regex-0a1b2c3d/deeper",
+        "/srv/chats/2026-12-27-regex-0a1b2c3d",
+    ] {
+        assert!(!is_own(other), "{other}");
+    }
+}
+
+/// One message gives up while the next still waits: both go without.
+#[test]
+fn messages_of_one_chat_agree() {
+    let first = Wait::of("agree");
+    let second = Wait::of("agree");
+    assert_eq!(first.give_up(), None);
+    drop(first);
+    let root = tempfile::tempdir().unwrap();
+    assert!(make(root.path(), "day", "agree", &second).is_err());
+    assert_eq!(second.give_up(), None);
+    drop(second);
+    // Nobody waits any more. What one of them has, the other gets, even when
+    // the disk hangs from then on: made, or found.
+    for _ in 0..2 {
+        let (one, other) = (Wait::of("agree"), Wait::of("agree"));
+        let folder = make(root.path(), "day", "agree", &one).unwrap();
+        assert!(folder.is_some());
+        assert_eq!(other.give_up(), folder);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn through_a_link_the_folder_has_its_real_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = std::fs::canonicalize(dir.path()).unwrap().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let cfg = config(&link);
+    let own = made(&cfg, Some("s_1"), "hi").await.unwrap();
+    assert_eq!(Path::new(&own).parent().unwrap(), real.join(FOLDER));
+    assert!(is_own(&own));
+    assert_eq!(find_or_make(&cfg, Some("s_1"), None).await, Some(own));
+
+    // `scratch` itself is somebody's link.
+    let other = dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::os::unix::fs::symlink(&real, other.join(FOLDER)).unwrap();
+    assert_eq!(made(&config(&other), Some("s_1"), "hi").await, None);
+}
+
+/// A chat that started in the default folder is not to find one of its own
+/// with its second message.
+#[test]
+fn a_folder_nobody_waits_for_is_not_left_there() {
+    let root = tempfile::tempdir().unwrap();
+    let late = Wait::default();
+    assert_eq!(late.give_up(), None);
+    assert!(make(root.path(), "day", "id", &late).is_err());
+    assert!(!root.path().join(FOLDER).exists());
+
+    // Given up while it was being made.
+    let folder = root.path().join("made");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(late.made(folder.clone()).is_err());
+    assert!(!folder.exists());
+
+    let in_time = Wait::default();
+    assert!(make(root.path(), "day", "id", &in_time).unwrap().is_some());
+    assert!(
+        in_time.give_up().is_some(),
+        "it is there, so the chat takes it"
+    );
+}
+
+#[tokio::test]
+async fn each_chat_gets_its_own_and_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let cfg = config(&root);
+    assert_eq!(find_or_make(&cfg, Some("s_1"), None).await, None);
+    assert!(!root.join(FOLDER).exists(), "looking makes nothing");
+
+    let first = made(&cfg, Some("s_1"), "Regex for log lines")
+        .await
+        .unwrap();
+    let path = Path::new(&first);
+    assert!(path.is_dir());
+    assert_eq!(path.parent().unwrap(), root.join(FOLDER));
+    assert!(first.contains("-regex-for-log-lines-"), "{first}");
+
+    // Sent once more, in other words, and with the switch off by now.
+    let again = made(&cfg, Some("s_1"), "Something else").await;
+    assert_eq!(again.as_deref(), Some(first.as_str()));
+    let off = WorkerConfig {
+        scratch_folders: false,
+        ..config(&root)
+    };
+    for start in [None, Some("later".to_string())] {
+        let found = find_or_make(&off, Some("s_1"), start).await;
+        assert_eq!(found.as_deref(), Some(first.as_str()));
+    }
+
+    let other = made(&cfg, Some("s_2"), "Regex for log lines").await;
+    assert_ne!(other.as_deref(), Some(first.as_str()));
+    let unnamed = made(&cfg, None, "hi").await.unwrap();
+    assert_ne!(Some(unnamed), made(&cfg, None, "hi").await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_first_messages_at_once_get_the_same_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let cfg = config(&root);
+    let (one, two) = tokio::join!(
+        made(&cfg, Some("s_1"), "one"),
+        made(&cfg, Some("s_1"), "two")
+    );
+    assert!(one.is_some());
+    assert_eq!(one, two);
+}
+
+#[tokio::test]
+async fn no_folder_where_none_belongs() {
+    let root = tempfile::tempdir().unwrap();
+    // Not set, off, switched off, or not there.
+    assert_eq!(made(&WorkerConfig::default(), None, "hi").await, None);
+    assert_eq!(made(&config(Path::new("off")), None, "hi").await, None);
+    let without = WorkerConfig {
+        scratch_folders: false,
+        ..config(root.path())
+    };
+    assert_eq!(made(&without, None, "hi").await, None);
+    let missing = root.path().join("missing");
+    assert_eq!(made(&config(&missing), None, "hi").await, None);
+    assert!(!missing.exists(), "the default folder is the person's");
+
+    // In a repository, at its top or further down.
+    std::fs::create_dir(root.path().join(".git")).unwrap();
+    let below = root.path().join("src");
+    std::fs::create_dir(&below).unwrap();
+    for inside in [root.path(), below.as_path()] {
+        assert_eq!(made(&config(inside), None, "hi").await, None);
+        assert!(!inside.join(FOLDER).exists());
+    }
+}
+
+#[test]
+fn a_name_any_program_can_take() {
+    assert_eq!(
+        words("Überprüfe bitte: ../../etc & 'x'"),
+        "uberprufe-bitte-etc-x"
+    );
+    assert_eq!(
+        words("one two three four five six"),
+        "one-two-three-four-five"
+    );
+    assert_eq!(words("修复登录"), "");
+    let long = words(&"abcdefghij ".repeat(5));
+    assert!(
+        long.len() <= MAX_WORDS_CHARS && !long.ends_with('-'),
+        "{long}"
+    );
+    assert_eq!(day(0), "1970-01-01");
+    assert_eq!(day(951_782_400_000), "2000-02-29");
+    assert_eq!(day(1_798_329_600_000), "2026-12-27");
+}

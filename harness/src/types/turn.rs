@@ -16,6 +16,9 @@ use crate::types::output::OutputContract;
 
 pub const FS_SCOPE_KEY: &str = "fs_scope";
 pub const FS_SCOPE_ROOT_KEY: &str = "root";
+/// `true` beside a root the harness made for this chat alone
+/// ([`crate::scratch`]): a client that shows no folder takes it over.
+pub const FS_SCOPE_OWN_KEY: &str = "own";
 /// `"workspace"` holds the session to its root and grants whatever the
 /// harness's own boundary is ([`TurnOptions::keeps_to_folder`]).
 pub const FS_SCOPE_BOUNDARY_KEY: &str = "boundary";
