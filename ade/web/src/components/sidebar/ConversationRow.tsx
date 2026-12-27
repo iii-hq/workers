@@ -27,6 +27,7 @@ import {
 import { ChatMenuContent } from '@/components/ui/ChatMenu'
 import { Pressable } from '@/components/ui/Pressable'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
+import { isChildSession } from '@/lib/archive-calls'
 import type { ChatProject } from '@/lib/backend/projects'
 import { rowActivity, rowActivityLabel } from '@/lib/chat-row-activity'
 import { rowStatus, spokenRowStatus } from '@/lib/chat-row-status'
@@ -324,6 +325,7 @@ export function ConversationRow({
           {sharedMenu ?? (
             <ConversationRowMenu
               conversation={conversation}
+              keys={active && !isChildSession(conversation)}
               depth={depth}
               pinned={pinned}
               onTogglePin={onTogglePin}

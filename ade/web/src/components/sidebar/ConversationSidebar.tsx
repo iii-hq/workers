@@ -92,6 +92,7 @@ import { usePinnedConversations } from '@/lib/pinned-conversations'
 import { useSidebarRowLayout } from '@/lib/sidebar-row-layout-store'
 import { cn } from '@/lib/utils'
 import type { Conversation, ModelOption } from '@/types/chat'
+import type { PageCommandsApi } from '@/types/injectable-ui'
 import type { GroupActions } from '../chat/use-group-actions'
 import type { ChatArchiving } from '../chat/use-leave-archived'
 import type { SnoozeActions } from '../chat/use-snooze-actions'
@@ -125,6 +126,7 @@ import { SidebarDraftRow } from './thread-row/SidebarDraftRow'
 import { refuseStrayFiles } from './thread-row/workspaceFileDrop'
 import { UndoNotice } from './UndoNotice'
 import { useFiledHere, useForgetArchivedElsewhere } from './use-filed-here'
+import { useListCommands } from './use-list-commands'
 import { useUndoableList } from './use-undoable-list'
 import './conversation-tree.css'
 
@@ -138,6 +140,8 @@ interface ConversationSidebarProps {
   older?: OlderConversations
   /** The archive the engine keeps. */
   archive?: ArchivedConversations
+  /** Where the list offers what it does with the open chat. */
+  commands?: PageCommandsApi
   /** A chat is being archived from this list. */
   onArchiving?: ChatArchiving
   /** Putting chats to sleep and waking them (`Conversation.snoozed`). */
@@ -360,6 +364,7 @@ export function ConversationSidebar({
   conversations,
   older,
   archive,
+  commands,
   onArchiving,
   snooze,
   groups,
@@ -1399,6 +1404,37 @@ export function ConversationSidebar({
       for (const { id } of fromTheLastPin(chats, savedPinned)) undoable.pin(id)
     clear()
   }
+
+  const opened =
+    activeId === null
+      ? undefined
+      : (byId.get(activeId) ?? inArchive.find((c) => c.id === activeId))
+  /** Its project is archived, so its row has no pin either. */
+  const awayWithProject = (id: string) => {
+    const node = roots.find((n) => n.conversation.id === id)
+    return (
+      node !== undefined &&
+      isFiledAway(filed, projectsMode ? chatProjects : undefined)(node)
+    )
+  }
+  useListCommands({
+    commands,
+    chat:
+      opened && !opened.draft && !isChildSession(opened)
+        ? {
+            id: opened.id,
+            archived: archivedIds.has(opened.id),
+            pinned: savedPinned.has(opened.id),
+            canPin: !awayWithProject(opened.id),
+          }
+        : null,
+    // The key answers for a chat at work too, whose row has no button.
+    toggleArchive: (id) =>
+      holds.get(id) === 'work' && !archivedIds.has(id) && opened
+        ? archiveSeveral([opened], howToArchive)
+        : toggleArchive(id),
+    togglePin: undoable.pin,
+  })
 
   const rowActions = useStableActions<ConversationRowActions>({
     select: (id, event) => {

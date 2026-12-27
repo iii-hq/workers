@@ -913,6 +913,7 @@ export function ChatPanel({
               modelOptions={modelOptions}
               older={olderConversations}
               archive={archive}
+              commands={commands}
               onArchiving={onArchiving}
               snooze={snooze}
               woken={woken}

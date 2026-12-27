@@ -59,6 +59,9 @@
 
 ### Added
 
+- **Archive and pin the open chat by key.** Alt+Shift+S and Alt+Shift+P, on a Mac ⌃⌘S and ⌃⌘P,
+  while the chat pane has the keyboard; also in the palette, and shown in the menu of the open chat.
+  A chat that waits for you still asks first.
 - **Several chats at once.** Ctrl-click (⌘-click on a Mac) picks chats in the list and Shift-click a
   range, starting from the open one; Ctrl+Enter and Shift+Enter do the same from the keyboard. The
   menu of a picked chat is then for all of them: pin, snooze, add to a group, archive, with one Undo.

@@ -11,6 +11,7 @@ import { ProjectDot } from '@/components/projects/ProjectDot'
 import {
   DropdownMenuRadioGroup,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuSub,
 } from '@/components/shadcn/dropdown-menu'
 import {
@@ -23,6 +24,7 @@ import { NO_PROJECT } from '@/lib/backend/projects'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import type { ConversationRowProps } from './ConversationRow'
 import { SnoozeMenuEntry } from './RowSnooze'
+import { ARCHIVE_KEY, keyLabel, PIN_KEY } from './use-list-commands'
 
 /** What a chat's row offers in its menu: from its ⋯ and by a right-click. */
 export function ConversationRowMenu({
@@ -40,6 +42,7 @@ export function ConversationRowMenu({
   archivedWith,
   onDiscardDraft,
   onRemove,
+  keys = false,
   onDetails,
 }: Pick<
   ConversationRowProps,
@@ -59,6 +62,8 @@ export function ConversationRowMenu({
   | 'onDiscardDraft'
   | 'onRemove'
 > & {
+  /** It is the open chat, which the keys are for. */
+  keys?: boolean
   /** Open the details dialog, which the row holds. */
   onDetails: () => void
 }) {
@@ -104,6 +109,9 @@ export function ConversationRowMenu({
       <ChatMenuItem disabled={!onTogglePin} onClick={() => onTogglePin?.()}>
         <PinIcon aria-hidden />
         {pinned ? 'Unpin' : 'Pin'}
+        {keys && onTogglePin ? (
+          <DropdownMenuShortcut>{keyLabel(PIN_KEY)}</DropdownMenuShortcut>
+        ) : null}
       </ChatMenuItem>
       {snooze ? <SnoozeMenuEntry {...snooze} /> : null}
       {group ? (
@@ -123,6 +131,7 @@ export function ConversationRowMenu({
         archived={archived}
         onToggleArchive={onToggleArchive}
         archivedWith={archivedWith}
+        shortcut={keys ? keyLabel(ARCHIVE_KEY) : undefined}
       />
       <DropdownMenuSeparator className="my-1.5" />
       {onDiscardDraft ? (
