@@ -332,8 +332,16 @@ tool. The worker gives it three things:
   `--append-system-prompt` in `claude_args` keeps its text and the note
   follows it. With `--append-system-prompt-file` there, no note is sent.
 
-A conversation that started before the note existed may go on without it:
-Claude Code keeps the system prompt a conversation began with.
+- **What its client says of it.** The description declares
+  `capabilities.instructions: true`: the system prompt a client sends with a
+  conversation (`options.system_prompt`, a turn's `instructions`) follows the
+  note, or stands alone where there is none. With
+  `--append-system-prompt-file` in `claude_args` it is not declared.
+
+Claude Code keeps the system prompt of a conversation's first request until it
+compacts the conversation (2.1.358). One that started before the note existed
+goes on without it, and other instructions for a conversation that runs reach
+it only then, or in a new conversation.
 
 The session's `III_URL` replaces one from your shell or your Claude Code
 settings: the worker's settings file takes precedence over the user, project
@@ -658,6 +666,69 @@ restarts Claude Code once, at an idle moment.
 What Claude Code still asks in bypass mode (a folder it does not trust yet, a
 tool that asks every time) stays a card, as before.
 
+### What its side chat may do
+
+The side chat of a conversation is an iii session (chat-harnesses H34): Claude
+Code never sees its calls. The harness puts each one to
+`claude-code::permissions::check { session_id, tool, input, allow? }` first,
+with `tool` one of `Bash`, `Read`, `Grep`, `Glob`, `Edit` and `WebFetch` and
+`allow` the rules the person gave that side chat. A command comes as the words
+that will run (`argv`), never as a line. The answer is `{ decision: allow | deny
+| ask, reads, reason?, card?, rule?, leaves_out?, runs? }`. When there is a
+`runs`, those words run in place of the command's own, or nothing does: they are
+what was judged.
+
+It reads the rules of the conversation, the folder (`.claude/settings.json`,
+and `settings.local.json` at the root of the repository), the account's folder
+and the organization's managed settings, and the mode: what the rules screen
+shows or the mode of the transcript's last prompt, whichever is stricter. Then:
+
+- a deny rule refuses, an ask rule asks, also for a command that another one runs
+  (`env`, `xargs`, `sh -c`, `find -exec`);
+- a deny rule on a file holds for every way to read or change it: a command that
+  names it, has it in an option, goes through its folder, or asks git for it. A
+  `Grep` over its folder gets it in `leaves_out`, and `grep -r`, `rg`, `diff -r`
+  and git's comparisons get options that leave it out, in `runs`. When a program
+  this does not know could reach one, it asks, also in `bypassPermissions`;
+- a deny or ask rule on `Grep` or `Glob` holds for what searches files and what
+  lists them. A command that does the same is then no read that needs no rule: a
+  rule on `Bash`, the mode or the person decides;
+- a command runs when a rule allows it, and what it runs, or when it only reads, in
+  the conversation's folders. What only reads is a short list, with the options
+  of each that are known (`src/cli/check/reads.rs`). What cannot be told from
+  the words asks, and so do more than 500 words or 32 KB of them;
+- a read runs nothing that a file names. Git runs without its hooks, `fsmonitor`,
+  pager, external diff, `textconv`, signature programs and index refresh (the
+  options are in `src/cli/check/git.rs`), `rg` without its configuration file.
+  Git has no option against a `clean` or `process` filter, nor against what the
+  settings of a repository inside this one say: `git status`, `diff`, `blame` and
+  `ls-files` ask there. Git LFS's own filter is let run;
+- a refusal knows a file by every name a Mac's disk has for it: in other letters
+  (`cat .ENV`, `SECRETS/x`, an accent written either way) and through
+  `/System/Volumes/Data`. By `/.vol`, `/.nofollow` or `/.resolve`, which do not
+  say which file they open, it asks. It is so on every system; a rule that
+  allows is for the very name;
+- what goes through `/proc` asks, in every mode and whatever the rules allow, and
+  so does what goes through `/dev`, but for `null`, `zero`, `full`, `random`,
+  `urandom` and `shm`: a path in the arguments or in the words of a command, the
+  folder it runs in, a link on the way, and a search of the whole of `/`.
+  `/proc/self/cwd` and `/dev/fd` are others to the command than to the worker that
+  judges it, and `/proc/<pid>` tells of another process. A refusal stays one;
+- the folder of `core.hooksPath` is as protected as `.git`;
+- an edit of a whole folder asks, or is refused when something in it may not be
+  changed;
+- `acceptEdits` and `auto` allow edits in the folders. `auto`'s classifier
+  cannot be asked from outside: what it would judge asks;
+- `plan` refuses edits, `dontAsk` refuses what would ask, and
+  `bypassPermissions` runs all but deny rules, ask rules and the removal of a
+  critical path;
+- a write to a protected path (`.git`, `.claude`, shell start-up files), a tool
+  with a `PreToolUse` or `PermissionRequest` hook, a settings file that cannot
+  be read, and permission flags in `harness.claude_args` ask.
+
+It is stricter than Claude Code where the two may differ: it asks once too
+often rather than allow what the conversation could not do.
+
 ### A sub-agent's conversation
 
 An iii agent can start a `claude-code` conversation as its sub-agent
@@ -694,6 +765,54 @@ permission than the person's own conversations:
 The description declares `capabilities.delegation: true` for this: the
 harness starts a sub-agent only in a harness that declares it (and
 `permissions`), so an older worker is never handed one.
+
+### A conversation with limits
+
+The person's client may say which iii functions an agent runs by itself in a
+conversation and which it asks about (`options.functions` with `ask`,
+chat-harnesses Part 9). The harness keeps those lists and marks each turn with
+`limited: true`; the conversation stays limited from its first such turn on
+(`limited` in `sessions.json`), and an older harness never sends it. There:
+
+- Claude Code runs with `--permission-mode default`, whatever mode or skip
+  flag `claude_args`, a settings file or the Chat's Skip permission prompts
+  ask for, and with the settings of a sub-agent's conversation (above). A
+  command or a file change your Claude Code rules don't allow is a card.
+- Before a `Bash` or `Monitor` command runs, the PreToolUse gate asks
+  `harness::limits::check`: a command that calls iii is allowed, asked about
+  or refused as the lists say of the function it names; any other is left to
+  Claude Code's rules. The gate's ask comes before an allow rule of yours,
+  `--allowedTools` and the skip flag, and its allow does not lift a deny or ask
+  rule (tried on 2.1.358).
+- No answer from the harness in 2 s, or from the worker in 3 s: Claude Code
+  asks about the command. So it does when the worker that answers has lost
+  that the conversation is limited, or is a second one that never knew it. A
+  tool call the gate can't read is refused. A gate that cannot even run
+  refuses it too, since the worker writes `onFailure: "block"` on that hook
+  for Claude Code 2.1.295 or later; an older one goes on by its own rules.
+  `disableAllHooks` in your settings does not turn the gate off there; a
+  managed policy that turns hooks off does.
+- The card of a command that calls iii has no Claude Code "always": the gate
+  would ask all the same. It has "Always allow this here", which the harness
+  keeps for the conversation (`harness::limits::always`), where one of iii's
+  own cards would.
+- A conversation that ran before it had limits restarts for them, under the
+  same Claude session id. While Claude Code is busy with what began before, the
+  turn fails and says so: the message does not go to it. It fails too with the
+  worker's hooks off, when `claude --version` doesn't say which version runs,
+  and when Claude Code can't be told the engine's address (`harness.iii_cli:
+  false`, or an address with credentials in it): its `iii` would follow a
+  `worker-compose.yaml` of the folder.
+- The harness says which messages a person wrote (`person`). Any other one, a
+  notification's or another agent's, is typed as a message and nothing else:
+  one that Claude Code would read as a command (`!ls`, `/login`) is refused
+  with the reason, and one that comes while a card is open waits behind it,
+  since typed it could answer it.
+
+The description declares `capabilities.limits: true` while the hooks are on.
+What this does not hold: what a script, a program with an iii SDK or an alias
+calls, when your Claude Code rules allow the command, and what your MCP servers
+do.
 
 ### Messages from other sessions
 
