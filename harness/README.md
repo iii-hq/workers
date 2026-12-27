@@ -1333,7 +1333,9 @@ itself. A session in which no turn runs is refused, in any harness.
 Every turn whose policy allows the function gets it as a tool of its own, in both
 exposure modes. Its calls take the ordinary path: `on-pre-call` hooks see them,
 and an approval gate with no rule for `harness::message` holds each one for the
-person. A deployment that wants messages to show at once allows it by that id.
+person. A held call never expires. A deployment that wants messages to show at
+once allows it by that id. The turns `kanban` and `cron` start in chats of their
+own deny the function, since nobody is there to release the call.
 
 ## Execution list (`harness::todo`)
 

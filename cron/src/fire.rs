@@ -216,8 +216,11 @@ impl Firing<'_> {
                 "metadata": { "cron_schedule": self.definition.id },
             });
             // As a person's own chat: what it may do is the approval gate's
-            // to say, and what it must ask for waits for a person.
-            request["options"] = json!({ "functions": { "allow": ["*"] } });
+            // to say, and what it must ask for waits for a person. Showing a
+            // message early is not worth that wait where nobody watches.
+            request["options"] = json!({
+                "functions": { "allow": ["*"], "deny": ["harness::message"] },
+            });
             // A chat takes a profile when it is made, and only then.
             if let Some(profile) = &agent.profile
                 && status(bus, &session_id, within(STATUS_TIMEOUT))
@@ -487,7 +490,10 @@ mod tests {
                     "kind": "automation",
                     "metadata": { "cron_schedule": "s1" },
                 },
-                "options": { "functions": { "allow": ["*"] }, "agent": "ops" },
+                "options": {
+                    "functions": { "allow": ["*"], "deny": ["harness::message"] },
+                    "agent": "ops",
+                },
             })
         );
         // The chat exists by the second run, and keeps its profile.
@@ -495,7 +501,7 @@ mod tests {
         run(&harness, &schedule(None, Some("ops"))).await;
         assert_eq!(
             harness.sent()["options"],
-            json!({ "functions": { "allow": ["*"] } })
+            json!({ "functions": { "allow": ["*"], "deny": ["harness::message"] } })
         );
     }
 
