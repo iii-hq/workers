@@ -3347,6 +3347,7 @@ pub(crate) async fn go_on(
     {
         return Ok(None);
     }
+    refuse_unheld(deps, target, last.limits.as_ref()).await?;
     let mut opts = last.again();
     if picked.model.is_some() {
         opts.model = picked.model.clone();
@@ -3358,6 +3359,7 @@ pub(crate) async fn go_on(
     let mut message = undelivered_message(deps, session_id, &last).await?;
     if message.is_none() && !target.retry {
         let go_on = AgentMessage::user_text(super::resume::GO_ON);
+        opts.person = false;
         message = Some((go_on, format!("e_{turn_id}{GO_ON_SUFFIX}")));
     }
     // A sub-agent's parent heard the turn end: it hears this one's end too.
