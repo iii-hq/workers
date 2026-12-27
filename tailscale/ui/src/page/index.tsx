@@ -37,6 +37,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react
 import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Activity, Check, Copy, ExternalLink, Globe, Laptop, QrCode, Radio, RefreshCw, Send, SlidersHorizontal as Sliders, Square, User } from '@iii-workers/icons'
+import { namesPort, shownPort } from './port'
 
 type Props = PageRenderProps & { host: Host }
 
@@ -329,18 +330,15 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
 
   const [share, setShare] = useState<Share | null>(null)
   const [mode, setMode] = useState<Mode>('serve')
-  const [port, setPort] = useState('443')
+  const [typedPort, setTypedPort] = useState<string | null>(null)
+  const port = shownPort(typedPort, configuration?.default_https_port)
   const [path, setPath] = useState('/')
   const [target, setTarget] = useState('')
   const [confirming, setConfirming] = useState(false)
   const [stoppingRoute, setStoppingRoute] = useState<string | null>(null)
 
-  useEffect(() => {
-    if (configuration && port === '443') setPort(String(configuration.default_https_port))
-  }, [configuration, port])
-
   const funnelLocked = mode === 'funnel' && configuration !== null && !configuration.allow_funnel
-  const canCreate = online && !busy && !funnelLocked && Number.isInteger(Number(port)) && Number(port) > 0
+  const canCreate = online && !busy && !funnelLocked && namesPort(port)
   const authorizationRequired = share?.stage === 'authorization_required'
   const routeLive = share?.stage === 'ready'
 
@@ -867,7 +865,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 <SegmentedControl variant="radio" aria-label="Visibility" value={mode} onChange={setMode} options={modeOptions} />
                 <div className="ts-fields">
                   <Field label="HTTPS port">
-                    <Input value={port} onChange={setPort} inputMode="numeric" aria-label="HTTPS port" />
+                    <Input value={port} onChange={setTypedPort} inputMode="numeric" aria-label="HTTPS port" />
                   </Field>
                   <Field label="Path">
                     <Input value={path} onChange={setPath} aria-label="Path" />
