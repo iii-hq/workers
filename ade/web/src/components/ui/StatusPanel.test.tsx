@@ -64,3 +64,11 @@ it('leaves fill and edge to the card it stands in', () => {
   const { className } = draw(<StatusPanel quiet bare headline="Failed" />)
   expect(className).not.toMatch(/bg-|ring-|rounded/)
 })
+
+// Prevents: a long path in an error that widens a narrow picker.
+it('wraps a word that is longer than the panel', () => {
+  const panel = draw(<StatusPanel headline="/a/long/path" detail="/another" />)
+  expect(
+    panel.querySelectorAll('[class*="overflow-wrap:anywhere"]'),
+  ).toHaveLength(2)
+})
