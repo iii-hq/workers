@@ -223,7 +223,13 @@ person's click that ends any chat's running server; what any chat waits for and
 the person's Stop on it (`harness::waiting::{list,stop}`,
 `shell::list-session-jobs`, `shell::stop-job`); and a `harness::send` to a
 conversation another harness runs (the request's `harness`, else the session's
-stored one). What only the person does in iii cloud is refused too:
+stored one). A guest gives no yes in the person's place either: refused are
+`harness::limits::*` (what a conversation asks them about, and what they always
+allow in it), `approval::let-through`, `voice::talk::*` (a call that is charged
+by the minute), `home::chat::*` (who runs Home's chat, and what it may do) and
+the rest of home that is not an agent's: `home::state::*` and
+`home::{import,here,on-engine-change,on-session-deleted}`. What only the person
+does in iii cloud is refused too:
 `iii-cloud::{deploy,promote,clone,folders,disconnect,ui-content}`,
 `iii-cloud::api::write`, `iii-cloud::handoff` and
 `iii-cloud::handoff::{reach,bind,stop}`,

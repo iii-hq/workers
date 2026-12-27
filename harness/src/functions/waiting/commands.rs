@@ -157,6 +157,12 @@ impl Running {
         // A command nobody can tell from a server is not said to be waited for.
         let commands = background(self.background, &self.servers, self.told_apart, children);
         entries.extend(commands);
+        if !self.told_apart {
+            // Any of them can be a server, with something in its group iii did not start.
+            for entry in &mut entries {
+                entry.ask_first = true;
+            }
+        }
         entries.extend(outlived);
         entries
     }
@@ -699,13 +705,21 @@ mod tests {
     }
 
     // Prevents: a dev server that keeps the chat "waiting" for good where the ports of the
-    // machine can't be read.
+    // machine can't be read, and one that is ended there without a word about what else ends.
     #[test]
-    fn without_the_ports_a_command_only_runs_along() {
+    fn without_the_ports_a_command_only_runs_along_and_its_stop_asks() {
         let item = json!({ "id": "b1", "kind": "shell", "state": "running",
             "started_at_ms": NOW, "stop_error": "no process found" });
         let item: Background = serde_json::from_value(item).unwrap();
+        let job = Job {
+            job_id: "build".into(),
+            session_id: "s".into(),
+            program: "npm".into(),
+            started_at_ms: NOW,
+            group: None,
+        };
         let running = Running {
+            jobs: vec![(None, job)],
             background: vec![("claude-code".into(), item)],
             unread: vec![(Part::Servers, HarnessError::Dependency("no ports".into()))],
             ..Default::default()
@@ -713,8 +727,15 @@ mod tests {
 
         let entries = running.entries("s", &[], &[], &mut Vec::new());
 
-        assert_eq!(states(&entries), [("command:b1", State::Running)]);
-        assert_eq!(entries[0].stop_error.as_deref(), Some("no process found"));
+        assert_eq!(
+            states(&entries),
+            [
+                ("command:build", State::Running),
+                ("command:b1", State::Running)
+            ]
+        );
+        assert_eq!(entries[1].stop_error.as_deref(), Some("no process found"));
+        assert!(entries.iter().all(|entry| entry.ask_first));
     }
 
     // Prevents: an answer of another shape taken for "nothing runs", or a panic on it.
