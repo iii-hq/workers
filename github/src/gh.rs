@@ -176,6 +176,10 @@ fn build_command(cfg: &Config, token: &Token, args: &[String], stdin: bool) -> C
     // (ambient `gh auth login` state or an already-exported GH_TOKEN).
     if let Token::Value(value) = token {
         cmd.env("GH_TOKEN", value);
+        // gh takes GH_TOKEN for github.com and its subdomains of ghe.com alone.
+        if cfg.pinned {
+            cmd.env("GH_ENTERPRISE_TOKEN", value);
+        }
     }
     // stdin is piped when the caller supplied bytes (the spawn site writes them
     // then closes the pipe so the child sees EOF); otherwise /dev/null so a

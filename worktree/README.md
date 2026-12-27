@@ -1,5 +1,7 @@
 # worktree
 
+> **Deprecated:** this worker is no longer maintained. Its code stays here, but it has no CI checks of its own and gets no new releases. Published versions remain installable.
+
 Git worktree lifecycle for parallel agents. `worktree::create` mints an
 isolated, locked worktree off any ref and registers it in a cross-agent
 registry; agents work inside it through their turn's filesystem scope

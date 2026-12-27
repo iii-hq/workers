@@ -4,6 +4,15 @@
 
 ### Added
 
+- **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
+  Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
+  `router::talk`) talks with the person, and the side chat's own agent looks up what
+  it asks for. `voice::talk::options` says for free whether it can start, and what to
+  ask the person; `start` refuses `not_agreed` before anything leaves. A new talk
+  ends the one that is open on the engine: only one is paid at a time. New
+  settings: `talk.provider`, `talk.model`, `talk.voice`, `talk.pause_after_secs`
+  and `talk.limit_minutes`. It needs llm-router, provider-openai and harness of
+  the same release.
 - **The country of the voice that reads.** `voice::choices::set` takes `accents`
   (`["pt-BR"]`), one for each language, with a choice of who reads or alone. A
   model that takes directions is told, so that a voice of no country has the

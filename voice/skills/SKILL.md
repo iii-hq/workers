@@ -13,6 +13,7 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 - A surface streams microphone audio and wants live text: `voice::dictation::*`.
 - A reply should be spoken: `voice::speak`.
 - An app wants a person and an agent to talk in a side chat: `voice::call::*`. It is for apps with a microphone and a speaker, not for agents.
+- An app wants a real-time talk about a Claude Code conversation, in the side chat that consults it: `voice::talk::*`. A service charges for it by the minute, and only the person starts one.
 
 ## Boundaries
 
