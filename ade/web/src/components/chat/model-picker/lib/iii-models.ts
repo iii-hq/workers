@@ -300,6 +300,50 @@ export function nextEffort(
   return levels[(at + 1) % levels.length].id
 }
 
+/**
+ * The level above (1) or below (-1), round at the ends as T3 Code does it.
+ * Default counts as the level it stands for and is no step itself; where
+ * nobody knows that level, the first step goes to the middle. A level with a
+ * note is left as from its place in the list, and never gone to.
+ */
+export function steppedEffort(
+  option: ModelOption | undefined,
+  level: ThinkingLevel,
+  step: 1 | -1,
+): ThinkingLevel | null {
+  if (!option) return null
+  const descriptors = optionDescriptorsOf(option)
+  const levels = levelsOf(descriptors)
+    .map(({ id }) => id)
+    .filter((id) => id !== DEFAULT)
+  const chosen = effortOn(descriptors, level)
+  const at = levels.indexOf(
+    chosen === DEFAULT ? (ownEffort(option, descriptors) ?? '') : chosen,
+  )
+  const reachable = (id: ThinkingLevel) => !levelNote(id)
+  if (at < 0) {
+    const all = levels.filter(reachable)
+    return all.includes('medium')
+      ? 'medium'
+      : (all[Math.floor(all.length / 2)] ?? null)
+  }
+  const onward = [...levels.slice(at + 1), ...levels.slice(0, at)]
+  return (step > 0 ? onward : onward.reverse()).find(reachable) ?? null
+}
+
+/** The level a chat without a choice runs at, where the model's row says it. */
+const ownEffort = (
+  option: ModelOption,
+  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
+): string | undefined => {
+  const inUse = descriptors.find(isEffort)?.currentValue
+  return typeof inUse === 'string' && inUse !== DEFAULT
+    ? inUse
+    : (option.reasoningEfforts?.find((one) => one.default)?.effort ??
+        levelsOf(descriptors).find((one) => one.isDefault && one.id !== DEFAULT)
+          ?.id)
+}
+
 /** The model lists this level by name. */
 export const hasEffort = (option: ModelOption, level: ThinkingLevel) =>
   levelsOf(optionDescriptorsOf(option)).some(({ id }) => id === level)

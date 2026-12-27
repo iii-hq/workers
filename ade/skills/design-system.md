@@ -194,7 +194,7 @@ so no row moves for it. A star makes a harness plus a model a favorite (`lib/pin
 never picks it. The search goes over all harnesses. On a phone the same rows are a page of the
 chat settings sheet, the options under them. It picks models and nothing else: iii's providers
 have a dialog of their own (`ModelLibraryDialog`, from the +, Settings and ⌘K);
-the effort chord `⌘⇧/` still cycles levels from the composer. A harness's or a provider's logo comes from the one set in
+the effort chord `⌘⇧/` still cycles levels from the composer, `⌃⇧.` and `⌃⇧,` go one level up and down. A harness's or a provider's logo comes from the one set in
 `lib/logos`, in its own colours for light and dark, through `HarnessMark`, `ModelMark` or `ProviderIcon`; the
 harness's marks a chat, a model's stands only beside the model's name. Do not pair
 `ring-edge` with `ring-dashed`: tailwind-merge drops the colour and the ring turns ink —

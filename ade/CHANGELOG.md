@@ -30,6 +30,8 @@
 
 ### Added
 
+- **The effort one step up or down with a key.** `Ctrl+Shift+.` goes one level up and
+  `Ctrl+Shift+,` one down, with Control on a Mac too. `⌘⇧/` still goes round in one direction.
 - **A star on every model.** A click on it makes the model a favorite, or takes that away. There
   is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
   already have stay, and are shared by every harness that offers the model.
