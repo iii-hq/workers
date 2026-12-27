@@ -2519,21 +2519,6 @@ function DismissedPullRequests({
               suffix={title ? key : undefined}
               ariaLabel={`Show ${key} again`}
               onActivate={() => onRestore(key)}
-              actions={
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <TreeItemAction
-                        aria-label={`Show ${key} in the list again`}
-                        onClick={() => onRestore(key)}
-                      >
-                        <Eye aria-hidden />
-                      </TreeItemAction>
-                    }
-                  />
-                  <TooltipContent side="bottom">Show again</TooltipContent>
-                </Tooltip>
-              }
             />
           ))
         : null}

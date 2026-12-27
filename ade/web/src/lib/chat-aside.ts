@@ -1080,6 +1080,8 @@ export interface PullRequestRow extends PullRequestRef {
   /** GitHub merges it once its checks pass. */
   autoMerge: boolean
   headRefName: string | null
+  /** Its branch is in another repository, a fork, whatever its name. */
+  isFork?: true
   /** How it stands for a merge; absent when nobody read it. */
   merge?: MergeFacts
   /** Named in the conversation rather than found by the branch. */
@@ -1101,6 +1103,7 @@ export interface GhPullRequest {
   reviewDecision?: string
   baseRefName?: string
   headRefOid?: string
+  isCrossRepository?: boolean
 }
 
 /**
@@ -1195,7 +1198,7 @@ export interface PullRequestSource {
 }
 
 const PR_FIELDS =
-  'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefOid'
+  'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefOid,isCrossRepository'
 
 /**
  * Pull requests read with `gh`, through either runner. A failure (no `gh`,
@@ -1305,7 +1308,7 @@ export async function runGh(
 /** What a merge needs to know of a pull request. */
 export type PullRequestStanding = Pick<
   PullRequestRow,
-  'state' | 'autoMerge' | 'headRefName' | 'merge'
+  'state' | 'autoMerge' | 'headRefName' | 'isFork' | 'merge'
 >
 
 function standing(pr: GhPullRequest): PullRequestStanding {
@@ -1313,6 +1316,7 @@ function standing(pr: GhPullRequest): PullRequestStanding {
     state: prState(pr),
     autoMerge: Boolean(pr.autoMergeRequest),
     headRefName: pr.headRefName ?? null,
+    ...(pr.isCrossRepository ? { isFork: true } : {}),
     ...(pr.mergeable && pr.headRefOid
       ? {
           merge: {

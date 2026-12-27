@@ -822,7 +822,7 @@ describe('pull requests through gh in the folder', () => {
       '--limit',
       '5',
       '--json',
-      'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefOid',
+      'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefOid,isCrossRepository',
     ])
   })
 
