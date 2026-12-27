@@ -31,6 +31,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 pub use crate::bus::BusError;
+use crate::chat_tools::Waits;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -256,6 +257,8 @@ struct Inner {
 pub struct Sessions {
     limits: SessionLimits,
     inner: Mutex<Inner>,
+    /// Waits for chats share the sink with the sessions' observers.
+    waits: Waits,
 }
 
 impl Sessions {
@@ -263,7 +266,12 @@ impl Sessions {
         Self {
             limits,
             inner: Mutex::new(Inner::default()),
+            waits: Waits::default(),
         }
+    }
+
+    pub fn waits(&self) -> &Waits {
+        &self.waits
     }
 
     /// Open a session, unless `max_sessions` are already open.
@@ -501,6 +509,9 @@ impl Sessions {
     /// Route one observation from the sink to its session; `false` when it
     /// belongs to no live poll or SSE observer (dropped, never resurrected).
     pub fn deliver(&self, observation: Value) -> bool {
+        if self.waits.deliver(&observation) {
+            return true;
+        }
         let Some(observer_id) = observation
             .get("observer_id")
             .and_then(Value::as_str)

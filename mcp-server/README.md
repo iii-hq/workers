@@ -6,7 +6,7 @@ Model Context Protocol (MCP) server for the [iii engine](https://iii.dev), as a
 single Rust binary worker. It serves MCP 2025-06-18 over **Streamable HTTP**
 (`POST`, `GET` and `DELETE` on `/mcp`, through the `http` worker) and gives
 MCP clients (Claude Code, Codex, OpenCode, Cursor, ...) access to the engine
-through nine gateway tools by default:
+through thirteen gateway tools by default:
 
 - **`iii_call`** calls any function by id;
 - **`iii_secret_store`** stores a credential in the
@@ -17,6 +17,9 @@ through nine gateway tools by default:
   **`iii_observations_poll`**, or handed to a target function the engine
   runs; **`iii_observations_sse`** streams observations on the session's
   `GET` stream instead;
+- **`iii_project_list`**, **`iii_chat_list`**, **`iii_chat_read`** and
+  **`iii_chat_wait`** find a chat, read it and wait until it is done or needs a
+  person (see [Chats](#chats));
 - agent profiles and skills come from the `iii-directory` worker.
 
 It runs **behind [`rbac-proxy`](../rbac-proxy)**, so RBAC decides what MCP
@@ -336,6 +339,32 @@ code, as the MCP spec prescribes for tool execution errors, so the model reads
 them; JSON-RPC errors are kept for protocol errors. Unknown tool names are
 tool errors too.
 
+## Chats
+
+Four tools read the chats of the [`harness`](../harness) and
+[`session-manager`](../session-manager), so an agent needs no function ids for
+"what is running in project Garden, and tell me when it is done". They change
+nothing. Without those two workers they answer an error that names the missing
+one.
+
+| Tool | What it does |
+|---|---|
+| `iii_project_list` | The projects: `project_id`, `name` and the names of their folders, without the paths. |
+| `iii_chat_list` | Chats, last changed first, by `project_id` and `status` (`idle`, `working`, `done`, `error`). `limit` up to 50, `next_cursor` for the next page. Sub-agents and archived chats only with `include_sub_agents` and `include_archived`. Side chats, what they start, and sessions of the kinds `automation` and `e2e` are never listed or read, so a page can hold fewer than `limit`. `note` counts those whose parent could not be looked up. |
+| `iii_chat_read` | A chat's newest messages. A function call is its name, the agent's own label and whether it `worked`: no arguments, no result. A run of calls is one message; `more_calls` counts those beyond 20. The role `notification` says that iii told the agent something, without the text. `error` and `still_writing` mark an answer that failed or is not finished. Thinking is left out, a file is its name. `older` leads to the page before; a text longer than `max_chars` has `next_text_offset`; `left_out` counts messages beyond 200. |
+| `iii_chat_wait` | Waits up to `wait_ms` (default 20000, at most 25000: the http worker ends a request after 30 s, and a last look can take some seconds) and answers `done` with the reply, `failed`, `stopped`, `idle`, `needs_person` with the `kind` of each card and a line about it (its sub-agents' cards too), or `still_working`. A permission, a folder to trust and access to a folder are named without the command or the path. `reply_truncated`: longer than 20,000 characters, read the chat for the rest. `goes_on_by_itself`: the time ran out between two turns, and something the chat observes, such as a sub-agent's end, starts the next (chats iii runs itself). `stop_reason`: `max_turns` when it ran out of steps. `note`: what it could not ask. |
+
+A wait observes `harness::on-turn-completed` and `harness::on-needs-you` for
+that chat instead of asking again and again. If rbac-proxy does not let it, it
+answers when its time is up. Up to 32 waits run at once.
+
+Behind rbac-proxy, expose `harness::projects::list`, `harness::status`,
+`harness::needs-you::list`, `harness::on-turn-completed`,
+`harness::on-needs-you`, `session::list`, `session::get`,
+`session::messages-tail` and `session::messages-range`. The tools reach nothing
+`iii_call` could not reach with the same rules. To leave them out, list the
+tools you want in [`tools`](#configuration).
+
 ## Secrets
 
 An agent that holds a credential stores it with `iii_secret_store` and passes
@@ -443,7 +472,7 @@ tools: [iii_call, iii_status]
 allow_void: false
 ```
 
-Omitting `tools` enables all nine tools. An empty list disables all gateway
+Omitting `tools` enables all thirteen tools. An empty list disables all gateway
 tools. Only enabled names appear in `tools/list` and the initial instructions.
 Calling a disabled tool returns the same error as calling an unknown one.
 By default `allow_void` is true. When false, the gateway omits `void` from

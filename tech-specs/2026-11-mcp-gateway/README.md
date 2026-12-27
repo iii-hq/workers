@@ -225,6 +225,10 @@ and tool selection, see the [worker configuration](../../mcp-server/README.md#co
 | `iii_unobserve` | `observer_id` (required) | `{ observer_id, removed: true, discarded }` | yes |
 | `iii_status` | — | `{ server, version, session_id, access_control: "rbac-proxy" \| "disabled", policy?, warning? }` | no |
 | `iii_get_agent` | `id` (default `default-mcp`), `activate` (records the session's active profile, reported by `iii_status`) | `directory::agents::get` | no |
+| `iii_project_list` | — | `{ projects: [{ project_id, name, folders }] }` | no |
+| `iii_chat_list` | `project_id`, `status`, `include_sub_agents`, `include_archived`, `limit` (default 20), `cursor` | `{ chats, next_cursor?, note? }` | no |
+| `iii_chat_read` | `chat_id` (required), `limit` (default 20), `before`, `entry_id`, `text_offset`, `max_chars` (default 4000) | `{ chat_id, title, messages, older?, left_out? }`, without call arguments, results and thinking | no |
+| `iii_chat_wait` | `chat_id` (required), `wait_ms` (default 20000) | `{ chat_id, state, reply?, error?, waiting_for?, … }` | no |
 
 Rules shared by all tools:
 
