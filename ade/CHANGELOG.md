@@ -38,7 +38,8 @@
   icon in a narrow composer and stays usable while a turn runs.
 - **A link to a chat shows the chat.** In a reply or a message, an address of this console for a
   chat or one of its messages is drawn like an `@session` mention: the chat's name, its state as
-  the colour, a preview on hover, and one click goes there.
+  the colour, a preview on hover, and one click goes there. A link with words of its own keeps
+  them, and opens here instead of in a new tab.
 - **Copy a link to a chat or to one message.** "Copy link" is in a chat's menu in the sidebar, in
   the palette ("Copy link to this chat"), beside the copy button of a message you sent (with a
   mouse; a phone shows no buttons there) and in the menu under a reply. A link to a message opens

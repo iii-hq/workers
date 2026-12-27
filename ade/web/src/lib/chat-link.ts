@@ -15,7 +15,10 @@ import {
 import { chatWindowSession } from '@/lib/chat-window-identity'
 import { openMentionSession } from '@/lib/mentions/open-session'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
-import { requestChatMessageFocus } from '@/lib/trace-links'
+import {
+  clearChatMessageFocus,
+  requestChatMessageFocus,
+} from '@/lib/trace-links'
 
 /** The chat whose messages have links. `null` in a side chat, which opens
  *  only from its chat's side panel, and in a chat that isn't saved yet. */
@@ -26,10 +29,13 @@ export function chatLink(sessionId: string, entryId?: string): string {
   return `${origin}${pathname}${hashForChatWindow(sessionId, entryId)}`
 }
 
+export interface LinkedChat {
+  sessionId: string
+  entryId?: string
+}
+
 /** What a link of this console names; `null` for any other address. */
-export function chatFromLink(
-  href: string,
-): { sessionId: string; entryId?: string } | null {
+export function chatFromLink(href: string): LinkedChat | null {
   if (typeof window === 'undefined') return null
   const { origin, pathname } = window.location
   const hash = href.slice(href.indexOf('#'))
@@ -39,14 +45,17 @@ export function chatFromLink(
   return { sessionId, entryId: chatMessageFromHash(hash) ?? undefined }
 }
 
-/** Opens a chat at a message, here or, from another chat's own window, there. */
-export function openChatAtMessage(sessionId: string, entryId: string): void {
-  if (chatWindowSession() !== null) {
-    window.location.hash = hashForChatWindow(sessionId, entryId)
-    return
-  }
-  if (openMentionSession(sessionId))
-    requestChatMessageFocus({ sessionId, entryId })
+/** Opens the chat a link names, at its message; false where no chat can be shown. */
+export function openLinkedChat(chat: LinkedChat): boolean {
+  const { sessionId, entryId } = chat
+  // First the request: opening may turn this window into that chat's, and
+  // its address is what tells the new page.
+  const request = entryId
+    ? requestChatMessageFocus({ sessionId, entryId })
+    : null
+  if (openMentionSession(sessionId)) return true
+  if (request) clearChatMessageFocus(request.id)
+  return false
 }
 
 /** Builds the link to a message; `null` while it isn't in the transcript yet. */

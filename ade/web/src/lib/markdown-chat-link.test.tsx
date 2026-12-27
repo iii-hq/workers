@@ -17,6 +17,11 @@ let container: HTMLDivElement
 let root: Root
 let offOpener = () => {}
 const opened = vi.fn()
+const get = vi.fn(async (_provider: unknown, id: string) => ({
+  id,
+  label: 'Lighthouse notes',
+  open: { session: id },
+}))
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -32,11 +37,7 @@ beforeEach(() => {
       },
     ],
     search: async () => [],
-    get: async (_provider, id) => ({
-      id,
-      label: 'Lighthouse notes',
-      open: { session: id },
-    }),
+    get,
   })
   setChatWindowSessionForTests(null)
   offOpener = setMentionSessionOpener(opened)
@@ -49,6 +50,7 @@ afterEach(async () => {
   container.remove()
   offOpener()
   opened.mockReset()
+  get.mockClear()
   setChatWindowSessionForTests()
   const left = getChatMessageFocus()
   if (left) clearChatMessageFocus(left.id)
@@ -70,7 +72,7 @@ it('draws an address of a chat as the chat, and a click opens it', async () => {
 })
 
 it('goes to the message an address names', async () => {
-  const chat = await pill(`[there](${here()}/#/chat/s_1?message=e_2)`)
+  const chat = await pill(`\`${here()}/#/chat/s_1?message=e_2\``)
   expect(chat?.textContent).toBe('Lighthouse notesmessage')
   await act(async () => chat?.click())
   expect(opened).toHaveBeenCalledWith('s_1')
@@ -78,6 +80,34 @@ it('goes to the message an address names', async () => {
     sessionId: 's_1',
     entryId: 'e_2',
   })
+})
+
+it("keeps a link's own words, and opens it here too", async () => {
+  expect(await pill(`[the storm](${here()}/#/chat/s_1?message=e_2)`)).toBeNull()
+  const link = container.querySelector('a')
+  expect(link?.textContent).toBe('the storm')
+  const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+  await act(async () => link?.dispatchEvent(click))
+  expect(click.defaultPrevented).toBe(true)
+  expect(opened).toHaveBeenCalledWith('s_1')
+  expect(getChatMessageFocus()).toMatchObject({ entryId: 'e_2' })
+})
+
+// Prevents: a dead chip where a working address was.
+it('stays a link while the chat cannot be looked up', async () => {
+  get.mockRejectedValueOnce(new Error('down'))
+  expect(await pill(`${here()}/#/chat/s_1`)).toBeNull()
+  await act(async () => container.querySelector('a')?.click())
+  expect(opened).toHaveBeenCalledWith('s_1')
+})
+
+// Prevents: a look-up for every letter of an id that is being written.
+it('looks nothing up while the reply is being written', async () => {
+  await act(async () =>
+    root.render(<Markdown streaming>{`${here()}/#/chat/s_1`}</Markdown>),
+  )
+  expect(get).not.toHaveBeenCalled()
+  expect(container.querySelector('a')).not.toBeNull()
 })
 
 it('leaves other addresses alone', async () => {

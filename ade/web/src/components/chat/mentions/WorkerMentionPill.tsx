@@ -5,7 +5,7 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { Pressable } from '@/components/ui/Pressable'
-import { openChatAtMessage } from '@/lib/chat-link'
+import { openLinkedChat } from '@/lib/chat-link'
 import { useMentionProviders } from '@/lib/mentions/providers'
 import { useMentionView } from '@/lib/mentions/views'
 import { cn } from '@/lib/utils'
@@ -122,7 +122,7 @@ export function WorkerMentionPill({
       title={title}
       onClick={(event) => {
         event.preventDefault()
-        if (entryId) openChatAtMessage(id, entryId)
+        if (entryId) openLinkedChat({ sessionId: id, entryId })
         else open(view?.open)
       }}
       className={pillClass}
@@ -150,7 +150,7 @@ export function WorkerMentionPill({
         side="top"
         className="w-[22rem] max-w-[calc(100vw-1rem)] bg-transparent p-0 shadow-none *:data-[slot=tooltip-arrow]:hidden"
       >
-        <MentionPreviewCard name={name} id={id} />
+        <MentionPreviewCard name={name} id={id} entryId={entryId} />
       </TooltipContent>
     </Tooltip>
   )
