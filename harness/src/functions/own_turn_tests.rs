@@ -358,3 +358,43 @@ async fn picks_do_not_leave_the_folder_the_chat_is_held_to() {
     picks.apply(&mut free);
     assert_eq!(free.filesystem_root(), Some("/other"));
 }
+
+// Prevents: what the person set to be asked first being lost with a message that waits:
+// when it goes into the running turn after all, gets its own, or is taken out and edited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_that_asks_stays_with_a_waiting_message() {
+    async fn asks_first(stack: &Stack) -> bool {
+        let functions = turn(stack).await.options.functions;
+        functions.is_some_and(|f| f.ask == Some(vec!["shell::exec".to_string()]))
+    }
+    async fn waits_with_it() -> Stack {
+        let stack = waiting(&[]).await;
+        let mut req = request("s", "a", Some("a"), None);
+        req.options = serde_json::from_value(json!({ "after_turn": true,
+            "functions": { "allow": ["*"], "ask": ["shell::exec"] } }))
+        .unwrap();
+        let sent = Box::pin(handle_call(&stack.deps, req)).await.unwrap();
+        assert_eq!(sent.queued, Some(true));
+        stack
+    }
+
+    let stack = waits_with_it().await;
+    assert_eq!(send_now(&stack, "a").await, Sent::Joined);
+    next_step(&stack).await;
+    assert_eq!(transcript(&stack), ["old", "a"]);
+    assert!(asks_first(&stack).await, "sent now");
+
+    let stack = waits_with_it().await;
+    end_turn(&stack.deps, "s").await;
+    assert_eq!(transcript(&stack), ["old", "a"]);
+    assert!(asks_first(&stack).await, "its own turn");
+
+    let stack = waits_with_it().await;
+    let taken = json!({ "session_id": "s", "entry_id": "e_idem_a" });
+    let taken = serde_json::from_value(taken).unwrap();
+    assert!(unqueue(&stack.deps, taken).await.unwrap().removed);
+    write_later(&stack, "a, better", "b").await;
+    end_turn(&stack.deps, "s").await;
+    assert_eq!(transcript(&stack), ["old", "b"]);
+    assert!(asks_first(&stack).await, "edited");
+}
