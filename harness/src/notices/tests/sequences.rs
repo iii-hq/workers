@@ -253,8 +253,9 @@ impl Story {
                 self.look();
             }
             7 | 8 => {
-                let kind = match self.dice.below(4) {
+                let kind = match self.dice.below(5) {
                     0 => ItemKind::RelayFailed,
+                    4 => ItemKind::Action,
                     1 => ItemKind::Approval,
                     2 => ItemKind::Permission,
                     _ => ItemKind::Question,
@@ -349,8 +350,10 @@ impl Story {
         for (chat, items) in &self.waits {
             let open = state.needs_you(chat).expect("a notice of what waits");
             let is_one = |item: &Waiting| as_question(item.kind) != item.kind;
+            let is_to_do = |item: &Waiting| item.kind == ItemKind::Action;
             let asks = match items.values().any(is_one) {
                 true => Asks::Approval,
+                false if items.values().all(is_to_do) => Asks::Action,
                 false => Asks::Input,
             };
             assert_eq!(state.open[open].notice.asks, Some(asks), "{items:?}");

@@ -52,6 +52,8 @@ impl Kind {
 pub enum Asks {
     Approval,
     Input,
+    /// Something only they can do: nothing to answer, nothing to allow.
+    Action,
 }
 
 /// One line to show. The words are the client's.
@@ -62,8 +64,8 @@ pub struct Notice {
     /// The main conversation; of a bundle, the first one.
     pub session_id: String,
     pub kind: Kind,
-    /// Only of `needs-you`: `approval` when one of the things that wait is an
-    /// approval or a permission, else `input`.
+    /// Only of `needs-you`: `approval` when one of the things that wait has to
+    /// be allowed, else `input` when one has an answer, else `action`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks: Option<Asks>,
     /// Rises with every change, also over a restart.

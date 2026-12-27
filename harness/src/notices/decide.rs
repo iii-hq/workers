@@ -204,10 +204,11 @@ pub(crate) fn decide(mut state: State, event: Event, now: i64) -> (State, Vec<Ac
 }
 
 /// An item as `told` remembers it. An answer the agent did not take has the
-/// card's id and is news each time.
+/// card's id and is news each time; what only the person can do has one id for
+/// the whole conversation, and other words are something else to do.
 pub(super) fn told_as(id: &str, waiting: &Waiting) -> String {
     match waiting.kind {
-        ItemKind::RelayFailed => format!("{id}!{}", waiting.raised_at),
+        ItemKind::RelayFailed | ItemKind::Action => format!("{id}!{}", waiting.raised_at),
         _ => id.to_owned(),
     }
 }

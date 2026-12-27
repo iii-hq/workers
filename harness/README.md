@@ -2889,7 +2889,9 @@ at least the time in milliseconds.
 `session_id` is the main conversation, also when a sub-agent or a side chat asks.
 
 `asks` is only in a `needs-you`: `approval` when one of the things that wait there
-is an approval or a permission, else `input`. It follows what waits, without a
+has to be allowed (an approval, a permission, a folder to trust, another
+session's held message), else `input` when one has an answer, else `action`
+(`harness::waiting::needs-person`: something only the person can do). It follows what waits, without a
 sound: when the approval is given and a question is left, the notice gets a new
 `revision` and `on-changed` names nobody. What came less than 2 seconds ago is not
 in it yet.

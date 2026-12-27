@@ -271,12 +271,15 @@ impl State {
     fn asks(&self, chat: &str, kind: Kind) -> Option<Asks> {
         let items = self.waits.get(chat).filter(|_| kind == Kind::NeedsYou)?;
         let told = items.iter().filter(|(id, item)| !self.is_new(id, item));
-        let is_approval =
-            told.map(|(_, item)| matches!(item.kind, ItemKind::Approval | ItemKind::Permission));
-        Some(match is_approval.max()? {
-            true => Asks::Approval,
-            false => Asks::Input,
+        // What can be allowed comes first, then what can be answered.
+        told.map(|(_, item)| match item.kind {
+            ItemKind::Approval | ItemKind::Permission | ItemKind::Trust | ItemKind::Message => {
+                Asks::Approval
+            }
+            ItemKind::Action => Asks::Action,
+            _ => Asks::Input,
         })
+        .min_by_key(|asks| *asks as u8)
     }
 
     /// Something else waits in `chat` than before: the approval is given, a

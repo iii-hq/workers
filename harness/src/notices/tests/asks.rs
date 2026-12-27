@@ -30,10 +30,15 @@ fn an_approval_or_input() {
         (vec![Permission], Asks::Approval, "approval"),
         (vec![Question], Asks::Input, "input"),
         (vec![RelayFailed], Asks::Input, "input"),
-        (vec![Trust, Terminal, Message], Asks::Input, "input"),
+        (vec![Terminal], Asks::Input, "input"),
+        (vec![Trust], Asks::Approval, "approval"),
+        (vec![Message], Asks::Approval, "approval"),
         // One is enough, wherever it stands.
         (vec![Approval, Question], Asks::Approval, "approval"),
         (vec![Question, Permission], Asks::Approval, "approval"),
+        (vec![Action], Asks::Action, "action"),
+        (vec![Action, Question], Asks::Input, "input"),
+        (vec![Action, Approval], Asks::Approval, "approval"),
     ] {
         let ids = ["q1", "q2", "q3"];
         let what: Vec<(&str, ItemKind)> = ids.into_iter().zip(kinds).collect();

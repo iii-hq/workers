@@ -5,11 +5,22 @@
     "definitions": {
       "Asks": {
         "description": "What a conversation that needs the person waits for.",
-        "enum": [
-          "approval",
-          "input"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "approval",
+              "input"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Something only they can do: nothing to answer, nothing to allow.",
+            "enum": [
+              "action"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "ChangeOp": {
         "description": "Whether a notice has to be shown or has to go.",
@@ -57,7 +68,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only of `needs-you`: `approval` when one of the things that wait is an approval or a permission, else `input`."
+            "description": "Only of `needs-you`: `approval` when one of the things that wait has to be allowed, else `input` when one has an answer, else `action`."
           },
           "at_ms": {
             "description": "When it happened (epoch ms, the harness's clock).",
@@ -151,11 +162,22 @@
     "definitions": {
       "Asks": {
         "description": "What a conversation that needs the person waits for.",
-        "enum": [
-          "approval",
-          "input"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "approval",
+              "input"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Something only they can do: nothing to answer, nothing to allow.",
+            "enum": [
+              "action"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "ChangeOp": {
         "description": "Whether a notice has to be shown or has to go.",
@@ -203,7 +225,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only of `needs-you`: `approval` when one of the things that wait is an approval or a permission, else `input`."
+            "description": "Only of `needs-you`: `approval` when one of the things that wait has to be allowed, else `input` when one has an answer, else `action`."
           },
           "at_ms": {
             "description": "When it happened (epoch ms, the harness's clock).",
