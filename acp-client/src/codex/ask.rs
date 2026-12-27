@@ -113,6 +113,7 @@ fn command(params: &Value, folder: &str) -> Option<Ask> {
     }
     let network = &params["networkApprovalContext"];
     let extra = &params["additionalPermissions"];
+    // What Codex itself wrote: it puts its shell around every command.
     let command = params["command"].as_str().map(script_of);
     // What a yes gives comes first: Codex's own reason can be long, and is cut.
     let mut why: Vec<String> = Vec::new();
@@ -134,7 +135,7 @@ fn command(params: &Value, folder: &str) -> Option<Ask> {
                 format!("{protocol} access to {host}"),
             )
         }
-        None => ("Run command?", command?),
+        None => ("Run command?", command.clone()?),
     };
     if about.chars().count() > MAX_SHOWN {
         why.insert(
@@ -155,7 +156,7 @@ fn command(params: &Value, folder: &str) -> Option<Ask> {
         "toolCallId": params["itemId"],
         "title": about,
         "kind": "execute",
-        "rawInput": {"command": params["command"], "cwd": params["cwd"]},
+        "rawInput": {"command": command, "cwd": params["cwd"]},
     });
     if !extra.is_null() {
         call["rawInput"]["additionalPermissions"] = extra.clone();
@@ -354,7 +355,8 @@ fn permissions(params: &Value) -> Option<Ask> {
         choice(
             "allow_permissions_turn",
             "Yes, for this answer",
-            "allow_once",
+            // For more than the one command it asks about.
+            "allow_always",
             grant("turn"),
         ),
         choice(
@@ -437,35 +439,53 @@ fn access(profile: &Value) -> Vec<String> {
 }
 
 /// The script of a command Codex runs through a shell (`/bin/zsh -lc '…'`),
-/// else the command as it is: what stands before the script is left out only
+/// else the command as it is: what stands around the script is left out only
 /// when it is a shell of the system's and nothing else.
 pub(super) fn script_of(command: &str) -> String {
-    let words = [" -lc ", " -c "].iter().find_map(|flag| {
+    // What a shell takes for blank, which is less than Unicode does.
+    const BLANK: [char; 3] = [' ', '\t', '\n'];
+    let script = [" -lc ", " -c "].iter().find_map(|flag| {
         let (shell, script) = command.split_once(flag)?;
-        is_shell(shell).then_some(script)
+        is_shell(shell).then(|| one_word(script.trim_matches(BLANK)))?
     });
-    let Some(script) = words else {
-        return command.to_string();
-    };
-    let quoted = (script.strip_prefix('\'')).and_then(|script| script.strip_suffix('\''));
-    match quoted {
-        // One quoted word: a `'` inside is written `'"'"'` or `'\''`. With any
-        // other quote it is several words, and is shown as it is.
-        Some(inner) => {
-            let inner = QUOTES
-                .iter()
-                .fold(inner.to_string(), |text, quote| text.replace(quote, "\0"));
-            match inner.contains('\'') {
-                true => command.to_string(),
-                false => inner.replace('\0', "'").trim().to_string(),
-            }
-        }
-        None => script.to_string(),
-    }
+    let script = script.as_deref().map(|script| script.trim_matches(BLANK));
+    // After a `\` the blank belongs to the script.
+    let script = script.filter(|script| !script.trim().is_empty() && !script.ends_with('\\'));
+    script.unwrap_or(command).to_string()
 }
 
-/// How a shell's single-quoted word holds a `'`.
-const QUOTES: [&str; 2] = [r#"'"'"'"#, r"'\''"];
+/// What a shell reads `text` as when it is one word with nothing to fill in:
+/// in quotes of either kind, or plain. `None` for anything else.
+fn one_word(text: &str) -> Option<String> {
+    let mut word = String::new();
+    let mut rest = text.chars();
+    while let Some(c) = rest.next() {
+        match c {
+            '\'' => loop {
+                match rest.next()? {
+                    '\'' => break,
+                    c => word.push(c),
+                }
+            },
+            '"' => loop {
+                match rest.next()? {
+                    '"' => break,
+                    '$' | '`' => return None,
+                    '\\' => match rest.next()? {
+                        c @ ('$' | '`' | '"' | '\\') => word.push(c),
+                        '\n' => {}
+                        c => word.extend(['\\', c]),
+                    },
+                    c => word.push(c),
+                }
+            },
+            '\\' => word.push(rest.next().filter(|c| *c != '\n')?),
+            c if c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c) => word.push(c),
+            _ => return None,
+        }
+    }
+    Some(word)
+}
 
 /// A shell by its whole path. One of that name elsewhere, such as in the
 /// project, can be anything.
@@ -531,6 +551,7 @@ mod tests {
         let call = &ask.request["subject"]["toolCall"];
         assert_eq!(call["title"], "touch /private/tmp/never");
         assert_eq!(call["kind"], "execute");
+        assert_eq!(call["rawInput"]["command"], "touch /private/tmp/never");
         assert_eq!(
             names(&ask),
             [
@@ -770,6 +791,9 @@ mod tests {
         let ask = Ask::new(ACCESS, &params, None, FOLDER).unwrap();
         let call = &ask.request["subject"]["toolCall"];
         assert_eq!(call["title"], "network access, write /data");
+        // Either yes holds for more than one command.
+        let names = names(&ask);
+        assert!(names.iter().all(|(_, kind)| *kind != "allow_once"));
         assert_eq!(
             pick(&ask, "allow_permissions_session"),
             json!({"scope": "session",
@@ -848,6 +872,16 @@ mod tests {
         for (command, shown) in [
             ("/bin/zsh -lc 'echo one; echo two'", "echo one; echo two"),
             ("/usr/bin/bash -c 'it'\"'\"'s'", "it's"),
+            (r"/bin/zsh -lc 'echo it'\''s; ls'", "echo it's; ls"),
+            // With a `'` in it, Codex writes it in the other quotes.
+            (
+                r#"/bin/bash -lc "sed -n '1,9p' a.json""#,
+                "sed -n '1,9p' a.json",
+            ),
+            (
+                r#"/bin/zsh -lc "echo 'one' && echo \"\$HOME\" \d""#,
+                r#"echo 'one' && echo "$HOME" \d"#,
+            ),
             // Whatever else stands there is part of what the person allows.
             (
                 "/bin/zsh -c 'rm -rf x /bin/bash -lc ls'",
@@ -858,6 +892,21 @@ mod tests {
             ("bash -lc 'ls'", "bash -lc 'ls'"),
             ("/bin/bash -lc ls", "ls"),
             ("/bin/sh -c 'a' 'b'", "/bin/sh -c 'a' 'b'"),
+            ("/bin/zsh -lc 'a' && b", "/bin/zsh -lc 'a' && b"),
+            ("/bin/zsh -lc 'a' > out", "/bin/zsh -lc 'a' > out"),
+            // The outer shell fills these in first.
+            (
+                r#"/bin/bash -c "echo $HOME""#,
+                r#"/bin/bash -c "echo $HOME""#,
+            ),
+            ("/bin/bash -c $SCRIPT", "/bin/bash -c $SCRIPT"),
+            ("/bin/zsh -lc 'unfinished", "/bin/zsh -lc 'unfinished"),
+            ("/bin/zsh -lc ''", "/bin/zsh -lc ''"),
+            ("/bin/zsh -lc ' ls\n' ", "ls"),
+            // Not blank for a shell.
+            ("/bin/bash -lc 'ls\u{a0}'", "ls\u{a0}"),
+            ("/bin/bash -lc ls\u{a0}", "/bin/bash -lc ls\u{a0}"),
+            (r"/bin/zsh -lc 'rm a\ '", r"/bin/zsh -lc 'rm a\ '"),
             ("git commit -c x", "git commit -c x"),
             ("ls -la", "ls -la"),
         ] {

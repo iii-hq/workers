@@ -17,6 +17,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::allow;
+use crate::config::AutoAllow;
 use crate::elicitation;
 use crate::manager::Manager;
 use crate::names;
@@ -421,7 +422,10 @@ async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, par
     let folder = live.folder.as_ref();
     let allow = match permission {
         true => {
-            let level = manager.level_now(&live.session_id, &live.key).await;
+            let level = match live.limited {
+                true => AutoAllow::Off,
+                false => manager.level_now(&live.session_id, &live.key).await,
+            };
             allow::answer(level, params, folder, &live.named)
         }
         false => None,

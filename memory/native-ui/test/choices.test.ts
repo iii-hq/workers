@@ -170,7 +170,10 @@ describe('words that somebody else changes too', () => {
     const w = world()
     await start(w)
     await theirs(w, 'memory::delete', { bank: SHOP, id: 's7' })
-    expect(read(host, 'meanwhile')).toEqual(['IT WAS FORGOTTEN WHILE YOU WROTE'])
+    expect(read(host, 'meanwhile')).toEqual([
+      'IT WAS FORGOTTEN WHILE YOU WROTE',
+      'Your words stay here, to read and copy.',
+    ])
     expect(host.prop('save', 'enabled')).toBe(false)
   })
 

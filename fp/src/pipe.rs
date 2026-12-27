@@ -23,7 +23,7 @@ use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 use crate::util;
 
 pub const PIPE_ID: &str = "fp::pipe";
-pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, configuration::, oauth::, secrets:: (but list/get/status/detect), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, canvas:: (but its reads: list, get, find, look, check, agents, board::read, rounds::list/get, notes::list, agreed::read), or any other call the agent policy denies (hooks, terminals, console UI) except state writes and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
+pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, configuration::, oauth::, secrets:: (but list/get/status/detect), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, canvas:: (but its reads: list, get, find, look, check, agents, board::read, rounds::list/get, notes::list, agreed::read), home:: (but get and look), or any other call the agent policy denies (hooks, terminals, console UI) except state writes and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
 // Worked example (fetch → get → take → state::set) lives in the crate README. shell::*/coder::*
 // steps need the harness-stamped fs_scope and database writes are refused while
 // `approval::gate` is registered — both surface as step errors.
@@ -96,6 +96,10 @@ const CANVAS_READS: &[&str] = &[
     "canvas::notes::list",
     "canvas::agreed::read",
 ];
+
+/// What only reads the iii app's Home, for the same reason. `home::widgets` is
+/// not here: it answers with names that other workers tell by who asks.
+const HOME_READS: &[&str] = &["home::get", "home::look"];
 
 /// Calls the root iii-permissions.yaml denies that a step may still make, each
 /// with its reason. The pipe or batch call is the approval surface a person
@@ -446,16 +450,18 @@ fn forbidden_unprefixed_step(
         );
     }
     // Choosing who hears the person writes Voice's settings and may send the
-    // microphone to another server; a check that asks the service and a voice
-    // that says its sentence may be paid by the person. All of it is theirs to
-    // allow, one call at a time.
-    if matches!(
-        function_id,
-        "voice::choices::set"
-            | "voice::choices::remove"
-            | "voice::choices::check"
-            | "voice::voices::sample"
-    ) {
+    // microphone to another server; a check that asks the service, a voice that
+    // says its sentence and a talk in real time may be paid by the person. All of
+    // it is theirs to allow, one call at a time; nothing of a talk is an agent's.
+    if function_id.starts_with("voice::talk::")
+        || matches!(
+            function_id,
+            "voice::choices::set"
+                | "voice::choices::remove"
+                | "voice::choices::check"
+                | "voice::voices::sample"
+        )
+    {
         return Some(
             "who hears the person, and what may spend from their voice account, is not \
              supported in a pipe — steps run with worker authority, which would bypass the \
@@ -529,6 +535,12 @@ fn forbidden_unprefixed_step(
             "only what reads a canvas (canvas::list/get/find/look/check/agents, board::read, \
              rounds::list/get, notes::list, agreed::read) is supported in a pipe — a step doesn't \
              say who calls, so canvas would take it for the person: call it from the turn",
+        );
+    }
+    if function_id.starts_with("home::") && !HOME_READS.contains(&function_id) {
+        return Some(
+            "only home::get and home::look are supported in a pipe — a step doesn't say who \
+             calls, so Home would show the change as the person's: call it from the turn",
         );
     }
     if function_id.starts_with("configuration::")
@@ -1781,6 +1793,33 @@ mod tests {
     }
 
     #[test]
+    fn of_home_only_reads_ride_a_pipe() {
+        for prefix in ["", "laptop::", "a::b::"] {
+            for read in HOME_READS {
+                assert_eq!(forbidden_step(&format!("{prefix}{read}"), true), None);
+            }
+            for other in [
+                "home::apply",
+                "home::undo",
+                "home::show",
+                "home::widgets",
+                "home::import",
+                "home::here",
+                "home::state::compare-and-set",
+                "home::chat::get",
+                "home::chat::set",
+                "home::chat::talk",
+            ] {
+                let id = format!("{prefix}{other}");
+                let reason = forbidden_step(&id, false).unwrap_or_else(|| panic!("{id}"));
+                assert!(reason.contains("home::look"), "{id}: {reason}");
+            }
+        }
+        // Another worker whose name ends alike is none of this.
+        assert_eq!(forbidden_step("my-home::apply", true), None);
+    }
+
+    #[test]
     fn prefixed_forbidden_rules_preserve_existing_exceptions() {
         for prefix in ["", "laptop::", "a::b::"] {
             for function in [
@@ -1903,6 +1942,11 @@ mod tests {
             ("voice::choices::remove", "hears the person"),
             ("voice::choices::check", "hears the person"),
             ("voice::voices::sample", "hears the person"),
+            ("voice::talk::start", "hears the person"),
+            ("voice::talk::options", "hears the person"),
+            ("voice::talk::push", "hears the person"),
+            ("harness::limits::always", "turn-control"),
+            ("approval::let-through", "approval functions"),
             ("voice::models::download", "a speech model"),
             ("voice::models::remove", "a speech model"),
         ] {
