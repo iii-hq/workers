@@ -42,7 +42,6 @@
   `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
   conversation with limits iii is told that a card, not words, takes the yes. No agent
   calls `voice::talk::*`.
-  person knows: `unheld: true`.
 - **An agent may stop its own chat's servers.** `shell::servers::stop-own` hears
   from the call's metadata (`__harness_own_turn`) which chat's own turn calls it.
   Only the turn loop sets that, also for a call the person released.
