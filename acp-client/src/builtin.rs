@@ -36,6 +36,11 @@ pub struct Builtin {
     /// Other programs have the command's name too: the row shows only once
     /// the program answered as an ACP agent.
     pub shared_name: bool,
+    /// The modes in which it asks before a command that can reach the
+    /// engine: they hold a conversation with limits, which runs in the first
+    /// unless the person picked another of them (`limits.rs`). Empty: the
+    /// agent alone decides what it asks about.
+    pub asks_in: &'static [&'static str],
 }
 
 /// The variable that names an account's folder, by family.
@@ -167,6 +172,13 @@ pub fn account_family(table: &[Builtin], entry: &AgentEntry) -> Option<&'static 
     row.and_then(|r| r.account_family)
 }
 
+/// The modes that hold `entry` to a conversation's limits, when it is the
+/// built-in of a row in `table` that has some.
+pub fn asks_in(table: &[Builtin], entry: &AgentEntry) -> &'static [&'static str] {
+    let row = table.iter().find(|r| entry.builtin && r.key == entry.key);
+    row.map_or(&[], |r| r.asks_in)
+}
+
 /// Whether `entry` is a person's own entry in place of a built-in that runs
 /// on an account family: its conversations may still say the built-in's
 /// account is in use.
@@ -227,6 +239,9 @@ pub const BUILTINS: &[Builtin] = &[
         protocol: 2,
         moves_sessions: true,
         account_family: Some(CODEX_FAMILY),
+        // Its sandbox has no network there, so a command outside it is a
+        // request; in `agent`, Codex reviews that itself.
+        asks_in: &["workspace-write", "read-only"],
         ..row("codex", "Codex", "codex-acp", &[])
     },
     row("copilot", "GitHub Copilot", "copilot", &["--acp"]),
@@ -307,6 +322,7 @@ const fn row(
         account_family: None,
         env: &[],
         shared_name: false,
+        asks_in: &[],
     }
 }
 
@@ -625,6 +641,7 @@ mod tests {
             account_family: None,
             env: &[],
             shared_name: false,
+            asks_in: &[],
         },
         Builtin {
             key: "k2",
@@ -638,6 +655,7 @@ mod tests {
             account_family: None,
             env: &[],
             shared_name: false,
+            asks_in: &[],
         },
     ];
 
@@ -761,6 +779,7 @@ mod tests {
                     account_family: row.account_family,
                     env: &[],
                     shared_name: false,
+                    asks_in: row.asks_in,
                 }
             );
         }
@@ -888,6 +907,7 @@ mod tests {
                     account_family: None,
                     env: &[],
                     shared_name: false,
+                    asks_in: &[],
                 })
                 .collect()
         };
