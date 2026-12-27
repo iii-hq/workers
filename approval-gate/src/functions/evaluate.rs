@@ -65,6 +65,7 @@ pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateRespons
         namespace: req.namespace.as_deref(),
         implicit_namespace: req.implicit_namespace.as_deref(),
         arguments: &arguments,
+        limited: req.limited,
     };
     // Only a caller that names the arguments can vouch for them.
     let asker = if req.exact && req.arguments.is_some() {
@@ -255,6 +256,7 @@ mod tests {
             implicit_namespace: None,
             arguments: None,
             exact: false,
+            limited: false,
         }
     }
 
@@ -421,6 +423,7 @@ mod tests {
                 implicit_namespace: None,
                 arguments: None,
                 exact: false,
+                limited: false,
             };
             assert!(handle(&stack.deps, bad_session).await.is_err());
         })

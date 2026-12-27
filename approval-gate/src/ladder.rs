@@ -35,7 +35,10 @@
 //!      list not valid as a whole runs only its deny lines
 //!   8. no rule matched: the configured policy function decides
 //!      (allow / deny / needs_approval → hold; unparseable → hold;
-//!      failure or timeout → deny, `gate_unavailable`); without one → hold.
+//!      failure or timeout → deny, `gate_unavailable`); without one → hold,
+//!      or allow when `rules` is valid as a whole, the person said that the
+//!      session's own limits do the asking (`approval::let-through`), and the
+//!      harness says that it has some.
 //!      For `approval::evaluate` a policy `allow` is a hold: a probe's
 //!      arguments are not the call's, which the policy may judge
 //!
@@ -61,6 +64,9 @@ pub struct CallView<'a> {
     pub namespace: Option<&'a str>,
     pub implicit_namespace: Option<&'a str>,
     pub arguments: &'a Value,
+    /// The session has limits of its own: the harness judges the call after
+    /// the gate.
+    pub limited: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -206,6 +212,7 @@ pub async fn decide(
             matched_constraint,
         }),
         Decision::NeedsApproval => match policy {
+            None if rules_valid && call.limited && settings.limits_ask => Outcome::Allow,
             None => Outcome::Hold(HoldCause::NoRule),
             Some(_) if !rules_valid => Outcome::Hold(HoldCause::NoRule),
             Some(policy_cfg) => ask_policy(policy_cfg, call, policy_client, asker, false).await,
@@ -601,6 +608,7 @@ pub(crate) mod tests {
             namespace,
             implicit_namespace: namespace,
             arguments: &args,
+            limited: false,
         };
         decide(cfg, s, &call, p, Asker::Gate).await
     }
@@ -999,6 +1007,7 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &args,
+            limited: false,
         };
         let out = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -1091,6 +1100,7 @@ pub(crate) mod tests {
             namespace: Some("laptop"),
             implicit_namespace: Some("laptop"),
             arguments: &args,
+            limited: false,
         };
         decide(cfg, s, &call, p, asker).await
     }
@@ -1230,6 +1240,7 @@ pub(crate) mod tests {
             namespace: Some("laptop"),
             implicit_namespace: Some("laptop"),
             arguments: &args,
+            limited: false,
         };
         let manual = settings(PermissionMode::Manual, &[]);
         let started = tokio::time::Instant::now();
@@ -1256,6 +1267,7 @@ pub(crate) mod tests {
             namespace: Some("laptop"),
             implicit_namespace: Some("laptop"),
             arguments: &args,
+            limited: false,
         };
         for reply in [
             json!({ "decision": "allow" }),
@@ -1621,6 +1633,7 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &json!({}),
+            limited: false,
         };
         assert!(matches!(
             decide(&cfg, &settings, &call, &p, Asker::Probe).await,
@@ -1647,6 +1660,7 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &probe_args,
+            limited: false,
         };
         let mut on_arguments = config(
             vec![
@@ -1703,6 +1717,7 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &args,
+            limited: false,
         };
         let allow = FakePolicy::replying(json!({ "decision": "allow" }));
         assert_eq!(
@@ -1772,6 +1787,7 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &args,
+            limited: false,
         };
         decide(cfg, s, &call, p, asker).await
     }
@@ -1859,5 +1875,112 @@ pub(crate) mod tests {
             spawn_with(&allowed, &full, foreign(), &denies, Asker::Gate).await,
             Outcome::Hold(HoldCause::ForeignSpawn)
         );
+    }
+
+    fn limits_asking(mode: PermissionMode) -> ApprovalSettings {
+        ApprovalSettings {
+            limits_ask: true,
+            ..settings(mode, &[])
+        }
+    }
+
+    /// `function_id` called in a session with limits.
+    async fn in_limits(
+        cfg: &WorkerConfig,
+        s: &ApprovalSettings,
+        function_id: &str,
+        args: &Value,
+        p: &FakePolicy,
+    ) -> Outcome {
+        let call = CallView {
+            session_id: "s_1",
+            function_id,
+            namespace: Some("laptop"),
+            implicit_namespace: Some("default"),
+            arguments: args,
+            limited: true,
+        };
+        decide(cfg, s, &call, p, Asker::Gate).await
+    }
+
+    /// Two have to say it: the person, once, and the harness, of every call.
+    #[tokio::test]
+    async fn only_the_limits_ask_where_the_person_said_so_and_there_are_some() {
+        let p = FakePolicy::failing("nobody asks it");
+        let (cfg, args) = (config(vec![], None), json!({}));
+        let held = Outcome::Hold(HoldCause::NoRule);
+        for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+            let said = limits_asking(mode);
+            let outcome = in_limits(&cfg, &said, "home::look", &args, &p).await;
+            assert_eq!(outcome, Outcome::Allow);
+            assert_eq!(run(&cfg, &said, "home::look", &p).await, held);
+            let unsaid = settings(mode, &[]);
+            let outcome = in_limits(&cfg, &unsaid, "home::look", &args, &p).await;
+            assert_eq!(outcome, held);
+        }
+    }
+
+    /// What the policy says of a function `always_judge` lists stands over the
+    /// limits too. One it lists nothing of goes by them, also with a policy
+    /// that is asked about nothing else.
+    #[tokio::test]
+    async fn the_judged_question_comes_before_the_limits() {
+        let cfg = judging_only(vec![]);
+        let args = json!({ "url": "https://example.com" });
+        for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+            let s = limits_asking(mode);
+            for (p, asked) in [(asking(), true), (denying(), true), (allowing(), false)] {
+                let outcome = in_limits(&cfg, &s, "web::fetch", &args, &p).await;
+                assert_eq!(outcome != Outcome::Allow, asked, "{mode:?} {outcome:?}");
+            }
+            let silent = FakePolicy::failing("timed out");
+            let outcome = in_limits(&cfg, &s, "web::fetch", &args, &silent).await;
+            assert!(matches!(outcome, Outcome::Hold(HoldCause::Unjudged { .. })));
+            let outcome = in_limits(&cfg, &s, "home::look", &args, &silent).await;
+            assert_eq!(outcome, Outcome::Allow, "not listed");
+        }
+    }
+
+    /// Prevents: a `never`, an `always_ask` or a rule of the operator's lifted
+    /// by what the person said of the limits.
+    #[tokio::test]
+    async fn what_the_deployment_decides_stands_over_the_limits() {
+        let args: Value = serde_json::from_str(ARGS).unwrap();
+        let deny = json!({ "function": "home::look", "action": "deny" });
+        let unreadable = json!({ "function": "x", "action": "maybe" });
+        let asks = json!({ "decision": "needs_approval", "reason": "ask" });
+        let floor = |never: &[&str], always_ask: &[&str]| WorkerConfig {
+            rules: vec![],
+            policy: None,
+            ..floored(never, always_ask)
+        };
+        for (cfg, what) in [
+            (floor(&["home::*"], &[]), "never"),
+            (floor(&[], &["home::look"]), "always_ask"),
+            (config(vec![deny], None), "a deny rule"),
+            (config(vec![unreadable], None), "rules nobody can read"),
+            (config(vec![], Some("p::check")), "the policy asks"),
+        ] {
+            let p = FakePolicy::replying(asks.clone());
+            for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+                let s = limits_asking(mode);
+                let outcome = in_limits(&cfg, &s, "home::look", &args, &p).await;
+                assert_ne!(outcome, Outcome::Allow, "{what}");
+            }
+        }
+        // Nor what is the person's alone, a configuration write while there
+        // is a floor, or a sub-agent in another harness.
+        let p = FakePolicy::failing("nobody asks it");
+        let foreign = json!({ "task": "x", "harness": "claude-code" });
+        let s = limits_asking(PermissionMode::Manual);
+        for (id, args) in [
+            ("approval::set-mode", &args),
+            ("configuration::set", &args),
+            (decision::SPAWN_ID, &foreign),
+        ] {
+            let cfg = floor(&["x::y"], &[]);
+            let outcome = in_limits(&cfg, &s, id, args, &p).await;
+            assert_ne!(outcome, Outcome::Allow, "{id}");
+        }
     }
 }
