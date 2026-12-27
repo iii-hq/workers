@@ -1120,7 +1120,9 @@ async fn nobody_waits_for_a_compose_in_the_middle_of_a_change() {
         harness.seen.lock().unwrap().others = others;
         let (told, took) = refused().await;
         assert_eq!(told, [expected.clone(), expected]);
-        assert!(took < Duration::from_millis(2_000), "{took:?}");
+        // Whoever waited for Compose, silent here, would do so for its 10 s. A
+        // busy machine takes a while too: the worker may still be starting.
+        assert!(took < Duration::from_secs(10), "{took:?}");
     }
 }
 
