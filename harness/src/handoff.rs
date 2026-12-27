@@ -113,11 +113,15 @@ fn cut(text: &str, max: usize) -> String {
     let head = text.floor_char_boundary(max * 6 / 10);
     let tail = text.ceil_char_boundary(text.len() - (max - max * 6 / 10));
     format!(
-        "{}\n[{} bytes omitted]\n{}",
+        "{}{}{}",
         &text[..head],
-        tail - head,
+        cut_note(tail - head),
         &text[tail..]
     )
+}
+
+fn cut_note(bytes: usize) -> String {
+    format!("\n[{bytes} bytes omitted]\n")
 }
 
 /// `text` up to `INPUT_CAP` bytes, cut on a character boundary, then `…`.
@@ -138,9 +142,29 @@ pub(crate) struct Frame<'a> {
     /// Over budget, keep the items up to the person's first message before
     /// the newest ones, and cap every text at a quarter of it. Without it
     /// the budget goes to the newest items, whole; the first that no longer
-    /// fits is cut to the room left, and counts as omitted.
+    /// fits is cut to the room left, and counts as omitted. The frame itself
+    /// is then within the budget too.
     pub keep_head: bool,
 }
+
+impl Frame<'_> {
+    fn around(&self, body: &str, line: Option<&str>) -> String {
+        let Frame { intro, tag, .. } = self;
+        let block = format!("{intro}\n<{tag}>\n{body}\n</{tag}>");
+        match line {
+            Some(line) => format!("{block}\n{line}"),
+            None => block,
+        }
+    }
+}
+
+/// The line that says what is missing: `what` happened to `count` items.
+fn omission(what: &str, count: usize, from: &str, to: &str) -> String {
+    format!("Items {what} for size: {count} (entries {from} to {to}).")
+}
+
+const LEFT_OUT: &str = "left out";
+const LEFT_OUT_OR_CUT: &str = "left out or cut";
 
 const HANDOFF_FRAME: Frame<'static> = Frame {
     intro: FRAMING,
@@ -204,6 +228,17 @@ pub(crate) fn render_framed(
     if items.is_empty() {
         return None;
     }
+    let heading = frame.heading.map(|heading| escape_tags(heading, frame.tag));
+    let budget = if frame.keep_head {
+        budget
+    } else {
+        // The longest the line can get, so that what is left is for the items.
+        let ids = items.iter().map(|item| item.entry_id.as_str());
+        let id = ids.max_by_key(|id| id.len()).unwrap_or_default();
+        let line = omission(LEFT_OUT_OR_CUT, items.len(), id, id);
+        let around = frame.around(heading.as_deref().unwrap_or_default(), Some(&line));
+        budget.saturating_sub(around.len())
+    };
     let cost = |item: &Item| item.text.len() + 2;
     // The head (up to the person's first message) is kept whole or not at all.
     let head = items
@@ -225,7 +260,8 @@ pub(crate) fn render_framed(
                 let room = (budget - total).saturating_sub(2);
                 shortened = !frame.keep_head && (tail == count || room >= LEAST_CUT);
                 if shortened {
-                    item.text = cut(&item.text, room);
+                    let note = cut_note(item.text.len()).len();
+                    item.text = cut(&item.text, room.saturating_sub(note));
                     tail -= 1;
                 }
                 break;
@@ -244,18 +280,9 @@ pub(crate) fn render_framed(
             to_entry_id: to.entry_id.clone(),
         });
     let line = omitted.as_ref().map(|o| {
-        let what = if shortened {
-            "left out or cut"
-        } else {
-            "left out"
-        };
-        format!(
-            "Items {what} for size: {} (entries {} to {}).",
-            o.count, o.from_entry_id, o.to_entry_id
-        )
+        let what = if shortened { LEFT_OUT_OR_CUT } else { LEFT_OUT };
+        omission(what, o.count, &o.from_entry_id, &o.to_entry_id)
     });
-    let Frame { intro, tag, .. } = frame;
-    let heading = frame.heading.map(|heading| escape_tags(heading, tag));
     let kept: Vec<&str> = heading
         .as_deref()
         .into_iter()
@@ -263,14 +290,9 @@ pub(crate) fn render_framed(
         .chain(items[tail..].iter().map(|item| item.text.as_str()))
         .collect();
     let text = if kept.is_empty() {
-        format!("{intro}\n{}", line.unwrap_or_default())
+        format!("{}\n{}", frame.intro, line.unwrap_or_default())
     } else {
-        let body = kept.join("\n\n");
-        let block = format!("{intro}\n<{tag}>\n{body}\n</{tag}>");
-        match line {
-            Some(line) => format!("{block}\n{line}"),
-            None => block,
-        }
+        frame.around(&kept.join("\n\n"), line.as_deref())
     };
     Some(Handoff { text, omitted })
 }

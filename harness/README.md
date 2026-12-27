@@ -2758,17 +2758,28 @@ harness its worker gets it ready (`capabilities.fork`,
 no side chat marks, no budget and no name along: its title is the original's with
 "(fork)" behind it. What a running turn wrote, the queue, the draft, open
 questions and approvals, "always" grants, observers and auto-fixed pull requests
-stay with the original. Where a question card waits, the copy ends before it. A
-copy that could not be made ready is deleted. The same `idempotency_key` for the
-same chat answers the copy made the first time.
+stay with the original. Where a question card waits, the copy ends before it.
+
+A message sent into the copy waits until it is ready. A copy that could not be
+made ready, or whose `idempotency_key` could not be stored, is deleted. If that
+fails too, or the harness stops before the copy is ready, it takes no message,
+and its deletion is tried at the harness's next start, or when a person deletes
+it or the chat it hangs on. That needs a session-manager whose `session::fork`
+takes a `new_session_id`; with an older one the fork is refused before anything
+is copied. Side chats still open with an older one, with a gap: until it has
+answered, nothing holds a message to the copy back, and a copy it makes after the
+harness stopped or gave up waiting stays.
+
+The same `idempotency_key` for the same chat answers the copy made the first
+time.
 
 Refusals: `nothing_to_fork` (no finished reply), `still_answering` (the reply
 belongs to the running turn), `question_waits` (a question before it does),
 `cannot_fork` (a read-only transcript, a side chat about one decision or one
 that consults a conversation in another harness, an entry
-that is no reply, or a `draft` for a session-manager whose `session::fork` takes
-none), `unsupported_by_harness`, `harness_unavailable`,
-`not_found`.
+that is no reply, a chat that moved to another harness in that moment, or a
+session-manager whose `session::fork` takes no `new_session_id`),
+`unsupported_by_harness`, `harness_unavailable`, `not_found`.
 `session::fork` alone copies the messages and all metadata, a sub-agent's link to
 its parent among it.
 
@@ -2784,17 +2795,18 @@ The source gets one `model_notice` entry: `{ kind: "fork-merged", text, fork:
 { session_id, title }, through_entry_id, messages, omitted, timestamp }`. Its
 next turn's model reads `text`, as it does every model notice; no turn starts.
 The text is rendered as `harness::handoff::render` renders it, within
-`handoff_budget_bytes` and never over 32,000 bytes, between `<merged_fork>`
-tags that nothing in the fork, its title included, can close or open. Unlike a
-hand-off it takes the newest items first and their texts whole (results keep
-their cap). The first item that no longer fits is cut to the room left, those
-before it are left out, and `omitted` counts both; no later merge brings them.
+`handoff_budget_bytes` (a value under 4,000 counts as 4,000) and never over
+32,000 bytes, its frame included, between `<merged_fork>` tags that nothing in
+the fork, its title included, can close or open. Unlike a hand-off it takes the
+newest items first and their texts whole (results keep their cap). The first
+item that no longer fits is cut to the room left, those before it are left out,
+and `omitted` counts both; no later merge brings them.
 
 Only what the fork added is taken: what follows its `fork_point.entry_id`
 (session-manager), or `through_entry_id` of the last merge on the source's
 path. When the fork went back past that entry, what its path still shares with
 the one that was merged is left out. A fork made before session-manager kept
-the point is cut by time: a fork's copied messages are older than the fork.
+the point is refused.
 What lands later for something already merged, such as the result of a
 sub-agent that outlived its turn, no later merge brings.
 
@@ -2806,6 +2818,8 @@ sub-agent that outlived its turn, no later merge brings.
 - `nothing_to_merge`, `nothing_new`: the fork added nothing since it was
   forked, or since the last merge.
 - `not_a_fork`, `side_chat` (its summary goes back instead), `fork_deleted`.
+- `start_unknown`: the fork has no `fork_point`, so nobody can say what is new
+  in it.
 - `source_deleted`, `source_archived`, `source_read_only`.
 - `answers_unreadable`: the fork added a question card and the answers can't be
   read right now. Merged without its answer the card would stay so, as the next

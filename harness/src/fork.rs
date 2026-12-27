@@ -23,7 +23,7 @@ use crate::ask_store::AskState;
 use crate::clients::session::{MetaPatch, SessionClient, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::harnesses::{Route, resolve_route};
+use crate::functions::harnesses::{III, Route, resolve_route};
 use crate::functions::send::is_read_only;
 use crate::side_chat::{self, Base};
 use crate::titles;
@@ -120,10 +120,12 @@ pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, Harne
             "session_id must not be empty".into(),
         ));
     }
+    side_chat::until_ready(deps, from).await?;
     let given = |value: Option<String>| value.filter(|value| !value.trim().is_empty());
     let session = deps.session().await;
     let timeout = deps.cfg().await.session_timeout_ms;
-    let key = given(req.idempotency_key).map(|key| format!("fork:{from}:{key}"));
+    // Both may hold any character: with the length, no two pairs are one key.
+    let key = given(req.idempotency_key).map(|key| format!("fork:{}:{from}:{key}", from.len()));
     // Two calls with one key at once: the second waits and gets the first's.
     // Not the chat's own lock, which a running turn holds.
     let _one_at_a_time = match &key {
@@ -180,33 +182,49 @@ pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, Harne
     let (base, end) = cut(deps, &session, from, wanted.as_deref()).await?;
     let provisional = named.is_none();
     let title = named.unwrap_or_else(|| title_of_copy(&original.title));
-    let (copy, _) = side_chat::copy_session(deps, from, &end, &title, draft.as_deref()).await?;
     let base = base.as_ref();
-    // Whoever opened the copy already and sends in it waits until it is ready.
-    let _until_ready = deps.locks.guard(&copy).await;
-    let meta = match ready(deps, &session, &original, base, &copy, &end, provisional).await {
-        Ok(meta) => meta,
+    let harness = base.map_or(III, Base::harness);
+    if !deps
+        .engine()
+        .await
+        .takes("session::fork", "new_session_id")
+        .await?
+    {
+        // Nothing would hold back what is sent into the copy as it shows up.
+        return Err(refused(
+            "cannot_fork",
+            "This session-manager is too old to fork a chat. Update it.",
+            from,
+        ));
+    }
+    let (copy, _, _unready) =
+        side_chat::copy_session(deps, from, harness, &end, &title, draft.as_deref()).await?;
+    let made = async {
+        let meta = ready(deps, &session, &original, base, &copy, &end, provisional).await?;
+        // A copy its key doesn't lead to would be made twice.
+        if let Some(key) = &key {
+            let made = IdemRecord {
+                session_id: copy.clone(),
+                turn_id: String::new(),
+                entry_id: end.clone(),
+                ts: AgentMessage::now_ms(),
+                person: false,
+            };
+            crate::state::put_idem(&deps.iii, key, &made, timeout).await?;
+        }
+        crate::functions::delete_session_tree::release(deps, &copy).await?;
+        Ok::<_, HarnessError>(meta)
+    };
+    match made.await {
+        Ok(meta) => Ok(ForkResponse {
+            session_id: copy,
+            meta,
+        }),
         Err(error) => {
             side_chat::discard_untagged(deps, &session, &copy).await;
-            return Err(error);
-        }
-    };
-    if let Some(key) = &key {
-        let made = IdemRecord {
-            session_id: copy.clone(),
-            turn_id: String::new(),
-            entry_id: end,
-            ts: AgentMessage::now_ms(),
-            person: false,
-        };
-        if let Err(error) = crate::state::put_idem(&deps.iii, key, &made, timeout).await {
-            tracing::warn!(session_id = from, %error, "could not note a fork's key; asked again with it, a second copy is made");
+            Err(error)
         }
     }
-    Ok(ForkResponse {
-        session_id: copy,
-        meta,
-    })
 }
 
 /// Whether the turn `running` wrote `entry_id`: iii's and acp-client's entries
