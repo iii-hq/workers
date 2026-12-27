@@ -48,6 +48,12 @@ describe('settings in the palette', () => {
     expect(open.mock.lastCall?.[0]).toHaveLength(2)
   })
 
+  it('are rows, not the headings above them', () => {
+    expect(find('providers')).not.toContain('Providers')
+    expect(find('setup')).not.toContain('Setup')
+    expect(find('appearance')).toContain('Interface theme')
+  })
+
   it('have one id each', () => {
     const ids = settingEntries(
       generalSearchFields(true, {

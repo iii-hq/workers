@@ -3,11 +3,16 @@ import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general
 import type { SettingsSearchField } from '@/pages/Configuration/lib/settings-search'
 import type { PaletteEntry } from './sources'
 
+/** A section's bare heading sets nothing, and setup is an action already:
+ *  either would stand above what "provider" or "setup" is typed for. */
+const isRow = ({ key, trail, description }: SettingsSearchField) =>
+  key !== 'setup' && (trail.length > 0 || description !== undefined)
+
 /** The rows of Settings › General; choosing one scrolls to it and marks it. */
 export function settingEntries(
   fields: readonly SettingsSearchField[],
 ): PaletteEntry[] {
-  return fields.map((field) => ({
+  return fields.filter(isRow).map((field) => ({
     id: `setting:${field.key}`,
     kind: 'setting',
     title: field.label,

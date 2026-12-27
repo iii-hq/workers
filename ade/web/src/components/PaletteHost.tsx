@@ -450,7 +450,7 @@ export function PaletteHost({
         kind: 'action',
         title: 'Open settings',
         detail: 'ADE and worker settings',
-        keywords: ['configuration', 'preferences', 'options'],
+        keywords: ['settings', 'configuration', 'preferences', 'options'],
         shortcut: bindingsFor('app.settings', platform)[0],
         icon: Settings,
         run: onOpenSettings,
