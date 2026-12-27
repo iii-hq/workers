@@ -5,17 +5,21 @@
 //! That is a private format with no promise, so a step only ever adds to what
 //! the agent said: a database that is missing, locked, not where it is looked
 //! for or of another shape changes nothing. It is opened read-only, for a
-//! moment, before and after a prompt. The step types and where each thing
+//! moment, before and after a prompt, and while an answer that is there has
+//! not ended its prompt. The step types and where each thing
 //! stands are T3 Code's (`AntigravityTurnOutcome.ts`).
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tokio::time::timeout;
+use serde_json::Value;
+use tokio::time::{Instant, timeout};
 
 use crate::config::AgentEntry;
+use crate::habits;
 use crate::quota;
 use crate::report::Failure;
+use crate::rpc::Inbound;
 
 use files::{Identity, Places};
 
@@ -32,10 +36,14 @@ pub(crate) struct Watch {
     /// None when the steps could not be read then: nobody can tell later which
     /// ones are this prompt's.
     before: Option<Before>,
+    /// How long after a reply its prompt may stay open before a look.
+    grace: Duration,
+    /// When to look whether the prompt is over: set by the end of a reply.
+    look_at: Option<Instant>,
 }
 
 impl Watch {
-    pub(crate) async fn begin(entry: &AgentEntry, session: &str) -> Watch {
+    pub(crate) async fn begin(entry: &AgentEntry, session: &str, grace: Duration) -> Watch {
         let before = match Places::of(entry, session) {
             Some(places) => read(move || Before::now(places)).await,
             None => None,
@@ -43,20 +51,75 @@ impl Watch {
         Watch {
             agent: entry.name.clone(),
             before,
+            grace,
+            look_at: None,
         }
     }
 
-    /// The words and the report of a prompt that failed, from the reason it
-    /// `stop`ped for. `agy` refuses a prompt only when the quota is used up.
-    pub(crate) async fn failure(&self, stop: Option<&str>) -> Option<(String, Failure)> {
-        if stop != Some("refusal") {
+    /// When [`Watch::finished`] is due, if it is.
+    pub(crate) fn look_at(&self) -> Option<Instant> {
+        self.look_at
+    }
+
+    /// What the agent sent while the prompt of `session` is open. A
+    /// `usage_update` ends each reply of the model's; work after it, a request
+    /// or a word from a sub-agent says that the turn goes on.
+    pub(crate) fn heard(&mut self, message: &Inbound, session: &str) {
+        let params = match message {
+            Inbound::Notification { method, params } if method == "session/update" => params,
+            Inbound::Request { .. } => {
+                self.look_at = None;
+                return;
+            }
+            _ => return,
+        };
+        let own = params["sessionId"] == session;
+        let kind = params["update"]["sessionUpdate"].as_str();
+        if own && kind == Some("usage_update") {
+            self.look_at = Some(Instant::now() + self.grace);
+        } else if !own || habits::begun(message, session) {
+            self.look_at = None;
+        }
+    }
+
+    /// True only when the steps show the whole answer and nothing at work.
+    /// Else the next look is as far off again.
+    pub(crate) async fn finished(&mut self) -> bool {
+        self.look_at = Some(Instant::now() + self.grace);
+        let Some(before) = self.before.clone() else {
+            self.look_at = None;
+            return false;
+        };
+        read(move || before.finished()).await == Some(true)
+    }
+
+    /// The words and the report of a prompt that failed, from the `answer` it
+    /// got. `agy` refuses a prompt only when the quota is used up, and ends one
+    /// whose request failed like any other, with an error as its last step.
+    pub(crate) async fn failure(&self, answer: &Value) -> Option<(String, Option<Failure>)> {
+        let stop = answer["stopReason"].as_str();
+        let refused = stop == Some("refusal");
+        if !refused && stop != Some("end_turn") {
             return None;
         }
         let error = self.last_error().await;
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let now_ms = now.map_or(0, |now| now.as_millis() as u64);
-        let resets = error.and_then(|text| errors::reset(&text, now_ms));
-        Some(quota::used_up(&self.agent, resets))
+        let resets = match error {
+            Some(text) if refused || errors::is_limit(&text, now_ms) => {
+                errors::reset(&text, now_ms)
+            }
+            Some(text) => {
+                let says = errors::sentence(&text).map(|says| format!(": {says}"));
+                let says = says.unwrap_or_else(|| ".".into());
+                let words = format!("{} stopped because of an error{says}", self.agent);
+                return Some((words, None));
+            }
+            None if refused => None,
+            None => return None,
+        };
+        let (words, failure) = quota::used_up(&self.agent, resets);
+        Some((words, Some(failure)))
     }
 
     /// The error the prompt ended with, when there is one to tell by.
@@ -92,12 +155,20 @@ impl Before {
     }
 
     fn last_error(&self) -> Option<String> {
+        steps::last_error(&self.file()?, self.step).ok()?
+    }
+
+    fn finished(&self) -> Option<bool> {
+        let file = self.file()?;
+        let done = steps::finished(&file, self.step).ok()?;
+        Some(done && !files::has_others(&file))
+    }
+
+    /// The database, when its steps follow on the ones from before.
+    fn file(&self) -> Option<PathBuf> {
         let now = self.places.find().ok()??;
-        // Another file's steps don't follow on the ones from before.
-        if self.file.as_ref().is_some_and(|before| *before != now) {
-            return None;
-        }
-        steps::last_error(&now.0, self.step).ok()?
+        let same = self.file.as_ref().is_none_or(|before| *before == now);
+        same.then_some(now.0)
     }
 }
 
@@ -139,9 +210,14 @@ mod tests {
         file
     }
 
-    fn resets(failure: Option<(String, Failure)>) -> Option<u64> {
+    fn refusal() -> Value {
+        json!({"stopReason": "refusal"})
+    }
+
+    fn resets(failure: Option<(String, Option<Failure>)>) -> Option<u64> {
         let (words, failure) = failure.expect("the limit");
         assert!(words.starts_with("Antigravity's usage limit is reached."));
+        let failure = failure.expect("its report");
         assert_eq!(failure.code, quota::USAGE_LIMIT_CODE);
         failure.details.unwrap().resets_at_ms
     }
@@ -151,18 +227,18 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let entry = agent(home.path(), &["acp"]);
         // The first prompt makes the database.
-        let watch = Watch::begin(&entry, SESSION).await;
+        let watch = Watch::begin(&entry, SESSION, READ).await;
         write(home.path(), "antigravity-cli", &[(14, b"hi"), (17, QUOTA)]);
-        assert_eq!(resets(watch.failure(Some("refusal")).await), Some(RESET));
-        for other in [Some("end_turn"), Some("cancelled"), None] {
-            assert_eq!(watch.failure(other).await, None);
+        assert_eq!(resets(watch.failure(&refusal()).await), Some(RESET));
+        for other in ["cancelled", "max_tokens"] {
+            assert_eq!(watch.failure(&json!({"stopReason": other})).await, None);
         }
         // That error is of the message before.
-        let watch = Watch::begin(&entry, SESSION).await;
-        assert_eq!(resets(watch.failure(Some("refusal")).await), None);
+        let watch = Watch::begin(&entry, SESSION, READ).await;
+        assert_eq!(resets(watch.failure(&refusal()).await), None);
         // What the model wrote is no error, whatever it says.
         write(home.path(), "antigravity-cli", &[(14, b"hi"), (15, QUOTA)]);
-        assert_eq!(resets(watch.failure(Some("refusal")).await), None);
+        assert_eq!(resets(watch.failure(&refusal()).await), None);
     }
 
     #[tokio::test]
@@ -171,35 +247,35 @@ mod tests {
         // None at all.
         let home = tempfile::tempdir().unwrap();
         let missing = home.path().join("missing");
-        let watch = Watch::begin(&agent(&missing, &["acp"]), SESSION).await;
-        assert_eq!(resets(watch.failure(Some("refusal")).await), None);
+        let watch = Watch::begin(&agent(&missing, &["acp"]), SESSION, READ).await;
+        assert_eq!(resets(watch.failure(&refusal()).await), None);
         // A name that is no file's.
         let entry = agent(home.path(), &["acp"]);
-        let watch = Watch::begin(&entry, "../other").await;
-        assert_eq!(resets(watch.failure(Some("refusal")).await), None);
+        let watch = Watch::begin(&entry, "../other", READ).await;
+        assert_eq!(resets(watch.failure(&refusal()).await), None);
         // Locked by a write.
-        let watch = Watch::begin(&entry, SESSION).await;
+        let watch = Watch::begin(&entry, SESSION, READ).await;
         let file = write(home.path(), "antigravity-cli", &limit);
         let writer = Connection::open(&file).unwrap();
         writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        assert_eq!(resets(watch.failure(Some("refusal")).await), None);
+        assert_eq!(resets(watch.failure(&refusal()).await), None);
         drop(writer);
-        assert_eq!(resets(watch.failure(Some("refusal")).await), Some(RESET));
+        assert_eq!(resets(watch.failure(&refusal()).await), Some(RESET));
         // Two of one session.
         write(home.path(), "antigravity-acp", &limit);
-        assert_eq!(resets(watch.failure(Some("refusal")).await), None);
+        assert_eq!(resets(watch.failure(&refusal()).await), None);
         // No database, and one with other tables.
         let home = tempfile::tempdir().unwrap();
         let entry = agent(home.path(), &["acp"]);
-        let watch = Watch::begin(&entry, SESSION).await;
+        let watch = Watch::begin(&entry, SESSION, READ).await;
         let file = write(home.path(), "antigravity-cli", &limit);
         std::fs::write(&file, "something else").unwrap();
-        assert_eq!(resets(watch.failure(Some("refusal")).await), None);
+        assert_eq!(resets(watch.failure(&refusal()).await), None);
         std::fs::remove_file(&file).unwrap();
         let database = Connection::open(&file).unwrap();
         database.execute("CREATE TABLE steps (a)", []).unwrap();
         drop(database);
-        assert_eq!(resets(watch.failure(Some("refusal")).await), None);
+        assert_eq!(resets(watch.failure(&refusal()).await), None);
     }
 
     #[cfg(unix)]
@@ -207,12 +283,43 @@ mod tests {
     async fn a_link_to_another_database_is_not_followed() {
         let (home, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let entry = agent(home.path(), &["acp"]);
-        let watch = Watch::begin(&entry, SESSION).await;
+        let watch = Watch::begin(&entry, SESSION, READ).await;
         write(other.path(), "antigravity-cli", &[(17, QUOTA)]);
         let link = |name: &str| {
             std::os::unix::fs::symlink(other.path().join(name), home.path().join(name)).unwrap();
         };
         link("antigravity-cli");
-        assert_eq!(resets(watch.failure(Some("refusal")).await), None);
+        assert_eq!(resets(watch.failure(&refusal()).await), None);
+    }
+
+    #[tokio::test]
+    async fn a_look_is_due_after_a_reply_and_not_while_work_goes_on() {
+        let home = tempfile::tempdir().unwrap();
+        let entry = agent(home.path(), &["acp"]);
+        let mut watch = Watch::begin(&entry, SESSION, READ).await;
+        let update = |session: &str, kind: &str| Inbound::Notification {
+            method: "session/update".into(),
+            params: json!({"sessionId": session, "update": {"sessionUpdate": kind}}),
+        };
+        let asks = Inbound::Request {
+            id: json!(1),
+            method: "session/request_permission".into(),
+            params: json!({"sessionId": SESSION}),
+        };
+        watch.heard(&update(SESSION, "agent_message_chunk"), SESSION);
+        assert_eq!(watch.look_at(), None);
+        for goes_on in [
+            update(SESSION, "agent_thought_chunk"),
+            update(SESSION, "tool_call"),
+            update("a-child", "usage_update"),
+            asks,
+        ] {
+            watch.heard(&update(SESSION, "usage_update"), SESSION);
+            // What says nothing about work changes nothing.
+            watch.heard(&update(SESSION, "session_info_update"), SESSION);
+            assert!(watch.look_at().is_some());
+            watch.heard(&goes_on, SESSION);
+            assert_eq!(watch.look_at(), None, "{goes_on:?}");
+        }
     }
 }

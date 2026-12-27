@@ -141,6 +141,8 @@ enum Ended {
     Closed,
     /// The agent sent nothing for the turn-idle timeout.
     Quiet,
+    /// Its answer is whole by the agent's own steps, its prompt still open.
+    Finished,
     Removed(String),
 }
 
@@ -1766,7 +1768,8 @@ impl Turn {
         }
         let live = slot.as_ref().expect("the turn's process is up");
         let session = live.acp_session_id.clone();
-        let watch = Habits::watch(&self.entry, &session).await;
+        let reply_check = self.timings().reply_check;
+        let mut watch = Habits::watch(&self.entry, &session, reply_check).await;
         let images = slot
             .as_ref()
             .is_some_and(|live| live.values.caps.prompt_image);
@@ -1859,9 +1862,15 @@ impl Turn {
             let kill = sleep_until(kill_at.unwrap_or_else(Instant::now));
             let release = sleep_until(cancel_at.unwrap_or_else(Instant::now));
             let quiet = sleep_until(last_inbound + silent_for);
+            // Never polled while it is unset.
+            let look_at = watch.as_ref().and_then(|watch| watch.look_at());
+            let look = sleep_until(look_at.unwrap_or_else(Instant::now));
             tokio::select! {
                 Some(message) = live.inbound.recv(), if preparing.is_none() => {
                     last_inbound = Instant::now();
+                    if let Some(watch) = &mut watch {
+                        watch.heard(&message, &acp_session_id);
+                    }
                     begun = begun || habits::begun(&message, &acp_session_id);
                     if begun && cancel_at.take().is_some() {
                         cancel();
@@ -2003,6 +2012,16 @@ impl Turn {
                     cancel_at = None;
                     cancel();
                 }
+                // The answer is there, and nothing of the turn is open but its prompt.
+                () = look, if look_at.is_some() && !v2 && kill_at.is_none() && preparing.is_none() && self.question.is_none() && self.waiting.is_empty() && !self.mapper.has_running() && !live.subagents.working() => {
+                    if let Some(watch) = &mut watch
+                        && watch.finished().await
+                        && live.inbound.is_empty()
+                        && !live.between.mapper().has_running()
+                    {
+                        break Ended::Finished;
+                    }
+                }
                 // A pending cancel has its own deadline; a card waits for
                 // the person, not the agent.
                 () = quiet, if kill_at.is_none() && self.question.is_none() && preparing.is_none() => break Ended::Quiet,
@@ -2048,6 +2067,7 @@ impl Turn {
         // While the process lives.
         self.withdraw_all().await;
         let idled = matches!(ended, Ended::Idle(_));
+        let finished = matches!(ended, Ended::Finished);
         let answer = match ended {
             Ended::Answer(Err(RpcError::Closed))
             | Ended::Idle(Err(RpcError::Closed))
@@ -2068,6 +2088,7 @@ impl Turn {
                 return Ok(StopReason::Aborted);
             }
             Ended::Answer(answer) | Ended::Idle(answer) => answer,
+            Ended::Finished => Ok(json!({"stopReason": "end_turn"})),
             Ended::Quiet => {
                 let params = json!({"sessionId": live.acp_session_id});
                 let _ = rpc.notify("session/cancel", params);
@@ -2150,17 +2171,23 @@ impl Turn {
             }
             return Ok(StopReason::Aborted);
         }
+        if finished {
+            // The next message's answer could be to the prompt still open.
+            self.stop_live(slot).await;
+        }
         let answer = answer.map_err(|error| {
             let sentence = Habits::of(&self.entry).missing_model(&error);
             sentence.map_or_else(|| error.into(), Failure::Other)
         })?;
-        let acp = answer.get("stopReason").and_then(Value::as_str);
-        if let Some(watch) = &watch
-            && let Some((words, failure)) = watch.failure(acp).await
+        // One found finished stays that, whatever the stop left behind.
+        if !finished
+            && let Some(watch) = &watch
+            && let Some((words, failure)) = watch.failure(&answer).await
         {
-            self.failure = Some(failure);
+            self.failure = failure;
             return Err(Failure::Other(words));
         }
+        let acp = answer.get("stopReason").and_then(Value::as_str);
         self.early_stop = early_stop_notice(acp);
         Ok(stop_reason(acp))
     }

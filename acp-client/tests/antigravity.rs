@@ -5,14 +5,22 @@
 mod support;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use acp_client::runtime::RunTimings;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use support::fake_agent::as_program;
 use support::{Started, boot, eventually, fast_run};
 
 const USER: i64 = 14;
+const PLANNER: i64 = 15;
+/// Any step of a tool.
+const TOOL: i64 = 8;
 const ERROR: i64 = 17;
+/// What a step's status says.
+const RUNNING: i64 = 2;
+const DONE: i64 = 3;
 const QUOTA: &[u8] = b"Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetTimeStamp:2099-11-09T01:05:00Z] reason:QUOTA_EXHAUSTED]]";
 
 /// The program `name` on a folder of its own, and what keeps both there.
@@ -78,7 +86,7 @@ async fn answered(name: &str, stop: &str, added: &[(i64, i64, &[u8])]) -> (Start
 
 #[tokio::test]
 async fn a_used_up_limit_reaches_the_harness_with_its_reset() {
-    let error = [(USER, 3, &b"hi"[..]), (ERROR, 3, QUOTA)];
+    let error = [(USER, DONE, &b"hi"[..]), (ERROR, DONE, QUOTA)];
     let (s, completed) = answered("agy", "refusal", &error).await;
     let words = "Antigravity's usage limit is reached. It resets on 2099-11-09 at 01:05 UTC.";
     assert_eq!(completed["status"], "failed", "{completed}");
@@ -105,9 +113,177 @@ async fn a_limit_whose_reset_nobody_knows_names_no_time() {
 
 #[tokio::test]
 async fn another_agents_refusal_stays_a_refusal() {
-    let error = [(USER, 3, &b"hi"[..]), (ERROR, 3, QUOTA)];
+    let error = [(USER, DONE, &b"hi"[..]), (ERROR, DONE, QUOTA)];
     let (s, completed) = answered("other", "refusal", &error).await;
     assert_eq!(completed["status"], "completed", "{completed}");
     assert!(completed.get("failure").is_none(), "{completed}");
     assert!(wrote(&s, "refused this request"));
+}
+
+#[tokio::test]
+async fn a_failed_request_fails_its_turn() {
+    let failed: &[u8] = b"Error 502, Message: Bad Gateway, Status: 502 Bad Gateway, Details: []";
+    let error = [(USER, DONE, &b"hi"[..]), (ERROR, DONE, failed)];
+    let (s, completed) = answered("agy", "end_turn", &error).await;
+    let words = "Antigravity stopped because of an error: Bad Gateway";
+    assert_eq!(completed["status"], "failed", "{completed}");
+    assert_eq!(completed["reason"], words);
+    assert!(completed.get("failure").is_none(), "{completed}");
+    assert!(wrote(&s, words));
+
+    let limit = [(USER, DONE, &b"hi"[..]), (ERROR, DONE, QUOTA)];
+    let (_s, completed) = answered("agy", "end_turn", &limit).await;
+    assert_eq!(completed["failure"]["code"], "llm.usage_limit");
+
+    // An error it got over, and another agent.
+    let over = [error[0], error[1], (PLANNER, DONE, &b"done"[..])];
+    for (name, steps) in [("agy", &over[..]), ("other", &error[..])] {
+        let (_s, completed) = answered(name, "end_turn", steps).await;
+        assert_eq!(completed["status"], "completed", "{name}: {completed}");
+    }
+}
+
+/// A protobuf field of bytes, up to 127 of them.
+fn field(key: &[u8], value: &[u8]) -> Vec<u8> {
+    let mut out = key.to_vec();
+    out.push(value.len() as u8);
+    out.extend(value);
+    out
+}
+
+/// A planner's step: the response (field 20) with a text (1) and, when
+/// `calls`, a tool call (7).
+fn reply(text: &str, calls: bool) -> Vec<u8> {
+    let mut parts = field(&[0x0a], text.as_bytes());
+    if calls {
+        parts.extend(field(&[0x3a], b"call"));
+    }
+    field(&[0xa2, 0x01], &parts)
+}
+
+fn msg(text: &str) -> Value {
+    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+}
+
+/// What ends each reply of Antigravity's.
+fn usage() -> Value {
+    json!({"sessionUpdate": "usage_update", "used": 10, "size": 100})
+}
+
+/// A turn whose prompt stays open after `updates`. `keep` writes what the
+/// agent keeps of it once the prompt is there; `idle_ms` of silence fails it.
+async fn left_open(
+    name: &str,
+    updates: &[Value],
+    idle_ms: u64,
+    keep: impl FnOnce(&Path),
+) -> (Started, Value) {
+    let (_dir, home, entry) = program(name);
+    let run = RunTimings {
+        reply_check: Duration::from_millis(100),
+        turn_idle: Some(Duration::from_millis(idle_ms)),
+        ..fast_run()
+    };
+    let script = json!({"prompts": [{"updates": updates, "then": "stall"}]});
+    let s = boot(script, entry, run).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the turn prompts", || async {
+        logged(&s, "session/prompt") == 1
+    })
+    .await;
+    keep(home.path());
+    let completed = s.completed("s1", "t1").await;
+    (s, completed)
+}
+
+#[tokio::test]
+async fn a_whole_answer_ends_a_turn_whose_prompt_stays_open() {
+    let done = reply("All done.", false);
+    let whole = [(USER, DONE, &b"hi"[..]), (PLANNER, DONE, &done[..])];
+    let updates = [msg("All done."), usage()];
+    let (s, completed) = left_open("agy", &updates, 60_000, |home| steps(home, &whole)).await;
+    assert_eq!(completed["status"], "completed", "{completed}");
+    assert!(wrote(&s, "All done."));
+    assert_eq!(logged(&s, "session/cancel"), 0);
+    // The next message goes to a new process.
+    assert_eq!(s.manager.list().await.agents[0].live_sessions, 0);
+}
+
+type Step<'a> = (i64, i64, &'a [u8]);
+
+/// Each differs in one thing from the turn above.
+#[tokio::test]
+async fn a_turn_goes_on_while_anything_speaks_against_its_end() {
+    let done = reply("All done.", false);
+    let (calls, blank) = (reply("I will look.", true), reply(" ", false));
+    let asked: Step = (USER, DONE, b"hi");
+    let whole: Step = (PLANNER, DONE, &done);
+    let calls: Step = (PLANNER, DONE, &calls);
+    let blank: Step = (PLANNER, DONE, &blank);
+    let half: Step = (PLANNER, RUNNING, &done);
+    let at_work: Step = (TOOL, RUNNING, b"x");
+    let told = b"Tool is running as a background task with task id: 7";
+    let background: Step = (TOOL, DONE, told);
+    let updates = [msg("All done."), usage()];
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Run",
+        "kind": "execute", "status": "in_progress"});
+    let still_runs = [call, msg("All done."), usage()];
+    let goes_on = [msg("All done."), usage(), msg("And")];
+    let good = vec![asked, whole];
+    let cases: Vec<(&str, &str, &[Value], Vec<Step>)> = vec![
+        ("another agent", "other", &updates[..], good.clone()),
+        ("no end of a reply", "agy", &updates[..1], good.clone()),
+        ("a word after it", "agy", &goes_on[..], good.clone()),
+        ("a call at work", "agy", &still_runs[..], good.clone()),
+        ("no steps", "agy", &updates[..], vec![]),
+        ("nobody asked", "agy", &updates[..], vec![whole]),
+        ("a tool call", "agy", &updates[..], vec![asked, calls]),
+        ("no text", "agy", &updates[..], vec![asked, blank]),
+        ("half a reply", "agy", &updates[..], vec![asked, half]),
+        (
+            "a step at work",
+            "agy",
+            &updates[..],
+            vec![asked, at_work, whole],
+        ),
+        (
+            "a background task",
+            "agy",
+            &updates[..],
+            vec![asked, background, whole],
+        ),
+    ];
+    for (case, name, updates, added) in cases {
+        let keep = |home: &Path| {
+            if !added.is_empty() {
+                steps(home, &added);
+            }
+        };
+        let (_s, completed) = left_open(name, updates, 800, keep).await;
+        let kind = &completed["error_kind"];
+        assert_eq!(kind, "agent_stalled", "{case}: {completed}");
+    }
+    // A swarm of its own, and a database of another shape.
+    let swarm = |home: &Path| {
+        let own = home.join("antigravity-cli/brain/fake-1/.system_generated/swarm");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("members.json"), "{}").unwrap();
+        steps(home, &good);
+    };
+    let (_s, completed) = left_open("agy", &updates, 800, swarm).await;
+    assert_eq!(completed["error_kind"], "agent_stalled", "{completed}");
+    let other_shape = |home: &Path| {
+        let table = "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, \
+            status INTEGER, step_payload BLOB)";
+        let mut database = Connection::open(database(home)).unwrap();
+        let all = database.transaction().unwrap();
+        all.execute(table, []).unwrap();
+        for (kind, status, payload) in &good {
+            let add = "INSERT INTO steps (step_type, status, step_payload) VALUES (?1, ?2, ?3)";
+            all.execute(add, params![kind, status, payload]).unwrap();
+        }
+        all.commit().unwrap();
+    };
+    let (_s, completed) = left_open("agy", &updates, 800, other_shape).await;
+    assert_eq!(completed["error_kind"], "agent_stalled", "{completed}");
 }

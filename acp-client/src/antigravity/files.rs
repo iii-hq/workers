@@ -69,6 +69,22 @@ impl Places {
     }
 }
 
+/// Whether the session of the database `file` ever had sub-agents, swarm
+/// workers or messages of theirs, which can wake it after its answer. True
+/// when that can't be told.
+pub(super) fn has_others(file: &Path) -> bool {
+    let folder = file.parent().and_then(Path::parent);
+    let (Some(folder), Some(session)) = (folder, file.file_stem()) else {
+        return true;
+    };
+    let own = folder.join("brain").join(session).join(".system_generated");
+    let holds = |name: &str| match std::fs::read_dir(own.join(name)) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    };
+    ["messages", "subagents", "swarm"].into_iter().any(holds)
+}
+
 /// The file `below` `root`, unless it isn't there. A link could lead to
 /// another session's, so one on the way is an error.
 fn own_file(root: &Path, below: &Path) -> io::Result<Option<(PathBuf, Identity)>> {

@@ -2,6 +2,7 @@
 //! server, in one of three forms: Go's (`reason:QUOTA_EXHAUSTED`), the
 //! answer's JSON (`"reason": "QUOTA_EXHAUSTED"`), or only a sentence.
 
+use crate::permission::single_line;
 use crate::quota;
 
 /// Go's units of a duration, `ms` before `m`.
@@ -18,6 +19,9 @@ const UNITS: [(&str, f64); 8] = [
 /// No limit takes longer to reset.
 const LONGEST_MS: f64 = 366.0 * 24.0 * 3_600e3;
 
+/// The most of a server's sentence that shows.
+const SENTENCE_CHARS: usize = 300;
+
 /// When the quota resets: the time the server names, else the time from now
 /// that it names. The time after which it would take another request
 /// (`retryDelay`) is none, and neither is one that has passed.
@@ -30,6 +34,33 @@ pub(super) fn reset(text: &str, now_ms: u64) -> Option<u64> {
     };
     at.or_else(|| Some(now_ms + after()?))
         .filter(|at| *at > now_ms)
+}
+
+/// Whether the quota is used up: the error says so, or is of a spent resource
+/// that names its reset and no other reason, such as too many at once.
+pub(super) fn is_limit(text: &str, now_ms: u64) -> bool {
+    let mut reasons = values(text, "reason").peekable();
+    match reasons.peek() {
+        Some(_) => reasons.any(|reason| reason == "QUOTA_EXHAUSTED"),
+        None => text.contains("RESOURCE_EXHAUSTED") && reset(text, now_ms).is_some(),
+    }
+}
+
+/// The server's sentence: `Error 400, Message: …, Status: …` or
+/// `INVALID_ARGUMENT (code 400): …`. Nothing else in the step is for a person.
+pub(super) fn sentence(text: &str) -> Option<String> {
+    let go = || {
+        let (_, rest) = text.split_once(", Message: ")?;
+        Some(rest.split_once(", Status: ")?.0)
+    };
+    let status = || {
+        let (_, rest) = text.split_once(" (code ")?;
+        let (code, rest) = rest.split_once("): ")?;
+        let is_code = code.len() == 3 && code.bytes().all(|b| b.is_ascii_digit());
+        rest.split(char::is_control).next().filter(|_| is_code)
+    };
+    let sentence = single_line(go().or_else(status)?, SENTENCE_CHARS);
+    (!sentence.is_empty()).then_some(sentence)
 }
 
 /// The values of `key`, in Go's form and in JSON.
@@ -102,6 +133,39 @@ mod tests {
             ("Your limit will reset in 1 hour.".into(), None),
         ] {
             assert_eq!(reset(&text, NOW), at, "{text}");
+        }
+    }
+
+    #[test]
+    fn only_a_used_up_quota_is_the_limit() {
+        let limit = |text: &str| is_limit(text, NOW);
+        assert!(limit(&go("")));
+        assert!(limit("{\"reason\": \"QUOTA_EXHAUSTED\"}"));
+        assert!(limit(
+            "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 4m42s."
+        ));
+        // Too many at once, and nothing that says when it is over.
+        let often = go("quotaResetDelay:3s")
+            .replace("reason:QUOTA_EXHAUSTED", "reason:RATE_LIMIT_EXCEEDED");
+        assert!(!limit(&often));
+        assert!(!limit(
+            "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted."
+        ));
+        assert!(!limit("INVALID_ARGUMENT (code 400): Resets in 4m42s."));
+    }
+
+    #[test]
+    fn a_servers_sentence_is_cut_out_of_its_error() {
+        for (text, says) in [
+            (go("").as_str(), Some("Quota exhausted for test model.")),
+            (
+                "\u{12}7NOT_FOUND (code 404): Requested entity was not found.\u{1a}HTTP 404",
+                Some("Requested entity was not found."),
+            ),
+            ("request failed: stream idle timeout", None),
+            ("a call (code here): not a status", None),
+        ] {
+            assert_eq!(sentence(text).as_deref(), says, "{text}");
         }
     }
 

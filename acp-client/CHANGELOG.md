@@ -298,6 +298,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   a message because of its model, the chat shows Kiro's own sentence.
 - **Stop pressed right after sending reaches Kiro.** Kiro gets the cancel once it
   began the message, after 2 s at the latest, since it takes none before.
+- **An Antigravity turn ends when its answer is whole, and fails when its request
+  did.** The worker looks into Antigravity's own database of the conversation,
+  read-only. When Antigravity leaves a message open after its answer, the turn
+  ends about 10 s later, but only if the last step there is that finished answer
+  and nothing of the conversation is still at work; else it goes on. When
+  Antigravity ends a message whose last step is an error, the turn fails with the
+  server's sentence.
 - **After a stop, Antigravity answers the next message, not the one before.**
   It goes on in a new process, in the same session where it can open that again.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It

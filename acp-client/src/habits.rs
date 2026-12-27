@@ -3,6 +3,7 @@
 //! Kiro's Autopilot, which is told by itself ([`Modes::of`]).
 
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -140,10 +141,11 @@ impl Habits {
     }
 
     /// A look at the prompt about to go to `session` of the agent `entry`
-    /// runs, for one that keeps its steps.
-    pub(crate) async fn watch(entry: &AgentEntry, session: &str) -> Option<Watch> {
+    /// runs, for one that keeps its steps. `grace` is how long the prompt may
+    /// stay open after its answer.
+    pub(crate) async fn watch(entry: &AgentEntry, session: &str, grace: Duration) -> Option<Watch> {
         match Habits::of(entry).keeps_steps {
-            true => Some(Watch::begin(entry, session).await),
+            true => Some(Watch::begin(entry, session, grace).await),
             false => None,
         }
     }

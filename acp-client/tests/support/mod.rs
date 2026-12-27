@@ -472,6 +472,7 @@ pub fn fast_run() -> RunTimings {
         model_listed: Duration::from_millis(500),
         cancel_grace: Duration::from_millis(500),
         cancel_hold: Duration::from_millis(200),
+        reply_check: Duration::from_millis(200),
         stop_grace: Duration::from_millis(300),
         stream_batch: Duration::from_millis(100),
         progress_every: Duration::from_millis(200),
