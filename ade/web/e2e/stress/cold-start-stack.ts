@@ -40,6 +40,8 @@ export interface ServedFile {
 
 export interface ColdStartStack {
   url: string
+  /** The ADE itself, without the recording proxy in front. */
+  adePort: number
   /** Removed with the stack: browser profiles go here. */
   dir: string
   /** What was served since the last call. */
@@ -60,7 +62,7 @@ async function until(what: string, check: () => Promise<boolean>) {
   throw new Error(`timed out waiting for ${what}`)
 }
 
-async function listen(server: net.Server): Promise<number> {
+export async function listen(server: net.Server): Promise<number> {
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', resolve)
@@ -168,6 +170,11 @@ export async function startColdStartStack(options: {
   engineBin: string
   adeBin: string
   logDir: string
+  /**
+   * Titles of made-up chats, served by a made-up session-manager in place of
+   * the worker page files.
+   */
+  chats?: string[]
 }): Promise<ColdStartStack> {
   await mkdir(options.logDir, { recursive: true })
   const enginePort = await freePort()
@@ -258,7 +265,7 @@ export async function startColdStartStack(options: {
     ])
     await listening('ade', `ade http listening addr=127.0.0.1:${adePort}`)
 
-    const assets = coldStartAssets()
+    const assets = options.chats ? [] : coldStartAssets()
     const byPath = new Map(assets.map((asset) => [asset.path, asset]))
     const worker = registerWorker(engineUrl)
     closers.push(() => worker.shutdown())
@@ -275,6 +282,24 @@ export async function startColdStartStack(options: {
         { function_id: 'ade::ui::asset', args: { kind, path: name } },
         'cold-start::ui-content',
       )
+    }
+    if (options.chats) {
+      const now = Date.now()
+      const sessions = options.chats.map((title, n) => ({
+        session_id: title.toLowerCase().replaceAll(' ', '-'),
+        title,
+        description: '',
+        status: 'idle',
+        created_at: now - n * 60_000,
+        updated_at: now - n * 60_000,
+      }))
+      const manager = registerWorker(engineUrl, {
+        workerName: 'session-manager',
+      })
+      closers.push(() => manager.shutdown())
+      manager.registerFunction('session::list', async () => ({ sessions }))
+      // The console asks for the list only where this worker is listed.
+      await manager.call({ function_id: 'session::list', payload: {} })
     }
     let count = 0
     await until('every worker page file to be served', async () => {
@@ -295,6 +320,7 @@ export async function startColdStartStack(options: {
     closers.push(() => proxy.close())
     return {
       url: `http://127.0.0.1:${port}/`,
+      adePort,
       dir,
       take: proxy.take,
       idle: proxy.idle,

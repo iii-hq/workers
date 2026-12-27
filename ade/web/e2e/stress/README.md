@@ -85,3 +85,14 @@ COLD_START_BASE_ADE_BIN=/path/to/old/ade COLD_START_ADE_BIN=/path/to/new/ade \
 
 `STRESS_REPEAT` (default 3) is the number of rounds and `STRESS_BASELINE=1`
 records without failing.
+
+### The saved chat list
+
+`saved-chat-list.spec.ts` runs with it, on the same engine and `ade` binaries and
+a made-up session-manager. It fails when the list from the last visit is not on
+screen while the engine is out of reach, when a project shows or keeps another
+one's chats, in each of the moments in which the address can change hands, and
+when the saved list gains less than `LEAST_GAIN_MS` over the same page with it
+turned off. Both pages are reloaded in turns on the same machine, with 50 ms
+added each way, so a busy machine slows both. The times go to
+`saved-chat-list.json`.

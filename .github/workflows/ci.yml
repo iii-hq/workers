@@ -568,7 +568,8 @@ jobs:
 
       # Opens the console the smoke just booted, with 129 worker page files, and
       # fails when a visit asks for more files or bytes than the limits in
-      # ade/web/e2e/stress/cold-start.spec.ts. The smoke installed the engine.
+      # ade/web/e2e/stress/cold-start.spec.ts, or when the saved chat list is
+      # late or another project's. The smoke installed the engine.
       - name: Cold start limits (ade)
         if: github.event_name == 'pull_request' && matrix.worker == 'ade'
         working-directory: ade/web

@@ -23,7 +23,8 @@
 - **The chat list is there at once after a reload.** The browser keeps the list from the last visit
   and the sidebar shows it, marked "saved 5m", until the engine has answered. A chat can be opened
   from it, nothing else. Titles, folders and times are kept, never what was said or an unsent draft.
-  Another project on the same address never shows it. Settings › General › "Last chats while
+  Another project on the same address never shows it; one ADE folder that is pointed at another
+  engine counts as the same project until that engine answers. Settings › General › "Last chats while
   connecting" turns it off and deletes it.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
