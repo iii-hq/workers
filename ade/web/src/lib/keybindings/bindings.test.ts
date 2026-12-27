@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   bindingMatchesEvent,
   conflictIdentity,
+  digitFromEvent,
   formatBinding,
   isBareKey,
   isBrowserReserved,
@@ -358,5 +359,48 @@ describe('isBareKey', () => {
     expect(isBareKey('Q L')).toBe(true)
     expect(isBareKey('Ctrl+G C')).toBe(false)
     expect(isBareKey('Hyper+Q')).toBe(false)
+  })
+})
+
+describe('keyboards that put the characters elsewhere', () => {
+  const press = (key: string, code: string, extra = {}) => ({
+    key,
+    code,
+    metaKey: false,
+    ctrlKey: true,
+    altKey: false,
+    shiftKey: false,
+    ...extra,
+  })
+
+  it('takes a digit from its key, whatever AZERTY or Shift types there', () => {
+    const one = press('&', 'Digit1')
+    expect(bindingMatchesEvent('Ctrl+1', one, 'mac')).toBe(true)
+    expect(digitFromEvent(one)).toBe('1')
+    const shifted = press('!', 'Digit1', { shiftKey: true })
+    expect(bindingMatchesEvent('Ctrl+Shift+1', shifted, 'mac')).toBe(true)
+    expect(bindingMatchesEvent('Ctrl+1', shifted, 'mac')).toBe(false)
+    expect(digitFromEvent({ ...one, ctrlKey: false })).toBeNull()
+  })
+
+  it('takes a bracket by its character before its position (JIS)', () => {
+    const left = press('[', 'BracketRight', { metaKey: true })
+    expect(bindingMatchesEvent('Ctrl+Cmd+]', left, 'mac')).toBe(false)
+    expect(bindingMatchesEvent('Ctrl+Cmd+[', left, 'mac')).toBe(true)
+    const right = press('}', 'Backslash', { shiftKey: true })
+    expect(bindingMatchesEvent('Ctrl+Shift+]', right, 'other')).toBe(true)
+    expect(bindingMatchesEvent('Ctrl+Shift+[', right, 'other')).toBe(false)
+    // Where neither is typed, the position still counts (German).
+    const german = press('Ü', 'BracketLeft', { shiftKey: true })
+    expect(bindingMatchesEvent('Ctrl+Shift+[', german, 'other')).toBe(true)
+  })
+
+  it('leaves a page the bracket without Shift', () => {
+    expect(conflictIdentity('Ctrl+Shift+]', 'other')).not.toBe(
+      conflictIdentity('Ctrl+]', 'other'),
+    )
+    expect(conflictIdentity('Shift+?', 'other')).toBe(
+      conflictIdentity('?', 'other'),
+    )
   })
 })

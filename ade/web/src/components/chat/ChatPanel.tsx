@@ -35,6 +35,8 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { useChatDraftSeed } from '@/lib/chat-draft-seeds'
+import { chatForMove, orderWithoutList } from '@/lib/chat-move'
+import { chatOrder } from '@/lib/chat-order'
 import {
   claimChatPaneLead,
   isChatPaneLead,
@@ -43,7 +45,11 @@ import {
   pendingShownChat,
   savePaneChat,
 } from '@/lib/chat-pane-selection'
-import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
+import {
+  onChatDialogRequest,
+  onChatMoveRequest,
+  onChatShownRequest,
+} from '@/lib/chat-requests'
 import { sendDraftWhenReady } from '@/lib/composer-insert'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
@@ -418,8 +424,11 @@ export function ChatPanel({
     [pinned],
   )
 
+  /** The list as it was when a narrow pane left it for the chat. */
+  const orderSeen = useRef<readonly string[] | null>(null)
   const handleSelect = useCallback(
     (id: string) => {
+      orderSeen.current = chatOrder(id) ?? orderSeen.current
       showInPane(id)
       select(id)
       setNarrowView('chat')
@@ -523,6 +532,32 @@ export function ChatPanel({
             if (ownKey !== undefined && !isChatPaneLead(ownKey)) return
             if (dialog === 'new-chat') openNewChatRef.current()
             else setAddProjectOpen(true)
+          }),
+    [pinned, ownKey],
+  )
+
+  // The keys that go to another chat, answered like the dialogs above.
+  const moveRef = useRef({ displayedId, handleSelect })
+  useEffect(() => {
+    moveRef.current = { displayedId, handleSelect }
+  })
+  useEffect(
+    () =>
+      pinned
+        ? undefined
+        : onChatMoveRequest((move) => {
+            if (ownKey !== undefined && !isChatPaneLead(ownKey)) return
+            const listed = conversationsRef.current
+            const { displayedId: openId, handleSelect: open } = moveRef.current
+            const next = chatForMove(
+              move,
+              openId ?? null,
+              chatOrder(openId ?? undefined) ??
+                orderWithoutList(orderSeen.current, listed),
+              listed,
+            )
+            // The open one too: a narrow pane may be on its list.
+            if (next !== null) open(next)
           }),
     [pinned, ownKey],
   )

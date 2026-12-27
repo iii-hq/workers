@@ -51,7 +51,7 @@ export function parseArrangement(value: unknown): ChatListArrangement {
   }
 }
 
-function load(): ChatListArrangement {
+export function loadArrangement(): ChatListArrangement {
   if (typeof window === 'undefined') return EMPTY_ARRANGEMENT
   try {
     const raw = window.localStorage.getItem(CHAT_LIST_ARRANGEMENT_KEY)
@@ -135,10 +135,11 @@ export function useChatListArrangement(): {
     place: 'before' | 'after',
   ) => void
 } {
-  const [arrangement, setArrangement] = useState(load)
+  const [arrangement, setArrangement] = useState(loadArrangement)
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key === CHAT_LIST_ARRANGEMENT_KEY) setArrangement(load())
+      if (event.key === CHAT_LIST_ARRANGEMENT_KEY)
+        setArrangement(loadArrangement())
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)

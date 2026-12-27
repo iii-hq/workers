@@ -188,6 +188,8 @@ const SHIFTED_PUNCTUATION: Record<string, string> = {
   '/': '?',
 }
 
+const BRACKETS = ['[', ']', '{', '}']
+
 export function bindingMatchesEvent(
   binding: string,
   event: KeyEventLike,
@@ -214,8 +216,10 @@ export function bindingMatchesEvent(
     // dead key), so an Alt chord falls back to the physical key. Only when
     // the layout produced no plain letter or digit: on AZERTY the key that
     // types `a` must stay A, whatever its position says.
+    // Digits do so under every modifier: AZERTY types `&` where 1 is printed,
+    // and Shift turns 1 into `!`.
     return (
-      wanted.alt &&
+      (wanted.alt || /^\d$/.test(parsed.key)) &&
       event.code !== undefined &&
       !/^[a-z0-9]$/i.test(event.key) &&
       event.code === (/^\d$/.test(parsed.key) ? 'Digit' : 'Key') + parsed.key
@@ -223,6 +227,11 @@ export function bindingMatchesEvent(
   }
   if (isNamedToken(parsed.key)) return event.key === NAMED_KEYS[parsed.key]
   if (event.key === parsed.key) return true
+  // A layout with the brackets elsewhere (JIS) says which one was typed. Its
+  // position would name the other one.
+  if (BRACKETS.includes(event.key) && BRACKETS.includes(parsed.key)) {
+    return parsed.shift && event.key === SHIFTED_PUNCTUATION[parsed.key]
+  }
   // A layout can produce the shifted character without reporting Shift.
   // Keep that character's shortcut: Alt+} must not fall back to Alt+].
   if (!parsed.shift && event.key === SHIFTED_PUNCTUATION[parsed.key]) {
@@ -290,8 +299,12 @@ export function conflictIdentity(binding: string, platform: Platform): string {
     resolved.alt ? 'alt' : '',
     // Deliberately NOT the matching rule. `?` matches with or without shift,
     // so it overlaps `Shift+?` even though the two match differently: register
-    // both and one keystroke fires both. They have to collide here.
-    resolved.shift && !isPunctuationToken(parsed.key) ? 'shift' : '',
+    // both and one keystroke fires both. They have to collide here. A key that
+    // is printed without Shift (`]`) is another chord with it.
+    resolved.shift &&
+    (!isPunctuationToken(parsed.key) || parsed.key in PHYSICAL_CODES)
+      ? 'shift'
+      : '',
     parsed.key,
   ].join('+')
 }
@@ -354,7 +367,9 @@ export function isBrowserReserved(
 /** The digit a keystroke carries, for shortcuts that select by position. */
 export function digitFromEvent(event: KeyEventLike): string | null {
   if (/^[1-9]$/.test(event.key)) return event.key
-  // ⌥1 on a Mac reports `¡`; the digit row is still the digit row.
-  const physical = event.altKey ? /^Digit([1-9])$/.exec(event.code ?? '') : null
+  // ⌥1 on a Mac reports `¡`, ⇧1 `!` and AZERTY `&`; the digit row is still the
+  // digit row, for a chord.
+  const chord = event.altKey || event.ctrlKey || event.metaKey
+  const physical = chord ? /^Digit([1-9])$/.exec(event.code ?? '') : null
   return physical ? physical[1] : null
 }

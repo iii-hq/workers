@@ -8,8 +8,10 @@
  */
 
 import {
+  ArrowDown,
   ArrowLeftToLine,
   ArrowRightToLine,
+  ArrowUp,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -37,6 +39,7 @@ import {
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
 import { hideSideChats } from '@/lib/chat-aside'
+import type { ChatMove } from '@/lib/chat-requests'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -161,6 +164,8 @@ export interface PaletteHostProps {
   workspace: PaletteWorkspace
   onOpenSettings: () => void
   onOpenShortcuts: () => void
+  /** Goes to another chat of the list, as its keys do. */
+  onMoveToChat: (move: ChatMove) => void
   theme: 'light' | 'dark'
   onThemeChange: (theme: 'light' | 'dark') => void
   /** Text the palette opens with this time (`#` for files). */
@@ -174,6 +179,7 @@ export function PaletteHost({
   workspace,
   onOpenSettings,
   onOpenShortcuts,
+  onMoveToChat,
   theme,
   onThemeChange,
   initialQuery,
@@ -441,6 +447,23 @@ export function PaletteHost({
           openScreen('chat')
         },
       },
+      ...(['chat.next', 'chat.previous'] as const).map((id): PaletteEntry => {
+        const definition = keybinding(id)
+        const step = id === 'chat.next' ? 1 : -1
+        return {
+          id: `action:${id}`,
+          kind: 'action',
+          title: definition.title,
+          detail:
+            step === 1
+              ? 'The one below in the chat list'
+              : 'The one above in the chat list',
+          keywords: [...(definition.keywords ?? [])],
+          shortcut: bindingsFor(id, platform)[0],
+          icon: step === 1 ? ArrowDown : ArrowUp,
+          run: () => onMoveToChat({ step }),
+        }
+      }),
       {
         id: 'action:settings',
         kind: 'action',
@@ -546,6 +569,7 @@ export function PaletteHost({
     openScreen,
     onOpenSettings,
     onOpenShortcuts,
+    onMoveToChat,
     theme,
     onThemeChange,
     chromiumMissing,
