@@ -4,6 +4,9 @@
 
 ### Changed
 
+- **An iPhone photo that can't be read says so before you send.** Only Safari can convert HEIC. In
+  other browsers the composer now tells you when you attach one, not after the agent answered
+  without it.
 - **A picture is sent as what it is.** The console reads an attached picture's type from its
   bytes, not from its name, and opens it before sending. A WebP saved as `.png` goes out as WebP.
   A damaged file, or one that is no picture, is left out with a notice. Before, the provider
