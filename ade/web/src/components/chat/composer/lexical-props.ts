@@ -59,6 +59,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
 
     functionEntries: commands.functions,
     mentionContext: commands.mentionContext,
+    chatTitle: commands.chatTitle,
 
     searchFiles: files.search,
     onOpenFileMention: files.onOpenMention,

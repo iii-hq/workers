@@ -350,11 +350,13 @@ export function widgetDeclaration(id: string, w: WidgetDefinition, appCatalog: n
   if (typeof w.view !== 'function') fail(`"${id}"`, 'has no view')
   const title = text(`"${id}" title`, w.title, 40)
   if (typeof w.icon !== 'string' || !ICON.test(w.icon)) fail(`"${id}" icon`, 'must be a kebab-case Lucide name')
+  // <icon names> build.mjs takes this part out of a bundle whose icons it checks by itself.
   knownIcons ??= new Set<string>(ICONS)
   if (!knownIcons.has(w.icon))
     console.warn(
       `native-ui: widget "${id}" icon "${w.icon}" is not in the catalogue's icons; hosts draw a neutral square`,
     )
+  // </icon names>
   const blurb = w.blurb === undefined ? '' : text(`"${id}" blurb`, w.blurb, 120, 0)
   if (!Array.isArray(w.sizes) || w.sizes.length === 0) fail(`"${id}" sizes`, 'need at least one of S, M, L, XL')
   for (const s of w.sizes) if (!WIDGET_SIZES.includes(s)) fail(`"${id}" sizes`, `unknown size "${s}"`)
