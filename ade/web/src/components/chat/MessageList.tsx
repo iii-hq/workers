@@ -98,16 +98,13 @@ import {
   useOffscreenQuestions,
 } from './question-jump'
 import {
-  isAtTail,
   nextTailScrollTop,
   type PrependScrollMetrics,
-  scrollsDownInside,
   scrollTopAfterPrepend,
   TAIL_GLIDE_SETTLE_DISTANCE_PX,
   TAIL_REARM_DISTANCE_PX,
   type TailGlideWrite,
   type TailScrollState,
-  tailCameToReader,
   tailDistanceFromBottom,
   tailScrollTarget,
   tailStateAfterScroll,
@@ -279,8 +276,6 @@ const JUMP_FLASH_MS = 1200
 /** How long after a jump to the latest message the tail is pinned by direct
  *  writes while the rows it landed on mount and measure. */
 const JUMP_LANDING_MS = 600
-/** How far a finger turns back up before it means "further down". */
-const RETURN_TOUCH_PX = 8
 
 /** A fast open shows nothing rather than a flash of the loading line. */
 const OPEN_INDICATOR_DELAY_MS = 150
@@ -587,7 +582,7 @@ export function MessageList({
   onShowObservers,
 }: MessageListProps) {
   const containerRef = useRef<HTMLElement>(null)
-  usePullHidesKeyboard(containerRef)
+  const pullsKeyboardAway = usePullHidesKeyboard(containerRef)
   const contentRef = useRef<HTMLDivElement>(null)
   const topSentinelRef = useRef<HTMLDivElement>(null)
   const didInitialScrollRef = useRef(false)
@@ -603,10 +598,6 @@ export function MessageList({
   const landingUntilRef = useRef(0)
   const lastScrollTopRef = useRef(0)
   const lastTouchYRef = useRef<number | null>(null)
-  const lowestTouchYRef = useRef(0)
-  // The tail the last scroll event saw, and whether it came to the reader.
-  const lastTailTargetRef = useRef(0)
-  const tailBroughtRef = useRef(false)
   // A mouse button held on the list: a scrollbar drag or a selection
   // auto-scroll is the one upward scroll that reaches handleScroll with no
   // wheel, touch or key event of its own.
@@ -1404,27 +1395,19 @@ export function MessageList({
     (event: UIEvent<HTMLElement>) => {
       const container = event.currentTarget
       const currentScrollTop = container.scrollTop
-      tailBroughtRef.current =
-        tailStateRef.current === 'paused' &&
-        tailCameToReader(
-          tailBroughtRef.current,
-          {
-            scrollTop: lastScrollTopRef.current,
-            target: lastTailTargetRef.current,
-          },
-          container,
-        )
-      const nextState = tailStateAfterScroll(
+      let nextState = tailStateAfterScroll(
         tailStateRef.current,
         lastScrollTopRef.current,
         container,
         mouseHeldRef.current,
-        tailBroughtRef.current,
       )
+      // The keyboard's room brought the end here, not the reader.
+      if (tailStateRef.current === 'paused' && pullsKeyboardAway()) {
+        nextState = 'paused'
+      }
       if (nextState === 'paused') cancelTailAnimation()
       transitionTailState(nextState)
       lastScrollTopRef.current = currentScrollTop
-      lastTailTargetRef.current = tailScrollTarget(container)
       // A prepend restores against the offset the reader was at, not the
       // one at the last commit.
       recordScrollMetrics(container)
@@ -1435,30 +1418,15 @@ export function MessageList({
       recordScrollMetrics,
       transitionTailState,
       checkQuestions,
+      pullsKeyboardAway,
     ],
-  )
-
-  /** The reader wants further down than the tail that came to them: there is no
-   *  scroll left to say so. */
-  const returnToTail = useCallback(
-    (target: EventTarget | null) => {
-      const container = containerRef.current
-      if (!tailBroughtRef.current || !container || !isAtTail(container)) return
-      if (scrollsDownInside(target, container)) return
-      tailBroughtRef.current = false
-      transitionTailState('following')
-    },
-    [transitionTailState],
   )
 
   const handleWheel = useCallback(
     (event: WheelEvent<HTMLElement>) => {
       if (event.deltaY < 0) pauseTailFollow()
-      // Not a zoom, nor a sideways scroll that strays a little.
-      else if (!event.ctrlKey && event.deltaY > Math.abs(event.deltaX))
-        returnToTail(event.target)
     },
-    [pauseTailFollow, returnToTail],
+    [pauseTailFollow],
   )
 
   const handleMouseDown = useCallback(() => {
@@ -1474,7 +1442,6 @@ export function MessageList({
 
   const handleTouchStart = useCallback((event: TouchEvent<HTMLElement>) => {
     lastTouchYRef.current = event.touches[0]?.clientY ?? null
-    lowestTouchYRef.current = lastTouchYRef.current ?? 0
   }, [])
 
   const handleTouchMove = useCallback(
@@ -1484,16 +1451,9 @@ export function MessageList({
       if (nextY !== undefined && previousY !== null && nextY > previousY) {
         pauseTailFollow()
       }
-      if (nextY !== undefined) {
-        lowestTouchYRef.current = Math.max(lowestTouchYRef.current, nextY)
-        // More than the tremble of a finger that is about to lift.
-        if (lowestTouchYRef.current - nextY > RETURN_TOUCH_PX) {
-          returnToTail(event.target)
-        }
-      }
       lastTouchYRef.current = nextY ?? null
     },
-    [pauseTailFollow, returnToTail],
+    [pauseTailFollow],
   )
 
   const clearTouchPosition = useCallback(() => {
@@ -1945,10 +1905,6 @@ export function MessageList({
             (event.key === ' ' && event.shiftKey)
           ) {
             pauseTailFollow()
-            return
-          }
-          if (['ArrowDown', 'PageDown', 'End'].includes(event.key)) {
-            returnToTail(event.target)
             return
           }
           if (event.key !== 'Enter' && event.key !== ' ') return

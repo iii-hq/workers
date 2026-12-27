@@ -11,9 +11,11 @@ const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_2 like Mac OS X)'
 let container: HTMLDivElement
 let root: Root
 
+let isPulling: () => boolean
+
 function Chat() {
   const list = useRef<HTMLElement>(null)
-  usePullHidesKeyboard(list)
+  isPulling = usePullHidesKeyboard(list)
   return (
     <>
       <section ref={list} id="list">
@@ -110,6 +112,24 @@ describe('pulling the conversation', () => {
     byId('inside').focus()
     drag([100, 200], [100, 260])
     expect(document.activeElement).toBe(byId('inside'))
+  })
+
+  it('says so until the page has settled after the finger lifted', () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+    expect(isPulling()).toBe(false)
+    drag([100, 200], [100, 230])
+    now.mockReturnValue(60_000)
+    expect(isPulling()).toBe(true)
+    touch('touchend')
+    now.mockReturnValue(60_600)
+    expect(isPulling()).toBe(true)
+    now.mockReturnValue(60_800)
+    expect(isPulling()).toBe(false)
+
+    // Nothing was typed in: the next pull is an ordinary scroll.
+    drag([100, 200], [100, 230])
+    expect(isPulling()).toBe(false)
+    now.mockRestore()
   })
 
   it('leaves it on a laptop with a touchscreen', () => {

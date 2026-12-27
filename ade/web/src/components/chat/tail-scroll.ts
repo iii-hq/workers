@@ -53,15 +53,13 @@ export function didScrollUp(
  * caller saw start is driving the scroll (a held mouse button: scrollbar
  * drag, selection auto-scroll); wheel, touch and keyboard pause straight
  * from their own events. Re-arming needs no gesture: reaching the tail by
- * any route resumes following, unless the tail came to the reader (`brought`,
- * see `tailCameToReader`).
+ * any route resumes following.
  */
 export function tailStateAfterScroll(
   state: TailScrollState,
   previousScrollTop: number,
   metrics: TailScrollMetrics,
   gesture: boolean,
-  brought = false,
 ): TailScrollState {
   if (gesture && didScrollUp(previousScrollTop, metrics.scrollTop)) {
     // Shrinking content (or a taller viewport) clamps scrollTop downward and
@@ -73,35 +71,8 @@ export function tailStateAfterScroll(
     }
     return 'paused'
   }
-  if (state === 'paused' && !brought && isAtTail(metrics)) return 'following'
+  if (state === 'paused' && isAtTail(metrics)) return 'following'
   return state
-}
-
-/** Where the last scroll event left the offset, and the tail it saw. */
-export interface TailPlace {
-  scrollTop: number
-  target: number
-}
-
-/**
- * Whether a paused reader is at the tail only because the tail came to them: a
- * phone's keyboard closed, the message box folded or a card did, and the end
- * of the chat moved up to where they read. That can take several scroll events,
- * some without any movement, so it holds (`brought`) until they move away or
- * down.
- */
-export function tailCameToReader(
-  brought: boolean,
-  previous: TailPlace,
-  metrics: TailScrollMetrics,
-): boolean {
-  if (!isAtTail(metrics)) return false
-  if (didScrollUp(metrics.scrollTop, previous.scrollTop)) return false
-  const target = tailScrollTarget(metrics)
-  return (
-    brought ||
-    didScrollUp(Math.max(previous.target, previous.scrollTop), target)
-  )
 }
 
 /**
@@ -176,26 +147,4 @@ export function scrollTopAfterPrepend(
     0,
     previous.scrollTop + (nextScrollHeight - previous.scrollHeight),
   )
-}
-
-/**
- * Whether something between `target` and the chat's list takes a scroll down
- * for itself: a tool's output, a long code block. At its own end it hands the
- * wheel on, and then the chat is meant.
- */
-export function scrollsDownInside(
-  target: EventTarget | null,
-  list: HTMLElement,
-): boolean {
-  for (
-    let element = target instanceof Element ? target : null;
-    element && element !== list;
-    element = element.parentElement
-  ) {
-    const left = element.scrollHeight - element.clientHeight - element.scrollTop
-    if (left <= 1) continue
-    const { overflowY } = getComputedStyle(element)
-    if (overflowY === 'auto' || overflowY === 'scroll') return true
-  }
-  return false
 }
