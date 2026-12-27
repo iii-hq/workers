@@ -400,6 +400,7 @@ pub(crate) fn is_blocked(
         namespace,
         implicit_namespace: None,
         arguments,
+        limited: false,
     };
     let always_ask = cfg.always_ask_patterns();
     let held = always_ask.map_or(true, |list| {
