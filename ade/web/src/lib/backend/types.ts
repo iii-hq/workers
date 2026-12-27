@@ -127,6 +127,9 @@ export type StreamEvent =
     }
 
 export interface ChatStreamOptions {
+  /** The harness has answered: the message is its own now. Also after `signal`
+      aborted, when nobody reads the stream any more. */
+  onSent?: () => void
   /** The send was refused after `signal` aborted, when the stream is over. */
   onSendFailed?: (error: Error) => void
   signal?: AbortSignal

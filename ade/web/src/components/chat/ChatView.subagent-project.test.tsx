@@ -46,6 +46,11 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
     approvalGateAvailable: false,
   }),
 }))
+// Where the chat works is decided here; the harness is not asked for a worktree.
+vi.mock('@/lib/chat-start', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  startNewChat: async () => null,
+}))
 vi.mock('@/lib/working-dir', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   activateWorkingDir: mocks.activateWorkingDir,

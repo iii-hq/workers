@@ -3,6 +3,7 @@ import { DEFAULT_SYSTEM_PROMPT_STATE } from '@/components/chat/system-prompt-sel
 import type { NewChatStart } from '@/components/projects/AskProject'
 import { attachmentsFromFiles } from '@/lib/attachments/from-files'
 import { appendToDraft } from '@/lib/chat-aside'
+import { isChatStarting } from '@/lib/chat-start'
 import {
   attachToComposer,
   composerForSession,
@@ -15,7 +16,8 @@ import {
   DEFAULT_THINKING_LEVEL,
 } from '@/types/chat'
 
-/** The chat, as long as nothing in it is sent or on its way. */
+/** The chat, as long as nothing in it is sent or on its way: while it starts,
+    its worktree is made of the project it had. */
 export function unsentChat(
   chats: readonly Conversation[],
   id: string,
@@ -24,6 +26,7 @@ export function unsentChat(
     (chat) =>
       chat.id === id &&
       chat.draft === true &&
+      !isChatStarting(id) &&
       !chat.messages.some((message) => message.role === 'user'),
   )
 }

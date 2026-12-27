@@ -448,13 +448,21 @@ export function DirectoryPicker({
   // selection path goes through here so the worker-echoed canonical path is
   // what gets stored.
   const validateAndSelect = useCallback(
-    async (raw: string) => {
+    async (raw: string, worktree?: WorktreeInfo) => {
       const dir = raw.trim().replace(/\/+$/, '') || '/'
       setError(null)
       setValidating(dir)
       // Select the canonical resolved dir the worker echoes back, not raw
       // input, so stored projects are stable across symlinks.
       const res = await validateWorkspaceDir(dir)
+      if (res.ok && worktree) {
+        // One chat's place to work, not a folder the next chat starts in.
+        // Claimed first, under the path the chat will have.
+        worktrees?.onPick({ ...worktree, path: res.path })
+        setValidating(null)
+        select(res.path)
+        return
+      }
       if (res.ok) {
         try {
           const project = await upsertSavedFolder(res.path)
@@ -470,7 +478,7 @@ export function DirectoryPicker({
       setError(`can't use ${dir} — ${res.error}`)
       setValidating(null)
     },
-    [select],
+    [select, worktrees],
   )
 
   const forget = useCallback(async (dir: string) => {
@@ -525,14 +533,10 @@ export function DirectoryPicker({
   }, [])
 
   const pickWorktree = useCallback(
-    (wt: WorktreeInfo) => {
-      // onPick handles claim bookkeeping; the working dir itself goes
-      // through the same live-worker validation as every other selection,
-      // so the stored path is the worker-echoed canonical one.
-      worktrees?.onPick(wt)
-      void validateAndSelect(wt.path)
-    },
-    [worktrees, validateAndSelect],
+    // Through the same live-worker validation as every other selection, so
+    // the stored path is the worker-echoed canonical one.
+    (wt: WorktreeInfo) => void validateAndSelect(wt.path, wt),
+    [validateAndSelect],
   )
 
   const q = query.trim().toLowerCase()

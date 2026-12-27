@@ -24,7 +24,7 @@ afterEach(async () => {
 
 async function render(
   onSubmit: () => void,
-  { submitBlocked = false, holdSubmit = false } = {},
+  { submitBlocked = false, holdSubmit = false, isStreaming = false } = {},
 ) {
   await act(async () =>
     root?.render(
@@ -40,6 +40,8 @@ async function render(
         initialText={PROMPT}
         submitBlocked={submitBlocked}
         holdSubmit={holdSubmit}
+        isStreaming={isStreaming}
+        queueWhileStreaming
       />,
     ),
   )
@@ -174,4 +176,13 @@ describe('an Enter while the chat cannot send yet', () => {
       attachments: [],
     })
   })
+})
+
+it('leaves the button to Stop while what is written cannot be queued', async () => {
+  const button = (label: string) =>
+    document.querySelector(`button[aria-label="${label}"]`)
+  await render(vi.fn(), { isStreaming: true, submitBlocked: true })
+  expect(button('stop generating')).not.toBeNull()
+  await render(vi.fn(), { isStreaming: true })
+  expect(button('stop generating')).toBeNull()
 })

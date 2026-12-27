@@ -901,3 +901,66 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     expect(section()?.getAttribute('aria-describedby')).toBe(alert?.id)
   })
 })
+
+describe('where new chats start', () => {
+  const withWorktrees = (newChats: boolean) =>
+    act(() => {
+      setChatCapabilitiesForTests({ chatSettings: true, projects: true })
+      seedChatSettingsForTests({
+        descriptions: { agent_writes: true },
+        worktrees: { new_chats: newChats, from_remote: true },
+      })
+    })
+  const section = () => dialog().querySelector('[data-project-worktree]')
+  const pick = (value: string) =>
+    act(() =>
+      section()
+        ?.querySelector<HTMLInputElement>(`input[value="${value}"]`)
+        ?.click(),
+    )
+  const submit = () =>
+    act(async () => (button('Save') ?? button('Create project'))?.click())
+  afterEach(() =>
+    act(() => {
+      seedChatSettingsForTests(null)
+      setChatCapabilitiesForTests(null)
+    }),
+  )
+
+  it('is there only on a harness with the setting, and names the default', () => {
+    render()
+    expect(section()).toBeNull()
+    withWorktrees(true)
+    expect(section()?.textContent).toContain('Default (Worktree)')
+    withWorktrees(false)
+    expect(section()?.textContent).toContain('Default (Folder)')
+  })
+
+  it('sends only what changed, and every other field as it was', async () => {
+    withWorktrees(false)
+    const project = { ...billing, worktree: { mode: 'on', another: 'x' } }
+    const { save } = render({ project })
+    pick('off')
+    await submit()
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        worktree: { mode: 'off', another: 'x' },
+        changed: expect.objectContaining({ worktree: true, name: false }),
+      }),
+    )
+  })
+
+  it('leaves the setting alone when only the name changed', async () => {
+    withWorktrees(false)
+    const { save } = render({
+      project: { ...billing, worktree: { mode: 'on' } },
+    })
+    typeName('billing')
+    await submit()
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        changed: expect.objectContaining({ worktree: false, name: true }),
+      }),
+    )
+  })
+})

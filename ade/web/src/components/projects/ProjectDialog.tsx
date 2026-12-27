@@ -40,6 +40,11 @@ import {
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import {
+  type ProjectWorktree,
+  parseProjectWorktree,
+  sentProjectWorktree,
+} from '@/lib/chat-worktree'
+import {
   type ProjectSkipPermissions,
   parseProjectSkipPermissions,
   type SkipPermissionsMode,
@@ -53,6 +58,7 @@ import {
 } from './ProjectAutocompactSection'
 import { ProjectDot } from './ProjectDot'
 import { ProjectSkipPermissionsSection } from './ProjectSkipPermissionsSection'
+import { ProjectWorktreeSection } from './ProjectWorktreeSection'
 
 /**
  * A section the dialog can open on: the account (the Projects tab of Claude
@@ -100,6 +106,8 @@ export async function saveProject(input: {
    * section doesn't show (D8).
    */
   skipPermissions?: ProjectSkipPermissions
+  /** New chats in git worktrees; left out on a harness without the setting. */
+  worktree?: ProjectWorktree
   /** Edit: what changed, so the update stays a patch. */
   changed?: {
     name: boolean
@@ -108,6 +116,7 @@ export async function saveProject(input: {
     account?: boolean
     autocompact?: boolean
     skipPermissions?: boolean
+    worktree?: boolean
   }
 }): Promise<{ project: ChatProject; moved: number }> {
   const result = input.id
@@ -127,6 +136,9 @@ export async function saveProject(input: {
         ...(input.skipPermissions && input.changed?.skipPermissions !== false
           ? { skip_permissions: input.skipPermissions }
           : {}),
+        ...(input.worktree && input.changed?.worktree !== false
+          ? { worktree: input.worktree }
+          : {}),
       })
     : await createProject({
         name: input.name,
@@ -141,6 +153,7 @@ export async function saveProject(input: {
         ...(input.skipPermissions
           ? { skip_permissions: input.skipPermissions }
           : {}),
+        ...(input.worktree ? { worktree: input.worktree } : {}),
       })
   void refreshChatProjects()
   return result
@@ -160,6 +173,7 @@ interface Errors {
   account?: string
   autocompact?: string
   skipPermissions?: string
+  worktree?: string
   form?: string
 }
 
@@ -207,6 +221,8 @@ export function ProjectDialog({
   const skip = useSkipPermissions(realBackend && open)
   const withSkipPermissions = skip.visible
   const [skipMode, setSkipMode] = useState<SkipPermissionsMode>('inherit')
+  const worktrees = chatSettings.worktrees
+  const [worktree, setWorktree] = useState<ProjectWorktree>({ mode: 'inherit' })
   const [name, setName] = useState('')
   const [color, setColor] = useState<ProjectColor>('blue')
   const [folders, setFolders] = useState<string[]>([])
@@ -234,6 +250,7 @@ export function ProjectDialog({
     setAutocompactSeed(seed)
     setAutocompactText(formatTokens(seed))
     setSkipMode(parseProjectSkipPermissions(project?.skip_permissions).mode)
+    setWorktree(parseProjectWorktree(project?.worktree))
     setErrors({})
     setSaving(false)
   }, [open])
@@ -349,6 +366,9 @@ export function ProjectDialog({
         ...(withAccounts ? { account } : {}),
         ...(autocompact ? { autocompact } : {}),
         ...(withSkipPermissions ? { skipPermissions: { mode: skipMode } } : {}),
+        ...(worktrees
+          ? { worktree: sentProjectWorktree(worktree, project?.worktree) }
+          : {}),
         changed: project
           ? {
               name: trimmed !== project.name,
@@ -377,6 +397,13 @@ export function ProjectDialog({
                       skipMode !==
                       parseProjectSkipPermissions(project.skip_permissions)
                         .mode,
+                  }
+                : {}),
+              ...(worktrees
+                ? {
+                    worktree:
+                      JSON.stringify(worktree) !==
+                      JSON.stringify(parseProjectWorktree(project.worktree)),
                   }
                 : {}),
             }
@@ -571,6 +598,20 @@ export function ProjectDialog({
                 {`Bring the ${bringable} ${bringable === 1 ? 'conversation' : 'conversations'} already in these folders`}
               </label>
             </div>
+          ) : null}
+
+          {worktrees ? (
+            <ProjectWorktreeSection
+              value={worktree}
+              onChange={(next) => {
+                setWorktree(next)
+                if (errors.worktree) {
+                  setErrors((c) => ({ ...c, worktree: undefined }))
+                }
+              }}
+              global={worktrees}
+              error={errors.worktree}
+            />
           ) : null}
 
           {withAccounts ? (

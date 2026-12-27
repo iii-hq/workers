@@ -17,6 +17,7 @@ import {
 } from 'react'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import { Kbd } from '@/components/ui/Kbd'
+import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { tildePath } from '@/lib/backend/projects'
 import type { NewChatPlace } from '@/lib/new-chat-places'
 import type { ChoiceGroup } from '@/lib/project-choice-search'
@@ -222,11 +223,19 @@ function ChoiceRow({
         >
           {place.name}
         </span>
-        <span className="truncate text-xs text-muted-foreground">
-          {place.folders[0]
-            ? tildePath(place.folders[0])
-            : 'The chat starts without a folder'}
-        </span>
+        {place.verb && place.folders[0] ? (
+          // The words tell two rows of one project apart, so the path gives way.
+          <span className="flex min-w-0 gap-1 text-xs text-muted-foreground">
+            <span className="shrink-0">{place.verb} </span>
+            <MiddleTruncatePath path={tildePath(place.folders[0])} />
+          </span>
+        ) : (
+          <span className="truncate text-xs text-muted-foreground">
+            {place.folders[0]
+              ? tildePath(place.folders[0])
+              : 'The chat starts without a folder'}
+          </span>
+        )}
       </span>
     </Autocomplete.Item>
   )
