@@ -48,7 +48,7 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
      icon_svg?, account_family, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
-     switch_to, accounts, retry, steer, background, permissions, delegation } }] }. iii (this worker's own loop) comes first, \
+     switch_to, accounts, retry, steer, background, permissions, delegation, side_chats, instructions, limits } }] }. iii (this worker's own loop) comes first, \
      then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
      can start a conversation; one with `model` lists its models in harness::harnesses::models. One \
@@ -60,7 +60,10 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      `<id>::background::list|read|stop|on-changed` (H26); one with `permissions` lists and removes \
      the permission rules its conversations use in `<id>::permissions::list|remove` and retries a \
      card's relay in `<id>::permissions::retry-relay` (H27–H29); one with `delegation` and \
-     `permissions` runs an agent's sub-agent (harness::spawn { harness }, H32). `mark` names the \
+     `permissions` runs an agent's sub-agent (harness::spawn { harness }, H32); the conversations \
+     of one with `side_chats` have side chats (harness::side-chat::open); one with `instructions` \
+     gives a send's `options.system_prompt` to its agent; one with `limits` holds a conversation to a \
+     function policy that asks the person (`options.functions.ask`). `mark` names the \
      provider mark that stands for a harness (\"claude-code\"), `icon_svg` is its own monochrome <svg>. \
      `account_family` names the accounts its turns run on in harness::accounts::list (\"claude-code\", \
      \"codex\"), null for none.";
@@ -276,6 +279,26 @@ pub struct HarnessCapabilities {
     /// sub-agents itself and declares none.
     #[serde(default)]
     pub delegation: bool,
+    /// Its conversations have side chats (`harness::side-chat::open`). In
+    /// another harness's a side chat is an iii session that consults the
+    /// conversation (chat-harnesses H34): the harness answers
+    /// `<id>::permissions::check` with what the conversation may do now, and
+    /// its transcript is in session-manager. A client shows no side chat
+    /// where it is not set.
+    #[serde(default)]
+    pub side_chats: bool,
+    /// A send's `options.system_prompt` reaches its agent beside the agent's
+    /// own system prompt, as the turn's `instructions` (chat-harnesses H47),
+    /// and stays with the conversation. Without it the option is dropped.
+    #[serde(default)]
+    pub instructions: bool,
+    /// It holds a conversation with limits (a function policy that asks the
+    /// person, chat-harnesses H53) to them: a turn with `limited: true` lets
+    /// its agent skip no permission question, and every shell command goes
+    /// past `harness::limits::check`. Without it such a conversation still
+    /// runs there, and only the agent's own rules hold it.
+    #[serde(default)]
+    pub limits: bool,
 }
 
 /// One harness in the catalogue.
@@ -377,6 +400,9 @@ pub fn iii_entry() -> HarnessEntry {
             background: false,
             permissions: false,
             delegation: false,
+            side_chats: true,
+            instructions: true,
+            limits: true,
         },
     }
 }
@@ -1090,6 +1116,16 @@ pub struct ForeignTarget {
     /// sub-agent safely. With `permissions`, it may run one
     /// (`harness::spawn { harness }`, chat-harnesses H32).
     pub delegation: bool,
+    /// The harness declares `side_chats`: `<id>::permissions::check` says
+    /// what one of its conversations may do, so a side chat can consult it
+    /// (`harness::side-chat::open`, chat-harnesses H34).
+    pub side_chats: bool,
+    /// The harness declares `instructions`: a send's `system_prompt` reaches
+    /// its agent.
+    pub instructions: bool,
+    /// The harness declares `limits`: it holds a conversation to a policy
+    /// that asks.
+    pub limits: bool,
 }
 
 /// Where a send runs.
@@ -1143,6 +1179,9 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 effort: entry.capabilities.effort,
                 permissions: entry.capabilities.permissions,
                 delegation: entry.capabilities.delegation,
+                side_chats: entry.capabilities.side_chats,
+                instructions: entry.capabilities.instructions,
+                limits: entry.capabilities.limits,
             },
         );
     }
@@ -1166,6 +1205,19 @@ impl Routes {
             return None;
         }
         cache.targets.get(harness).cloned()
+    }
+
+    /// The names of those that hold a conversation to a policy that asks, when
+    /// the map was read from the snapshot `now`.
+    pub fn holding(&self, now: &Arc<FunctionsSnapshot>) -> Vec<String> {
+        let cache = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if !std::ptr::eq(cache.from.as_ptr(), Arc::as_ptr(now)) {
+            return Vec::new();
+        }
+        let holding = cache.targets.values().filter(|target| target.limits);
+        let mut names: Vec<_> = holding.map(|target| target.name.clone()).collect();
+        names.sort();
+        names
     }
 }
 
@@ -1377,7 +1429,7 @@ mod tests {
         assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
         assert!(LIST_DESC.contains(
             "stop, switch_from, switch_to, accounts, retry, steer, background, permissions, \
-             delegation }"
+             delegation, side_chats, instructions, limits }"
         ));
     }
 
@@ -2043,6 +2095,9 @@ mod tests {
                 effort: false,
                 permissions: false,
                 delegation: false,
+                side_chats: false,
+                instructions: false,
+                limits: false,
             })
         );
         assert!(routes.lookup(&now, "iii").is_none());
