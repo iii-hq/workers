@@ -1,0 +1,22 @@
+# Agent permissions for the home worker.
+version: 1
+
+rules:
+  # The board as the state worker keeps it: home's own, whoever reaches for it.
+  # A write there would reach no device and could not be undone.
+  - '!home::state::*'
+  # What the person's devices say of themselves. The worker refuses them to an
+  # agent too.
+  - '!home::import'
+  - '!home::here'
+  - '!home::on-engine-change'
+  # home::on-changed and home::on-show have no rule: a deny would keep agents
+  # from observing them too, and they carry nothing to hide.
+  # Looking at Home and arranging it are free: every change can be undone, and
+  # says who made it.
+  - home::get
+  - home::look
+  - home::widgets
+  - home::apply
+  - home::undo
+  - home::show
