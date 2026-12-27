@@ -25,8 +25,9 @@ pub const TERM_PREFIX: &str = "cc_term_";
 pub const TERM_CHOICE_PREFIX: &str = "cc_q_term_";
 
 /// Whether a message sent while the cards `asks` wait is no answer to them:
-/// they are about dialogs that take one of their options and nothing else,
-/// and it names none. It waits behind them, as one sent before they opened.
+/// they are about dialogs that take one of their options and nothing else, or
+/// a sub-agent asks, whom the person does not write to here, and it names no
+/// option. It waits behind them, as one sent before they opened.
 pub fn waits_behind(asks: &[(String, crate::cli::sess::Pending)], message: &Value) -> bool {
     let words = crate::cli::background::text_of(match message {
         Value::Object(o) => o.get("content").unwrap_or(message),
@@ -35,7 +36,7 @@ pub fn waits_behind(asks: &[(String, crate::cli::sess::Pending)], message: &Valu
     !asks.is_empty()
         && asks.iter().all(|(question, card)| {
             let answers = crate::cli::ask::answers_from_message(&card.request, &words);
-            is_terminal_card(question)
+            (is_terminal_card(question) || card.by_sub_agent)
                 && crate::cli::ask::chosen(&json!({ "answers": answers })).is_none()
         })
 }
@@ -1474,9 +1475,32 @@ mod tests {
         assert_eq!(withdrawn, ["cc_p_old", "cc_p_r1"]);
     }
 
+    // Prevents: a message to the conversation taken as a no to what its
+    // sub-agent asks, and lost to Claude Code.
+    #[tokio::test]
+    async fn a_message_is_no_answer_to_a_sub_agents_card_unless_it_chooses() {
+        for (by_sub_agent, waits) in [(true, true), (false, false)] {
+            let root = tempfile::tempdir().unwrap();
+            let w = worker(root.path());
+            let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+            let mut event = bash_event(&cwd, "r1");
+            if by_sub_agent {
+                event["agent_id"] = json!("a1");
+            }
+            let hook = asked(&w, event).await;
+            let behind = |text: &str| {
+                let message = json!({ "role": "user", "content": text });
+                w.with("c1", |s| waits_behind(&s.asks, &message)).unwrap()
+            };
+            assert_eq!(behind("Now write the changelog"), waits);
+            assert!(!behind("Permission: Allow once"));
+            hook.abort();
+        }
+    }
+
     // Prevents: what a sub-agent in the background asks refused, and the
     // sub-agent stopped, because the conversation's own turn finished just
-    // then. A Stop still takes it along.
+    // then. A Stop, and a turn that failed, still take it along.
     #[tokio::test]
     async fn a_finished_turn_leaves_a_sub_agents_card_open() {
         let root = tempfile::tempdir().unwrap();
@@ -1510,6 +1534,22 @@ mod tests {
             "deny"
         );
         assert!(!calls_to(&w, "harness::ask::withdraw").is_empty());
+    }
+
+    // Prevents: an agent told that its sub-agent finished while a card of
+    // that sub-agent's waits, after which it takes no other task.
+    #[tokio::test]
+    async fn the_end_of_an_agents_sub_agent_leaves_no_card() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        w.with("c1", |s| s.delegated = true);
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let mut event = bash_event(&cwd, "r1");
+        event["agent_id"] = json!("a1");
+        let hook = asked(&w, event).await;
+        w.end_turn("c1", "completed", json!({}), false).await;
+        assert!(hook.await.unwrap().is_some());
+        assert_eq!(w.with("c1", |s| s.asks.len()), Some(0));
     }
 
     // Prevents: one withdrawal the harness is slow to answer using up the

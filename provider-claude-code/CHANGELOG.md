@@ -153,10 +153,12 @@
 
 ### Fixed
 
-- **A sub-agent in the background keeps what it asks when the turn finishes.**
-  The end of the conversation's own turn refused every open card, so a sub-agent
-  that asked just then was told no and stopped, without the person having
-  answered. Its card now stays open; a Stop still takes it along.
+- **A sub-agent in the background keeps the permission it asks for when the turn
+  finishes.** The end of the conversation's own turn refused every open card, so a
+  sub-agent that asked just then was told no and stopped, without the person
+  having answered. Its card now stays open; a turn that is stopped or fails still
+  takes it along. A message sent meanwhile waits for the card's answer, instead of
+  being taken for a no.
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the

@@ -2112,9 +2112,12 @@ impl Worker {
                     wake: turn.wake,
                 });
                 // A finished turn is not the end of a sub-agent that works on
-                // in the background: what it asks waits on.
+                // in the background: what it asks waits on. Not where an agent
+                // started this conversation: it takes this end for the end of
+                // all its work, and it gives no task to one that waits.
+                let finished = status == "completed" && s.failure.is_none() && !s.delegated;
                 let stays = |card: &crate::cli::sess::Pending| {
-                    keep_cards || status == "completed" && card.by_sub_agent
+                    keep_cards || (finished && card.by_sub_agent)
                 };
                 let (stay, asks) = std::mem::take(&mut s.asks)
                     .into_iter()
