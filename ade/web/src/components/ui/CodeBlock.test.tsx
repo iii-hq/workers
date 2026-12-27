@@ -124,3 +124,45 @@ describe('Markdown images', () => {
     expect(chip?.textContent).toContain('Answer, dark')
   })
 })
+
+describe('a Markdown block', () => {
+  it('is shown as the finished text by the eye', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const show = (text: string, streaming = false) =>
+      act(() =>
+        root.render(
+          <TooltipProvider>
+            <Markdown streaming={streaming}>{text}</Markdown>
+          </TooltipProvider>,
+        ),
+      )
+    const eyes = () =>
+      host.querySelectorAll<HTMLButtonElement>(
+        '[aria-label="Show as finished text"]',
+      )
+    const reply =
+      '````md\n---\nname: x\n---\n# Title\n\n```sh\nls\n```\n````\n\n```ts\na\n```'
+    // Not while it is being written, and not on other code.
+    await show(reply, true)
+    expect(eyes()).toHaveLength(0)
+    await show(reply)
+    expect(eyes()).toHaveLength(1)
+    expect(host.querySelector('h1')).toBeNull()
+    await act(() => eyes()[0].click())
+    expect(eyes()[0].getAttribute('aria-pressed')).toBe('true')
+    expect(host.querySelector('h1')?.textContent).toBe('Title')
+    expect(host.textContent).not.toContain('name: x')
+    await act(() => eyes()[0].click())
+    expect(host.querySelector('h1')).toBeNull()
+    expect(host.textContent).toContain('name: x')
+    // A line at the top and another below aren't values.
+    await show('```md\n---\n\nFirst.\n\n---\n\nRest.\n```')
+    await act(() => eyes()[0].click())
+    expect(host.textContent).toContain('First.')
+    await act(() => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  })
+})

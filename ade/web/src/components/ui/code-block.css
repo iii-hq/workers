@@ -106,6 +106,25 @@
   overflow-wrap: anywhere;
 }
 
+/* The finished text, on the page's own ground. */
+.chat-code-block__result {
+  margin-top: 6px;
+  padding: 0.8rem 0.9rem;
+  border-top: 1px solid var(--color-edge);
+  background: var(--color-bg);
+}
+
+/* Its own heads would stand over the outer one, and the eye in it. */
+.chat-code-block__result .chat-code-block__head {
+  position: static;
+}
+
+/* Words in the text, not lines of a file. */
+.chat-code-block__result :not(pre) > code {
+  line-height: inherit;
+  letter-spacing: normal;
+}
+
 /* Shell: the `$` is a pseudo-element, so it is never selected or copied. */
 .chat-code-block[data-shell] .token-line[data-prompt]::before {
   content: "$ ";

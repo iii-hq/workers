@@ -25,6 +25,8 @@
 
 ### Added
 
+- A Markdown block in a reply (a README, a prompt, the text of a pull request) has an eye in its head
+  that shows it as the finished text.
 - A code block that says which file it is from (```` ```ts src/app.ts ````) shows the file's name and
   symbol over the code, and a click opens the file.
 - **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device

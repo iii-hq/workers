@@ -1,4 +1,4 @@
-import { Check, Copy, WrapText } from '@iii-workers/icons'
+import { Check, Copy, Eye, WrapText } from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { CodeHighlight } from '@/lib/syntax'
@@ -57,6 +57,8 @@ interface CodeBlockProps {
   language?: string
   /** Which file the code is from, instead of the language's name. */
   file?: ReactNode
+  /** What the code looks like when it is done: an eye in the head shows it. */
+  result?: ReactNode
   className?: string
 }
 
@@ -69,13 +71,21 @@ interface CodeBlockProps {
  * from output while selection and the copy button only ever carry the
  * source itself.
  */
-export function CodeBlock({ code, language, file, className }: CodeBlockProps) {
+export function CodeBlock({
+  code,
+  language,
+  file,
+  result,
+  className,
+}: CodeBlockProps) {
   const shell = isShellLanguage(language)
   const prismLanguage = language
     ? (LANGUAGE_ALIASES[language] ?? language)
     : 'text'
   const prompts = shell ? shellPromptLines(code) : undefined
   const [wrapped, setWrapped] = useState(true)
+  const [looking, setLooking] = useState(false)
+  const showResult = looking && result !== undefined
   return (
     <div
       className={cn('chat-code-block code-theme-editor', className)}
@@ -88,23 +98,39 @@ export function CodeBlock({ code, language, file, className }: CodeBlockProps) {
         <span className="chat-code-block__lang">
           {file ?? language ?? (shell ? 'shell' : '')}
         </span>
-        <IconButton
-          label="Wrap lines"
-          size="xs"
-          aria-pressed={wrapped}
-          onClick={() => setWrapped((value) => !value)}
-        >
-          <WrapText className="size-4" />
-        </IconButton>
+        {result === undefined ? null : (
+          <IconButton
+            label="Show as finished text"
+            size="xs"
+            aria-pressed={showResult}
+            onClick={() => setLooking((value) => !value)}
+          >
+            <Eye className="size-4" />
+          </IconButton>
+        )}
+        {showResult ? null : (
+          <IconButton
+            label="Wrap lines"
+            size="xs"
+            aria-pressed={wrapped}
+            onClick={() => setWrapped((value) => !value)}
+          >
+            <WrapText className="size-4" />
+          </IconButton>
+        )}
         <CodeCopyButton code={code} />
       </div>
-      <CodeHighlight
-        code={code}
-        language={prismLanguage}
-        className="chat-code-block__pre"
-        wrap={wrapped}
-        linePrompt={prompts ? (_line, index) => prompts[index] : undefined}
-      />
+      {showResult ? (
+        <div className="chat-code-block__result">{result}</div>
+      ) : (
+        <CodeHighlight
+          code={code}
+          language={prismLanguage}
+          className="chat-code-block__pre"
+          wrap={wrapped}
+          linePrompt={prompts ? (_line, index) => prompts[index] : undefined}
+        />
+      )}
     </div>
   )
 }

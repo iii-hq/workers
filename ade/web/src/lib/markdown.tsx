@@ -553,6 +553,38 @@ function InlineCode({
   )
 }
 
+/** The values above a skill or a prompt are for a program; drawn, they'd be a
+    line and a heading. */
+const withoutFrontmatter = (source: string) =>
+  source.replace(/^---\r?\n(?=[\w-]+[ \t]*:)[\s\S]*?\n---[ \t]*(?:\r?\n|$)/, '')
+
+/** A README, a prompt or a pull request's text that a reply hands over: its
+    source, and an eye that shows it as the finished text once the reply is
+    written. */
+function MarkdownFence({
+  source,
+  language,
+  title,
+}: {
+  source: string
+  language: string
+  title: string | null
+}) {
+  const streaming = useContext(MermaidStreamingContext)
+  return (
+    <CodeBlock
+      code={source}
+      language={language}
+      file={title ? <FenceFile title={title} /> : undefined}
+      result={
+        streaming ? undefined : (
+          <Markdown>{withoutFrontmatter(source)}</Markdown>
+        )
+      }
+    />
+  )
+}
+
 /** The file a code block is from, over the code: a click opens it. */
 function FenceFile({ title }: { title: string }) {
   const openFile = useOpenMessageFile()
@@ -927,6 +959,11 @@ const components: Components = {
       const title = fenceTitle(
         (codeChild.data as { meta?: unknown } | undefined)?.meta,
       )
+      if (language === 'md' || language === 'markdown') {
+        return (
+          <MarkdownFence source={source} language={language} title={title} />
+        )
+      }
       return (
         <CodeBlock
           code={source}
