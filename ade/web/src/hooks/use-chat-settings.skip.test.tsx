@@ -240,6 +240,28 @@ describe('the compaction settings', () => {
     expect(api.idleCompaction).toBe('on_return')
   })
 
+  it('go back to what the harness had when it cannot be read either', async () => {
+    change('never')
+    change('never')
+    await flush()
+    for (const { reject } of engine.sets) {
+      act(() => reject(new Error('no engine')))
+      await flush()
+    }
+    expect(api.idleCompaction).toBe('on_return')
+  })
+
+  it('keep what another device changed while an answer was on its way', async () => {
+    change('never')
+    await flush()
+    act(() => engine.onChanged[0]?.(idle('on_return')))
+    // The other device's change came after this one was taken.
+    engine.server = idle('on_return')
+    engine.sets[0]?.resolve(idle('never'))
+    await flush()
+    expect(api.idleCompaction).toBe('on_return')
+  })
+
   it('ignore an earlier answer that comes after a later one', async () => {
     change('never')
     change('on_return')

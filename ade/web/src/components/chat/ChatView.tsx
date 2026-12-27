@@ -522,6 +522,8 @@ const preparingSends = new Set<string>()
 
 /** Sends to the queue that have no answer yet, by entry id. */
 const queueingSends = new Map<string, Promise<unknown>>()
+/** Queued messages that used up a "Keep": taken back, they bring it back. */
+const keptInQueue = new Set<string>()
 
 /** The harness answered this send, or did not within three seconds. */
 const answered = (send: Promise<unknown> | undefined) =>
@@ -3001,6 +3003,11 @@ export function ChatView({
             willQueue,
           })
 
+      // "Keep" is for the one message that goes out with it.
+      const spendKeep = () => {
+        if (keep) setKeepsHistory(conversationId, false)
+      }
+
       // Behind a compaction nothing runs yet that would say the chat is busy:
       // the message waits in the strip while its files upload.
       const showWaiting = () => {
@@ -3345,8 +3352,8 @@ export function ChatView({
           queueingSends.set(userMsg.id, queueing)
           await queueing
           markQuoteSent()
-          // "Keep" was for this one message.
-          if (keep) setKeepsHistory(conversationId, false)
+          spendKeep()
+          if (keep) keptInQueue.add(userMsg.id)
         } catch (err) {
           if (await notSent(`could not queue the message — ${errText(err)}`)) {
             setQueuedDrafts((drafts) =>
@@ -3354,6 +3361,7 @@ export function ChatView({
             )
           } else {
             markQuoteSent()
+            spendKeep()
             onAppendMessage(
               conversationId,
               makeSystemNotice(
@@ -3413,10 +3421,13 @@ export function ChatView({
             approvalEventsExternallyManaged: true,
             onSendFailed: (error) => {
               sendFailed = true
-              // After a Stop the stream ended before its send was refused.
-              if (keep) setKeepsHistory(conversationId, true)
-              void notSent(`could not send the message — ${error.message}`)
+              void notSent(
+                `could not send the message — ${error.message}`,
+              ).then((back) => {
+                if (!back) spendKeep()
+              })
             },
+            onSent: spendKeep,
             ...(compactFirst ? { compactFirst: true } : {}),
             ...(attachedBlocks && attachedBlocks.length > 0
               ? { attachedBlocks }
@@ -3740,9 +3751,9 @@ export function ChatView({
         }
         setIsStreaming(false)
         setTurnPhase(null)
-        // "Keep" was for this one message.
-        if (keep && streamEndedNormally && !sendFailed) {
-          setKeepsHistory(conversationId, false)
+        // After a Stop only the answer to the send says whether it went out.
+        if (streamEndedNormally && !sendFailed && !controller.signal.aborted) {
+          spendKeep()
         }
         // Turn finished cleanly with messages still parked: the harness is
         // delivering them now — flip the strip's rows to `delivering…`.
@@ -3928,7 +3939,10 @@ export function ChatView({
         for (const row of kept) {
           if (row.draft) onAppendMessage(conversationId, row.draft)
         }
-        for (const row of back) backInComposer.add(row.id)
+        for (const row of back) {
+          backInComposer.add(row.id)
+          if (keptInQueue.delete(row.id)) setKeepsHistory(conversationId, true)
+        }
         if (back.length === 0) return
         if (restored.length > 0) {
           putBack(conversationId, restored)

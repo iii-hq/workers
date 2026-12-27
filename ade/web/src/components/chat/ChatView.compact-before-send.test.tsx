@@ -93,6 +93,7 @@ let host: HTMLDivElement
 const stream = vi.fn()
 const queueMessage = vi.fn()
 const listQueued = vi.fn()
+const removeQueued = vi.fn()
 const appended = vi.fn()
 
 function settings(compaction?: unknown) {
@@ -116,6 +117,7 @@ beforeEach(() => {
   stream.mockReset()
   queueMessage.mockReset().mockResolvedValue(undefined)
   listQueued.mockReset().mockResolvedValue([])
+  removeQueued.mockReset().mockResolvedValue(true)
   appended.mockReset()
   for (const id of ['c-back', 'c-other']) setKeepsHistory(id, false)
   // A turn that ends at once.
@@ -158,6 +160,7 @@ async function open(
     stream,
     queueMessage,
     listQueued,
+    removeQueued,
     contextUsage: async () => context,
   } as unknown as ChatBackend
   await act(async () => {
@@ -262,16 +265,31 @@ it('stays at Keep when the message did not go out', async () => {
   expect(chip()?.textContent).toBe('Keep216k')
 })
 
-it('stays at Keep when a stopped message turns out not to have gone out', async () => {
+it('stays at Keep after a Stop until the harness took the message', async () => {
   await open(report())
   await click()
-  // After a Stop the stream ends before the harness answered the send.
-  await send('And the docs.')
-  expect(chip()?.textContent).toBe('Compact216k')
-  await act(async () =>
-    stream.mock.calls.at(-1)?.[2].onSendFailed(new Error('down')),
-  )
+  stream.mockImplementation(async function* (_text, _model, options) {
+    await new Promise((end) => options.signal.addEventListener('abort', end))
+  })
+  const stopped = async (text: string) => {
+    let sending: unknown
+    await act(async () => {
+      sending = composer.onSubmit?.({ text, attachments: [] })
+    })
+    await act(async () => {
+      composer.onStop?.()
+      await sending
+    })
+    return stream.mock.calls.at(-1)?.[2]
+  }
+  const refused = await stopped('And the docs.')
   expect(chip()?.textContent).toBe('Keep216k')
+  await act(async () => refused.onSendFailed(new Error('down')))
+  expect(chip()?.textContent).toBe('Keep216k')
+  const taken = await stopped('And the docs.')
+  expect(taken.compactFirst).toBeUndefined()
+  await act(async () => taken.onSent())
+  expect(chip()?.textContent).toBe('Compact216k')
 })
 
 it('is used up by a message that waits behind a running turn', async () => {
@@ -283,6 +301,17 @@ it('is used up by a message that waits behind a running turn', async () => {
   expect(queueMessage).toHaveBeenCalledTimes(1)
   await open(report(), { ...chat, status: 'done' })
   expect(chip()?.textContent).toBe('Compact216k')
+})
+
+it('comes back with a queued message that Stop took back', async () => {
+  await open(report())
+  await click()
+  await open(report(), { ...chat, status: 'working' })
+  await send('And the docs.')
+  await act(async () => composer.onStop?.())
+  expect(removeQueued).toHaveBeenCalledTimes(1)
+  await open(report(), { ...chat, status: 'done' })
+  expect(chip()?.textContent).toBe('Keep216k')
 })
 
 it('stays at Keep while the person looks at another chat', async () => {
