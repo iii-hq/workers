@@ -53,6 +53,7 @@ import { shortAge } from '@/lib/short-age'
 import { cn } from '@/lib/utils'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ArrangeMenuItems } from './ArrangeMenu'
+import { ExportMenu } from './ExportMenu'
 import { FolderHoverCard } from './FolderHoverCard'
 import { MarqueeLabel } from './MarqueeLabel'
 
@@ -428,6 +429,13 @@ export function ConversationRow({
                   archived={archived}
                   onToggleArchive={onToggleArchive}
                 />
+                {/* A draft has nothing to take along yet. */}
+                {conversation.draft ? null : (
+                  <ExportMenu
+                    conversation={conversation}
+                    hasSubagents={hasChildren}
+                  />
+                )}
                 <DropdownMenuSeparator className="my-1.5" />
                 <ChatMenuItem variant="destructive" onClick={onRemove}>
                   <Trash2 aria-hidden />
