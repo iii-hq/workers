@@ -806,17 +806,17 @@ pub struct OpenInput {
     /// The conversation this is shown for: an agent in a shell passes
     /// `$III_SESSION_ID`. A call from a harness turn carries it by itself,
     /// and that wins. For a sub-agent or a side chat it is shown beside the
-    /// chat that one is part of. Without one, the browser and the IDE open as
-    /// a column every chat shows.
+    /// chat that one is part of. Without one, the browser, the IDE and the
+    /// terminal open as a column every chat shows.
     #[serde(default)]
     pub conversation_id: Option<String>,
     /// Whose the page is: `chat` shows it only beside the calling
-    /// conversation, `workspace` beside every one. `ext:browser` and
-    /// `ext:ide` are the chat's by default, every other screen is shared. A
-    /// page a tab already shares is reused there, and `traces` and `workers`
-    /// are always shared. An explicit `chat` is refused with `placement:
-    /// new-tab`, without a known conversation, and while `tabs.follow_chat` is
-    /// off.
+    /// conversation, `workspace` beside every one. `ext:browser`, `ext:ide`
+    /// and `ext:ide-terminal` are the chat's by default, every other screen is
+    /// shared. A page a tab already shares is reused there, and `traces` and
+    /// `workers` are always shared. An explicit `chat` is refused with
+    /// `placement: new-tab`, without a known conversation, and while
+    /// `tabs.follow_chat` is off.
     #[serde(default)]
     pub belongs_to: Option<BelongsTo>,
 }
@@ -1306,12 +1306,12 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
         .description(
             "Show a screen in the console workspace next to the conversation (reusing the tab \
              that already shows it) and switch every open console to that tab. Screens: \
-             `ext:ide` (files), `ext:browser`, `ext:editor`, `workers`, or \
+             `ext:ide` (files), `ext:ide-terminal`, `ext:browser`, `ext:editor`, `workers`, or \
              `{\"screen\":\"chat\",\"session_id\":\"<id>\"}` for a pinned chat. It lands \
              right of the chat panel unless `relative_to` names another screen, which is \
              found in whichever tab shows it; `direction` picks the side (`right` or `left`). \
-             The browser and the IDE open as your conversation's own panel, seen beside it and \
-             no other; from a shell, pass `conversation_id: $III_SESSION_ID` for that.",
+             The browser, the IDE and the terminal open as your conversation's own panel, seen \
+             beside it and no other; from a shell, pass `conversation_id: $III_SESSION_ID` for that.",
         ),
     );
 

@@ -396,6 +396,7 @@ mod tests {
     #[test]
     fn whose_page_it_is() {
         assert!(is_chat_page("ext:browser", None));
+        assert!(is_chat_page("ext:ide-terminal", None));
         assert!(!is_chat_page("ext:kanban", None));
         assert!(is_chat_page("ext:kanban", Some(BelongsTo::Chat)));
         assert!(!is_chat_page("ext:browser", Some(BelongsTo::Workspace)));
