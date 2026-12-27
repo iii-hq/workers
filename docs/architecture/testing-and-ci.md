@@ -21,6 +21,15 @@ trigger does the same, or its jobs join `LIGHT_JOBS` in
 Re-running a run repeats the event that started it: one that started on a draft
 stays a draft's. How agents work with this: [`AGENTS.md`](../../AGENTS.md).
 
+## Pull request size
+
+[`pr-size.yml`](../../.github/workflows/pr-size.yml) labels every open pull
+request `size:XS` to `size:XXL` by its changed lines, twice an hour. Test files
+don't count unless there is nothing else, and lock files never do; Rust tests
+inside a source file do. The limits are in
+[`pr_size.py`](../../.github/scripts/pr_size.py). A pull request that stands on
+others counts their lines too, until they are merged.
+
 ## Discovery
 
 `discover` runs `discover_changed_workers.py` comparing a PR to its base or a
