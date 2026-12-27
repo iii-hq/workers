@@ -290,7 +290,14 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
     let mut paragraph = 0;
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
-        let inner = after_markers(line);
+        let quoted = line.trim_start_matches([' ', '\t', '>']);
+        let words = after_markers(quoted);
+        // A list's marker ends no code block, and begins a paragraph.
+        let inner = if fence.is_some() { quoted } else { words };
+        if fence.is_none() && (words.len() < quoted.len() || words.starts_with('#')) {
+            hide_addresses(&text[paragraph..offset], paragraph, &mut hidden);
+            paragraph = offset;
+        }
         let mark = inner.chars().next().filter(|ch| ['`', '~'].contains(ch));
         let run = mark.map_or(0, |mark| inner.chars().take_while(|&ch| ch == mark).count());
         let mut is_code = fence.is_some();
@@ -325,9 +332,9 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// `line` without what a quote or a list puts before its words.
+/// `line` without the markers a list puts before its words.
 fn after_markers(line: &str) -> &str {
-    let mut inner = line.trim_start_matches([' ', '\t', '>']);
+    let mut inner = line;
     loop {
         let number = inner.trim_start_matches(|ch: char| ch.is_ascii_digit());
         let marks: &[char] = if number.len() < inner.len() {
@@ -373,12 +380,9 @@ fn hide_addresses(text: &str, offset: usize, hidden: &mut Vec<Range<usize>>) {
                 if label > 0 && bytes[label - 1] == b'!' {
                     hidden.push(offset + label - 1..offset + label + 1);
                     hidden.push(offset + at..offset + at + 1);
-                    let inner = &text[at + 2..end - 1];
-                    let file = match inner.rfind('/') {
-                        _ if inner.trim_start().starts_with("data:") => inner.len(),
-                        slash => slash.map_or(0, |slash| slash + 1),
-                    };
-                    hidden.push(offset + at + 2..offset + at + 2 + file);
+                    let file = file_in(&text[at + 2..end - 1]);
+                    hidden.push(offset + at + 2..offset + at + 2 + file.start);
+                    hidden.push(offset + at + 2 + file.end..offset + end - 1);
                 } else {
                     hidden.push(offset + label..offset + label + 1);
                     hidden.push(offset + at..offset + end);
@@ -388,6 +392,23 @@ fn hide_addresses(text: &str, offset: usize, hidden: &mut Vec<Range<usize>>) {
             _ => at += 1,
         }
     }
+}
+
+/// Where the file name stands in a picture's `address "title"`.
+fn file_in(inner: &str) -> Range<usize> {
+    let from = inner.len() - inner.trim_start_matches([' ', '<']).len();
+    let address = &inner[from..];
+    if address.starts_with("data:") {
+        return from..from;
+    }
+    let ends: &[char] = if inner[..from].contains('<') {
+        &['>', '?', '#']
+    } else {
+        &[' ', '\t', '\n', '?', '#']
+    };
+    let address = &address[..address.find(ends).unwrap_or(address.len())];
+    let name = address.rfind('/').map_or(0, |slash| slash + 1);
+    from + name..from + address.len()
 }
 
 /// How many backticks `bytes` starts with.
@@ -421,6 +442,9 @@ fn address_len(rest: &str) -> Option<usize> {
             .take(MAX_ADDRESS)
             .position(|byte| byte == b'>')?
             + 1
+    } else if inner.starts_with("data:") {
+        // A whole picture can stand in there: longer than any other address.
+        inner.find([')', '[', ' ', '\n'])?
     } else {
         let mut depth = 0usize;
         inner.bytes().take(MAX_ADDRESS).position(|byte| {
@@ -1460,7 +1484,14 @@ mod tests {
             ("[PR](https://x.y)s", "PRs"),
             ("a ![diagram](/tmp/a.png) b", "a diagram(a.png) b"),
             ("![x](data:image/png;base64,iVBOR/w0KG)", "x()"),
+            ("![a](https://x.y/b.png?z=c/d \"e / f\") g", "a(b.png) g"),
+            ("![a](</b c/d e.png>)", "a(d e.png)"),
             ("[the\nplan](https://x.y/1) b", "the\nplan b"),
+            ("- a ` b\n- [c](/d) and `e`", "- a ` b\n- c and `e`"),
+            (
+                "```diff\n- ```\n[a](b)\n```\n[c](d)",
+                "```diff\n- ```\n[a](b)\n```\nc",
+            ),
             ("[[1]](https://x.y/a_(b)) c", "[1] c"),
             ("[![build](a.svg)](https://x.y)", "build(a.svg)"),
             ("[a](<b c>) [d]( e 'f' )", "a d"),
@@ -1485,6 +1516,8 @@ mod tests {
         ] {
             assert_eq!(without_addresses(shown_as_written), shown_as_written);
         }
+        let long = format!("![a](data:image/png;base64,{}) b", "A".repeat(9000));
+        assert_eq!(without_addresses(&long), "a() b");
         assert_eq!(
             without_addresses("```\n[a](b)\n```\n[c](d)"),
             "```\n[a](b)\n```\nc"
