@@ -16,8 +16,9 @@ export type KeptReason = 'edit' | 'original' | 'unsure'
 export interface QueuedEditsOptions {
   conversationId: string
   /**
-   * The harness holds this message, so no step can take it: it stays in the
-   * queue while it is browsed, and leaves it only with an edit.
+   * The harness holds this message whether it is edited or not, so no step can
+   * take it: it stays in the queue while it is browsed, leaves it only with an
+   * edit, and is paused as before after that.
    */
   isPaused?: (id: string) => boolean
   /**
@@ -106,8 +107,8 @@ interface Hold {
  * it back instead: from then on the composer has the only copy. Submitting sends the edit (`edit`); leaving
  * it unchanged sends the original back (`release`); a composer that goes
  * away mid-edit leaves it in the chat's draft (`abandon`). An edited message
- * rejoins the queue at the end. A paused one (`isPaused`) stays queued all
- * along, and its edit is saved in its place.
+ * that was taken out rejoins the queue at the end. A paused one (`isPaused`)
+ * is edited in its place and stays paused.
  *
  * `held` is every message the composer holds: browsed now, or whose edit is
  * still settling. Those are no longer queued, so the end-of-turn flush and a
@@ -254,11 +255,24 @@ export function useQueuedEdits({
     },
     [holdQueued, conversationId, warn],
   )
+  // What this page had held for an edit is paused for that alone.
+  const ownHoldsRef = useRef(new Set<string>())
+  const paused = useCallback(
+    (id: string) => !ownHoldsRef.current.has(id) && !!isPaused?.(id),
+    [isPaused],
+  )
+  /** `null` when nobody can tell whether it is held. */
   const keepInQueue = useCallback(
-    async (id: string): Promise<boolean> => {
+    async (id: string): Promise<boolean | null> => {
       if (!holdQueued) return false
+      ownHoldsRef.current.add(id)
       await lettingGoRef.current.get(id)
-      return holdQueued(conversationId, id, true).catch(() => false)
+      try {
+        return await holdQueued(conversationId, id, true)
+      } catch {
+        void holdQueued(conversationId, id, false).catch(() => {})
+        return null
+      }
     },
     [holdQueued, conversationId],
   )
@@ -271,7 +285,7 @@ export function useQueuedEdits({
         const original = originalOf(id)
         if (original) originalsRef.current.set(id, original)
       }
-      if (isPaused?.(id)) return Promise.resolve(true)
+      if (paused(id)) return Promise.resolve(true)
       // One request per message. Browsing back in while the first is still
       // out (↑, ↓, ↑ faster than the harness answers) adopts it: the
       // release that was waiting on it stands down, and no second request
@@ -284,6 +298,13 @@ export function useQueuedEdits({
         existing ??
         keepInQueue(id).then(async (kept): Promise<Outcome> => {
           if (kept) return 'kept'
+          if (kept === null) {
+            warn(
+              conversationId,
+              'could not hold the queued message for editing — it is in the queue as it was, or paused there',
+            )
+            return 'queued'
+          }
           const outcome = await unqueue(id)
           if (outcome === 'queued') {
             warn(
@@ -310,7 +331,7 @@ export function useQueuedEdits({
     [
       removeQueued,
       conversationId,
-      isPaused,
+      paused,
       hold,
       unhold,
       warn,
@@ -368,7 +389,7 @@ export function useQueuedEdits({
       // A Stop before this Enter does not count: the person sends it now.
       const stops = stopsRef.current
       const saved =
-        payload && isPaused?.(id)
+        payload && !reservationsRef.current.has(id) && paused(id)
           ? editPaused?.(conversationId, id, payload)
           : undefined
       if (payload && saved) {
@@ -389,8 +410,10 @@ export function useQueuedEdits({
             : undefined
         if (payload && inPlace) {
           const there = await inPlace.catch(() => undefined)
-          if (there) letGo(id)
-          else {
+          if (there) {
+            // Unless it was opened again meanwhile: that edit lets it go.
+            if (holdsRef.current.get(id) === claim) letGo(id)
+          } else {
             // It stays paused when nobody can tell: the edit may be in it.
             keepAsDraft(
               conversationId,
@@ -433,7 +456,7 @@ export function useQueuedEdits({
       take,
       unqueue,
       conversationId,
-      isPaused,
+      paused,
       editPaused,
       originalOf,
       drop,
@@ -456,10 +479,11 @@ export function useQueuedEdits({
       void take(id).then(async (reserved) => {
         const empty =
           payload.text.trim().length === 0 && payload.attachments.length === 0
-        // The chat has the original (`delivered`): only a change is kept.
+        // The chat has the original (`delivered`): only a change is kept. Not when
+        // it is this edit that took it out of the queue.
         const nothingNew =
           empty || (original !== undefined && samePayload(original, payload))
-        if (delivered && nothingNew) {
+        if (delivered && nothingNew && reserved !== 'removed') {
           unhold(id, claim)
           return
         }

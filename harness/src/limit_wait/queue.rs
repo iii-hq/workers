@@ -74,6 +74,13 @@ pub(crate) fn pause<'a>(deps: &'a Deps, session_id: &'a str) -> BoxFuture<'a, ()
     })
 }
 
+/// The person or the setting ended the wait: [`pause`], and what they have open to edit
+/// stays paused as well once they are done.
+pub(super) async fn give_up(deps: &Deps, session_id: &str) {
+    let paused = held_queue::keep_after_wait(deps, session_id).await;
+    warn(session_id, paused);
+}
+
 /// For who just held a message for the limit. Unreadable counts as yes: the
 /// message stays where it is.
 pub(crate) fn still_waits<'a>(deps: &'a Deps, session_id: &'a str) -> BoxFuture<'a, bool> {

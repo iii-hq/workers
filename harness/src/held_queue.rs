@@ -319,6 +319,15 @@ pub async fn keep_after_limit(deps: &Deps, session_id: &str) -> Result<(), Harne
     .await
 }
 
+/// [`keep_after_limit`] where nobody waits for the limit any more: also what the person has
+/// open to edit, which would start into it once they are done.
+pub(crate) async fn keep_after_wait(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    hold_those(deps, session_id, HeldFor::Stop, |row| {
+        row.held && matches!(row.held_for, Some(HeldFor::Limit | HeldFor::Edit))
+    })
+    .await
+}
+
 /// Nothing says when a notification came: it counts as before. So does a message with
 /// a stamp from before a restart that set the clock back.
 fn came_before(deps: &Deps, row: &QueuedMessage, asked_at: i64) -> bool {
@@ -379,6 +388,12 @@ fn is_held_for(row: &QueuedMessage, reason: HeldFor) -> bool {
                 !matches!(row.held_for, Some(HeldFor::Limit | HeldFor::Edit))
             }
         }
+}
+
+/// The reason a message keeps once it is free, for [`hold_again`]. Not one that was about
+/// that hold alone: from here on it is any other message.
+pub(crate) fn left_behind(held_for: Option<HeldFor>) -> Option<HeldFor> {
+    held_for.filter(|by| !matches!(by, HeldFor::Unconfirmed | HeldFor::Edit))
 }
 
 /// The one place that holds messages. Answers those it held; words said aloud are given
@@ -491,10 +506,7 @@ pub(crate) fn release<'a>(
                 };
                 let next = QueuedMessage {
                     held: false,
-                    // The person sends it again: from here on it is any other message.
-                    held_for: row
-                        .held_for
-                        .filter(|by| !matches!(by, HeldFor::Unconfirmed | HeldFor::Edit)),
+                    held_for: left_behind(row.held_for),
                     after_turn: row.after_turn && !matches!(by, Release::One(_)),
                     written_at,
                     ..row.clone()

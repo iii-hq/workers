@@ -2001,6 +2001,12 @@ pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse
         return Ok(UnqueueResponse { removed: false });
     };
     crate::state::delete_queued(&deps.iii, &req.session_id, &row.id, timeout).await?;
+    // A `/clear` waits behind a held message. Open to edit, it can have outlasted the turn
+    // that would have gone on with that.
+    if row.held_for == Some(crate::held_queue::HeldFor::Edit) {
+        let record = super::ext_turn::get_record(deps, &req.session_id).await?;
+        crate::stands_alone::go_on_later(deps, &req.session_id, record.is_some());
+    }
     Ok(UnqueueResponse { removed: true })
 }
 

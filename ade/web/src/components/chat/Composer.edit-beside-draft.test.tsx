@@ -181,6 +181,26 @@ it('a message that already went leaves the draft', async () => {
   await expectTheDraft()
 })
 
+it('what was typed until the answer came is handed over', async () => {
+  let answer = (_held: boolean) => {}
+  onReserveQueued.mockReturnValue(
+    new Promise<boolean>((resolve) => {
+      answer = resolve
+    }),
+  )
+  await open('a')
+  await type('first, better')
+  await act(async () => {
+    answer(false)
+    await settle()
+  })
+  expect(onAbandonQueued).toHaveBeenCalledExactlyOnceWith('a', {
+    text: 'first, better',
+    attachments: [],
+  })
+  await expectTheDraft()
+})
+
 it('a message that goes while it is changed hands the change over', async () => {
   await open('a')
   await type('first, better')

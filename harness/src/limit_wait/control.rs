@@ -282,7 +282,7 @@ pub(super) async fn leave(
     })
     .await?;
     if waited {
-        queue::pause(deps, session_id).await;
+        queue::give_up(deps, session_id).await;
         crate::child_report::tell_held_end(deps, session_id, Some(after));
     }
     Ok(wait)

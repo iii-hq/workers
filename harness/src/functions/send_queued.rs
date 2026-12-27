@@ -185,7 +185,7 @@ async fn into_running(
     // aloud wait as they did: they are given back when something else is to be waited for.
     let next = QueuedMessage {
         held: false,
-        held_for: row.held_for.filter(|by| *by != HeldFor::Unconfirmed),
+        held_for: held_queue::left_behind(row.held_for),
         after_turn: row.alone.is_none() && row.voice.is_none(),
         written_at: Some(asked_at),
         ..row.clone()

@@ -606,6 +606,7 @@ async function realListQueued(
     afterTurn: row.after_turn,
     aloud: row.voice ? true : undefined,
     unconfirmed: row.held && row.held_for === 'unconfirmed',
+    forLimit: row.held && row.held_for === 'limit' ? true : undefined,
     plain:
       row.message.content?.length === 1 &&
       typeof row.message.content[0].text === 'string',

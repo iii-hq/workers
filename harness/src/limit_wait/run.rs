@@ -323,7 +323,7 @@ async fn leave(deps: &Deps, session_id: &str, state: WaitState) -> Result<Look, 
 
 async fn drop_wait(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
     store::update(deps, session_id, |_| Ok(None)).await?;
-    queue::pause(deps, session_id).await;
+    queue::give_up(deps, session_id).await;
     Ok(Look::Settled)
 }
 

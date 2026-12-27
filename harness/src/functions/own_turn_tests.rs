@@ -468,3 +468,19 @@ async fn a_stop_or_a_restart_outlasts_the_edit() {
     resumed(&stack).await;
     assert_eq!(queue(&stack).await, ["a"]);
 }
+
+// Prevents: a `/clear` behind an edited message that nothing starts, because the message was
+// taken out after the turn had ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_waits_behind_an_edited_one_goes_on_without_it() {
+    let stack = waiting(&[("a", "a"), ("/clear", "clear")]).await;
+    assert!(editing(&stack, "a", true).await);
+    end_turn(&stack.deps, "s").await;
+    assert_eq!(queue(&stack).await, ["[a]", "clear"]);
+
+    let taken = json!({ "session_id": "s", "entry_id": "e_idem_a" });
+    let taken = serde_json::from_value(taken).unwrap();
+    assert!(unqueue(&stack.deps, taken).await.unwrap().removed);
+    soon(&stack, "clear").await;
+    assert_eq!(transcript(&stack).last().unwrap(), "clear");
+}

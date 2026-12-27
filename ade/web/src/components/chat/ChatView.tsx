@@ -1492,11 +1492,15 @@ export function ChatView({
   const queuedEdits = useQueuedEdits({
     conversationId: conversation.id,
     isPaused: useCallback(
-      (id: string) =>
-        !holdQueued &&
-        (heldQueue.isHeld(id) ||
-          (idleRef.current &&
-            serverQueuedRef.current.some((r) => r.id === id && r.afterTurn))),
+      (id: string) => {
+        const row = serverQueuedRef.current.find((r) => r.id === id)
+        // Held for an edit, it can't go out in the middle of that: not when the
+        // limit is over, and not when the question is answered.
+        if (holdQueued) return heldQueue.isHeld(id) && !row?.forLimit
+        return (
+          heldQueue.isHeld(id) || (idleRef.current && row?.afterTurn === true)
+        )
+      },
       [holdQueued, heldQueue.isHeld],
     ),
     holdQueued,
@@ -1564,9 +1568,9 @@ export function ChatView({
   // Safety flush: the turn ended (the harness's finalize drain already
   // appended any leftovers server-side), so surviving drafts become
   // optimistic transcript rows that reconcile in place when events land.
-  // A message the composer holds (being edited, or its edit settling) was
-  // taken out of the queue and never drained: its row stays until the edit
-  // settles, and it is not shown as sent. A draft whose `queueMessage` has
+  // A message the composer holds (being edited, or its edit settling) never
+  // drained, also when it was taken out of the queue for that: its row stays
+  // until the edit settles, and it is not shown as sent. A draft whose `queueMessage` has
   // not answered yet waits too: a rejected enqueue removes it, an accepted
   // one flushes here once the answer lands. So does one being removed, and
   // one the harness holds stays (`useHeldQueue`).
@@ -5745,9 +5749,7 @@ export function ChatView({
               {visibleQueued.length > 0 ? (
                 /* The outermost layer of the composer's stack: tucked under the
  folder tray (or the card, with no tray), like it. The message being
- edited was taken out of the queue and lives only in the composer —
- hidden here until the edit is sent (it rejoins at the end) or it is
- removed. No edit hint while draining: the rows are being delivered,
+ edited keeps its row, with Cancel on it. No edit hint while draining: the rows are being delivered,
  so inviting an edit would be a race the user loses. */
                 <QueuedStrip
                   rows={visibleQueued.map((row) =>

@@ -10,6 +10,7 @@ use super::*;
 use crate::functions::ext_turn::tests::{Stack, report_req, request, start, stop_req};
 use crate::functions::ext_turn::{delegate, swap_record};
 use crate::functions::harnesses::{Route, resolve_route};
+use crate::functions::hold_queued::{self, HoldQueuedRequest};
 use crate::functions::send::StartOutcome;
 use crate::types::message::AgentMessage;
 use crate::types::turn::TurnStatus;
@@ -43,6 +44,16 @@ async fn rows(stack: &Stack) -> Vec<(String, Option<HeldFor>)> {
 fn held(entries: &[&str], reason: HeldFor) -> Vec<(String, Option<HeldFor>)> {
     let row = |entry: &&str| (entry.to_string(), Some(reason));
     entries.iter().map(row).collect()
+}
+
+/// The person opens the message `entry_id` to edit it, or is done. Whether it is held now.
+async fn editing(stack: &Stack, entry_id: &str, held: bool) -> bool {
+    let req = HoldQueuedRequest {
+        session_id: "s1".into(),
+        entry_id: entry_id.into(),
+        held,
+    };
+    hold_queued::handle(&stack.deps, req).await.unwrap().held
 }
 
 /// The entries the turns so far were started with; none for a retry.
@@ -276,6 +287,8 @@ async fn a_wait_that_ends_without_an_answer_leaves_the_queue_paused() {
         let stack = hit_with_a_queue().await;
         let deps = &stack.deps;
         let session_id = "s1".to_string();
+        // One of them is open to edit meanwhile.
+        assert!(editing(&stack, BOTH[1], true).await);
         match way {
             "dont-wait" => {
                 dont_wait(deps, DontWaitRequest { session_id })
@@ -298,8 +311,28 @@ async fn a_wait_that_ends_without_an_answer_leaves_the_queue_paused() {
         }
         assert_ne!(state(&stack).await, Some(WaitState::Waiting), "{way}");
         assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Stop), "{way}");
+        assert!(editing(&stack, BOTH[1], false).await, "{way}");
+        assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Stop), "{way}");
         assert_eq!(stack.calls(TURN).len(), 1, "{way}");
     }
+}
+
+// Prevents: a message that goes out into the limit because the person closed its edit, and
+// one that the end of the limit sends while they still change it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_open_to_edit_waits_for_the_person_and_for_the_limit() {
+    let stack = hit_with_a_queue().await;
+    assert!(editing(&stack, BOTH[0], true).await);
+    assert!(editing(&stack, BOTH[0], false).await);
+    assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Limit));
+    assert_eq!(stack.calls(TURN).len(), 1);
+
+    assert!(editing(&stack, BOTH[1], true).await);
+    crate::held_queue::release_after_limit(&stack.deps, "s1")
+        .await
+        .unwrap();
+    let still = rows(&stack).await.into_iter().find(|(id, _)| id == BOTH[1]);
+    assert_eq!(still, Some((BOTH[1].to_string(), Some(HeldFor::Edit))));
 }
 
 // Prevents: what the person writes after stopping a try held for the limit they no

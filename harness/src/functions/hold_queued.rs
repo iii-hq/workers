@@ -82,7 +82,7 @@ async fn let_go(
     if !released.is_empty()
         && !held_queue::held_by_a_stop(deps, session_id, asked_at, &released).await?
     {
-        if let Err(error) = go_on(deps, session_id, &released).await {
+        if let Err(error) = go_on(deps, session_id, entry_id, &released).await {
             held_queue::hold_again(deps, released).await;
             return Err(error);
         }
@@ -96,13 +96,17 @@ async fn let_go(
 async fn go_on(
     deps: &Deps,
     session_id: &str,
+    entry_id: &str,
     released: &[QueuedMessage],
 ) -> Result<(), HarnessError> {
     // The chat came to its usage limit, or waits there still: along with the others.
     if crate::limit_wait::queue::still_waits(deps, session_id).await {
         let held = held_queue::hold(deps, released.to_vec(), HeldFor::Limit).await?;
         held_queue::announce(deps, &held).await;
-        return Ok(());
+        // The wait can have ended in between, without this one.
+        if crate::limit_wait::queue::keeps(deps, session_id, entry_id).await? {
+            return Ok(());
+        }
     }
     if ext_turn::get_record(deps, session_id).await?.is_some() {
         let _guard = deps.locks.guard(session_id).await;

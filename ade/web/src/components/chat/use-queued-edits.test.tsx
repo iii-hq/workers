@@ -596,10 +596,82 @@ describe('with a harness that holds a message while it is edited', () => {
     expect(t.keepAsDraft).toHaveBeenCalledExactlyOnceWith('c1', edited, 'edit')
   })
 
-  it('takes it out when it cannot be held', async () => {
+  it('leaves it in the queue when nobody can tell whether it is held', async () => {
+    const holdQueued = vi.fn(async () => {
+      throw new Error('away')
+    })
+    const t = held({ holdQueued })
+    let reserved: boolean | undefined
+    act(
+      () =>
+        void t
+          .edits()
+          .reserve('q1')
+          .then((yes) => (reserved = yes)),
+    )
+    await flush()
+    expect(reserved).toBe(false)
+    expect(t.warn).toHaveBeenCalledOnce()
+    // The hold may have landed: it is given up again.
+    expect(holdQueued).toHaveBeenLastCalledWith('c1', 'q1', false)
+    expect(t.removeQueued).not.toHaveBeenCalled()
+    expect(t.hook.result.current.drafts).toEqual([queued])
+  })
+
+  it('never lets go of one that was paused before', async () => {
+    const t = held({ isPaused: () => true })
+    act(() => void t.edits().reserve('q1'))
+    act(() => t.edits().release('q1'))
+    await flush()
+    act(() => void t.edits().reserve('q1'))
+    act(() => t.edits().edit('q1', edited))
+    await flush()
+    expect(t.editPaused).toHaveBeenCalledOnce()
+    expect(t.holdQueued).not.toHaveBeenCalled()
+    expect(t.removeQueued).not.toHaveBeenCalled()
+    expect(t.send).not.toHaveBeenCalled()
+  })
+
+  it('lets its own go on, although the harness shows it as held', async () => {
+    let shown = false
+    const t = held({ isPaused: () => shown })
+    act(() => void t.edits().reserve('q1'))
+    await flush()
+    shown = true
+    act(() => t.edits().edit('q1', edited))
+    await flush()
+    expect(t.holdQueued).toHaveBeenLastCalledWith('c1', 'q1', false)
+  })
+
+  it('a save that lands late does not let go of one opened again', async () => {
+    const save = deferred<boolean>()
+    const t = held({ editPaused: () => save.promise })
+    act(() => void t.edits().reserve('q1'))
+    await flush()
+    act(() => t.edits().edit('q1', edited))
+    await flush()
+    act(() => void t.edits().reserve('q1'))
+    await act(async () => save.resolve(true))
+    expect(t.holdQueued.mock.calls.map(([, , on]) => on)).toEqual([true, true])
+    act(() => t.edits().release('q1'))
+    await flush()
+    expect(t.holdQueued).toHaveBeenLastCalledWith('c1', 'q1', false)
+  })
+
+  it('takes it out when it cannot be held, and loses it to no early end', async () => {
     const t = held({ holdQueued: async () => false })
     act(() => void t.edits().reserve('q1'))
     await flush()
     expect(t.removeQueued).toHaveBeenCalledOnce()
+    // Its row is gone from the queue, which looks as if it had been delivered.
+    act(() =>
+      t.edits().abandon('q1', { text: 'original ask', attachments: [] }, true),
+    )
+    await flush()
+    expect(t.keepAsDraft).toHaveBeenCalledExactlyOnceWith(
+      'c1',
+      { text: 'original ask', attachments: [] },
+      'edit',
+    )
   })
 })

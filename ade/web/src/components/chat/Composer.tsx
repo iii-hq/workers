@@ -579,8 +579,7 @@ interface ComposerProps {
   onBrowseChange?: (id: string | null) => void
   /**
    * Load this queued message for editing (the strip's Edit). A new `nonce`
-   * is a new request; it is ignored while the draft holds the person's own
-   * text.
+   * is a new request. A draft is set aside meanwhile.
    */
   editQueuedRequest?: { id: string; nonce: number }
 }
@@ -909,7 +908,14 @@ export function Composer({
         void onReserveQueued(target).then((reserved) => {
           if (reserved || browseTokenRef.current !== browseToken) return
           // It already went to the agent: the copy here would only be sent a
-          // second time.
+          // second time. What was typed until the answer came is kept.
+          const text = textRef.current.trim()
+          if (text !== next.text.trim()) {
+            onAbandonQueuedRef.current?.(target, {
+              text,
+              attachments: attachmentsRef.current,
+            })
+          }
           returnToDraft()
         })
       }
@@ -1021,31 +1027,30 @@ export function Composer({
         onEditQueued?.(browseId, empty ? null : { text, attachments: placed })
         returnToDraft()
         return
-      } else {
-        if (empty) return
-        // Where the words are now: the sent bubble forms out of this spot
-        // (composer-handoff). The first block of the draft is the measure, so
-        // a long draft starts from its first line, not its whole box.
-        const words = shell.current?.querySelector<HTMLElement>(
-          '.composer-editor > :first-child',
-        )
-        const rect = words?.getBoundingClientRect()
-        stageComposerHandoff(
-          rect && rect.width > 0
-            ? {
-                left: rect.left,
-                top: rect.top,
-                width: rect.width,
-                height: rect.height,
-              }
-            : null,
-        )
-        onSubmit({
-          text,
-          attachments: placed,
-          ...(opposite ? { opposite } : {}),
-        })
       }
+      if (empty) return
+      // Where the words are now: the sent bubble forms out of this spot
+      // (composer-handoff). The first block of the draft is the measure, so
+      // a long draft starts from its first line, not its whole box.
+      const words = shell.current?.querySelector<HTMLElement>(
+        '.composer-editor > :first-child',
+      )
+      const rect = words?.getBoundingClientRect()
+      stageComposerHandoff(
+        rect && rect.width > 0
+          ? {
+              left: rect.left,
+              top: rect.top,
+              width: rect.width,
+              height: rect.height,
+            }
+          : null,
+      )
+      onSubmit({
+        text,
+        attachments: placed,
+        ...(opposite ? { opposite } : {}),
+      })
       textRef.current = ''
       setHasText(false)
       // The submitted text is no longer a draft; report the clear even if the
