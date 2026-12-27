@@ -74,10 +74,10 @@ def bus(c):
                 return
             data += chunk
         c.sendall(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n")
-        # Tells the test the worker follows the bus now.
-        open(os.path.join(opts["statedir"], "bus.connected"), "w").close()
         state, exit_id, offers = read_state()
         c.sendall((json.dumps({"State": state, "Prefs": {"ExitNodeID": exit_id}}) + "\n").encode())
+        # Tells the test the worker follows the bus now: what is written from here on is a change.
+        open(os.path.join(opts["statedir"], "bus.connected"), "w").close()
         while True:
             time.sleep(0.01)
             if os.path.exists(os.path.join(opts["statedir"], "bus.hold")):
@@ -89,6 +89,9 @@ def bus(c):
             if e2 != exit_id:
                 c.sendall((json.dumps({"Prefs": {"ExitNodeID": e2}}) + "\n").encode())
                 exit_id = e2
+                # Tells the test the change is on its way to the worker.
+                with open(os.path.join(opts["statedir"], "bus.changes"), "a") as f:
+                    f.write(e2 + "\n")
             if o2 != offers:
                 # The exit node's routes are approved or withdrawn: its node is replaced.
                 routes = ["100.64.0.1/32"] + (["0.0.0.0/0", "::/0"] if o2 else [])

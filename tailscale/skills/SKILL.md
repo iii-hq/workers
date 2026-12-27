@@ -130,4 +130,31 @@ Egress routes:
 - `tailscale::egress::routes::list` / `tailscale::egress::routes::set` / `tailscale::egress::routes::remove` — the routes out through a chosen exit node, each with a proxy on loopback; create, change or remove one. Its node signs in with `auth_key` (`secret://NAME`), or with a one-time key the worker makes when `tag` is given.
 - `tailscale::egress::status` / `tailscale::egress::verify` — whether a route is up and its proxy; which public address its traffic leaves from.
 - `tailscale::egress::use` — send a route through another of its exit nodes for a while.
-- `tailscale::egress::on-changed` — observe it to hear when a route goes up or down or changes exit node.
+- `tailscale::egress::on-changed` — an egress route went up or down or changed exit node.
+
+## Observing events
+
+Observe `tailscale::egress::on-changed` when something must react as an egress
+route goes down or comes back: pause a job that sends through it, or tell a
+person. It saves polling `egress::status`, also after `egress::use`: a switch
+usually returns with the route still down, and the event says when it is up.
+Before a single request, `egress::status` is enough.
+
+Register the target function, then observe the event for the route you use:
+
+```typescript
+iii.observe(
+  {
+    function_id: 'tailscale::egress::on-changed',
+    filters: { 'output.route': { $eq: 'home' } },
+    capture: ['output'],
+  },
+  'jobs::on-route-changed',
+)
+```
+
+The event carries the route's whole state (`get function info` has its shape)
+and follows a change at the worker's next check, usually within
+`egress.check_seconds`. The route's proxy refuses connections while the route
+is down. What can still leave directly: name lookups, when the exit node offers
+no DNS, and what is sent before the route's daemon reports a change.
