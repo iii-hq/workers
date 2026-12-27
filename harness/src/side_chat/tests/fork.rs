@@ -5,6 +5,9 @@ use super::*;
 use crate::fork::{ForkResponse, handle};
 use crate::functions::delete_session_tree;
 
+type Sending = tokio::task::JoinHandle<Result<String, HarnessError>>;
+type Seen = Arc<Mutex<Option<(bool, Sending)>>>;
+
 impl Fake {
     async fn fork(&self, request: Value) -> Result<ForkResponse, HarnessError> {
         handle(&self.deps, serde_json::from_value(request).unwrap()).await
@@ -17,6 +20,23 @@ impl Fake {
     fn set_metadata(&self, key: &str, value: Value) {
         let mut data = self.data.lock().unwrap();
         data.sessions.get_mut(MAIN).unwrap()["metadata"][key] = value;
+    }
+
+    /// Send `message` into the next copy the moment `session::fork` makes it.
+    /// Tells whether the copy was held by then, and what came of the send.
+    fn send_when_seen(self: &Arc<Self>, message: &'static str) -> Seen {
+        let (seen, fake) = (Seen::default(), self.clone());
+        let (notes, runtime) = (seen.clone(), tokio::runtime::Handle::current());
+        self.data.lock().unwrap().on_fork = Some(Box::new(move |id: &str| {
+            let (fake, id) = (fake.clone(), id.to_string());
+            let held = is_unready(&fake.deps, &id);
+            let sending = runtime.spawn(async move {
+                let sent = fake.send(&id, json!({ "message": message })).await;
+                sent.map(|_| id)
+            });
+            *notes.lock().unwrap() = Some((held, sending));
+        }));
+        seen
     }
 
     fn cut_at(&self) -> Value {
@@ -313,16 +333,7 @@ async fn a_send_into_the_copy_waits_until_it_is_ready() {
 async fn a_message_sent_as_soon_as_the_copy_is_seen_runs_as_the_original_does() {
     for side_chat in [false, true] {
         let fake = Arc::new(Fake::with_conversation().await);
-        let (seen, sent) = (Arc::new(Mutex::new(None)), fake.clone());
-        let (notes, runtime) = (seen.clone(), tokio::runtime::Handle::current());
-        fake.data.lock().unwrap().on_fork = Some(Box::new(move |id: &str| {
-            let (fake, id) = (sent.clone(), id.to_string());
-            let sending = runtime.spawn(async move {
-                let early = fake.send(&id, json!({ "message": "And with Postgres?" }));
-                early.await.map(|_| id.clone())
-            });
-            *notes.lock().unwrap() = Some(sending);
-        }));
+        let seen = fake.send_when_seen("And with Postgres?");
         let copy = match side_chat {
             true => fake.open().await.session_id,
             false => {
@@ -330,7 +341,8 @@ async fn a_message_sent_as_soon_as_the_copy_is_seen_runs_as_the_original_does() 
                 fake.fork(main).await.unwrap().session_id
             }
         };
-        let sending = seen.lock().unwrap().take().unwrap();
+        let (held, sending) = seen.lock().unwrap().take().unwrap();
+        assert!(held, "the copy was announced before it was held");
         assert_eq!(sending.await.unwrap().unwrap(), copy);
         let (turn, original) = (fake.turn(&copy).await.unwrap(), main_record().options);
         assert_eq!(turn.options.system_prompt, original.system_prompt);
@@ -338,6 +350,41 @@ async fn a_message_sent_as_soon_as_the_copy_is_seen_runs_as_the_original_does() 
         assert_eq!(turn.options.thinking_level, original.thinking_level);
         // It holds the fake, which holds it.
         fake.data.lock().unwrap().on_fork = None;
+    }
+}
+
+// Prevents: the same in another harness, whose worker takes the picked mode and
+// options over with its own fork: a turn before that would run without them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_sent_as_soon_as_the_copy_is_seen_comes_after_the_workers_fork() {
+    for side_chat in [false, true] {
+        let fake = Arc::new(Fake::with_codex(TurnStatus::Completed).await);
+        let seen = fake.send_when_seen("And with Postgres?");
+        let copy = match side_chat {
+            true => fake.try_open().await.unwrap().session_id,
+            false => {
+                let main = json!({ "session_id": MAIN });
+                fake.fork(main).await.unwrap().session_id
+            }
+        };
+        let (held, sending) = seen.lock().unwrap().take().unwrap();
+        assert!(held, "the copy was announced before it was held");
+        assert_eq!(sending.await.unwrap().unwrap(), copy);
+        if side_chat {
+            let turn = &fake.calls_to("acp-codex::harness::turn")[0];
+            let runs_on = [&turn["model"], &turn["thinking_level"]];
+            assert_eq!(runs_on, ["gpt-5.5", "high"]);
+        }
+        let mut data = fake.data.lock().unwrap();
+        let in_order = ["acp-codex::harness::fork", "acp-codex::harness::turn"];
+        let mut asked: Vec<&str> = data
+            .calls
+            .iter()
+            .map(|(called, _)| called.as_str())
+            .collect();
+        asked.retain(|called| in_order.contains(called));
+        assert_eq!(asked, in_order);
+        data.on_fork = None;
     }
 }
 
