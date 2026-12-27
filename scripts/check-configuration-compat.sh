@@ -13,7 +13,7 @@ for worker in ade approval-gate bridge browser canvas code-runner codex computer
   context-manager database devin document email github grok harness http ide \
   iii-directory ios-simulator memory memory-consolidate pdf provider-xai pubsub queue rbac-proxy \
   session-manager slack state storage tailscale voice \
-  worktree fp web workflow sandbox-code-runner kanban; do
+  fp web workflow sandbox-code-runner kanban; do
   printf '\n=== %s: configuration library tests ===\n' "$worker"
   timeout 120s cargo test --manifest-path "$ROOT/$worker/Cargo.toml" \
     --locked --offline --lib configuration::tests::

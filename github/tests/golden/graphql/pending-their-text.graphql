@@ -1,0 +1,33 @@
+query($search: String!, $after: String) {
+  search(query: $search, type: ISSUE, first: 10, after: $after) { issueCount pageInfo { endCursor } nodes { ...PullText ... on PullRequest { id headRefOid repository { ...Counts } } } }
+}
+fragment PullText on PullRequest {
+  __typename number title url state isDraft createdAt updatedAt body
+  repository { nameWithOwner }
+  author { ...Who }
+  assignees(first: 10) { nodes { login name } }
+  labels(first: 20) { ...Labels }
+  milestone { number title }
+  additions deletions changedFiles
+  autoMergeRequest { mergeMethod }
+  comments(last: 1) { totalCount nodes { author { ...Who } body createdAt } }
+  reviewRequests(first: 10) { nodes { requestedReviewer {
+    __typename ... on User { login name } ... on Bot { login } ... on Mannequin { login } ... on Team { slug: combinedSlug team: name }
+  } } }
+  latestOpinionatedReviews(first: 10) { nodes { state submittedAt author { ...Who } } }
+  reviewThreads(last: 15) { nodes {
+    isResolved isOutdated path line diffSide
+    last: comments(last: 1) { nodes { fullDatabaseId replyTo { fullDatabaseId } author { ...Who } body createdAt diffHunk } }
+  } }
+  closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } }
+  asked: timelineItems(last: 10, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes {
+    ... on ReviewRequestedEvent { createdAt actor { ...Who } requestedReviewer { ... on User { login } } }
+  } }
+}
+fragment Who on Actor { __typename login ... on User { name } }
+fragment Labels on LabelConnection { nodes { name color } }
+fragment Counts on Repository {
+  nameWithOwner
+  pullRequests(states: OPEN) { totalCount }
+  issues(states: OPEN) { totalCount }
+}

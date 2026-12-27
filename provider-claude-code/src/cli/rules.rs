@@ -599,7 +599,7 @@ impl RemoveError {
 
 /// `not_found` for a conversation the worker doesn't know (the rules list or
 /// a remove for a session id that isn't one of its conversations).
-fn unknown_conversation(session_id: &str) -> Error {
+pub(crate) fn unknown_conversation(session_id: &str) -> Error {
     Error::Remote {
         code: "not_found".into(),
         message: format!("No conversation {session_id} on this engine."),
@@ -1284,6 +1284,39 @@ impl Worker {
             .rules
             .iter()
             .any(|r| r.kind.as_deref() == Some(PEERS) && r.state == ACTIVE)
+    }
+
+    /// The conversation's own allow rules in force, as a settings file
+    /// writes them.
+    pub(crate) fn conversation_rules(&self, id: &str) -> Vec<String> {
+        let (_, ledger) = self.session_ledger(id);
+        let entries = ledger
+            .rules
+            .iter()
+            .filter(|rule| rule.state == ACTIVE && rule.kind.is_none())
+            .flat_map(Rule::entries)
+            .filter(|entry| entry["type"] == "addRules" && entry["behavior"] == "allow");
+        entries
+            .flat_map(|entry| entry["rules"].as_array().cloned().unwrap_or_default())
+            .filter_map(|rule| {
+                let tool = rule["toolName"].as_str()?;
+                Some(match rule["ruleContent"].as_str() {
+                    Some(content) => format!("{tool}({content})"),
+                    None => tool.to_string(),
+                })
+            })
+            .collect()
+    }
+
+    /// The mode the conversation's rules and settings give ([`rules_mode`]).
+    pub(crate) fn mode_of(&self, id: &str) -> String {
+        let (cwd, folder) = self
+            .with(id, |s| (s.cwd.clone(), s.config_dir.clone()))
+            .unwrap_or_default();
+        let config = self.config.on(folder.as_deref());
+        let files = settings_files(&cwd, &config).map(|path| read_json(&path));
+        let (_, ledger) = self.session_ledger(id);
+        rules_mode(&ledger, &self.config.claude_args, &files)
     }
 
     /// `claude-code::permissions::list`.

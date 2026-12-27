@@ -12,6 +12,8 @@
 //! all too: a Write outside the project needs both the folder
 //! (`addDirectories`) and the edit mode (`setMode`) not to ask again.
 
+use std::ffi::OsString;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value, json};
@@ -101,23 +103,119 @@ impl Place {
 /// How many symbolic links [`resolve`] follows before it gives up.
 const LINKS_MAX: usize = 40;
 
+/// Folders of macOS's root with nothing in them that still open any file:
+/// `/.vol` by the numbers of its disk and its inode, the others by its path.
+const BACK_WAYS: [&str; 3] = [".vol", ".nofollow", ".resolve"];
+
+/// What `/dev` has that is a file like any other, or tells nothing: the rest
+/// of it is a disk, a terminal, or what a process has open.
+const DEVICES: [&str; 6] = ["null", "zero", "full", "random", "urandom", "shm"];
+
 /// `path` (absolute) as the file system reaches it: the longest prefix that
 /// exists, every symbolic link in it resolved (a dangling link's target
 /// too), and the rest folded (`.` dropped, `..` one folder up). None when
-/// `path` is not absolute or a part cannot be read (no permission, a loop).
+/// `path` is not absolute, a part cannot be read (no permission, a loop) or
+/// it goes through one of [`BACK_WAYS`].
 pub fn resolve(path: &str) -> Option<PathBuf> {
-    resolve_in(Path::new(path), 0)
+    follow(Path::new(path), 0)
 }
 
-fn resolve_in(path: &Path, links: usize) -> Option<PathBuf> {
-    if !path.is_absolute() || links > LINKS_MAX {
+/// Whether `path` (absolute), or a link on its way, does not say which file
+/// it opens, so that no rule on that file knows it: through [`BACK_WAYS`],
+/// `/proc`, or what is in `/dev` but [`DEVICES`]. `/proc/self/cwd` and
+/// `/dev/fd` are others to the program that opens them than to the one that
+/// asks here, `/proc/<pid>` tells of another process, `/dev/sda` is every
+/// file of a disk.
+pub fn goes_a_back_way(path: &str) -> bool {
+    let parts = |path: &Path| -> Vec<OsString> {
+        let parts = path.components().rev();
+        let parts = parts.filter(|part| *part != Component::CurDir);
+        parts.map(|part| part.as_os_str().to_owned()).collect()
+    };
+    // Link by link: the system would follow them all, and as this process.
+    let mut left = parts(Path::new(path));
+    let mut at = PathBuf::new();
+    let mut links = 0;
+    while let Some(part) = left.pop() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        // A `/` starts again.
+        at.push(&part);
+        if starts_a_back_way(&at) {
+            return true;
+        }
+        if let Ok(target) = std::fs::read_link(&at) {
+            links += 1;
+            if links > LINKS_MAX {
+                return false;
+            }
+            at.pop();
+            left.extend(parts(&target));
+        }
+    }
+    false
+}
+
+/// Whether the last part of `at` is where a way that [`goes_a_back_way`]
+/// names starts.
+fn starts_a_back_way(at: &Path) -> bool {
+    let (Some(folder), Some(name)) = (at.parent(), at.file_name()) else {
+        return false;
+    };
+    let name = name.to_string_lossy().to_lowercase();
+    let is_in = |of: &str| folder.as_os_str().eq_ignore_ascii_case(of);
+    BACK_WAYS.contains(&name.as_str())
+        || (is_in("/") && name == "proc")
+        || (is_in("/dev") && !DEVICES.contains(&name.as_str()))
+}
+
+/// Whether a program that reads all that `folder`, a resolved path, holds
+/// [`goes_a_back_way`].
+pub fn holds_a_back_way(folder: &Path) -> bool {
+    [Path::new("/"), Path::new("/dev")].contains(&folder)
+}
+
+fn is_a_back_way(path: &Path) -> bool {
+    path.components().any(|part| match part {
+        Component::Normal(name) => {
+            BACK_WAYS.contains(&name.to_string_lossy().to_lowercase().as_str())
+        }
+        _ => false,
+    })
+}
+
+/// `path` without the folder where macOS has the disk itself, through which
+/// each file has a second path: `/System/Volumes/Data/Users/ana/web/.env` is
+/// `/Users/ana/web/.env`. As it is when the two are not the same file.
+fn by_its_first_path(path: PathBuf) -> PathBuf {
+    let mut parts = path.components();
+    let disk = ["system", "volumes", "data"].iter().all(|folder| {
+        let part = parts.find(|part| matches!(part, Component::Normal(_)));
+        part.is_some_and(|part| part.as_os_str().eq_ignore_ascii_case(folder))
+    });
+    let first = Path::new("/").join(parts.as_path());
+    let file = |path: &Path| std::fs::metadata(path).map(|at| (at.dev(), at.ino())).ok();
+    let there = file(&path);
+    match disk && first != Path::new("/") && (there.is_none() || there == file(&first)) {
+        true => first,
+        false => path,
+    }
+}
+
+fn follow(path: &Path, links: usize) -> Option<PathBuf> {
+    if !path.is_absolute() || links > LINKS_MAX || is_a_back_way(path) {
         return None;
     }
     let parts: Vec<Component> = path.components().collect();
     for n in (1..=parts.len()).rev() {
         let prefix: PathBuf = parts[..n].iter().collect();
         match std::fs::canonicalize(&prefix) {
-            Ok(real) => return Some(fold(real, &parts[n..])),
+            Ok(real) => {
+                let real = by_its_first_path(fold(real, &parts[n..]));
+                return (!is_a_back_way(&real)).then_some(real);
+            }
             Err(e)
                 if matches!(
                     e.kind(),
@@ -135,7 +233,7 @@ fn resolve_in(path: &Path, links: usize) -> Option<PathBuf> {
                     for part in &parts[n..] {
                         next.push(part.as_os_str());
                     }
-                    return resolve_in(&next, links + 1);
+                    return follow(&next, links + 1);
                 }
             }
             Err(_) => return None,
