@@ -4,7 +4,7 @@ import type { SettingsSearchField } from './settings-search'
  * What settings search knows about the General page. The anchors are the DOM
  * ids `ConsoleSettingsTab` puts on its sections and rows: a result scrolls to
  * its row, or to the row's section while the row is hidden (the allowlist
- * row only shows in Auto mode, the swipe only on a touchscreen). Keep this list in step with that page.
+ * row only shows in Auto mode, the swipe's only on a touchscreen). Keep this list in step with that page.
  */
 export const GENERAL_ANCHOR = {
   appearance: 'settings-general-appearance',

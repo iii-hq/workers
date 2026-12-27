@@ -50,6 +50,26 @@ it('archives a chat, with Undo as from its menu', async () => {
   vi.restoreAllMocks()
 })
 
+it('brings a chat back that the engine keeps, and says so', async () => {
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(300)
+  render([chat('Alpha')], {
+    ...archive,
+    set: vi.fn(async () => ({ archived: false, error: new Error('offline') })),
+  })
+  await swipe('Alpha', 200)
+  await vi.waitFor(() =>
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      'The chat was not archived: offline',
+    ),
+  )
+  await vi.waitFor(
+    () => expect(host.querySelector('[data-row-actions]')).toBeNull(),
+    { timeout: 2000 },
+  )
+  expect(row('Alpha')).not.toBeNull()
+  vi.restoreAllMocks()
+})
+
 it('has no button to archive a chat that works', async () => {
   render([chat('Alpha', { status: 'working' }), chat('Beta')])
   await swipe('Alpha', 80)

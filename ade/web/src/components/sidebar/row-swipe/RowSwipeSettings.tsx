@@ -1,3 +1,10 @@
+/**
+ * After T3 Code (apps/mobile/src/features/settings/
+ * SettingsThreadRowsRouteScreen.tsx at 12de944f25). Copyright (c) 2026 T3 Tools
+ * Inc., MIT: see ade/NOTICE.
+ *
+ * Changed for iii: the console's settings rows, and no row to reset them.
+ */
 import {
   Select,
   SelectContent,
@@ -29,8 +36,8 @@ export function RowSwipeSettings({
   id?: string
 }) {
   const swipes = useRowSwipes()
-  // Rows swipe there (`touch` of ConversationSidebar).
-  if (!useMediaQuery('(hover: none)')) return null
+  // Wherever a finger can be; a list that fills a narrow page swipes too.
+  if (!useMediaQuery('(hover: none), (any-pointer: coarse)')) return null
   const choice = (slot: keyof RowSwipes, label: string) => (
     <Select
       value={swipes[slot]}

@@ -1,3 +1,11 @@
+/**
+ * After T3 Code (`ThreadSwipeActions` of apps/mobile/src/features/home/
+ * thread-swipe-actions.tsx at 12de944f25). Copyright (c) 2026 T3 Tools Inc.,
+ * MIT: see ade/NOTICE.
+ *
+ * Changed for iii: the console's row, menu, icons and tokens, and the list's
+ * own actions.
+ */
 import {
   Archive,
   ArchiveRestore,
@@ -76,16 +84,16 @@ export function SwipeableRow({
     else if (action === 'wake') onWake()
     else onTogglePin()
   }
-  const run = (action: RowSwipeAction) => {
+  const run = (action: RowSwipeAction, button: 'first' | 'second') => {
     if (action === 'snooze') {
       swipe.open()
       setMenuOpen(true)
     } else if (LEAVES.includes(action)) {
       swipe.away(() => {
-        // It may have changed elsewhere in the meantime.
+        // Nothing, if the row says by now that it was done elsewhere.
         const { offered, act } = latest.current
         if (offered.includes(action)) act(action)
-      })
+      }, button)
     } else {
       swipe.close()
       act(action)
@@ -96,7 +104,7 @@ export function SwipeableRow({
 
   const swipe = useRowSwipe({
     buttons: count,
-    onFull: full ? () => run(full) : undefined,
+    onFull: full ? () => run(full, 'first') : undefined,
     held: menuOpen,
   })
   /* It has other buttons now: put away, back again, or at work. */
@@ -106,14 +114,22 @@ export function SwipeableRow({
   useLayoutEffect(() => {
     if (lastOffered.current === offered) return
     lastOffered.current = offered
+    // Whoever is choosing a time goes on; the row closes with the menu.
+    if (menuOpen && offered.includes('snooze')) return
+    setMenuOpen(false)
     close()
-  }, [offered, close])
+  }, [offered, menuOpen, close])
 
   const button = (action: RowSwipeAction | null, first: boolean) => {
     if (!action) return null
     const props = { title, action, full: first }
     if (action !== 'snooze')
-      return <SwipeButton {...props} onClick={() => run(action)} />
+      return (
+        <SwipeButton
+          {...props}
+          onClick={() => run(action, first ? 'first' : 'second')}
+        />
+      )
     return (
       <DropdownMenu
         open={menuOpen}

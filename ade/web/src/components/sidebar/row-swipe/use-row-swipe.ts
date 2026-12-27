@@ -89,17 +89,20 @@ export function useRowSwipe({
     row.toggleAttribute('data-settling', settling)
     row.toggleAttribute('data-swiped', px > 0 || settling)
   }, [])
-  const arm = useCallback((armed: boolean) => {
+  /** The button that takes all the room, as it is about to be run. */
+  const arm = useCallback((armed: 'first' | 'second' | null) => {
     const row = rowRef.current
-    if (!row || row.hasAttribute('data-armed') === armed) return
-    row.toggleAttribute('data-armed', armed)
-    if (armed) navigator.vibrate?.(10)
+    if (!row || row.getAttribute('data-armed') === armed) return false
+    if (armed) row.setAttribute('data-armed', armed)
+    else row.removeAttribute('data-armed')
+    return true
   }, [])
 
   const close = useCallback(() => {
     clearTimeout(timer.current)
     leaving.current = false
-    arm(false)
+    drag.current = null
+    arm(null)
     place(0, true)
     timer.current = setTimeout(
       () => {
@@ -111,18 +114,19 @@ export function useRowSwipe({
   }, [arm, place])
   const open = useCallback(() => {
     clearTimeout(timer.current)
-    arm(false)
+    arm(null)
     setShown(true)
     place(now.current.buttons * SWIPE_BUTTON_PX, true)
   }, [arm, place])
   /** Off to the side, and then `act`: the row goes with what it does. */
   const away = useCallback(
-    (act: () => void) => {
+    (act: () => void, button: 'first' | 'second') => {
+      if (leaving.current) return
       clearTimeout(timer.current)
       leaving.current = true
       const row = rowRef.current
       if (row) {
-        arm(true)
+        arm(button)
         place(row.clientWidth, true)
       }
       // Not one of the row's own timers: a list that drops the row keeps it.
@@ -144,7 +148,7 @@ export function useRowSwipe({
     reveal.current >=
       Math.max(now.current.buttons * SWIPE_BUTTON_PX + 44, width * FULL)
 
-  /* A list that scrolls, a tap elsewhere or Escape closes it. */
+  /* Its list scrolling, a tap elsewhere or Escape closes it. */
   useEffect(() => {
     if (!shown) return
     const leave = () => {
@@ -154,23 +158,34 @@ export function useRowSwipe({
     const elsewhere = (event: Event) => {
       if (!rowRef.current?.contains(event.target as Node)) leave()
     }
+    // Not the chat beside it, which scrolls with every reply.
+    const onScroll = (event: Event) => {
+      if ((event.target as Node).contains(rowRef.current)) leave()
+    }
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') leave()
     }
     document.addEventListener('pointerdown', elsewhere, true)
-    document.addEventListener('scroll', leave, true)
+    document.addEventListener('scroll', onScroll, true)
     document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('pointerdown', elsewhere, true)
-      document.removeEventListener('scroll', leave, true)
+      document.removeEventListener('scroll', onScroll, true)
       document.removeEventListener('keydown', onKey)
     }
   }, [shown, close])
 
+  /* React hands on what happens in the row's menus and dialogs too, which are
+     elsewhere on the page. */
+  const isOnRow = (event: SyntheticEvent) =>
+    rowRef.current?.contains(event.target as Node) === true
+
   const onPointerDown = (event: PointerEvent) => {
+    // A second finger changes nothing for the first.
+    if (!event.isPrimary || !isOnRow(event)) return
     swallowTap.current = false
     drag.current = null
-    if (event.pointerType !== 'touch' || !event.isPrimary) return
+    if (event.pointerType !== 'touch') return
     if (now.current.buttons === 0 || now.current.held || leaving.current) return
     drag.current = {
       pointer: event.pointerId,
@@ -198,6 +213,12 @@ export function useRowSwipe({
       // From here on, so the row doesn't jump by what it took to be sure.
       finger.x = event.clientX
       swallowTap.current = true
+      try {
+        // What it touched may be drawn anew, and take the finger along.
+        rowRef.current?.setPointerCapture(event.pointerId)
+      } catch {
+        /* The finger is gone already. */
+      }
       clearTimeout(timer.current)
       setShown(true)
       return
@@ -209,7 +230,8 @@ export function useRowSwipe({
       ? finger.width
       : now.current.buttons * SWIPE_BUTTON_PX
     place(Math.min(Math.max(finger.from + left, 0), most), false)
-    arm(isFull(finger))
+    const full = isFull(finger)
+    if (arm(full ? 'first' : null) && full) navigator.vibrate?.(10)
   }
   const onPointerUp = (event: PointerEvent) => {
     const finger = drag.current
@@ -225,12 +247,20 @@ export function useRowSwipe({
     else close()
   }
   /** The browser took the finger, to scroll or to go back. */
-  const onPointerCancel = () => {
+  const onPointerCancel = (event: PointerEvent) => {
     const finger = drag.current
+    if (finger?.pointer !== event.pointerId) return
     drag.current = null
-    if (finger?.moving) close()
+    if (finger.moving) close()
   }
   const onClickCapture = (event: ReactMouseEvent) => {
+    if (!isOnRow(event)) return
+    if (leaving.current) {
+      // It is being done; a second tap would undo it, or do the other thing.
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
     // The keyboard and a screen reader press what they are on.
     if (event.detail === 0) return
     const swiped = swallowTap.current
@@ -244,6 +274,7 @@ export function useRowSwipe({
   }
   /** A long press, for a menu or to lift the row: one or the other. */
   const onLongPress = (event: SyntheticEvent) => {
+    if (!isOnRow(event)) return
     if (drag.current?.moving) {
       event.preventDefault()
       event.stopPropagation()

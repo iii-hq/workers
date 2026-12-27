@@ -53,9 +53,10 @@
   overflow: hidden;
   color: var(--color-ink-faint);
   font-family: var(--font-inter);
-  font-size: 0.6875rem;
+  /* Larger than this "Unarchive" doesn't fit. */
+  font-size: min(0.6875rem, 12px);
   font-weight: 500;
-  line-height: 0.875rem;
+  line-height: 14px;
   outline: none;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
@@ -72,9 +73,14 @@
     opacity 160ms ease;
 }
 
-.row-swipe[data-armed] .row-swipe__button:not([data-full]) {
-  flex-basis: 0;
+.row-swipe[data-armed="first"] .row-swipe__button:not([data-full]),
+.row-swipe[data-armed="second"] .row-swipe__button[data-full] {
+  flex: 0 0 0;
   opacity: 0;
+}
+
+.row-swipe[data-armed="second"] .row-swipe__button:not([data-full]) {
+  flex: 1 1 58px;
 }
 
 .row-swipe__pill {
