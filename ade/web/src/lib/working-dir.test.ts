@@ -6,7 +6,6 @@ import {
   fetchDefaultWorkingDir,
   fetchNewChatWorkingDir,
   HARNESS_FILESYSTEM_INFO_FUNCTION_ID,
-  isScratchFolder,
   resetDefaultWorkingDirForTests,
   validateWorkspaceDir,
   WORKSPACE_VALIDATE_FUNCTION_ID,
@@ -64,24 +63,6 @@ describe('validateWorkspaceDir', () => {
     })
     const res = await validateWorkspaceDir('/gone')
     expect(res).toEqual({ ok: false, error: 'not a directory', code: 'S212' })
-  })
-})
-
-describe('isScratchFolder', () => {
-  it('knows a chat’s own folder by its name', () => {
-    const at = '/srv/stack/scratch'
-    expect(isScratchFolder(`${at}/2026-12-27-regex-for-logs-0a1b2c3d`)).toBe(
-      true,
-    )
-    expect(isScratchFolder(`${at}/2026-12-27-0a1b2c3d/`)).toBe(true)
-    for (const other of [
-      at,
-      `${at}/regex`,
-      `${at}/2026-12-27-regex`,
-      `${at}/2026-12-27-regex-0a1b2c3d/deeper`,
-      '/srv/stack/2026-12-27-regex-0a1b2c3d',
-    ])
-      expect(isScratchFolder(other)).toBe(false)
   })
 })
 

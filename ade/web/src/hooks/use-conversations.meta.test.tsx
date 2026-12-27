@@ -2,6 +2,8 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { upsertSavedFolder } from '@/lib/backend/folders'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchTranscriptTail,
@@ -27,6 +29,10 @@ import {
 } from './use-conversations'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
+vi.mock('@/lib/backend/folders', async (original) => ({
+  ...(await original<typeof import('@/lib/backend/folders')>()),
+  upsertSavedFolder: vi.fn().mockResolvedValue(undefined),
+}))
 vi.mock('@/lib/sessions/api', async (original) => ({
   ...(await original<typeof import('@/lib/sessions/api')>()),
   listSessions: vi.fn(),
@@ -343,6 +349,91 @@ describe('working directory moved by the harness', () => {
     })
     await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(1))
     expect(lastMetadata()).toMatchObject({ fs_scope: { root: '/repo.feat' } })
+  })
+})
+
+describe('the folder the harness made for a chat without a project', () => {
+  const own = {
+    root: '/d/scratch/2026-12-27-hi-0a1b2c3d',
+    own: true,
+    shared_root: '/d',
+  }
+  const chat = () => api.conversations.find((c) => c.id === id)
+  const made = (timestamp: number) =>
+    handlers.onMetaUpdated?.({
+      session_id: id,
+      title: meta.title,
+      description: '',
+      metadata: { ...meta.metadata, fs_scope: own },
+      timestamp,
+    })
+  const lastPatch = () => vi.mocked(patchSessionMeta).mock.lastCall?.[0]
+
+  beforeEach(() => {
+    vi.mocked(upsertSavedFolder).mockResolvedValue(undefined as never)
+    vi.mocked(patchSessionMeta).mockResolvedValue(undefined as never)
+    setChatCapabilitiesForTests({ patchMeta: true })
+  })
+  afterEach(() => setChatCapabilitiesForTests(null))
+
+  // The heading is written while the chat shows no folder yet, and its event
+  // comes before the older one that brings the folder.
+  it('outlives a title written before this console heard of it', async () => {
+    await act(async () => api.rename(id, 'Regex for logs'))
+    await vi.waitFor(() => expect(patchSessionMeta).toHaveBeenCalledTimes(1))
+    expect(lastPatch()?.set).not.toHaveProperty('fs_scope')
+    expect(lastPatch()?.unset).not.toContain('fs_scope')
+
+    // The server still has it, so the title's own event brings it.
+    await act(async () => made(20))
+    expect(chat()?.workingDir).toBe(own.root)
+    await act(async () => made(10))
+    expect(chat()?.workingDir).toBe(own.root)
+  })
+
+  it('stays marked when the model is picked, and goes when it is cleared', async () => {
+    await act(async () => made(10))
+    await act(async () => api.setModel(id, NEW_MODEL))
+    await vi.waitFor(() => expect(patchSessionMeta).toHaveBeenCalledTimes(1))
+    expect(lastPatch()?.set).toMatchObject({ model: NEW_MODEL, fs_scope: own })
+
+    await act(async () => api.setWorkingDir(id, null))
+    await vi.waitFor(() => expect(patchSessionMeta).toHaveBeenCalledTimes(2))
+    expect(lastPatch()?.unset).toContain('fs_scope')
+  })
+
+  it('goes along where a write replaces everything, until it is cleared', async () => {
+    setChatCapabilitiesForTests({ patchMeta: false })
+    // Held by the server, but no folder this chat follows.
+    const scope = { root: '/elsewhere' }
+    await act(async () =>
+      handlers.onMetaUpdated?.({
+        session_id: id,
+        title: meta.title,
+        description: '',
+        metadata: { ...meta.metadata, fs_scope: scope },
+        timestamp: 10,
+      }),
+    )
+    expect(chat()?.workingDir ?? null).toBeNull()
+    await act(async () => api.rename(id, 'Regex for logs'))
+    await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(1))
+    expect(lastMetadata()).toMatchObject({ fs_scope: scope })
+
+    await act(async () => api.setWorkingDir(id, null))
+    await act(async () => api.rename(id, 'Dates'))
+    await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(3))
+    expect(lastMetadata()).not.toHaveProperty('fs_scope')
+  })
+
+  it('is not where the next new chat starts, whatever another is called', async () => {
+    await act(async () => made(10))
+    await act(async () => api.setWorkingDir(id, own.root))
+    expect(upsertSavedFolder).not.toHaveBeenCalled()
+
+    const picked = '/d/scratch/2026-12-27-other-1a2b3c4d'
+    await act(async () => api.setWorkingDir(id, picked))
+    expect(upsertSavedFolder).toHaveBeenCalledExactlyOnceWith(picked)
   })
 })
 

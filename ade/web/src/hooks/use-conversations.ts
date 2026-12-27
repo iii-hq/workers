@@ -142,7 +142,7 @@ import {
   saveLastThinkingLevel,
   saveNewChatDraft,
 } from '@/lib/storage'
-import { isScratchFolder, workingDirScopeNotice } from '@/lib/working-dir'
+import { workingDirScopeNotice } from '@/lib/working-dir'
 import { releaseConsoleClaimIfAny } from '@/lib/worktree-claims'
 import {
   type AgentProfileChangeOptions,
@@ -1073,6 +1073,25 @@ export function speedFromMetadata(
     : DEFAULT_SPEED
 }
 
+/** The stored `fs_scope` of a chat's metadata. */
+function storedScope(
+  md: Readonly<Record<string, unknown>> | undefined,
+): Record<string, unknown> | undefined {
+  const scope = md?.fs_scope
+  return typeof scope === 'object' && scope !== null
+    ? (scope as Record<string, unknown>)
+    : undefined
+}
+
+/** `fs_scope` for the folder a chat shows. What the server says of that same
+ * folder (`own`, `shared_root`) stays; `moved_from` is about one move. */
+function scopeFor(root: string, md: Conversation['sessionMetadata']) {
+  const stored = storedScope(md)
+  if (stored?.root !== root) return { root }
+  const { moved_from: _movedFrom, ...kept } = stored
+  return { ...kept, root }
+}
+
 /** The console's session metadata convention (replaces wholesale on writes). */
 export function metadataFor(
   c: Pick<
@@ -1133,7 +1152,9 @@ export function metadataFor(
       : {}),
     ...(c.speed && c.speed !== DEFAULT_SPEED ? { speed: c.speed } : {}),
     ...(c.titleManual ? { title_manual: true } : {}),
-    ...(c.workingDir ? { fs_scope: { root: c.workingDir } } : {}),
+    ...(c.workingDir
+      ? { fs_scope: scopeFor(c.workingDir, c.sessionMetadata) }
+      : {}),
     ...(c.memoryBank ? { memory_bank: c.memoryBank } : {}),
     ...(systemPrompt ? { system_prompt: systemPrompt } : {}),
     ...(agentProfile ? { agent_profile: agentProfile } : {}),
@@ -1159,19 +1180,24 @@ export const CONSOLE_METADATA_KEYS = [
  * keys (and the `extraKeys` a write named) as `set` when the full write
  * holds them and `unset` when it does not. The legacy `mode` key is always
  * dropped. Keys outside that list are left to whoever owns them.
+ *
+ * `fs_scope` is unset only by a write that names it: with its first message a
+ * chat may get a folder from the harness, and the chat's heading is often
+ * written before this console has heard of it.
  */
 export function consoleMetadataPatch(
   full: Readonly<Record<string, unknown>>,
   extraKeys: Iterable<string> = [],
 ): { set: Record<string, unknown>; unset: string[] } {
-  const keys = new Set<string>([...CONSOLE_METADATA_KEYS, ...extraKeys])
+  const named = new Set(extraKeys)
+  const keys = new Set<string>([...CONSOLE_METADATA_KEYS, ...named])
   const set: Record<string, unknown> = {}
   const unset: string[] = ['mode']
   keys.delete('mode')
   for (const key of keys) {
     if (Object.hasOwn(full, key) && full[key] !== undefined)
       set[key] = full[key]
-    else unset.push(key)
+    else if (key !== 'fs_scope' || named.has(key)) unset.push(key)
   }
   return { set, unset }
 }
@@ -1257,6 +1283,18 @@ export function metadataForWrite(c: Conversation): Record<string, unknown> {
   return migration?.metadata
     ? migrationMetadataFor(c, migration.metadata)
     : metadataFor(c)
+}
+
+/** The body of a write that replaces everything stored (a session-manager
+ * without `session::patch-meta`). A stored folder this chat doesn't show goes
+ * along, unless the write is about the folder. */
+function metadataForReplace(
+  c: Conversation,
+  keys?: ReadonlySet<string>,
+): Record<string, unknown> {
+  const full = metadataForWrite(c)
+  const scope = storedScope(c.sessionMetadata)
+  return scope && !keys?.has('fs_scope') ? { fs_scope: scope, ...full } : full
 }
 
 export function preSendMetaUpdate(c: Conversation): {
@@ -1381,10 +1419,14 @@ function ownWorkingDir(
   workingDir: string | null | undefined,
   md: Record<string, unknown>,
 ): string | null {
-  const scope = md.fs_scope
-  if (workingDir != null || typeof scope !== 'object' || scope === null)
-    return null
-  const { root, own } = scope as Record<string, unknown>
+  return workingDir == null ? ownFolder(md) : null
+}
+
+/** The folder a chat's metadata says the harness made for it alone. */
+function ownFolder(
+  md: Readonly<Record<string, unknown>> | undefined,
+): string | null {
+  const { root, own } = storedScope(md) ?? {}
   return own === true && typeof root === 'string' && root ? root : null
 }
 
@@ -4038,7 +4080,7 @@ export function useConversations(
             : setSessionMeta({
                 session_id: id,
                 ...(title ? { title } : {}),
-                metadata: full,
+                metadata: metadataForReplace(conv, entry?.keys),
               })
           await Promise.resolve(written).catch((err) => {
             if (import.meta.env.DEV)
@@ -4167,7 +4209,7 @@ export function useConversations(
             const latest = conversationsRef.current.find((c) => c.id === id)
             await setSessionMeta({
               ...head,
-              metadata: latest ? metadataForWrite(latest) : {},
+              metadata: latest ? metadataForReplace(latest) : {},
             })
           }
         }
@@ -4400,20 +4442,29 @@ export function useConversations(
 
   const setWorkingDir = useCallback(
     (id: string, dir: string | null) => {
-      if (
-        conversationsRef.current.find((c) => c.id === id)?.sessionMetadata
-          ?.read_only === true
-      )
-        return
-      editMeta(id, (c) => {
+      const stored = conversationsRef.current.find(
+        (c) => c.id === id,
+      )?.sessionMetadata
+      if (stored?.read_only === true) return
+      const edit = (c: Conversation): Conversation => {
         const next = applyConversationMetadataPatch(c, { workingDir: dir })
         // A folder picked for a "No project" draft ends its no-project state.
-        return dir && next.noProject ? { ...next, noProject: undefined } : next
-      })
+        if (dir)
+          return next.noProject ? { ...next, noProject: undefined } : next
+        return next.sessionMetadata?.fs_scope === undefined
+          ? next
+          : {
+              ...next,
+              sessionMetadata: patchSessionMetadata(next.sessionMetadata, {
+                fs_scope: undefined,
+              }),
+            }
+      }
+      editMeta(id, edit, undefined, ['fs_scope'])
       // DirectoryPicker persists before selection; this also covers working
       // directory changes initiated by extensions and other control surfaces.
-      // A chat's own folder is no place for the next new chat.
-      if (dir && serverEnabled && !isScratchFolder(dir))
+      // The folder the harness made for this chat is no place for the next one.
+      if (dir && serverEnabled && dir !== ownFolder(stored))
         void upsertSavedFolder(dir).catch(() => undefined)
       // Moving the working directory away from a console-claimed worktree
       // releases the claim (keepPath guards the pick-this-worktree flow,

@@ -23,6 +23,7 @@
 - **A chat without a project shows the folder the harness made for it** with its first message
   (`fs_scope { root, own: true }`), in every open window, and on hover in the list. The next new
   chat doesn't start in it. "Start a new chat" with another agent goes on in it, without a project.
+  A title or a model written before the console has heard of the folder no longer removes it.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
