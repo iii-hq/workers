@@ -1635,9 +1635,10 @@ every running turn, of every message queued or on its way, and the projects' own
 A chat archived in the last 24 hours still counts as open. A chat that works in a
 folder above the worktrees (the home folder, say) keeps none of them.
 
-When the sessions, the turns or the queue can't be read, nothing more is removed.
-One turn is enough that another version of the harness wrote and that names no
-folder, until its chat runs again or is deleted; the log names the chat.
+When the sessions, the turns or the queue can't be read whole, nothing more is
+removed. One turn is enough that another version of the harness wrote and that
+names no folder, until its chat runs again or is deleted; the log names the chat.
+A message that waits in the queue keeps its folder until it runs or is taken back.
 Turning `tidy_after_days` off, or changing it, ends a clean-up that is under
 way. The log names each worktree that went, with the days that were set and the
 branch that went with it, if one did. A worktree whose removal failed, or wasn't
