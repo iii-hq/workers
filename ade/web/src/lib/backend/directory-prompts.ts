@@ -1,8 +1,8 @@
 /**
  * Thin READ client over the iii-directory worker for the chat:
  *
- *  - `directory::skills::*` — listed by the session ID filter and offered as
- *    `/skill:<id>` slash commands (only the manual command resolves a body).
+ *  - `directory::skills::*` — offered as `/skill:<id>` slash commands (only the
+ *    manual command resolves a body).
  *  - `directory::kits::list` — kit updates offered on the new-session screen.
  *
  * Skills aren't authored from here but in the iii-directory worker's own page.
