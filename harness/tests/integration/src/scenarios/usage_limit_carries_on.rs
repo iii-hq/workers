@@ -53,14 +53,14 @@ pub(super) fn scenario() -> ScenarioFixture {
     )
     .probe_after_matching(
         1,
-        "harness::limits::list",
+        "harness::usage-limits::list",
         json!({ "session_id": "{{session_id}}" }),
         json!({ "waits": [{ "state": "waiting", "by": "setting" }] }),
     )
     .probe_after(1, RESTART_HARNESS_ACTION, json!({ "down_ms": 1_500 }))
     .probe_after_matching(
         1,
-        "harness::limits::list",
+        "harness::usage-limits::list",
         json!({ "session_id": "{{session_id}}" }),
         json!({ "waits": [{ "state": "waiting", "by": "setting" }] }),
     )
@@ -134,9 +134,9 @@ mod tests {
             actions,
             [
                 (1, "harness::chat-settings::set"),
-                (1, "harness::limits::list"),
+                (1, "harness::usage-limits::list"),
                 (1, RESTART_HARNESS_ACTION),
-                (1, "harness::limits::list"),
+                (1, "harness::usage-limits::list"),
             ]
         );
     }

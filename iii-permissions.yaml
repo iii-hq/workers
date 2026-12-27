@@ -268,7 +268,7 @@ rules:
   - '!harness::retry'
   # What a chat does at its usage limit (wait, or not) is the person's call;
   # the change event is delivered by iii.
-  - '!harness::limits::*'
+  - '!harness::usage-limits::*'
   - '!harness::compact'
   - '!harness::run'
   - '!harness::turn'

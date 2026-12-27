@@ -795,7 +795,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
 
     // Claude Code accounts in the Chat (chat-projects phase 4, D142, D133):
     // control-plane like the rest (D37). Agents are denied `harness::retry`,
-    // and `harness::limits::*`, what a chat does at its usage limit.
+    // and `harness::usage-limits::*`, what a chat does at its usage limit.
     register_internal(
         iii,
         deps,
@@ -1100,10 +1100,10 @@ mod tests {
             "harness::side-chat::keep",
             "harness::side-chat::summarize",
             "harness::retry",
-            "harness::limits::list",
-            "harness::limits::carry-on",
-            "harness::limits::dont-wait",
-            "harness::limits::on-changed",
+            "harness::usage-limits::list",
+            "harness::usage-limits::carry-on",
+            "harness::usage-limits::dont-wait",
+            "harness::usage-limits::on-changed",
             "harness::metrics::account-split",
             "harness::metrics::usage",
             "harness::harnesses::list",

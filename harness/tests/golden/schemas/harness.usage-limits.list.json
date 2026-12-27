@@ -1,28 +1,22 @@
 {
-  "function_id": "harness::limits::dont-wait",
+  "function_id": "harness::usage-limits::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "session_id": {
-        "type": "string"
+        "default": null,
+        "description": "Only this chat's.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
-    "required": [
-      "session_id"
-    ],
-    "title": "DontWaitRequest",
+    "title": "LimitsListRequest",
     "type": "object"
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "anyOf": [
-      {
-        "$ref": "#/definitions/LimitWait"
-      },
-      {
-        "type": "null"
-      }
-    ],
     "definitions": {
       "AskedBy": {
         "description": "Who asked a chat to wait.",
@@ -35,7 +29,7 @@
             "type": "string"
           },
           {
-            "description": "A person, for this chat (`harness::limits::carry-on`).",
+            "description": "A person, for this chat (`harness::usage-limits::carry-on`).",
             "enum": [
               "person"
             ],
@@ -209,6 +203,19 @@
         ]
       }
     },
-    "title": "Nullable_LimitWait"
+    "properties": {
+      "waits": {
+        "description": "The one that hit its limit first comes first.",
+        "items": {
+          "$ref": "#/definitions/LimitWait"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "waits"
+    ],
+    "title": "LimitsListResponse",
+    "type": "object"
   }
 }

@@ -11,9 +11,9 @@
   and in every harness that declares `retry`. Without a time from the provider
   it tries after 2, 5 and 15 minutes and then gives up. It survives a restart,
   does not start more than 24 hours late, nor while the chat is archived or a
-  card is open, and `harness::stop` ends the wait. `harness::limits::list`,
+  card is open, and `harness::stop` ends the wait. `harness::usage-limits::list`,
   `::carry-on` and `::dont-wait` (internal) read and change it per chat, and
-  `harness::limits::on-changed` says every change. `harness::status` carries
+  `harness::usage-limits::on-changed` says every change. `harness::status` carries
   `waiting_for_limit` while the failed turn is not the end. A sub-agent's parent
   hears of the failure only when the sub-agent no longer waits. A side chat that
   consults another harness's conversation only says when the limit is back.

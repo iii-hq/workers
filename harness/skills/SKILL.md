@@ -285,7 +285,7 @@ them (see [Agent observers](#agent-observers)).
   `harness::projects::list { version: 2 }`.
 - `harness::chat-settings::on-changed` — the Chat settings changed
   (`{ settings }`).
-- `harness::limits::on-changed` — a chat hit its provider's usage limit, waits
+- `harness::usage-limits::on-changed` — a chat hit its provider's usage limit, waits
   for it, tries again or is past it (`{ session_id, wait }`).
 
 None takes args: filter on `input.session_id`, or on
