@@ -1,3 +1,4 @@
+import { getDateTimeFormat } from '@iii-dev/console-ui/format'
 import { type ReactNode, useState } from 'react'
 import { useLive } from '@/hooks/use-live-text'
 
@@ -20,14 +21,19 @@ export function LiveCard({
   draw: () => ReactNode
 }) {
   'use no memo' // calling `draw` again is the point
-  const tick = useLive(() => Math.floor(Date.now() / TICK_MS))
-  const [card, setCard] = useState({ node, tick, drawn: node })
-  if (card.node !== node) {
-    setCard({ node, tick, drawn: node })
+  const tick = useLive(() => {
+    const { date, clock } = getDateTimeFormat()
+    return `${Math.floor(Date.now() / TICK_MS)} ${date} ${clock}`
+  })
+  // The host hands over another `draw` with each change, also where what it
+  // returned is the same text.
+  const [card, setCard] = useState({ draw, tick, drawn: node })
+  if (card.draw !== draw) {
+    setCard({ draw, tick, drawn: node })
     return node
   }
   if (card.tick === tick) return card.drawn
   const drawn = draw() ?? card.drawn
-  setCard({ node, tick, drawn })
+  setCard({ draw, tick, drawn })
   return drawn
 }

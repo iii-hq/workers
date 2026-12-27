@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+import {
+  formatDateTime,
+  publishDateTimeFormat,
+} from '@iii-dev/console-ui/format'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -6,6 +10,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { registerExtRenderer } from '@/lib/ui-slots'
 import type { FunctionCallMessage } from '@/types/chat'
 import { FunctionCallCard } from './FunctionCallCard'
+import { LiveCard } from './live-card'
 
 const START = 1_790_000_000_000
 const call: FunctionCallMessage = {
@@ -18,7 +23,7 @@ const call: FunctionCallMessage = {
 }
 let host: HTMLDivElement
 let root: Root
-let off: () => void
+let off = () => {}
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -29,6 +34,8 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   off()
+  off = () => {}
+  publishDateTimeFormat(null)
   host.remove()
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -103,4 +110,27 @@ it('keeps what it drew last when its function gives the card up', () => {
   // The host asks anew once the call changes: the next renderer has it.
   show({ ...call, output: { ok: false } })
   expect(host.textContent).not.toContain('running for')
+})
+
+it('follows the date format, and a change that leaves the same text', () => {
+  const draws = (text: () => string) => (
+    <LiveCard node={text()} draw={() => text()} />
+  )
+  const day = () => formatDateTime(START, { time: false })
+  act(() => root.render(draws(day)))
+  // The clock has drawn it once: what it keeps is no longer the host's.
+  act(() => vi.advanceTimersByTime(60_000))
+  const before = day()
+  act(() => publishDateTimeFormat({ date: 'dmy-dot', clock: '24h' }))
+  expect(day()).not.toBe(before)
+  expect(host.textContent).toBe(day())
+
+  let text = 'waits'
+  act(() => root.render(draws(() => text)))
+  text = 'late'
+  act(() => vi.advanceTimersByTime(60_000))
+  expect(host.textContent).toBe('late')
+  text = 'waits'
+  act(() => root.render(draws(() => text)))
+  expect(host.textContent).toBe('waits')
 })
