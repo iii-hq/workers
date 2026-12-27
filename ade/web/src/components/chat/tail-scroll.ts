@@ -53,13 +53,15 @@ export function didScrollUp(
  * caller saw start is driving the scroll (a held mouse button: scrollbar
  * drag, selection auto-scroll); wheel, touch and keyboard pause straight
  * from their own events. Re-arming needs no gesture: reaching the tail by
- * any route resumes following.
+ * any route resumes following, except when the tail came to the reader. A
+ * viewport that grew (a phone's keyboard closing) clamps the offset to it.
  */
 export function tailStateAfterScroll(
   state: TailScrollState,
   previousScrollTop: number,
   metrics: TailScrollMetrics,
   gesture: boolean,
+  previousClientHeight = metrics.clientHeight,
 ): TailScrollState {
   if (gesture && didScrollUp(previousScrollTop, metrics.scrollTop)) {
     // Shrinking content (or a taller viewport) clamps scrollTop downward and
@@ -71,7 +73,8 @@ export function tailStateAfterScroll(
     }
     return 'paused'
   }
-  if (state === 'paused' && isAtTail(metrics)) return 'following'
+  const grew = metrics.clientHeight > previousClientHeight
+  if (state === 'paused' && !grew && isAtTail(metrics)) return 'following'
   return state
 }
 

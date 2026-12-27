@@ -19,12 +19,25 @@ function Chat() {
       <section ref={list} id="list">
         <input id="inside" />
       </section>
-      <textarea id="draft" defaultValue="half a message" />
+      <div id="draft" ref={editable} tabIndex={-1}>
+        half a message
+      </div>
     </>
   )
 }
 
 const byId = (id: string) => document.getElementById(id) as HTMLElement
+
+/** The message box is a contenteditable, which jsdom doesn't implement. */
+function editable(node: HTMLElement | null) {
+  if (node) Object.defineProperty(node, 'isContentEditable', { value: true })
+}
+
+function touchFirst(matches: boolean) {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: matches && query === '(pointer: coarse)',
+  }))
+}
 
 type Point = [x: number, y: number]
 
@@ -54,6 +67,7 @@ function keyboardHeight(height: number) {
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   userAgent(ANDROID)
+  touchFirst(true)
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -74,7 +88,7 @@ describe('pulling the conversation', () => {
   it('puts the keyboard away and keeps the draft', () => {
     drag([100, 200], [104, 230])
     expect(typing()).toBe(false)
-    expect((byId('draft') as HTMLTextAreaElement).value).toBe('half a message')
+    expect(byId('draft').textContent).toBe('half a message')
   })
 
   it.each<[string, Point]>([
@@ -96,6 +110,12 @@ describe('pulling the conversation', () => {
     byId('inside').focus()
     drag([100, 200], [100, 260])
     expect(document.activeElement).toBe(byId('inside'))
+  })
+
+  it('leaves it on a laptop with a touchscreen', () => {
+    touchFirst(false)
+    drag([100, 200], [100, 260])
+    expect(typing()).toBe(true)
   })
 
   it('on iOS, only while the keyboard covers the page', () => {
