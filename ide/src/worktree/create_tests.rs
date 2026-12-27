@@ -6,6 +6,12 @@ fn sh(cwd: &Path, args: &[&str]) -> String {
         .args(["-c", "commit.gpgsign=false"])
         .args(args)
         .current_dir(cwd)
+        // As a hook that starts these tests would have them.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_OBJECT_DIRECTORY")
         .output()
         .unwrap();
     assert!(
@@ -325,7 +331,8 @@ async fn a_failing_hook_keeps_the_worktree_and_is_named() {
     let r = repos();
     let hook = r.repo.join(".git/hooks/post-checkout");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\necho it already exists >&2\nexit 3\n").unwrap();
+    let says = "fatal: destination path already exists";
+    std::fs::write(&hook, format!("#!/bin/sh\necho {says} >&2\nexit 3\n")).unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
     assert!(made.note.unwrap().contains("post-checkout hook failed"));
@@ -574,4 +581,14 @@ async fn a_worktree_from_the_kept_checkout_is_like_a_plain_one() {
     let ran = sh(folder, &["rev-parse", "--git-path", "ran"]);
     let ran = std::fs::read_to_string(folder.join(ran)).unwrap();
     assert_eq!(ran.trim(), format!("{} {newest} 1", "0".repeat(40)));
+}
+
+#[tokio::test]
+async fn a_worktree_outside_the_allowed_folders_is_not_handed_out() {
+    let r = repos();
+    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
+    let mut narrow = ShellConfig::default();
+    narrow.fs.host_roots = vec![r.repo.clone()];
+    let error = create(ask(&r.repo, Some("a")), Arc::new(narrow), None).await;
+    assert!(error.is_err(), "{} was handed out", made.path);
 }

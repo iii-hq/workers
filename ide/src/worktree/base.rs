@@ -61,7 +61,7 @@ pub async fn exists(repo: At<'_>, full_ref: &str) -> Result<bool, FsError> {
     out.yes()
 }
 
-async fn commit_of(repo: At<'_>, rev: &str) -> Result<Option<String>, FsError> {
+pub async fn commit_of(repo: At<'_>, rev: &str) -> Result<Option<String>, FsError> {
     let spec = format!("{rev}^{{commit}}");
     let args = [
         "rev-parse",
