@@ -20,6 +20,9 @@
 
 ### Added
 
+- **A lock on the send button.** Click the shackle on it, and Enter adds a line instead of sending,
+  until you open it again; also with Ctrl+L on a Mac, Alt+L elsewhere, or by resting a finger on the
+  button. It belongs to one chat, in this browser.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
