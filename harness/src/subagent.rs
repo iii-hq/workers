@@ -1086,18 +1086,22 @@ async fn seed_child(
     };
     // It may run on another model than the child's last turn: its caller's,
     // when the spawn names none.
-    let asked = Box::pin(send::ask_model_switch(
-        deps,
-        &child_session_id,
-        previous_child.as_ref(),
-        &options,
-    ));
-    let point = crate::hooks::HookPoint::PreModelSwitch;
-    let answer = if reused && deps.iii.is_observed(point.function_id()) {
-        let parent_id = req.parent_session_id.as_deref();
-        Box::pin(unless_parent_stopped(deps, parent_record, parent_id, asked)).await?
+    let answer = if reused {
+        let asked = Box::pin(send::ask_model_switch(
+            deps,
+            &child_session_id,
+            previous_child.as_ref(),
+            &options,
+        ));
+        let point = crate::hooks::HookPoint::PreModelSwitch;
+        if deps.iii.is_observed(point.function_id()) {
+            let parent_id = req.parent_session_id.as_deref();
+            Box::pin(unless_parent_stopped(deps, parent_record, parent_id, asked)).await?
+        } else {
+            asked.await
+        }
     } else {
-        asked.await
+        Ok(None)
     };
     let allowed = answer?;
     // A re-tasked child keeps its own working directory (it may have moved
