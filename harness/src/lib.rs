@@ -57,6 +57,7 @@ pub mod needs_you;
 pub mod observed;
 pub mod observers;
 pub mod policy;
+pub mod project_worktrees;
 pub mod projects;
 pub mod prompt;
 pub mod queue;

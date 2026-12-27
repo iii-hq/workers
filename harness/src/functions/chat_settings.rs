@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 
 use crate::config::{
     AutocompactConfig, ClaudeCodeConfig, DefaultModel, DescriptionsConfig, WorkerConfig,
+    WorktreesConfig,
 };
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -22,18 +23,21 @@ use crate::error::HarnessError;
 pub const GET_ID: &str = "harness::chat-settings::get";
 pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descriptions: { agent_writes }, \
      autocompact: { mode: \"off\" | \"tokens\", tokens?, instructions? }, default_model: { model: \
-     \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions } \
-     }. `default_model` is the model new conversations start with on this engine (the harness does not \
+     \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions }, \
+     worktrees: { new_chats, from_remote } }. `default_model` is the model new conversations start with on this engine (the harness does not \
      apply it to sends); the key is always there, null when unset. `titles` is always \"harness\": the \
      harness names a new conversation after its first turn (`title_by: \"harness\"`) unless the person \
      or the agent named it, and may replace a client's provisional title (`title_by: \"client\"`). \
      `claude_code.skip_permissions` (false by default) runs the claude-code harness's Claude Code with \
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
-     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it.";
+     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. \
+     `worktrees.new_chats` (false by default) gives a new chat a git worktree of its own in every \
+     project that inherits it, from the remote's newest commit unless `from_remote` is false.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
      { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
-     | null, claude_code: { skip_permissions: true | false | null } } }, merged into the harness \
+     | null, claude_code: { skip_permissions: true | false | null }, \
+     worktrees: { new_chats, from_remote } } }, merged into the harness \
      configuration on the server (an autocompact field set to null is removed; default_model is replaced \
      whole, null clears it; skip_permissions null resets it to false). Refused with `bad_setting` (an \
      unknown mode, `tokens` mode without tokens, a default_model whose model is not \"<provider>::<id>\" \
@@ -68,6 +72,11 @@ pub struct ChatSettings {
     /// (D8), which reads here as the default.
     #[serde(default)]
     pub claude_code: ClaudeCodeConfig,
+    /// Whether new chats get a git worktree of their own, for the projects
+    /// that inherit it. Always in the answer: clients hide its controls on a
+    /// harness whose answer has no `worktrees`.
+    #[serde(default)]
+    pub worktrees: WorktreesConfig,
 }
 
 /// [`ChatSettings::titles`].
@@ -96,6 +105,7 @@ impl ChatSettings {
             default_model: cfg.default_model.clone(),
             titles: Titles::Harness,
             claude_code: cfg.claude_code.clone(),
+            worktrees: cfg.worktrees.clone(),
         }
     }
 
@@ -237,6 +247,44 @@ fn merge_claude_code(chat: &mut Map<String, Value>, value: &Value) -> Result<(),
     Ok(())
 }
 
+/// Merge a `worktrees` patch into the chat entry: `new_chats` and
+/// `from_remote` take a boolean, `null` resets one, any other key is refused.
+/// The default is left out of the entry; a later harness's key stays.
+fn merge_worktrees(chat: &mut Map<String, Value>, value: &Value) -> Result<(), HarnessError> {
+    let refuse = || {
+        HarnessError::rejected(
+            "bad_setting",
+            "The worktree settings are { new_chats, from_remote }, each true or false.",
+            json!({ "field": "worktrees", "value": value }),
+        )
+    };
+    let changes = value.as_object().ok_or_else(refuse)?;
+    let mut worktrees = chat
+        .get("worktrees")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (field, value) in changes {
+        let default = match field.as_str() {
+            "new_chats" => false,
+            "from_remote" => true,
+            _ => return Err(refuse()),
+        };
+        match value {
+            Value::Null => worktrees.remove(field),
+            Value::Bool(on) if *on == default => worktrees.remove(field),
+            Value::Bool(_) => worktrees.insert(field.clone(), value.clone()),
+            _ => return Err(refuse()),
+        };
+    }
+    if worktrees.is_empty() {
+        chat.remove("worktrees");
+    } else {
+        chat.insert("worktrees".into(), Value::Object(worktrees));
+    }
+    Ok(())
+}
+
 fn stored_map(stored: &Value, which: &str) -> Result<Map<String, Value>, HarnessError> {
     match stored {
         Value::Object(map) => Ok(map.clone()),
@@ -328,10 +376,11 @@ pub fn merge_patch(stored: &StoredSettings, patch: &Value) -> Result<StoredSetti
                 chat.insert("default_model".into(), stored);
             }
             "claude_code" => merge_claude_code(&mut chat, value)?,
+            "worktrees" => merge_worktrees(&mut chat, value)?,
             other => {
                 return Err(HarnessError::InvalidRequest(format!(
                     "unknown chat setting `{other}`; this harness has: descriptions, autocompact, \
-                     default_model, claude_code"
+                     default_model, claude_code, worktrees"
                 )));
             }
         }
@@ -384,7 +433,7 @@ pub async fn set(
         Some(Value::Null) | None => None,
         Some(value) => Some(validate_default_model(value)?),
     };
-    let claude_code = crate::config::ChatEntry::from_stored(&merged.chat).claude_code;
+    let chat_entry = crate::config::ChatEntry::from_stored(&merged.chat);
     if merged.harness != stored.harness {
         crate::configuration::write_stored(&deps.iii, merged.harness)
             .await
@@ -403,7 +452,8 @@ pub async fn set(
             autocompact,
             default_model,
             titles: Titles::Harness,
-            claude_code,
+            claude_code: chat_entry.claude_code,
+            worktrees: chat_entry.worktrees,
         },
     })
 }
@@ -452,10 +502,35 @@ mod tests {
             serde_json::to_value(settings).unwrap(),
             json!({ "descriptions": { "agent_writes": true }, "autocompact": { "mode": "off" },
                     "default_model": null, "titles": "harness",
-                    "claude_code": { "skip_permissions": false } })
+                    "claude_code": { "skip_permissions": false },
+                    "worktrees": { "new_chats": false, "from_remote": true } })
         );
         let stored: WorkerConfig = serde_json::from_value(json!({})).unwrap();
         assert!(stored.descriptions.agent_writes);
+    }
+
+    #[test]
+    fn set_merges_the_worktree_settings_into_the_chat_entry() {
+        let on = merge_chat(&Value::Null, &json!({ "worktrees": { "new_chats": true } })).unwrap();
+        assert_eq!(on, json!({ "worktrees": { "new_chats": true } }));
+        let read = with_chat(&on).worktrees;
+        assert!(read.new_chats && read.from_remote);
+        let local = merge_chat(&on, &json!({ "worktrees": { "from_remote": false } })).unwrap();
+        assert!(!with_chat(&local).worktrees.from_remote);
+        let reset = json!({ "worktrees": { "new_chats": false, "from_remote": null } });
+        assert_eq!(merge_chat(&local, &reset).unwrap(), json!({}));
+        for bad in [
+            json!(true),
+            json!({ "new_chats": "yes" }),
+            json!({ "branch": true }),
+        ] {
+            let error = merge_chat(&on, &json!({ "worktrees": bad })).unwrap_err();
+            assert_eq!(
+                error.rejected_code().as_deref(),
+                Some("bad_setting"),
+                "{bad}"
+            );
+        }
     }
 
     /// The merge happens on the server: every other key of the entry stays,
