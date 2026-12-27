@@ -382,7 +382,7 @@ A repository can suggest how its project looks, so nobody has to set it. Put an
 |---|---|
 | `name` | At most 40 characters, none of them invisible. |
 | `color` | One of `blue`, `purple`, `teal`, `green`, `amber`, `rose`, `peach`, `periwinkle`, `coral`, `matcha`, `orchid`, `titanium`. |
-| `icon` | The path of a picture in the repository, never an address: a PNG, JPEG, WebP, ICO or a safe SVG, at most 256 KB and 2048 pixels a side, and not longer than 2:1. |
+| `icon` | The path of a picture in the repository, never an address: a PNG, JPEG, WebP, ICO or a safe SVG, at most 256 KB, 2048 pixels a side where it is made of pixels, and not longer than 2:1. |
 
 All three can be left out. Comments and a comma after the last entry are fine.
 

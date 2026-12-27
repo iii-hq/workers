@@ -32,16 +32,26 @@ pub(super) struct Project<'a> {
 
 impl<'a> Project<'a> {
     /// None for what is no folder, or a denied one.
-    pub(super) fn open(folder: &str, cfg: &'a ShellConfig, deadline: Instant) -> Option<Self> {
+    pub(super) fn open(
+        folder: &str,
+        cfg: &'a ShellConfig,
+        deadline: Instant,
+    ) -> Result<Option<Self>, Slow> {
         if !Path::new(folder).is_absolute() {
-            return None;
+            return Ok(None);
         }
-        let root = canonical_workspace_dir(folder, cfg).ok()?;
-        Some(Self {
+        let Ok(root) = canonical_workspace_dir(folder, cfg) else {
+            // A disk that gives up late says nothing of the folder.
+            return match Instant::now() >= deadline {
+                true => Err(Slow),
+                false => Ok(None),
+            };
+        };
+        Ok(Some(Self {
             root,
             cfg,
             deadline,
-        })
+        }))
     }
 
     pub(super) fn is_over(&self) -> bool {
@@ -89,6 +99,26 @@ impl<'a> Project<'a> {
         Some(path)
     }
 
+    /// Whether what was opened is a file that may be read. A folder on the way
+    /// can have become a link since `path` was looked at.
+    #[cfg(unix)]
+    pub(super) fn may_be(&self, path: &Path, opened: &std::fs::Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt as _;
+        let Ok(real) = std::fs::canonicalize(path) else {
+            return false;
+        };
+        let now = std::fs::symlink_metadata(&real);
+        real.starts_with(&self.root)
+            && !is_denylisted(&real, self.cfg)
+            && now.is_ok_and(|now| (now.dev(), now.ino()) == (opened.dev(), opened.ino()))
+    }
+
+    /// Windows doesn't tell which file an open one is.
+    #[cfg(not(unix))]
+    fn may_be(&self, _: &Path, _: &std::fs::Metadata) -> bool {
+        true
+    }
+
     /// The first `limit` bytes of an ordinary file inside the project.
     pub(super) fn read(&self, name: &str, limit: u64) -> Option<(PathBuf, Vec<u8>)> {
         if self.is_over() {
@@ -111,8 +141,15 @@ impl<'a> Project<'a> {
             use std::os::unix::fs::OpenOptionsExt as _;
             open.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            // FILE_FLAG_OPEN_REPARSE_POINT: a link itself, which is no file.
+            open.custom_flags(0x0020_0000);
+        }
         let file = open.open(&path).ok()?;
-        if !file.metadata().ok()?.is_file() {
+        let opened = file.metadata().ok()?;
+        if !opened.is_file() || !self.may_be(&path, &opened) {
             return None;
         }
         let mut bytes = Vec::new();

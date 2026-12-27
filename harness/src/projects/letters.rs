@@ -5,13 +5,15 @@
 
 use std::sync::LazyLock;
 
+use icu_normalizer::ComposingNormalizerBorrowed;
 use regex::Regex;
 
 /// Two letters, each with all its signs, as the console measures a text.
 const MAX_UNITS: usize = 32;
 /// A sign that ends a consonant, and the consonants of its script that then are
 /// a part of the same letter: "क्ष" is one. The console's `INDIC_CONJUNCTS` and
-/// `STACKED_CONJUNCT`, and the vowels Thai and Lao write as two characters.
+/// `STACKED_CONJUNCT`, and the vowels of Thai and Lao that are two characters
+/// once they are normalized.
 const JOINS: [&str; 19] = [
     r"\x{094D}\x{200D}?[\x{0915}-\x{0939}\x{0958}-\x{095F}\x{0978}-\x{097F}]",
     r"(?:\x{09CD}\x{200D}?|\x{200D}\x{09CD})[\x{0995}-\x{09B9}\x{09DC}-\x{09DF}\x{09F0}\x{09F1}]",
@@ -22,7 +24,7 @@ const JOINS: [&str; 19] = [
     r"\x{0CCD}\x{200D}?[\x{0C95}-\x{0CB9}\x{0CDD}\x{0CDE}]",
     r"\x{0D4D}[\x{0D15}-\x{0D3A}]",
     r"(?:\x{0DCA}\x{200D}|\x{200D}\x{0DCA})[\x{0D9A}-\x{0DC6}]",
-    r"(?:[\x{0E4D}\x{0ECD}][\x{0E32}\x{0EB2}]|[\x{0E33}\x{0EB3}])",
+    r"[\x{0E4D}\x{0ECD}][\x{0E32}\x{0EB2}]",
     r"\x{1039}[\x{1000}-\x{1021}]",
     r"\x{17D2}[\x{1780}-\x{17A2}]",
     r"\x{1B44}[\x{1B0B}\x{1B0C}\x{1B13}-\x{1B33}\x{1B45}-\x{1B4C}]",
@@ -57,10 +59,7 @@ static LETTERS: LazyLock<Regex> = LazyLock::new(|| {
     let letter = |first: &str, joins: &str| {
         format!(r"{first}\p{{M}}*(?:(?:{joins})\p{{M}}*)*[\p{{M}}\x{{200C}}\x{{200D}}]*")
     };
-    // Without the Thai and the Lao vowel that is also written as two characters:
-    // it stands behind a letter.
-    let any = r"[\p{L}\p{N}&&[^\x{0E33}\x{0EB3}]]";
-    let mut kinds = vec![letter(any, &JOINS.join("|"))];
+    let mut kinds = vec![letter(r"[\p{L}\p{N}]", &JOINS.join("|"))];
     kinds.extend(
         JOINS_OF_THEIR_OWN
             .map(|(block, join)| letter(&format!(r"[{block}&&[\p{{L}}\p{{N}}]]"), join)),
@@ -68,8 +67,11 @@ static LETTERS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!("^(?:{}){{1,2}}$", kinds.join("|"))).expect("static pattern")
 });
 
+/// As the console shows them: "ß" is "SS" there, and so "ßA" three letters.
 pub fn is_letters(text: &str) -> bool {
-    text.encode_utf16().count() <= MAX_UNITS && LETTERS.is_match(text)
+    let text = ComposingNormalizerBorrowed::new_nfkc().normalize(text);
+    let text = text.to_uppercase();
+    text.encode_utf16().count() <= MAX_UNITS && LETTERS.is_match(&text)
 }
 
 #[cfg(test)]

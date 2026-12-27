@@ -424,6 +424,15 @@ export function ProjectDialog({
           : undefined,
       })
       onSaved?.(result.project, result.moved)
+      // A harness that was set back while this was open keeps the rest and
+      // says nothing of the icon.
+      const kept = result.project.icon?.kind ?? 'none'
+      if (project && icon && icon.kind !== kept) {
+        setErrors({
+          icon: "The harness didn't keep the icon. The rest is saved.",
+        })
+        return
+      }
       onOpenChange(false)
     } catch (err) {
       const shown = describeProjectError(err, { name, folders: added })

@@ -173,7 +173,7 @@ impl ProjectFiles {
 }
 
 fn find(folder: &str, cfg: &ShellConfig, deadline: Instant) -> Answer {
-    let Some(project) = Project::open(folder, cfg, deadline) else {
+    let Some(project) = Project::open(folder, cfg, deadline)? else {
         return Ok(None);
     };
     let found = read(&project).map(|(format, said)| {

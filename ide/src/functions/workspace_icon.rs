@@ -7,7 +7,7 @@
 //! is in [`picture`]. An address on the internet is never asked, and nothing is
 //! said about any other file.
 //!
-//! Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
+//! Copyright (c) 2026 T3 Tools Inc. MIT License, see `ide/NOTICE`.
 
 mod picture;
 mod templates;
@@ -254,7 +254,14 @@ impl IconCache {
         drop(searched);
         let (cache, folder, cfg) = (self.clone(), folder.to_string(), cfg.clone());
         tokio::spawn(async move {
-            let place = cache.places.clone().acquire_owned().await;
+            // Whoever asked has given up by then: with every place taken by a disk
+            // that doesn't answer, no searches pile up behind them.
+            let place = cache.places.clone().acquire_owned();
+            let Ok(place) = tokio::time::timeout(FOLDER_LIMIT, place).await else {
+                lock(&cache.searched).remove(&folder);
+                cache.ended.send_replace(());
+                return;
+            };
             let search = Search {
                 cache,
                 folder,
@@ -314,7 +321,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn find_icon(folder: &str, cfg: &ShellConfig, deadline: Instant) -> Result<Option<Icon>, Slow> {
-    let Some(project) = Project::open(folder, cfg, deadline) else {
+    let Some(project) = Project::open(folder, cfg, deadline)? else {
         return Ok(None);
     };
     let icon = icon_named_in_the_file(&project)
