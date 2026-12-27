@@ -219,7 +219,9 @@ that runs in another harness with its own permissions:
 `session::set-harness`, `harness::handoff::*`, `kanban::question::answer`,
 `acp-client::*` and `ade::conversations::*` (an import that continues a
 session, and an attach, call the agent's `adopt`); `shell::servers::stop`, the
-person's click that ends any chat's running server; and a `harness::send` to a
+person's click that ends any chat's running server; what any chat waits for and
+the person's Stop on it (`harness::waiting::{list,stop}`,
+`shell::list-session-jobs`, `shell::stop-job`); and a `harness::send` to a
 conversation another harness runs (the request's `harness`, else the session's
 stored one). What only the person does in iii cloud is refused too:
 `iii-cloud::{deploy,promote,clone,folders,disconnect,ui-content}`,
