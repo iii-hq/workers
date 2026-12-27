@@ -233,3 +233,26 @@ export function narrowRows(
     )
   })
 }
+
+const address = (url: string) =>
+  url
+    .trim()
+    .replace(/[?#].*$/, '')
+    .replace(/\/+$/, '')
+    .toLowerCase()
+
+export const isAddress = (text: string) => /^https?:\/\/\S+$/i.test(text.trim())
+
+/** The one row an address (also of a page below it) or a `#482` means. */
+export function findRow(
+  rows: readonly ItemRow[],
+  text: string,
+): ItemRow | null {
+  const wanted = isAddress(text) ? address(text) : text.trim().toLowerCase()
+  const found = rows.filter((row) =>
+    isAddress(text)
+      ? `${wanted}/`.startsWith(`${address(row.url)}/`)
+      : row.label.toLowerCase() === wanted,
+  )
+  return found.length === 1 ? found[0] : null
+}

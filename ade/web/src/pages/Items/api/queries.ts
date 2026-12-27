@@ -1,6 +1,7 @@
 import {
   focusManager,
   type Query,
+  type QueryClient,
   useQueries,
   useQuery,
   useQueryClient,
@@ -8,8 +9,15 @@ import {
 import { useEffect } from 'react'
 import { useWorkersChanged } from '@/hooks/use-workers-changed'
 import { subscribeObserved } from '@/lib/observe-events'
-import type { ItemKind, ItemsChanged, Problem, Source } from '../types'
+import type {
+  ItemAnswer,
+  ItemKind,
+  ItemsChanged,
+  Problem,
+  Source,
+} from '../types'
 import { callWorker, findItemWorkers, problemOf } from './calls'
+import { reading, wantFresh } from './fresh'
 import type { ListPage } from './merge-lists'
 import { idsOf } from './read-list'
 
@@ -124,43 +132,133 @@ export function useItemSources(
   })
 }
 
-/** Reads again what a worker says has changed. */
+export const itemKey = (worker: string, id: string) => [
+  ROOT,
+  'item',
+  worker,
+  id,
+]
+
+const LIVE_STATES = new Set(['open', 'draft'])
+const isLive = ({ item }: ItemAnswer) => LIVE_STATES.has(item.state.category)
+
+/**
+ * Checks that run, a merge queue: that moves by itself, and a worker looks at
+ * its service for it only every few minutes (`on-change`).
+ */
+function isMoving({ item: { checks, merge } }: ItemAnswer): boolean {
+  return (
+    !!checks?.running ||
+    merge?.state === 'unknown' ||
+    !!merge?.auto ||
+    !!merge?.queue
+  )
+}
+
+/** Not everything is told: another merge can give this one a conflict. */
+const QUIET_MS = 5 * 60_000
+
+/**
+ * One item. What becomes of it comes as an event (`useItemsChange`). It is
+ * asked for by the clock while something is on its way or a reading went
+ * wrong, and else only now and then.
+ */
+export function useItem(worker: string, id: string, visible: boolean) {
+  const queryKey = itemKey(worker, id)
+  return useQuery({
+    queryKey,
+    queryFn: () =>
+      reading(queryKey, (how) =>
+        callWorker<ItemAnswer>(worker, 'read', { id, ...how }),
+      ),
+    enabled: visible,
+    refetchInterval: ({ state: { data, status } }) => {
+      if (!visible || !data || !isLive(data)) return false
+      return isMoving(data) || data.late || status === 'error'
+        ? Math.max(data.refresh_after_ms, 15_000)
+        : QUIET_MS
+    },
+    refetchOnWindowFocus: ({ state }) =>
+      !state.data || state.isInvalidated || isLive(state.data),
+    staleTime: 15_000,
+    retry: false,
+  })
+}
+
+/** What has changed since the last reading; one for all who listen. */
+const changes = new WeakMap<QueryClient, Set<string>>()
+
+/** Reads all of it once: one change can come to several observers. */
+function readChanged(queries: QueryClient, items: readonly string[]): void {
+  const waiting = changes.get(queries)
+  const changed = waiting ?? new Set<string>()
+  for (const id of items) changed.add(id)
+  if (waiting) return
+  changes.set(queries, changed)
+  setTimeout(() => {
+    changes.delete(queries)
+    const isIn = (page: ListPage | undefined) =>
+      changed.has('') || idsOf(page).some((id) => changed.has(id))
+    // Behind another window or tab it is only marked: coming back reads it.
+    const refetchType = focusManager.isFocused() ? 'active' : 'none'
+    void queries.invalidateQueries({
+      refetchType,
+      predicate: ({ queryKey, queryHash, state }) => {
+        const [root, what, , id] = queryKey
+        if (root !== ROOT) return false
+        if (what === 'list')
+          return (
+            Object.keys(id as object).length === 0 ||
+            isIn(state.data as ListPage | undefined)
+          )
+        const isIt =
+          what === 'item' && (changed.has('') || changed.has(String(id)))
+        // The worker may still have what it read a minute ago.
+        if (isIt) wantFresh(queryHash)
+        return isIt
+      },
+    })
+  }, 300)
+}
+
+/**
+ * Reads again what a worker says has changed. Without `open` that is what
+ * concerns the person; an open item can stand in any other place, so its own
+ * is observed as well.
+ */
 export function useItemsChange(
   kind: ItemKind,
   workers: readonly string[],
   visible: boolean,
+  open?: {
+    host: string
+    scope: string
+    /** What it is called, and what it was opened as: a place can be renamed. */
+    ids: readonly string[]
+  },
 ): void {
   const queries = useQueryClient()
   const names = workers.join('\n')
+  const { host, scope } = open ?? {}
+  const ids = open?.ids.join('\n')
   useEffect(() => {
     if (!visible || !names) return
     let gone = false
     const stops: (() => void)[] = []
-    const changed = new Set<string>()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const read = () => {
-      const isIn = (page: ListPage | undefined) =>
-        changed.has('') || idsOf(page).some((id) => changed.has(id))
-      // Behind another window or tab it is only marked: coming back reads it.
-      const refetchType = focusManager.isFocused() ? 'active' : 'none'
-      void queries.invalidateQueries({
-        refetchType,
-        queryKey: [ROOT, 'list'],
-        predicate: ({ queryKey, state }) =>
-          Object.keys(queryKey[3] as object).length === 0 ||
-          isIn(state.data as ListPage | undefined),
-      })
-      changed.clear()
-    }
+    const places = host && scope ? { places: [{ host, scope }] } : {}
     for (const worker of names.split('\n'))
       subscribeObserved<ItemsChanged>(
         `${worker}::items::on-change`,
-        { args: { kinds: [kind] } },
+        { args: { kinds: [kind], ...places } },
         ({ items }) => {
+          if (gone) return
           // Without ids it isn't known which: all that is open.
-          for (const id of items.length > 0 ? items : ['']) changed.add(id)
-          clearTimeout(timer)
-          timer = setTimeout(read, 300)
+          if (items.length === 0) readChanged(queries, [''])
+          else if (!ids) readChanged(queries, items)
+          else {
+            const all = ids.split('\n')
+            if (all.some((id) => items.includes(id))) readChanged(queries, all)
+          }
         },
         { handler: 'iii::console::items::change' },
       ).then(
@@ -169,8 +267,7 @@ export function useItemsChange(
       )
     return () => {
       gone = true
-      clearTimeout(timer)
       for (const stop of stops) stop()
     }
-  }, [kind, names, queries, visible])
+  }, [kind, names, queries, visible, ids, host, scope])
 }

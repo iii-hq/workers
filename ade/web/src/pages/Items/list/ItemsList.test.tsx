@@ -109,6 +109,7 @@ async function show(
             sourceProblems={[]}
             readsSources={readsSources}
             visible={visible}
+            selectedId={null}
             onSelect={onSelect}
           />
         </TooltipProvider>
@@ -323,6 +324,19 @@ describe('the filter menu', () => {
       filters: { author: 'bo' },
     })
   })
+})
+
+it('opens the row a pasted address means, and searches nothing', async () => {
+  await show({ harbor: () => answer({ items: [item('48')] }) })
+  const paste = new Event('paste', { bubbles: true, cancelable: true })
+  Object.assign(paste, {
+    clipboardData: {
+      getData: () => 'https://git.example.com/quay/tide/pull/48/files',
+    },
+  })
+  await act(async () => host.querySelector('input')?.dispatchEvent(paste))
+  expect(onSelect.mock.calls[0][0].row.key).toBe('48')
+  expect(paste.defaultPrevented).toBe(true)
 })
 
 it('lets go of a service that is gone', async () => {

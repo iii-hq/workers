@@ -112,6 +112,7 @@ export interface ItemListRowProps {
   row: ItemRow
   /** In words, so that only the rows whose age changed are drawn again. */
   age: string
+  selected: boolean
   /** Only when the list has several services or hosts. */
   service?: string
   foundElsewhere: boolean
@@ -122,6 +123,7 @@ export interface ItemListRowProps {
 export const ItemListRow = memo(function ItemListRow({
   row,
   age,
+  selected,
   service,
   foundElsewhere,
   onSelect,
@@ -138,9 +140,15 @@ export const ItemListRow = memo(function ItemListRow({
   )
   return (
     <Pressable
+      aria-current={selected ? 'true' : undefined}
       data-item-id={row.id}
       onClick={() => onSelect(row)}
-      className="item-list-row flex w-full items-center gap-2 rounded-md px-3 py-2.5 text-left hover:bg-surface-hover"
+      className={cn(
+        'item-list-row flex w-full items-center gap-2 rounded-md px-3 py-2.5 text-left',
+        selected
+          ? 'bg-surface-selected forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid'
+          : 'hover:bg-surface-hover',
+      )}
     >
       <span className="relative mt-0.5 inline-flex shrink-0 self-start">
         <StateGlyph item={row} />
