@@ -50,6 +50,9 @@
 
 ### Fixed
 
+- **A timer keeps its time over a sleep of the computer.** `harness::on-timer`, an observer's
+  deadline and a question's were late by as long as a laptop had slept since they were set. They
+  look at the wall clock every half minute now.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
