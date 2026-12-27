@@ -87,3 +87,8 @@ it('ends when files export each other', () => {
   write('helper.ts', "export * from './low'")
   expect(readsOfF()).toBe(null)
 })
+
+it('ends when a default calls its own function', () => {
+  write('helper.ts', 'export const f = (a = f()) => a')
+  expect(readsOfF()).toBe(null)
+})

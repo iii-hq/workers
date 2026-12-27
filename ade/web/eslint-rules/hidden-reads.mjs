@@ -57,15 +57,22 @@ const isUrlBase = (node) =>
 const isWritten = (node) =>
   node.parent?.type === 'AssignmentExpression' && node.parent.left === node
 
-/** Calls whose function runs right away, as part of what is around it. */
-const RUNS_NOW = new Set(
-  'map filter flatMap forEach some every find findIndex findLast reduce sort toSorted from useMemo'.split(
-    ' ',
-  ),
-)
+/** Calls whose function runs right away, as part of what is around it: which
+ * argument that is, and how many arguments it is given in turn. */
+const RUNS_NOW = new Map([
+  ...'map filter flatMap forEach some every find findIndex findLast'
+    .split(' ')
+    .map((name) => [name, { at: 0, given: 3 }]),
+  ['reduce', { at: 0, given: 4 }],
+  ['sort', { at: 0, given: 2 }],
+  ['toSorted', { at: 0, given: 2 }],
+  ['from', { at: 1, given: 2 }],
+  ['useMemo', { at: 0, given: 0 }],
+])
 const runsNow = (fn) =>
   fn.parent?.type === 'CallExpression' &&
-  (fn.parent.callee === fn || RUNS_NOW.has(calledName(fn.parent)))
+  (fn.parent.callee === fn ||
+    fn.parent.arguments[RUNS_NOW.get(calledName(fn.parent))?.at] === fn)
 
 /** `if (ref.current === null) ref.current = …`: a start value, read once. */
 function isRefStart(node) {
@@ -99,6 +106,9 @@ export function eachRunning(fn, visit) {
   }
   walk(fn.body)
 }
+
+/** Some value an operation hands to its function. */
+const GIVEN = { type: 'Given' }
 
 /** A file: its scopes say what each name stands for. */
 export class Module {
@@ -406,9 +416,10 @@ export function hiddenReads(src) {
   const callsOf = (node) => {
     if (node.type !== 'CallExpression') return []
     const calls = [{ name: node.callee, args: node.arguments }]
-    if (RUNS_NOW.has(calledName(node)))
-      for (const arg of node.arguments)
-        if (arg.type === 'Identifier') calls.push({ name: arg })
+    const runs = RUNS_NOW.get(calledName(node))
+    const callback = node.arguments[runs?.at]
+    if (callback?.type === 'Identifier')
+      calls.push({ name: callback, args: Array(runs.given).fill(GIVEN) })
     return calls.filter(({ name }) =>
       /^(Identifier|MemberExpression)$/.test(name.type),
     )
@@ -420,17 +431,21 @@ export function hiddenReads(src) {
     const about = { always: null, defaults: [], calls: [] }
     own.set(fn, about)
     if (!fn.body) return about
+    // All of `Date.now() / 1000`, and what `now = clock()` calls.
+    const addDefault = (pattern, place) => {
+      if (pattern?.type !== 'AssignmentPattern') return
+      eachRunning({ body: pattern.right }, (node) => {
+        const what = module.read(node)
+        if (what) about.defaults.push({ ...place, what })
+        for (const call of callsOf(node))
+          about.defaults.push({ ...place, call })
+      })
+    }
     fn.params.forEach((param, index) => {
-      const isDefault = param.type === 'AssignmentPattern'
-      const what = isDefault && module.read(param.right)
-      if (what) about.defaults.push({ index, what })
-      const pattern = isDefault ? param.left : param
-      for (const { key, value } of pattern.properties ?? []) {
-        const read =
-          value?.type === 'AssignmentPattern' && module.read(value.right)
-        if (read)
-          about.defaults.push({ index, what: read, property: nameOf(key) })
-      }
+      addDefault(param, { index })
+      const pattern = param.type === 'AssignmentPattern' ? param.left : param
+      for (const { key, value } of pattern.properties ?? [])
+        addDefault(value, { index, property: nameOf(key) })
     })
     eachRunning(fn, (node) => {
       about.always ??= module.read(node)
@@ -447,8 +462,14 @@ export function hiddenReads(src) {
     // What it returns is a promise, not a text.
     if (target.fn?.async || target.fn?.generator) return null
     const about = target.known ?? describe(target)
-    const missing = args && about.defaults.find((read) => !isGiven(args, read))
-    if (missing) return missing.what
+    for (const read of about.defaults) {
+      if (isGiven(args, read)) continue
+      if (read.what) return read.what
+      if (seen.has(read)) continue
+      seen.add(read)
+      const what = follow(target.module, read.call, seen)
+      if (what) return what
+    }
     if (about.always) return about.always
     if (target.known || seen.has(target.fn)) return null
     seen.add(target.fn)
