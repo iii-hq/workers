@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::client::{self, NOT_JOINED, Server, Servers};
+use crate::client::{self, Server, Servers};
 use crate::config::IdentityConfig;
 use crate::provider::{self, REFUSED, SIGN_IN_REQUIRED, Token, UNAVAILABLE, coded};
 use crate::team::{self, CODE_PREFIX, INVITE, Person, Roster, Store, TOKEN_PREFIX, Team};
