@@ -65,6 +65,9 @@ function Answers({ look, className }: { look: Look; className?: string }) {
   )
 }
 
+// viewport: phone chrome — the menu bar spans the window, so the window's width
+// says whether the note has room in it.
+
 /** The same in the menu bar, which has a fixed height: it covers nothing and
  *  moves nothing, so an open approval stays where it is. */
 export function AgentLookInBar() {
