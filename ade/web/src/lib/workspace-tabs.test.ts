@@ -239,6 +239,7 @@ describe('screen mapping + labels', () => {
 
   it('resolves deep links to screens and ignores everything else', () => {
     expect(deepLinkScreen('#/workers')).toBe('workers')
+    expect(deepLinkScreen('#/chat')).toBe('chat')
     // `#/traces` is a standalone surface, never a workspace deep link.
     expect(deepLinkScreen('#/traces')).toBeNull()
     // The bare hash is what a consumed deep link leaves behind: not a link.

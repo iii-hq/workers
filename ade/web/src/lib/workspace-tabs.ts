@@ -617,6 +617,8 @@ export function screenForView(view: View): TabScreen | null {
 export function deepLinkScreen(hash: string): TabScreen | null {
   if (hash === '' || hash === '#' || hash === '#/') return null
   if (standaloneRouteFromHash(hash) !== null) return null
+  // An old address of the chat, which is no view of its own any more.
+  if (hash === '#/chat') return CHAT_SCREEN
   const view = routeFromHash(hash)
   return view === null ? null : screenForView(view)
 }

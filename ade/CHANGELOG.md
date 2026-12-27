@@ -70,6 +70,8 @@
 
 ### Fixed
 
+- **On a phone, an address opens its page in front.** `#/workers` opened the page beside the chat and
+  left the chat on screen. A page an agent opens beside the chat still leaves the chat on screen.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
