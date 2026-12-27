@@ -109,6 +109,8 @@ export function useUnsentChats({
   const handing = useRef(new Set<string>())
   /** Chats this tab itself sent the first message of. */
   const sentHere = useRef(new Set<string>())
+  /** Chats with a session typed in here since another tab changed the record. */
+  const typedOn = useRef(new Set<string>())
 
   const isWritten = useCallback(
     (c: Conversation) =>
@@ -122,6 +124,7 @@ export function useUnsentChats({
     (id: string) => {
       sending.current.delete(id)
       sentHere.current.delete(id)
+      typedOn.current.delete(id)
       keptFrom.delete(id)
       filesOf.current.delete(id)
       forgetUnsentChat(id)
@@ -136,17 +139,28 @@ export function useUnsentChats({
   const keepText = useCallback(
     (id: string, text: string) => {
       const conv = conversationsRef.current.find((c) => c.id === id)
-      if (!conv || (!isUnsent(conv) && !(isRemembered(id) && isHeard(id))))
-        return
+      if (!conv) return
+      const handed = !isUnsent(conv)
+      if (handed) {
+        // Emptied, it has no record for now, and gets one with the next word.
+        if (!keptFrom.has(id) && !isRemembered(id)) return
+        if (!isHeard(id)) {
+          typedOn.current.add(id)
+          return
+        }
+      }
       // Emptied into a send, not by the person.
       if (!text && sending.current.has(id)) return
       sending.current.delete(id)
       // The live files: the conversation may not have their latest yet.
       const draftAttachments =
-        draftAttachmentsRef.current.get(id) ?? conv.draftAttachments
+        draftAttachmentsRef.current.get(id) ??
+        conv.draftAttachments ??
+        // Its session took the chips before the files were read back.
+        (handed ? loadUnsentChat(id)?.files : undefined)
       keepWritten(unsentChatOf({ ...conv, draftAttachments }, text))
     },
-    [conversationsRef, draftAttachmentsRef],
+    [conversationsRef, draftAttachmentsRef, keptFrom],
   )
 
   const patchFiles = useCallback(
@@ -176,7 +190,13 @@ export function useUnsentChats({
       for (const { id: file } of wanted) reading.current.delete(file)
       // Unreadable for now is not lost: a send tries again.
       if (!found) return
-      const lost = wanted.filter((a) => !found.has(a.id))
+      const chips =
+        draftAttachmentsRef.current.get(id) ??
+        conversationsRef.current.find((c) => c.id === id)?.draftAttachments
+      // Where a session took them meanwhile, handing it over says what is lost.
+      const lost = wanted.filter(
+        (a) => !found.has(a.id) && chips?.some((chip) => chip.id === a.id),
+      )
       const isLost = (a: Attachment) =>
         !a.file && lost.some((other) => other.id === a.id)
       const files = patchFiles(id, (now) =>
@@ -190,7 +210,7 @@ export function useUnsentChats({
       // Without its bytes it would go out as nothing at all.
       if (lost.length > 0) notice(id, notReadBack(lost.map((a) => a.name)))
     },
-    [patchFiles, notice],
+    [conversationsRef, draftAttachmentsRef, patchFiles, notice],
   )
 
   /** Bring the file store and the record in line with a chat's chips. */
@@ -232,7 +252,8 @@ export function useUnsentChats({
    * them again would send them twice. Changed: another tab wrote on, so its
    * words and files replace the ones here. Still as this tab knows it: they
    * never went out (the answer to the send was lost, or they were typed after
-   * it), and become the session's draft.
+   * it), and become the session's draft. So does what was typed here after
+   * another tab handed the record over.
    */
   const handOver = useCallback(
     async (id: string) => {
@@ -245,7 +266,8 @@ export function useUnsentChats({
         // Nobody has read the record's files into this tab yet.
         (own ? record?.files : undefined) ??
         []
-      const text = own
+      const typed = own || (!record && typedOn.current.has(id))
+      const text = typed
         ? (draftTextsRef.current.get(id) ?? record?.text ?? '')
         : (record?.text ?? '')
       const named = own
@@ -258,7 +280,7 @@ export function useUnsentChats({
         if (lost.length > 0) notice(id, notReadBack(lost))
         // Written on while the files were read: what stands there now counts,
         // with the bytes that were found.
-        const now = own ? (draftTextsRef.current.get(id) ?? text) : text
+        const now = typed ? (draftTextsRef.current.get(id) ?? text) : text
         const read = new Map(attachments.map((a) => [a.id, a]))
         const live = own ? draftAttachmentsRef.current.get(id) : undefined
         const files = (live ?? attachments)
@@ -272,7 +294,7 @@ export function useUnsentChats({
         draftAttachmentsRef.current.set(id, files)
         if (files.length > 0 || mine.length > 0) patchFiles(id, () => files)
         // A composer that shows them already keeps its caret.
-        if (own) publishLiveDraft(id, now)
+        if (typed) publishLiveDraft(id, now)
         else replaceLiveDraft(id, now)
         if (now.trim() || files.length > 0) await handToSession(id, now, files)
         letGo(id)

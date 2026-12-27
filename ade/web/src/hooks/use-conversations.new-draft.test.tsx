@@ -598,29 +598,100 @@ describe('unsent chats', () => {
     expect(record(id)).toBeNull()
   })
 
-  it('hands over a file that only the record names, or says that it is gone', async () => {
-    const id = 'console-named'
-    const [there, gone] = ['there', 'gone'].map(chipOf)
-    const named = [there, gone].map(({ file: _file, ...chip }) => chip)
-    files.set(id, new Map([['there', there.file]]))
-    localStorage.setItem(
-      KEY + id,
-      JSON.stringify({ id, text: 'with files', createdAt: 5, files: named }),
-    )
-    vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
-    // The session comes before the page has read them back.
-    reading.page = new Promise(() => {})
+  it('takes up the record again after it was emptied, and a file that went', async () => {
     await boot()
+    const { id } = newChat()
+    const chip = chipOf('goes-too')
+    await act(async () => api.setDraftAttachments(id, [chip]))
+    vi.mocked(setSessionDraft).mockRejectedValue(new Error('away'))
+    await act(async () => {
+      api.beginFirstSend?.(id)
+      api.setDraftText(id, 'the next')
+    })
     await created(id)
-    await settle()
-    reading.page = undefined
-    const [back, ...others] = api.getDraftAttachments(id) ?? []
-    expect(back).toMatchObject({ id: 'there' })
-    expect(await back.file?.text()).toBe('there')
-    expect(others).toEqual([])
-    const { messages } = api.conversations.find((c) => c.id === id) ?? {}
-    expect(JSON.stringify(messages)).toContain('gone.txt could not be read')
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+    expect(record(id)).toMatchObject({ files: [{ id: 'goes-too' }] })
+    // Sent: the composer clears the words, then the files.
+    await act(async () => {
+      api.setDraftText(id, '')
+      api.setDraftAttachments(id, [], { reason: 'submit' })
+    })
+    expect(record(id)).toBeNull()
+    await act(async () => api.setDraftText(id, 'one more'))
+    expect(record(id)).toMatchObject({ text: 'one more' })
   })
+
+  it('keeps what is typed on after another tab handed the record over', async () => {
+    await boot()
+    const { id } = newChat()
+    vi.mocked(setSessionDraft).mockRejectedValue(new Error('away'))
+    await act(async () => {
+      api.beginFirstSend?.(id)
+      api.setDraftText(id, 'the next')
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const later = (ms: number) =>
+      act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+    try {
+      await created(id)
+      await later(20)
+      localStorage.removeItem(KEY + id)
+      await act(async () => api.setDraftText(id, 'the next words'))
+      vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
+      // Tried again, with whatever changes next.
+      await later(31_000)
+      await act(async () => api.rename(id, 'y'))
+      await later(2_000)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(api.getDraftText(id)).toBe('the next words')
+    const saved = vi.mocked(setSessionDraft).mock.calls.map((call) => call[1])
+    expect(saved.at(-1)).toBe('the next words')
+  })
+
+  it.each([
+    ['', 'with files'],
+    ['with files!', 'with files!'],
+  ])(
+    'hands over a file that only the record names, or says that it is gone (typed meanwhile: "%s")',
+    async (typed, text) => {
+      const id = 'console-named'
+      const [there, gone] = ['there', 'gone'].map(chipOf)
+      const named = [there, gone].map(({ file: _file, ...chip }) => chip)
+      files.set(id, new Map([['there', there.file]]))
+      localStorage.setItem(
+        KEY + id,
+        JSON.stringify({ id, text: 'with files', createdAt: 5, files: named }),
+      )
+      vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
+      // The list has its session before the page has read them back.
+      let read = () => {}
+      reading.page = new Promise<void>((resolve) => {
+        read = resolve
+      })
+      const session = { session_id: id, title: 'x', status: 'idle' }
+      vi.mocked(listSessions).mockResolvedValue([
+        { ...session, created_at: 1, updated_at: 1, message_count: 1 },
+      ] as never)
+      vi.mocked(getSession).mockReturnValue(new Promise(() => {}))
+      await boot()
+      await act(async () => {})
+      expect(api.getDraftAttachments(id)).toBeUndefined()
+      if (typed) await act(async () => api.setDraftText(id, typed))
+      await settle()
+      const [back, ...others] = api.getDraftAttachments(id) ?? []
+      expect(back).toMatchObject({ id: 'there' })
+      expect(await back.file?.text()).toBe('there')
+      expect(others).toEqual([])
+      expect(api.getDraftText(id)).toBe(text)
+      reading.page = undefined
+      await act(async () => read())
+      const { messages } = api.conversations.find((c) => c.id === id) ?? {}
+      const said = JSON.stringify(messages).split('gone.txt could not be read')
+      expect(said).toHaveLength(2)
+    },
+  )
 
   it('records the words with the files as they are now, place and all', async () => {
     await boot()
