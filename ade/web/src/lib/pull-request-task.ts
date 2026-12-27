@@ -72,9 +72,9 @@ export function resolveConflictsTask(pr: TaskSubject): string {
   ].join('\n')
 }
 
-/** The `babysit` skill does the rest, and says when it stops. */
+/** To watch and to tell, nothing else: no fix, no merge. */
 export function watchTask(pr: Pick<TaskSubject, 'url'>): string {
-  return `Babysit ${field(pr.url)} until it is merged.`
+  return `Watch ${field(pr.url)} with \`github::pr::watch\` and tell me here what changes, until it is merged or closed.`
 }
 
 export function fixChecksTask(

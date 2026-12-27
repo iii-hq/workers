@@ -81,6 +81,9 @@ async function stopWatch(watch: WatchTarget): Promise<WatchState | null> {
   )
 }
 
+/** How the error starts when only the observer could not be removed. */
+export const WATCH_IS_OFF = 'The watch is off'
+
 export function useWatches(
   /** The section's rows, active observers first. */
   rows: readonly SessionObserverInfo[],
@@ -213,7 +216,7 @@ export function useWatches(
           if (live.has(id)) await disposeSessionObserver(client, id, sessionId)
       } catch (error) {
         throw new Error(
-          `The watch is off, but its observer is still listed: ${errText(error)}`,
+          `${WATCH_IS_OFF}, but its observer is still listed: ${errText(error)}`,
         )
       }
     },

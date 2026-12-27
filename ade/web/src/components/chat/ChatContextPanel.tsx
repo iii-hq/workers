@@ -85,7 +85,7 @@ import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
-import { type ChatWatch, useWatches } from '@/hooks/use-watches'
+import { type ChatWatch, useWatches, WATCH_IS_OFF } from '@/hooks/use-watches'
 import {
   type AutoFixSeen,
   autoFixBaseline,
@@ -772,9 +772,15 @@ export function ChatContextPanel({
   const [prNotice, setPrNotice] = useState<{
     key: string
     text: string
+    /** Where it isn't about a change of the pull request. */
+    headline?: string
   } | null>(null)
-  const notice = (pr: PullRequestRef, text: string) =>
-    setPrNotice({ key: pullRequestKey(pr), text: `#${pr.number}: ${text}` })
+  const notice = (pr: PullRequestRef, text: string, headline?: string) =>
+    setPrNotice({
+      key: pullRequestKey(pr),
+      text: `#${pr.number}: ${text}`,
+      headline,
+    })
   // "Not merged yet" goes once it is.
   const prError =
     prNotice?.text.endsWith(NOT_YET) &&
@@ -1082,9 +1088,11 @@ export function ChatContextPanel({
   const { pullRequestWatch: canWatch } = useKnownChatCapabilities()
   const stopWatching = async (pr: PullRequestRow, watch: ChatWatch) => {
     setPrNotice(null)
-    await watches
-      .turnOff(watch)
-      .catch((error: unknown) => notice(pr, errText(error)))
+    await watches.turnOff(watch).catch((error: unknown) => {
+      const text = errText(error)
+      const isOff = text.startsWith(WATCH_IS_OFF)
+      notice(pr, text, isOff ? 'No longer watching' : 'Still watching')
+    })
   }
   const [openObserverId, setOpenObserverId] = useState<string | null>(null)
   // The sub-agent whose chat this panel opened last: its row keeps the
@@ -1655,11 +1663,12 @@ export function ChatContextPanel({
               role="alert"
               className="mx-2 mt-1"
               headline={
-                prError.endsWith(NO_ANSWER)
+                prNotice?.headline ??
+                (prError.endsWith(NO_ANSWER)
                   ? 'No answer from GitHub'
                   : prError.endsWith(NOT_YET)
                     ? 'Not merged yet'
-                    : 'Pull request not changed'
+                    : 'Pull request not changed')
               }
               detail={prError}
               action={
