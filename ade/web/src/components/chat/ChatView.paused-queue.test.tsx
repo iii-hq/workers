@@ -859,8 +859,8 @@ describe('with a harness that goes on with a stopped chat', () => {
 
 describe('a message that waits for the end of the turn', () => {
   const sendNow = () =>
-    [...(strip()?.querySelectorAll('button') ?? [])].filter(
-      (button) => button.textContent === 'Send now',
+    [...(strip()?.querySelectorAll('button') ?? [])].filter((button) =>
+      button.textContent?.startsWith('Send now'),
     )
   const afterTurn = () => queueMessage.mock.calls.at(-1)?.[2]?.afterTurn
   beforeEach(() => {
@@ -930,5 +930,57 @@ describe('a message that waits for the end of the turn', () => {
     expect(removeQueued).not.toHaveBeenCalled()
     expect(queueMessage).not.toHaveBeenCalled()
     expect(words('user')).toEqual([])
+  })
+})
+
+describe("the queue's keys", () => {
+  const press = async (key: string, init: KeyboardEventInit, on?: Element) => {
+    const target = on ?? host.querySelector('[contenteditable="true"]')
+    const event = new KeyboardEvent('keydown', {
+      key,
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    })
+    await act(async () => target?.dispatchEvent(event))
+    await pass()
+    return event.defaultPrevented
+  }
+  const sendFirst = { ctrlKey: true, shiftKey: true }
+  beforeEach(() => setChatCapabilitiesForTests({ sendQueued: true }))
+
+  it('sends the first one, and only once while the keys are held', async () => {
+    queue = [
+      plums({ held: true, plain: true }),
+      { id: `e_idem_pears-${count}`, text: 'Pears', held: true, plain: true },
+    ]
+    await show('idle')
+    await write('my draft')
+    expect(await press('Enter', { ...sendFirst, repeat: true })).toBe(true)
+    expect(sendQueued).not.toHaveBeenCalled()
+    await press('Enter', sendFirst)
+    expect(sendQueued).toHaveBeenCalledExactlyOnceWith('s-1', queue[0].id)
+    expect(queueMessage).not.toHaveBeenCalled()
+  })
+
+  it('opens the latest one beside a draft', async () => {
+    queue = [
+      plums({ held: true, plain: true }),
+      { id: `e_idem_pears-${count}`, text: 'Pears', held: true, plain: true },
+    ]
+    await show('idle')
+    await write('my draft')
+    expect(await press('ArrowUp', { altKey: true })).toBe(true)
+    expect(
+      host.querySelector('[contenteditable="true"]')?.textContent,
+    ).toContain('Pears')
+    expect(rows()[1]).toContain('Editing in the message box')
+  })
+
+  it('leaves the keys alone when nothing waits', async () => {
+    await show('idle')
+    expect(await press('ArrowUp', { altKey: true })).toBe(false)
+    await press('Enter', sendFirst)
+    expect(sendQueued).not.toHaveBeenCalled()
   })
 })

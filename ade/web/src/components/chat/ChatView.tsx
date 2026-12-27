@@ -158,6 +158,7 @@ import {
   useHarnessCatalog,
 } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
+import { matchesKeybinding } from '@/lib/keybindings/registry'
 import {
   dismissLimit,
   LockedAccountContext,
@@ -177,6 +178,7 @@ import {
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { holdReload } from '@/lib/reload-hold'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
+import { useSendKey } from '@/lib/send-key'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
 import {
@@ -1863,6 +1865,7 @@ export function ChatView({
     ],
   )
   const [cancelEditRequest, setCancelEditRequest] = useState(0)
+  const sendKey = useSendKey()
   const [sendingNow, setSendingNow] = useState<ReadonlySet<string>>(
     () => new Set(),
   )
@@ -5204,9 +5207,90 @@ export function ChatView({
       </>
     ) : undefined
 
+  const canEditQueued = (id: string) =>
+    !!backend.removeQueued && queuedForEdit.some((m) => m.id === id)
+  const editQueued = (id: string) =>
+    setEditQueuedRequest((prev) => ({ id, nonce: (prev?.nonce ?? 0) + 1 }))
+  const canSendQueuedNow = (id: string) =>
+    chatCaps.sendQueued &&
+    !!backend.sendQueued &&
+    !pendingQueueIds.has(id) &&
+    !sendingNow.has(id) &&
+    canGoNow(
+      serverQueued.find((row) => row.id === id),
+      isStreaming || serverWorking,
+      harnessId === DEFAULT_HARNESS_ID
+        ? 'iii'
+        : harnessControls.steer
+          ? 'steers'
+          : 'waits',
+    )
+  const queue =
+    !readOnly && visibleQueued.length > 0 ? (
+      <QueuedStrip
+        rows={visibleQueued.map((row) => ({
+          ...row,
+          attachments: queuedDrafts.find((draft) => draft.id === row.id)
+            ?.attachments,
+          editing: row.id === browsedQueuedId,
+        }))}
+        onCancelEdit={() => setCancelEditRequest((count) => count + 1)}
+        // No edits while they are being delivered: the person would lose.
+        draining={drainingQueue}
+        // As in T3 there is one Resume, the message box's: it goes on and then
+        // sends these. That one is Stop while a turn runs. While it can't go on
+        // (a card, a harness that is away), this one still sends them.
+        onResume={
+          resume.resume || resume.reading ? undefined : heldQueue.resume
+        }
+        resuming={heldQueue.resuming || resume.resuming || !!browsedQueuedId}
+        canEdit={canEditQueued}
+        canRemove={(id) => !!backend.removeQueued && !pendingQueueIds.has(id)}
+        onEdit={editQueued}
+        onRemove={(id) => void removeQueuedRow(id)}
+        canMove={(id) => !!backend.moveQueued && !pendingQueueIds.has(id)}
+        canSendNow={canSendQueuedNow}
+        onSendNow={(id) => void sendQueuedNow(id)}
+        onMove={(id, beforeId) => void moveQueuedRow(id, beforeId)}
+      />
+    ) : undefined
+  // The queue's two keys, for the chat that has the focus and before its message
+  // box hears them.
+  const onQueueKey = (event: React.KeyboardEvent) => {
+    if (!queue || event.nativeEvent.isComposing) return
+    const target = event.target as HTMLElement
+    if (target.closest('.xterm')) return
+    if (matchesKeybinding('queue.sendFirst', event.nativeEvent)) {
+      // The chord of the opposite send, too: that is about what is written.
+      const draft = sendKey === 'mod-enter' ? storedDraft?.() : undefined
+      const written = draft?.text.trim() || draft?.attachments.length
+      if (written || (sendKey === 'mod-enter' && browsedQueuedId)) return
+      event.preventDefault()
+      event.stopPropagation()
+      const { id } = visibleQueued[0]
+      if (!event.repeat && id !== browsedQueuedId && canSendQueuedNow(id)) {
+        void sendQueuedNow(id)
+      }
+      return
+    }
+    if (
+      matchesKeybinding('queue.editLatest', event.nativeEvent) &&
+      target.closest('.composer-shell') &&
+      browsedQueuedId === null
+    ) {
+      const { id } = visibleQueued[visibleQueued.length - 1]
+      if (drainingQueue || !canEditQueued(id)) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) editQueued(id)
+    }
+  }
+
   const view = (
+    // biome-ignore lint/a11y/noStaticElementInteractions: only listens for what bubbles from the controls in it
     <section
       ref={viewRef}
+      onKeyDownCapture={onQueueKey}
       data-chat-session-id={conversation.id}
       data-chat-session-hydrated={conversation.hydrated}
       data-phone-chrome={phoneViewport ? '' : undefined}
@@ -5582,6 +5666,8 @@ export function ChatView({
                           onShowObservers={
                             asideEnabled ? showObservers : undefined
                           }
+                          queue={queue}
+                          queuedCount={queue ? visibleQueued.length : 0}
                         />
                       </BackgroundStoreContext.Provider>
                     </ReplyHarnessContext.Provider>
@@ -5744,78 +5830,6 @@ export function ChatView({
                     dismissLimit(conversation.id, limitCard.key)
                     setLimitTick((tick) => tick + 1)
                   }}
-                />
-              ) : null}
-              {visibleQueued.length > 0 ? (
-                /* The outermost layer of the composer's stack: tucked under the
- folder tray (or the card, with no tray), like it. The message being
- edited keeps its row, with Cancel on it. No edit hint while draining: the rows are being delivered,
- so inviting an edit would be a race the user loses. */
-                <QueuedStrip
-                  rows={visibleQueued.map((row) =>
-                    row.id === browsedQueuedId
-                      ? { ...row, editing: true }
-                      : row,
-                  )}
-                  onCancelEdit={() =>
-                    setCancelEditRequest((count) => count + 1)
-                  }
-                  draining={drainingQueue}
-                  // As in T3 there is one Resume, the message box's: it goes on
-                  // and then sends these. That one is Stop while a turn runs.
-                  // While it can't go on (a card, a harness that is away),
-                  // this one still sends them.
-                  onResume={
-                    resume.resume || resume.reading
-                      ? undefined
-                      : heldQueue.resume
-                  }
-                  resuming={
-                    heldQueue.resuming || resume.resuming || !!browsedQueuedId
-                  }
-                  canEdit={(id) =>
-                    !!backend.removeQueued &&
-                    queuedForEdit.some((m) => m.id === id)
-                  }
-                  canRemove={(id) =>
-                    !!backend.removeQueued && !pendingQueueIds.has(id)
-                  }
-                  onEdit={(id) =>
-                    setEditQueuedRequest((prev) => ({
-                      id,
-                      nonce: (prev?.nonce ?? 0) + 1,
-                    }))
-                  }
-                  onRemove={(id) => void removeQueuedRow(id)}
-                  canMove={(id) =>
-                    !!backend.moveQueued && !pendingQueueIds.has(id)
-                  }
-                  canSendNow={(id) =>
-                    chatCaps.sendQueued &&
-                    !!backend.sendQueued &&
-                    !pendingQueueIds.has(id) &&
-                    !sendingNow.has(id) &&
-                    canGoNow(
-                      serverQueued.find((row) => row.id === id),
-                      isStreaming || serverWorking,
-                      harnessId === DEFAULT_HARNESS_ID
-                        ? 'iii'
-                        : harnessControls.steer
-                          ? 'steers'
-                          : 'waits',
-                    )
-                  }
-                  onSendNow={(id) => void sendQueuedNow(id)}
-                  onMove={(id, beforeId) => void moveQueuedRow(id, beforeId)}
-                  hint={
-                    backend.removeQueued &&
-                    (queuedDrafts.length > 0 || queuedForEdit.length > 0) &&
-                    !drainingQueue
-                      ? browsedQueuedId
-                        ? 'editing'
-                        : 'browse'
-                      : null
-                  }
                 />
               ) : null}
               <Composer

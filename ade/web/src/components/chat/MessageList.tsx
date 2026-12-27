@@ -163,6 +163,10 @@ interface MessageListProps {
  the `EmptyState` on an empty transcript (landing demo); `null` asks for
  nothing there (a side chat, whose fork strip says what it is). */
   header?: ReactNode
+  /** What waits for the agent, at the very end. */
+  queue?: ReactNode
+  /** How many wait there: said on the way back down while they are out of sight. */
+  queuedCount?: number
   onResolveApproval?: (
     sessionId: string,
     functionCallId: string,
@@ -555,6 +559,8 @@ export function MessageList({
   turnKey,
   density = 'route',
   header,
+  queue,
+  queuedCount = 0,
   onResolveApproval,
   onAlwaysAllow,
   onResolveFilesystemAccess,
@@ -1950,6 +1956,7 @@ export function MessageList({
               </div>
             </div>
           ) : null}
+          {queue}
         </div>
       </section>
       {opening ? (
@@ -1980,7 +1987,11 @@ export function MessageList({
             }
             icon={<ArrowDown aria-hidden="true" className="text-current" />}
           >
-            {hasPendingApproval ? 'action required' : 'latest'}
+            {hasPendingApproval
+              ? 'action required'
+              : queuedCount > 0
+                ? `latest · ${queuedCount} queued`
+                : 'latest'}
           </JumpPill>
         </div>
       ) : null}

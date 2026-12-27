@@ -83,11 +83,10 @@ interface Args {
   data: DataCase
   width: number
   draining: boolean
-  hint: 'browse' | 'editing' | null
 }
 
-/** The strip as ChatView stacks it: above the composer's tray and card. */
-function QueuedFrame({ data, width, draining, hint }: Args) {
+/** The strip as ChatView shows it: at the end of the transcript. */
+function QueuedFrame({ data, width, draining }: Args) {
   const rows = ROWS[data]
   return (
     <div className="mx-auto p-8 font-inter" style={{ width }}>
@@ -102,15 +101,8 @@ function QueuedFrame({ data, width, draining, hint }: Args) {
           onEdit={fn()}
           onRemove={fn()}
           onMove={fn()}
-          hint={hint}
         />
       ) : null}
-      <div className="composer-shell relative">
-        <div className="composer-tray flex min-w-0 items-center gap-2 px-2 text-sm text-ink-faint">
-          template
-        </div>
-        <div className="composer-card relative h-28" />
-      </div>
     </div>
   )
 }
@@ -118,11 +110,10 @@ function QueuedFrame({ data, width, draining, hint }: Args) {
 const meta = {
   title: 'Chat/QueuedStrip/Worst case',
   parameters: { layout: 'fullscreen' },
-  args: { data: 'demo', width: 760, draining: false, hint: 'browse' },
+  args: { data: 'demo', width: 760, draining: false },
   argTypes: {
     ...DATA_ARG_TYPES,
     width: { control: { type: 'range', min: 320, max: 1200, step: 10 } },
-    hint: { control: 'inline-radio', options: ['browse', 'editing', null] },
   },
   render: (args) => <QueuedFrame {...(args as Args)} />,
 } satisfies Meta<Args>
@@ -150,7 +141,7 @@ export const Demo: Story = { args: { data: 'demo' } }
 export const WorstCase: Story = { args: { data: 'worst' } }
 export const WorstCaseDelivering: Story = {
   name: 'Worst case (delivering)',
-  args: { data: 'worst', draining: true, hint: null },
+  args: { data: 'worst', draining: true },
 }
 export const Empty: Story = { args: { data: 'empty' } }
 export const One: Story = { args: { data: 'one' } }
