@@ -400,6 +400,7 @@ iii call kanban::label::convert --json '{"label":"signing","into":"milestone","p
 | `kanban::milestone::list` / `get` | Milestones with their counts, state and dates; `get` adds the tickets. | allowed |
 | `kanban::milestone::create` / `update` | Create a milestone; change its name, dates or place. | allowed |
 | `kanban::milestone::complete` / `reopen` / `delete` | Say a milestone is over, open it again, remove it. | denied |
+| `kanban::project::options` / `kanban::milestone::options` | The same as the choices of a widget's form in the iii app: `{ options: [{ value, label, detail? }] }`, at most 64, `any` first. | denied |
 | `kanban::ticket::criterion` | Say a criterion is met, with the proof, or take it back. | allowed |
 | `kanban::ticket::plan` | The steps an agent will take on a ticket and what it is doing now. | allowed |
 | `kanban::release::create` / `update` / `ship` / `reopen` / `delete` | Manage a release. | denied |
