@@ -598,17 +598,72 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
     expect(view.textContent).not.toContain('unsaved changes')
   })
 
+  it('keeps what changed elsewhere while the panel was open', async () => {
+    const view = mount()
+    await waitForText('Provider settings')
+    const url = view.querySelector<HTMLInputElement>('input[inputmode="url"]')
+    if (!url) throw new Error('no address field')
+    changeInput(url, 'https://mine.example')
+    // An agent adds a provider and changes another setting of this one.
+    transport.values.set('team-blue-router', {
+      providers: {
+        'openai-codex': { api_url: 'https://old.example', max_tokens: 9 },
+        other: { api_url: 'https://other.example' },
+      },
+    })
+    await clickButton('save')
+    await flush()
+    expect(transport.values.get('team-blue-router')).toEqual({
+      providers: {
+        'openai-codex': { api_url: 'https://mine.example', max_tokens: 9 },
+        other: { api_url: 'https://other.example' },
+      },
+    })
+  })
+
+  it('writes nothing until one of two values is chosen', async () => {
+    const view = mount()
+    await waitForText('Provider settings')
+    const url = view.querySelector<HTMLInputElement>('input[inputmode="url"]')
+    if (!url) throw new Error('no address field')
+    changeInput(url, 'https://mine.example')
+    transport.values.set('team-blue-router', {
+      providers: {
+        'openai-codex': { api_url: 'https://theirs.example', max_tokens: 3 },
+      },
+    })
+    await clickButton('save')
+    await flush()
+    expect(callsFor('configuration::set')).toHaveLength(0)
+    expect(view.textContent).toContain('https://theirs.example')
+    expect(button('save changes').disabled).toBe(true)
+
+    await clickButton('keep yours')
+    await clickButton('save changes')
+    await flush()
+    expect(transport.values.get('team-blue-router')).toEqual({
+      providers: {
+        'openai-codex': { api_url: 'https://mine.example', max_tokens: 3 },
+      },
+    })
+  })
+
   it('keeps the saved value visible while invalidation GET is pending', async () => {
     const view = mount()
     await waitForText('Provider settings')
     const pendingGet = deferred<unknown>()
-    transport.pendingGets.set('team-blue-router', pendingGet)
+    const pendingSet = deferred<unknown>()
+    transport.pendingSet = pendingSet
     const url = view.querySelector<HTMLInputElement>('input[inputmode="url"]')
     expect(url).not.toBeNull()
     if (!url) return
     changeInput(url, 'https://saved.example')
     await flush()
     await clickButton('save')
+    await flush()
+    // Save has read the entry; the read after its write is the one that waits.
+    transport.pendingGets.set('team-blue-router', pendingGet)
+    await act(async () => pendingSet.resolve(undefined))
     await flush()
     expect(
       view.querySelector<HTMLInputElement>('input[inputmode="url"]')?.value,

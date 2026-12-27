@@ -11,12 +11,14 @@ import { checkProviderKey, type ProviderKeyCheck } from '@/lib/onboarding/api'
 import { useExtProviderConfigForm } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
 import { isObjectSchema } from '@/pages/Configuration/lib/schema/guard'
+import { type Path, pathToPointer } from '@/pages/Configuration/lib/schema/path'
 import { validateConfig } from '@/pages/Configuration/lib/schema/validate'
 import {
   getConfiguration,
   type JsonSchema,
   type JsonValue,
 } from '@/pages/Configuration/tabs/WorkersTab/api'
+import { ConflictNotice } from '@/pages/Configuration/tabs/WorkersTab/ConflictNotice'
 import { isDirty, jsonEqual } from '@/pages/Configuration/tabs/WorkersTab/dirty'
 import { parseSetError } from '@/pages/Configuration/tabs/WorkersTab/errors'
 import {
@@ -25,6 +27,11 @@ import {
   useConfigurationValue,
   useSetConfiguration,
 } from '@/pages/Configuration/tabs/WorkersTab/hooks'
+import {
+  mergeDraft,
+  openConflicts,
+  takeStored,
+} from '@/pages/Configuration/tabs/WorkersTab/merge'
 import {
   SaveBar,
   type SaveStatus,
@@ -327,6 +334,8 @@ export function ProviderConfigurationPanel({
   const [serverErrors, setServerErrors] = useState<Map<string, string>>(
     new Map(),
   )
+  // Settings changed here and elsewhere, found when Save reads them again.
+  const [conflicts, setConflicts] = useState<Path[]>([])
   const draftRef = useRef<JsonValue | undefined>(draft)
   draftRef.current = draft
   const baselineRef = useRef<JsonValue | undefined>(baseline)
@@ -374,6 +383,7 @@ export function ProviderConfigurationPanel({
     }
     setDraft(undefined)
     setBaseline(undefined)
+    setConflicts([])
     setServerErrors(new Map())
     setStatus({ kind: 'idle' })
   }, [editorIdentity])
@@ -484,9 +494,33 @@ export function ProviderConfigurationPanel({
     if (editorIdentity) draftsByIdentityRef.current.delete(editorIdentity)
     pendingRestoreRef.current = null
     setDraft(baseline)
+    setConflicts([])
     setServerErrors(new Map())
     setStatus({ kind: 'idle' })
   }, [baseline, hydrated, editorIdentity])
+
+  // An edit in the form can settle a conflict too.
+  const unresolved = useMemo(
+    () =>
+      draft === undefined || baseline === undefined
+        ? []
+        : openConflicts(conflicts, [], draft, baseline),
+    [baseline, conflicts, draft],
+  )
+  const settle = useCallback((path: Path) => {
+    const pointer = pathToPointer(path)
+    setConflicts((open) =>
+      open.filter((other) => pathToPointer(other) !== pointer),
+    )
+  }, [])
+  const handleTakeStored = useCallback(
+    (path: Path) => {
+      if (draft === undefined || baseline === undefined) return
+      handleChange(takeStored(draft, baseline, path))
+      settle(path)
+    },
+    [baseline, draft, handleChange, settle],
+  )
 
   const schemaMatchesId = schemaQuery.data?.id === effectiveConfigurationId
   const schemaMissing = schemaMatchesId && schemaQuery.data?.schema === null
@@ -502,9 +536,10 @@ export function ProviderConfigurationPanel({
     draft !== undefined &&
     valueQuery.data !== undefined &&
     clientErrors.size === 0 &&
+    unresolved.length === 0 &&
     status.kind !== 'saving'
 
-  const handleSave = useCallback(() => {
+  const handleSave = useCallback(async () => {
     if (
       !canSave ||
       editorIdentity === null ||
@@ -512,25 +547,67 @@ export function ProviderConfigurationPanel({
     ) {
       return
     }
-    const mergedValue = mergeProviderConfigurationValue(
-      valueQuery.data,
-      providerId,
-      draft,
-    )
-    if (mergedValue === null) {
-      setStatus({
-        kind: 'error',
-        message: 'The raw router value cannot safely preserve its shape.',
-      })
-      return
-    }
-
     const saveIdentity = editorIdentity
     const saveId = effectiveConfigurationId
     const saveGeneration = generationRef.current
-    const savedDraft = draft
     setStatus({ kind: 'saving' })
     setServerErrors(new Map())
+
+    // The router's entry holds every provider, and a write replaces all of
+    // it: read it again, so that only what was edited here changes.
+    let mergedValue: JsonValue | null
+    let savedDraft: JsonValue
+    try {
+      const current = await getConfiguration(saveId, { raw: true })
+      if (
+        identityRef.current !== saveIdentity ||
+        generationRef.current !== saveGeneration ||
+        baselineRef.current === undefined ||
+        draftRef.current === undefined
+      )
+        return
+      const slice = providerSliceFromValue(current, providerId)
+      if (slice.kind !== 'ready') throw new Error(slice.message)
+      const merged = mergeDraft(
+        baselineRef.current,
+        draftRef.current,
+        slice.value,
+      )
+      setBaseline(slice.value)
+      setDraft(merged.value)
+      if (merged.conflicts.length > 0) {
+        setConflicts(merged.conflicts)
+        setStatus({ kind: 'idle' })
+        return
+      }
+      if (
+        providerSchema &&
+        validateConfig(merged.value, providerSchema).size > 0
+      ) {
+        throw new Error(
+          'these settings do not fit together any more, check the marked ones',
+        )
+      }
+      savedDraft = merged.value
+      mergedValue = mergeProviderConfigurationValue(
+        current,
+        providerId,
+        merged.value,
+      )
+      if (mergedValue === null) {
+        throw new Error(
+          'The raw router value cannot safely preserve its shape.',
+        )
+      }
+    } catch (error) {
+      if (
+        identityRef.current === saveIdentity &&
+        generationRef.current === saveGeneration
+      ) {
+        setStatus({ kind: 'error', message: parseSetError(error).message })
+      }
+      return
+    }
     setMutation.mutate(
       { id: saveId, value: mergedValue },
       {
@@ -582,12 +659,11 @@ export function ProviderConfigurationPanel({
   }, [
     canSave,
     ctx,
-    draft,
     editorIdentity,
     effectiveConfigurationId,
     providerId,
+    providerSchema,
     setMutation,
-    valueQuery.data,
   ])
 
   // A key change from the credential field lands at once, alone: read the
@@ -778,10 +854,22 @@ export function ProviderConfigurationPanel({
       <SaveBar
         dirty={dirty}
         status={status}
-        onSave={handleSave}
+        onSave={() => void handleSave()}
         onReset={handleReset}
         saveDisabled={!canSave}
-      />
+      >
+        {draft !== undefined && baseline !== undefined ? (
+          <ConflictNotice
+            conflicts={unresolved}
+            draft={draft}
+            stored={baseline}
+            schema={providerSchema}
+            disabled={status.kind === 'saving'}
+            onKeepMine={settle}
+            onTakeStored={handleTakeStored}
+          />
+        ) : null}
+      </SaveBar>
     </div>
   )
 }
