@@ -1462,6 +1462,7 @@ mod tests {
                 waits_ms: None,
                 own_settings: true,
                 options: Default::default(),
+                limited: false,
             })
         });
         // Another model, while Claude Code works: typed into as it is.
