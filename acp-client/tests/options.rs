@@ -2277,6 +2277,28 @@ async fn a_picked_mode_a_later_fx_leaves_by_itself_is_set_again() {
     assert_eq!(given(&s), Vec::<String>::new());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_later_fx_gets_nothing_from_a_chat_put_on_manual_before_the_message_is_out() {
+    let (_dir, s) = later("auto", "full").await;
+    let late = Arc::new(AtomicBool::new(false));
+    let fetched = late.clone();
+    s.host.answer_with("harness::handoff::render", move |_| {
+        fetched.store(true, Ordering::SeqCst);
+        Ok(Value::Null)
+    });
+    s.host.answer_with(GATE, move |_| {
+        let mode = if late.load(Ordering::SeqCst) {
+            "manual"
+        } else {
+            "full"
+        };
+        Ok(json!({"settings": {"mode": mode}, "source": "stored"}))
+    });
+    assert_eq!(run(&s, "s1", "t1").await["status"], "failed");
+    assert!(logged(&s, "session/prompt").is_empty());
+}
+
 /// The list all chats share is still of fx 0.0.13, whose mode iii sets.
 #[cfg(unix)]
 #[tokio::test]

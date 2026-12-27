@@ -221,6 +221,9 @@ struct Turn {
     waiting: VecDeque<Waiting>,
     /// What gave the agent its mode, where the chat's permission mode may.
     mode_rule: Option<ModeRule>,
+    /// The mode an agent is in that keeps its own, where the chat's only says
+    /// which it may be in.
+    own_mode: Option<Option<String>>,
     /// The turn was stopped, or its agent exited: a permission request is
     /// answered `cancelled` and a question `cancel`, never shown.
     cancelling: bool,
@@ -312,6 +315,7 @@ pub(crate) async fn run(
         question: None,
         waiting: VecDeque::new(),
         mode_rule: None,
+        own_mode: None,
         cancelling: false,
         held_notice: None,
         early_stop: None,
@@ -1655,7 +1659,9 @@ impl Turn {
             return Ok(());
         }
         // Last: setting another option can have moved it too.
-        self.asks_enough(fits, modes.current(&live.values).as_deref())?;
+        let own = modes.current(&live.values);
+        self.asks_enough(fits, own.as_deref())?;
+        self.own_mode = keeps.then_some(own);
         // Also when the answer to a set left a picked option with one value, or none.
         for id in record
             .picks
@@ -2631,12 +2637,16 @@ impl Turn {
     /// True when the chat asks more by now than the mode the agent has. The next
     /// turn sets the one that fits.
     async fn asks_too_little(&self) -> bool {
-        let Some(rule) = &self.mode_rule else {
+        if self.mode_rule.is_none() && self.own_mode.is_none() {
             return false;
-        };
+        }
         let now = self.manager.deciding_mode(&self.req.session_id).await;
         let setting = self.manager.auto_allow();
-        rule.tightened(options::setting_mode(now, setting, self.row.mode_by_chat))
+        let now = options::setting_mode(now, setting, self.row.mode_by_chat);
+        let rule = self.mode_rule.as_ref();
+        let own = self.own_mode.as_ref().map(|mode| mode.as_deref());
+        rule.is_some_and(|rule| rule.tightened(now))
+            || own.is_some_and(|mode| self.asks_enough(now, mode).is_err())
     }
 
     /// True when the chat's permission mode changed since this turn began, and
