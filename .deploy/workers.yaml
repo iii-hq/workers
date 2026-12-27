@@ -848,8 +848,6 @@ workers:
         version: 1.97.1
       binary: identity
       targets: *id001
-    validation:
-      interface: required
     publish: true
   iii-cloud:
     source:

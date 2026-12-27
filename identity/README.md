@@ -85,7 +85,7 @@ member_functions:       # what a member may call through the proxy
 token_consumers:        # the workers here that get this machine's token of a team
   - kanban
   - chat-client
-data_path: ~/.iii/data/identity   # team.json and servers.json
+data_path: data/identity          # team.json and servers.json, in the Compose project
 ```
 
 `team.json` holds hashes of the tokens and codes, never themselves.
