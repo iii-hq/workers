@@ -58,6 +58,7 @@ import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton } from './CopyMessageButton'
 import { MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
+import { ReplyActions } from './ReplyActions'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
 import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
@@ -130,6 +131,8 @@ interface MessageProps {
   spawnContext?: SpawnTaskContext
   /** Session agent profile name shown on assistant message headers. */
   agentName?: string
+  /** Brings a message into view, for a button under a reply. */
+  onReveal?: (messageId: string) => void
   /**
    * Whether an assistant reply opens with the agent / model header. The list
    * shows it on a turn's first reply (and when the author changes), not on
@@ -184,6 +187,7 @@ function MessageBody({
   agentName,
   showHeader,
   revealOnMount,
+  onReveal,
 }: MessageProps) {
   switch (message.role) {
     case 'user':
@@ -211,6 +215,7 @@ function MessageBody({
           agentName={agentName}
           showHeader={showHeader}
           revealOnMount={revealOnMount}
+          onReveal={onReveal}
         />
       )
     case 'thought':
@@ -768,6 +773,7 @@ function AssistantMessage({
   agentName,
   showHeader = true,
   revealOnMount = false,
+  onReveal,
 }: {
   message: AssistantMessageType
   sessionId?: string
@@ -775,6 +781,7 @@ function AssistantMessage({
   agentName?: string
   showHeader?: boolean
   revealOnMount?: boolean
+  onReveal?: (messageId: string) => void
 }) {
   const generating = !!message.streaming
   const pictures = message.pictures ?? []
@@ -854,7 +861,10 @@ function AssistantMessage({
         </header>
       ) : null}
       {message.content || !pictures.length ? (
-        <div className="chat-prose min-w-0 pr-1">
+        <div
+          className="chat-prose min-w-0 pr-1"
+          data-reply-prose={message.id}
+        >
           {message.content ? (
             <StreamingMarkdown
               content={message.content}
@@ -880,7 +890,12 @@ function AssistantMessage({
           className="chat-reply-footer-slot"
           data-arrived={watched ? '' : undefined}
         >
-          <ReplyFooter message={message} copySource={copySource} />
+          <ReplyFooter
+            message={message}
+            copySource={copySource}
+            sessionId={sessionId}
+            onReveal={onReveal}
+          />
         </div>
       ) : null}
       <ForkMarks messageId={message.id} />
@@ -986,9 +1001,13 @@ function ForkMarks({ messageId }: { messageId: string }) {
 function ReplyFooter({
   message,
   copySource,
+  sessionId,
+  onReveal,
 }: {
   message: AssistantMessageType
   copySource?: string | (() => string)
+  sessionId?: string
+  onReveal?: (messageId: string) => void
 }) {
   useDateTimeFormat()
   const sideReplies = useContext(SideChatRepliesContext)
@@ -1017,6 +1036,13 @@ function ReplyFooter({
             />
             <TooltipContent side="top">Copy reply</TooltipContent>
           </Tooltip>
+        ) : null}
+        {sessionId && message.content ? (
+          <ReplyActions
+            message={message}
+            sessionId={sessionId}
+            onReveal={onReveal}
+          />
         ) : null}
         <Tooltip>
           <TooltipTrigger

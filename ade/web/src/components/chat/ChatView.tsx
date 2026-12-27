@@ -4959,6 +4959,7 @@ export function ChatView({
                           awaitingQuestionIds={awaitingQuestionIds}
                           onQuestionsOffscreen={handleQuestionsOffscreen}
                           focusMessageId={quoteFocusId ?? focusMessageId}
+                          onRevealMessage={setQuoteFocusId}
                           onFocusMessageHandled={() => {
                             setQuoteFocusId(null)
                             handleFocusMessageHandled()

@@ -10,6 +10,7 @@ import { useMemo, useSyncExternalStore } from 'react'
 import type {
   ComposerActionRegistration,
   ComposerControlRegistration,
+  ReplyActionRegistration,
   ConfigFormLayout,
   ConfigFormProps,
   ContextSectionRegistration,
@@ -113,6 +114,11 @@ export interface RegisteredComposerControl extends ComposerControlRegistration {
   path: string
 }
 
+export interface RegisteredReplyAction extends ReplyActionRegistration {
+  scope: string
+  path: string
+}
+
 export interface RegisteredOverlay extends OverlayRegistration {
   scope: string
   path: string
@@ -205,6 +211,7 @@ const contextSectionsStore = createStore<RegisteredContextSection>()
 let lastContextSectionRegistration = 0
 const composerActionsStore = createStore<RegisteredComposerAction>()
 const composerControlsStore = createStore<RegisteredComposerControl>()
+const replyActionsStore = createStore<RegisteredReplyAction>()
 const overlaysStore = createStore<RegisteredOverlay>()
 const mentionRenderersStore = createStore<RegisteredMentionRenderer>()
 const messageBlockRenderersStore = createStore<RegisteredMessageBlockRenderer>()
@@ -326,6 +333,22 @@ export function registerExtComposerControl(
     )
   }
   return composerControlsStore.add(entry)
+}
+
+/** Duplicate action id: last registration wins under a reply. */
+export function registerExtReplyAction(
+  entry: RegisteredReplyAction,
+): () => void {
+  const duplicate = replyActionsStore
+    .get()
+    .find((action) => action.id === entry.id)
+  if (duplicate && duplicate.path !== entry.path) {
+    console.warn(
+      `[iii-ui] duplicate reply action id '${entry.id}' - ` +
+        `'${entry.path}' overrides '${duplicate.path}'`,
+    )
+  }
+  return replyActionsStore.add(entry)
 }
 
 /** Duplicate overlay id: last registration wins in the overlay layer. */
@@ -684,6 +707,24 @@ export function useExtComposerControls(): readonly RegisteredComposerControl[] {
     () => EMPTY,
   )
   return useMemo(() => dedupeComposerControls(controls), [controls])
+}
+
+const REPLY_ACTION_ORDER = 100
+
+/** Buttons under a reply, in their order; of one id the last registration. */
+export function useExtReplyActions(): readonly RegisteredReplyAction[] {
+  const actions = useSyncExternalStore(
+    replyActionsStore.subscribe,
+    replyActionsStore.get,
+    () => EMPTY,
+  )
+  return useMemo(() => {
+    const byId = new Map(actions.map((action) => [action.id, action]))
+    return [...byId.values()].sort(
+      (a, b) =>
+        (a.order ?? REPLY_ACTION_ORDER) - (b.order ?? REPLY_ACTION_ORDER),
+    )
+  }, [actions])
 }
 
 export function useExtComposerActions(): readonly RegisteredComposerAction[] {

@@ -710,6 +710,44 @@ export interface ComposerActionRegistration {
 }
 
 /**
+ * The finished text a reply action belongs to. A turn that wrote something,
+ * called functions and wrote again has a button under each text; `text` and
+ * `element()` are always that one text, never the whole turn.
+ */
+export interface ReplyActionProps {
+  sessionId: string
+  /** The entry's id in the session's transcript: `entry_id` of
+   *  `session::messages-tail`, the same after a reload. */
+  messageId: string
+  /** What the agent wrote, in Markdown. */
+  text: string
+  /**
+   * The element that holds the drawn `text` and nothing else; null while the
+   * reply isn't on the page. A long chat draws only the rows near the view, so
+   * ask each time. Read it, change nothing in it. It and `reveal` go on working
+   * after the button has left the page.
+   */
+  element(): HTMLElement | null
+  /** Brings the reply into view, as long as its chat is open. */
+  reveal(): void
+}
+
+/**
+ * A button under each finished text of a reply, after "Copy reply" and before the
+ * time: `Button` with `variant="quiet"` and `size="icon-xs"`, and a tooltip.
+ * One that renders `null` takes no room. The reply leaves the page when it is
+ * scrolled away, and its button with it: keep what is under way outside of the
+ * component. Duplicate `id`: last registration wins.
+ */
+export interface ReplyActionRegistration {
+  /** kebab-case; convention `<worker>-<name>`. */
+  id: string
+  /** Lower comes first; 100 without one, and those in registration order. */
+  order?: number
+  render: React.ComponentType<ReplyActionProps>
+}
+
+/**
  * Props a composer control receives: the active session, its live turn
  * state, and that session's metadata with a writer. The console persists
  * `setMetadata` through its own session-metadata writer (drafts included:
@@ -996,6 +1034,8 @@ export interface Host {
     ): () => void
     registerComposerAction(action: ComposerActionRegistration): () => void
     registerComposerControl(control: ComposerControlRegistration): () => void
+    /** Feature-detect on older consoles. */
+    registerReplyAction?(action: ReplyActionRegistration): () => void
     /** Jump the sidebar to this session. Feature-detect on older consoles. */
     selectConversation?(sessionId: string): void
     /**

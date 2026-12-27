@@ -44,6 +44,7 @@ import {
   registerExtMessageBlockRenderer,
   registerExtObserverActivityRenderer,
   registerExtOverlay,
+  registerExtReplyAction,
   registerExtPage,
   registerExtProviderConfigForm,
   registerExtRenderer,
@@ -56,6 +57,7 @@ import { CHAT_SCREEN, isValidScreen } from '@/lib/workspace-tabs'
 import type {
   ComposerActionProps,
   ComposerControlProps,
+  ReplyActionProps,
   ConfigFormProps,
   ConsoleApi,
   ContextSectionProps,
@@ -511,6 +513,21 @@ function makeHost(
             scope,
             path,
             render: (props: ComposerActionProps) => (
+              <ScopedExtension scope={scope} path={path}>
+                <Action {...props} />
+              </ScopedExtension>
+            ),
+          }),
+        )
+      },
+      registerReplyAction(action) {
+        const Action = action.render
+        return track(
+          registerExtReplyAction({
+            ...action,
+            scope,
+            path,
+            render: (props: ReplyActionProps) => (
               <ScopedExtension scope={scope} path={path}>
                 <Action {...props} />
               </ScopedExtension>

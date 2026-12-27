@@ -26,6 +26,8 @@
 
 ### Added
 
+- **A worker can put a button under a reply.** `host.chat.registerReplyAction` adds one after "Copy
+  reply", with the reply's text and the place it is drawn in, such as for reading it aloud.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
