@@ -100,6 +100,7 @@ export const answerAt = (head_sha: string): ItemAnswer => ({
   },
   body: { markup: 'markdown', value: '' },
   talk: [],
+  can: [],
   unread: [],
   problems: [],
   read_at: '2026-12-01T00:00:00Z',
@@ -160,6 +161,8 @@ export async function show(
         <ItemActionsProvider
           worker="made-up"
           answer={answer}
+          latest={answer}
+          readAgain={async () => answer}
           service="Made-up"
           moved={moved}
         >

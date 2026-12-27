@@ -1,22 +1,39 @@
+import { X } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { Button } from '@/components/shadcn/button'
+import { IconButton } from '@/components/ui/IconButton'
+import { cn } from '@/lib/utils'
 import type { Problem } from '../types'
 import { useNow } from './Ago'
 import { useItemActions } from './item-actions'
 import { noticesOf } from './notice-words'
 import { ServiceLink } from './ServiceLink'
 
+const TONES = {
+  plain: 'bg-surface text-ink-faint',
+  good: 'bg-ok-muted text-ok-strong',
+  warn: 'bg-warn-muted text-warn-strong',
+  bad: 'bg-alert-muted text-alert-strong',
+}
+
 function Strip({
+  tone,
+  role = 'status',
   action,
   children,
 }: {
+  tone: keyof typeof TONES
+  role?: 'status' | 'alert'
   action?: ReactNode
   children: ReactNode
 }) {
   return (
     <div
-      role="status"
-      className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-warn-muted px-3 py-1.5 text-xs text-warn-strong"
+      role={role}
+      className={cn(
+        'flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-3 py-1.5 text-xs',
+        TONES[tone],
+      )}
     >
       <span dir="auto" className="min-w-0 flex-1 basis-48 wrap-anywhere">
         {children}
@@ -26,28 +43,52 @@ function Strip({
   )
 }
 
-/** What is new: it stays above the tabs. */
+const OUTCOMES = {
+  done: 'good',
+  moved: 'warn',
+  unsure: 'warn',
+  refused: 'bad',
+} as const
+
+/** What became of an action, and what is new: it stays above the tabs. */
 export function News({
   onLoad,
 }: {
   /** Loads the newer commits. */ onLoad: () => void
 }) {
-  const { answer, moved } = useItemActions()
+  const { answer, moved, outcomes } = useItemActions()
   const { branch } = answer.item
-  if (!moved || !branch) return null
+  if (outcomes.length === 0 && !moved) return null
   return (
-    <div className="px-4 pb-2">
-      <Strip
-        action={
-          <Button size="xs" variant="secondary" onClick={onLoad}>
-            {moved === 'head' ? 'Load new commits' : 'Load it'}
-          </Button>
-        }
-      >
-        {moved === 'head'
-          ? `New commits were pushed. This is still ${branch.head_sha.slice(0, 7)}.`
-          : `It goes into another branch now, no longer into ${branch.base}.`}
-      </Strip>
+    <div className="space-y-1.5 px-4 pb-2">
+      {outcomes.map(({ id, became, text, dismiss }) => (
+        <Strip
+          key={id}
+          tone={OUTCOMES[became]}
+          role={became === 'done' ? 'status' : 'alert'}
+          action={
+            <IconButton label="Dismiss" size="xs" onClick={dismiss}>
+              <X />
+            </IconButton>
+          }
+        >
+          {text}
+        </Strip>
+      ))}
+      {moved && branch ? (
+        <Strip
+          tone="warn"
+          action={
+            <Button size="xs" variant="secondary" onClick={onLoad}>
+              {moved === 'head' ? 'Load new commits' : 'Load it'}
+            </Button>
+          }
+        >
+          {moved === 'head'
+            ? `New commits were pushed. What you do here still applies to ${branch.head_sha.slice(0, 7)}.`
+            : `It goes into another branch now, no longer into ${branch.base}.`}
+        </Strip>
+      ) : null}
     </div>
   )
 }
@@ -73,6 +114,7 @@ export function Notices({
       {notices.map(({ key, text, signInUrl, help }) => (
         <Strip
           key={key}
+          tone="warn"
           action={
             signInUrl ? (
               <ServiceLink url={signInUrl} size="xs" variant="secondary">

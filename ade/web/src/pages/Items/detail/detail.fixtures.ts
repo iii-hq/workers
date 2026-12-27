@@ -1,7 +1,18 @@
-import type { ItemAnswer, Talk } from '../types'
+import type { ItemAction, ItemAnswer, Talk } from '../types'
 
 export const HEAD = 'a'.repeat(40)
 export const NEWER = 'b'.repeat(40)
+
+export const act = (
+  action: string,
+  more: Partial<ItemAction> = {},
+): ItemAction => ({
+  action,
+  function_id: `made-up::${action}`,
+  input: { number: 12 },
+  asks: false,
+  ...more,
+})
 
 export const said = (id: string, more: Partial<Talk> = {}): Talk => ({
   id,
@@ -35,6 +46,7 @@ export function answerWith(
     },
     body: { markup: 'markdown', value: 'It reads the plan.' },
     talk: [],
+    can: [],
     unread: [],
     problems: [],
     read_at: '2026-12-02T09:00:00Z',
