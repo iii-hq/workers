@@ -205,6 +205,51 @@ async fn the_program_gets_the_value_and_the_caller_its_name() {
     assert_eq!(out.exit_code, Some(0));
 }
 
+// Prevents: an agent that stops at "the token is not set", or asks for it in the
+// chat, because nothing told it of the card.
+#[tokio::test]
+async fn an_agent_whose_command_lacks_a_secret_gets_the_call_that_asks_for_it() {
+    let secrets = Secrets::new(&[(ONCE, Ok(VALUE))]);
+    let says = "echo 'SHOP_TOKEN is not set'; printf oops >&2; exit 2";
+    let agents = |changes: Value| {
+        let mut call = json!({
+            "command": "sh", "args": ["-c", says], "cwd": "/",
+            "fs_scope": { "root": "/", "boundary": "configured_roots" },
+        });
+        for (key, value) in changes.as_object().unwrap() {
+            call[key] = value.clone();
+        }
+        call
+    };
+    let out = run(&secrets, agents(json!({}))).await.unwrap();
+    assert_eq!(out.stdout, "SHOP_TOKEN is not set\n");
+    let note = out.stderr.strip_prefix("oops\n").unwrap();
+    let asked = json!({ "command": "sh", "args": ["-c", says], "cwd": "/" });
+    assert!(note.contains(&asked.to_string()), "{note}");
+    // Without a folder of its own it ran in the chat's, which the card names.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let scope = json!({ "root": root, "boundary": "configured_roots" });
+    let out = run(&secrets, agents(json!({ "cwd": null, "fs_scope": scope })))
+        .await
+        .unwrap();
+    let there = json!({ "cwd": root }).to_string();
+    let there = there.trim_matches(['{', '}']);
+    assert!(out.stderr.contains(there), "{}", out.stderr);
+    // Not an agent, or a call the card can't be for: only what the program said.
+    for changes in [
+        json!({ "fs_scope": null }),
+        json!({ "env": { "SHOP": "pears" } }),
+        json!({ "stdin": "yes" }),
+        json!({ "secret_env": { "TOKEN": ONCE }, "args": ["-c", says] }),
+        json!({ "args": ["-c", "echo 'SHOP_TOKEN is not set'; printf oops >&2"] }),
+    ] {
+        let secrets = Secrets::new(&[(ONCE, Ok(VALUE))]);
+        let out = run(&secrets, agents(changes.clone())).await.unwrap();
+        assert_eq!(out.stderr, "oops", "{changes}");
+    }
+}
+
 #[tokio::test]
 async fn a_secret_is_asked_for_with_what_the_call_says() {
     let secrets = Secrets::new(&[(ONCE, Ok(VALUE)), (OTHER, Ok(VALUE))]);

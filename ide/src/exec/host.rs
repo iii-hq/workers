@@ -55,6 +55,24 @@ const TELEMETRY_ENV_KEYS: &[&str] = &[
 /// that keeps writing is cut at the call's timeout instead.
 const OUTPUT_IDLE_MS: u64 = 1_000;
 
+/// Whether [`build_command`] starts the program with a value for `name`.
+pub fn has_variable(
+    argv: &[String],
+    cfg: &ShellConfig,
+    overrides: &ExecOverrides,
+    name: &str,
+) -> bool {
+    let Ok(cmd) = build_command(argv, cfg, overrides) else {
+        return false;
+    };
+    let value = match cmd.as_std().get_envs().find(|(key, _)| *key == name) {
+        Some((_, value)) => value.map(ToOwned::to_owned),
+        None if cfg.env.inherit => std::env::var_os(name),
+        None => None,
+    };
+    value.is_some_and(|value| !value.is_empty())
+}
+
 /// Build the host `Command`. `overrides` carries the already-validated per-call
 /// `cwd`/`env` (see `crate::exec::policy`): when both are `None` (the common
 /// case) this is byte-for-byte the prior behaviour. Per-call values are applied
@@ -528,6 +546,30 @@ fn host_exec_error(e: String) -> ExecError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn has_variable_is_what_the_program_gets() {
+        let argv = ["true".to_string()];
+        let has = |inherit: bool, value: Option<&str>, name: &str| {
+            let mut cfg = ShellConfig::default();
+            cfg.env.inherit = inherit;
+            cfg.env.allow.clear();
+            let overrides = ExecOverrides {
+                env: value.map(|value| {
+                    std::collections::BTreeMap::from([("SHOP_TOKEN".into(), value.into())])
+                }),
+                ..Default::default()
+            };
+            has_variable(&argv, &cfg, &overrides, name)
+        };
+        assert!(has(false, Some("x"), "SHOP_TOKEN"));
+        assert!(!has(false, Some(""), "SHOP_TOKEN"));
+        assert!(!has(false, None, "SHOP_TOKEN"));
+        assert!(!has(true, None, "SHOP_TOKEN"));
+        // Set for the worker: the program has it only where it inherits.
+        assert!(has(true, None, "PATH"));
+        assert!(!has(false, None, "PATH"));
+    }
 
     fn test_cfg() -> ShellConfig {
         let mut c = ShellConfig {

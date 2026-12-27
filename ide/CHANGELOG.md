@@ -15,6 +15,11 @@
   open field, such as a user name, stays in the other commands' output. If a
   secret can't be read, nothing runs (`S223`). The README says what this does
   not protect against: the program itself can still give the value away.
+- **An agent whose command lacks a secret is told how to ask for it.** When a
+  command fails and says that a variable such as `NPM_TOKEN` isn't set,
+  `shell::exec` adds a line to `stderr` with the `harness::ask::secret` call for
+  that command and variable. Agents stopped there. Only for an agent's own call
+  in a chat with a folder.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
