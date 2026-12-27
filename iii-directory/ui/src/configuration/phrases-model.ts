@@ -50,9 +50,11 @@ export function phraseRows(skills: readonly SkillRow[], saved: SavedPhrases, add
     .sort((a, b) => a.title.localeCompare(b.title))
 }
 
+const onOneLine = (phrase: string) => phrase.replace(/\s+/g, ' ').trim()
+
 /** The phrases in a field: parted by commas, each once. */
 export function phrasesIn(text: string): string[] {
-  const phrases = text.split(/[,\n]/).map((phrase) => phrase.replace(/\s+/g, ' ').trim())
+  const phrases = text.split(/[,\n]/).map(onOneLine)
   return [...new Set(phrases.filter(Boolean))]
 }
 
@@ -74,12 +76,15 @@ function problemOf(phrase: string): string | undefined {
 }
 
 /** What of a list doesn't count, each with the rule it breaks. */
-export function problemsIn(phrases: readonly string[]): string[] {
+export function problemsIn(listed: readonly string[]): string[] {
+  const phrases = listed.map(onOneLine)
   const wrong = phrases.flatMap((phrase) => {
     const problem = problemOf(phrase)
     return problem ? [`“${phrase}” ${problem}`] : []
   })
-  if (phrases.length - wrong.length > MAX_PHRASES) wrong.push(`A skill can have ${MAX_PHRASES} phrases at most`)
+  // The worker takes the same words once, whatever their capitals.
+  const right = new Set(phrases.filter((phrase) => !problemOf(phrase)).map((phrase) => phrase.toLowerCase()))
+  if (right.size > MAX_PHRASES) wrong.push(`A skill can have ${MAX_PHRASES} phrases at most`)
   return wrong
 }
 

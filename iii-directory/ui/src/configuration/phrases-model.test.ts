@@ -19,6 +19,9 @@ it('names what is no phrase, and the rule it breaks', () => {
   const many = Array.from({ length: 21 }, (_, n) => `phrase ${n}`)
   expect(problemsIn(many)).toEqual(['A skill can have 20 phrases at most'])
   expect(problemsIn(many.slice(1))).toEqual([])
+  // A setting that was written elsewhere isn't on one line yet.
+  expect(problemsIn(['c++ ', 'a  b  c  d  e', ''])).toHaveLength(2)
+  expect(problemsIn([...many.slice(1), 'Phrase 1'])).toEqual([])
 })
 
 it('keeps the other skills, and drops the setting once nothing is left', () => {

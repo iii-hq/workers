@@ -149,7 +149,7 @@ pub(crate) struct SkillEntry {
     pub(crate) phrases_by: Option<PhrasesBy>,
     /// Entries of the person's own list in `skill_phrases` that don't count,
     /// and why. Left out when all do.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) phrases_refused: Vec<phrases::Refused>,
 }
 
