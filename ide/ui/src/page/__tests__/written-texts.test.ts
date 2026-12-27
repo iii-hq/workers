@@ -103,7 +103,7 @@ describe('a branch name', () => {
     calls = []
     await writeBranchForItsCommits(host, '/repo', 'old', 'trunk')
     expect(text()).toBe('What the branch is for:\nLogin form\nIts errors')
-    expect(ran.at(-1)).toEqual(expect.arrayContaining(['refs/heads/old', '--not', '--branches=trun[k]', '--branches=mai[n]']))
+    expect(ran.findLast(([command]) => command === 'log')).toEqual(expect.arrayContaining(['refs/heads/old', '--not', '--branches=trun[k]', '--branches=mai[n]']))
   })
 
   it('asks nobody for a branch without commits of its own', async () => {
