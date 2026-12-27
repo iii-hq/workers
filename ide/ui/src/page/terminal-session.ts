@@ -558,10 +558,11 @@ export function useTerminalSession(
         },
         onFailed: () => {
           if (cancelled) return
-          setSharedFailed(true)
           // What the shared terminal already took is gone with it: the backend
           // replays it onto the xterm.
-          if (viewRef.current) setRestartToken((token) => token + 1)
+          const tookOutput = viewRef.current !== null
+          setSharedFailed(true)
+          if (tookOutput) setRestartToken((token) => token + 1)
         },
       })
       return () => {
