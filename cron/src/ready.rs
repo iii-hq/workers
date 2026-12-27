@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::bus::{Bus, Outgoing};
 use crate::definition::{AgentWork, Definition, EachRun, Work};
 use crate::fire::chat_of;
-use crate::log::{Log, Reason};
+use crate::log::{Log, Reason, RunStatus};
 
 /// `{ waits }`: one record for each chat whose last answer failed at a usage
 /// limit, gone once an answer gets through. A harness without it says nothing
@@ -54,7 +54,13 @@ pub async fn now(bus: &dyn Bus, definition: &Definition, log: &Log) -> Answer {
     };
     let now = Utc::now().timestamp_millis();
     let chats = chats(definition, agent, log);
-    let wait = own(agent, &chats, records, now).or_else(|| others(agent, records, now));
+    // What an answer that got through since says better.
+    let through = log
+        .latest
+        .as_ref()
+        .filter(|run| run.status == RunStatus::Ok);
+    let through = through.and_then(|run| run.started_at);
+    let wait = own(agent, &chats, records, now).or_else(|| others(agent, records, through, now));
     wait.map_or(Answer::Ready, Answer::Wait)
 }
 
@@ -106,17 +112,32 @@ impl<'a> Model<'a> {
     }
 }
 
+/// Whether the chat of `record` runs in the harness the schedule names.
+fn same_harness(agent: &AgentWork, record: &Value) -> bool {
+    let harness = record["harness"].as_str();
+    harness.filter(|harness| *harness != "iii") == agent.other_harness()
+}
+
+/// When the chat of `record` last met its limit, epoch ms.
+fn met_at(record: &Value) -> i64 {
+    let ms = |field: &str| record[field].as_i64();
+    ms("last_tried_at_ms").or(ms("since_ms")).unwrap_or(0)
+}
+
 /// What the records of its own `chats` say.
 fn own(agent: &AgentWork, chats: &[String], records: &[Value], now: i64) -> Option<Wait> {
     let wanted = agent.model.as_deref().map(Model::named);
+    // A chat somebody chose carries on with its own answer first, whatever
+    // model the run names, and however long the harness takes to start it.
+    let carries_on_first =
+        |record: &Value| agent.session_id.is_some() && record["state"] == "waiting";
     let concerns = |record: &&Value| {
         let chat = record["session_id"].as_str();
         if !chats.iter().any(|own| Some(own.as_str()) == chat) {
             return false;
         }
-        // A chat somebody chose carries on with its own answer first, whatever
-        // model the run names.
-        if agent.session_id.is_some() && record["state"] == "waiting" {
+        // A chat somebody moved to another harness runs on that one's model.
+        if carries_on_first(record) || !same_harness(agent, record) {
             return true;
         }
         // The schedule may have been given another model since.
@@ -125,7 +146,14 @@ fn own(agent: &AgentWork, chats: &[String], records: &[Value], now: i64) -> Opti
     };
     let waits = records.iter().filter(concerns);
     waits
-        .filter_map(|record| until(record, now))
+        .filter_map(|record| {
+            let soon = Wait {
+                reason: Reason::Limit,
+                until: None,
+                provider_named: false,
+            };
+            until(record, now).or_else(|| carries_on_first(record).then_some(soon))
+        })
         .max_by_key(|wait| wait.until)
 }
 
@@ -160,16 +188,16 @@ fn until(record: &Value, now: i64) -> Option<Wait> {
 /// provider than the one that is used up. And a limit is an account's: does any
 /// of the records name one, the run may go on another that has room, and nothing
 /// here says on which it goes.
-fn others(agent: &AgentWork, records: &[Value], now: i64) -> Option<Wait> {
+///
+/// A record stays until its own chat gets an answer, so the one that met the
+/// limit last says how it stands, and none does once a run of the schedule got
+/// `through` after it.
+fn others(agent: &AgentWork, records: &[Value], through: Option<i64>, now: i64) -> Option<Wait> {
     let wanted = Model::named(agent.model.as_deref()?);
     wanted.provider?;
-    let harness = |record: &Value| {
-        let harness = record["harness"].as_str();
-        harness.filter(|harness| *harness != "iii") == agent.other_harness()
-    };
     let same: Vec<&Value> = records
         .iter()
-        .filter(|record| harness(record))
+        .filter(|record| same_harness(agent, record))
         .filter(|record| {
             Model::of(record)
                 .is_some_and(|met| met.provider.is_some() && !met.is_another_than(wanted))
@@ -178,8 +206,11 @@ fn others(agent: &AgentWork, records: &[Value], now: i64) -> Option<Wait> {
     if same.iter().any(|record| !record["account"].is_null()) {
         return None;
     }
-    let ends = same.iter().filter_map(|one| one["resets_at_ms"].as_i64());
-    let until = ends.filter(|at| *at > now).max()?;
+    let last = same.iter().max_by_key(|record| met_at(record))?;
+    if through.is_some_and(|at| at > met_at(last)) {
+        return None;
+    }
+    let until = last["resets_at_ms"].as_i64().filter(|at| *at > now)?;
     Some(Wait {
         reason: Reason::Limit,
         until: Some(until),
@@ -287,6 +318,37 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_chat_goes_first_however_long_it_takes_to_start() {
+        let chats = ["c".to_string()];
+        let of = |state: &str, due: i64| {
+            [record(
+                json!({ "session_id": "c", "state": state, "due_at_ms": due }),
+            )]
+        };
+        let soon = Some(Wait {
+            reason: Reason::Limit,
+            until: None,
+            provider_named: false,
+        });
+        let chosen = agent(json!({ "session_id": "c" }));
+        assert_eq!(own(&chosen, &chats, &of("waiting", NOW - 5), NOW), soon);
+        assert_eq!(own(&chosen, &chats, &of("late", NOW - 5), NOW), None);
+        // What waits in the schedule's own chat is an answer to an earlier run.
+        let its_own = agent(json!({ "model": "small" }));
+        assert_eq!(own(&its_own, &chats, &of("waiting", NOW - 5), NOW), None);
+    }
+
+    #[test]
+    fn a_chat_moved_to_another_harness_stands_at_that_ones_limit() {
+        let chats = ["c".to_string()];
+        let moved = [record(json!({
+            "session_id": "c", "harness": "codex", "model": "other", "resets_at_ms": LATER,
+        }))];
+        let agent = agent(json!({ "model": "acme::small" }));
+        assert_eq!(own(&agent, &chats, &moved, NOW), at(LATER, true));
+    }
+
+    #[test]
     fn another_chats_limit_counts_only_when_it_is_the_same_for_sure() {
         let named = json!({ "provider": "acme", "model": "small", "resets_at_ms": LATER });
         let but = |fields: Value| {
@@ -296,15 +358,23 @@ mod tests {
             one
         };
         let same = agent(json!({ "model": "acme::small" }));
-        let says = |records: &[Value]| others(&same, records, NOW);
+        let says = |records: &[Value]| others(&same, records, None, NOW);
         assert_eq!(says(&[but(json!({}))]), at(LATER, true));
         assert_eq!(
             says(&[but(json!({ "provider": null, "model": "acme::small" }))]),
             at(LATER, true)
         );
-        // The longest of them.
+        // The one that met it last, not the one that waits longest.
         let one = |ms: i64| but(json!({ "resets_at_ms": ms }));
-        assert_eq!(says(&[one(LATER + 5), one(LATER)]), at(LATER + 5, true));
+        let met = |ms: i64, tried: i64| {
+            but(json!({ "resets_at_ms": ms, "since_ms": 1, "last_tried_at_ms": tried }))
+        };
+        let both = [met(LATER + 5, NOW - 9), met(LATER, NOW - 5)];
+        assert_eq!(says(&both), at(LATER, true));
+        assert_eq!(says(&[met(LATER, NOW - 9), met(NOW, NOW - 5)]), None);
+        // A run got through since: the limit was lifted early.
+        assert_eq!(others(&same, &both, Some(NOW - 4), NOW), None);
+        assert_eq!(others(&same, &both, Some(NOW - 6), NOW), at(LATER, true));
         for (what, records) in [
             ("no record", vec![]),
             (
@@ -329,10 +399,10 @@ mod tests {
         }
         // An id alone, or a profile, does not say whose model it is.
         for vague in [json!({ "model": "small" }), json!({ "profile": "ops" })] {
-            assert_eq!(others(&agent(vague), &[but(json!({}))], NOW), None);
+            assert_eq!(others(&agent(vague), &[but(json!({}))], None, NOW), None);
         }
         let there = agent(json!({ "model": "acme::small", "harness": "codex" }));
         let records = [but(json!({ "harness": "codex" }))];
-        assert_eq!(others(&there, &records, NOW), at(LATER, true));
+        assert_eq!(others(&there, &records, None, NOW), at(LATER, true));
     }
 }

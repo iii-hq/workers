@@ -192,27 +192,38 @@ impl Keeper {
         .await
     }
 
-    /// Starts the clock of a schedule over, if it waits. `at_once` looks before
-    /// anything else: what it runs, or where, may be another by now.
+    /// Has a schedule that waits look by its own clock. `at_once` starts it over
+    /// and looks before anything else: what it runs, or where, may be another by
+    /// now.
     pub(super) fn keep_waiting(self: &Arc<Self>, entry: &Arc<Entry>, at_once: bool) {
         if entry.log().waiting.is_none() {
             return;
         }
-        let task = tokio::spawn(self.clone().wait_out(entry.clone(), at_once));
-        if let Some(before) = lock(&entry.waits).replace(task) {
+        let mut clock = lock(&entry.waits);
+        // It goes on: started over by each fire that joins, it would never come
+        // to look.
+        if !at_once && clock.task.is_some() {
+            return;
+        }
+        clock.nth += 1;
+        let task = tokio::spawn(self.clone().wait_out(entry.clone(), clock.nth, at_once));
+        if let Some(before) = clock.task.replace(task) {
             before.abort();
         }
     }
 
     /// Looks again and again whether the run can start, until nothing is owed.
-    async fn wait_out(self: Arc<Self>, entry: Arc<Entry>, mut at_once: bool) {
+    async fn wait_out(self: Arc<Self>, entry: Arc<Entry>, nth: u64, mut at_once: bool) {
         // Every schedule is there before they are put in a line.
         drop(self.membership.lock().await);
         let mut looked = DateTime::<Utc>::MIN_UTC;
         loop {
             let waiting = entry.log().waiting.clone();
             let Some(waiting) = waiting.filter(|_| !entry.is_deleted()) else {
-                return;
+                if entry.stops_waiting(nth) {
+                    return;
+                }
+                continue;
             };
             if !at_once {
                 let until = instant(waiting.until.unwrap_or_default());
@@ -229,15 +240,14 @@ impl Keeper {
         }
     }
 
-    /// The schedules that have waited longer.
+    /// The schedules that have waited longer until the same time.
     fn longer(&self, entry: &Entry, waiting: &Waiting) -> Vec<Arc<Entry>> {
         let mut entries = self.entries();
         entries.retain(|other| {
-            other
-                .log()
-                .waiting
-                .as_ref()
-                .is_some_and(|others| (others.since, &other.id) < (waiting.since, &entry.id))
+            other.log().waiting.as_ref().is_some_and(|others| {
+                others.until == waiting.until
+                    && (others.since, &other.id) < (waiting.since, &entry.id)
+            })
         });
         entries
     }

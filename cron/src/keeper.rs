@@ -269,6 +269,14 @@ struct Held<T> {
 type Logging = tokio::sync::Mutex<()>;
 type NoChange<'a> = tokio::sync::MutexGuard<'a, ()>;
 
+/// The task by which a schedule that waits looks.
+#[derive(Default)]
+struct Clock {
+    /// Counts them: one that was replaced must not end the one after it.
+    nth: u64,
+    task: Option<JoinHandle<()>>,
+}
+
 struct Entry {
     id: String,
     definition: RwLock<Held<Definition>>,
@@ -281,7 +289,7 @@ struct Entry {
     logging: Logging,
     timer: Mutex<Option<JoinHandle<()>>>,
     /// The clock of one that waits for its model.
-    waits: Mutex<Option<JoinHandle<()>>>,
+    waits: Mutex<Clock>,
     /// Held by a look at whether it still has to, until its run is claimed.
     looking: tokio::sync::Mutex<()>,
     /// Runs this process started and has not written the end of.
@@ -451,11 +459,24 @@ impl Entry {
     }
 
     fn stop(&self) {
-        for clock in [&self.timer, &self.waits] {
-            if let Some(clock) = lock(clock).take() {
-                clock.abort();
-            }
+        let clocks = [lock(&self.timer).take(), lock(&self.waits).task.take()];
+        for clock in clocks.into_iter().flatten() {
+            clock.abort();
         }
+    }
+
+    /// Ends the `nth` clock, whose schedule waits no more. `false` when it does
+    /// again: who has it wait writes that down first and then looks for a clock.
+    fn stops_waiting(&self, nth: u64) -> bool {
+        let mut clock = lock(&self.waits);
+        if clock.nth != nth || self.is_deleted() {
+            return true;
+        }
+        if self.log().waiting.is_some() {
+            return false;
+        }
+        clock.task = None;
+        true
     }
 
     fn is_deleted(&self) -> bool {

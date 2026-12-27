@@ -409,7 +409,11 @@ async fn nothing_goes_into_a_chat_that_waits_before_it_carried_on() {
         waiting(&keeper, &id).is_some_and(|waiting| waiting.until == Some(due))
     })
     .await;
+    // Its time is past, and its harness has not started it yet.
+    until("its time is past", || now_ms() > due).await;
+    a_while().await;
     assert_eq!(sent(&world), 0);
+    lifted(&world);
     until("it is sent", || sent(&world) == 1).await;
     let run = log(&keeper, &id).active[0].clone();
     assert_eq!(run.scheduled_at, Some(at));

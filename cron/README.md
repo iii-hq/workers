@@ -419,7 +419,8 @@ agent was still working.
 
 A run that starts five minutes or more after its time (it makes up for a missed
 one, or waited behind another) says so at the end of its prompt: for when it was
-planned and what time it is, on the schedule's clock. The agent of "remind me at
+planned and what time it is, on the schedule's clock. One that waited for
+[its model](#a-model-at-its-usage-limit) does not. The agent of "remind me at
 16:00" then knows that 16:00 was two days ago. A prompt that starts with `/` is
 sent as it is: words after a command are part of it. How long a prompt then waits
 in the queue of a busy chat is not known when it is sent, and not said.
@@ -458,8 +459,10 @@ the same limit carry on first, and three seconds after each schedule that has
 waited longer. It asks again before it starts. Is the limit still used up, a new
 time from the provider counts; without one it looks after 2, 5, 15, 30 and then
 every 60 minutes, and starts an hour after the limit was last met, since only a
-try can tell then. While a schedule waits it looks once a minute, so one lifted
-early is noticed within that.
+try can tell then. While a schedule waits it looks once a minute, so it goes on
+soon after the chat that stood at the limit got an answer. Nobody hears of a
+limit that was lifted early, or of another account picked meanwhile, before
+somebody tries: `cron::schedules::run` does.
 
 | What happens meanwhile | What becomes of the wait |
 |---|---|
