@@ -101,7 +101,7 @@ impl Work {
             ..Default::default()
         };
         let resolver = crate::code::path::PathResolver::new(&config).unwrap();
-        let allow = |path: &str| match resolver.deny_only(path) {
+        let allow = |path: &str| match resolver.deny_entry(path) {
             Ok(_) => Ok(()),
             Err(error) => Err(crate::code::error::err_to_string(error)),
         };

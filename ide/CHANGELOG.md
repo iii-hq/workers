@@ -272,6 +272,18 @@
 
 ### Fixed
 
+- **"Undo this turn" brings back links and permissions.** A link that a turn pointed somewhere else
+  came back as a text file holding its old target. A script that lost its run permission wasn't in
+  the turn's list, so it never got it back, and undoing an edit took it away. With the snapshot
+  from before the turn both come back now. The turn lists a file whose permission alone changed,
+  and a link to a folder that leads somewhere else now, once it has run to its end, unless
+  another chat's calls ran in the same folder meanwhile.
+  Undoing a permission leaves the text alone, so what was written there since stays.
+- **An undo no longer writes through a link or deletes a file with a twin.** It doesn't write through a link that the turn put
+  in the place of a folder: it leaves the file alone and names the link. Of two files with the same
+  content it deleted one, and so it did with a changed file in a repository inside the folder; that
+  one is reported as not undone now. An edit through a link is reported too, where the snapshot
+  holds only the link.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine

@@ -6,8 +6,9 @@
 //! A snapshot of the whole root when a turn starts, and another when it
 //! ends, gives every file the turn is credited with an exact before and
 //! after, however the bytes got there. Which files a turn is credited with
-//! is still decided by the hooks, the watcher and the claims in `turns.rs`;
-//! a tree never says who wrote.
+//! is decided by the hooks, the watcher and the claims in `turns.rs`; a tree
+//! never says who wrote. It only names what those can't see, a permission or a
+//! link that changed, while nobody else worked in the root.
 //!
 //! Snapshots live in a private bare repository per root under the turn
 //! store, never in the user's `.git`: `GIT_DIR` points there,
@@ -18,7 +19,7 @@
 //! delta-packed by the repository's own `gc --auto`. Trees are pinned under
 //! `refs/turns/<session>/<turn>/{before,after}` and dropped with the turn.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -62,6 +63,14 @@ const RULES_VERSION: &str = "# ide turn snapshots, rules v2";
 // ponytail: a fixed floor; a share of the disk if small volumes need more.
 pub const MIN_FREE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+/// What a tree says of a path besides its body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// `100755` runs, `120000` is a link, `160000` a repository of its own.
+    pub mode: u32,
+    pub oid: String,
+}
+
 /// One side of a file in a tree.
 #[derive(Debug)]
 pub enum Body {
@@ -73,7 +82,7 @@ pub enum Body {
     /// nothing about it. Never read as "did not exist": a revert would
     /// delete a file the turn only modified.
     Excluded,
-    /// The blob is larger than the caller's per-file cap.
+    /// The blob is larger than the caller's per-file cap, or can't be read.
     TooLarge,
     Bytes(Vec<u8>),
 }
@@ -353,6 +362,59 @@ impl SnapshotRepo {
         let _ = self.git(None, &["gc", "--auto", "-q"]).await;
     }
 
+    /// Everything in `tree`. None when it can't be read, which is no empty tree.
+    pub async fn entries(&self, tree: &str) -> Option<BTreeMap<String, Entry>> {
+        let args = ["ls-tree", "-r", "-z", "--full-tree", tree];
+        let listing = self.git(None, &args).await.ok()?;
+        let entries = listing
+            .split(|b| *b == 0)
+            .filter_map(|entry| {
+                let entry = String::from_utf8_lossy(entry);
+                let (meta, path) = entry.split_once('\t')?;
+                let mut meta = meta.split(' ');
+                let mode = u32::from_str_radix(meta.next()?, 8).ok()?;
+                let oid = meta.nth(1)?.to_string();
+                Some((path.to_string(), Entry { mode, oid }))
+            })
+            .collect();
+        Some(entries)
+    }
+
+    /// The files in both trees of which no watch tells that they changed: those that
+    /// hold the same and only run or don't run any more, and links that lead somewhere
+    /// else. One that is only in one of the trees can have been left out of the other.
+    pub async fn unseen_changes(&self, before: &str, after: &str) -> Vec<String> {
+        let args = [
+            "diff-tree",
+            "-r",
+            "-z",
+            "--raw",
+            "--no-renames",
+            before,
+            after,
+        ];
+        let Ok(listing) = self.git(None, &args).await else {
+            return Vec::new();
+        };
+        let mut fields = listing.split(|b| *b == 0).map(std::str::from_utf8);
+        let mut changed = Vec::new();
+        while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
+            // A name that isn't text can't be on a turn's list.
+            let (Ok(meta), Ok(path)) = (meta, path) else {
+                continue;
+            };
+            let meta: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
+            let [was, is, was_oid, oid, "M" | "T"] = meta[..] else {
+                continue;
+            };
+            let files = [was, is].iter().all(|mode| *mode != "160000");
+            if files && (was_oid == oid || was == "120000" || is == "120000") {
+                changed.push(path.to_string());
+            }
+        }
+        changed
+    }
+
     /// The bodies of `rels` in `tree`, read in two batched calls: one
     /// listing, one `cat-file --batch`. Blobs over `max_bytes` are not read.
     pub async fn bodies(
@@ -447,14 +509,20 @@ impl SnapshotRepo {
                 continue;
             }
             let size: usize = size.and_then(|s| s.parse().ok()).unwrap_or(0);
-            let end = (cursor + size).min(bytes.len());
+            let end = cursor + size;
+            if end > bytes.len() {
+                // Cut short: no body.
+                break;
+            }
             blobs.insert(oid.to_string(), bytes[cursor..end].to_vec());
             cursor = end + 1;
         }
         for (path, oid) in to_read {
-            let body = match blobs.remove(&oid) {
-                Some(bytes) => Body::Bytes(bytes),
-                None => Body::Missing,
+            // Two files may hold the same. One the tree lists was there, whether or not
+            // its body can still be read.
+            let body = match blobs.get(&oid) {
+                Some(bytes) => Body::Bytes(bytes.clone()),
+                None => Body::TooLarge,
             };
             out.insert(path, body);
         }
@@ -669,7 +737,13 @@ pub fn rel_under(root: &str, path: &str) -> Option<String> {
             .filter(|rel| !rel.as_os_str().is_empty())
             .map(|rel| rel.to_string_lossy().into_owned())
     };
-    strip(Path::new(path)).or_else(|| std::fs::canonicalize(path).ok().and_then(|p| strip(&p)))
+    // Its folder, not the file: a link is a file of its own.
+    let resolved = || {
+        let path = Path::new(path);
+        let folder = std::fs::canonicalize(path.parent()?).ok()?;
+        strip(&folder.join(path.file_name()?))
+    };
+    strip(Path::new(path)).or_else(resolved)
 }
 
 /// `path`, canonical when it exists.

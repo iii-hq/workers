@@ -21,7 +21,7 @@
 //! sessions and pruned oldest-first past a byte cap, so history cannot grow
 //! into the engine's state.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -38,8 +38,9 @@ use tokio::sync::Mutex;
 
 use crate::code::functions::create_file::content_revision;
 use crate::config::TurnsConfig;
-use crate::turn_snapshot::{Body, Side, SnapshotRepo, ref_name, rel_under};
+use crate::turn_snapshot::{Body, Entry, Side, SnapshotRepo, ref_name, rel_under};
 
+mod disk;
 mod maintenance;
 
 const PRE_HOOK_FN_ID: &str = "shell::turns::on-pre-call";
@@ -952,6 +953,11 @@ struct Claim {
 struct Activity {
     in_flight: usize,
     last_end: u64,
+    /// When the last hooked call ended; `last_end` is the end of a turn too.
+    last_call: u64,
+    /// The workspace roots its hooked calls named, with the last time; None for a call
+    /// that named none.
+    roots: HashMap<Option<String>, u64>,
 }
 
 pub struct TurnLog {
@@ -1126,6 +1132,7 @@ impl TurnLog {
         let mut activity = self.activity();
         let entry = activity.entry(session_id.to_string()).or_default();
         entry.in_flight = entry.in_flight.saturating_sub(1);
+        entry.last_call = entry.last_call.max(at);
         entry.last_end = entry.last_end.max(at);
     }
 
@@ -1140,6 +1147,36 @@ impl TurnLog {
         self.activity().get(session_id).is_some_and(|activity| {
             activity.in_flight > 0 || at.saturating_sub(activity.last_end) <= ACTIVITY_GRACE_MS
         })
+    }
+
+    /// Whether what changed in `root` between two photos can only be this session's: it
+    /// had a hooked call since the first, and no other session had one there.
+    fn worked_alone_since(&self, root: &Path, session_id: &str, since: u64) -> bool {
+        let busy: Vec<(bool, Vec<Option<String>>)> = self
+            .activity()
+            .iter()
+            .filter(|(_, activity)| activity.in_flight > 0 || activity.last_call >= since)
+            .map(|(session, activity)| {
+                // A call that still runs can have begun before `since`.
+                let last = activity.roots.values().max();
+                let roots = activity
+                    .roots
+                    .iter()
+                    .filter(|(_, at)| **at >= since || Some(*at) == last)
+                    .map(|(root, _)| root.clone());
+                (session.as_str() == session_id, roots.collect())
+            })
+            .collect();
+        let meets = |other: &Option<String>| {
+            other.as_ref().is_none_or(|other| {
+                let other = std::fs::canonicalize(other).unwrap_or_else(|_| other.into());
+                other.starts_with(root) || root.starts_with(&other)
+            })
+        };
+        busy.iter().any(|(own, _)| *own)
+            && !busy
+                .iter()
+                .any(|(own, roots)| !own && roots.iter().any(meets))
     }
 
     /// A `turn-started` event: a top-level turn opens its record and takes
@@ -1465,6 +1502,10 @@ impl TurnLog {
         repo.keep_ref(&ref_name(&stem, &target.turn_id, side), &tree)
             .await;
         let canonical_root = repo.root().to_string_lossy().into_owned();
+        let unseen = match side {
+            Side::Before => Vec::new(),
+            Side::After => self.unseen_changes(&repo, target, &tree).await,
+        };
         let at = now_ms();
         let result = self
             .update_locked(&target.session_id, |record| {
@@ -1497,6 +1538,14 @@ impl TurnLog {
                         snapshot.after_at = Some(taken_at);
                     }
                 }
+                let root = snapshot.root.clone();
+                for path in unseen {
+                    let listed = turn.files.iter().any(|file| file.path == path);
+                    // A `chmod -R` leaves room for what else the turn changes.
+                    if !listed && turn.files.len() < MAX_FILES_PER_TURN / 2 {
+                        record_observed(turn, path, &root, "modified", taken_at, None);
+                    }
+                }
             })
             .await;
         if let Err(e) = result {
@@ -1505,6 +1554,39 @@ impl TurnLog {
         if side == Side::After {
             tokio::spawn(async move { repo.gc_auto().await });
         }
+    }
+
+    /// What the trees around the turn show and no hook or watch told, by path. Not where
+    /// another chat worked in the same folder meanwhile, or the photo comes from after
+    /// the turn: it can be somebody else's.
+    async fn unseen_changes(
+        &self,
+        repo: &SnapshotRepo,
+        target: &RootTurn,
+        after: &str,
+    ) -> Vec<String> {
+        let Ok(record) = self.store.load(&target.session_id).await else {
+            return Vec::new();
+        };
+        let snapshot = record
+            .turns
+            .last()
+            .filter(|turn| turn.turn_id == target.turn_id && turn.ended_at.is_none())
+            .and_then(|turn| turn.snapshot.as_ref())
+            .filter(|snapshot| Path::new(&snapshot.root) == repo.root());
+        let Some((before, since)) = snapshot.and_then(|s| Some((s.before.clone()?, s.before_at?)))
+        else {
+            return Vec::new();
+        };
+        if !self.worked_alone_since(repo.root(), &target.session_id, since) {
+            return Vec::new();
+        }
+        let changed = repo.unseen_changes(&before, after).await;
+        changed
+            .into_iter()
+            .map(|rel| repo.root().join(rel).to_string_lossy().into_owned())
+            .filter(|path| !self.claimed_by_other(path, &target.session_id))
+            .collect()
     }
 
     /// Open a top-level turn without a title (tests and older callers).
@@ -1643,11 +1725,16 @@ impl TurnLog {
         // contested workspace watch attributes its writes by.
         let target = self.resolve_root(&session_id, &turn_id);
         self.begin_call(&target.session_id);
+        let root = session_root(input.metadata.as_ref());
+        self.activity()
+            .entry(target.session_id.clone())
+            .or_default()
+            .roots
+            .insert(root.clone(), now_ms());
         let touches = touches(&call, None);
         if touches.is_empty() {
             return;
         }
-        let root = session_root(input.metadata.as_ref());
         let mut pending = self.pending.lock().await;
         for touch in touches {
             let path = absolute_path(&touch.path, root.as_deref());
@@ -2125,7 +2212,7 @@ pub fn register(
                     let resolver = resolver.read().await.clone();
                     let allow = |path: &str| {
                         resolver
-                            .deny_only(path)
+                            .deny_entry(path)
                             .map(|_| ())
                             .map_err(crate::code::error::err_to_string)
                     };
@@ -2259,6 +2346,82 @@ pub fn revert_step(file: &FileRecord) -> RevertStep {
     }
 }
 
+const LINK: u32 = 0o120000;
+const REPOSITORY: u32 = 0o160000;
+
+/// What an undo knows of the turn's files besides their old bodies.
+#[derive(Default)]
+struct Before {
+    started_at: u64,
+    root: String,
+    /// The git mode each file had, by path.
+    modes: HashMap<String, u32>,
+    /// The files that hold the same before and after the turn.
+    same: HashSet<String>,
+    /// All files of the turn.
+    files: HashSet<String>,
+    /// Where the links led that stood above or in the place of a file, by path in the
+    /// root.
+    links: HashMap<String, Vec<u8>>,
+}
+
+impl Before {
+    /// Whether `link` leads where it led before the turn.
+    async fn leads_as_before(&self, link: &Path) -> bool {
+        let rel = rel_under(&self.root, &link.to_string_lossy());
+        let was = rel.and_then(|rel| self.links.get(&rel));
+        let is = tokio::fs::read_link(link).await.ok();
+        was.is_some() && was == is.map(|to| disk::link_body(&to)).as_ref()
+    }
+
+    /// The link above `path` that the turn made, or can have made: what is behind it is
+    /// none of the turn's files.
+    async fn new_link_above(&self, path: &str) -> Option<String> {
+        // Git keeps no file behind a link. So where the tree has the file, a link above
+        // it is new there, however old it is.
+        let was_plain = Path::new(path).starts_with(&self.root) && self.modes.contains_key(path);
+        for above in Path::new(path).ancestors().skip(1) {
+            let Some(made) = disk::link_made_at(above).await else {
+                continue;
+            };
+            let inside = above != Path::new(&self.root) && above.starts_with(&self.root);
+            if (was_plain && inside)
+                || (made >= self.started_at && !self.leads_as_before(above).await)
+            {
+                return Some(above.to_string_lossy().into_owned());
+            }
+        }
+        None
+    }
+}
+
+/// Whether `rel` is behind a link, or in a repository inside the root, that was there
+/// before the turn: a tree holds none of those files. Behind a link only what a hook
+/// saw: the watch doesn't look there, so it saw a folder in the place of the link.
+fn out_of_sight(
+    root: &str,
+    rel: &str,
+    entries: &BTreeMap<String, Entry>,
+    started_at: u64,
+    hooked: bool,
+) -> bool {
+    let hides = |entry: &Entry| entry.mode == REPOSITORY || (hooked && entry.mode == LINK);
+    let folders = Path::new(rel).ancestors().skip(1);
+    folders
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .any(|folder| {
+            let entry = entries.get(folder.to_string_lossy().as_ref());
+            if entry.is_some_and(hides) {
+                return true;
+            }
+            let git = Path::new(root).join(folder).join(".git");
+            std::fs::symlink_metadata(git).is_ok_and(|meta| {
+                let made = meta.created().ok().and_then(system_time_ms);
+                made.is_none_or(|made| made < started_at)
+            })
+        })
+}
+
 impl TurnLog {
     /// Undo the recorded changes of one turn. `allow` is the deny gate
     /// every touched path must pass (operator denylist, non-accessible
@@ -2276,16 +2439,26 @@ impl TurnLog {
             .into_iter()
             .find(|turn| turn.turn_id == turn_id)
             .ok_or_else(|| Error::Handler("turn is not present in session history".into()))?;
-        let turn = self.seed_before_from_tree(turn).await;
-        let wanted: Option<std::collections::HashSet<&str>> =
+        let (turn, before) = self.seed_before_from_tree(turn).await;
+        let wanted: Option<HashSet<&str>> =
             only.map(|paths| paths.iter().map(String::as_str).collect());
         // Later changes are undone first so a file moved and then edited
         // in the same turn lands back in its original place with its
-        // original body.
-        let mut files = turn.files;
-        files.sort_by_key(|file| std::cmp::Reverse(file.last_seen));
+        // original body. Links go before that: a file whose folder the turn made
+        // a link goes back into the folder, not to where the link leads. What is a
+        // folder now goes last, when it is empty again.
+        let mut files = Vec::new();
+        for file in turn.files {
+            let was_link = before.modes.get(&file.path) == Some(&LINK);
+            files.push((disk::turn_to_undo(&file.path, was_link).await, file));
+        }
+        // Of one moment, what goes makes room for what comes back.
+        files.sort_by_key(|(turn, file)| {
+            let comes_back = revert_step(file) != RevertStep::Remove;
+            (*turn, std::cmp::Reverse(file.last_seen), comes_back)
+        });
         let mut results = Vec::new();
-        for file in files {
+        for (_, file) in files {
             if wanted
                 .as_ref()
                 .is_some_and(|set| !set.contains(file.path.as_str()))
@@ -2293,7 +2466,7 @@ impl TurnLog {
                 continue;
             }
             let step = revert_step(&file);
-            let outcome = self.apply_revert(&file, &step, allow).await;
+            let outcome = self.apply_revert(&file, &step, &before, allow).await;
             let action = match &step {
                 RevertStep::Remove => "removed",
                 RevertStep::Restore { .. } => "restored",
@@ -2324,13 +2497,39 @@ impl TurnLog {
         &self,
         file: &FileRecord,
         step: &RevertStep,
+        before: &Before,
         allow: &(dyn Fn(&str) -> Result<(), String> + Sync),
     ) -> Result<(), String> {
         allow(&file.path)?;
+        for path in std::iter::once(&file.path).chain(&file.from) {
+            if let Some(link) = before.new_link_above(path).await {
+                return Err(format!(
+                    "{link} is a link now, and nothing behind it was touched"
+                ));
+            }
+        }
+        let mode = before.modes.get(&file.path).copied();
+        if matches!(step, RevertStep::Restore { .. }) && before.same.contains(&file.path) {
+            // Its content is nobody's to put back: somebody may have edited it since.
+            return match mode {
+                // What it leads to can be a file of the turn itself.
+                Some(LINK) if file.cause != "observed" => {
+                    let to = tokio::fs::canonicalize(&file.path).await.ok();
+                    let to = to.map(|to| to.to_string_lossy().into_owned());
+                    if to.is_some_and(|to| before.files.contains(&to)) {
+                        Ok(())
+                    } else {
+                        Err("it is a link, and what it leads to was changed".into())
+                    }
+                }
+                Some(mode) if mode != LINK => disk::set_runs(&file.path, mode).await,
+                _ => Ok(()),
+            };
+        }
         match step {
             RevertStep::Skip => Ok(()),
             RevertStep::Unavailable(reason) => Err((*reason).to_string()),
-            RevertStep::Remove => match tokio::fs::metadata(&file.path).await {
+            RevertStep::Remove => match tokio::fs::symlink_metadata(&file.path).await {
                 Ok(md) if md.is_dir() => tokio::fs::remove_dir(&file.path)
                     .await
                     .map_err(|e| format!("remove directory failed: {e}")),
@@ -2340,13 +2539,13 @@ impl TurnLog {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(format!("stat failed: {e}")),
             },
-            RevertStep::Restore { revision } => self.write_blob(&file.path, revision).await,
+            RevertStep::Restore { revision } => self.write_blob(&file.path, revision, mode).await,
             RevertStep::MoveBack { from, overwritten } => {
                 allow(from)?;
-                if tokio::fs::metadata(from).await.is_ok() {
+                if tokio::fs::symlink_metadata(from).await.is_ok() {
                     return Err(format!("cannot move back: {from} exists"));
                 }
-                if tokio::fs::metadata(&file.path).await.is_err() {
+                if tokio::fs::symlink_metadata(&file.path).await.is_err() {
                     return Err("cannot move back: the moved file is gone".into());
                 }
                 if let Some(parent) = Path::new(from).parent() {
@@ -2358,7 +2557,7 @@ impl TurnLog {
                     .await
                     .map_err(|e| format!("move back failed: {e}"))?;
                 match overwritten {
-                    Some(revision) => self.write_blob(&file.path, revision).await,
+                    Some(revision) => self.write_blob(&file.path, revision, mode).await,
                     None => Ok(()),
                 }
             }
@@ -2367,19 +2566,35 @@ impl TurnLog {
 
     /// Before a revert: the before tree knows every file's body, hooked or
     /// not. Put the bodies into the blob store so the plan finds them under
-    /// a stored revision like any hook-kept pre-image.
-    async fn seed_before_from_tree(&self, mut turn: TurnRecord) -> TurnRecord {
-        let Some((root, tree)) = turn
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| Some((snapshot.root.clone(), snapshot.before.clone()?)))
-        else {
-            return turn;
+    /// a stored revision like any hook-kept pre-image. It knows too which were links
+    /// and which ran.
+    async fn seed_before_from_tree(&self, mut turn: TurnRecord) -> (TurnRecord, Before) {
+        let mut before = Before {
+            started_at: turn.started_at,
+            ..Before::default()
         };
+        let Some((snapshot, tree)) = turn
+            .snapshot
+            .clone()
+            .and_then(|snapshot| snapshot.before.clone().map(|tree| (snapshot, tree)))
+        else {
+            return (turn, before);
+        };
+        // The record can be made after the photo, and the turn at work by then.
+        before.started_at = snapshot.before_at.unwrap_or(u64::MAX).min(turn.started_at);
+        before.files = turn.files.iter().map(|file| file.path.clone()).collect();
+        let root = snapshot.root.clone();
         let Some(repo) =
             SnapshotRepo::open(&self.repos_dir(), Path::new(&root), &self.store.dir).await
         else {
-            return turn;
+            return (turn, before);
+        };
+        let Some(entries) = repo.entries(&tree).await else {
+            return (turn, before);
+        };
+        let after = match &snapshot.after {
+            Some(after) => repo.entries(after).await.unwrap_or_default(),
+            None => Default::default(),
         };
         let rels: Vec<(usize, String)> = turn
             .files
@@ -2387,68 +2602,95 @@ impl TurnLog {
             .enumerate()
             .filter_map(|(index, file)| rel_under(&root, &file.path).map(|rel| (index, rel)))
             .collect();
-        let paths: Vec<String> = rels.iter().map(|(_, rel)| rel.clone()).collect();
+        let is_link = |rel: &Path| {
+            let entry = entries.get(rel.to_string_lossy().as_ref());
+            entry.is_some_and(|entry| entry.mode == LINK)
+        };
+        let mut paths: Vec<String> = rels.iter().map(|(_, rel)| rel.clone()).collect();
+        let mut links: HashSet<String> = HashSet::new();
+        for (_, rel) in &rels {
+            let all = Path::new(rel).ancestors().filter(|above| is_link(above));
+            links.extend(all.map(|link| link.to_string_lossy().into_owned()));
+        }
+        paths.extend(links.iter().cloned());
         let bodies = repo
             .bodies(&tree, &paths, u64::MAX, self.store.snapshot_max_file_bytes)
             .await;
+        for link in links {
+            if let Some(Body::Bytes(to)) = bodies.get(&link) {
+                before.links.insert(link, to.clone());
+            }
+        }
+        for (index, rel) in &rels {
+            let file = &turn.files[*index];
+            let Some(entry) = entries.get(rel) else {
+                continue;
+            };
+            before.modes.insert(file.path.clone(), entry.mode);
+            let stale = snapshot.after_at.is_none_or(|at| file.last_seen > at);
+            if !stale && after.get(rel).is_some_and(|after| after.oid == entry.oid) {
+                before.same.insert(file.path.clone());
+            }
+        }
         for (index, rel) in rels {
+            // It was there or may have been, and its body isn't known.
+            let unknown = PreImage {
+                revision: None,
+                content: None,
+                truncated: true,
+                stored: false,
+                missing: false,
+                binary: false,
+            };
+            let hooked = turn.files[index].before.as_ref();
             let image = match bodies.get(&rel) {
                 Some(Body::Bytes(bytes)) => {
                     let revision = content_revision(bytes);
                     let stored = self.store.put_blob(&revision, bytes).await;
                     PreImage {
                         revision: Some(revision),
-                        content: None,
                         truncated: false,
                         stored,
-                        missing: false,
-                        binary: false,
+                        ..unknown
                     }
                 }
+                Some(Body::Missing)
+                    if out_of_sight(&root, &rel, &entries, before.started_at, hooked.is_some()) =>
+                {
+                    if hooked.is_some() {
+                        continue;
+                    }
+                    unknown
+                }
                 Some(Body::Missing) => PreImage {
-                    revision: None,
-                    content: None,
                     truncated: false,
-                    stored: false,
                     missing: true,
-                    binary: false,
+                    ..unknown
                 },
                 // The tree says nothing about a path the snapshots leave out:
                 // whether it existed is unknown, so a hook's pre-image stays,
                 // and without one the revert must not remove the file.
-                Some(Body::Excluded) if turn.files[index].before.is_none() => PreImage {
-                    revision: None,
-                    content: None,
-                    truncated: true,
-                    stored: false,
-                    missing: false,
-                    binary: false,
-                },
+                Some(Body::Excluded) if hooked.is_none() => unknown,
+                Some(Body::TooLarge) if hooked.is_none_or(|image| image.missing) => unknown,
                 _ => continue,
             };
             turn.files[index].before = Some(image);
         }
-        turn
+        before.root = root;
+        (turn, before)
     }
 
-    async fn write_blob(&self, path: &str, revision: &str) -> Result<(), String> {
+    /// `mode`: git's, when the tree before the turn has the file.
+    async fn write_blob(
+        &self,
+        path: &str,
+        revision: &str,
+        mode: Option<u32>,
+    ) -> Result<(), String> {
         let Some(body) = self.store.get_blob(revision).await else {
             return Err("the pre-image body is no longer in the store".into());
         };
-        if let Some(parent) = Path::new(path).parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|e| format!("create parent failed: {e}"))?;
-        }
-        let tmp = format!("{path}.iii-revert.tmp");
-        tokio::fs::write(&tmp, &body)
-            .await
-            .map_err(|e| format!("write failed: {e}"))?;
-        if let Err(e) = tokio::fs::rename(&tmp, path).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(format!("replace failed: {e}"));
-        }
-        Ok(())
+        disk::replace(path, &body, mode).await
     }
 }
 

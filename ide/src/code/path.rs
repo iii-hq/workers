@@ -554,6 +554,23 @@ impl PathResolver {
         Ok(canon)
     }
 
+    /// [`Self::deny_only`] for the entry at `path` itself: a link there is judged by
+    /// where it stands, not by where it leads. For what replaces or removes the entry
+    /// and never goes through it.
+    pub fn deny_entry(&self, path: &str) -> Result<PathBuf, CoderError> {
+        let entry = Path::new(path);
+        let is_link = std::fs::symlink_metadata(entry).is_ok_and(|meta| meta.is_symlink());
+        let (Some(folder), Some(name), true) = (entry.parent(), entry.file_name(), is_link) else {
+            return self.deny_only(path);
+        };
+        let canon = self.canonicalize_wire(path, folder)?.join(name);
+        self.deny_check(path, &canon)?;
+        if self.is_non_accessible(&canon) {
+            return Err(CoderError::not_found_or_denied(path));
+        }
+        Ok(canon)
+    }
+
     pub fn require_writable_scope(
         &self,
         scope: Option<&crate::fs::FsScope>,

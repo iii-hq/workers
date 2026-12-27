@@ -1,0 +1,151 @@
+//! A file that an undo puts back: all at once, as what it was. A link comes back as a
+//! link, a script that ran runs again.
+
+use std::path::Path;
+
+const LINK: u32 = 0o120000;
+
+/// `body` at `path`, in the place of what is there: a link there is replaced, never
+/// written through. `mode` is git's (`100755` runs, `120000` is a link), None where
+/// nobody kept it: then the file stays as open as it is.
+pub async fn replace(path: &str, body: &[u8], mode: Option<u32>) -> Result<(), String> {
+    if let Some(parent) = Path::new(path).parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("create parent failed: {e}"))?;
+    }
+    let tmp = format!("{path}.iii-revert.tmp");
+    let _ = tokio::fs::remove_file(&tmp).await;
+    let outcome = match write(&tmp, body, mode, path).await {
+        Ok(())
+            if tokio::fs::symlink_metadata(path)
+                .await
+                .is_ok_and(|m| m.is_dir()) =>
+        {
+            // Only an empty one goes.
+            match tokio::fs::remove_dir(path).await {
+                Ok(()) => tokio::fs::rename(&tmp, path)
+                    .await
+                    .map_err(|e| format!("replace failed: {e}")),
+                Err(e) => Err(format!("a folder is there now: {e}")),
+            }
+        }
+        Ok(()) => tokio::fs::rename(&tmp, path)
+            .await
+            .map_err(|e| format!("replace failed: {e}")),
+        Err(e) => Err(format!("write failed: {e}")),
+    };
+    if outcome.is_err() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+    }
+    outcome
+}
+
+/// When an undo comes to `path`: what is or was a link first, folders last.
+pub async fn turn_to_undo(path: &str, was_link: bool) -> u8 {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) if meta.is_symlink() => 0,
+        Ok(meta) if meta.is_dir() => 2,
+        _ => u8::from(!was_link),
+    }
+}
+
+/// When the link at `path` came to be there, unix ms; None where there is no link.
+pub async fn link_made_at(path: &Path) -> Option<u64> {
+    let meta = tokio::fs::symlink_metadata(path).await.ok()?;
+    if !meta.is_symlink() {
+        return None;
+    }
+    // Not the time it was changed, which a copy keeps.
+    #[cfg(unix)]
+    let ms = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ctime() * 1_000 + meta.ctime_nsec() / 1_000_000
+    };
+    #[cfg(not(unix))]
+    let ms = {
+        let made = meta.created().ok()?;
+        made.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64
+    };
+    Some(ms.max(0) as u64)
+}
+
+/// Where a link leads, as git keeps it.
+pub fn link_body(to: &Path) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        to.as_os_str().as_bytes().to_vec()
+    }
+    #[cfg(not(unix))]
+    {
+        to.to_string_lossy().into_owned().into_bytes()
+    }
+}
+
+/// The file at `path` runs again, or doesn't any more, and is else as it is.
+pub async fn set_runs(path: &str, mode: u32) -> Result<(), String> {
+    let meta = tokio::fs::symlink_metadata(path).await;
+    let meta = meta.map_err(|e| format!("stat failed: {e}"))?;
+    if !meta.is_file() {
+        return Err("it is no file any more".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = meta.permissions();
+        permissions.set_mode(git_bits(permissions.mode() & 0o7777, mode));
+        tokio::fs::set_permissions(path, permissions)
+            .await
+            .map_err(|e| format!("setting the permission failed: {e}"))?;
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    Ok(())
+}
+
+/// `open` with git's word on whether it runs: whoever may read it may run it.
+#[cfg(unix)]
+fn git_bits(open: u32, mode: u32) -> u32 {
+    match mode & 0o111 {
+        0 => open & !0o111,
+        _ => open | ((open & 0o444) >> 2),
+    }
+}
+
+#[cfg(unix)]
+async fn write(tmp: &str, body: &[u8], mode: Option<u32>, path: &str) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use tokio::io::AsyncWriteExt;
+    if mode == Some(LINK) {
+        return tokio::fs::symlink(std::ffi::OsStr::from_bytes(body), tmp).await;
+    }
+    let there = match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) if meta.is_file() => Some(meta.mode() & 0o7777),
+        _ => None,
+    };
+    let bits = |open: u32| mode.map_or(open, |mode| git_bits(open, mode));
+    // Nobody else reads it before it is as open as it should be.
+    let first = there.map_or_else(|| bits(0o666), |_| 0o600);
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(first);
+    let mut file = options.open(tmp).await?;
+    file.write_all(body).await?;
+    file.flush().await?;
+    match there {
+        Some(open) => {
+            let permissions = std::fs::Permissions::from_mode(bits(open));
+            tokio::fs::set_permissions(tmp, permissions).await
+        }
+        None => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+async fn write(tmp: &str, body: &[u8], mode: Option<u32>, _path: &str) -> std::io::Result<()> {
+    if mode == Some(LINK) {
+        return Err(std::io::Error::other("a link can't be made here"));
+    }
+    tokio::fs::write(tmp, body).await
+}
