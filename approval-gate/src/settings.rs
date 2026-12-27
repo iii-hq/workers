@@ -60,6 +60,7 @@ pub fn seeded_from(cfg: &WorkerConfig, granted_at: i64) -> ApprovalSettings {
             })
             .collect(),
         approved_always: Vec::new(),
+        limits_ask: false,
         mode_set_at: 0,
     }
 }
