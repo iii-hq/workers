@@ -751,7 +751,11 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                       <TableCell className="ts-mono">{route.target}</TableCell>
                       <TableCell className="ts-row-actions">
                         <IconButton
-                          risky="Stops serving this address, for everybody who uses it"
+                          risky={
+                            route.mode === 'funnel'
+                              ? 'Takes this address off the public internet; the tailnet can still open it'
+                              : 'Stops serving this address, for everybody who uses it'
+                          }
                           label={route.mode === 'funnel' ? `Remove public access from ${route.url}` : `Stop ${route.url}`}
                           variant="ghost"
                           disabled={stoppingRoute !== null}
