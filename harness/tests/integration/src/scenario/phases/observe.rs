@@ -33,7 +33,7 @@ impl ScenarioRunner<'_> {
 
         for worker in &self.fixture.extra_workers {
             stack
-                .respawn_worker(self.bins, worker)
+                .spawn_extra_worker(self.bins, worker)
                 .map_err(|error| RunError::setup(phase, format!("spawn {worker}"), error))?;
         }
         stack

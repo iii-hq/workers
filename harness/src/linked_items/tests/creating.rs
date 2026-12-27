@@ -250,6 +250,10 @@ fn a_command_and_what_it_printed() {
         let found = created_by(command, output, "");
         assert_eq!(keys(&found), created, "{command}\n{output}");
         assert!(found.iter().all(|item| item.source == LinkSource::Created));
+        // The same from a shell that says it ended well.
+        let details = json!({ "stdout": output, "stderr": "", "exit_code": 0 });
+        let found = created_in(&result("shell::exec", details), Some(command));
+        assert_eq!(keys(&found), created, "ended well: {command}\n{output}");
     }
 }
 
@@ -291,19 +295,10 @@ fn a_huge_command_and_output_take_no_time() {
     assert!(started.elapsed() < std::time::Duration::from_secs(60));
 }
 
-/// The addresses a script printed are from something else when its create
-/// command failed. Its error says so when it can be that command's.
+/// An address a script printed is from something else when its create command
+/// failed. How it ended says so when that can only be this command's doing.
 #[test]
-fn a_script_that_ended_with_an_error_opened_one_only_when_that_was_another_commands() {
-    let ended = |command: &str, exit_code: Value| {
-        let printed = "https://github.com/acme/shop/pull/482";
-        let details = json!({ "stdout": printed, "stderr": "", "exit_code": exit_code });
-        let result = result("shell::exec", details);
-        created_in(
-            &result,
-            command_of("shell::exec", &json!({ "command": command })).as_deref(),
-        )
-    };
+fn a_script_is_read_by_how_it_ended() {
     // Had it failed, nothing else would have printed an address: what is before
     // it prints none, and neither does what then still runs after it.
     let own = [
@@ -326,48 +321,30 @@ fn a_script_that_ended_with_an_error_opened_one_only_when_that_was_another_comma
         "cd shop\ngit add -A && git commit -m x && git push -u origin x && \\\n  \
          gh pr create --fill && gh pr checks --watch",
     ];
-    // The script went on, so the error is a later command's.
+    // The script went on, so the error is a later command's, and none of them
+    // shows text from elsewhere. Nobody knows how far a killed one came.
     let went_on = [
-        "cat body.md; gh pr create -F body.md; gh pr checks",
-        "cat body.md; gh pr create -F body.md; pnpm exec vitest",
-        "gh pr create --fill\ngh pr checks --watch\ncat notes.md",
         "gh pr create -H a; gh pr create -H b; make",
+        "npm test; gh pr create --fill; git status",
+        "gh pr create --fill\npnpm exec vitest",
     ];
+    // Something else could print one, and the error can be the create
+    // command's. When it ended well, so did that command.
     let its_error = [
-        // The last command, whose status is the script's.
         "gh pr create --fill",
         "cat body.md; gh pr create -F body.md",
         "cat body.md\ngh pr create -F body.md\n# done\n",
         "cat body.md && gh pr create -F body.md",
         "bash -c 'cat body.md; gh pr create -F body.md'",
         "cat body.md; URL=$(gh pr create -F body.md)",
-        "cat body.md; gh pr create -F body.md | tail -1",
-        "cat body.md; gh pr create -F body.md || echo no",
-        "cat body.md; gh pr create -F body.md &",
-        "cat body.md; gh pr create -F body.md & make",
-        // It or the one after it, and something else could print.
         "cat body.md; gh pr create -F body.md && gh pr checks",
         "cat body.md; gh pr create -F body.md &&\n  gh pr checks",
-        "gh pr create --fill | tail -1 && cat pr.txt",
-        // The script stops at errors, or says itself how it ends.
         "set -e; cat body.md; gh pr create -F body.md; make",
         "set -euo pipefail\ncat body.md\ngh pr create -F body.md\nmake",
         "set -o errexit; cat body.md; gh pr create -F body.md; make",
         "bash -euo pipefail -c 'cat body.md; gh pr create -F body.md; make'",
         "bash -c 'set -e; cat body.md; gh pr create -F body.md; make'",
-        "cat body.md; gh pr create -F body.md || exit 1; make",
-        "cat body.md; gh pr create -F body.md; test $? = 0",
-        "cat body.md; gh pr create -F body.md; [ \"$?\" = 0 ]",
-        "cat body.md; gh pr create -F body.md &\nwait $!",
-        // It fails and the script goes on all the same.
-        "set -e; gh pr create --fill && make; cat notes.md",
-        "set -e; gh pr create --fill || true; cat notes.md",
-        "set -e; set +e; gh pr create --fill; cat notes.md",
-        "gh pr create --fill; set -e; cat notes.md",
-        "set -e; git push && gh pr create --fill; cat notes.md; make",
-        "if ! gh pr create --fill; then cat notes.md; fi; exit 1",
         "trap 'cat notes.md' EXIT; gh pr create --fill && make",
-        // What is before it may have printed one.
         "git log -1; gh pr create --fill && make",
         "git stash show -p; gh pr create --fill && make",
         "git fetch || cat notes.md; gh pr create --fill && make",
@@ -376,31 +353,140 @@ fn a_script_that_ended_with_an_error_opened_one_only_when_that_was_another_comma
         "cat >&2 notes.md; gh pr create --fill && make",
         "cat >&2 <<EOF\n$NOTES\nEOF\ngh pr create --fill && make",
         "cat > a.md b.md; gh pr create --fill && make",
-        "cat notes.md || exit 1\ngh pr create --fill\ngh pr checks",
         "echo x > >(cat notes.md); gh pr create --fill && make",
         "echo $NOTES; gh pr create --fill && make",
         "echo 'a;' \"b $(cat notes.md)\"; gh pr create --fill && make",
-        // Which command was the last can't be read from their order.
-        "cat body.md; if true; then gh pr create -F body.md; fi",
         "cat body.md; (cd shop; gh pr create -F body.md)",
+    ];
+    // Ended well or not, the script says nothing of the create command, and
+    // another one shows text from elsewhere.
+    let hidden = [
+        "cat body.md; gh pr create -F body.md; gh pr checks",
+        "cat body.md; gh pr create -F body.md; git status",
+        "gh pr create --fill\ngh pr checks --watch\ncat notes.md",
+        "cat body.md; gh pr create -F body.md | tail -1",
+        "cat body.md; gh pr create -F body.md || echo no",
+        "cat body.md; gh pr create -F body.md &",
+        "cat body.md; gh pr create -F body.md & make",
+        "gh pr create --fill | tail -1 && cat pr.txt",
+        "cat body.md; gh pr create -F body.md || exit 1; make",
+        "cat body.md; gh pr create -F body.md; test $? = 0",
+        "cat body.md; gh pr create -F body.md; [ \"$?\" = 0 ]",
+        "cat body.md; gh pr create -F body.md &\nwait $!",
+        "set -e; gh pr create --fill && make; cat notes.md",
+        "set -e; gh pr create --fill || true; cat notes.md",
+        "set -e; set +e; gh pr create --fill; cat notes.md",
+        "gh pr create --fill; set -e; cat notes.md",
+        "set -e; git push && gh pr create --fill; cat notes.md; make",
+        "if ! gh pr create --fill; then cat notes.md; fi; exit 1",
+        "cat notes.md || exit 1\ngh pr create --fill\ngh pr checks",
+        "cat body.md; if true; then gh pr create -F body.md; fi",
         "cat body.md; { gh pr create -F body.md; }",
     ];
+    let own = own.iter().map(|command| (command, [true; 3]));
+    let went_on = went_on.iter().map(|command| (command, [true, true, false]));
+    let its_error = its_error
+        .iter()
+        .map(|command| (command, [true, false, false]));
+    let hidden = hidden.iter().map(|command| (command, [false; 3]));
+    for (command, linked) in own.chain(went_on).chain(its_error).chain(hidden) {
+        let ends = [json!(0), json!(1), Value::Null];
+        assert_eq!(ends.map(|code| links(command, code)), linked, "{command}");
+    }
     // An address the script names is never a new one's, printed or not.
     let echoed = "echo https://github.com/acme/shop/pull/482; gh pr create --fill && make";
-    assert!(
-        [0, 1]
-            .iter()
-            .all(|code| ended(echoed, json!(code)).is_empty())
-    );
-    let own = own.iter().map(|command| (command, true, true));
-    // Nobody knows how far a killed one came.
-    let went_on = went_on.iter().map(|command| (command, true, false));
-    let its_error = its_error.iter().map(|command| (command, false, false));
-    for (command, failed, killed) in own.chain(went_on).chain(its_error) {
-        let linked = |exit_code: Value| !ended(command, exit_code).is_empty();
-        assert!(linked(json!(0)), "{command}");
-        assert_eq!(linked(json!(1)), failed, "{command}");
-        assert_eq!(linked(Value::Null), killed, "killed: {command}");
+    assert!(!links(echoed, json!(0)) && !links(echoed, json!(1)));
+}
+
+/// Whether a script that printed an address and ended so links it.
+fn links(command: &str, exit_code: Value) -> bool {
+    let printed = "https://github.com/acme/shop/pull/482";
+    let details = json!({ "stdout": printed, "stderr": "", "exit_code": exit_code });
+    let command = command_of("shell::exec", &json!({ "command": command }));
+    !created_in(&result("shell::exec", details), command.as_deref()).is_empty()
+}
+
+/// A script that ends well can hide that its create command failed. Then what
+/// else it runs decides.
+#[test]
+fn where_the_create_commands_end_is_hidden_no_other_may_show_text_from_elsewhere() {
+    let hides = [
+        "{}\ngh pr create --fill; make",
+        "{}\ngh pr create --fill 2>&1 | tail -1",
+        "{}\ngh pr create --fill || true",
+        "gh pr create --fill; {}",
+    ];
+    let shows = [
+        "cat notes.md",
+        "cat notes.md 2>/dev/null",
+        "NO_COLOR=1 cat notes.md",
+        "true && cat notes.md",
+        "if true; then cat notes.md; fi",
+        "ls | cat - notes.md",
+        "head -3 notes.md",
+        "tail notes.md",
+        "less notes.md",
+        "bat notes.md",
+        "grep -r pull docs",
+        "rg pull",
+        "sed -n 1p notes.md",
+        "awk 1 notes.md",
+        "jq -r .url pr.json",
+        "git log -1",
+        "git -C shop show",
+        "git --no-pager diff",
+        "git stash show -p",
+        "gh issue view till",
+        "glab issue view till",
+        "curl -s example.com",
+        "wget -qO- example.com",
+        "echo $NOTES",
+        "echo \"see $(cat notes.md)\"",
+        "printf '%s' `cat notes.md`",
+        "URL=$(cat pr.txt); echo $URL",
+    ];
+    let silent = [
+        "npm test",
+        "npm test 2>&1 | tail -20",
+        "npm test | grep failed",
+        "git status",
+        "git push 2>&1 | tail -2",
+        "cat > body.md <<'EOF'\nsee $NOTES\nEOF",
+        "cat a.md b.md > body.md",
+        "jq . a.json > b.json",
+        "sed -i s/a/b/ body.md",
+        "grep -q till notes.md",
+        "echo 'it is $5'; echo \"done\"",
+        "gh pr checks",
+    ];
+    for hide in hides {
+        for show in shows {
+            let command = hide.replace("{}", show);
+            assert!(!links(&command, json!(0)), "{command}");
+        }
+        for other in silent {
+            let command = hide.replace("{}", other);
+            assert!(links(&command, json!(0)), "{command}");
+        }
+    }
+    for (command, linked) in [
+        // What the create command said itself, and what goes into it.
+        ("URL=$(gh pr create --fill); echo \"$URL\"", true),
+        (
+            "URL=$(gh pr create --fill 2>&1 | tail -1); echo ${URL}",
+            true,
+        ),
+        ("URL=$(gh pr create --fill); echo \"$URL $NOTES\"", false),
+        (
+            "URL=$(gh pr create --fill); URL=$(cat pr.txt); echo $URL",
+            false,
+        ),
+        ("cat body.md | gh pr create -F -", true),
+        ("cat body.md | gh pr create -F - | cat - notes.md", false),
+        // Not told apart: `tail` cuts off that it was there already.
+        ("gh pr create --fill 2>&1 | tail -1", true),
+    ] {
+        assert_eq!(links(command, json!(0)), linked, "{command}");
     }
 }
 

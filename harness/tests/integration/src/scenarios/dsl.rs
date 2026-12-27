@@ -82,6 +82,7 @@ pub(super) struct Scenario {
     agent_files: Vec<(String, String)>,
     skill_files: Vec<(String, String)>,
     extra_workers: Vec<String>,
+    programs: Vec<(String, String)>,
     stand_in_functions: Vec<crate::fixtures::StandInFunction>,
     setup_calls: Vec<crate::fixtures::SetupCall>,
     match_any: bool,
@@ -120,6 +121,7 @@ impl Scenario {
             agent_files: Vec::new(),
             skill_files: Vec::new(),
             extra_workers: Vec::new(),
+            programs: Vec::new(),
             stand_in_functions: Vec::new(),
             setup_calls: Vec::new(),
             match_any: false,
@@ -514,6 +516,13 @@ impl Scenario {
         self
     }
 
+    /// A shell script that the scenario's own workers find as `name`, before the
+    /// machine's program of that name.
+    pub(super) fn program(mut self, name: &str, script: &str) -> Self {
+        self.programs.push((name.to_string(), script.to_string()));
+        self
+    }
+
     /// Register `function_id` from the probe before the harness starts,
     /// answering every call with `response`: a stand-in for a worker the
     /// stack does not run (the tmux worker's `tmux::accounts::list`).
@@ -594,6 +603,7 @@ impl Scenario {
             agent_files: self.agent_files,
             skill_files: self.skill_files,
             extra_workers: self.extra_workers,
+            programs: self.programs,
             stand_in_functions: self.stand_in_functions,
             setup_calls: self.setup_calls,
         }
