@@ -102,7 +102,7 @@ function Page() {
     <TooltipProvider>
       <main className="flex h-dvh flex-col justify-end gap-3 p-3">
         <output data-sent="" className="text-sm break-words text-ink-faint">
-          {JSON.stringify(sent)}
+          {sent && JSON.stringify(sent)}
         </output>
         <RichComposerFromProps
           model="acme::model-1"
