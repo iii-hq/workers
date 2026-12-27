@@ -6,6 +6,7 @@ vi.mock('react', async (original) => ({
   ...(await original<typeof import('react')>()),
   ...(await import('./bare-hooks')).hooks,
 }))
+vi.mock('@iii-dev/console-ui', () => ({ components: {} }))
 import type { TerminalOutputRouter } from '../terminal-output-router'
 import { useTerminalFolder, useTerminalPlace } from '../terminal-page-state'
 

@@ -14,6 +14,7 @@ import { resolveBindings } from '@/lib/keybindings/registry'
 import { cn } from '@/lib/utils'
 import type { PageShortcut } from '@/types/injectable-ui'
 import type { TerminalBackend } from './backend'
+import { isConsoleShortcut } from './console-keys'
 import { isTerminalUrl } from './src/links'
 import type { GhosttyAssetLoader } from './src/runtime'
 import { GhosttyTerminalSurface } from './src/surface'
@@ -54,6 +55,18 @@ function openableLink(text: string): string | null {
 
 function binaryStringToBytes(data: string): Uint8Array {
   return Uint8Array.from(data, (unit) => unit.charCodeAt(0))
+}
+
+/** Not for a sliver: the scrollback would be wrapped at a few columns and lose
+    its oldest lines, for a size that is gone again in a moment. A hidden
+    terminal (no size at all) has to hear of it, to stop drawing. */
+function observeResize(element: Element, callback: () => void): () => void {
+  const observer = new ResizeObserver(() => {
+    const { width, height } = element.getBoundingClientRect()
+    if (width === 0 || height === 0 || (width >= 40 && height >= 24)) callback()
+  })
+  observer.observe(element)
+  return () => observer.disconnect()
 }
 
 /** The Ghostty surface, as the backend the component drives. */
@@ -119,8 +132,9 @@ interface SharedTerminalProps {
   onError?: (error: unknown) => void
   /**
    * The page's own shortcuts that work from inside the terminal, such as the one
-   * that hides it. The terminal leaves these keys to the page; every other key
-   * goes to the program.
+   * that hides it. The terminal leaves them to the page. Besides these it keeps
+   * copy, select all and paging through the scrollback for itself; the rest goes
+   * to the program.
    */
   pageShortcuts?: readonly PageShortcut[]
   fontSize?: number
@@ -223,8 +237,16 @@ export function SharedTerminal({
       },
       reset() {
         // No backend yet: nothing is on screen, so drop what was kept for it.
-        if (backendRef.current) backendRef.current.reset()
-        else pendingRef.current.output = []
+        const backend = backendRef.current
+        if (!backend) {
+          pendingRef.current.output = []
+          return
+        }
+        try {
+          backend.reset()
+        } catch (error) {
+          giveUpRef.current?.(error)
+        }
       },
       scrollToBottom() {
         backendRef.current?.scrollToBottom()
@@ -284,9 +306,14 @@ export function SharedTerminal({
     const teardown = () => {
       if (ended) return
       ended = true
-      backendRef.current?.dispose()
+      const backend = backendRef.current
       backendRef.current = null
       host.remove()
+      try {
+        backend?.dispose()
+      } catch {
+        // An engine that has broken may break again while it is taken down.
+      }
     }
     teardownRef.current = teardown
 
@@ -322,15 +349,18 @@ export function SharedTerminal({
     }
     giveUpRef.current = giveUp
 
-    // Typing or pasting shows what was typed, as in xterm. The terminal's own
-    // answers to a program (`onReply`) move nothing.
+    // Typing or pasting shows what was typed, as in xterm. What the terminal says
+    // on its own moves nothing: its answers to a program (`onReply`), and that it
+    // got or lost the focus, which a click to mark old output causes too.
     const sendInput = (data: string) => {
       const backend = backendRef.current
-      if (backend && !backend.isAtBottom()) backend.scrollToBottom()
+      const typed = data !== '\x1b[I' && data !== '\x1b[O'
+      if (typed && backend && !backend.isAtBottom()) backend.scrollToBottom()
       sendText(data)
     }
     const isPageShortcut = (event: KeyboardEvent) => {
       const platform = shortcutPlatform()
+      if (isConsoleShortcut(event, platform)) return true
       return (latestRef.current.pageShortcuts ?? []).some((shortcut) =>
         (typeof shortcut === 'string'
           ? [shortcut]
@@ -351,7 +381,7 @@ export function SharedTerminal({
         family: getComputedStyle(mount).fontFamily,
         size: latestRef.current.fontSize,
       },
-      host: { windowZoomFactor: browserZoomFactor },
+      host: { windowZoomFactor: browserZoomFactor, observeResize },
       onData: sendInput,
       onReply: sendText,
       onBinary: sendBinary,

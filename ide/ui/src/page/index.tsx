@@ -160,6 +160,7 @@ import { createTerminalWorkspace, normalizeTerminalWorkspace, reduceTerminalWork
 import type { TerminalOutputRouter } from './terminal-output-router'
 import type { TerminalConnectionCoordinator } from './terminal-session-state'
 import { queueTerminalStartupCommand } from './terminal-startup'
+import { terminalOpenedByHand } from './terminal-view'
 import { TerminalPanel } from './TerminalPanel'
 import { useChatTerminals } from './use-chat-terminals'
 import { TimelineTab } from './TimelineTab'
@@ -986,6 +987,7 @@ export function ShellExplorerPage({
         paneId,
         root: joinPath(currentRoot, dir),
       })
+      terminalOpenedByHand()
       setTerminalOpen(true)
       if (terminalDock === 'editor') setTerminalActive(true)
     },
@@ -1002,6 +1004,7 @@ export function ShellExplorerPage({
       askedForTerminals.add(paneId)
       queueTerminalStartupCommand(paneId, command)
       dispatchTerminalWorkspace({ type: 'tab-created', tabId: `tab-run-${stamp}`, paneId, root: currentRoot })
+      terminalOpenedByHand()
       setTerminalOpen(true)
       if (terminalDock === 'editor') setTerminalActive(true)
     },
@@ -1956,6 +1959,7 @@ export function ShellExplorerPage({
       const paneId = `pane-agent-${stamp}`
       askedForTerminals.add(paneId)
       dispatchTerminalWorkspace({ type: 'tab-created', tabId: `tab-agent-${stamp}`, paneId, root: context.cwd })
+      terminalOpenedByHand()
       setTerminalOpen(true)
       setTerminalActive(true)
       return
@@ -2039,6 +2043,7 @@ export function ShellExplorerPage({
   }, [frameEl])
   const toggleGit = useCallback(() => (gitOpen ? closeGit() : openGit()), [gitOpen, closeGit, openGit])
   const changeTerminalDock = useCallback((next: TerminalDock) => {
+    terminalOpenedByHand()
     setTerminalOpen(true)
     setTerminalDock(next)
     setTerminalActive(next === 'editor')
@@ -2049,6 +2054,7 @@ export function ShellExplorerPage({
   }, [])
   const toggleTerminal = useCallback(() => {
     if (!terminalOpen) {
+      terminalOpenedByHand()
       setTerminalOpen(true)
       setTerminalActive(terminalDock === 'editor')
       return
@@ -3071,6 +3077,7 @@ export function ShellExplorerPage({
                   setCollapsed(false)
                 }}
                 onOpenTerminal={() => {
+                  terminalOpenedByHand()
                   setTerminalOpen(true)
                   setTerminalActive(true)
                 }}

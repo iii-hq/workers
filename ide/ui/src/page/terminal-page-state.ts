@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { listTerminals, terminalsOfChat, terminalUi } from './chat-terminals'
 import { workspaceValidate } from './coder'
 import type { TerminalOutputRouter } from './terminal-output-router'
+import { terminalOpenedByHand } from './terminal-view'
 
 /**
  * Whether this window shows the chat's terminals.
@@ -43,7 +44,10 @@ export function useTerminalPlace(options: {
   const [place, setPlace] = useState<TerminalPlace>(() =>
     chat === null || opened || windowStorage()?.getItem(windowKey(chat)) ? 'here' : 'asking',
   )
-  const showHere = useCallback(() => setPlace('here'), [])
+  const showHere = useCallback(() => {
+    terminalOpenedByHand()
+    setPlace('here')
+  }, [])
   useEffect(() => {
     if (opened) setPlace('here')
   }, [opened])

@@ -21,7 +21,7 @@ import { loadRecoverableTerminalLeases } from './terminal-leases'
 import type { TerminalOutputRouter } from './terminal-output-router'
 import { useTerminalFolder, useTerminalPlace } from './terminal-page-state'
 import type { TerminalConnectionCoordinator } from './terminal-session-state'
-import { mayTakeFocus } from './terminal-view'
+import { mayTakeFocus, terminalOpenedByHand } from './terminal-view'
 import { useChatTerminals } from './use-chat-terminals'
 
 /** Below this, side-by-side splits stack, as on a narrow IDE page. */
@@ -77,6 +77,7 @@ function ChatTerminalPage(props: TerminalPageProps & { owner: string }) {
             triggerAppearance="chip"
             emptyLabel="Pick a folder"
             onChange={(next) => {
+              terminalOpenedByHand()
               setPicked(next)
               // The chat goes there too, where it can still move.
               if (conversationId) {

@@ -23,6 +23,19 @@ that case (`ide/ui/src/page/terminal-view.ts`).
 the first terminal that is shown, the WebAssembly with its mount. Never import it
 statically from a module that is always loaded.
 
+## When the engine breaks
+
+An error while output is written or the screen is cleared ends the terminal: the
+component throws while rendering, and the page's error boundary takes over (the
+IDE replays the shell on its own xterm). An error while drawing isn't noticed: the
+picture stands still until the next write runs into it.
+
+## Whose key it is
+
+The console's own shortcuts that no shell knows (`console-keys.ts`) and the page's
+(`pageShortcuts`) leave the terminal. It keeps copy, select all and paging through
+the scrollback. The rest goes to the program.
+
 ## What a program in the terminal cannot do
 
 Stricter than T3, and to be kept when `src/` is brought up to date:

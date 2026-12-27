@@ -1,48 +1,72 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@iii-dev/console-ui', () => ({ components: {} }))
-import { mayTakeFocus } from '../terminal-view'
 
-const button = {} as Element
-/** The terminal in its page, which has the button too. */
-const terminal = { closest: () => ({ contains: (other: Element) => other === button }) } as unknown as Element
-const element = (...inside: Element[]) =>
-  ({ contains: (other: Element) => inside.includes(other) }) as unknown as Element
+let mayTakeFocus: typeof import('../terminal-view').mayTakeFocus
+let terminalOpenedByHand: typeof import('../terminal-view').terminalOpenedByHand
 
-function page(focused: Element | null, touched: boolean | undefined) {
-  vi.stubGlobal('document', { activeElement: focused })
+const terminal = {} as Element
+/** An element around `inside`; a field is one that takes text. */
+const element = ({ inside = [] as Element[], field = false } = {}) =>
+  ({ contains: (other: Element) => inside.includes(other), matches: () => field }) as unknown as Element
+const body = element({ inside: [terminal] })
+
+function page(focused: Element | null, touched: boolean | undefined = true) {
+  vi.stubGlobal('document', { activeElement: focused, body })
   vi.stubGlobal('navigator', touched === undefined ? {} : { userActivation: { hasBeenActive: touched } })
 }
-afterEach(() => vi.unstubAllGlobals())
+
+beforeEach(async () => {
+  vi.resetModules()
+  vi.useFakeTimers()
+  ;({ mayTakeFocus, terminalOpenedByHand } = await import('../terminal-view'))
+})
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 
 describe('a terminal that comes on screen', () => {
-  it('takes no keyboard in a page that was just reloaded', () => {
-    page(element(terminal), false)
+  it('leaves the keyboard alone when it comes back with its chat', () => {
+    for (const focused of [null, body, element(), element({ field: true })]) {
+      page(focused)
+      expect(mayTakeFocus(terminal, focused)).toBe(false)
+    }
+  })
+
+  it('takes no keyboard in a window that was just reloaded', () => {
+    page(element({ inside: [terminal] }), false)
     expect(mayTakeFocus(terminal)).toBe(false)
   })
 
-  it('takes it when nothing has it, or the page around the terminal', () => {
-    page(null, true)
-    expect(mayTakeFocus(terminal)).toBe(true)
-    page(element(terminal), true)
+  it('takes it from the page around it, which the console focuses to open it', () => {
+    page(element({ inside: [terminal] }))
     expect(mayTakeFocus(terminal)).toBe(true)
   })
 
-  it('takes it from the button of its page that asked for it, and from nothing else there', () => {
-    const buttonInPage = Object.assign(button, { contains: () => false })
-    page(buttonInPage, true)
-    expect(mayTakeFocus(terminal, buttonInPage)).toBe(true)
+  it('takes it when somebody opened it, from a button, a menu or the editor', () => {
+    terminalOpenedByHand()
+    const editor = element({ field: true })
+    for (const [focused, asked] of [
+      [body, null],
+      [element(), element()],
+      [editor, editor],
+    ]) {
+      page(focused)
+      expect(mayTakeFocus(terminal, asked)).toBe(true)
+    }
+  })
+
+  it('does not take it from the message box somebody has gone to meanwhile', () => {
+    terminalOpenedByHand()
+    page(element({ field: true }))
     expect(mayTakeFocus(terminal, element())).toBe(false)
   })
 
-  it('leaves it to the message box, also when that had it all along', () => {
-    const composer = element()
-    page(composer, true)
-    expect(mayTakeFocus(terminal, composer)).toBe(false)
-  })
-
-  it('works in a browser that cannot say whether the page was touched', () => {
-    page(element(terminal), undefined)
-    expect(mayTakeFocus(terminal)).toBe(true)
+  it('forgets the opening after a while', () => {
+    terminalOpenedByHand()
+    vi.advanceTimersByTime(11_000)
+    page(body)
+    expect(mayTakeFocus(terminal)).toBe(false)
   })
 })

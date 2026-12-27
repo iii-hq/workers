@@ -21,19 +21,30 @@ export interface TerminalView {
   setFontSize(size: number): void
 }
 
+/** How long loading a terminal may take before its opening is forgotten. */
+const OPENING_MS = 10_000
+let openedAt = Number.NEGATIVE_INFINITY
+
+/** Somebody has just opened a terminal: it gets the keyboard once it is there. */
+export function terminalOpenedByHand(): void {
+  openedAt = Date.now()
+}
+
 /**
- * Whether a terminal that comes on screen may take the keyboard: when nothing
- * has it, or the page around it, which the console focuses when it opens one, or
- * still what had it in this page when the terminal was `asked` for (its button,
- * the editor). Never from another page: a terminal also comes on screen with its
- * chat, and then the keyboard belongs to the message box. And never in a window
- * nobody has touched yet, where everything comes back by itself after a reload.
+ * Whether a terminal that comes on screen may take the keyboard. Yes when the
+ * page around it has it, which the console focuses when it opens one, and when
+ * somebody has just opened a terminal and is not writing somewhere else by now:
+ * the focus may still be where it was (`asked`), or on no field at all.
+ *
+ * Otherwise no: a terminal also comes on screen with its chat, where the keyboard
+ * is the message box's, and with a reload, where nobody has touched the page yet.
  */
 export function mayTakeFocus(container: Element, asked: Element | null = null): boolean {
   if (navigator.userActivation?.hasBeenActive === false) return false
   const focused = document.activeElement
-  if (!focused || focused.contains(container)) return true
-  return focused === asked && container.closest('[data-iii-ui]')?.contains(focused) === true
+  if (focused && focused !== document.body && focused.contains(container)) return true
+  if (Date.now() - openedAt > OPENING_MS) return false
+  return !focused || focused === asked || !focused.matches('input, textarea, [contenteditable="true"]')
 }
 
 type SharedTerminalComponent = ComponentType<SharedTerminalProps>
