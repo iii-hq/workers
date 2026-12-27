@@ -17,7 +17,7 @@
  * reload / worker disconnect.
  */
 
-import type { Host } from '@iii-dev/console-ui'
+import type { ConfigFormProps, Host } from '@iii-dev/console-ui'
 import { createProfileOptionsControl } from './src/composer/profile-options'
 import { DirectoryConfigForm } from './src/configuration'
 import { createDirectoryCallRenderer } from './src/function-call'
@@ -50,7 +50,9 @@ export default function setup(host: Host) {
   host.functionCalls.register(createDirectoryCallRenderer(host))
   host.functionCalls.register(createSearchCallRenderer())
 
-  host.configForms.register('iii-directory', DirectoryConfigForm)
+  host.configForms.register('iii-directory', (props: ConfigFormProps) => (
+    <DirectoryConfigForm {...props} iii={host.iii} />
+  ))
 
   host.chat?.registerTranscriptRenderer?.({
     id: 'directory',

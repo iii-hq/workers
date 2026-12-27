@@ -1932,6 +1932,19 @@
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
+[data-iii-ui="iii-directory"] .dir-ui-config-phrases {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  /* A percentage would leave the row only an input's own width. */
+  width: 360px;
+  max-width: 100%;
+}
+/* Your own phrases stand out from those of the skill's file, which the empty
+   field shows. */
+[data-iii-ui="iii-directory"] .dir-ui-config-phrases input {
+  color: var(--color-ink);
+}
 [data-iii-ui="iii-directory"] .dir-ui-config-number {
   max-width: 180px;
 }
