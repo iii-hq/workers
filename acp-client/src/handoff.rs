@@ -25,6 +25,14 @@ pub struct Rendered {
     pub omitted: Option<Omitted>,
 }
 
+impl Rendered {
+    /// Whether it holds any of the messages, and not only the note that they were left
+    /// out for their size (`OPEN_TAG` in the harness's `handoff.rs`).
+    pub fn has_messages(&self) -> bool {
+        self.omitted.is_none() || self.text.contains("<earlier_conversation>")
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Handoff {
     /// The earlier messages, as text.

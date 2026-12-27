@@ -751,9 +751,11 @@ async fn a_used_up_limit_fails_the_turn_with_its_code_and_reset() {
     .await;
     let completed = run_turn(&s, "t1", json!({})).await;
     assert_eq!(completed["reason"], words, "{completed}");
-    assert_eq!(completed["failure"]["code"], "llm.usage_limit");
-    #[cfg(unix)]
-    assert!(completed["failure"]["details"]["resets_at_ms"].is_u64());
+    // Off Unix a time in words isn't read, and without one it is no limit.
+    let resets = &completed["failure"]["details"]["resets_at_ms"];
+    assert_eq!(resets.is_u64(), cfg!(unix), "{completed}");
+    let code = cfg!(unix).then_some("llm.usage_limit");
+    assert_eq!(completed["failure"]["code"].as_str(), code);
 }
 
 #[tokio::test]

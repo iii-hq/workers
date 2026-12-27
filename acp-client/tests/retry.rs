@@ -199,7 +199,13 @@ async fn an_agent_that_cannot_be_told_is_not_asked_to_go_on() {
     // The harness has no text, or can't be asked.
     let boom = Err("boom".to_string());
     // Only the second is worth another try by itself.
-    for (turn, answer, again) in [("t2", Ok(Value::Null), false), ("t3", boom, true)] {
+    let gap = json!({"count": 9, "from_entry_id": "e_a", "to_entry_id": "e_b"});
+    let left_out = Ok(json!({"text": "Items left out for size: 9.", "omitted": gap}));
+    for (turn, answer, again) in [
+        ("t2", Ok(Value::Null), false),
+        ("t2b", left_out, false),
+        ("t3", boom, true),
+    ] {
         s.host.answer_with(RENDER, move |_| answer.clone());
         let ended = retry(&s, turn).await;
         assert_eq!(ended["status"], "failed", "{ended}");
@@ -258,6 +264,9 @@ async fn a_row_that_does_not_say_gets_the_whole_chat() {
 
     assert_eq!(rendered_before(&s).last().unwrap(), "t2");
     assert_eq!(prompts(&s)[1], json!([text("EARLIER"), text("continue")]));
+    // Now it has the chat: another limit doesn't send it all again.
+    retry(&s, "t3").await;
+    assert_eq!(prompts(&s)[2], json!([text("continue")]));
 }
 
 // Prevents: a message lost because a queued one ran after the turn that never sent it.
@@ -306,6 +315,32 @@ async fn a_message_that_is_gone_fails_the_try_in_words() {
     keeps_the_message(&s);
     retry(&s, "t4").await;
     assert_eq!(prompts(&s)[1], json!([text("hi")]));
+}
+
+// Prevents: a retry that goes by what a turn wrote after another had taken its place.
+#[tokio::test]
+async fn a_replaced_turn_leaves_the_row_alone() {
+    // Talks on after its stop was asked for.
+    let chatter: Vec<Value> = (0..40).map(|n| says(&format!("{n} "))).collect();
+    let steps = json!([{"updates": chatter, "delay_ms": 20}, {"error": limit()}]);
+    let s = boot(json!({"prompts": steps}), json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the first prompt", || async { prompts(&s).len() == 1 }).await;
+    // The old turn's next write is slow: it is under way when the harness moves on.
+    let slow = Duration::from_millis(200);
+    s.host.delay_state("state::set", SESSION_SCOPE, slow, 1);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    s.turn("s1", "t2", json!({"user_entry_id": "e_second"}))
+        .await
+        .unwrap();
+    let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
+    assert_eq!(
+        (&row["turn_id"], &row["last_message"]["entry_id"]),
+        (&json!("t2"), &json!("e_second"))
+    );
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
+    assert_eq!(row["last_message"]["entry_id"], "e_second", "{row}");
 }
 
 // Prevents: an empty prompt.

@@ -31,8 +31,8 @@ use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
-    Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest, clear_turn, lock,
-    save_row, stop_idle,
+    Conversation, LastMessage, Live, Phase, RunTimings, Saves, SessionRow, TurnEvent, TurnRequest,
+    clear_turn, lock, save_row, stop_idle,
 };
 use crate::subagents::Subagents;
 use crate::transcript::{
@@ -189,6 +189,7 @@ struct Turn {
     /// The harness ended this turn already: nothing more is written, saved
     /// or reported.
     stale: bool,
+    saves: Saves,
     /// The agent's permission requests and questions so far, card or not.
     requests: u32,
     /// Questions answered `cancel` with a notice because no card showed them.
@@ -247,7 +248,7 @@ pub(crate) async fn run(
     entry: AgentEntry,
     req: TurnRequest,
     row: SessionRow,
-    held: Arc<tokio::sync::Mutex<Option<Live>>>,
+    (held, saves): (Arc<tokio::sync::Mutex<Option<Live>>>, Saves),
     (sender, mut events): (UnboundedSender<TurnEvent>, UnboundedReceiver<TurnEvent>),
 ) {
     let writer = TranscriptWriter::new(
@@ -267,6 +268,7 @@ pub(crate) async fn run(
         last_progress: None,
         events: sender,
         stale: false,
+        saves,
         requests: 0,
         unshown_questions: 0,
         question: None,
@@ -334,7 +336,12 @@ pub(crate) async fn run(
         // Delivered or stale, the turn is over for this worker either way.
         report::send_until_delivered(host, &report, &turn.timings().report_backoff).await;
     }
-    clear_turn(host, &turn.req.session_id, &turn_id).await;
+    {
+        let over = turn.saves.lock().await;
+        if !*over {
+            clear_turn(host, &turn.req.session_id, &turn_id).await;
+        }
+    }
     let mut slot = lock(&conv.turn);
     if slot.as_ref().is_some_and(|h| h.turn_id == turn_id) {
         *slot = None;
@@ -467,10 +474,21 @@ impl Turn {
 
     /// The agent has the turn's message: saved once.
     async fn message_taken(&mut self) {
-        if let Some(last) = self.row.last_message.as_mut().filter(|last| !last.taken) {
-            last.taken = true;
-            self.save().await;
+        if self
+            .row
+            .last_message
+            .as_ref()
+            .is_some_and(|last| last.taken)
+        {
+            return;
         }
+        // A row from before retries names none: it has the whole chat now.
+        let entry_id = self.row.last_message.take().map(|last| last.entry_id);
+        self.row.last_message = Some(LastMessage {
+            entry_id: entry_id.unwrap_or_default(),
+            taken: true,
+        });
+        self.save().await;
     }
 
     /// Whether anything the agent wrote says that it has the message.
@@ -1373,7 +1391,12 @@ impl Turn {
                 Some(event) = next_stop(events) => (None, Some(event)),
             }
         };
-        if goes_on && matches!(handoff, Some(Handoff::Nothing | Handoff::Failed(_))) {
+        let told = match &handoff {
+            Some(Handoff::Context(rendered)) => rendered.has_messages(),
+            Some(Handoff::Nothing | Handoff::Failed(_)) => false,
+            None => true,
+        };
+        if goes_on && !told {
             tracing::warn!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, ?handoff, "no earlier messages for an agent that is to go on");
             self.failure = matches!(handoff, Some(Handoff::Failed(_))).then(chat_unreadable);
             return Err(Failure::Other(format!(
@@ -1750,7 +1773,7 @@ impl Turn {
             Ok(_) => true,
             // It may have read none of it before its limit stopped it.
             Err(error)
-                if self.mapper.wrote_nothing() && crate::quota::exceeded(error).is_some() =>
+                if self.mapper.wrote_nothing() && crate::quota::exceeded(error, None).is_some() =>
             {
                 false
             }
@@ -1781,7 +1804,8 @@ impl Turn {
     /// The failure of a prompt the agent answered with `error`; a usage
     /// limit that resets also goes to the harness with its code and that time.
     fn prompt_failed(&mut self, error: RpcError) -> Failure {
-        let Some((words, failure)) = crate::quota::exceeded(&error) else {
+        let zone = self.entry.env.get("TZ").map(String::as_str);
+        let Some((words, failure)) = crate::quota::exceeded(&error, zone) else {
             return error.into();
         };
         self.failure = failure;
@@ -2409,6 +2433,10 @@ impl Turn {
     /// stale turn's row may name the next turn already.
     async fn save(&self) {
         if self.stale {
+            return;
+        }
+        let over = self.saves.lock().await;
+        if *over {
             return;
         }
         if let Err(error) = save_row(self.manager.host().as_ref(), &self.row).await {

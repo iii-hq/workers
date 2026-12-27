@@ -486,7 +486,12 @@ pub(crate) struct TurnHandle {
     task: JoinHandle<()>,
     /// The turn's process, which outlives the task when it is aborted.
     live: Arc<tokio::sync::Mutex<Option<Live>>>,
+    saves: Saves,
 }
+
+/// Held while a turn saves its row; true once another turn's row took over, and
+/// from then on the turn saves none.
+pub(crate) type Saves = Arc<tokio::sync::Mutex<bool>>;
 
 pub(crate) enum TurnEvent {
     /// The person stopped the turn.
@@ -570,10 +575,9 @@ impl Manager {
         // The task waits for its row, so the slot is claimed before the
         // first await and a second call cannot slip in.
         let (go, row_rx) = oneshot::channel();
-        let old_turn = replaced
-            .as_ref()
-            .and_then(|old| lock(&old.turn).take())
-            .map(superseded);
+        let old_turn = replaced.as_ref().and_then(|old| lock(&old.turn).take());
+        let mut old_saves = old_turn.as_ref().map(|h| h.saves.clone());
+        let old_turn = old_turn.map(superseded);
         {
             let mut slot = lock(&conv.turn);
             // The harness starts a turn only once it ended the last one, so a
@@ -584,7 +588,10 @@ impl Manager {
                     *slot = Some(h);
                     return Ok(TurnResponse { accepted: true });
                 }
-                Some(h) => Some(superseded(h)),
+                Some(h) => {
+                    old_saves = Some(h.saves.clone());
+                    Some(superseded(h))
+                }
                 // A replaced conversation leaves this slot empty.
                 None => old_turn,
             };
@@ -593,6 +600,8 @@ impl Manager {
             let (manager, conv, sender) = (self.clone(), conv.clone(), events.clone());
             let live = Arc::new(tokio::sync::Mutex::new(None));
             let held = live.clone();
+            let saves = Saves::default();
+            let own_saves = saves.clone();
             let task = tokio::spawn(async move {
                 let row = row_rx.await;
                 // The last turn hands its process back as it ends.
@@ -604,7 +613,16 @@ impl Manager {
                     stop_idle(&[old]).await;
                 }
                 let Ok(row) = row else { return };
-                turn::run(manager, conv, entry, req, row, held, (sender, events_rx)).await;
+                turn::run(
+                    manager,
+                    conv,
+                    entry,
+                    req,
+                    row,
+                    (held, own_saves),
+                    (sender, events_rx),
+                )
+                .await;
             });
             *slot = Some(TurnHandle {
                 turn_id: turn_id.clone(),
@@ -612,10 +630,16 @@ impl Manager {
                 events,
                 task,
                 live,
+                saves,
             });
         }
         let host = self.host().as_ref();
         let saved = async {
+            // What the old turn noted is in the row first, and nothing after it: a
+            // retry goes by that.
+            if let Some(saves) = old_saves {
+                *saves.lock().await = true;
+            }
             // Read before the turn runs, so its first request knows whether the chat asks.
             let (row, ()) =
                 tokio::try_join!(load_row(host, &session_id), self.load_options(&session_id))?;

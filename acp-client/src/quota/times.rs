@@ -21,12 +21,7 @@ pub(super) fn rfc3339_ms(text: &str) -> Option<u64> {
     }
     let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
     let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 60
-    {
+    if !is_date(year, month, day) || hour > 23 || minute > 59 || second > 60 {
         return None;
     }
     let mut rest = 19;
@@ -43,7 +38,11 @@ pub(super) fn rfc3339_ms(text: &str) -> Option<u64> {
     let offset_minutes = match text.get(rest..)? {
         "Z" | "z" => 0,
         zone if zone.len() == 6 && marked(rest, b"+-") && marked(rest + 3, b":") => {
-            let ahead = number(rest + 1, rest + 3)? * 60 + number(rest + 4, rest + 6)?;
+            let (hours, minutes) = (number(rest + 1, rest + 3)?, number(rest + 4, rest + 6)?);
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let ahead = hours * 60 + minutes;
             if marked(rest, b"-") { -ahead } else { ahead }
         }
         _ => return None,
@@ -53,6 +52,19 @@ pub(super) fn rfc3339_ms(text: &str) -> Option<u64> {
         + (minute - offset_minutes) * 60
         + second;
     u64::try_from(seconds * 1000 + millis).ok()
+}
+
+/// Whether the calendar has that day.
+fn is_date(year: i64, month: i64, day: i64) -> bool {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
 }
 
 /// The day counted from 1970-01-01 (Howard Hinnant's `days_from_civil`); the
@@ -69,8 +81,9 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 
 /// The end of the minute Codex names in "Try again at 6:49 AM." or "… or try again at
 /// Dec 27th, 2026 6:49 AM.", without the date when it is `now`'s
-/// (`format_retry_timestamp` in Codex's `protocol/src/error.rs`). Codex runs on this
-/// machine, so its time zone is the worker's. Only that form, at the end of the sentence.
+/// (`format_retry_timestamp` in Codex's `protocol/src/error.rs`). Read in the
+/// worker's time zone, which is Codex's unless one of them has a `TZ` of its own. Only that
+/// form, at the end of the sentence.
 pub(super) fn codex_ms(sentence: &str, now: SystemTime) -> Option<u64> {
     let (_, at) = sentence.trim_end().rsplit_once("ry again at ")?;
     let words: Vec<&str> = at.strip_suffix('.')?.split(' ').collect();
@@ -119,7 +132,7 @@ fn today(now: SystemTime) -> Option<(i32, i32, i32)> {
 /// A time in the machine's time zone. `minute` may be 60.
 #[cfg(unix)]
 fn local_ms((year, month, day): (i32, i32, i32), hour: i32, minute: i32) -> Option<u64> {
-    if !(1970..=9999).contains(&year) || !(1..=31).contains(&day) {
+    if !(1970..=9999).contains(&year) || !is_date(year.into(), month.into(), day.into()) {
         return None;
     }
     // SAFETY: `tm` is plain data, for which zeros are valid, and the pointer lives.
@@ -170,6 +183,9 @@ mod tests {
             "2026-10-06T18:00:00.Z",
             "2026-10-06T18:00Z",
             "2026-13-06T18:00:00Z",
+            "2026-02-29T18:00:00Z",
+            "2026-04-31T18:00:00Z",
+            "2026-10-06T18:00:00+99:99",
             "2026-10-06T25:00:00Z",
             "2026-10-06T18:00:00+2:00",
             "2026-10-06T18:00:00Zulu",
@@ -243,6 +259,7 @@ mod tests {
             "Try again at 6:49 AM or buy credits.",
             "Try again at Foo 27th, 2026 6:49 AM.",
             "Try again at Dec 0th, 2026 6:49 AM.",
+            "Try again at Feb 30th, 2027 6:49 AM.",
             "Try again at Dec 27th 2026 6:49 AM.",
             "Try again at Dec 27th, 6:49 AM.",
             "Try again at noon today.",
