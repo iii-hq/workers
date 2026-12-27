@@ -167,7 +167,7 @@ export function ThreadTopStatusLabel({
   return (
     <span
       data-status={status === 'ready' ? 'done' : status}
-      title={iconOnly ? topStatus.label : undefined}
+      title={iconOnly && !carriesOnAt ? topStatus.label : undefined}
       className={cn(
         'inline-flex items-center gap-1 font-medium',
         topStatus.className,
