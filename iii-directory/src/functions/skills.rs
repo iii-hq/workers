@@ -44,7 +44,7 @@ use crate::config::{SharedConfig, SkillsConfig};
 use crate::fs_source::{self, FsSkill, SkillFrontmatter};
 use crate::functions::error::{NextAction, SuggestEntry, invalid_input_message, not_found_message};
 use crate::kits::origin::{AgentSource, SourceKind};
-use crate::phrases::{self, PhrasesBy};
+use crate::phrases::{self, Phrases, PhrasesBy};
 
 /// Soft-cap on a single skill body (matches the historic state-backed
 /// limit the registry enforced).
@@ -147,8 +147,9 @@ pub(crate) struct SkillEntry {
     /// Who chose the phrases. Left out with them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) phrases_by: Option<PhrasesBy>,
-    /// Entries of the person's own list in `skill_phrases` that don't count,
-    /// and why. Left out when all do.
+    /// Entries of the skill's list, the person's in `skill_phrases` or else its
+    /// file's, that don't count, and why: 20 at most. Left out when all do, and
+    /// with `include_description: false`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) phrases_refused: Vec<phrases::Refused>,
 }
@@ -602,11 +603,14 @@ fn register_list_skills(
                 let mut out = list_skills_filtered(entries, &input);
                 for row in &mut out {
                     row.source = sources.remove(&row.on_disk_id);
-                    let in_file = std::mem::take(&mut row.phrases);
+                    let in_file = Phrases {
+                        phrases: std::mem::take(&mut row.phrases),
+                        refused: std::mem::take(&mut row.phrases_refused),
+                    };
                     if input.include_description != Some(false) {
-                        let found = phrases::of_skill(&row.id, in_file, &cfg.skill_phrases);
+                        let (found, by) = phrases::of_skill(&row.id, in_file, &cfg.skill_phrases);
                         row.phrases = found.phrases;
-                        row.phrases_by = found.by;
+                        row.phrases_by = by;
                         row.phrases_refused = found.refused;
                     }
                 }
@@ -1563,7 +1567,7 @@ pub(crate) fn skill_entry_from_fs(
     // to the same display id. Filtering already ran against the raw on-disk
     // id (see list_skills_filtered), so stripping here is display-only.
     let display = display_id(&fs.id, siblings);
-    let (title, kind, function_id, disable_model_invocation, description, phrases) =
+    let (title, kind, function_id, disable_model_invocation, description, triggers) =
         match fs_source::read_skill_with_frontmatter(&fs.abs_path) {
             Ok((fm, body)) => {
                 let title = resolve_title(&fm, &body, &display);
@@ -1589,7 +1593,14 @@ pub(crate) fn skill_entry_from_fs(
                     fm.triggers,
                 )
             }
-            Err(_) => (display.clone(), None, None, false, String::new(), vec![]),
+            Err(_) => (
+                display.clone(),
+                None,
+                None,
+                false,
+                String::new(),
+                Phrases::default(),
+            ),
         };
     SkillEntry {
         id: display,
@@ -1602,9 +1613,9 @@ pub(crate) fn skill_entry_from_fs(
         bytes,
         modified_at,
         source: None,
-        phrases,
+        phrases: triggers.phrases,
         phrases_by: None,
-        phrases_refused: Vec::new(),
+        phrases_refused: triggers.refused,
     }
 }
 

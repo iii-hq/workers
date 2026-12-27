@@ -23,13 +23,16 @@ use tokio::sync::OnceCell;
 use wiremock::MockServer;
 
 use iii_directory::{
-    config::SkillsConfig,
+    config::{SharedConfig, SkillsConfig},
     events::{self, ChangeSources},
     functions,
 };
 
 pub struct Shared {
     pub cfg: Arc<SkillsConfig>,
+    /// The live settings the registered functions read; `cfg` again before
+    /// each scenario.
+    pub live: SharedConfig,
     /// Kept so step defs can name the change functions the write paths
     /// call.
     #[allow(dead_code)]
@@ -107,6 +110,7 @@ pub async fn register_all(iii: &Arc<IIIClient>) -> Result<Arc<Shared>> {
 
     let shared = Arc::new(Shared {
         cfg,
+        live: cfg_handle,
         sources,
         skills_folder,
         mock_server,

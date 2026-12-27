@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import cases from '../../../tests/fixtures/skill_phrases.json'
 import { phraseRows, phrasesIn, problemsIn, savedPhrases, withPhrases } from './phrases-model'
 
 it('reads what is in a field', () => {
@@ -6,16 +7,13 @@ it('reads what is in a field', () => {
   expect(phrasesIn(' , ')).toEqual([])
 })
 
-// The same cases as in the worker's `phrases.rs`.
+// Prevents: a phrase taken here that the worker leaves out. Its tests read the same file.
 it('names what is no phrase, and the rule it breaks', () => {
-  expect(problemsIn(['babysit this PR', '見る', 'follow-up'])).toEqual([])
-  expect(problemsIn(['ab', 'c++', '…', 'a b c d e f g h i', 'x'.repeat(61), 'watch'])).toEqual([
-    '“ab” has fewer than 3 characters',
-    '“c++” must start and end with a letter or digit',
-    '“…” must start and end with a letter or digit',
-    '“a b c d e f g h i” has more than 8 words',
-    `“${'x'.repeat(61)}” has more than 60 characters`,
-  ])
+  expect(problemsIn(cases.phrases)).toEqual([])
+  expect(cases.refused.length).toBeGreaterThan(0)
+  for (const [phrase, problem] of cases.refused) {
+    expect(problemsIn([phrase, 'watch'])).toEqual([`“${phrase}” ${problem}`])
+  }
   const many = Array.from({ length: 21 }, (_, n) => `phrase ${n}`)
   expect(problemsIn(many)).toEqual(['A skill can have 20 phrases at most'])
   expect(problemsIn(many.slice(1))).toEqual([])

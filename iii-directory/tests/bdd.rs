@@ -34,6 +34,7 @@ async fn main() {
                     world.iii = Some(iii.clone());
                     if let Some(shared) = common::workers::shared() {
                         world.cfg = shared.cfg.clone();
+                        shared.live.store(shared.cfg.clone());
                         world.skills_folder = Some(shared.skills_folder.clone());
                         world.registry_url = Some(shared.mock_server.uri());
                         common::workers::reset_fs(&shared.skills_folder);
