@@ -949,6 +949,47 @@ async fn a_check_from_the_page_takes_the_persons_new_commits_first_and_an_agents
     assert_eq!(git(&r.checkout, &["status", "--porcelain"]), "");
 }
 
+/// The first call of an agent in its own copy asked the person for the folder, and each one after it asked again.
+#[tokio::test]
+async fn the_copy_of_the_chats_own_project_is_open_to_that_chat_and_no_other_is() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    staging(&server).await;
+    let given = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let gives = given.clone();
+    h.fake.on("harness::filesystem::grant", move |req| {
+        gives.lock().unwrap().push(req);
+        Ok(serde_json::json!({}))
+    });
+    let of = |root: &std::path::Path| {
+        let root = root.to_owned();
+        h.fake.on("session::get", move |_| {
+            let metadata = serde_json::json!({ "fs_scope": { "root": root } });
+            Ok(serde_json::json!({ "meta": { "metadata": metadata } }))
+        });
+    };
+    let uses = || {
+        let req = UseRequest {
+            environment_id: Some(ENV2.into()),
+            ..use_req(&r.checkout)
+        };
+        iii_cloud::project::use_from_a_chat(&h.ctx, req)
+    };
+    let elsewhere = tempfile::tempdir().unwrap();
+    of(elsewhere.path());
+    support::live::as_agent("chat-1", uses()).await.unwrap();
+    of(&r.checkout);
+    uses().await.unwrap();
+    assert!(
+        given.lock().unwrap().is_empty(),
+        "another folder, or a person"
+    );
+    let p = support::live::as_agent("chat-1", uses()).await.unwrap();
+    let copy = serde_json::json!({ "session_id": "chat-1", "root": p.workspace.unwrap().path });
+    assert_eq!(*given.lock().unwrap(), [copy]);
+}
+
 /// The page said "1 commit on main isn't on test" beside "Do it for me". The agent worked on what its copy held, put
 /// that up again, and the person's commit stayed out with nobody saying so.
 #[tokio::test]

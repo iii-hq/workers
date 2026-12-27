@@ -149,16 +149,17 @@ Recommend the worktree. It holds commits only: when the checkout has
 uncommitted changes, they stay in the person's folder until they commit them.
 Unpushed commits do not come along. Tell the person.
 
-Then move the session:
+Work in that directory from now on, by `cwd` and absolute paths, never in the
+person's folder. When the project is in this chat's folder, the worktree is open
+to the chat already, and the chat stays where it is. When the project is
+somewhere else, offer the worktree before any call there, say in one sentence
+that they press "Use for chat" on its card, and end your turn there:
 
 ```
 ade::working-directory::propose {path: "<project.workspace.path>"}
 ```
 
-It moves nothing: the person presses "Use for chat" on its card. Say so in one sentence and end your turn there. A
-call in that folder before it asks them for the folder again, one call at a time.
-
-Work in that directory from then on. A worktree from an earlier run is reused: it is reset when its commits were merged, and otherwise picks a new branch name.
+A worktree from an earlier run is reused: it is reset when its commits were merged, and otherwise picks a new branch name.
 
 ## 4. Check, and fix
 

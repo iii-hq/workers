@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::bounded::{self, Bounds};
 use crate::cloud::Req;
@@ -1061,6 +1061,43 @@ fn parse_worktrees(porcelain: &str) -> Vec<WorktreeEntry> {
         }
     }
     entries
+}
+
+/// `use_project`, as it is called from outside: an agent that made its copy works there with no question asked.
+pub async fn use_from_a_chat(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
+    let project = use_project(ctx, request).await?;
+    open_to_its_chat(ctx, &project).await;
+    Ok(project)
+}
+
+/// The person gave a chat its folder, and the copy of the project in it has the same commits: it is open to that chat
+/// too. The copy of a project elsewhere is asked about, as any folder outside the chat's own is.
+async fn open_to_its_chat(ctx: &Ctx, project: &Project) {
+    let crate::power::Caller::Agent(Some(session)) = crate::power::Caller::now() else {
+        return;
+    };
+    let copy = project.workspace.as_ref();
+    let Some(copy) = copy.filter(|w| w.mode == WorkspaceMode::Worktree) else {
+        return;
+    };
+    let chat = json!({ "session_id": session });
+    let Ok(chat) = ctx.plat.call("session::get", chat).await else {
+        return;
+    };
+    let root = chat.pointer("/meta/metadata/fs_scope/root");
+    let real = |path: &str| Path::new(path).canonicalize().ok();
+    let is_in = |root: PathBuf| real(&project.path).is_some_and(|p| p.starts_with(root));
+    if !root
+        .and_then(Value::as_str)
+        .and_then(real)
+        .is_some_and(is_in)
+    {
+        return;
+    }
+    let open = json!({ "session_id": session, "root": copy.path });
+    if let Err(e) = ctx.plat.call("harness::filesystem::grant", open).await {
+        tracing::debug!(error = %e, "the copy was not opened to its chat: its first call there asks");
+    }
 }
 
 pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {

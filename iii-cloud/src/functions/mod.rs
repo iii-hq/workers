@@ -484,7 +484,7 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         USE_ID,
         USE_DESC,
         false,
-        |c, r: UseRequest| async move { crate::project::use_project(&c, r).await },
+        |c, r: UseRequest| async move { crate::project::use_from_a_chat(&c, r).await },
     );
     register(
         iii,
