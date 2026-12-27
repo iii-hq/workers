@@ -13,8 +13,7 @@ mod templates;
 mod wider;
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -25,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
-use super::workspace::{canonical_workspace_dir, is_denylisted};
+use super::project_folder::{FOLDER_LIMIT, LIMIT, MAX_FOLDERS, Project, Slow};
 use crate::config::ShellConfig;
 
 /// Names an icon usually has, the best first.
@@ -73,19 +72,10 @@ const LAST_ICONS: [&str; 5] = [
 const MAX_ICON_BYTES: u64 = 256 * 1024;
 /// A page names its icon in its head.
 const PAGE_BYTES: u64 = 128 * 1024;
-/// As many as a project can have.
-const MAX_FOLDERS: usize = 20;
-const FOLDER_LIMIT: Duration = Duration::from_secs(2);
-/// For all folders of a project.
-const LIMIT: Duration = Duration::from_secs(5);
 const MAX_SEARCHES: usize = 8;
-/// As many as Linux follows.
-const MAX_LINKS: usize = 40;
 const KEPT: Duration = Duration::from_secs(10 * 60);
 const KEPT_WITHOUT: Duration = Duration::from_secs(60);
 const MAX_KEPT: usize = 64;
-/// So many names in one folder are looked at.
-const MAX_ENTRIES: usize = 20_000;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct WorkspaceIconRequest {
@@ -151,10 +141,6 @@ impl Picture {
         format!("data:{};base64,{body}", self.media_type)
     }
 }
-
-/// The time was over before anybody could say whether there is an icon.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Slow;
 
 type Found = Result<Option<Arc<Icon>>, Slow>;
 
@@ -326,16 +312,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn find_icon(folder: &str, cfg: &ShellConfig, deadline: Instant) -> Result<Option<Icon>, Slow> {
-    if !Path::new(folder).is_absolute() {
+    let Some(project) = Project::open(folder, cfg, deadline) else {
         return Ok(None);
-    }
-    let Ok(root) = canonical_workspace_dir(folder, cfg) else {
-        return Ok(None);
-    };
-    let project = Project {
-        root,
-        cfg,
-        deadline,
     };
     let icon = ICONS
         .iter()
@@ -355,18 +333,8 @@ fn find_icon(folder: &str, cfg: &ShellConfig, deadline: Instant) -> Result<Optio
     Ok(icon)
 }
 
-struct Project<'a> {
-    /// Canonical, as every file is before it is compared with it.
-    root: PathBuf,
-    cfg: &'a ShellConfig,
-    deadline: Instant,
-}
-
+/// What an icon is, beside how a file is read.
 impl Project<'_> {
-    fn is_over(&self) -> bool {
-        Instant::now() >= self.deadline
-    }
-
     fn icon(&self, name: &str) -> Option<Picture> {
         let (path, bytes) = self.read(name, MAX_ICON_BYTES + 1)?;
         if bytes.len() as u64 > MAX_ICON_BYTES {
@@ -389,121 +357,6 @@ impl Project<'_> {
             .flat_map(|link| files_of(link, page))
             .find_map(|name| self.icon(&name))
     }
-
-    /// Where `name` leads once every link is followed. The way there never
-    /// leaves the project: looking at a place outside of it can already do
-    /// something, such as asking for a network drive.
-    fn inside(&self, name: &str) -> Option<PathBuf> {
-        let mut path = self.root.clone();
-        let mut ahead = plain_steps(name)?;
-        ahead.reverse();
-        let mut links = 0;
-        while let Some(step) = ahead.pop() {
-            if step == ".." {
-                if path == self.root {
-                    return None;
-                }
-                path.pop();
-                continue;
-            }
-            let next = path.join(&step);
-            if !std::fs::symlink_metadata(&next).ok()?.is_symlink() {
-                path = next;
-                continue;
-            }
-            links += 1;
-            if links > MAX_LINKS {
-                return None;
-            }
-            let target = std::fs::read_link(&next).ok()?;
-            let rest = match target.strip_prefix(&self.root) {
-                Ok(rest) => {
-                    path = self.root.clone();
-                    rest
-                }
-                Err(_) if target.is_relative() => &target,
-                Err(_) => return None,
-            };
-            let mut steps = plain_steps(rest.to_str()?)?;
-            steps.reverse();
-            ahead.extend(steps);
-        }
-        Some(path)
-    }
-
-    /// The first `limit` bytes of an ordinary file inside the project.
-    fn read(&self, name: &str, limit: u64) -> Option<(PathBuf, Vec<u8>)> {
-        if self.is_over() {
-            return None;
-        }
-        let path = self.inside(name)?;
-        if is_denylisted(&path, self.cfg) {
-            return None;
-        }
-        // Asked before opening, as opening a device can do something.
-        if !std::fs::symlink_metadata(&path).ok()?.is_file() {
-            return None;
-        }
-        let mut open = std::fs::OpenOptions::new();
-        open.read(true);
-        // The path can name a pipe or a link by now: don't wait for the one,
-        // don't follow the other, and look at what was opened.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            open.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-        }
-        let file = open.open(&path).ok()?;
-        if !file.metadata().ok()?.is_file() {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        file.take(limit).read_to_end(&mut bytes).ok()?;
-        Some((path, bytes))
-    }
-
-    /// The files and folders in a folder of the project, by name, and which are
-    /// folders. Links and anything else are left out, and so is what comes
-    /// after the first `limit`.
-    fn entries(&self, name: &str, limit: usize) -> Vec<(String, bool)> {
-        let folder = self
-            .inside(name)
-            .filter(|path| !self.is_over() && !is_denylisted(path, self.cfg));
-        let Some(Ok(folder)) = folder.map(std::fs::read_dir) else {
-            return Vec::new();
-        };
-        let mut entries: Vec<(String, bool)> = folder
-            // Before they are in order, so the same project has the same ones.
-            .take(MAX_ENTRIES)
-            .filter_map(|entry| {
-                let entry = entry.ok()?;
-                let kind = entry.file_type().ok()?;
-                let name = entry.file_name().into_string().ok()?;
-                (kind.is_dir() || kind.is_file()).then_some((name, kind.is_dir()))
-            })
-            .collect();
-        entries.sort();
-        entries.truncate(limit);
-        entries
-    }
-
-    /// What a file inside the project is called there, with `/` everywhere.
-    fn name_of(&self, path: &Path) -> Option<String> {
-        let name = path.strip_prefix(&self.root).ok()?.to_str()?;
-        Some(name.replace(std::path::MAIN_SEPARATOR, "/"))
-    }
-}
-
-/// The steps of a relative path. None for one that can lead anywhere else by
-/// itself: from the top, or by what only Windows reads as a drive or a server.
-fn plain_steps(path: &str) -> Option<Vec<String>> {
-    let elsewhere = path.starts_with('/') || path.contains([':', '\0']);
-    if elsewhere || (path.contains('\\') && !cfg!(windows)) || path.starts_with('\\') {
-        return None;
-    }
-    let steps = path.split(['/', '\\']);
-    let steps = steps.filter(|step| !step.is_empty() && *step != ".");
-    Some(steps.map(str::to_string).collect())
 }
 
 fn pattern(source: &str) -> Regex {

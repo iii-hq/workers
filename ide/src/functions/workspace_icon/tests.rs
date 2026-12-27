@@ -1,4 +1,6 @@
+use super::super::project_folder::plain_steps;
 use super::*;
+use std::path::Path;
 use tempfile::{TempDir, tempdir};
 
 const SVG: &[u8] = b"<svg><path/></svg>";
