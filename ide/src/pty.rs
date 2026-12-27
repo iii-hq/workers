@@ -3,7 +3,6 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
-#[cfg(unix)]
 use std::time::Instant;
 
 use base64::Engine;
@@ -21,12 +20,14 @@ use uuid::Uuid;
 use crate::code::state::ResolverCell;
 
 mod output_buffer;
+mod output_flow;
 mod protocol;
 mod session;
 
 #[cfg(test)]
 use output_buffer::OutputFrame;
 use output_buffer::{MAX_OUTPUT_BUFFER_BYTES, OutputBuffer};
+use output_flow::{CONFIRM_TIMEOUT, OutputFlow};
 pub use protocol::{
     AdoptRequest, AttachRequest, AttachResponse, CloseRequest, CloseResponse, DetachRequest,
     DetachResponse, OpenRequest, OpenResponse, ResizeRequest, ResizeResponse, SessionSummary,
@@ -601,9 +602,11 @@ impl PtyManager {
         let sessions = self.sessions.clone();
         tokio::spawn(async move {
             let mut read_error = None;
+            let mut flow = OutputFlow::default();
             while let Some(chunk) = rx.recv().await {
                 match chunk {
                     Ok(data) => {
+                        let bytes = data.len();
                         let session = {
                             let sessions = sessions.read().await;
                             sessions.get(&session_id).cloned()
@@ -622,20 +625,26 @@ impl PtyManager {
                         if let Some((output_function_id, access_key)) =
                             output_target(&session).await
                         {
-                            let delivered = emit_output(
-                                &iii,
-                                &output_function_id,
-                                OutputEvent {
-                                    session_id: session_id.clone(),
-                                    sequence: Some(frame.sequence),
-                                    data: Some(frame.data),
-                                    eof: false,
-                                    exit_code: None,
-                                    signal: None,
-                                    error: None,
-                                },
-                            )
-                            .await;
+                            let event = OutputEvent {
+                                session_id: session_id.clone(),
+                                sequence: Some(frame.sequence),
+                                data: Some(frame.data),
+                                eof: false,
+                                exit_code: None,
+                                signal: None,
+                                error: None,
+                            };
+                            let delivered =
+                                if flow.waits(&output_function_id, bytes, Instant::now()) {
+                                    if !confirm_output(&iii, &output_function_id, event).await {
+                                        flow.unanswered(Instant::now());
+                                    }
+                                    // Whether the page is still there is not
+                                    // decided here: it may only be slow.
+                                    true
+                                } else {
+                                    emit_output(&iii, &output_function_id, event).await
+                                };
                             if !delivered {
                                 detach_failed_output(&session, &output_function_id, &access_key)
                                     .await;
@@ -1229,6 +1238,30 @@ fn release_session_permit(session: &PtySession) -> Result<(), String> {
         .map_err(|_| "terminal permit lock poisoned".to_string())?
         .take();
     Ok(())
+}
+
+/// Sends output and waits until the page has it, and so all that went before.
+/// False when no answer came in time, or the page is gone.
+async fn confirm_output(iii: &IIIClient, function_id: &str, event: OutputEvent) -> bool {
+    let payload = match serde_json::to_value(event) {
+        Ok(payload) => payload,
+        Err(error) => {
+            tracing::warn!(error = %error, "terminal output serialization failed");
+            return false;
+        }
+    };
+    let answer = iii
+        .call(CallRequest {
+            function_id: function_id.to_string(),
+            payload,
+            action: None,
+            timeout_ms: Some(CONFIRM_TIMEOUT.as_millis() as u64),
+        })
+        .await;
+    if let Err(error) = &answer {
+        tracing::debug!(error = %error, "no answer to terminal output");
+    }
+    answer.is_ok()
 }
 
 async fn emit_output(iii: &IIIClient, function_id: &str, event: OutputEvent) -> bool {
