@@ -83,9 +83,8 @@ export interface ConversationRowProps {
    * the dialog's name is all that is saved, through `onRename`.
    */
   onSaveDetails?: (draft: ConversationDetailsDraft) => Promise<void> | void
-  /** The engine's chat projects: the details' Project select and "Move to project…". */
+  /** The engine's chat projects: the details' Project select. */
   projects?: readonly ChatProject[]
-  /** Move the conversation to a project, or `none` ("No project"). */
   /** Ask which project it moves to. */
   onMoveToProject?: () => void
   /** Show "Let the agent keep it up to date" in the details. */

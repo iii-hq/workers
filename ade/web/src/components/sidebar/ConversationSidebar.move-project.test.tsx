@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatProject } from '@/lib/backend/projects'
+import { CHAT_LIST_ARRANGEMENT_KEY } from '@/lib/chat-list-arrangement'
 import { tellListFailure, useListFailure } from '@/lib/list-failure'
 import { currentUndo } from '@/lib/undo-offers'
 import type { Conversation } from '@/types/chat'
@@ -21,6 +22,7 @@ import {
   red,
   row,
   settle,
+  until,
   write,
 } from './groups/list-test-kit'
 
@@ -51,6 +53,8 @@ let host: HTMLElement
 let failure: string | null
 /** Moves are refused with this. */
 let refuses: unknown
+/** Moves wait for this. */
+let wait: Promise<void> | undefined
 
 function List({ available = true }: { available?: boolean }) {
   const [conversations, setConversations] = useState(engine.shown)
@@ -72,7 +76,7 @@ function List({ available = true }: { available?: boolean }) {
         engine.shown.map((c) => (c.id === id ? { ...c, projectId: to } : c)),
       )
     put(projectId)
-    await null
+    await wait
     if (refuses) {
       put(before)
       throw refuses
@@ -141,6 +145,7 @@ beforeEach(() => {
   engine.others = []
   engine.refuses = undefined
   refuses = undefined
+  wait = undefined
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
@@ -250,6 +255,69 @@ describe('a chat dragged to another project', () => {
     expect(currentUndo()).toBeNull()
   })
 
+  it('stays in its group when it was not moved', async () => {
+    refuses = new Error('no')
+    render()
+    await drag(row('r1'), header('mobile'))
+    await settle()
+    expect(failure).toBe('The chat was not moved: no')
+    expect(engine.calls).toEqual(['move r1 mobile'])
+    expect(currentUndo()).toBeNull()
+  })
+
+  it('stays in its group when it was taken back meanwhile', async () => {
+    let answer = () => {}
+    wait = new Promise((resolve) => {
+      answer = resolve
+    })
+    render()
+    await drag(row('r1'), header('mobile'))
+    await undo()
+    await act(async () => answer())
+    await settle()
+    expect(engine.calls).toEqual(['move r1 mobile', 'move r1 acme'])
+  })
+
+  it('goes to a project, but into no group, as a kept side chat', async () => {
+    render([
+      ...chats,
+      chat('side', {
+        projectId: 'acme',
+        updatedAt: 10,
+        sessionMetadata: { side_chat_of: 'gone', side_chat_keep: true },
+      }),
+    ])
+    await drag(row('side'), row('r1'))
+    expect(engine.calls).toEqual([])
+    await drag(row('side'), header('mobile'))
+    expect(engine.calls).toEqual(['move side mobile'])
+  })
+
+  it('is forgotten with the next press when nobody heard its end', async () => {
+    render()
+    await act(async () => {
+      for (const [type, el] of [
+        ['dragstart', row('a1')],
+        ['dragover', header('mobile')],
+      ] as const) {
+        const event = new Event(type, { bubbles: true, cancelable: true })
+        Object.assign(event, { dataTransfer: { setData: () => {} } })
+        el?.dispatchEvent(event)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+    })
+    await act(async () => {
+      header('mobile')?.dispatchEvent(
+        new Event('pointerdown', { bubbles: true }),
+      )
+    })
+    expect(document.querySelector('[data-drop-here]')).toBeNull()
+    await act(async () => {
+      header('mobile')?.dispatchEvent(new Event('drop', { bubbles: true }))
+    })
+    expect(engine.calls).toEqual([])
+  })
+
   it('stays where another device moved it since', async () => {
     render()
     await drag(row('a1'), header('mobile'))
@@ -291,6 +359,8 @@ describe('"Move to project…" in a chat’s menu', () => {
     await write(search(), 'phone')
     expect(offered()).toHaveLength(1)
     expect(offered()[0]).toContain('~/work/phone')
+    await write(search(), '/home/u/work/phone')
+    expect(offered()).toHaveLength(1)
     await write(search(), 'nothing like it')
     expect(offered()).toEqual([])
     expect(dialog()?.textContent).toContain('No matching projects.')
@@ -327,6 +397,38 @@ describe('"Move to project…" in a chat’s menu', () => {
     refuses = undefined
     await choose('Café')
     expect(where('a1')).toBe('cafe')
+  })
+
+  it.each([
+    ['the keyboard goes on from Undo, once the dialog is gone', 0, true],
+    ['a pointer moves no focus there', 1, false],
+  ])('%s', async (_, detail, onUndo) => {
+    let answer = () => {}
+    wait = new Promise((resolve) => {
+      answer = resolve
+    })
+    render()
+    await ask('a1')
+    search()?.focus()
+    await choose('Mobile', detail)
+    // Longer than Undo waits before it takes the focus.
+    await act(async () => void (await new Promise((r) => setTimeout(r, 40))))
+    expect(dialog()?.contains(document.activeElement)).toBe(true)
+    await act(async () => answer())
+    await until(() => !dialog())
+    await act(async () => void (await new Promise((r) => setTimeout(r, 80))))
+    expect(document.activeElement?.textContent === 'Undo').toBe(onUndo)
+  })
+
+  it('leaves out an archived project', async () => {
+    localStorage.setItem(
+      CHAT_LIST_ARRANGEMENT_KEY,
+      JSON.stringify({ archivedGroups: ['chat-project:mobile'] }),
+    )
+    render()
+    await ask('a1')
+    expect(offered().some((text) => text.includes('Mobile'))).toBe(false)
+    expect(offered().some((text) => text.includes('Café'))).toBe(true)
   })
 
   it('is not there for a sub-agent', async () => {

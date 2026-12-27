@@ -45,6 +45,7 @@ function placeAt({
  */
 export function useGroupDrag({
   groupOf,
+  mayJoin,
   projectOf,
   onEnter,
   join,
@@ -52,6 +53,8 @@ export function useGroupDrag({
   toProject,
 }: {
   groupOf: (id: string) => string | undefined
+  /** A side chat that was kept goes into no group. */
+  mayJoin: (id: string) => boolean
   projectOf: (id: string) => string
   /** It is over another place now: whatever else its own showed is off. */
   onEnter: () => void
@@ -66,6 +69,7 @@ export function useGroupDrag({
     from?: string
     /** The project it is in, or that it is in none. */
     project: string
+    mayJoin: boolean
   } | null>(null)
   const [over, setOver] = useState<string | null>(null)
   const reset = useCallback(() => {
@@ -77,9 +81,12 @@ export function useGroupDrag({
     if (!drag) return
     window.addEventListener('dragend', reset)
     window.addEventListener('drop', reset)
+    // Its row went while it was dragged: then nobody hears the end.
+    window.addEventListener('pointerdown', reset, true)
     return () => {
       window.removeEventListener('dragend', reset)
       window.removeEventListener('drop', reset)
+      window.removeEventListener('pointerdown', reset, true)
     }
   }, [drag, reset])
   return {
@@ -93,14 +100,20 @@ export function useGroupDrag({
       const group = groupOf(id)
       const project = projectPlace(projectOf(id))
       requestAnimationFrame(() =>
-        setDrag({ id, from: group && groupPlace(group), project }),
+        setDrag({
+          id,
+          from: group && groupPlace(group),
+          project,
+          mayJoin: mayJoin(id),
+        }),
       )
     },
     /** For the list, on the way down: a row may keep the event for itself. */
     track(event: DragEvent) {
       if (!drag) return
-      const place = placeAt(event)
-      if (place === undefined) return
+      const at = placeAt(event)
+      if (at === undefined) return
+      const place = at?.startsWith(GROUP) && !drag.mayJoin ? null : at
       const next =
         place && place !== drag.project
           ? place === drag.from

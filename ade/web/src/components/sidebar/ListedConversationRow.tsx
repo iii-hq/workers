@@ -38,8 +38,7 @@ interface ListedConversationRowProps {
       | 'discardDraft'
       | 'dropFiles'
       | 'snooze'
-      | 'group'
-      | 'drag',
+      | 'group',
       boolean
     >
   >
@@ -65,8 +64,10 @@ interface ListedConversationRowProps {
   woke: boolean
   /** Why it can't be snoozed. */
   snoozeHold: string | undefined
-  /** It can go into groups and out of them, and be dragged to a project. */
+  /** It can go into groups and out of them. */
   groupable: boolean
+  /** There is a group or a project to drag it to. */
+  draggable: boolean
   grouped: boolean
   /** The section it can be rearranged in. */
   reorderIn: string | undefined
@@ -90,6 +91,7 @@ export const ListedConversationRow = memo(function ListedConversationRow({
   asleep,
   snoozeHold,
   groupable,
+  draggable,
   grouped,
   reorderIn,
   dragging,
@@ -154,9 +156,7 @@ export const ListedConversationRow = memo(function ListedConversationRow({
           : undefined
       }
       onDragStart={
-        can.drag && groupable
-          ? (event) => actions.dragStart(id, event)
-          : undefined
+        draggable ? (event) => actions.dragStart(id, event) : undefined
       }
       reorder={
         reorderIn === undefined

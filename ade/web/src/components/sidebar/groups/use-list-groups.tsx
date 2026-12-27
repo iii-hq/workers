@@ -1,4 +1,5 @@
 import { type ReactNode, useMemo, useState } from 'react'
+import { isChildSession } from '@/lib/archive-calls'
 import type { ArchiveHold } from '@/lib/archive-hold'
 import { type ChatGroup, chatGroupsOf, groupErrorText } from '@/lib/chat-groups'
 import {
@@ -71,6 +72,10 @@ export function useListGroups({
 
   const drag = useGroupDrag({
     groupOf: (id) => groupOf(id)?.id,
+    mayJoin: (id) => {
+      const chat = held.find((c) => c.id === id)
+      return chat !== undefined && !isChildSession(chat)
+    },
     projectOf: projects.of,
     onEnter: onDragOver,
     join: (id, groupId) => {
@@ -84,14 +89,14 @@ export function useListGroups({
       })
     },
     leave: (id) => actions?.leave(id),
-    toProject: (id, to, grouped) => {
+    toProject: async (id, to, grouped) => {
       // One drop, so one undo.
-      const partOf = grouped ? `drop:${id}:${to}` : undefined
-      if (grouped) actions?.leave(id, false, partOf)
-      void projects.move(id, to, { partOf }).then(({ error }) => {
-        if (error !== undefined)
-          tellListFailure(`The chat was not moved: ${error}`)
-      })
+      const kind = grouped ? `drop:${id}:${to}` : undefined
+      const { error, undone } = await projects.move(id, to, kind)
+      if (error !== undefined)
+        tellListFailure(`The chat was not moved: ${error}`)
+      else if (kind && !undone)
+        actions?.leave(id, false, { kind, said: projects.said(to) })
     },
   })
 

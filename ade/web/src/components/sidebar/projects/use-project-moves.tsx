@@ -23,13 +23,17 @@ const projectOf = (
     : NO_PROJECT
 
 export interface ProjectMoves {
-  /** Move a chat, with an undo; `error` when that didn't work. */
+  /** Move a chat, with an undo; `error` when that didn't work, `undone` when
+   *  it was taken back before the engine answered. */
   move: (
     id: string,
     to: string,
-    how?: { keyboard?: boolean; partOf?: string },
-  ) => Promise<{ error?: string }>
+    /** The kind of the undo that takes something else back too. */
+    partOf?: string,
+  ) => Promise<{ error?: string; undone?: boolean }>
   of: (id: string) => string
+  /** What the undo says of one chat moved there. */
+  said: (to: string) => string
 }
 
 /**
@@ -40,11 +44,14 @@ export interface ProjectMoves {
 export function useProjectMoves({
   chats,
   projects = NONE,
+  archived,
   onMove,
 }: {
   /** Every chat this list knows, the archived ones too. */
   chats: readonly Conversation[]
   projects: readonly ChatProject[] | undefined
+  /** Whether a project is out of the way: a chat would be gone from sight. */
+  archived: (projectId: string) => boolean
   /** Absent on an engine without projects. */
   onMove: ((id: string, projectId: string) => Promise<void>) | undefined
 }): ProjectMoves & { ask: (id: string) => void; dialog: ReactNode } {
@@ -58,7 +65,10 @@ export function useProjectMoves({
     const of = (id: string) => projectOf(chatOf(id), latest.current.projects)
     const nameOf = (id: string) =>
       latest.current.projects.find((project) => project.id === id)?.name
-    const write = async (id: string, to: string) => {
+    const write = async (
+      id: string,
+      to: string,
+    ): Promise<{ error?: string }> => {
       try {
         await latest.current.onMove?.(id, to)
         return {}
@@ -66,20 +76,25 @@ export function useProjectMoves({
         return { error: describeProjectError(error, NEW).message }
       }
     }
+    const where = (to: string) => {
+      const name = nameOf(to)
+      return name ? `moved to “${name}”` : 'taken out of the project'
+    }
     return {
       of,
-      move: async (id, to, { keyboard, partOf } = {}) => {
+      said: (to) => `Chat ${where(to)}`,
+      move: async (id, to, partOf) => {
         const from = of(id)
         if (from === to) return {}
         tellListFailure(null)
-        const name = nameOf(to)
-        const where = name ? `moved to “${name}”` : 'taken out of the project'
+        const done = where(to)
+        let undone = false
         const takeBack = offerUndo({
           kind: partOf ?? `move-to-project:${to}`,
-          focus: keyboard,
           summary: (count) =>
-            count === 1 || partOf ? `Chat ${where}` : `${count} chats ${where}`,
+            count === 1 || partOf ? `Chat ${done}` : `${count} chats ${done}`,
           undo: () => {
+            undone = true
             const chat = chatOf(id)
             const now = of(id)
             // Gone, or back already.
@@ -102,7 +117,7 @@ export function useProjectMoves({
         })
         const result = await write(id, to)
         if (result.error !== undefined) takeBack()
-        return result
+        return { ...result, undone }
       },
     }
   }, [])
@@ -122,12 +137,12 @@ export function useProjectMoves({
         key={asked.key}
         open={asked.open}
         onClose={() => setAsked({ ...asked, open: false })}
-        projects={projects}
+        projects={projects.filter((project) => !archived(project.id))}
         from={projectOf(
           chats.find((chat) => chat.id === asked.chat),
           projects,
         )}
-        onMove={(to, keyboard) => moves.move(asked.chat, to, { keyboard })}
+        onMove={(to) => moves.move(asked.chat, to)}
       />
     ) : null,
   }

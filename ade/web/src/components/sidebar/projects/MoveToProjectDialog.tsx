@@ -40,7 +40,7 @@ export function MoveToProjectDialog({
   projects: readonly ChatProject[]
   /** Where the chat is now. */
   from: string
-  onMove: (to: string, keyboard: boolean) => Promise<{ error?: string }>
+  onMove: (to: string) => Promise<{ error?: string }>
 }) {
   const [search, setSearch] = useState('')
   const [busy, setBusy] = useState(false)
@@ -57,7 +57,8 @@ export function MoveToProjectDialog({
     const folder =
       query && !folded(project.name).includes(query)
         ? project.folders.find((path) =>
-            folded(tildePath(path)).includes(query),
+            // As it is shown, or as it is pasted.
+            [tildePath(path), path].some((p) => folded(p).includes(query)),
           )
         : project.folders[0]
     return !query || folder || folded(project.name).includes(query)
@@ -68,7 +69,7 @@ export function MoveToProjectDialog({
   const run = async (to: string, keyboard: boolean) => {
     setBusy(true)
     setError(null)
-    const { error: failed } = await onMove(to, keyboard)
+    const { error: failed } = await onMove(to)
     setBusy(false)
     if (failed !== undefined) return setError(failed)
     toUndo.current = keyboard

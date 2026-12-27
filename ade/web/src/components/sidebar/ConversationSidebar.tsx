@@ -49,6 +49,7 @@ import { approvalHolds, asleepChats, asleepRows } from '@/lib/chat-snooze'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import {
   ARCHIVED_GROUP_KEY,
+  CHAT_PROJECT_KEY_PREFIX,
   type ConversationGroup,
   type ConversationGrouping,
   capProjectRoots,
@@ -854,6 +855,7 @@ export function ConversationSidebar({
   const projectMoves = useProjectMoves({
     chats: held,
     projects: chatProjects,
+    archived: (id) => archivedGroups.has(CHAT_PROJECT_KEY_PREFIX + id),
     onMove: onMoveToProject,
   })
   const listGroups = useListGroups({
@@ -1365,7 +1367,8 @@ export function ConversationSidebar({
   const saveDetails = onSaveDetails !== undefined
   const moveToProject = onMoveToProject !== undefined && projectsMode
   // The list shows its projects, so there is one to drag a chat to.
-  const underProjects = sections.some(({ group }) => group.chatProject)
+  const toProjects =
+    moveToProject && sections.some(({ group }) => group.chatProject)
   const discardDraft = onDiscardDraft !== undefined
   const dropFiles = onDropFiles !== undefined
   const rowsCan = useMemo(
@@ -1376,19 +1379,8 @@ export function ConversationSidebar({
       dropFiles,
       snooze: canSnooze,
       group: canGroup,
-      drag: (hasGroups || (moveToProject && underProjects)) && !touch,
     }),
-    [
-      saveDetails,
-      moveToProject,
-      discardDraft,
-      dropFiles,
-      canSnooze,
-      canGroup,
-      hasGroups,
-      underProjects,
-      touch,
-    ],
+    [saveDetails, moveToProject, discardDraft, dropFiles, canSnooze, canGroup],
   )
 
   const renderRow = ({
@@ -1412,6 +1404,8 @@ export function ConversationSidebar({
       !startsFolded(group) &&
       group.roots.length > 1 &&
       (group.key === PINNED_GROUP_KEY || isProjectGroupKey(group.key))
+    // Neither put aside nor below another chat.
+    const inPlay = depth === 0 && !group.archived && group.shelf !== 'snoozed'
     return (
       <ListedConversationRow
         conversation={c}
@@ -1454,11 +1448,9 @@ export function ConversationSidebar({
                 ? 'Needs your approval first'
                 : undefined
         }
-        groupable={
-          depth === 0 &&
-          !group.archived &&
-          group.shelf !== 'snoozed' &&
-          !isChildSession(c)
+        groupable={inPlay && !isChildSession(c)}
+        draggable={
+          inPlay && !touch && (toProjects || (hasGroups && !isChildSession(c)))
         }
         grouped={c.chatGroup !== undefined}
         reorderIn={reorderable ? group.key : undefined}
