@@ -148,7 +148,7 @@ describe('Settings › Chat › Skills and servers', () => {
     )
     expect(toggle('skills:review')?.getAttribute('aria-checked')).toBe('false')
     expect(toggle('skills:review')?.getAttribute('aria-label')).toBe(
-      'review: on in every project',
+      'review, skill: on in every project',
     )
     expect(toggle('skills:release')?.getAttribute('aria-checked')).toBe('true')
     expect(item('servers:linear')?.textContent).toContain(
@@ -199,6 +199,62 @@ describe('Settings › Chat › Skills and servers', () => {
     await flush()
     expect(sets()).toEqual([{ patch: { tools: { skills: { old: null } } } }])
     expect(item('skills:old')).toBeNull()
+  })
+
+  it('shows no rows until the switches are read, and reads again when asked', async () => {
+    const get = 'harness::chat-settings::get'
+    seedChatSettingsForTests(null)
+    let fail = (_: Error) => {}
+    engine.answers[get] = () =>
+      new Promise((_, reject) => {
+        fail = reject
+      })
+    await open()
+    expect(dialog()?.textContent).toContain('Reading the switches…')
+    expect(document.querySelector('[data-tool-row]')).toBeNull()
+    await act(async () => fail(new Error('gone')))
+    await flush()
+    expect(dialog()?.textContent).toContain('The switches could not be read.')
+
+    engine.answers[get] = () => ({
+      settings: settings({ skills: { review: false } }),
+    })
+    const again = [...(dialog()?.querySelectorAll('button') ?? [])].find(
+      (b) => b.textContent === 'Try again',
+    )
+    act(() => again?.click())
+    await flush()
+    expect(engine.calls.filter(([fn]) => fn === get)).toHaveLength(2)
+    expect(toggle('skills:review')?.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('keeps a name switched on without its list, to switch it off again', async () => {
+    seedChatSettingsForTests(settings({ skills: { old: false } }))
+    engine.answers['directory::skills::list'] = () => {
+      throw { code: 'function_not_found', message: 'not found' }
+    }
+    engine.answers[SET] = () => ({ settings: settings() })
+    await open()
+    act(() => toggle('skills:old')?.click())
+    await flush()
+    expect(sets()).toEqual([{ patch: { tools: { skills: { old: null } } } }])
+    expect(toggle('skills:old')?.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('tells a skill from a server of the same name, and says when a change counts', async () => {
+    engine.answers['mcp-client::servers::list'] = () => ({
+      servers: [{ ...SERVERS[0], name: 'review' }],
+    })
+    await open()
+    expect(toggle('skills:review')?.getAttribute('aria-label')).toBe(
+      'review, skill: on in every project',
+    )
+    expect(toggle('servers:review')?.getAttribute('aria-label')).toBe(
+      'review, MCP server: on in every project',
+    )
+    expect(dialog()?.textContent).toContain(
+      "A change counts from a chat's next answer on.",
+    )
   })
 
   it('says that a worker is missing, and reads again when asked', async () => {

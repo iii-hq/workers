@@ -17,6 +17,12 @@ export type ToolsPatch = Partial<
   Record<ToolKind, Record<string, boolean | null>>
 >
 
+/** One of a kind, as a control's label says it. */
+export const KIND_WORDS: Record<ToolKind, string> = {
+  skills: 'skill',
+  servers: 'MCP server',
+}
+
 /** Names count without regard to case. */
 export function toolKey(name: string): string {
   return name.trim().toLowerCase()
@@ -147,12 +153,13 @@ function serverRow(server: McpServerEntry): ToolRow {
 /**
  * One row per name of `kind`. A name in `switched` that isn't in the list
  * gets a row too, so its switch can be taken away. `listed` is null while
- * the list isn't read.
+ * the list isn't read: the names in `kept` have a row then, switch or not.
  */
 export function toolRows(
   kind: ToolKind,
   listed: readonly (SkillEntry | McpServerEntry)[] | null,
   switched: ToolSwitches,
+  kept: readonly string[] = [],
 ): ToolRow[] {
   const rows: ToolRow[] = []
   if (kind === 'servers') {
@@ -171,16 +178,18 @@ export function toolRows(
     rows.push(...groups.map(skillRow))
   }
   const known = new Set(rows.map((row) => row.key))
-  const left = Object.keys(switched[kind])
-    .filter((name) => !known.has(`${kind}:${toolKey(name)}`))
-    .map((name) => ({
-      key: `${kind}:${toolKey(name)}`,
-      kind,
-      name,
-      description: '',
-      places: [],
-      installed: listed ? false : null,
-    }))
+  const left: ToolRow[] = []
+  for (const name of [
+    ...Object.keys(switched[kind]),
+    ...(listed ? [] : kept),
+  ]) {
+    const key = `${kind}:${toolKey(name)}`
+    if (known.has(key)) continue
+    known.add(key)
+    const installed = listed ? false : null
+    left.push({ key, kind, name, description: '', places: [], installed })
+  }
+  left.sort((a, b) => a.name.localeCompare(b.name))
   return [...left, ...rows]
 }
 

@@ -35,16 +35,18 @@ import {
 
 interface State {
   settings: ChatSettings | null
+  /** They were never read, and the last try failed. */
+  failed: boolean
 }
 
 const WATCH_FN = 'ade::chat-settings-watch'
-let state: State = { settings: null }
+let state: State = { settings: null, failed: false }
 let active = false
 let off: (() => void)[] = []
 const listeners = new Set<() => void>()
 
-function set(settings: ChatSettings | null): void {
-  state = { settings }
+function set(settings: ChatSettings | null, failed = false): void {
+  state = { settings, failed }
   for (const listener of listeners) listener()
 }
 
@@ -52,8 +54,14 @@ async function read(): Promise<void> {
   try {
     set(await getChatSettings())
   } catch {
-    // keep the last answer
+    // Keep the last answer; without one, say so.
+    if (active && !state.settings) set(null, true)
   }
+}
+
+function retry(): void {
+  if (!state.settings) set(null)
+  void read()
 }
 
 function start(): void {
@@ -162,6 +170,9 @@ export interface ChatSettingsApi {
    * (off), never shown as what applies.
    */
   loaded: boolean
+  /** The settings were never read, and the last try failed: `retry` reads again. */
+  failed: boolean
+  retry: () => void
   /** Agents write descriptions (`descriptions.agent_writes`, default true). */
   agentWrites: boolean
   setAgentWrites: (on: boolean) => Promise<void>
@@ -208,6 +219,8 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       available,
       settings: current.settings,
       loaded: current.settings !== null,
+      failed: current.failed,
+      retry,
       agentWrites: current.settings?.descriptions.agent_writes ?? true,
       setAgentWrites: async (on: boolean) => {
         const before = current.settings

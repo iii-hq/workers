@@ -40,6 +40,7 @@ const NOTES: Record<ToolKind, Record<ToolListState, string>> = {
 export function ToolSwitchList({
   kinds,
   switched,
+  kept,
   control,
   controlLabel,
   error,
@@ -47,6 +48,8 @@ export function ToolSwitchList({
   kinds: readonly ToolKind[]
   /** The switches this table edits: their names show even when not installed. */
   switched: ToolSwitches
+  /** Names that keep their row while their list can't be read. */
+  kept: Record<ToolKind, readonly string[]>
   control: (row: ToolRow) => ReactNode
   /** What the control says, above the column. */
   controlLabel: string
@@ -57,10 +60,15 @@ export function ToolSwitchList({
   const [query, setQuery] = useState('')
   const rows = useMemo(
     () => ({
-      skills: toolRows('skills', catalog.skills.rows, switched),
-      servers: toolRows('servers', catalog.servers.rows, switched),
+      skills: toolRows('skills', catalog.skills.rows, switched, kept.skills),
+      servers: toolRows(
+        'servers',
+        catalog.servers.rows,
+        switched,
+        kept.servers,
+      ),
     }),
-    [catalog.skills.rows, catalog.servers.rows, switched],
+    [catalog.skills.rows, catalog.servers.rows, switched, kept],
   )
   return (
     <div className="flex min-w-0 flex-col gap-3">
