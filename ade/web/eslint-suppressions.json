@@ -93,9 +93,6 @@
   "src/components/chat/ContextUsage.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 2
-    },
-    "shadcn/no-restyle": {
-      "count": 16
     }
   },
   "src/components/chat/ConversationSkeleton.tsx": {
