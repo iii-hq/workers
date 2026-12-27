@@ -249,13 +249,8 @@ fn with_parent(entry: &SessionEntry, parent_id: Option<String>) -> SessionEntry 
 }
 
 /// Encode a session id into a safe filename stem: `[A-Za-z0-9._-]`
-/// pass through, everything else becomes `%XX` (uppercase hex). The ids `.`
-/// and `..` are encoded whole: as a folder's name they are another folder,
-/// and deleting a session removes its folder.
+/// pass through, everything else becomes `%XX` (uppercase hex).
 pub fn encode_session_id(id: &str) -> String {
-    if matches!(id, "." | "..") {
-        return id.replace('.', "%2E");
-    }
     let mut out = String::with_capacity(id.len());
     for byte in id.bytes() {
         match byte {
@@ -264,6 +259,16 @@ pub fn encode_session_id(id: &str) -> String {
         }
     }
     out
+}
+
+/// The name of a folder of a session's own: [`encode_session_id`], but `.`
+/// and `..`, which as a folder are another one, are encoded whole. Deleting
+/// the session removes the folder.
+fn session_folder(id: &str) -> String {
+    match id {
+        "." | ".." => id.replace('.', "%2E"),
+        _ => encode_session_id(id),
+    }
 }
 
 /// Inverse of [`encode_session_id`]. `None` for malformed escapes.
@@ -1323,7 +1328,7 @@ impl FsStore {
     fn attachments_dir(&self, session_id: &str) -> PathBuf {
         self.dir
             .join("attachments")
-            .join(encode_session_id(session_id))
+            .join(session_folder(session_id))
     }
 
     /// `(metadata, bytes)` paths of one attachment. Ids are store-generated,
@@ -1932,10 +1937,15 @@ mod tests {
 
         // Safe ids pass through unchanged.
         assert_eq!(encode_session_id("s_abc-123.x"), "s_abc-123.x");
-        // The two names that are another folder do not.
-        for (id, encoded) in [(".", "%2E"), ("..", "%2E%2E"), ("...", "...")] {
-            assert_eq!(encode_session_id(id), encoded);
-            assert_eq!(decode_session_id(encoded).as_deref(), Some(id));
+        // A folder's name too, but for the two that are another folder.
+        for (id, folder) in [
+            (".", "%2E"),
+            ("..", "%2E%2E"),
+            ("...", "..."),
+            ("s_1", "s_1"),
+        ] {
+            assert_eq!(session_folder(id), folder);
+            assert_eq!(decode_session_id(folder).as_deref(), Some(id));
         }
         // Malformed escapes are rejected, not mangled.
         assert_eq!(decode_session_id("%ZZ"), None);
@@ -1950,6 +1960,11 @@ mod tests {
             store.put_meta(&meta(id, "t")).await.unwrap();
             let file = attachment(id, "a_1", "notes.txt", id.as_bytes());
             store.put_attachment(&file, id.as_bytes()).await.unwrap();
+        }
+
+        // Their transcripts are where they always were.
+        for log in ["..jsonl", "...jsonl"] {
+            assert!(dir.path().join(log).is_file(), "{log}");
         }
 
         for id in [".", ".."] {
