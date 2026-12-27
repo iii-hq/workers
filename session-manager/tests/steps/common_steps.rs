@@ -61,6 +61,12 @@ async fn call_with(world: &mut SessionWorld, function: String, step: &Step) {
     world.call_pure(&function, payload).await;
 }
 
+#[when(regex = r#"^an agent calls "([^"]+)" with:$"#)]
+async fn agent_calls_with(world: &mut SessionWorld, function: String, step: &Step) {
+    let payload = docstring_payload(world, step);
+    world.call_as_agent(&function, payload).await;
+}
+
 #[given(regex = r#"^I call "([^"]+)" with "\{\}"$"#)]
 #[when(regex = r#"^I call "([^"]+)" with "\{\}"$"#)]
 async fn call_empty(world: &mut SessionWorld, function: String) {

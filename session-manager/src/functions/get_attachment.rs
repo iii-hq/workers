@@ -28,5 +28,11 @@ pub async fn handle(
     deps: &Deps,
     req: GetAttachmentRequest,
 ) -> Result<Option<GetAttachmentResponse>, SessionError> {
+    if deps
+        .withholds(&req.attachment_id, Some(&req.session_id))
+        .await?
+    {
+        return Ok(None);
+    }
     deps.service.get_attachment(req).await
 }

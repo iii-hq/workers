@@ -48,6 +48,7 @@ pub mod manifest;
 pub mod memory;
 pub mod observed;
 pub mod pagination;
+pub mod reader;
 pub mod reading;
 pub mod resync;
 pub mod runtime;

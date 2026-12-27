@@ -30,5 +30,8 @@ pub struct UnarchiveResponse {
 pub async fn handle(deps: &Deps, req: UnarchiveRequest) -> Result<UnarchiveResponse, SessionError> {
     let ((meta, changed), events) = deps.service.unarchive(&req.session_id).await?;
     deps.sink.publish_all(&events).await;
-    Ok(UnarchiveResponse { meta, changed })
+    Ok(UnarchiveResponse {
+        meta: deps.told(meta),
+        changed,
+    })
 }

@@ -104,6 +104,14 @@ pub struct ListResponse {
 }
 
 pub async fn handle(deps: &Deps, req: ListRequest) -> Result<ListResponse, SessionError> {
-    let (resp, _) = deps.service.list(req).await?;
+    let (mut resp, _) = deps.service.list(req).await?;
+    resp.sessions = resp
+        .sessions
+        .into_iter()
+        .map(|ListedSession { meta, size }| ListedSession {
+            meta: deps.told(meta),
+            size,
+        })
+        .collect();
     Ok(resp)
 }

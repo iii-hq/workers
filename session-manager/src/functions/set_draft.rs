@@ -7,12 +7,16 @@
 //! spam `session::on-meta-updated` observers. The draft reads back on the
 //! `SessionMeta` returned by `session::get` / `session::list` (`draft`,
 //! `draft_attachments`); it is never touched by `session::set-meta`.
+//!
+//! An agent's call is refused: it would replace what a person has typed, and
+//! a file that is no longer parked is not known to be a draft.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Deps;
 use crate::error::SessionError;
+use crate::reader::Reader;
 use crate::types::AttachmentMeta;
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -37,6 +41,11 @@ pub struct SetDraftResponse {
 }
 
 pub async fn handle(deps: &Deps, req: SetDraftRequest) -> Result<SetDraftResponse, SessionError> {
+    if deps.reader == Reader::Agent {
+        return Err(SessionError::InvalidRequest(
+            "a draft is the person's: an agent cannot set it".into(),
+        ));
+    }
     let (resp, _) = deps.service.set_draft(req).await?;
     Ok(resp)
 }

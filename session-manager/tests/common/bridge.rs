@@ -17,6 +17,7 @@ use session_manager::events::{
     BridgeRelay, Emitter, EventSink, RemotePublisher, attach_bridge_relay,
 };
 use session_manager::functions::Deps;
+use session_manager::reader::Reader;
 use session_manager::service::SessionService;
 use session_manager::store::{BridgeStore, SessionStore};
 
@@ -62,7 +63,11 @@ pub async fn build_bridge_stack(engine: &Arc<IIIClient>) -> BridgeStack {
     }
 
     BridgeStack {
-        deps: Arc::new(Deps { service, sink }),
+        deps: Arc::new(Deps {
+            service,
+            sink,
+            reader: Reader::Anybody,
+        }),
         recorder,
         relay,
     }

@@ -163,6 +163,70 @@ Feature: engine roundtrip — every function over the bus, persisted as JSONL
     Then the engine response field "messages" has length 1
     And the engine response field "messages.0.message.content.0.text" is "shared past"
 
+  # Prevents: the mark on an agent's call not reaching the handler, so that
+  # everybody reads the draft.
+  Scenario: the mark on a call decides who reads the draft
+    Given the iii engine is reachable
+    When over the engine I call "session::create" with:
+      """
+      { "title": "a draft" }
+      """
+    Then the engine call succeeds
+    And over the engine I alias the response field "session_id" as "S1"
+    When over the engine I call "session::set-draft" with:
+      """
+      { "session_id": "${S1}", "draft": "half-typed thought" }
+      """
+    Then the engine call succeeds
+    When over the engine an agent calls "session::get" with:
+      """
+      { "session_id": "${S1}" }
+      """
+    Then the engine response field "meta.session_id" is "${S1}"
+    And the engine response has no field "meta.draft"
+    When over the engine an agent calls "session::store::get-meta" with:
+      """
+      { "session_id": "${S1}" }
+      """
+    Then the engine call fails with code "session/invalid_request"
+    When over the engine I call "session::store::get-meta" with:
+      """
+      { "session_id": "${S1}" }
+      """
+    Then the engine response field "draft" is "half-typed thought"
+
+  # Prevents: the name of a worker that calls what an agent names not
+  # reaching the handler, so that an agent reads the draft through it.
+  Scenario: the calling worker's name decides who reads the draft
+    Given the iii engine is reachable
+    When over the engine I call "session::create" with:
+      """
+      { "title": "a draft" }
+      """
+    Then the engine call succeeds
+    And over the engine I alias the response field "session_id" as "S1"
+    When over the engine I call "session::set-draft" with:
+      """
+      { "session_id": "${S1}", "draft": "half-typed thought" }
+      """
+    Then the engine call succeeds
+    When over the engine the worker "code-runner" calls "session::get" with:
+      """
+      { "session_id": "${S1}" }
+      """
+    Then the engine response field "meta.session_id" is "${S1}"
+    And the engine response has no field "meta.draft"
+    When over the engine the worker "code-runner" calls "session::set-draft" with:
+      """
+      { "session_id": "${S1}", "draft": "an agent's words" }
+      """
+    Then the engine call fails with code "session/invalid_request"
+    When over the engine the worker "an-app" calls "session::get" with:
+      """
+      { "session_id": "${S1}" }
+      """
+    Then the engine response field "meta.draft" is "half-typed thought"
+
   # Prevents: error codes losing their stable shape across the bus
   # (callers branch on the session/* prefix programmatically).
   Scenario: bus errors carry the stable session/* codes

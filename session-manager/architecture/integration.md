@@ -420,7 +420,8 @@ The composer's unsent chips ride on the draft: `session::set-draft` takes
 unknown id = `session/invalid_request`) and the resolved metadata reads back
 as `SessionMeta.draft_attachments`, so a reload rebuilds the chips and
 fetches the bytes with `session::get-attachment`. Forks never inherit the
-draft or its attachments.
+draft or its attachments. A call made for an agent is told of neither: see "A
+draft stays a draft" in the README.
 
 Images are the one kind of attachment that also travels inline: the model
 needs an `image` block, so the writer sends one AND stores the original with

@@ -164,3 +164,37 @@ fn no_orphan_schema_goldens() {
         );
     }
 }
+
+/// Every answer that holds a session's record. A new one belongs here once
+/// its handler passes the record through `Deps::told`, which leaves the draft
+/// out for an agent. A session just made has none, and the store protocol
+/// carries the records between instances.
+#[test]
+fn the_answers_that_can_hold_a_draft_are_known() {
+    let holding: Vec<&str> = catalog()
+        .iter()
+        .filter(|spec| {
+            let schema = serde_json::to_string(&spec.response_schema).unwrap();
+            schema.contains("draft_attachments")
+        })
+        .map(|spec| spec.function_id)
+        .collect();
+    assert_eq!(
+        holding,
+        [
+            "session::store::get-meta",
+            "session::store::list-metas",
+            "session::store::commit-append",
+            "session::create",
+            "session::ensure",
+            "session::get",
+            "session::list",
+            "session::set-meta",
+            "session::patch-meta",
+            "session::archive",
+            "session::unarchive",
+            "session::set-harness",
+            "session::fork",
+        ]
+    );
+}
