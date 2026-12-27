@@ -98,11 +98,11 @@ fn gh_bin_prefers_the_configured_path() {
     assert_eq!(c.gh_bin(), "/opt/homebrew/bin/gh");
 }
 
-/// 32 curated functions + exec + api + info + 8 watching operations + 6 writes and 10 reads of the native UI + a branch and a commit. The exact ids and order are pinned in
+/// 32 curated functions + exec + api + info + 8 watching operations + 6 writes and 10 reads of the native UI + a branch and a commit + 2 for the pages of items. The exact ids and order are pinned in
 /// tests/schemas.rs; this is the cheap headcount.
 #[test]
 fn catalog_covers_the_full_surface() {
-    assert_eq!(catalog().len(), 62);
+    assert_eq!(catalog().len(), 64);
 }
 
 /// Every deny goes into the policy of each chat too, and one that denies an
@@ -116,6 +116,7 @@ fn no_rule_keeps_agents_from_observing_an_event() {
         for event in [
             "github::on-called",
             "github::on-notification",
+            "github::items::on-change",
             "github::pr::on-event",
             "github::issue::on-event",
         ] {

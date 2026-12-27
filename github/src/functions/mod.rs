@@ -27,6 +27,7 @@ use crate::config::Config;
 use crate::configuration::ConfigCell;
 use crate::events::{self, CalledEmitter};
 use crate::gh::{self, GhError, GhOutcome};
+use crate::items::format::Kind;
 use crate::titles;
 
 /// Exit codes that mean "the gh operation succeeded" for most commands.
@@ -215,7 +216,7 @@ fn register_text<Req>(
                         .await
                         .map_err(Error::from)?;
                     // Even a failed one may have written something.
-                    crate::reads::forget();
+                    crate::items::wrote(&args, &out.stdout);
                     let out = expect_ok(id, out, OK)?;
                     Ok::<_, Error>(TextResponse::of(&out))
                 })
@@ -330,7 +331,7 @@ fn register_merge(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
                         let out = gh::run(&cfg, &pr::merge_args(&req), None, None)
                             .await
                             .map_err(Error::from)?;
-                        crate::reads::forget();
+                        crate::items::wrote(&args, &out.stdout);
                         let out = expect_ok(pr::MERGE_ID, out, OK)?;
                         Ok::<_, Error>(TextResponse::of(&out))
                     },
@@ -377,7 +378,7 @@ fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
                         } else {
                             writes::review(&cfg, &req).await.map(TextResponse::printed)
                         };
-                        crate::reads::forget();
+                        crate::items::wrote(&args, "");
                         output
                     },
                 )
@@ -428,14 +429,23 @@ fn register_viewed(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
     );
 }
 
+/// What others hear of a write.
+struct About {
+    /// In the feed of `github::on-called`.
+    summary: String,
+    repo: String,
+    /// The items it changes, for the pages that show them. Empty for a branch
+    /// or a commit.
+    items: Vec<(Kind, u64)>,
+}
+
 /// A write that is more than one gh run: its answer has a shape of its own.
-/// `about` is what `github::on-called` hears of the call, with the repository.
 fn register_write<Req, Resp, F, Fut>(
     iii: &IIIClient,
     cell: &ConfigCell,
     emitter: &CalledEmitter,
     (id, desc): (&'static str, &'static str),
-    about: fn(&Req) -> (String, String),
+    about: fn(&Req) -> About,
     write: F,
 ) where
     Req: serde::de::DeserializeOwned + JsonSchema + Send + 'static,
@@ -451,12 +461,17 @@ fn register_write<Req, Resp, F, Fut>(
             let cell = cell.clone();
             let emitter = emitter.clone();
             async move {
-                let (args_summary, repo) = about(&req);
-                events::run_and_emit(&emitter, id, args_summary, Some(repo), true, async move {
+                let About {
+                    summary,
+                    repo,
+                    items,
+                } = about(&req);
+                let place = repo.clone();
+                events::run_and_emit(&emitter, id, summary, Some(repo), true, async move {
                     let cfg = cell.read().await.clone();
                     let done = write(cfg, req).await;
                     // Even a failed one may have written something.
-                    crate::reads::forget();
+                    crate::items::wrote_in(&place, items);
                     done
                 })
                 .await
@@ -762,7 +777,11 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         cell,
         emitter,
         (commits::BRANCH_ID, commits::BRANCH_DESC),
-        |r: &commits::BranchRequest| (r.about(), r.repo.as_str().into()),
+        |r: &commits::BranchRequest| About {
+            summary: r.about(),
+            repo: r.repo.as_str().into(),
+            items: Vec::new(),
+        },
         |cfg, r| async move { commits::branch(&cfg, &r).await },
     );
     register_write(
@@ -770,7 +789,11 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         cell,
         emitter,
         (commits::COMMIT_ID, commits::COMMIT_DESC),
-        |r: &commits::CommitRequest| (r.about(), r.repo.as_str().into()),
+        |r: &commits::CommitRequest| About {
+            summary: r.about(),
+            repo: r.repo.as_str().into(),
+            items: Vec::new(),
+        },
         |cfg, r| async move { commits::commit(&cfg, &r).await },
     );
     register_write(
@@ -778,7 +801,11 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         cell,
         emitter,
         (writes::READY_ID, writes::READY_DESC),
-        |r: &writes::ReadyRequest| (r.about(), r.repo.as_str().into()),
+        |r: &writes::ReadyRequest| About {
+            summary: r.about(),
+            repo: r.repo.as_str().into(),
+            items: vec![(Kind::PullRequest, r.number)],
+        },
         |cfg, r| async move { writes::ready(&cfg, &r).await },
     );
 }
@@ -968,6 +995,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<writes::ReadyRequest, writes::ReadyResponse>(writes::READY_ID, writes::READY_DESC),
     ];
     all.extend(crate::reads::catalog());
+    all.extend(crate::items::catalog());
     all
 }
 

@@ -1,0 +1,56 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OnChangeArgs",
+  "description": "Which changes an observer hears of; without a field, all.",
+  "type": "object",
+  "properties": {
+    "kinds": {
+      "description": "Only pull requests, or only issues.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/definitions/Kind"
+      }
+    },
+    "places": {
+      "description": "Only these repositories.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/definitions/At"
+      }
+    }
+  },
+  "definitions": {
+    "At": {
+      "description": "A repository.",
+      "type": "object",
+      "required": [
+        "host",
+        "scope"
+      ],
+      "properties": {
+        "host": {
+          "description": "Such as `github.com`.",
+          "type": "string"
+        },
+        "scope": {
+          "description": "`owner/name`.",
+          "type": "string"
+        }
+      }
+    },
+    "Kind": {
+      "description": "What an item is.",
+      "type": "string",
+      "enum": [
+        "pull_request",
+        "issue"
+      ]
+    }
+  }
+}

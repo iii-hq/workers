@@ -103,6 +103,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "github::pr::artifacts",
             "github::pr::artifact",
             "github::pr::artifact-media",
+            "github::items::sources",
+            "github::items::list",
         ]
     );
 }

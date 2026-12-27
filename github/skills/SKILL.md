@@ -89,6 +89,9 @@ an address: another host is refused unless a person listed it in
   conversation, checks and what the login may do: `github::item`.
 - See what a repository has open and what goes out next:
   `github::repo::overview`.
+- List pull requests or issues over several repositories with filters and pages:
+  `github::items::list`. Read `problems`, `late` and `unsupported` before saying
+  that there is nothing.
 - Read why a run failed without downloading its log: `github::run::failed-log`.
 - Read the reports attached to a pull request: `github::pr::artifacts`, then
   `github::pr::artifact`.
@@ -207,6 +210,10 @@ iii.observe(
    that answer. After a few rounds with another bot, stop and ask the person.
 5. Observe again at the end of each turn: what happened meanwhile was held and
    comes then. It can include what you did yourself during the turn.
+
+To keep a list or a page current, observe `github::items::on-change` with the
+`places` and `kinds` it shows, and read again what its `items` name. It is no
+way to wait for an answer or for a check: use a watch.
 
 ## Actionable PR notifications (`agent_actionable`)
 

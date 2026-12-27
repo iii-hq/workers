@@ -77,7 +77,7 @@ struct Observer {
 /// An invocation forwarded to a host, until it answers.
 struct Pending {
     /// Where the answer goes; `None` for an activation, which the engine
-    /// makes itself.
+    /// makes itself, and for a call that wants none.
     caller: Option<Sender>,
     /// The function called and its input, for the observers its host
     /// reports matched.
@@ -480,16 +480,20 @@ fn forward(state: &State, mut frame: Value, function: Key, caller: &Sender, host
     if let Some(data) = frame["data"].as_object_mut() {
         data.insert("_caller_worker_id".into(), json!("test-worker"));
     }
-    if let Some(invocation_id) = frame["invocation_id"].as_str() {
-        state.pending.lock().unwrap().insert(
-            invocation_id.to_owned(),
-            Pending {
-                caller: Some(caller.clone()),
-                function,
-                input: frame["data"].clone(),
-            },
-        );
+    // Nobody waits for the answer of a call without an id. Its observers hear
+    // of it all the same, once its host has answered.
+    let waits = frame["invocation_id"].is_string();
+    if !waits {
+        frame["invocation_id"] = json!(uuid::Uuid::new_v4().to_string());
     }
+    state.pending.lock().unwrap().insert(
+        frame["invocation_id"].as_str().unwrap().to_owned(),
+        Pending {
+            caller: waits.then(|| caller.clone()),
+            function,
+            input: frame["data"].clone(),
+        },
+    );
     state.dispatched.lock().unwrap().push(frame.clone());
     let _ = host.send(frame);
 }

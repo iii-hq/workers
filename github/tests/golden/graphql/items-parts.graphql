@@ -1,0 +1,23 @@
+query($ids: [ID!]!) {
+  rateLimit { limit remaining resetAt }
+  nodes(ids: $ids) { id ...PullParts }
+}
+fragment PullParts on PullRequest {
+  additions deletions changedFiles
+  assignees(first: 10) { nodes { ...Somebody } }
+  labels(first: 20) { totalCount nodes { name color } }
+  said: comments { totalCount }
+  reviewRequests(first: 10) { totalCount nodes { requestedReviewer { __typename ... on User { login } } } }
+  latestOpinionatedReviews(first: 10) { totalCount nodes { state } }
+  commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) {
+    totalCount
+    checkRunCountsByState { state count }
+    statusContextCountsByState { state count }
+    nodes {
+      __typename
+      ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { event workflow { name } } } }
+      ... on StatusContext { context state createdAt }
+    }
+  } } } } }
+}
+fragment Somebody on Actor { __typename login avatarUrl ... on User { name } }

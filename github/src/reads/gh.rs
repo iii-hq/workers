@@ -18,7 +18,7 @@ use crate::repo;
 const READ_BYTES: usize = 24 * 1024 * 1024;
 
 /// The parts of a repository that a read was asked about. It is only made
-/// from a [`repo::Repo`], which was checked.
+/// from a [`repo::Repo`] or a [`repo::Place`], which were checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Repo {
     pub host: Option<String>,
@@ -28,22 +28,40 @@ pub(crate) struct Repo {
 
 impl From<&repo::Repo> for Repo {
     fn from(checked: &repo::Repo) -> Self {
-        let (host, owner, name) = checked.parts();
+        Self::of_parts(checked.parts())
+    }
+}
+
+impl Repo {
+    /// Its host may be gh's own, which gh is not to be told: `chosen` of the
+    /// lists takes it out.
+    pub fn of_place(checked: &repo::Place) -> Self {
+        Self::of_parts(checked.parts())
+    }
+
+    fn of_parts((host, owner, name): (Option<&str>, &str, &str)) -> Self {
         Self {
             host: host.map(str::to_string),
             owner: owner.to_string(),
             name: name.to_string(),
         }
     }
-}
 
-impl Repo {
     /// `owner/name`, as the answers write it, with the host of an Enterprise
     /// one so that the name can be sent back.
     pub fn full(&self) -> String {
         match &self.host {
             Some(host) => format!("{host}/{}/{}", self.owner, self.name),
             None => format!("{}/{}", self.owner, self.name),
+        }
+    }
+
+    /// It in lower case, to compare: GitHub takes a name in any.
+    pub fn lower(&self) -> Self {
+        Self {
+            host: self.host.as_deref().map(str::to_ascii_lowercase),
+            owner: self.owner.to_ascii_lowercase(),
+            name: self.name.to_ascii_lowercase(),
         }
     }
 
@@ -55,6 +73,24 @@ impl Repo {
 
 pub(crate) fn failure(code: &'static str, message: impl Into<String>) -> Error {
     GhError::new(code, message).into()
+}
+
+/// The same error, with its code at the beginning of its words. The SDK that
+/// pages use passes the words on and not the code. Functions that were released
+/// without it keep the words they have.
+pub(crate) fn coded(error: Error) -> Error {
+    match error {
+        Error::Remote {
+            code,
+            message,
+            stacktrace,
+        } => Error::Remote {
+            message: format!("{code}: {message}"),
+            code,
+            stacktrace,
+        },
+        other => other,
+    }
 }
 
 /// Something GitHub kept from an answer that still came.
@@ -117,10 +153,13 @@ pub(crate) async fn graphql(
     }
     // gh exits 1 when the answer carries `errors`; the body is on stdout.
     let body: Option<Value> = serde_json::from_str(out.stdout.trim()).ok();
-    match body {
-        Some(body) => read_answer(body),
-        None => Err(classify(&out)),
-    }
+    let answer = match body {
+        Some(body) => read_answer(body)?,
+        None => return Err(classify(&out)),
+    };
+    // Whoever asked, a screen, a page or a watch: all of them share the hour.
+    super::limit::saw(cfg, host, &answer.data);
+    Ok(answer)
 }
 
 /// Before a read that GitHub gave up on is asked again.

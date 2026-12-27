@@ -10,6 +10,7 @@ pub mod configuration;
 pub mod events;
 pub mod functions;
 pub mod gh;
+pub mod items;
 pub mod native_ui;
 pub mod on_notification;
 pub mod reads;

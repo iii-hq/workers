@@ -181,7 +181,8 @@ pub(crate) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
                     let cfg = cell.read().await.clone();
                     let out = gh::run(&cfg, &req.args, req.stdin, req.timeout_ms).await;
                     if wrote {
-                        crate::reads::forget();
+                        let printed = out.as_ref().map_or("", |out| out.stdout.as_str());
+                        crate::items::wrote(&req.args, printed);
                     }
                     out.map_err(Error::from)
                 })
@@ -216,7 +217,7 @@ pub(crate) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
                         .await
                         .map_err(Error::from)?;
                     if wrote {
-                        crate::reads::forget();
+                        crate::items::wrote(&args, "");
                     }
                     let out = expect_ok(API_ID, out, OK)?;
                     if out.stdout_truncated {

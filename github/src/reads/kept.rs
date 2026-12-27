@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,13 +23,27 @@ const STANDS_IN: Duration = Duration::from_secs(6 * 60 * 60);
 const AFTER_FAILURE: Duration = Duration::from_secs(10);
 const AFTER_LIMIT: Duration = Duration::from_secs(60);
 /// The least a read asked to be fresh waits after another one.
-const FRESH_EVERY: Duration = Duration::from_secs(2);
+pub(crate) const FRESH_EVERY: Duration = Duration::from_secs(2);
+
+/// What was asked, and what was written, one after another. It is no time: a
+/// clock can be set back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Order(u64);
+
+impl Order {
+    pub fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::SeqCst))
+    }
+}
 
 /// An answer and when it was read.
 #[derive(Debug)]
 pub(crate) struct Got<T> {
     pub value: Arc<T>,
     pub read_at: DateTime<Utc>,
+    /// What was written before this is in it.
+    pub asked: Order,
     /// Why this is not a new answer, when GitHub did not give one.
     pub late: Option<Problem>,
 }
@@ -39,6 +54,7 @@ impl<T> Clone for Got<T> {
         Self {
             value: self.value.clone(),
             read_at: self.read_at,
+            asked: self.asked,
             late: self.late.clone(),
         }
     }
@@ -61,8 +77,8 @@ type Slots<T> = HashMap<String, (Arc<tokio::sync::Mutex<Slot<T>>>, Instant)>;
 /// The answers of one read, by question.
 pub(crate) struct Kept<T> {
     slots: Mutex<Slots<T>>,
-    /// Answers read before this one are no longer new: something was written.
-    since: Mutex<Option<Instant>>,
+    /// Answers asked for before this are no longer new: something was written.
+    since: Mutex<Option<Order>>,
 }
 
 impl<T> Kept<T> {
@@ -76,7 +92,13 @@ impl<T> Kept<T> {
     /// Every next question asks GitHub again. The answers stay for when it
     /// does not answer.
     pub fn forget(&self) {
-        *self.since.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        self.forget_before(Order::next());
+    }
+
+    /// The same for what was asked for before this.
+    pub fn forget_before(&self, order: Order) {
+        let mut since = self.since.lock().unwrap_or_else(|e| e.into_inner());
+        *since = Some(since.map_or(order, |since| since.max(order)));
     }
 
     fn slot(&self, question: &str) -> Arc<tokio::sync::Mutex<Slot<T>>> {
@@ -103,7 +125,24 @@ impl<T> Kept<T> {
     /// `read` gives with how long that is new. Callers with one question wait
     /// for one read. An answer is as old as the moment it was asked for: what
     /// was written while GitHub answered may not be in it.
+    #[cfg(test)]
     pub async fn get<F, Fut>(&self, question: &str, fresh: bool, read: F) -> Result<Got<T>, Error>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<(T, Duration), Error>>,
+    {
+        self.get_within(question, fresh.then_some(FRESH_EVERY), read)
+            .await
+    }
+
+    /// The same for a caller who says how old a kept answer may be: without
+    /// `within`, as long as the one who read it said that it is new.
+    pub async fn get_within<F, Fut>(
+        &self,
+        question: &str,
+        within: Option<Duration>,
+        read: F,
+    ) -> Result<Got<T>, Error>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<(T, Duration), Error>>,
@@ -114,8 +153,8 @@ impl<T> Kept<T> {
         let now = Instant::now();
         let since = *self.since.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((got, at, new_for)) = &slot.answer {
-            let written = since.is_some_and(|since| since >= *at);
-            let new_for = if fresh { FRESH_EVERY } else { *new_for };
+            let written = since.is_some_and(|since| since > got.asked);
+            let new_for = within.unwrap_or(*new_for);
             if !written && asked.saturating_duration_since(*at) < new_for {
                 return Ok(got.clone());
             }
@@ -126,12 +165,13 @@ impl<T> Kept<T> {
         {
             return Ok(late(got, problem));
         }
-        let read_at = Utc::now();
+        let (read_at, order) = (Utc::now(), Order::next());
         match read().await {
             Ok((value, new_for)) => {
                 let got = Got {
                     value: Arc::new(value),
                     read_at,
+                    asked: order,
                     late: None,
                 };
                 slot.answer = Some((got.clone(), now, new_for));
@@ -166,6 +206,7 @@ fn late<T>(got: &Got<T>, problem: &Problem) -> Got<T> {
     Got {
         value: got.value.clone(),
         read_at: got.read_at,
+        asked: got.asked,
         late: Some(problem.clone()),
     }
 }

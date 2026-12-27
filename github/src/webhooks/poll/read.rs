@@ -11,6 +11,8 @@ use super::Thing;
 use super::issue::{ISSUE, IssueLook};
 use super::remarks::{Remark, remarks, remember};
 use crate::config::Config;
+use crate::items::format::Kind;
+use crate::items::seen;
 use crate::reads::gh::{Problem, Rate, graphql};
 use crate::webhooks::types::{Inbox, Snapshot, StopOn, Topic, Watch};
 use crate::webhooks::{Failure, Result, normalize};
@@ -168,7 +170,7 @@ pub(super) async fn look(cfg: &Config, things: &[Thing], remarks: bool) -> Resul
         .await
         .map_err(Failure::read)?;
     let mut found = Vec::new();
-    for (i, (topic, repo, _)) in things.iter().enumerate() {
+    for (i, (topic, repo, number)) in things.iter().enumerate() {
         let field = match topic {
             Topic::PullRequest => "pullRequest",
             Topic::Issue => "issue",
@@ -189,6 +191,11 @@ pub(super) async fn look(cfg: &Config, things: &[Thing], remarks: bool) -> Resul
             })));
             continue;
         }
+        let kind = match topic {
+            Topic::PullRequest => Kind::PullRequest,
+            Topic::Issue => Kind::Issue,
+        };
+        seen::looked(repo, kind, *number, node);
         found.push(Ok(match topic {
             Topic::PullRequest => {
                 let rest = later_checks(cfg, repo, node, &mut kept).await?;

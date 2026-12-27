@@ -434,6 +434,7 @@ refuses fine-grained tokens and those of a GitHub App. `notifications` in
 |---|---|---|---|
 | `github::on-called` | none; filter on `input.function_id`, `input.repo`, `input.ok`, `input.wrote` | iii delivers each call to every observer whose filters match, fire-and-forget | `{ function_id, args_summary, repo, ok, wrote, duration_ms, result_summary, kind, result_preview, timestamp }` |
 | `github::on-notification` | none; filter on `input.repo`, `input.type`, `input.number`, `input.reason` | Custom: to each observer whose filters match, until its target has answered. See [above](#what-concerns-the-signed-in-account) | `{ event_id, thread_id, repo, type, number, reason, updated_at, items, omitted_items }` |
+| `github::items::on-change` | `{ places?: [{ host, scope }], kinds? }` | iii delivers each call to every observer whose args match, fire-and-forget. See [above](#lists-for-a-page) | `{ event_id, at, items, places, by }` |
 | `github::pr::on-event` | `{ notifications?, watch_id?, repo?, number?, categories? }` | Custom: each notification goes to the one observer it is for, and its target's result acks it | the full event, or a compact event or digest per the observer's notification policy, each with `items` |
 | `github::issue::on-event` | `{ notifications?, watch_id?, repo?, number? }` | As `github::pr::on-event` | `{ event_id, watch_id, repo, number, items, omitted_items?, final_event, stopped_because? }`, whatever the policy |
 
@@ -781,6 +782,98 @@ in a merge queue. Every function that answers `{ output }` gives those
 warnings as `note`, and `unchanged: true` when that is all that happened.
 `github::item` says what came of a merge: its `state`, `pull.in_queue`,
 `pull.auto_method`.
+
+## Lists for a page
+
+`github::items::*` give a page its pull requests and issues in the shape that
+every worker with such items answers, so the page needs to know none of them:
+[the format](../docs/sops/items-for-pages.md). Read-only and allowed by
+`iii-permissions.yaml`.
+
+| Function | Asks | Answers |
+|---|---|---|
+| `github::items::sources` | `{}` | The accounts, one for each host: gh's own, and those in `allowed_hosts`. One that is not signed in is there with its `problem` |
+| `github::items::list` | `{ kind, sources?, places?, mine?, state?, filters?, search?, sort?, cursor?, limit?, fresh? }` | Pull requests or issues over any repositories, a page at a time, with what could not be read in `problems` |
+
+```typescript
+const list = await iii.call('github::items::list', {
+  kind: 'pull_request',
+  places: ['acme/shop', 'acme/mailer'],
+  filters: { labels: ['bug'] },
+})
+```
+
+- Without `places` and `mine` a list is what concerns the signed-in account:
+  written by it, assigned to it, or waiting for its review.
+- `closed` and `merged` are two states.
+- A filter that GitHub does not have for what was asked is named in
+  `unsupported`, and then there are no items.
+- Up to 100 repositories are one request. One that was renamed has its rows
+  under the old name too.
+- A place is `owner/name` or, as a page over several services sends it,
+  `host/owner/name`. The host is gh's own or one of `allowed_hosts`, as `sources`
+  and the rows name it. A place on another one is named in `problems`, and
+  nobody is asked about it; with no other place the call is refused.
+- GitHub's search gives the first 1,000 of what it finds. A list that ends there
+  says so in `problems`.
+
+**When to read again.** Observe `github::items::on-change`, with the
+repositories and kinds that the page shows, or without `places` for what
+concerns the account:
+
+```typescript
+iii.observe(
+  {
+    function_id: 'github::items::on-change',
+    args: { places: [{ host: 'github.com', scope: 'acme/shop' }], kinds: ['pull_request'] },
+  },
+  'shop-page::refresh',
+)
+```
+
+It names the items by their `id`. A write through this worker calls it at once.
+What happens on GitHub itself it notices within two minutes where it shares the
+question of an open list, and else within four. It shares the one of a list that
+names the same repositories, or none, and nothing else: no filter, `mine`,
+state, search, order or `limit`. Name the `kinds`: without them both are looked
+at. It looks only while something observes it. It sees what is open and what
+stops being open; a comment on something closed is told only sometimes. When more
+than 50 changed between two looks, the oldest of those are not told. When a chat
+watches an item whose checks run, what they do is told every two minutes at most,
+for all watched items together. A repository that was renamed is in `places` by
+both names. Whoever reads again after an event gets nothing from before it.
+
+It is not a watch and takes no news from a chat that has one; a page must not
+observe `github::pr::on-event` or `github::on-notification` in its place.
+
+**What it costs.** GitHub counts [what a query
+asks](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api),
+5,000 points an hour for one login. A first page of 50 takes 5 points. Asked
+again it takes 1, and 1 or 2 more for each 25 pull requests that changed or
+whose checks run: up to 8 for a page of 100. Those with a failed check are read
+again every ten minutes. `refresh_after_ms` says when asking makes sense: every
+two minutes, longer as the points go. All windows that ask for the same list
+share one answer, also while checks run. A list
+with other filters, or another `mine`, state, search, order or `limit`, is a
+question of its own. With more than 50 open, `on-change` takes 1 point more every
+four minutes, for what was closed.
+
+**At the limit.** The last tenth of the points is left to what a person does. A
+list then answers what it last knew, with `late` saying since when and, in
+`problem.retry_at`, until when. A list that was never read has no items and says
+the same in `problems`: it is never just an empty one. GitHub's secondary limit,
+for too much at once, brings a pause of a minute and is named as what it is.
+
+**When something fails.** `sources` and `list` answer also when
+nothing could be read: `problems` then says until when to wait, or where to sign
+in. They fail only for a wrong question. The message then begins with the code:
+`invalid: …`.
+
+**When a host is silent.** No list waits for a server that it is not over. One
+over several hosts answers when the slowest has, or has failed. `on-change` tells
+what happened on the others at once. But it looks again, and hears of a new
+observer, only when all hosts of a round are done: with a silent one that is
+about 30 seconds later, up to a minute.
 
 ## Native UI
 
