@@ -1249,7 +1249,7 @@ export function MessageList({
     start: openAtPlace,
     startAt: openAt,
     release: releasePlace,
-    moved: leavePlace,
+    jumps: leavePlace,
     giveUp: giveUpPlace,
   } = readingPlace
   const openQuietTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
