@@ -74,7 +74,7 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
-import { type LimitsRunOn, useChatLimits } from '@/hooks/use-chat-limits'
+import { useChatLimits } from '@/hooks/use-chat-limits'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useContextSnapshot } from '@/hooks/use-context-snapshot'
 import { useDocumentVisible } from '@/hooks/use-document-visible'
@@ -224,7 +224,6 @@ import { WorktreeOf } from './WorktreeOf'
 const SUBAGENT_CAP = 5
 const SECTION_CAP = 3
 const CHECKLIST_CAP = 5
-const UNKNOWN_ACCOUNT: LimitsRunOn = { provider: null }
 /** One row of the four-across strip: three pictures and a "+N". */
 const IMAGE_CAP = 3
 
@@ -277,8 +276,6 @@ interface ChatContextPanelProps {
     entryId?: string
     messageId?: string
   }) => void
-  /** What decides the account the chat runs on, for its limits. */
-  limitsRunOn?: LimitsRunOn
   /** Open the list of what the panel shows: at the pointer, or at a button. */
   onChooseSections?: (at: { x: number; y: number }) => void
   /** The sections and rows with nothing to show right now, for that list. */
@@ -401,7 +398,6 @@ export function ChatContextPanel({
   items = null,
   finishedChecklists = [],
   onShowInConversation,
-  limitsRunOn = UNKNOWN_ACCOUNT,
   onChooseSections,
   onEmptySections,
   phone = false,
@@ -981,7 +977,6 @@ export function ChatContextPanel({
   )
   const limits = useChatLimits(
     conversation,
-    limitsRunOn,
     inSight &&
       !hiddenSections.has('limits') &&
       order.some(({ id }) => id === 'limits'),

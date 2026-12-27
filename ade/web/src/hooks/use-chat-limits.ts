@@ -1,11 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ACCOUNTS_CHANGED_FUNCTION_ID,
   type AccountUsage,
-  type ChatRunsOn,
   readChatUsage,
 } from '@/lib/backend/account-usage'
-import { conversationHarnessId } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import { subscribeObserved } from '@/lib/observe-events'
 import type { Conversation } from '@/types/chat'
@@ -25,23 +23,20 @@ export interface ChatLimits {
   wait: LimitWait | null
 }
 
-/** What only the chat's own view knows of the account it runs on. */
-export type LimitsRunOn = Pick<
-  ChatRunsOn,
-  'provider' | 'claudeAccount' | 'projectAccounts'
->
-
 /**
- * Runs `read` now and after each call of one of `events`, while `key` is
- * set; the answer is the newest read's, belongs to that key and is null for
- * another.
+ * Runs `read` now, after each call of one of `events` and when `again`
+ * changes, while `key` is set; the answer is the newest read's, belongs to
+ * that key and is null for another.
  */
 function useFollowed<T>(
   key: string | null,
   events: readonly { id: string; filters?: Record<string, unknown> }[],
   read: () => Promise<T | null>,
+  again?: string,
 ): T | null {
   const [answer, setAnswer] = useState<{ key: string; value: T | null }>()
+  const reread = useRef<(() => void) | null>(null)
+  const seen = useRef(again)
   // biome-ignore lint/correctness/useExhaustiveDependencies: `key` stands for what is read
   useEffect(() => {
     if (key === null) return
@@ -72,12 +67,19 @@ function useFollowed<T>(
         })
         .catch(() => {})
     void now()
+    reread.current = () => void now()
     return () => {
       over = true
+      reread.current = null
       clearTimeout(settle)
       for (const off of offs) off()
     }
   }, [key])
+  useEffect(() => {
+    if (seen.current === again) return
+    seen.current = again
+    reread.current?.()
+  }, [again])
   return answer?.key === key ? answer.value : null
 }
 
@@ -85,21 +87,29 @@ function useFollowed<T>(
 export function useChatLimits(
   conversation: Pick<
     Conversation,
-    'id' | 'harness' | 'status' | 'sessionMetadata'
+    | 'id'
+    | 'harness'
+    | 'model'
+    | 'projectId'
+    | 'sessionMetadata'
+    | 'serverMetaUpdatedAt'
+    | 'status'
   >,
-  runsOn: LimitsRunOn,
   enabled: boolean,
 ): ChatLimits {
-  const { id, status, sessionMetadata } = conversation
-  const chat: ChatRunsOn = {
-    harness: conversationHarnessId(conversation),
-    chatAccounts: sessionMetadata?.accounts,
-    ...runsOn,
-  }
+  const { id, harness, model, projectId, sessionMetadata, status } =
+    conversation
+  // Any of these can move the chat to another account, with no event of the
+  // accounts: the number of the one before is gone at once.
+  const { claude_account, accounts } = sessionMetadata ?? {}
+  const place = [id, harness, model, projectId, claude_account, accounts]
   const usage = useFollowed(
-    enabled ? JSON.stringify(chat) : null,
+    enabled ? JSON.stringify(place) : null,
     [{ id: ACCOUNTS_CHANGED_FUNCTION_ID }],
-    () => readChatUsage(chat),
+    () => readChatUsage(id),
+    // The harness goes by what is stored, a moment after it changed here, and
+    // knows a new chat from its first turn on.
+    `${status} ${conversation.serverMetaUpdatedAt}`,
   )
   const wait = useFollowed(
     enabled && status !== 'working' ? `${id} ${status}` : null,

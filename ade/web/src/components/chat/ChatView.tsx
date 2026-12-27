@@ -5546,7 +5546,6 @@ export function ChatView({
                 }
               }}
               onAskAgent={askAgent}
-              claudeAccount={accountResolution?.account ?? undefined}
             />
           </>
         ) : null}

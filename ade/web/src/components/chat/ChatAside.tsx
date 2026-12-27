@@ -38,7 +38,6 @@ import { Pressable } from '@/components/ui/Pressable'
 import { SheetScrim } from '@/components/ui/SheetScrim'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusPanel } from '@/components/ui/StatusPanel'
-import type { LimitsRunOn } from '@/hooks/use-chat-limits'
 import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
 import {
   AUTO_FIX_KEY,
@@ -220,8 +219,6 @@ interface ChatAsideProps {
   onJumpToMessage: (messageId: string) => void
   /** Hand the main chat's agent an instruction (see ChatContextPanel). */
   onAskAgent?: (text: string, send: boolean) => void
-  /** What decides the account the chat runs on (see ChatContextPanel). */
-  limitsRunOn?: LimitsRunOn
   /** The engine's context items (`harness::context-items`), when it has them. */
   contextItems?: ContextItems | null
   /** The checklists the agent finished, newest first (ChatView's read). */
@@ -268,7 +265,6 @@ export function ChatAside({
   onPendingQuoteChange,
   onJumpToMessage,
   onAskAgent,
-  limitsRunOn,
   contextItems = null,
   finishedChecklists,
   itemCount = 0,
@@ -1011,7 +1007,6 @@ export function ChatAside({
       githubAvailable={ctx.githubAvailable}
       kanbanAvailable={ctx.kanbanAvailable}
       onAskAgent={onAskAgent}
-      limitsRunOn={limitsRunOn}
       onAutoFixChange={(key, seen) => {
         const { [key]: _old, ...rest } = autoFixState(conversation)
         ctx.setSessionMetadata(conversation.id, {

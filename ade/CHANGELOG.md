@@ -62,8 +62,8 @@
   until you tick them in the "Sections" list: "Limits" says what is left of the week, and opened of
   the five hours, with the time each starts again, for the account the chat runs on: Claude
   Code's, Codex's or Antigravity's. "Context window" shows the number of the header's chip, and the
-  two stay the same while a turn runs. Limits need a harness with `harness::accounts::list`, and for
-  Claude Code a tmux worker with `tmux::accounts::credential`.
+  two stay the same while a turn runs. Which account it is, the harness says: Limits need
+  one whose `harness::accounts::list` takes a `session_id`.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
