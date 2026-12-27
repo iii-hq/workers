@@ -455,6 +455,59 @@ test('what the page takes away meanwhile stays away', async ({ page }) => {
   await expect(link).toHaveAttribute('title', 'ana@example.com')
 })
 
+test('a link whose title and address change together still opens and comes back', async ({
+  page,
+}) => {
+  await open(page)
+  await show(page, '[write to her](mailto:ana@example.com)')
+  await broadcast(page, true)
+  const link = page.getByTestId('reply').locator('a')
+  await expect(link).toHaveAttribute('href', 'about:blank')
+  await link.evaluate((node) => {
+    node.setAttribute('title', 'bob@example.com')
+    node.setAttribute('href', 'mailto:bob@example.com')
+  })
+  await expect(link).toHaveAttribute('title', '')
+  await expect(link).toHaveAttribute('href', 'about:blank')
+  await broadcast(page, false)
+  await expect(link).toHaveAttribute('title', 'bob@example.com')
+  await expect(link).toHaveAttribute('href', 'mailto:bob@example.com')
+})
+
+test('a word that is in the cover itself doesn’t stop the page', async ({
+  page,
+}) => {
+  await open(page)
+  await page.evaluate(() => window.words('blank'))
+  await show(page, '[the blank form](https://example.test/blank)')
+  await broadcast(page, true)
+  const link = page.getByTestId('reply').locator('a')
+  await expect(link).toHaveAttribute('href', 'about:blank')
+  await broadcast(page, false)
+  await expect(link).toHaveAttribute('href', 'https://example.test/blank')
+})
+
+test('what has left the page gets back what is its own', async ({ page }) => {
+  await open(page)
+  await show(page, '[write to her](mailto:ana@example.com)')
+  await broadcast(page, true)
+  const link = page.getByTestId('reply').locator('a')
+  await expect(link).toHaveAttribute('href', 'about:blank')
+  const seen = await link.evaluate(async (node) => {
+    const parent = node.parentNode as Node
+    parent.removeChild(node)
+    await new Promise(requestAnimationFrame)
+    const away = node.getAttribute('href')
+    node.setAttribute('href', 'https://example.test/open')
+    parent.appendChild(node)
+    await new Promise(requestAnimationFrame)
+    return [away, node.getAttribute('href')]
+  })
+  expect(seen).toEqual(['mailto:ana@example.com', 'https://example.test/open'])
+  await broadcast(page, false)
+  await expect(link).toHaveAttribute('href', 'https://example.test/open')
+})
+
 test('a drawing with an address in two parts is covered', async ({ page }) => {
   await open(page)
   await show(page, 'nothing')
