@@ -252,6 +252,40 @@ describe('counts and order that the review caught drifting', () => {
     expect(cards(host, 'todo')[0]).toMatchObject({ title: 'Renamed while reading' })
   })
 
+  it('a whole board comes in parts of one moment: again when it changed between two, then all at once', async () => {
+    const all = { priorities: ['medium'] }
+    const open = async (writes: number) => {
+      const fake = new FakeKanban()
+      for (let i = 0; i < 1300; i++) fake.add({ title: `Todo ${i}`, status: 'todo' })
+      for (let i = 0; i < 400; i++) fake.add({ title: `Done ${i}`, status: 'done' })
+      const read = (p: Record<string, unknown>) => {
+        delete fake.overrides['board::get']
+        // Moved up between two parts: the second one, by itself, would have one ticket twice and another not at all.
+        if (p.offset === 100 && writes-- > 0)
+          fake.answer('kanban::ticket::move', { id: `t${1200 + writes}`, status: 'todo', index: 0 })
+        const answer = fake.answer('kanban::board::get', p)
+        fake.overrides['board::get'] = read
+        return answer
+      }
+      fake.overrides['board::get'] = read
+      const { host } = await start({ fake, storage: { filters: all } })
+      await host.tick(100)
+      expect(keysOf(host, 'todo')).toEqual(fake.column('todo').map((t) => t.key))
+      expect(keysOf(host, 'done')).toEqual(fake.column('done').map((t) => t.key))
+      const asked = callsOf(host, 'board::get')
+      host.dispose()
+      return asked
+    }
+    const [first, second, third] = [
+      { limit: 100 },
+      { statuses: ['todo', 'done'], offset: 100, limit: 500 },
+      { statuses: ['todo'], offset: 600, limit: 1000 },
+    ]
+    expect(await open(0)).toEqual([first, second, third])
+    expect(await open(1)).toEqual([first, second, first, second, third])
+    expect(await open(2)).toEqual([first, second, first, second, {}])
+  })
+
   it('a page that comes back after the lane changed is read again, so no card goes missing', async () => {
     const fake = sample()
     for (let i = 0; i < 120; i++) fake.add({ title: `Done ${i}`, status: 'done' })
@@ -277,7 +311,7 @@ describe('counts and order that the review caught drifting', () => {
     for (let i = 0; i < 120; i++) fake.add({ title: `Done ${i}`, status: 'done' })
     const { host } = await start({ fake })
     await host.emit('lane:done', 'endReached')
-    await host.settle()
+    await host.tick(5)
     expect(cards(host, 'done')).toHaveLength(121)
     await host.emit('lane:todo', 'refresh')
     await host.settle()

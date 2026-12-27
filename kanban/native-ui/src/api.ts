@@ -6,8 +6,10 @@
  */
 
 import { IiiError, iii, type JsonObject, type Unsubscribe } from '@iii-dev/native-ui'
+import { movedAt } from './board'
+import { soughtIn } from './filters'
 import { type Milestone, milestoneOf, type Overview, overviewOf, type PlanCount, planOf } from './overview'
-import { arr, countOf, each, num, obj, type Raw, str, strings, strOrNull } from './read'
+import { arr, countOf, each, num, obj, objs, type Raw, str, strings, strOrNull } from './read'
 
 export interface Column {
   id: string
@@ -555,28 +557,66 @@ export function boardOf(v: unknown, rowsOf = (column: Raw) => summariesOf(column
 /** Cards read in one turn, and the pause before the next: each turn has a deadline, and a touch can come between two. */
 const CARDS_A_TURN = 400
 const PAUSE = 1
+export const pause = () => new Promise<void>((done) => setTimeout(done, PAUSE))
+
+/** Cards of each column in the first part of a whole board, and of all the columns together in each one after it. */
+const FIRST_PART = 100
+const PART = 1000
+
+/**
+ * Every card. A board of thousands comes in parts: read from one answer it is the longest step of all, and one that
+ * grows with the board. Parts that name the same newest write are parts of one board. When something was written
+ * between two of them they are asked for once more, and then the whole of it at once. `live`: whether it still counts.
+ */
+async function wholeBoard(live: () => boolean, tries = 2): Promise<unknown> {
+  const first = tries ? obj(await call('board::get', { limit: FIRST_PART })) : null
+  if (!first || !str(first.as_of)) return call('board::get')
+  const columns = objs(first.columns)
+  const cards = new Map(columns.map((c) => [c.id, arr(c.tickets)]))
+  for (let have = FIRST_PART; live(); ) {
+    const long = columns.filter((c) => num(c.total) > have).map((c) => str(c.id))
+    if (!long.length) break
+    const limit = Math.ceil(PART / long.length)
+    const part = obj(await call('board::get', { statuses: long, offset: have, limit }))
+    if (part?.as_of !== first.as_of) return wholeBoard(live, tries - 1)
+    for (const c of objs(part?.columns)) cards.get(c.id)?.push(...arr(c.tickets))
+    have += limit
+  }
+  return { ...first, columns: columns.map((c) => ({ ...c, tickets: cards.get(c.id) })) }
+}
 
 /** A board of thousands, read a few hundred cards at a time. */
 async function readBoard(v: unknown): Promise<BoardRead> {
   const ready = new Map<Raw, Summary[]>()
   let room = CARDS_A_TURN
+  let paused = false
   for (const column of arr(obj(v)?.columns).map(obj)) {
     if (!column) continue
     const tickets = arr(column.tickets)
     const rows: Summary[] = []
     for (let at = 0; at < tickets.length; ) {
       if (!room) {
-        await new Promise<void>((done) => setTimeout(done, PAUSE))
+        await pause()
+        paused = true
         room = CARDS_A_TURN
       }
       const some = tickets.slice(at, at + room)
       rows.push(...summariesOf(some))
+      // What the board and a search ask of every card at once is worked out here, a few hundred at a time.
+      for (const t of rows.slice(-some.length)) {
+        movedAt(t)
+        soughtIn(t)
+      }
       at += some.length
       room -= some.length
     }
     ready.set(column, rows)
   }
-  return boardOf(v, (column) => ready.get(column) ?? [])
+  if (paused) await pause()
+  const read = boardOf(v, (column) => ready.get(column) ?? [])
+  // What the screens make of thousands is a step of its own too.
+  if (paused) await pause()
+  return read
 }
 
 export function linksOf(v: unknown): Links {
@@ -673,9 +713,11 @@ export interface AgentsChange {
 
 export const kanban = {
   /** Every project, or one with its chart; `agents`: as it would be with that many. */
-  overview: async (project: string | null, agents?: number): Promise<Overview> => {
+  /** `before`: what it said last; what it says again is the very same object. */
+  overview: async (project: string | null, agents?: number, before?: Overview): Promise<Overview> => {
     const read = overviewOf(
       await inZone('overview::get', { ...(project ? { project } : {}), ...(agents ? { agents } : {}) }),
+      before,
     )
     if (!read) throw new Error("The kanban worker's answer can't be read")
     return read
@@ -707,8 +749,9 @@ export const kanban = {
     return project
   },
   config: () => call('config::info').then(configOf),
-  /** The board, `limit` rows per column (none = every row). */
-  board: (limit?: number) => call('board::get', limit ? { limit } : {}).then(readBoard),
+  /** The board, `limit` rows per column (none = every row, for as long as it is `live`). */
+  board: (limit?: number, live = () => true) =>
+    (limit ? call('board::get', { limit }) : wholeBoard(live)).then(readBoard),
   page: (status: string, offset: number, limit = NEXT_PAGE) =>
     call('ticket::list', { status, offset, limit }).then((v) => {
       const raw = obj(v) ?? {}

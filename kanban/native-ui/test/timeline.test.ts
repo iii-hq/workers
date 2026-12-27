@@ -344,3 +344,25 @@ describe('the words over the lanes', () => {
     expect(row({ state: 'completed', completed_at: at })).toMatchObject({ to: at })
   })
 })
+
+describe('an answer that says the same again', () => {
+  it('is the very same project, milestone and list: only what changed is read, and drawn', () => {
+    const before = read(overviewOf()) as Overview
+    const raw = overviewOf()
+    raw.projects[0].milestones[1].tickets[0].title = 'Another title'
+    const now = read(raw, before) as Overview
+    expect(now.projects.map((p, i) => p === before.projects[i])).toEqual([false, true, true, true, true])
+    const [was, is] = [before.projects[0].milestones, now.projects[0].milestones]
+    expect(is.map((m, i) => m === was[i])).toEqual([true, false, true, true])
+    expect(is[1].tickets?.[0].title).toBe('Another title')
+    // One that isn't there any more, or in another place, is told from the others by its id.
+    const less = overviewOf()
+    less.projects.splice(1, 1)
+    expect((read(less, before) as Overview).projects).toEqual(before.projects.filter((_, i) => i !== 1))
+    expect((read(less, before) as Overview).projects[1]).toBe(before.projects[2])
+    // A field more or less is a change too.
+    const bare = overviewOf()
+    delete bare.projects[4].pace
+    expect((read(bare, before) as Overview).projects[4]).not.toBe(before.projects[4])
+  })
+})

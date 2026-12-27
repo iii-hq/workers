@@ -489,7 +489,8 @@ export class FakeKanban {
         }
       case 'board::get':
         return {
-          columns: this.columns.map((c) => {
+          columns: this.columns.flatMap((c) => {
+            if (p.statuses && !p.statuses.includes(c.id)) return []
             const rows = this.column(c.id)
             return {
               id: c.id,

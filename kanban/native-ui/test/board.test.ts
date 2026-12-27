@@ -377,12 +377,14 @@ describe('the board', () => {
     const fake = sample()
     for (let i = 0; i < 120; i++) fake.add({ title: `Done ${i}`, status: 'done' })
     const { host } = await start({ fake })
+    await host.tick(5)
     expect(countOf(host, 'done')).toBe('121')
     expect(cards(host, 'done')).toHaveLength(50)
     expect(host.find('more:done').props).toMatchObject({ text: 'Load more' })
     expect(host.findAll({ type: 'Text', text: 'Showing 50 of 121' })).toHaveLength(1)
     await host.emit('lane:done', 'endReached')
     await host.settle()
+    await host.tick(5)
     expect(callsOf(host, 'ticket::list')).toEqual([{ status: 'done', offset: 50, limit: 100 }])
     expect(cards(host, 'done')).toHaveLength(121)
     // KAN-3 is the first done ticket; the page boundary falls between KAN-54 and KAN-55, nothing lost or repeated.
@@ -402,6 +404,7 @@ describe('the board', () => {
       throw new Error('board file is locked')
     }
     const { host } = await start({ fake })
+    await host.tick(5)
     await host.press('more:done')
     await host.settle()
     expect(host.toasts.at(-1)).toEqual({ text: "Couldn't read more of Done: board file is locked", kind: 'error' })

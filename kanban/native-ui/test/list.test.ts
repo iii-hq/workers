@@ -307,7 +307,7 @@ describe('the list when things are not as usual', () => {
     await host.settle()
     await host.tick(50)
     expect(listed(host).filter((k) => k.startsWith('KAN-'))).toHaveLength(70)
-    expect(callsOf(host, 'board::get').map((p) => p.limit)).toEqual([50, undefined])
+    expect(callsOf(host, 'board::get').map((p) => p.limit)).toEqual([50, 100])
   })
 
   it('a read of the whole board that another one overtook doesn’t keep it waiting', async () => {

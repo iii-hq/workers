@@ -5,8 +5,8 @@
  * tried out before anything is changed.
  */
 
-import { type Accessor, batch, createMemo, createRoot, createSignal, IiiError } from '@iii-dev/native-ui'
-import { type AgentsChange, kanban } from './api'
+import { type Accessor, batch, createMemo, createRoot, createSignal, IiiError, untrack } from '@iii-dev/native-ui'
+import { type AgentsChange, kanban, pause } from './api'
 import { view } from './choices'
 import { type Need, type Overview, type ProjectRow, partOf } from './overview'
 import { type When, whenOf } from './progress'
@@ -32,6 +32,7 @@ const [gone, setGone] = createSignal<string | null>(null)
 export const missing = () => !!gone() && gone() === subject()
 
 const KEPT = 12
+const MANY = 8
 /** The answers a widget on Home stands on, by how many: they stay, however many others are read. */
 const held = new Map<string, number>()
 export function hold(key: string): () => void {
@@ -123,7 +124,11 @@ export function reader(
     reading = true
     again = false
     try {
-      const answer = await kanban.overview(key || null)
+      // Not followed: a page asks for this where it draws, and would ask again at each answer.
+      const before = untrack(answers).get(key)
+      const answer = await kanban.overview(key || null, undefined, before)
+      // Of many projects, what the screens make of them is a step of its own.
+      if (answer.projects.length > MANY) await pause()
       if (mine === turn)
         batch(() => {
           keep(key, answer)

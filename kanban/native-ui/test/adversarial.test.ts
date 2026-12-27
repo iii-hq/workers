@@ -340,6 +340,7 @@ describe('size', () => {
         assignee: 'backend-engineer',
       })
     const { host, answers } = await start({ fake, storage: { 'visit:KAN': new Date(0).toISOString() } })
+    await host.tick(5)
     expect(cards(host, 'done')).toHaveLength(50)
     expect(cards(host, 'done')[0]).toMatchObject({ changed: true })
     expect(countOf(host, 'done')).toBe('3k')
@@ -347,7 +348,7 @@ describe('size', () => {
     expect(host.failed).toBeNull()
     // The cards are read, and the lane grows, a few hundred at a time, a turn each (1 ms apart).
     expect(cards(host, 'done')).toHaveLength(50)
-    await host.tick(40)
+    await host.tick(80)
     await host.back()
     await host.settle()
     // A step that passes the VM's deadline inside a promise job stops it silently in the test host

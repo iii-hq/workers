@@ -7,7 +7,7 @@
 
 import type { OpenAsk } from './api'
 import { guessed, type Offsets, offsetsOf } from './days'
-import { arr, countOf, each, num, numOrNull, obj, type Raw, str, strOrNull } from './read'
+import { again, arr, countOf, each, num, numOrNull, obj, type Raw, str, strOrNull } from './read'
 
 /** The state of a ticket, whatever its column is called. */
 export type Part = 'done' | 'review' | 'doing' | 'todo'
@@ -226,7 +226,16 @@ function stateOf(v: unknown): State {
   }
 }
 
-function projectOf(raw: Raw): ProjectRow | null {
+/** `read`, for a list of which some may be the ones it read last. */
+const againOf = <T extends { id: string }>(before: readonly T[] | undefined, read: (raw: Raw, was?: T) => T | null) => {
+  const had = new Map(before?.map((x) => [x.id, x]))
+  return (raw: Raw) => {
+    const was = had.get(str(raw.id))
+    return again(raw, was, () => read(raw, was))
+  }
+}
+
+function projectOf(raw: Raw, was?: ProjectRow): ProjectRow | null {
   if (typeof raw.id !== 'string' || !raw.id) return null
   const lands = obj(raw.lands)
   const at = numOrNull(lands?.at)
@@ -247,7 +256,7 @@ function projectOf(raw: Raw): ProjectRow | null {
     state: stateOf(raw.state),
     due: numOrNull(raw.due),
     lands: at === null ? null : { at, low: numOrNull(lands?.low) ?? at, high: numOrNull(lands?.high) ?? at },
-    milestones: each(raw.milestones, milestoneOf),
+    milestones: each(raw.milestones, againOf(was?.milestones, milestoneOf)),
   }
 }
 
@@ -369,11 +378,12 @@ const read = <T>(v: unknown, one: (v: unknown) => T | null): T[] =>
     .filter((x): x is Awaited<T> & T => x !== null)
 
 /** Null when it is not an answer at all. */
-export function overviewOf(v: unknown): Overview | null {
+/** `before`: the answer to the same question that came last; what it says again is the very same object. */
+export function overviewOf(v: unknown, before?: Overview): Overview | null {
   const raw = obj(v)
   const now = numOrNull(raw?.now)
   if (!raw || now === null) return null
-  const projects = each(raw.projects, projectOf)
+  const projects = each(raw.projects, againOf(before?.projects, projectOf))
   const burn = burnOf(raw.burn)
   const done = obj(raw.done)
   const left = obj(raw.left_out)

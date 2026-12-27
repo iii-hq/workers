@@ -8,7 +8,7 @@ import { createMemo, createRoot, type Hue } from '@iii-dev/native-ui'
 import type { Summary } from './api'
 import { allRows, subtaskStats } from './board'
 import { opened } from './choices'
-import { matches } from './filters'
+import { matcher } from './filters'
 import { faceHue, isShown, type Names, ordered, type Scene } from './look'
 import type { Need } from './overview'
 import { overview, when } from './pulse'
@@ -32,21 +32,21 @@ import {
 } from './state'
 import { asks, byTicket, sending, waitsOf } from './waiting'
 
-/** Whether a ticket passes the filters, worked out once per version of it: null while there are none. */
+/** The tickets of a column that pass the filters, worked out again only for a column that changed: null while there are none. */
 const judge = createRoot(() =>
   createMemo(() => {
     if (!filtering()) return null
     const f = filters()
     // The clock and this app's own writes only matter to a filter on when a ticket moved.
-    const ctx = f.updated === 'any' ? { lastVisit: null, now: 0 } : matchContext()
-    const seen = new WeakMap<Summary, boolean>()
-    return (t: Summary) => {
-      let passes = seen.get(t)
-      if (passes === undefined) {
-        passes = matches(t, f, ctx)
-        seen.set(t, passes)
+    const passes = matcher(f, f.updated === 'any' ? { lastVisit: null, now: 0 } : matchContext())
+    const seen = new WeakMap<readonly Summary[], Summary[]>()
+    return (rows: Summary[]) => {
+      let kept = seen.get(rows)
+      if (!kept) {
+        kept = rows.filter(passes)
+        seen.set(rows, kept)
       }
-      return passes
+      return kept
     }
   }),
 )
@@ -55,7 +55,7 @@ const judge = createRoot(() =>
 export const passing = createRoot(() =>
   createMemo(() => {
     const passes = judge()
-    return new Map(lanes().map((l) => [l.id, passes ? l.rows.filter(passes) : l.rows]))
+    return new Map(lanes().map((l) => [l.id, passes ? passes(l.rows) : l.rows]))
   }),
 )
 
@@ -100,12 +100,12 @@ const needs = createRoot(() =>
     const said = told().needs
     if (!said.size) return said
     const { stages } = board()
-    return new Map(
-      all().flatMap((t): [string, Need][] => {
-        const need = said.get(t.id)
-        return need && still(need, t, stages.get(t.status)) ? [[t.id, need]] : []
-      }),
-    )
+    const out = new Map<string, Need>()
+    for (const t of all()) {
+      const need = said.get(t.id)
+      if (need && still(need, t, stages.get(t.status))) out.set(t.id, need)
+    }
+    return out
   }),
 )
 

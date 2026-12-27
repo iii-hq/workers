@@ -48,7 +48,7 @@ import type { Summary } from '../api'
 import { look, opened, setLook, view } from '../choices'
 import { names, personOf, rowBase, rowContext, scene, shownRows } from '../derived'
 import { createFeeder } from '../feed'
-import { type Filters, matches, type UpdatedWindow } from '../filters'
+import { type Filters, matcher, type UpdatedWindow } from '../filters'
 import { mark, plural, projectHue } from '../format'
 import {
   byMilestone,
@@ -587,8 +587,8 @@ const rowsBut = (part: 'assignees' | 'updated' | 'milestones'): Summary[] => {
   const s = scene()
   const what = show()
   const f: Filters = { ...filters(), ...(part === 'updated' ? { updated: 'any' } : { [part]: [] }) }
-  const ctx = matchContext()
-  return boardRows().filter((t) => isShown(t, what, s) && matches(t, f, ctx))
+  const passes = matcher(f, matchContext())
+  return boardRows().filter((t) => isShown(t, what, s) && passes(t))
 }
 
 function WideHeader() {
@@ -597,8 +597,11 @@ function WideHeader() {
   const whos = createMemo(() => whoParts(rowsBut('assignees'), personOf))
   const stones = createMemo(() => milestoneParts(placed() ? rowsBut('milestones') : [], places(), hue()))
   const moves = createMemo(() => movedParts(rowsBut('updated'), now()))
-  const waiting = () => listed().filter((t) => scene().waits.has(t.id)).length
-  const all = () => listed().length > 0 && listed().every((t) => chosen().has(t.id))
+  const waiting = createMemo(() => {
+    const { waits } = scene()
+    return waits.size ? listed().filter((t) => waits.has(t.id)).length : 0
+  })
+  const all = () => listed().length > 0 && chosenRows().length === listed().length
   const computer = () => iii.env.platform !== 'android' && iii.env.platform !== 'ios' && iii.env.platform !== 'ipados'
   return (
     <Column gap={14} padding={[14, 0, 8, 0]}>
@@ -622,7 +625,7 @@ function WideHeader() {
             text=""
             a11yLabel="Choose every ticket of the list"
             checked={all()}
-            indeterminate={!all() && listed().some((t) => chosen().has(t.id))}
+            indeterminate={!all() && chosenRows().length > 0}
             onChange={(on: boolean) => setChosen(on ? new Set(listed().map((t) => t.id)) : new Set())}
           />
         </Row>

@@ -3,7 +3,7 @@
  * and 100 agents at work. Every page opens without one step that takes the host's limit (the test host stops it).
  */
 
-import type { TestHost } from '@iii-dev/native-ui/testing'
+import { decodeMessage, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { callsOf, type Payload, start } from './fake'
 import { NOW, programme } from './world'
@@ -54,6 +54,15 @@ function large() {
       session_id: `s-${i}`,
       ticket: { ...w.ticket, id: `work-${i}`, key: `KAN-${6000 + i}` },
     }))
+    // Tickets while the answer has room for them, as the worker (`LONGEST` in overview.rs).
+    const all = (o.projects as Payload[]).flatMap((p) => p.milestones as Payload[])
+    const given = all.map((m) => m.tickets)
+    for (const m of all) m.tickets = null
+    let left = 190_000 - JSON.stringify(o).length
+    all.forEach((m, i) => {
+      left -= JSON.stringify(given[i]).length
+      if (left > 0) m.tickets = given[i]
+    })
   })
   // The tickets themselves, for the board and the list.
   const base = { priority: 'medium', project_id: 'webhooks', labels: ['api'] }
@@ -91,4 +100,69 @@ describe('40 projects and 3 000 tickets', () => {
     expect(callsOf(host, 'overview::get')).toHaveLength(1)
     expect(host.findAll({ type: 'Widget' })).toHaveLength(6)
   })
+})
+
+/**
+ * What a step costs, by what it does and not by the clock: the nodes it makes, the rows it sends and the longest
+ * answer it reads. With this much in each, none took more than about 40 ms alone on a slow server (2026-12-27); the
+ * host stops the app at 250 ms, on a slow phone too.
+ */
+describe('no step does a lot at once', () => {
+  /** The most that one message of the script holds since `from`, and the longest answer it was given. */
+  const most = (from: { sent: number; said: number }) => {
+    const told = host.messages.slice(from.sent).map((m) => decodeMessage(m, 'fromVm') as { op: string; items?: [] }[])
+    const heard = host.transcript.slice(from.said).filter((m) => m.dir === 'toVm')
+    return {
+      nodes: Math.max(0, ...told.map((ops) => ops.filter((e) => e.op === 'create').length)),
+      rows: Math.max(0, ...told.map((ops) => ops.reduce((n, e) => n + (e.items?.length ?? 0), 0))),
+      answer: Math.max(0, ...heard.map((m) => m.message.length)),
+    }
+  }
+  const now = () => ({ sent: host.messages.length, said: host.transcript.length })
+  const check = (what: string, from = { sent: 0, said: 0 }) => {
+    const { nodes, rows, answer } = most(from)
+    const over = [
+      nodes > 160 && `${nodes} nodes`,
+      rows > 130 && `${rows} rows`,
+      answer > 450_000 && `${answer} characters`,
+    ]
+    expect(over.filter(Boolean), what).toEqual([])
+  }
+
+  for (const [name, env, bar] of [
+    ['a wide window', WIDE, 'views-wide'],
+    ['a phone', PHONE, 'views'],
+  ] as const) {
+    it(`opening, changing view and looking for words in ${name}`, async () => {
+      for (const view of ['pulse', 'timeline', 'board', 'list']) {
+        const s = await start({ fake: large(), now: NOW, env, storage: { view } })
+        host = s.host
+        await host.tick(1_000)
+        check(`${view} opened`)
+        for (const [i, to] of ['pulse', 'timeline', 'board', 'list'].entries()) {
+          const from = now()
+          await host.select(bar, i)
+          await host.tick(1_000)
+          check(`${view}, then ${to}`, from)
+        }
+        let from = now()
+        await s.fake.elsewhere('ticket::update', { id: s.fake.tickets.at(-7)?.id, title: 'Another title' })
+        await host.tick(5_000)
+        check('a ticket changed', from)
+        from = now()
+        if (!host.findAll('search').length) await host.press('search-toggle')
+        for (const words of ['t', 'ti', 'ticket 12', '']) {
+          await host.type('search', words)
+          await host.tick(1_000)
+        }
+        check('words looked for', from)
+        from = now()
+        s.answers.menus.push('Webhooks v2')
+        await host.press('project')
+        await host.tick(1_000)
+        check('one project', from)
+        if (view !== 'list') host.dispose()
+      }
+    })
+  }
 })

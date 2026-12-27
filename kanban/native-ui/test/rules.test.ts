@@ -241,6 +241,14 @@ describe('filters', () => {
     expect(q('(.*)+$')).toEqual([])
     expect(q('KAN-5')).toEqual(['own'])
   })
+  it('a title is made ready to search once, however many letters are typed', () => {
+    let looks = 0
+    const row = card('t9', 'todo', 1)
+    Object.defineProperty(row, 'title', { get: () => (++looks ? 'Rotação das chaves' : '') })
+    const found = ['r', 'ro', 'rotacao', 'chaves', 'nada'].map((q) => matches(row, { ...EMPTY_FILTERS, q }, ctx))
+    expect(found).toEqual([true, true, true, true, false])
+    expect(looks).toBe(1)
+  })
   it('counts facets and keeps own writes out of "since your last visit"', () => {
     expect([...facetCounts(rows, { ...EMPTY_FILTERS, labels: ['a'] }, ctx, 'labels')]).toEqual([
       ['a', 1],

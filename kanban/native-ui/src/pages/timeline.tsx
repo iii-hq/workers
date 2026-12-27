@@ -106,11 +106,15 @@ const faceOf = (id: string): Face => ({
   icon: id === 'user' ? 'user-round' : 'bot',
   hue: personOf(id).hue,
 })
-/** Who is at work on a milestone of a project, or in it outside of any. */
-const facesOf = (project: string, milestone: string | null): Face[] =>
-  all()
-    .working.filter((w) => w.project_id === project && w.milestone_id === milestone)
-    .map((w) => faceOf(w.who))
+/** Who is at work on a milestone of a project, or in it outside of any: put together once for all the lanes. */
+function facesOf(): (project: string, milestone: string | null) => Face[] {
+  const at = new Map<string, Face[]>()
+  for (const w of all().working) {
+    const key = `${w.project_id}/${w.milestone_id ?? ''}`
+    at.set(key, [...(at.get(key) ?? []), faceOf(w.who)])
+  }
+  return (project, milestone) => at.get(`${project}/${milestone ?? ''}`) ?? []
+}
 
 function Head(props: { of: Headline; end?: JSX.Element }) {
   return (
@@ -162,7 +166,7 @@ function Every() {
       .slice(0, NEXT),
   )
   const axis = createMemo(() => axisOf(span(), when()))
-  const tracks = createMemo(() => projectTracks(works().slice(0, 64), axis(), when(), facesOf))
+  const tracks = createMemo(() => projectTracks(works().slice(0, 64), axis(), when(), facesOf()))
   const tall = () => !iii.env.height || iii.env.height >= TALL
   const body = (grow: boolean) => (
     <>

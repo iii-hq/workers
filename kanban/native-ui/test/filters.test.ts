@@ -21,7 +21,7 @@ describe('filters', () => {
     for (let i = 0; i < 60; i++) fake.add({ title: `Done ${i}`, status: 'done', assignee: 'tech-lead' })
     const { host, answers } = await start({ fake })
     await openFilters({ host, answers })
-    expect(callsOf(host, 'board::get').at(-1)).toEqual({})
+    expect(callsOf(host, 'board::get').at(-1)).toEqual({ limit: 100 })
     expect(host.prop(onTop(host, 'filters-page'), 'subtitle')).toBe('65 of 65 tickets')
     const chip = (text: string) =>
       host.findAll({ type: 'Chip', text }, { within: host.roots.get(topCard(host)?.inst ?? -1) })
@@ -78,7 +78,7 @@ describe('filters', () => {
     expect(host.findAll({ type: 'EmptyState', title: 'None like that in To do' })).toHaveLength(1)
     // The next session opens filtered, and reads the whole board for it.
     const again = await start({ storage: { filters: { q: 'index' } } })
-    expect(callsOf(again.host, 'board::get')).toEqual([{}])
+    expect(callsOf(again.host, 'board::get')).toEqual([{ limit: 100 }])
     expect(keysOf(again.host, 'todo')).toEqual([])
   })
 
@@ -106,7 +106,7 @@ describe('filters', () => {
     const real = (p: Record<string, unknown>) => fake.answer('kanban::board::get', p)
     const { host, answers } = await start({ fake })
     fake.overrides['board::get'] = (p) => {
-      if (fail && !p.limit) throw new Error('board.json is being rewritten')
+      if (fail && p.limit !== 50) throw new Error('board.json is being rewritten')
       delete fake.overrides['board::get']
       return real(p)
     }
@@ -137,7 +137,7 @@ describe('filters', () => {
     const fake = new FakeKanban()
     for (let i = 0; i < 60; i++) fake.add({ title: `B${i}`, status: 'backlog', labels: ['x'] })
     const { host, answers } = await start({ fake, storage: { filters: { labels: ['x'] } } })
-    expect(callsOf(host, 'board::get')).toEqual([{}])
+    expect(callsOf(host, 'board::get')).toEqual([{ limit: 100 }])
     await openFilters({ host, answers })
     await host.press(onTop(host, 'clear-filters'))
     await host.back()

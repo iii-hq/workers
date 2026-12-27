@@ -210,6 +210,7 @@ describe('how far it is', () => {
       for (let i = 0; i < 35; i++) o.projects.push({ ...o.projects[4], id: `p${i}`, name: `Project ${i}` })
     })
     await widget('far', 'L', {}, { fake: many })
+    await host.tick(5)
     expect(host.prop('rings', 'ids')).toHaveLength(6)
     expect(text('week')).toBe('35')
     expect(words()).toContain('more projects')
@@ -278,6 +279,7 @@ describe('when it lands', () => {
       for (let i = 0; i < 35; i++) o.projects.push({ ...o.projects[3], id: `p${i}`, name: `Project ${i}` })
     })
     await widget('lands', 'XL', {}, { on: DESK, fake })
+    await host.tick(5)
     // Three lines of Webhooks v2, two of each of the next two, and then one of each.
     expect(host.prop('time', 'tracks')).toHaveLength(7)
     expect(root().badge).toBe('7 of 40 projects')

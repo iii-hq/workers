@@ -1,7 +1,7 @@
 /** What a List is told when its tickets change: a few rows for a small change, steps for a big one. */
 import { decodeMessage } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
-import { moves } from '../src/feed'
+import { createFeeder, firstOf, moves } from '../src/feed'
 import { cards, FakeKanban, keysOf, start } from './fake'
 
 /** What the ops make of `now`, the rows past it appended as the feeder does. */
@@ -103,9 +103,41 @@ describe('a big board', () => {
       storage: { filters: { priorities: ['medium'] } },
     })
     await host.tick(50)
-    // The first rows of each, in a step of its own, then what they share.
-    expect(sent(host, 0).filter((n) => n > 0)).toEqual([100, 100, 100, 100, 200, 200, 4])
+    // The first rows of each, then what they share: never more in a step than one List alone.
+    expect(sent(host, 0).filter((n) => n > 0)).toEqual([12, 12, 13, 13, ...Array(9).fill(80), 34])
     expect(columns.map((c) => cards(host, c).length)).toEqual(columns.map(() => 201))
+  })
+
+  it('the first step is divided by what each List needs', () => {
+    expect(firstOf([3, 40, 2])).toEqual([3, 40, 2])
+    expect(firstOf([1, 201, 0, 201, 5])).toEqual([1, 22, 0, 22, 5])
+    expect(firstOf([])).toEqual([])
+  })
+
+  it('what goes from one place is one change, and many places close together are one too', () => {
+    const told = (now: string[], next: string[]) => {
+      const rows = now.map((key) => ({ key }))
+      const splices: number[] = []
+      const source = {
+        items: () => rows,
+        splice: (at: number, gone: number, ...come: { key: string }[]) => {
+          splices.push(come.length)
+          return rows.splice(at, gone, ...come)
+        },
+      }
+      const made = new Map(rows.map((r) => [r.key, r]))
+      createFeeder()(source as never, next, (i) => (made.get(next[i]) ?? { key: next[i] }) as never)
+      expect(rows.map((r) => r.key)).toEqual(next)
+      return splices
+    }
+    const all = abc(400)
+    // A project chosen: of fifty two stay, near what goes.
+    expect(told(all.slice(0, 50), ['k7', 'k47'])).toEqual([2])
+    // Every other one of the first sixty goes: thirty places, told as the ones left between them.
+    expect(told(all, [...all.slice(0, 60).filter((_, i) => i % 2), ...all.slice(60)])).toEqual([29])
+    // As many places far from each other: each by itself, not the four hundred between them.
+    const far = all.filter((_, i) => i % 40 !== 3)
+    expect(told(all, far)).toEqual(Array(10).fill(0))
   })
 
   it('all of them at once go in steps of a few hundred', async () => {
@@ -119,10 +151,10 @@ describe('a big board', () => {
     expect(rows()).toHaveLength(N)
     const from = host.messages.length
     await host.toggle('choose-all')
-    expect(rows().filter((r) => r.chosen)).toHaveLength(100)
+    expect(rows().filter((r) => r.chosen)).toHaveLength(50)
     await host.tick(50)
     expect(rows().every((r) => r.chosen)).toBe(true)
-    expect(Math.max(...sent(host, from))).toBeLessThanOrEqual(200)
+    expect(Math.max(...sent(host, from))).toBeLessThanOrEqual(80)
     // Another choice in the middle of the steps: the last one wins.
     await host.toggle('choose-all')
     await host.toggle('choose-all')

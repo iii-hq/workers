@@ -33,7 +33,7 @@ import {
   type FacetKey,
   type Filters,
   facetCounts,
-  matches,
+  matcher,
   toggled,
   UPDATED_WINDOWS,
 } from '../filters'
@@ -93,7 +93,7 @@ export function FiltersPage() {
   const shown = createMemo(() => {
     const f = filters()
     const ctx = matchContext()
-    return rows().filter((r) => matches(r, f, ctx)).length
+    return rows().filter(matcher(f, ctx)).length
   })
   const counts = (key: FacetKey) => facetCounts(rows(), filters(), matchContext(), key)
 

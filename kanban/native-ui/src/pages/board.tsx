@@ -35,7 +35,7 @@ import { actOn, answerCard, approve, newTicket, openTicket, sendBack, tell, tick
 import { dropIndex, partial } from '../board'
 import { FOR_YOU, lane, setLane, toggleFold, unfolded } from '../choices'
 import { forYou, rowBase, rowContext, scene } from '../derived'
-import { createFeeder } from '../feed'
+import { createFeeder, firstOf } from '../feed'
 import { count, projectHue, sameIds } from '../format'
 import { behind, boardLanes, grouping, type Lane, laneRows, toMilestone, toPerson } from '../lanes'
 import { onlyMilestone } from '../milestones'
@@ -277,14 +277,15 @@ function Columns(props: { lanes: readonly Lane[] }) {
     const base = rowBase()
     const ctx = { ...rowContext(), acts: !isWide() }
     const elsewhere = grouping() !== 'state'
-    for (const { id } of props.lanes) {
+    const first = firstOf(props.lanes.map((l) => laneRows(l.id).length))
+    props.lanes.forEach(({ id }, n) => {
       const rows = laneRows(id)
       const rowOf = cacheOf(id)
       const its = elsewhere && id !== FOR_YOU ? { ...ctx, under: { milestone: behind(id, 'ms') } } : ctx
       const ids = rows.map((t) => t.id)
       rowOf.prune(new Set(ids))
-      feed(sourceOf(id), ids, (i) => rowOf(rows[i], its, base))
-    }
+      feed(sourceOf(id), ids, (i) => rowOf(rows[i], its, base), first[n])
+    })
   })
 
   const drop = (to: string) => (key: string | number, at: number, source: NodeRef | null) => {

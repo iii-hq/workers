@@ -208,7 +208,7 @@ export async function load(quiet = false): Promise<LoadResult> {
   // The newest read is the one that counts: a whole one before it won't be applied.
   setReadingAll(all)
   try {
-    const read = await kanban.board(all ? undefined : limit)
+    const read = await kanban.board(all ? undefined : limit, () => token === loadSeq)
     if (token !== loadSeq) return 'superseded'
     batch(() => {
       applyMeta(read)
