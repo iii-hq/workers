@@ -290,6 +290,8 @@
 
 ### Fixed
 
+- **The IDE page reads `code.non_accessible_globs` as the worker does,** with
+  `{a,b}`, `[a-z]`, and a `*` that goes across folders.
 - **A generated commit message is no longer lost** when you open another view
   while it is written, and no longer lands on a branch you switched to
   meanwhile. A failure is read out by screen readers.

@@ -80,6 +80,12 @@ describe('a stash message', () => {
 describe('a branch name', () => {
   const text = () => calls[0].payload.text
 
+  it('has no content of a file that was or becomes a protected one', async () => {
+    const files = [{ ...change('env.ts', 'renamed'), renameFrom: 'web/.env' }, change('.env', 'deleted'), change('a.ts')]
+    await writeStashMessage(host, '/repo', files as never)
+    expect(described()).toEqual([['a.ts']])
+  })
+
   it('knows the names chosen last, and is changed on request', async () => {
     await writeBranchForCommit(host, '/repo', 'Add a login form', { previous: 'login', change: 'again' })
     expect(calls[0]).toEqual({
@@ -103,7 +109,21 @@ describe('a branch name', () => {
     calls = []
     await writeBranchForItsCommits(host, '/repo', 'old', 'trunk')
     expect(text()).toBe('What the branch is for:\nLogin form\nIts errors')
-    expect(ran.findLast(([command]) => command === 'log')).toEqual(expect.arrayContaining(['refs/heads/old', '--not', '--branches=trun[k]', '--branches=mai[n]']))
+  })
+
+  it('leaves out the commits of the usual branches, but not of the one it renames', async () => {
+    const left = async (branch: string, defaultBranch: string | null) => {
+      ran = []
+      await writeBranchForItsCommits(host, '/repo', branch, defaultBranch)
+      const args = ran.find(([command]) => command === 'log')!
+      return args.slice(args.indexOf('--not') + 1, -1)
+    }
+    const main = ['--glob=refs/[h]eads/main', '--glob=refs/remotes/*/main']
+    const master = ['--glob=refs/[h]eads/master', '--glob=refs/remotes/*/master']
+    const trunk = ['--glob=refs/[h]eads/trunk', '--glob=refs/remotes/*/trunk']
+    expect(await left('old', 'trunk')).toEqual(['--glob=refs/remotes/*/HEAD', ...trunk, ...main, ...master])
+    expect(await left('main', 'trunk')).toEqual(['--glob=refs/remotes/*/HEAD', ...trunk, ...master])
+    expect(await left('main', null)).toEqual(['--glob=refs/remotes/*/HEAD', ...main, ...master])
   })
 
   it('asks nobody for a branch without commits of its own', async () => {

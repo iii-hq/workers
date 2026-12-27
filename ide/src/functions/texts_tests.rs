@@ -165,6 +165,8 @@ fn a_branch_name_is_one_git_takes() {
         ("\n -don't..stop//now- ", "dont.stop/now"),
         ("feat/ Käse", "feat/k-se"),
         ("release/1.2.lock", "release/1.2-lock"),
+        ("foo..lock", "foo-lock"),
+        ("HEAD", ""),
         ("日本語", ""),
     ] {
         assert_eq!(branch_name(said), name, "{said}");

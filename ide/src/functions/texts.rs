@@ -171,8 +171,7 @@ const MAX_BRANCH_CHARS: usize = 64;
 /// name in another script.
 fn branch_name(text: &str) -> String {
     let mut name = String::new();
-    // Git keeps this ending for its own files.
-    for c in one_line(text).replace(".lock", "-lock").chars() {
+    for c in one_line(text).chars() {
         let c = match c {
             'a'..='z' | 'A'..='Z' | '0'..='9' | '/' | '_' | '.' => c,
             '\'' | '"' | '`' => continue,
@@ -188,7 +187,11 @@ fn branch_name(text: &str) -> String {
             break;
         }
     }
-    name.trim_end_matches(is_separator).to_string()
+    // Git keeps this ending for its own files, and `HEAD` for itself.
+    let name = name
+        .trim_end_matches(is_separator)
+        .replace(".lock", "-lock");
+    if name == "HEAD" { String::new() } else { name }
 }
 
 fn is_separator(c: char) -> bool {

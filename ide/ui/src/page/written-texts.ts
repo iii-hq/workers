@@ -111,9 +111,16 @@ export async function writeBranchForStash(
   return writeBranchName(host, root, [stash.message, 'Its files:', ...names].join('\n'), revision)
 }
 
-/** A pattern for this one branch: git takes one that matches nothing, but not
-    the name of a branch that isn't there. */
-const onlyIfThere = (branch: string) => `--branches=${branch.slice(0, -1)}[${branch.slice(-1)}]`
+/** The branches a branch's own commits aren't on. Patterns, because git takes
+    one that matches nothing, but not the name of a branch that isn't there. */
+function trunks(branch: string, defaultBranch: string | null): string[] {
+  const names = new Set([defaultBranch ?? 'main', 'main', 'master'])
+  if (defaultBranch !== null && branch !== defaultBranch) names.delete(branch)
+  return [
+    '--glob=refs/remotes/*/HEAD',
+    ...[...names].flatMap((name) => [`--glob=refs/[h]eads/${name}`, `--glob=refs/remotes/*/${name}`]),
+  ]
+}
 
 /** From the subjects of its commits that the default branch doesn't have. */
 export async function writeBranchForItsCommits(
@@ -129,9 +136,7 @@ export async function writeBranchForItsCommits(
     '--format=%s',
     `refs/heads/${branch}`,
     '--not',
-    '--glob=refs/remotes/*/HEAD',
-    // The remote's default branch isn't always known.
-    ...new Set([defaultBranch ?? 'main', 'main', 'master'].map(onlyIfThere)),
+    ...trunks(branch, defaultBranch),
     '--',
   ])
   const subjects = out.exit_code === 0 ? out.stdout.trim() : ''

@@ -27,6 +27,21 @@ describe('isProtectedPath', () => {
     expect(isProtectedPath('.env', [], '/repo', BASES)).toBe(false)
   })
 
+  it('reads a glob as the worker does', () => {
+    const matches = (glob: string, path: string) => isProtectedPath(path, [glob], '/repo', BASES)
+    expect(matches('**/*.{pem,key}', 'a/server.key')).toBe(true)
+    expect(matches('**/*.{pem,key}', 'a/server.kex')).toBe(false)
+    // `*` and `?` go across folders.
+    expect(matches('config/*.key', 'config/a/b.key')).toBe(true)
+    expect(matches('a?b', 'a/b')).toBe(true)
+    expect(matches('id_[a-z]sa', 'id_rsa')).toBe(true)
+    expect(matches('id_[!a-z]sa', 'id_rsa')).toBe(false)
+    expect(matches('id_[!a-z]sa', 'id_1sa')).toBe(true)
+    expect(matches('a[]]b', 'a]b')).toBe(true)
+    expect(matches('a\\*b', 'a*b')).toBe(true)
+    expect(matches('a\\*b', 'axb')).toBe(false)
+  })
+
   it('matches an anchored glob from the base path, not from the IDE folder below it', () => {
     expect(isProtectedPath('private.env', ['config/private.env'], '/repo/config', BASES)).toBe(true)
     expect(isProtectedPath('private.env', ['config/private.env'], '/other', BASES)).toBe(false)
