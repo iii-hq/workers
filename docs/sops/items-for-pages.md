@@ -32,7 +32,7 @@ there, empty when there is nothing in it.
 | `state` | `{ category, name? }`: `open`, `draft`, `merged` or `closed`, and the service's own word |
 | `checks?` | `{ total, passed, failed, running, waiting? }` |
 | `stack?` | `{ id, size, position? }` |
-| `ref?`, `account?` | The service's own lasting id, and whose login read it. Neither is part of `id` |
+| `ref?`, `account?` | The service's own lasting id, and whose login read it. Neither is part of `id`. `ref` counts only together with `host`: two sites can each have an item 10001 |
 | `author?`, `assignees?` | People: `{ id, name, avatar_url? }`. `id` is what filters and writes take |
 | `created_at`, `updated_at` | ISO 8601 in UTC, as all times |
 | `comments?`, `labels?` | A number, and `[{ name, color? }]` with `#rrggbb` |
