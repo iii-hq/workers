@@ -93,21 +93,24 @@ export function applyAsk(asks: Asks, event: ChangeEvent, closed: ReadonlySet<str
   return next ?? asks
 }
 
-/** How a question ended, for the one who was reading it. */
-export function endWords(answer: { text: string; outcome: Outcome }, who: string): string {
-  switch (answer.outcome) {
-    case 'withdrawn':
-      return 'The question was taken back'
-    case 'expired_default':
-      return 'Nobody answered in time, so it went on by itself'
-    case 'dismissed':
-      return who === 'You' ? 'You let it decide' : `${who} let it decide`
-    default: {
-      const said = plainAnswer(answer.text)
-      return said ? `${who} answered: ${said}` : `${who} answered`
-    }
-  }
+/** An answer the harness couldn't hand over: it is on the ticket, and only there. */
+export const UNHEARD = "The agent had stopped waiting and didn't get it"
+
+/** How a question ended, for the one who was reading it. `said` null: the agent was let decide. */
+export function endOf(outcome: Outcome, who: string, said: string | null): string {
+  if (outcome === 'withdrawn') return 'The question was taken back'
+  if (outcome === 'expired_default') return 'Nobody answered in time, so it went on by itself'
+  const told =
+    outcome === 'dismissed' || said === null
+      ? `${who} let it decide`
+      : said
+        ? `${who} answered: ${said}`
+        : `${who} answered`
+  return outcome === 'not_delivered' ? `${told}. ${UNHEARD}` : told
 }
+
+export const endWords = (answer: { text: string; outcome: Outcome }, who: string): string =>
+  endOf(answer.outcome, who, plainAnswer(answer.text))
 
 /** `Overlap: 30 days` → `30 days`; several questions keep their headers. */
 export function plainAnswer(text: string): string {

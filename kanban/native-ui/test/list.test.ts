@@ -282,6 +282,24 @@ describe('the list when things are not as usual', () => {
     expect(host.prop('chosen-count', 'text')).toBe('1 chosen')
   })
 
+  it('what a filter hides is no longer chosen, and the bar does nothing to it', async () => {
+    const { host, answers, fake } = await open({ env: WIDE })
+    await check(host, 't4')
+    await check(host, 't5')
+    await choose({ host, answers }, 'show', 'Tickets in In progress')
+    expect(listed(host)).not.toContain('KAN-4')
+    expect(host.findAll('list-bar')).toHaveLength(0)
+    await choose({ host, answers }, 'show', 'Every ticket')
+    expect(host.findAll('list-bar')).toHaveLength(0)
+    // Nor does a deleted one come back chosen.
+    await check(host, 't4')
+    await fake.elsewhere('ticket::delete', { id: 't4' })
+    expect(host.findAll('list-bar')).toHaveLength(0)
+    await fake.elsewhere('ticket::restore', { id: 't4' })
+    expect(listed(host)).toContain('KAN-4')
+    expect(host.findAll('list-bar')).toHaveLength(0)
+  })
+
   it('offline: the bar rests', async () => {
     const { host } = await open({ env: WIDE })
     await check(host, 't4')

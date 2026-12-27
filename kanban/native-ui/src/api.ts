@@ -597,6 +597,11 @@ export const kanban = {
     if (!ticket) throw new Error(`No ticket matches ${id}`)
     return ticket
   },
+  /** The key of the ticket `key` names, a deleted one too, or null when there is none. */
+  lookup: async (key: string) => {
+    const found = arr(obj(await call('ticket::lookup', { keys: [key], include_deleted: true }))?.tickets)
+    return strOrNull(obj(found[0])?.key)
+  },
   links: (id: string) => call('ticket::links', { id }).then(linksOf),
   agents: () => call('agent::list').then(agentsOf),
   /**

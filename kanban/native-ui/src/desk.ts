@@ -22,13 +22,15 @@ import {
   type AskAnswer,
   type Brief,
   type ChangeEvent,
+  type Comment,
   kanban,
   type OpenAsk,
+  type Outcome,
   openAsk,
   type Summary,
   type Ticket,
 } from './api'
-import { answersOf, EMPTY_PICK, endWords, type Pick } from './asks'
+import { answersOf, EMPTY_PICK, endOf, endWords, type Pick } from './asks'
 import { allRows, subtaskStats, type WriteKind } from './board'
 import { scene } from './derived'
 import { type Around, follow } from './follow'
@@ -45,7 +47,6 @@ import {
   lanes,
   meta,
   moveTicket,
-  nameOf,
   OFFLINE,
   onChange,
   online,
@@ -53,9 +54,10 @@ import {
   readable,
   releases,
   toast,
+  unsure,
   wrote,
 } from './state'
-import { answer, askerOf } from './waiting'
+import { answer, askerOf, writerOf } from './waiting'
 
 /** One row per linked ticket, whichever side of the link it is on. */
 function mergeLinks(mentions: readonly Summary[], mentionedBy: readonly Summary[]): TicketLink[] {
@@ -74,15 +76,22 @@ export interface Question {
   who: string
   /** How it ended; null while it waits. */
   ended: string | null
+  /** The answer is on the ticket, and the agent didn't get it. */
+  unheard: boolean
+  /** Words the person had typed for it and didn't send, once it is over. */
+  kept: string
 }
-
-/** Where an answer given outside the board says it came from. */
-const PERSON: readonly string[] = ['user', 'chat', 'message', 'kanban']
 
 /** An event that may change what cites what. */
 const cites = ({ event, activity }: ChangeEvent) =>
   event !== 'ticket.moved' &&
   (!activity?.changes.length || activity.changes.some((c) => c.field === 'title' || c.field === 'description'))
+
+/** What the person answered here, and how that ended the question; `said` null: the agent was let decide. */
+interface Answered {
+  outcome: Outcome
+  said: string | null
+}
 
 export type Desk = ReturnType<typeof createDesk>
 
@@ -103,7 +112,7 @@ export function createDesk(key: string) {
   const [picks, setPicks] = createSignal<ReadonlyMap<string, readonly Pick[]>>(new Map<string, readonly Pick[]>())
   /** The questions that waited while the ticket was on screen, and what the person answered here. */
   const [met, setMet] = createSignal<ReadonlySet<string>>(new Set<string>())
-  const [answered, setAnswered] = createSignal<ReadonlyMap<string, string>>(new Map<string, string>())
+  const [answered, setAnswered] = createSignal<ReadonlyMap<string, Answered>>(new Map<string, Answered>())
   const timers = new Map<string, number>()
   let composer: NodeRef | undefined
   let gone = false
@@ -234,7 +243,7 @@ export function createDesk(key: string) {
   const editable = () => !!ticket() && !deleted() && online() && busy() === 0
   const asker = (id: string) => askerOf({ author: id }, ticket()?.assignee)
   const who: Who = {
-    name: (id) => (PERSON.includes(id) ? 'You' : nameOf(id)),
+    name: writerOf,
     hue: (id) => {
       const agent = agentOf(id) ?? agentOf(ticket()?.assignee)
       return faceHue(agent?.name ?? id, agent?.color)
@@ -306,8 +315,19 @@ export function createDesk(key: string) {
       const reply = t.comments.find((r) => r.parent_id === c.id && r.answer)
       const mine = answered().get(c.id)
       if (reply?.answer && !met().has(c.id)) continue
-      const ended = mine !== undefined ? mine : reply?.answer ? endWords(reply.answer, who.name(reply.author)) : null
-      out.push({ ask, who: asker(ask.author), ended })
+      const ended = mine
+        ? endOf(mine.outcome, 'You', mine.said)
+        : reply?.answer
+          ? endWords(reply.answer, who.name(reply.author))
+          : null
+      const words = (picks().get(c.id) ?? []).map((p) => p.other.trim()).filter(Boolean)
+      out.push({
+        ask,
+        who: asker(ask.author),
+        ended,
+        unheard: (mine?.outcome ?? reply?.answer?.outcome) === 'not_delivered',
+        kept: mine || ended === null ? '' : words.join('\n\n'),
+      })
     }
     return out
   })
@@ -326,9 +346,18 @@ export function createDesk(key: string) {
   const say = async (ask: OpenAsk, answers: AskAnswer[] | null, said: string) => {
     const t = ticket()
     if (!t) return
-    // Refused: it may be over already, and no event said so here.
-    if (!(await answer(ask, t.key, answers, said))) return soon('self', () => read(true))
-    setAnswered(new Map(answered()).set(ask.id, answers ? `You answered: ${said}` : 'You let it decide'))
+    const outcome = await answer(ask, t.key, answers, said)
+    // Refused, or nobody knows: it may be over already, and no event said so here.
+    if (!outcome) return soon('self', () => read(true))
+    setAnswered(new Map(answered()).set(ask.id, { outcome, said: answers && said }))
+  }
+  /** What was typed for a question that ended meanwhile goes to the comment, after what is there. */
+  const keepWords = (q: Question) => {
+    setDraft([draft().trimEnd(), q.kept].filter(Boolean).join('\n\n'))
+    const next = new Map(picks())
+    next.delete(q.ask.id)
+    setPicks(next)
+    if (composer) iii.ui.focus(composer)
   }
 
   // ── Writing ───────────────────────────────────────────────────────────────
@@ -605,16 +634,27 @@ export function createDesk(key: string) {
     const body = sent.trim()
     if (!t || !body || sending()) return
     if (!online()) return toast(OFFLINE, 'error')
-    setSending(true)
-    try {
-      const next = await kanban.comment(t.id, body, replyTo()?.id ?? null)
-      wrote(next)
-      show(next)
+    const parent = replyTo()?.id ?? null
+    const before = new Set(t.comments.map((c) => c.id))
+    const arrived = () => {
       setReplyTo(null)
       // What was sent leaves the field; what was typed meanwhile stays.
       if (draft().startsWith(sent)) setDraft(draft().slice(sent.length).trimStart())
+    }
+    setSending(true)
+    try {
+      const next = await kanban.comment(t.id, body, parent)
+      wrote(next)
+      show(next)
+      arrived()
     } catch (err) {
-      toast(`Couldn't send the comment: ${readable(err)}`, 'error')
+      if (!unsure(err)) return toast(`Couldn't send the comment: ${readable(err)}`, 'error')
+      // The engine didn't say whether it arrived: the conversation does.
+      const next = await kanban.ticket(t.id).catch(() => null)
+      if (next) show(next)
+      const mine = (c: Comment) => c.author === 'user' && c.body === body && c.parent_id === parent && !before.has(c.id)
+      if (next?.comments.some(mine)) arrived()
+      else toast("It isn't known whether your comment arrived. What you wrote is still here.", 'error')
     } finally {
       setSending(false)
     }
@@ -671,6 +711,7 @@ export function createDesk(key: string) {
       return say(ask, answers, given.length > 1 ? plural(given.length, 'answer') : cut(words[0] ?? '', 60))
     },
     letDecide: (ask: OpenAsk) => say(ask, null, 'let it decide'),
+    keepWords,
     move,
     moveAll,
     detachAll,

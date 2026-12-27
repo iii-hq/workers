@@ -28,7 +28,7 @@ import {
   TextField,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
-import { chooseProject, newTicket, openTicket, tell } from '../actions'
+import { chooseProject, findTicket, newTicket, openTicket, tell } from '../actions'
 import { restoreChoices, setView, type View, view } from '../choices'
 import { names, shownRows } from '../derived'
 import { activeCount, withoutScope } from '../filters'
@@ -138,68 +138,74 @@ export function RootPage() {
   return (
     <Page
       testTag="board"
-      leading={<ProjectButton />}
-      actions={[
-        <Segmented
-          testTag="views-wide"
-          visible={isWide()}
-          width={150}
-          options={VIEWS.map((v) => v.label)}
-          selected={VIEWS.findIndex((v) => shows(v.id))}
-          onSelect={(i: number) => VIEWS[i] && setView(VIEWS[i].id)}
-        />,
-        <Show when={isRoomy()}>
-          <Search testTag="search" width={220} />
-        </Show>,
-        <IconButton
-          testTag="search-toggle"
-          visible={!isRoomy()}
-          icon="search"
-          label={searching() ? 'Close the search' : 'Search'}
-          active={searching() || !!filters().q}
-          enabled={!!meta()}
-          onPress={() => setSearching(!searching())}
-        />,
-        <Button
-          testTag="choose"
-          visible={!isWide() && shows('list') && !!meta()}
-          small
-          kind="outline"
-          onPress={() => listKeys.choose()}
-        >
-          {listKeys.choosing() ? 'Done' : 'Choose'}
-        </Button>,
-        <Button
-          testTag="new-ticket-wide"
-          visible={isWide()}
-          small
-          kind="primary"
-          icon="plus"
-          enabled={online() && !!meta()}
-          onPress={() => void newTicket()}
-        >
-          Ticket
-        </Button>,
-        <IconButton
-          testTag="new-ticket"
-          visible={!isWide() && !shows('list')}
-          icon="plus"
-          label="New ticket"
-          enabled={online() && !!meta()}
-          // A phone shows one lane: the new ticket starts there.
-          onPress={() => void newTicket(columnOnScreen())}
-        />,
-        <IconButton
-          testTag="board-menu"
-          ref={(node) => {
-            menuButton = node
-          }}
-          icon="ellipsis-vertical"
-          label="More"
-          active={narrowed()}
-          onPress={() => void more()}
-        />,
+      // The project, then the ways to look at it; what is done with them is at the end.
+      leading={[
+        <ProjectButton />,
+        <Row visible={isWide()} padding={[0, 8]}>
+          <Segmented
+            testTag="views-wide"
+            options={VIEWS.map((v) => v.label)}
+            selected={VIEWS.findIndex((v) => shows(v.id))}
+            onSelect={(i: number) => VIEWS[i] && setView(VIEWS[i].id)}
+          />
+        </Row>,
       ]}
+      actions={
+        // One row: the hosts put a page's actions at the top of the bar, where the field is the taller one.
+        <Row gap={4}>
+          <Show when={isRoomy()}>
+            <Search testTag="search" width={220} />
+          </Show>
+          <IconButton
+            testTag="search-toggle"
+            visible={!isRoomy()}
+            icon="search"
+            label={searching() ? 'Close the search' : 'Search'}
+            active={searching() || !!filters().q}
+            enabled={!!meta()}
+            onPress={() => setSearching(!searching())}
+          />
+          <Button
+            testTag="choose"
+            visible={!isWide() && shows('list') && !!meta()}
+            small
+            kind="outline"
+            onPress={() => listKeys.choose()}
+          >
+            {listKeys.choosing() ? 'Done' : 'Choose'}
+          </Button>
+          <Button
+            testTag="new-ticket-wide"
+            visible={isWide()}
+            small
+            kind="primary"
+            icon="plus"
+            enabled={online() && !!meta()}
+            onPress={() => void newTicket()}
+          >
+            Ticket
+          </Button>
+          <IconButton
+            testTag="new-ticket"
+            visible={!isWide() && !shows('list')}
+            icon="plus"
+            label="New ticket"
+            enabled={online() && !!meta()}
+            // A phone shows one lane: the new ticket starts there.
+            onPress={() => void newTicket(columnOnScreen())}
+          />
+          <IconButton
+            testTag="board-menu"
+            ref={(node) => {
+              menuButton = node
+            }}
+            icon="ellipsis-vertical"
+            label="More"
+            active={narrowed()}
+            onPress={() => void more()}
+          />
+        </Row>
+      }
       top={[
         <Show when={!isWide()}>
           <Row padding={[8, EDGE, 4, EDGE]}>
@@ -393,7 +399,10 @@ function Search(props: { testTag: string; width?: number; padding?: [number, num
         const named = boardRows().find(
           (t) => t.key.toLowerCase() === number.toLowerCase() || String(keyNumber(t.key)) === number,
         )
+        const [, prefix = meta()?.prefix, n] = /^(?:([a-z][a-z0-9]*)-)?(\d+)$/i.exec(number) ?? []
         if (named) void openTicket(named.key)
+        // The board on screen may hold only its first rows: the worker knows them all.
+        else if (prefix && n) void findTicket(`${prefix}-${n}`.toUpperCase())
       }}
       placeholder="A word or a number"
       leadingIcon="search"

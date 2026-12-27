@@ -74,11 +74,18 @@ export function FiltersPage() {
   let timer: number | undefined
 
   const update = (patch: Partial<Filters>) => setFilters({ ...filters(), ...patch })
+  const search = () => {
+    clearTimeout(timer)
+    timer = undefined
+    update({ q: text() })
+  }
   const typed = (value: string) => {
     setText(value)
     clearTimeout(timer)
-    timer = setTimeout(() => update({ q: value }), 300)
+    timer = setTimeout(search, 300)
   }
+  // Back right after a word: it counts, now and not on a page that is gone.
+  onCleanup(() => timer !== undefined && search())
 
   const rows = () => boardRows()
   const shown = createMemo(() => {

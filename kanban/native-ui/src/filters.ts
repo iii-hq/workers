@@ -50,7 +50,7 @@ export const EMPTY_FILTERS: Filters = {
 export const UPDATED_WINDOWS: { id: UpdatedWindow; label: string }[] = [
   { id: 'any', label: 'Any time' },
   { id: 'visit', label: 'Since last visit' },
-  { id: 'today', label: 'Today' },
+  { id: 'today', label: '24 hours' },
   { id: 'week', label: '7 days' },
   { id: 'older', label: 'Before that' },
 ]
@@ -75,11 +75,9 @@ export function updatedSince(window: UpdatedWindow, ctx: MatchContext): number |
       }
       return visit.at
     }
-    case 'today': {
-      const start = new Date(ctx.now)
-      start.setHours(0, 0, 0, 0)
-      return start.getTime()
-    }
+    // Counted back from now, as the week is: the script has no clock of the person's timezone to start a day by.
+    case 'today':
+      return ctx.now - DAY
     case 'week':
     case 'older':
       return ctx.now - 7 * DAY

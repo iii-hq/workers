@@ -16,9 +16,11 @@ import {
   laneOrder,
   openCard,
   sample,
+  shown,
   start,
   talkOf,
   topCard,
+  unanswered,
 } from './fake'
 
 const WIDE = { windowClass: 'wide', width: 1320 } as const
@@ -368,6 +370,81 @@ describe('the question on its ticket', () => {
     await host.tick(400)
     await host.settle()
     expect(callsOf(host, 'ticket::get')).toHaveLength(2)
+  })
+
+  it('an answer the agent didn’t get says so, and what to do about it', async () => {
+    const { fake, question } = asked()
+    fake.overrides['question::answer'] = () => ({
+      outcome: 'not_delivered',
+      comment: fake.settleAsk(question, 'not_delivered', 'Overlap: 30 days', 'user'),
+    })
+    const { host } = await start({ fake })
+    await openCard(host, 'in_progress', 't1')
+    await host.press('option-0-1')
+    await host.settle()
+    expect(host.prop('ended', 'text')).toBe("You answered: 30 days. The agent had stopped waiting and didn't get it")
+    expect(shown(host, 'unheard')).toBe(true)
+    expect(host.prop('unheard', 'text')).toContain('Write to the agent in the conversation')
+    expect(host.toasts.at(-1)).toEqual({
+      text: "KAN-1: The agent had stopped waiting and didn't get it. Your answer is on the ticket. Write to the agent in the conversation.",
+      kind: 'info',
+    })
+    // The conversation keeps saying it.
+    expect(talkOf(host).at(-1)?.text).toBe("30 days\n\n*The agent had stopped waiting and didn't get it.*")
+  })
+
+  it('an answer the engine never answered for, that did arrive, is shown as given', async () => {
+    const { fake, question } = asked()
+    fake.overrides['question::answer'] = () => {
+      fake.settleAsk(question, 'answered', 'Overlap: 30 days', 'user')
+      throw unanswered()
+    }
+    const { host } = await start({ fake })
+    await openCard(host, 'in_progress', 't1')
+    await host.press('option-0-1')
+    await host.settle()
+    await host.tick(400)
+    await host.settle()
+    expect(host.toasts.at(-1)?.text).toBe('KAN-1: You answered: 30 days')
+    expect(host.prop('ended', 'text')).toBe('You answered: 30 days')
+    expect(shown(host, 'unheard')).toBe(false)
+    expect(sent(host)).toHaveLength(1)
+  })
+
+  it('one that nobody knows about gives the choice back and says so, not that it didn’t go', async () => {
+    for (const how of [unanswered(), new HostError('invocation_failed', 'invocation timed out')]) {
+      const { fake } = asked()
+      fake.overrides['question::answer'] = () => {
+        throw how
+      }
+      const { host } = await start({ fake })
+      await openCard(host, 'in_progress', 't1')
+      await host.press('option-0-1')
+      await host.settle()
+      expect(host.prop('refused', 'text')).toBe(
+        "It isn't known whether your answer arrived. The question is still open: you can answer again.",
+      )
+      expect(host.findAll('option-0-1')).toHaveLength(1)
+      delete fake.overrides['question::answer']
+      await host.press('option-0-1')
+      await host.settle()
+      expect(host.prop('ended', 'text')).toBe('You answered: 30 days')
+    }
+  })
+
+  it('words typed for a question that ends elsewhere move to the comment', async () => {
+    const { fake, question } = asked()
+    const { host } = await start({ fake })
+    await openCard(host, 'in_progress', 't1')
+    await host.type('composer', 'By the way.')
+    await host.press('own-0')
+    await host.type('own-words-0', 'Two weeks, then tell me')
+    fake.settleAsk(question, 'answered', 'Overlap: 7 days')
+    await fake.told()
+    expect(host.prop('kept', 'text')).toBe('You were writing: Two weeks, then tell me')
+    await host.press('keep-words')
+    expect(host.prop('composer', 'value')).toBe('By the way.\n\nTwo weeks, then tell me')
+    expect(host.findAll('kept')).toHaveLength(0)
   })
 
   it('two agents asking on one ticket: both stand there, each answered by itself', async () => {

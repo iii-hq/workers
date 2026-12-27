@@ -16,6 +16,7 @@ import {
   type JsonObject,
   List,
   ListRow,
+  onCleanup,
   onMount,
   Page,
   Show,
@@ -116,6 +117,7 @@ export function PickPage(props: { params: JsonObject }) {
     }
   })
 
+  onCleanup(() => clearTimeout(timer))
   const typed = (value: string) => {
     setText(value)
     clearTimeout(timer)

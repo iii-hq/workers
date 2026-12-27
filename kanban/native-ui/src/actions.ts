@@ -47,6 +47,15 @@ export async function openTicket(key: string): Promise<void> {
   await iii.nav.push('ticket', { key })
 }
 
+/** Opens a ticket by its key, whether or not the board on screen holds it. */
+export const findTicket = (key: string): Promise<void> =>
+  tell(async () => {
+    if (!online()) return toast(OFFLINE, 'error')
+    const found = await kanban.lookup(key)
+    if (found) await openTicket(found)
+    else toast(`There is no ticket ${key}`)
+  })
+
 export async function newTicket(status?: string | null): Promise<void> {
   const m = meta()
   if (!m) return

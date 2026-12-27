@@ -6,8 +6,8 @@
 import { describe, expect, it } from 'vitest'
 import { type BoardRead, boardOf, changeOf, type Summary, type Ticket, ticketOf } from '../src/api'
 import { appendPage, applyRead, applyWrite, dropIndex, type Lane, newMemo, placeMove, upsert } from '../src/board'
-import { coerceFilters, EMPTY_FILTERS, facetCounts, isChangedSinceVisit, matches } from '../src/filters'
-import { ago, count, cut, listed, priorityRank, projectHue } from '../src/format'
+import { coerceFilters, EMPTY_FILTERS, facetCounts, isChangedSinceVisit, matches, updatedSince } from '../src/filters'
+import { count, cut, listed, priorityRank, projectHue } from '../src/format'
 import { doneWarning, pickRefusal, subtaskDefaults } from '../src/rules'
 import { at, card } from './pure'
 
@@ -260,18 +260,22 @@ describe('filters', () => {
 })
 
 describe('words', () => {
-  it('names priorities, counts and times', () => {
+  it('names priorities and counts', () => {
     expect(
       ['low', 'medium', 'high', 'urgent'].map((p) => priorityRank(p, ['low', 'medium', 'high', 'urgent'])),
     ).toEqual([-1, -1, 1, 0])
     expect([count(999), count(1204), count(12_400)]).toEqual(['999', '1.2k', '12k'])
-    const now = Date.parse('2026-10-23T12:00:00Z')
-    expect([
-      ago('2026-10-23T11:59:30Z', now),
-      ago('2026-10-23T09:00:00Z', now),
-      ago('2026-10-01T00:00:00Z', now),
-      ago('x', now),
-    ]).toEqual(['now', '3h', 'Oct 1', ''])
+  })
+
+  it('counts every window back from now: a day of the script is not a day of the person', () => {
+    const now = Date.parse('2026-10-23T00:30:00Z')
+    const ctx = { lastVisit: null, now }
+    expect((['any', 'today', 'week', 'older'] as const).map((w) => updatedSince(w, ctx))).toEqual([
+      null,
+      now - 24 * 3_600_000,
+      now - 7 * 24 * 3_600_000,
+      now - 7 * 24 * 3_600_000,
+    ])
   })
 
   it('cuts at a word, lists with an and, and keeps amber and green for what they say', () => {

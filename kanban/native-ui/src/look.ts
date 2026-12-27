@@ -194,9 +194,12 @@ export function otherWords(f: Filters, names: Names): { id: string; before: stri
     out.push({
       id: 'updated',
       before: 'that moved',
-      text: { visit: 'since my last visit', today: 'today', week: 'in the last 7 days', older: 'over 7 days ago' }[
-        f.updated
-      ],
+      text: {
+        visit: 'since my last visit',
+        today: 'in the last 24 hours',
+        week: 'in the last 7 days',
+        older: 'over 7 days ago',
+      }[f.updated],
     })
   if (f.q.trim()) out.push({ id: 'q', before: 'saying', text: `“${cut(f.q.trim(), MOST)}”` })
   return out

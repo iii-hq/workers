@@ -49,6 +49,16 @@ describe('filters', () => {
     expect(host.findAll('more:done')).toHaveLength(0)
   })
 
+  it('Back right after typing keeps what was typed, with nothing left to run on a page that is gone', async () => {
+    const { host, answers } = await start()
+    await openFilters({ host, answers })
+    await host.type(onTop(host, 'filter-text'), 'index')
+    await host.back()
+    await host.settle()
+    expect(keysOf(host, 'in_review')).toEqual(['KAN-4'])
+    expect(keysOf(host, 'todo')).toEqual([])
+  })
+
   it('searches key or title as text (a regex is just text), kept on the device', async () => {
     const { host, answers } = await start()
     await openFilters({ host, answers })

@@ -306,6 +306,7 @@ export class FakeKanban {
       'board::get',
       'ticket::list',
       'ticket::get',
+      'ticket::lookup',
       'ticket::links',
       'ticket::create',
       'ticket::update',
@@ -413,6 +414,14 @@ export class FakeKanban {
       }
       case 'ticket::get':
         return this.view(found(p.id))
+      case 'ticket::lookup': {
+        const named = (p.keys as string[]).map((key) => [key, this.get(key)] as const)
+        const has = (t?: FakeTicket) => !!t && (p.include_deleted || !t.deleted_at)
+        return {
+          tickets: named.filter(([, t]) => has(t)).map(([, t]) => ({ key: t?.key, id: t?.id, title: t?.title })),
+          missing: named.filter(([, t]) => !has(t)).map(([key]) => key),
+        }
+      }
       case 'ticket::links': {
         const t = found(p.id)
         const keys = (text: string) => (text.match(/KAN-\d+/g) ?? []).map((k) => k.toUpperCase())
@@ -754,6 +763,10 @@ export function cards(host: TestHost, lane: string): Payload[] {
 }
 
 export const keysOf = (host: TestHost, lane: string) => cards(host, lane).map((c) => c.ticketKey)
+
+/** A call the engine never answered: the write may have been made (`did`), or not. */
+export const unanswered = (code: 'timeout' | 'connection_lost' = 'timeout') =>
+  new HostError(code, 'invocation timed out')
 
 export function shown(host: TestHost, testTag: string): boolean {
   const all = host.findAll(testTag)

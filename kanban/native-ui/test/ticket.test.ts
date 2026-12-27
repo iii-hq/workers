@@ -26,6 +26,7 @@ import {
   tapLink,
   ticketList,
   topCard,
+  unanswered,
 } from './fake'
 
 /** Opens KAN-4 (In review) from the board and lets its reads land. */
@@ -289,6 +290,39 @@ describe('comments', () => {
     expect(host.toasts.at(-1)).toEqual({ text: "Couldn't send the comment: ticket not found: t4", kind: 'error' })
     expect(host.prop('composer', 'value')).toBe('Lost?')
     expect(host.findAll('send')).toHaveLength(1)
+  })
+
+  it('a comment the engine never answered for is looked for in the conversation: there, it is sent', async () => {
+    const { host, fake } = await openReview()
+    fake.overrides['comment::create'] = (p) => {
+      delete fake.overrides['comment::create']
+      fake.answer('kanban::comment::create', p)
+      throw unanswered()
+    }
+    await host.type('composer', 'Merged, thanks!')
+    await host.press('send')
+    await host.settle()
+    expect(host.prop('composer', 'value')).toBe('')
+    expect(host.toasts).toEqual([])
+    expect(talkOf(host).filter((r) => r.text === 'Merged, thanks!')).toHaveLength(1)
+  })
+
+  it('not there, nobody knows: it says so and keeps the text, also when the same words were said before', async () => {
+    const { host, fake } = await openReview()
+    await host.type('composer', 'Again')
+    await host.press('send')
+    await host.settle()
+    fake.overrides['comment::create'] = () => {
+      throw unanswered('connection_lost')
+    }
+    await host.type('composer', 'Again')
+    await host.press('send')
+    await host.settle()
+    expect(host.prop('composer', 'value')).toBe('Again')
+    expect(host.toasts.at(-1)).toEqual({
+      text: "It isn't known whether your comment arrived. What you wrote is still here.",
+      kind: 'error',
+    })
   })
 })
 

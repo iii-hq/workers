@@ -28,6 +28,7 @@ import {
   Show,
   Spinner,
   Text,
+  untrack,
 } from '@iii-dev/native-ui'
 import { addLabel, assign, moveMany, openTicket, removeMany, setPriority, tell, ticketMenu } from '../actions'
 import type { Summary } from '../api'
@@ -100,15 +101,11 @@ const toggle = (id: string) => {
   setChosen(next)
 }
 
-/** The chosen tickets still on the board, in the order of the list: moved together, they stay in it. */
+/** The chosen tickets the list shows, in its order: moved together, they stay in it. Nothing is done to a hidden one. */
 const chosenRows = createRoot(() =>
   createMemo(() => {
     const ids = chosen()
-    if (!ids.size) return []
-    const here = listed().filter((t) => ids.has(t.id))
-    if (here.length === ids.size) return here
-    const seen = new Set(here.map((t) => t.id))
-    return [...here, ...boardRows().filter((t) => ids.has(t.id) && !seen.has(t.id))]
+    return ids.size ? listed().filter((t) => ids.has(t.id)) : NONE
   }),
 )
 
@@ -223,6 +220,14 @@ export function ListView() {
     return row
   }
 
+  // What a filter hides, or is deleted, is no longer chosen: it doesn't come back chosen either.
+  createEffect(() => {
+    if (!complete() || readingAll()) return
+    const here = new Set(listed().map((t) => t.id))
+    const ids = [...untrack(chosen)]
+    const kept = ids.filter((id) => here.has(id))
+    if (kept.length < ids.length) setChosen(new Set(kept))
+  })
   // The ticket the person comes back from is where the keys go on.
   createEffect(
     on(opened, (key) => {
@@ -598,7 +603,7 @@ export function ListBar() {
     </Show>
   )
   return (
-    <Show when={chosen().size > 0 || picking()}>
+    <Show when={chosen().size > 0 || picking() || doing()}>
       <Row testTag="list-bar" gap={8} padding={[8, EDGE]}>
         <Show when={doing()}>
           <Spinner size={14} />

@@ -112,6 +112,46 @@ describe('the header', () => {
     await host.settle()
     expect(topCard(host)).toMatchObject({ name: 'ticket', params: { key: 'KAN-2' } })
   })
+
+  it('Enter on a number asks the worker for a ticket the board doesn’t hold, and says when there is none', async () => {
+    const fake = new FakeKanban()
+    for (let i = 0; i < 70; i++) fake.add({ title: `Ticket ${i + 1}`, status: 'todo' })
+    fake.add({ title: 'Gone', status: 'todo', deleted_at: T() })
+    const { host } = await start({ fake })
+    await host.press('search-toggle')
+    const enter = async (text: string) => {
+      await host.type('search', text)
+      await host.submit('search')
+      await host.settle()
+    }
+    // Past the first page of its column, and one that was deleted: its page says so.
+    for (const [typed, key] of [
+      ['kan-65', 'KAN-65'],
+      ['71', 'KAN-71'],
+    ]) {
+      await enter(typed)
+      expect(topCard(host)).toMatchObject({ name: 'ticket', params: { key } })
+      await host.back()
+      await host.tick(500)
+    }
+    await enter('#999')
+    expect(host.toasts.at(-1)?.text).toBe('There is no ticket KAN-999')
+    expect(topCard(host)?.name).not.toBe('ticket')
+    // Words are only a search.
+    const asked = callsOf(host, 'ticket::lookup').length
+    await enter('ticket 12')
+    expect(callsOf(host, 'ticket::lookup')).toHaveLength(asked)
+  })
+
+  it('wide: the ways to look stand after the project, before what is done with them', async () => {
+    const { host } = await start({ env: { windowClass: 'wide', width: 1320 } })
+    const slots = host.find('board').slots ?? {}
+    const slotOf = (tag: string) =>
+      Object.keys(slots).find((name) =>
+        slots[name].some((n) => n.props?.testTag === tag || host.findAll(tag, { within: n.id }).length),
+      )
+    expect(['views-wide', 'search', 'new-ticket-wide'].map(slotOf)).toEqual(['leading', 'actions', 'actions'])
+  })
 })
 
 describe('the board', () => {

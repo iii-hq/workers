@@ -26,7 +26,7 @@ import { EMPTY_PICK, isAnswered, lead } from '../asks'
 import type { Desk, Question } from '../desk'
 import { plural } from '../format'
 import { isRoomy } from '../ui'
-import { refused, sending } from '../waiting'
+import { refused, sending, WRITE_TO_IT } from '../waiting'
 
 export function QuestionCard(props: { question: Question; desk: Desk }) {
   const ask = () => props.question.ask
@@ -47,7 +47,22 @@ export function QuestionCard(props: { question: Question; desk: Desk }) {
           <Text role="small" tone="muted">
             {lead(ask().items[0].question).ask}
           </Text>
-          <Text role="strong">{props.question.ended}</Text>
+          <Text testTag="ended" role="strong">
+            {props.question.ended}
+          </Text>
+          <Text testTag="unheard" role="small" tone="secondary" visible={props.question.unheard}>
+            {WRITE_TO_IT}
+          </Text>
+          <Show when={props.question.kept}>
+            <Text testTag="kept" role="small" tone="secondary" padding={[6, 0, 0, 0]}>
+              {`You were writing: ${props.question.kept}`}
+            </Text>
+            <Row>
+              <Button testTag="keep-words" small kind="outline" onPress={() => props.desk.keepWords(props.question)}>
+                Move it to the comment
+              </Button>
+            </Row>
+          </Show>
         </Card>
       }
     >
@@ -82,7 +97,7 @@ export function QuestionCard(props: { question: Question; desk: Desk }) {
         <Show when={refused().get(ask().id)}>
           {(why: () => string) => (
             <Text testTag="refused" role="small" tone="danger">
-              {`Your answer didn't go: ${why()}`}
+              {why()}
             </Text>
           )}
         </Show>
@@ -225,7 +240,7 @@ function Asked(props: {
   )
 }
 
-/** An option with what the agent says of it. Its advice is the filled one, and says so. */
+/** An option with what the agent says of it. Its advice says so, with a border of its own (a Card has no filled look). */
 function Option(props: {
   testTag: string
   option: AskOption

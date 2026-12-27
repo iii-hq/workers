@@ -1,38 +1,13 @@
 /**
- * The strings and named values the app shows (the host formats nothing,
- * design §5.5 of the platform): relative times, counts, column and priority
- * names, the named hues. Pure: no `iii`.
+ * The strings and named values the app shows: counts, column and priority
+ * names, the named hues. Times are the host's (`Timestamp`), which has the
+ * person's timezone and language. Pure: no `iii`.
  */
 
 import type { Hue } from '@iii-dev/native-ui'
 import type { Column } from './api'
 
-const MINUTE = 60_000
-const HOUR = 60 * MINUTE
-const DAY = 24 * HOUR
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-
-/** `now`, `5m`, `3h`, `2d`, then the date (`Oct 3`, `Oct 3, 2025` in another year). */
-export function ago(iso: string, now: number): string {
-  const at = Date.parse(iso)
-  if (Number.isNaN(at)) return ''
-  const d = now - at
-  if (d < MINUTE) return 'now'
-  if (d < HOUR) return `${Math.floor(d / MINUTE)}m`
-  if (d < DAY) return `${Math.floor(d / HOUR)}h`
-  if (d < 7 * DAY) return `${Math.floor(d / DAY)}d`
-  const date = new Date(at)
-  const day = `${MONTHS[date.getMonth()]} ${date.getDate()}`
-  return date.getFullYear() === new Date(now).getFullYear() ? day : `${day}, ${date.getFullYear()}`
-}
-
-/** `5m ago`; `now` stays `just now`. */
-export function agoLong(iso: string, now: number): string {
-  const short = ago(iso, now)
-  if (!short) return ''
-  if (short === 'now') return 'just now'
-  return /\d[mhd]$/.test(short) ? `${short} ago` : short
-}
 
 /** A lane count: `999`, then `1.2k`, `12k`. */
 export function count(n: number): string {

@@ -39,6 +39,7 @@ import {
   StatusPanel,
   Text,
   TextField,
+  Timestamp,
   untrack,
 } from '@iii-dev/native-ui'
 import type { Brief, Summary, Ticket } from '../api'
@@ -46,13 +47,13 @@ import { setOpened, sides, toggleSide } from '../choices'
 import { createOpenRows, forYou, names, rowBase, rowContext } from '../derived'
 import { createDesk, type Desk } from '../desk'
 import { createFeeder } from '../feed'
-import { agoLong, pillIcon, plural, projectHue, statusLabel } from '../format'
+import { pillIcon, plural, projectHue, statusLabel } from '../format'
 import type { Item } from '../items'
 import { createRowCache, type TicketRow } from '../rows'
 import { doneWarning } from '../rules'
 import { stateSentence } from '../says'
 import { squareOf } from '../stages'
-import { agentOf, columns, meta, nameOf, now, online, projectOf } from '../state'
+import { agentOf, columns, meta, nameOf, online, projectOf } from '../state'
 import { Ago, EDGE, Face, isWide, room, Swatch } from '../ui'
 import { QuestionCard } from './question'
 
@@ -333,7 +334,18 @@ function Tags(props: { desk: Desk; ticket: Ticket }) {
   )
 }
 
-const born = (t: Ticket) => `Created ${agoLong(t.created_at, now())} by ${nameOf(t.created_by)}`
+/** What happened to it, and when, in the host's words and the person's timezone. */
+const When = (props: { said: string; at: string }) => (
+  <Row gap={12}>
+    <Text role="small" tone="muted" weight={1}>
+      {props.said}
+    </Text>
+    <Timestamp at={Date.parse(props.at) || null} style="relative" role="small" tone="muted" />
+  </Row>
+)
+const Born = (props: { ticket: Ticket }) => (
+  <When said={`Created by ${nameOf(props.ticket.created_by)}`} at={props.ticket.created_at} />
+)
 
 function About(props: { desk: Desk }) {
   const t = () => props.desk.ticket()
@@ -364,9 +376,10 @@ function About(props: { desk: Desk }) {
                   </For>
                 </Column>
               </Show>
-              <Text testTag="born" role="small" tone="muted">
-                {`${born(ticket())}. Changed ${agoLong(ticket().updated_at, now())}.`}
-              </Text>
+              <Column gap={4}>
+                <Born ticket={ticket()} />
+                <When said="Changed" at={ticket().updated_at} />
+              </Column>
             </Column>
           </Scroll>
         )}
@@ -439,9 +452,9 @@ function Body(props: { desk: Desk; aside: boolean; room: number }) {
               <Text role="small" tone="faint" visible={d.hiddenChanges() > 0}>
                 {`${plural(d.hiddenChanges(), 'older change')} ${d.hiddenChanges() === 1 ? 'is' : 'are'} not here`}
               </Text>
-              <Text role="small" tone="faint" visible={!props.aside}>
-                {born(t())}
-              </Text>
+              <Show when={!props.aside}>
+                <Born ticket={t()} />
+              </Show>
             </Column>
           }
         />
