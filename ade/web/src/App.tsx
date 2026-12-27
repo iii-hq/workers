@@ -1912,7 +1912,8 @@ export function WorkspacePanes({
                                 ? () => requestOnlyPane(paneId)
                                 : undefined,
                             openScreens: screensOpenFor(paneId),
-                            togglePage: (page) => togglePageBeside(paneId, page),
+                            togglePage: (page) =>
+                              togglePageBeside(paneId, page),
                             chat: paneChatAction(paneId, screen),
                             busy: panelInteractionDisabled,
                           }
