@@ -1202,6 +1202,28 @@ async fn only_a_workers_question_stores_that_it_takes_files() {
     server.abort();
 }
 
+// Prevents: an answer with a picture that waits for a lock its own session holds.
+#[tokio::test]
+async fn pictures_are_counted_under_no_sessions_lock() {
+    let (deps, _db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    let _held = deps.locks.guard("/ask-pictures").await;
+    let req = serde_json::from_value(json!({"session_id":"s","question_id":"q",
+        "answers":[{"header":"Builds","choice":"Isolate",
+            "attachments":[{"type":"image","mime":"image/png","data":"AAAA"}]}],
+        "by":{"channel":"chat"}}))
+    .unwrap();
+    let answered =
+        tokio::time::timeout(std::time::Duration::from_secs(3), answer(&deps, req)).await;
+    assert_eq!(
+        answered.expect("it waits").unwrap().state,
+        AskState::Answered
+    );
+    server.abort();
+}
+
 #[tokio::test]
 async fn recovery_replays_a_sent_reservation_with_the_same_key() {
     let (deps, db, server) = fixture().await;
