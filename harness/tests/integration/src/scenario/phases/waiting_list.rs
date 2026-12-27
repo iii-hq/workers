@@ -65,8 +65,15 @@ impl Chat<'_> {
             .await?;
         self.hear().await?;
 
-        self.start("ends", "sleep", &["2"]).await?;
+        // Each goes on until its file is there, so the first state is always seen.
+        let signals = tempfile::tempdir()?;
+        let runner = std::env::current_exe()?;
+        let runner = runner.to_string_lossy();
+        let ends = signals.path().join("ends");
+        self.start("ends", &runner, &["wait-for", &ends.to_string_lossy()])
+            .await?;
         ensure!(self.names().await? == ["command:ends command running"]);
+        std::fs::write(&ends, "")?;
         self.reads_until(&[]).await?;
 
         self.start("stopped", "sleep", &["300"]).await?;
@@ -81,11 +88,11 @@ impl Chat<'_> {
             "the job doesn't say that a person stopped it: {status}"
         );
 
-        let listener = std::env::current_exe()?;
-        self.start("web", &listener.to_string_lossy(), &["listen"])
-            .await?;
-        // Its port opens later: only the ring can say so.
+        let listens = signals.path().join("listens");
+        let args = ["wait-for", "--listen", &*listens.to_string_lossy()];
+        self.start("web", &runner, &args).await?;
         ensure!(self.names().await? == ["command:web command running"]);
+        std::fs::write(&listens, "")?;
         self.reads_until(&["command:web server running"]).await?;
         self.stop("command:web").await?;
         self.reads_until(&[]).await
