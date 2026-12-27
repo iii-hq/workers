@@ -578,6 +578,44 @@ describe("GhosttyTerminalSurface visibility", () => {
     ]);
   });
 
+  it("keeps a full-screen program's screen when the pane is small for a moment only", async () => {
+    const harness = createHarness();
+    const onResize = vi.fn();
+    const surface = await harness.create({ onResize });
+    const size = (width: number, height: number) => {
+      Object.defineProperty(harness.mount, "clientWidth", { value: width, configurable: true });
+      Object.defineProperty(harness.mount, "clientHeight", { value: height, configurable: true });
+      surface.fit();
+      harness.flushFrame();
+    };
+    const screen = () =>
+      harness.mount.children.find((child) => child.className === "sr-only")?.textContent;
+    size(168, 104);
+    vi.advanceTimersByTime(150);
+    const { cols, rows } = surface;
+    surface.write("\x1b[?1049h\x1b[Hfirst line, 18 wide\x1b[6;1Hstatus at the foot");
+    harness.flushFrame();
+    const drawn = screen();
+    expect(drawn).toContain("status at the foot");
+    onResize.mockClear();
+
+    // The program would not hear of it: the settled size is the one it has.
+    size(88, 56);
+    vi.advanceTimersByTime(100);
+    size(168, 104);
+    vi.advanceTimersByTime(150);
+    expect(screen()).toBe(drawn);
+    expect(surface).toMatchObject({ cols, rows });
+
+    // For good: the screen shrinks when the program is told to draw it anew.
+    size(88, 56);
+    expect(surface).toMatchObject({ cols, rows });
+    vi.advanceTimersByTime(150);
+    expect(surface.cols).toBeLessThan(cols);
+    expect(surface.rows).toBeLessThan(rows);
+    expect(onResize).toHaveBeenLastCalledWith(surface.cols, surface.rows);
+  });
+
   it("keeps mouse clicks in the shared grid when the local pane is wider", async () => {
     const harness = createHarness();
     const surface = await harness.create();
