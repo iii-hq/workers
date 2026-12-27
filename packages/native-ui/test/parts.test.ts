@@ -21,6 +21,7 @@ import {
   placeRoad,
   placeSpan,
   placeTiles,
+  placeWords,
   type SpanIn,
   STATES,
   stretch,
@@ -38,11 +39,21 @@ const vectors: {
   middles: Named<{ size: number; h: number; text: number; detail: boolean }>
   roads: Named<{ w: number; from?: number; now: number; place: PlacedRoad }>
   lanes: Named<{ zone: string; spans: SpanIn[]; lines: number; at: (number | null)[] }>
+  words: Named<{
+    ends: [number, number]
+    now?: number
+    faces?: [number, number]
+    label: number
+    detail?: number
+    place: ReturnType<typeof placeWords>
+  }>
   written: Named<{ at: (number | null)[]; words: ([number, number] | null)[]; written: boolean[] }>
   tall: Named<{ lines: number; place: PlacedLane }>
   spans: Named<{ w: number; place: PlacedSpan | null }>
   tiles: Named<{ width: number; gap?: number; place: { layout: number | null; height: number; tiles: PlacedTile[] } }>
 } = JSON.parse(readFileSync(join(pkg, 'vectors/parts.json'), 'utf8'))
+
+type Over = Parameters<typeof placeWords>[1]
 
 const LEAST = { done: 3, review: 3, doing: 3 }
 
@@ -200,6 +211,35 @@ describe('a Road', () => {
 })
 
 describe('the lines of a lane', () => {
+  it('has its words clear of now and of the faces, and moves none that begin after them', () => {
+    const clear = (name: string, ends: [number, number], over: Over, wide: { label: number; detail?: number }) => {
+      const place = placeWords(ends, over, wide)
+      const { now = null, faces = null } = over
+      const things = [...(now === null ? [] : [[now - 1, now + 1]]), ...(faces ? [faces] : [])]
+      const start = ends[0] + 12
+      if (things.every(([, to]) => to <= start) && place) expect(place.x, name).toBe(start)
+      if (!place) return
+      const end = place.x + place.label + (place.detail ? 6 + (wide.detail ?? 0) : 0)
+      for (const [from, to] of things) expect(end <= from || place.x >= to, `${name}: ${from}..${to}`).toBe(true)
+      expect(place.x, name).toBeGreaterThanOrEqual(start)
+      expect(end, name).toBeLessThanOrEqual(ends[1] - 12)
+    }
+    for (const { name, ends, now, faces, label, detail } of vectors.words)
+      clear(name, ends, { now, faces }, { label, detail })
+    for (let now = 90; now < 320; now += 0.5)
+      for (const label of [20, 60, 140, 400])
+        for (const detail of [0, 30])
+          for (const faces of [null, [now + 5, now + 29], [now - 12, now + 12]] as const)
+            clear(`${now} ${label} ${detail} ${faces}`, [100, 300], { now, faces }, { label, detail })
+    const place = (name: string) => vectors.words.find((v) => v.name.startsWith(name))?.place
+    expect(place('they begin 1 dp after now: they stay')).toEqual({ x: 112, label: 100, detail: true })
+    expect(place('they begin 1 dp after now and')).toEqual({ x: 112, label: 176, detail: false })
+    expect(place('they begin 8 dp after now')).toEqual({ x: 112, label: 100, detail: false })
+    expect(place('they begin 3 dp after a face')).toEqual({ x: 112, label: 100, detail: false })
+    expect(place('they begin under now')).toEqual({ x: 124, label: 100, detail: false })
+    expect(place('they begin under a face')).toEqual({ x: 131, label: 100, detail: false })
+  })
+
   it('has no words over one another on a line, and the first has its own', () => {
     for (const { name, at, words, written } of vectors.written) {
       const [there, lost] = [true, false].map((is) => words.flatMap((w, i) => (w && written[i] === is ? [i] : [])))

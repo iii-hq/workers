@@ -69,7 +69,7 @@ export function stateFill(state: PartState, color: string, tinted = false): stri
   if (state === 'done') return color
   if (state === 'review') return over(color, 52)
   if (state === 'doing' || tinted) return over(color, 22)
-  return 'var(--nui-elevated)'
+  return 'var(--nui-track)'
 }
 /** The lines of what is being done, over its fill: they stand still. */
 export function Lines({ color }: { color: string }): ReactNode {
@@ -519,7 +519,7 @@ function Ring({ p, parent }: NodeProps): ReactNode {
                   textAnchor="middle"
                   dominantBaseline="central"
                   fontSize={(ring.chip / 2) * (chip.n > 99 ? 0.78 : 1)}
-                  style={{ fill: ink }}
+                  style={{ fill: 'var(--nui-text)' }}
                 >
                   {chip.n}
                 </text>

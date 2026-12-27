@@ -124,6 +124,11 @@ export declare function linesOf(
   zone?: string | null,
   limit?: number,
 ): { lines: number; at: (number | null)[] }
+export declare function placeWords(
+  ends: readonly [from: number, to: number],
+  over: { now?: number | null; faces?: readonly [from: number, to: number] | null },
+  wide: { label: number; detail?: number },
+): { x: number; label: number; detail: boolean } | null
 export declare function writtenOf(
   spans: readonly SpanIn[],
   at: readonly (number | null)[],

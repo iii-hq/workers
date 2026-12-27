@@ -12,6 +12,7 @@ import {
   type PartIn,
   type PlacedSpan,
   placeSpan,
+  placeWords,
   type SpanIn,
   writtenOf,
 } from '@iii-dev/native-ui/parts'
@@ -822,27 +823,13 @@ function placeLabel(
 ): Label | null {
   const label = s.label ?? ''
   if (!label) return null
-  const wide = f.measure(label, 'smallStrong')
-  const under = s.detail ? 6 + f.measure(s.detail, 'small') : 0
-  let x = left + 12
-  let end = right - 12
-  const now = f.line ? ((f.now - f.from) / (f.to - f.from)) * f.w : null
-  const things = [
-    ...(now !== null && now > left && now < right ? [{ from: now - 1, after: now + 12 }] : []),
-    ...(faces ? [{ from: faces.x, after: faces.end + 6 }] : []),
-  ].sort((a, b) => a.from - b.from)
-  for (const thing of things) {
-    const long = x + wide + under <= end ? wide + under : Math.min(wide, end - x)
-    if (x + long <= thing.from || x >= thing.after) continue
-    if (thing.after + wide <= right - 12) x = thing.after
-    else {
-      end = Math.min(end, thing.from - 6)
-      break
-    }
-  }
-  const room = end - x
-  if (room < Math.min(40, wide)) return null
-  return { x, label, labelWide: Math.min(wide, room), detail: under && wide + under <= room ? (s.detail ?? '') : '' }
+  const detail = s.detail ?? ''
+  const place = placeWords(
+    [left, right],
+    { now: f.line ? ((f.now - f.from) / (f.to - f.from)) * f.w : null, faces: faces && [faces.x, faces.end] },
+    { label: f.measure(label, 'smallStrong'), detail: detail ? f.measure(detail, 'small') : 0 },
+  )
+  return place && { x: place.x, label, labelWide: place.label, detail: place.detail ? detail : '' }
 }
 
 /** A span before it is drawn: where it is, its faces, and its words, which another on its line can take from it. */

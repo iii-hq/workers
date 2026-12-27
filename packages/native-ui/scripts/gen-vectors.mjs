@@ -114,6 +114,12 @@
  *     plain with no due day, or null.
  *   lanes: [{name, zone, spans, lines, at}], parts.lines: how many lines,
  *     and which is each span's, null for one that is skipped.
+ *   words: [{name, ends, now?, faces?, label, detail?, place}], parts.words:
+ *     ends, from where to where the capsule is in view; now, the middle of
+ *     its line; faces, from where to where they are together; label and
+ *     detail, how wide each is whole. place: {x, label, detail}: where they
+ *     begin, how wide the label is drawn, whether the detail is; null for
+ *     none.
  *   written: [{name, spans, at, words, written}], parts.words: at, each
  *     span's line; words, where its label and detail would stand by
  *     themselves, [from, to], null for none; written, whether it has them,

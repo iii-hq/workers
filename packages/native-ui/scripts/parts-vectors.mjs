@@ -236,6 +236,37 @@ const LANES = [
   ],
 ]
 
+/** A capsule from 100 on, whose words would begin at 112. */
+const WORDS = [
+  ['now is far', [100, 400], { now: 350 }, { label: 100, detail: 60 }],
+  ['they begin 1 dp after now: they stay', [100, 300], { now: 111 }, { label: 100, detail: 60 }],
+  ['they begin 8 dp after now: they stay', [100, 300], { now: 104 }, { label: 100 }],
+  ['they begin 1 dp after now and are too long: they stay, cut', [100, 300], { now: 111 }, { label: 250, detail: 60 }],
+  ['they begin under now: after it', [100, 300], { now: 112 }, { label: 100 }],
+  [
+    'now runs through them: after it, with no room for the detail',
+    [100, 300],
+    { now: 150 },
+    { label: 100, detail: 60 },
+  ],
+  ['now runs through them, with no room after it: they end before it', [100, 260], { now: 170 }, { label: 100 }],
+  ['now runs through them, with no room on either side', [100, 260], { now: 130 }, { label: 130 }],
+  ['they end 1 dp before now: they stay', [100, 300], { now: 153 }, { label: 40 }],
+  ['now runs through the detail alone: both after it', [100, 300], { now: 170 }, { label: 40, detail: 30 }],
+  ['they begin 3 dp after a face: they stay', [100, 300], { faces: [85, 109] }, { label: 100 }],
+  ['they begin under a face: after it', [100, 300], { faces: [101, 125] }, { label: 100 }],
+  ['a face with no room after it: they end before it', [100, 260], { faces: [190, 214] }, { label: 100 }],
+  ['after now, under the face beside it: after both', [100, 300], { now: 104, faces: [109, 133] }, { label: 100 }],
+  [
+    'now and the face beside it run through them',
+    [100, 400],
+    { now: 150, faces: [155, 179] },
+    { label: 100, detail: 60 },
+  ],
+  ['a short label, whole', [0, 50], {}, { label: 20, detail: 60 }],
+  ['no room', [0, 40], {}, { label: 60 }],
+]
+
 /** `line`: all on one, so that only their words are in question. */
 const on = (line, id, from, to) => span(id, day(12, from), day(12, to), { line })
 const WRITTEN = [
@@ -590,6 +621,10 @@ export function partsVectors({ tidy, said, unique }) {
       return { name, w, zone, ...days, place: { ...numbers(road), dash: dash && tidy(dash) } }
     }),
     lanes: unique(LANES).map(([name, zone, spans]) => ({ name, zone, spans, ...parts.linesOf(spans, zone) })),
+    words: unique(WORDS).map(([name, ends, over, wide]) => {
+      const place = parts.placeWords(ends, over, wide)
+      return { name, ends, ...over, ...wide, place: place && numbers(place) }
+    }),
     written: unique(WRITTEN).map(([name, spans, words]) => {
       const { at } = parts.linesOf(spans, UTC)
       return { name, spans, at, words, written: parts.writtenOf(spans, at, words) }

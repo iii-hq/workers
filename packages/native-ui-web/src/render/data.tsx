@@ -914,18 +914,18 @@ function Chart({ p, parent }: NodeProps): ReactNode {
         <svg width={w} height={h} aria-hidden="true" focusable="false">
           {axes ? (
             <g className="nui-chart-axes">
-              {[plot.top, plot.top + plot.height].map((at) => (
-                <line
-                  key={at}
-                  className="nui-chart-hairline"
-                  x1={plot.left}
-                  x2={plot.left + plot.width}
-                  y1={at}
-                  y2={at}
-                />
-              ))}
               {hasY ? (
                 <>
+                  {[plot.top, plot.top + plot.height].map((at) => (
+                    <line
+                      key={at}
+                      className="nui-chart-hairline"
+                      x1={plot.left}
+                      x2={plot.left + plot.width}
+                      y1={at}
+                      y2={at}
+                    />
+                  ))}
                   <text className="nui-chart-text nui-chart-y" x={0} y={plot.top} dominantBaseline="middle">
                     {hiText}
                   </text>

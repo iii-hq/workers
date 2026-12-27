@@ -9090,6 +9090,194 @@
       "at": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 11, 11]
     }
   ],
+  "words": [
+    {
+      "name": "now is far",
+      "ends": [100, 400],
+      "now": 350,
+      "label": 100,
+      "detail": 60,
+      "place": {
+        "x": 112,
+        "label": 100,
+        "detail": true
+      }
+    },
+    {
+      "name": "they begin 1 dp after now: they stay",
+      "ends": [100, 300],
+      "now": 111,
+      "label": 100,
+      "detail": 60,
+      "place": {
+        "x": 112,
+        "label": 100,
+        "detail": true
+      }
+    },
+    {
+      "name": "they begin 8 dp after now: they stay",
+      "ends": [100, 300],
+      "now": 104,
+      "label": 100,
+      "place": {
+        "x": 112,
+        "label": 100,
+        "detail": false
+      }
+    },
+    {
+      "name": "they begin 1 dp after now and are too long: they stay, cut",
+      "ends": [100, 300],
+      "now": 111,
+      "label": 250,
+      "detail": 60,
+      "place": {
+        "x": 112,
+        "label": 176,
+        "detail": false
+      }
+    },
+    {
+      "name": "they begin under now: after it",
+      "ends": [100, 300],
+      "now": 112,
+      "label": 100,
+      "place": {
+        "x": 124,
+        "label": 100,
+        "detail": false
+      }
+    },
+    {
+      "name": "now runs through them: after it, with no room for the detail",
+      "ends": [100, 300],
+      "now": 150,
+      "label": 100,
+      "detail": 60,
+      "place": {
+        "x": 162,
+        "label": 100,
+        "detail": false
+      }
+    },
+    {
+      "name": "now runs through them, with no room after it: they end before it",
+      "ends": [100, 260],
+      "now": 170,
+      "label": 100,
+      "place": {
+        "x": 112,
+        "label": 51,
+        "detail": false
+      }
+    },
+    {
+      "name": "now runs through them, with no room on either side",
+      "ends": [100, 260],
+      "now": 130,
+      "label": 130,
+      "place": null
+    },
+    {
+      "name": "they end 1 dp before now: they stay",
+      "ends": [100, 300],
+      "now": 153,
+      "label": 40,
+      "place": {
+        "x": 112,
+        "label": 40,
+        "detail": false
+      }
+    },
+    {
+      "name": "now runs through the detail alone: both after it",
+      "ends": [100, 300],
+      "now": 170,
+      "label": 40,
+      "detail": 30,
+      "place": {
+        "x": 182,
+        "label": 40,
+        "detail": true
+      }
+    },
+    {
+      "name": "they begin 3 dp after a face: they stay",
+      "ends": [100, 300],
+      "faces": [85, 109],
+      "label": 100,
+      "place": {
+        "x": 112,
+        "label": 100,
+        "detail": false
+      }
+    },
+    {
+      "name": "they begin under a face: after it",
+      "ends": [100, 300],
+      "faces": [101, 125],
+      "label": 100,
+      "place": {
+        "x": 131,
+        "label": 100,
+        "detail": false
+      }
+    },
+    {
+      "name": "a face with no room after it: they end before it",
+      "ends": [100, 260],
+      "faces": [190, 214],
+      "label": 100,
+      "place": {
+        "x": 112,
+        "label": 72,
+        "detail": false
+      }
+    },
+    {
+      "name": "after now, under the face beside it: after both",
+      "ends": [100, 300],
+      "now": 104,
+      "faces": [109, 133],
+      "label": 100,
+      "place": {
+        "x": 139,
+        "label": 100,
+        "detail": false
+      }
+    },
+    {
+      "name": "now and the face beside it run through them",
+      "ends": [100, 400],
+      "now": 150,
+      "faces": [155, 179],
+      "label": 100,
+      "detail": 60,
+      "place": {
+        "x": 185,
+        "label": 100,
+        "detail": true
+      }
+    },
+    {
+      "name": "a short label, whole",
+      "ends": [0, 50],
+      "label": 20,
+      "detail": 60,
+      "place": {
+        "x": 12,
+        "label": 20,
+        "detail": false
+      }
+    },
+    {
+      "name": "no room",
+      "ends": [0, 40],
+      "label": 60,
+      "place": null
+    }
+  ],
   "written": [
     {
       "name": "fourteen at once: of those on the last line the first has words",

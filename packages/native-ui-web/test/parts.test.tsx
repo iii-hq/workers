@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 /** What catalogue 8 adds: Ring, Road, Spine, Tiles, and what Blocks, Timeline, HeatGrid, Sentence, Meter, Chart and Lanes got. */
+import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { act } from 'react'
@@ -64,6 +65,21 @@ describe('Ring', () => {
     expect(texts('ring', '.nui-ring-text')[0]).toBe('75%')
     expect(all('ring', '.nui-ring-arc').map((e) => e.dataset.arc)).toEqual(['a', 'b'])
     expect(r.byTag('ring').innerHTML).toContain('var(--nui-hue-teal)')
+  })
+
+  it('has the hue in the ring of a chip and of a Pin, and their numbers in the ink', async () => {
+    await show(
+      `<Ring testTag="ring" label="Webhooks" size={200} hue="teal" numbers parts={[{ state: 'done', value: 3 }]} arcs={${ARCS}} />
+      <Pin testTag="pin" n={2} hue="teal" />`,
+      { w: 200, h: 200 },
+    )
+    for (const chip of [...all('ring', '.nui-ring-chip'), r.byTag('pin')]) {
+      const number = chip.querySelector('text') as SVGTextElement
+      expect(number.getAttribute('fill') ?? number.style.fill).toBe('var(--nui-text)')
+      const rings = [...chip.querySelectorAll('circle')].map((c) => c.getAttribute('stroke') ?? c.style.stroke)
+      expect(rings).toContain('var(--nui-hue-teal)')
+    }
+    expect(all('ring', '.nui-ring-chip')).toHaveLength(2)
   })
 
   it('sends the id of the arc nearest to a tap, and of the one the keys are on', async () => {
@@ -213,6 +229,35 @@ describe('Timeline', () => {
     expect(all('t', '.nui-tl-capsule')).toHaveLength(14)
     expect(texts('t', '.nui-tl-text')).toEqual(Array.from({ length: 12 }, (_, i) => `Part ${i + 1}`))
     expect(r.byTag('t').textContent).toContain('Part 14, from')
+  })
+
+  it('moves words from under the line of now, and leaves those that begin after it, however near', async () => {
+    // How far after now the words begin, and how far after their capsule.
+    const words = async (from: number) => {
+      await open(`[{ id: 'w', label: 'W', spans: [{ id: 'a', from: day(${from}), to: day(28), label: 'Part' }] }]`)
+      const left = (selector: string) => Number.parseFloat(at('t', selector).style.left)
+      const start = left('.nui-tl-capsule')
+      const now = left('.nui-tl-now') + 1 - left('.nui-tl-strip')
+      const text = left('.nui-tl-clip') + left('.nui-tl-text')
+      r.unmount()
+      return { now: Math.round(text - now), start: Math.round(text - start) }
+    }
+    const near = await words(-0.25)
+    expect(near.start).toBe(12)
+    expect(near.now).toBeGreaterThan(0)
+    expect(near.now).toBeLessThan(12)
+    expect((await words(-2)).now).toBe(12)
+  })
+
+  it('has on a picked lane an empty track as far from its fill as the others are from the page', () => {
+    const css = readFileSync(join(import.meta.dirname, '../src/render/tokens.css'), 'utf8')
+    const themes = css.split('[data-theme="light"]')
+    for (const theme of [themes[0], themes[1]]) {
+      const [track, fill, page, picked] = ['elevated', 'nav-active', 'canvas', 'track-picked'].map((name) =>
+        Number.parseInt(theme.match(new RegExp(`--nui-${name}: #(..)`))?.[1] ?? '', 16),
+      )
+      expect(picked).toBe(track + fill - page)
+    }
   })
 
   it('says in the column a number, how far it is, how it goes and who waits', async () => {
@@ -450,6 +495,17 @@ describe('Chart', () => {
         .slice(-2)
         .join(' ')}`,
     )
+  })
+
+  it('has neither the labels nor the hairlines of its range with yLabels false', async () => {
+    const chart = (tag: string, more = '') =>
+      `<Chart testTag="${tag}" series={[3, 5, 4]} labels={['Mon', 'Tue', 'Wed']} axes ${more} />`
+    await show(chart('with') + chart('without', 'yLabels={false}'))
+    const drawn = (tag: string) =>
+      ['.nui-chart-y', '.nui-chart-hairline', '.nui-chart-x'].map((c) => all(tag, c).length)
+    expect(drawn('with').slice(0, 2)).toEqual([2, 2])
+    expect(drawn('without').slice(0, 2)).toEqual([0, 0])
+    expect(drawn('without')[2]).toBeGreaterThan(0)
   })
 
   it('says each bar’s value, stands back the ones that were, and marks a day of none', async () => {

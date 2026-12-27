@@ -29,7 +29,7 @@ export interface PinMark {
 
 /**
  * A note's number (surface.pin). On a `picture` its colours are its own, with an edge and a shadow; as the component
- * it is in the ink, on what it stands on.
+ * it is in the ink, on what it stands on. A hue is the ring's, never the number's.
  */
 export function PinDisc({
   n,
@@ -96,7 +96,14 @@ export function PinDisc({
           strokeLinejoin="round"
         />
       ) : number !== null ? (
-        <text x={c} y={c} fill={ring} fontSize={font} textAnchor="middle" dominantBaseline="central">
+        <text
+          x={c}
+          y={c}
+          fill={over ? '#ffffff' : 'var(--nui-text)'}
+          fontSize={font}
+          textAnchor="middle"
+          dominantBaseline="central"
+        >
           {number}
         </text>
       ) : null}
