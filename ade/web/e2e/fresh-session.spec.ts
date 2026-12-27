@@ -2,7 +2,7 @@ import { expect, expectPassingResult, openSession, test } from './harness-stack'
 
 /*
  * `/clear` in a real console, on the scripted stack of harness integration
- * UI-009: the scripted model answers the second message only when its request
+ * UI-010: the scripted model answers the second message only when its request
  * holds nothing from before.
  */
 const FIRST_TEXT = 'I will remember lantern.'

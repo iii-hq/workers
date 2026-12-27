@@ -1,11 +1,11 @@
-//! UI-009 — after `/clear` in the Console, the next request holds nothing from before.
+//! UI-010 — after `/clear` in the Console, the next request holds nothing from before.
 
 use super::ScenarioDriver;
 use super::dsl::{Generation, Message, Model, Request, Response, Scenario, Send};
 use crate::fixtures::ScenarioFixture;
 
 pub(super) fn scenario() -> ScenarioFixture {
-    const ID: &str = "UI-009";
+    const ID: &str = "UI-010";
     const FIRST_MESSAGE: &str = "Remember the word lantern.";
     const FIRST_TEXT: &str = "I will remember lantern.";
     const SECOND_MESSAGE: &str = "Which word was it?";
@@ -19,7 +19,7 @@ pub(super) fn scenario() -> ScenarioFixture {
         ScenarioDriver::Playground,
         Model::scripted("fixture-model"),
     )
-    .send(Send::message(FIRST_MESSAGE).idempotency_key("{{run_id}}:ui-009"))
+    .send(Send::message(FIRST_MESSAGE).idempotency_key("{{run_id}}:ui-010"))
     .terminal_turns(2)
     .generation(
         Generation::new(1)
