@@ -128,14 +128,12 @@ const MODEL_NAME: SidebarRowToken = {
 export const namesModel = (token: Pick<SidebarRowToken, 'id' | 'form'>) =>
   token.id === MODEL_NAME.id && token.form === MODEL_NAME.form
 
-/** What a card's top line has left of the time that ends it. */
-const besideTime = (layout: SidebarRowLayout) =>
-  layout.top.at(-1)?.id === 'time' ? layout.top.slice(0, -1) : layout.top
-
-const shows = (
+/** Whether anything stands beside the time, wherever on the line that is. */
+const namesSomething = (
   tokens: ReadonlyArray<SidebarRowToken>,
   content: SidebarRowContent,
-) => tokens.some(({ id }) => id !== 'spacer' && content.has(id))
+) =>
+  tokens.some(({ id }) => id !== 'spacer' && id !== 'time' && content.has(id))
 
 /**
  * The layout as a card of this chat uses it. Where nothing would stand beside
@@ -150,7 +148,7 @@ export function cardLayout(
   const mark = VISIBLE_LINES.flatMap((line) => layout[line]).find(
     ({ id }) => id === 'agents',
   )
-  if (shows(besideTime(layout), content)) return layout
+  if (namesSomething(layout.top, content)) return layout
   if (!mark || !content.has('agents'))
     return { ...layout, top: [MODEL_NAME, ...layout.top] }
   const without = (line: SidebarRowVisibleLine) => {
