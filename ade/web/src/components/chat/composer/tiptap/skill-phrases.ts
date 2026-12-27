@@ -110,8 +110,8 @@ interface PhraseState extends Kept {
 const Key = new PluginKey<PhraseState>('composer-skill-phrases')
 /** Stands for a chip or token: no letter, and nothing to look for. */
 const ATOM = '\uFFFC'
-/** A draft that starts with `/` can be a command, whose words are no message. A
- *  skill picked from the menu is a chip, and a chip before the `/` is no text. */
+/** A draft that starts with `/` can be a command. A skill picked from the menu
+ *  is a chip, and a chip before the `/` is no text. */
 const COMMAND = /^[\s\uFFFC]*\//
 const NOTHING: Kept = {
   foreign: [],
@@ -119,6 +119,27 @@ const NOTHING: Kept = {
   meant: [],
   off: new Set(),
   picked: new Set(),
+}
+
+/* ── commands ────────────────────────────────────────────────────── */
+
+/** By editor, which each has a schema of its own: a draft that is opened starts
+ *  the plugin anew, and knows nothing else then. */
+const agentGets = new WeakMap<Schema, (text: string) => boolean>()
+
+/** Says whether the words of a draft that starts with `/` go to the agent. In
+ *  one whose words don't, nothing lights up: no skill could go along. */
+export function tellWhatTheAgentGets(
+  view: EditorView,
+  goesToAgent: (text: string) => boolean,
+): void {
+  agentGets.set(view.state.schema, goesToAgent)
+  tell(view, null)
+}
+
+function goesToAgent(doc: ProseMirrorNode, text: string): boolean {
+  if (!COMMAND.test(text)) return true
+  return agentGets.get(doc.type.schema)?.(text.replaceAll(ATOM, ' ')) ?? false
 }
 
 /* ── the draft's words ───────────────────────────────────────────── */
@@ -631,6 +652,7 @@ function tell(
  *  the caret first. */
 export function unlitSentences(state: EditorState): string[] {
   const known = Key.getState(state)
+  // A command is asked about never, whoever gets its words.
   if (!known || COMMAND.test(known.text)) return []
   const { from: caret } = state.selection
   const away = ({ from, to }: { from: number; to: number }) =>
@@ -862,7 +884,7 @@ function lightUp(
 ): PhraseState {
   const { picked, text } = state
   const { index } = skillPhrases()
-  if (COMMAND.test(text))
+  if (!goesToAgent(doc, text))
     return { ...state, lit: [], decorations: DecorationSet.empty }
   const present = skillsNamed(doc)
   const dictated = dictatedIn(text, state.spoken)

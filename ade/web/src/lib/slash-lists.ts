@@ -7,6 +7,7 @@ import {
   fetchHarnessCommands,
   fetchSkillEntries,
   mergeSlashEntries,
+  parseOwnCommand,
   SKILL_PREFIX,
   SLASH_COMMANDS,
   type SlashCommand,
@@ -58,6 +59,8 @@ const NOTHING: SlashList<never> = {
 const SKILLS = 'skills'
 const WORKERS = 'workers'
 const NO_COMMANDS: readonly SlashCommand[] = []
+/** An agent that has one of its own, as Claude Code does, need not list it. */
+const GOAL = '/goal'
 /** By source: `skills`, or a harness's id behind `harness:`. */
 const lists = new Map<string, SlashList<SlashCommand | WorkerCommand>>()
 const listeners = new Set<() => void>()
@@ -193,8 +196,7 @@ function takenNames(
   const names = [...page, ...SLASH_COMMANDS, ...agent].map((e) =>
     e.command.toLowerCase(),
   )
-  // An agent that has one of its own, as Claude Code does, need not list it.
-  return new Set([...names, '/goal'])
+  return new Set([...names, GOAL])
 }
 
 async function readAgent(agent: string): Promise<void> {
@@ -292,6 +294,43 @@ export async function findListedWorkerCommand(
   // The agent's names are missing, and a worker has this one, or had it.
   const shared = [...known.values()].some(({ name }) => `/${name}` === word)
   return agent && shared && unread(listOf(`harness:${agent}`)) ? 'unread' : null
+}
+
+/**
+ * Whether the words of a draft go to the agent of a chat of `harness`: not those
+ * of a command that iii, the page or a worker carries out. Nor while the lists
+ * that say whose a command is are not read: then nobody knows. `compact` and
+ * `page` as in `useSlashEntries`, whose menu reads them.
+ */
+export function useGoesToAgent({
+  harness,
+  compact,
+  page = NO_COMMANDS,
+}: {
+  harness: string | undefined
+  compact: boolean
+  page?: readonly SlashCommand[]
+}): (text: string) => boolean {
+  const other = agentOf(harness)
+  const own = useList(`harness:${other ?? ''}`).entries
+  const workers = useList<WorkerCommand>(WORKERS).entries
+  return useCallback(
+    (text) => {
+      const word = leadingCommand(text)?.word
+      if (!word || word === GOAL || word.startsWith(SKILL_PREFIX)) return true
+      const isAgents = other !== null && has(own ?? [], word)
+      const pages = parseOwnCommand(text, page)
+      if (pages) return isAgents && pages.entry.yields === true
+      if (isAgents) return true
+      if (compact && word === COMPACT_COMMAND) return false
+      if (!workers || (other && !own)) return false
+      // All the page has seen: one whose worker has just left was meant as a
+      // command too.
+      const all = [...known.values()]
+      return !findWorkerCommand(text, all, takenNames(page, other ? own : []))
+    },
+    [other, own, workers, compact, page],
+  )
 }
 
 export interface SlashEntries {

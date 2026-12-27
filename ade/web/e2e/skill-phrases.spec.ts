@@ -277,3 +277,26 @@ test.describe('on a phone', () => {
     await expect(card(page)).toHaveCount(0)
   })
 })
+
+// Prevents: "/goal babysit this PR" goes out without the skill, or words light
+// up that no agent gets.
+test('lights up in a command only when the agent gets its words', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 480 })
+  await open(page)
+  await page.keyboard.type('/standup babysit this pull request')
+  await expect(editor(page)).toHaveText('/standup babysit this pull request')
+  await expect(lit(page)).toHaveCount(0)
+  await shot(page, '8-in-a-workers-command')
+
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('/goal babysit this pull request until it is merged')
+  await expect(lit(page)).toHaveText(['babysit'])
+  await shot(page, '9-in-a-goal')
+  await page.keyboard.press('Enter')
+  expect(await sent(page)).toMatchObject({
+    text: '/goal babysit this pull request until it is merged',
+    skills: ['babysit-pr'],
+  })
+})

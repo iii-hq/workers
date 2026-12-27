@@ -19,6 +19,7 @@ import {
 import { markComposerUsed } from '@/lib/composer-insert'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
 import { useSendKey } from '@/lib/send-key'
+import { useGoesToAgent } from '@/lib/slash-lists'
 import { cn } from '@/lib/utils'
 import { AttachmentButton } from '../../AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from '../../agent-defaults'
@@ -38,6 +39,7 @@ import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
 import { SkillPhraseCard } from './SkillPhraseCard'
+import { tellWhatTheAgentGets } from './skill-phrases'
 import { useDraftState } from './use-draft-state'
 import { useSkillByMeaning } from './use-skill-by-meaning'
 import '../../conversation-design.css'
@@ -100,6 +102,16 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     }
   }, [editor])
   useSkillByMeaning(editor, chat.judge)
+  const goesToAgent = useGoesToAgent({
+    harness: chat.harness,
+    compact: capabilities.compact,
+    page: host.commands.slash,
+  })
+  useLayoutEffect(() => {
+    if (editor && !editor.isDestroyed) {
+      tellWhatTheAgentGets(editor.view, goesToAgent)
+    }
+  }, [editor, goesToAgent])
 
   const submit = () =>
     state.submit(() => {

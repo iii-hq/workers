@@ -239,6 +239,17 @@ it('asks nothing while it is off, by itself or with the phrases', async () => {
   expect(judged()).toEqual([])
 })
 
+// Prevents: what was written for a command leaves the page.
+it('asks nothing about a command, whoever gets its words', async () => {
+  await open()
+  for (const command of ['/goal', '/side', '/kanban:standup']) {
+    await act(async () => void editor().commands.clearContent())
+    await type(`${command} ${CI}`)
+    await rest()
+  }
+  expect(judged()).toEqual([])
+})
+
 it('asks the judge of its chat, and none when the chat has it off', async () => {
   const other = await open({ judge: 'made-up' })
   await type(CI)

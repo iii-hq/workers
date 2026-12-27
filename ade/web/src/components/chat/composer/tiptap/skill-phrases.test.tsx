@@ -18,6 +18,7 @@ import { litPhrases } from './skill-phrases'
 
 /** "babysit this PR", in the editor the chat really mounts. */
 
+const call = vi.hoisted(() => vi.fn())
 const listed = vi.hoisted(() => vi.fn())
 const read = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/backend/directory-prompts', async (original) => ({
@@ -27,7 +28,7 @@ vi.mock('@/lib/backend/directory-prompts', async (original) => ({
 }))
 vi.mock('@/lib/iii-client', async (original) => ({
   ...(await original<object>()),
-  getIiiClient: async () => ({}),
+  getIiiClient: async () => ({ call }),
 }))
 
 const row = (id: string, over: Partial<SkillEntry>): SkillEntry => ({
@@ -84,6 +85,8 @@ beforeEach(async () => {
   localStorage.clear()
   resetSkillPhrasesForTests()
   onSubmit.mockReset()
+  call.mockReset()
+  call.mockRejectedValue(new Error('no engine in tests'))
   listed.mockReset()
   listed.mockResolvedValue(SKILLS)
   await refreshSkillPhrases()
@@ -990,19 +993,80 @@ it('counts only words that are lit on the page', async () => {
   expect((await send()).skills).toBeUndefined()
 })
 
-// Prevents: a phrase lights up in words that go to no agent, and nothing runs.
-it('lights nothing in a draft that starts with a slash', async () => {
-  await render()
+describe('a draft that starts with a slash', () => {
   const draft = async (text: string) => {
     await act(async () => void editor().commands.clearContent())
     await type(text)
     return lit()
   }
-  expect(await draft('/compact and babysit the summary')).toEqual([])
-  expect(await draft(' /review babysit this')).toEqual([])
-  expect(await draft('babysit this, not /compact')).toEqual(['babysit'])
-  // A skill picked from the menu is a chip, and the rest is a message.
-  expect(await draft('/skill:other babysit this')).toEqual(['babysit'])
+  const standup = {
+    functions: [
+      {
+        function_id: 'kanban::command::standup',
+        worker_name: 'kanban',
+        metadata: { command: { name: 'standup', description: 'x' } },
+      },
+    ],
+  }
+  const side = {
+    command: '/side',
+    description: 'x',
+    text: true,
+    yields: true,
+  }
+
+  // Prevents: a phrase lights up in words that go to no agent, and nothing runs.
+  it('lights nothing while nobody knows whose command it is', async () => {
+    let answer = (_: unknown) => {}
+    call.mockImplementation(async (id: string) => {
+      if (id !== 'engine::functions::list') throw new Error('not here')
+      return new Promise((resolve) => {
+        answer = resolve
+      })
+    })
+    await render()
+    expect(await draft('/compact and babysit the summary')).toEqual([])
+    expect(await draft('babysit this, not /compact')).toEqual(['babysit'])
+    // A skill picked from the menu is a chip, and the rest is a message.
+    expect(await draft('/skill:other babysit this')).toEqual(['babysit'])
+    expect(await draft(' /plan babysit this')).toEqual([])
+    await act(async () => answer(standup))
+    // Nobody has it: it goes out as text.
+    expect(lit()).toEqual(['babysit'])
+  })
+
+  // Prevents: "/goal babysit this PR" goes out without the skill.
+  it('lights up where the words go to iii', async () => {
+    call.mockResolvedValue(standup)
+    await render({ slashCommands: [side] })
+    expect(await draft('/goal babysit this PR')).toEqual(['babysit'])
+    const sent = await send()
+    expect(sent.text).toBe('/goal babysit this PR')
+    expect(sent.skills).toEqual(['babysit-pr'])
+    expect(await draft('/usr/bin is gone, babysit it')).toEqual(['babysit'])
+    expect(await draft('/standup babysit this')).toEqual([])
+    expect(await draft('/kanban:standup babysit this')).toEqual([])
+    expect(await draft('/side babysit this')).toEqual([])
+    expect(await draft('/compact and babysit this')).toEqual([])
+  })
+
+  it('lights up in a command of the agent’s own', async () => {
+    let commands = [{ name: 'review' }]
+    call.mockImplementation(async (id: string) =>
+      id === 'engine::functions::list' ? standup : { commands },
+    )
+    await render({ harness: 'one', slashCommands: [side] })
+    expect(await draft('/review babysit this')).toEqual(['babysit'])
+    expect(await draft('/Review babysit this')).toEqual(['babysit'])
+    expect(await draft('/standup babysit this')).toEqual([])
+    expect(await draft('/side babysit this')).toEqual([])
+    // The page's gives way to it.
+    commands = [{ name: 'side' }, { name: 'standup' }]
+    await render({ harness: 'two', slashCommands: [side] })
+    expect(await draft('/side babysit this')).toEqual(['babysit'])
+    expect(await draft('/standup babysit this')).toEqual(['babysit'])
+    expect(await draft('/kanban:standup babysit this')).toEqual([])
+  })
 })
 
 it('leaves out a skill that is in the message already', async () => {

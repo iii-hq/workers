@@ -57,8 +57,10 @@
   it from the `/` menu. The words show the skill when you point at them or tap them; Escape in them
   takes it back. A phrase out of a skill's own file is only offered, with a dotted line, until you
   press Tab or choose "Use it" in its card. Dictated words light up too ("baby sit this PR"), but not
-  a phrase that only the clean-up wrote. Pasted text, quotes, code and a message that starts with `/`
-  never light up. Settings › Chat has the switch. Needs an iii-directory that answers `phrases`.
+  a phrase that only the clean-up wrote. Pasted text, quotes and code never light up, nor do the
+  words of a command that no agent of the chat gets (`/side`, `/compact`, a worker's); those of
+  `/goal` and of the agent's own commands do. Settings › Chat has the switch. Needs an
+  iii-directory that answers `phrases`.
   **Skills by meaning**, a second switch there, is off by default: "tell me when CI is done" gets
   the same dotted offer without any phrase. For that the sentences you write, each with the
   names and descriptions of your skills, go to your judge's provider while you write, before you

@@ -50,7 +50,16 @@ seedSkillPhrasesForTests([
 const asked: string[] = []
 const answerOf = (id: string, payload: unknown): unknown => {
   if (id === 'engine::functions::list') {
-    return { functions: [{ function_id: 'judge::evaluate' }] }
+    return {
+      functions: [
+        { function_id: 'judge::evaluate' },
+        {
+          function_id: 'kanban::command::standup',
+          worker_name: 'kanban',
+          metadata: { command: { name: 'standup', description: 'Made up' } },
+        },
+      ],
+    }
   }
   if (id === 'judge::models::list') {
     return { status: 'ok', models: [{ name: 'made-up' }] }
