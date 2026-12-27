@@ -74,13 +74,17 @@ export function parseCarryOnSetting(
   return (raw as Record<string, unknown>).carry_on === true
 }
 
+/** An answer without a list says nothing about any chat: it throws, never "none". */
 export async function listLimitWaits(client: IiiClient): Promise<LimitWait[]> {
-  const answer = await client.call<{ waits?: unknown[] } | null>(
+  const answer = await client.call<{ waits?: unknown } | null>(
     LIMITS_LIST_FUNCTION_ID,
     {},
     { timeoutMs: 10_000 },
   )
-  return (answer?.waits ?? []).flatMap((raw) => parseLimitWait(raw) ?? [])
+  if (!Array.isArray(answer?.waits)) {
+    throw new Error(`${LIMITS_LIST_FUNCTION_ID} answered no list of waits`)
+  }
+  return answer.waits.flatMap((raw) => parseLimitWait(raw) ?? [])
 }
 
 /** The chat carries on by itself when the limit is back. */
