@@ -2898,6 +2898,19 @@ reaches iii-directory as if from an older harness and gets the old output.
 | `harness::hook::on-post-call` | After the called function returns, before the result is persisted. May rewrite the result, or move the session's working directory (below). | `call`, `result { function_call_id, function_id, content, is_error, details }` | `decision`, `held_by?`, `result?`, `annotations?` |
 | `harness::hook::on-post-turn` | At finalize, after the output contract validated the result. A deny re-prompts the turn (bounded by `max_validation_retries`). | `result` (the turn's result) | `decision`, `reason?`, `prompt?` |
 
+A called function's result entry says in its `origin` what the call's hooks
+changed: `changed_by_hook { input, result }`. A hook that fails, times out or
+gives an answer that does not say for certain what it changed (a field the
+point does not take, one in another place, or a `null` for `arguments`,
+`content`, `is_error` or `fs_scope`) counts as a change of both. A held call
+keeps the note on its checkpoint, and what the hooks after the release change is
+added to it.
+An app's picture gets what the chat shows, so a call that ran with other
+arguments than the ones shown, and a result shown with other text, count as
+changed too. Only the harness writes the note: an annotation of that name is
+dropped.
+An entry without the note counts as changed.
+
 Hook args: `{ functions?, sessions?, payload?, result_into?, retry_prompt?,
 priority?, timeout_ms?, on_error?, inject_prompt?, input? }` — `functions` globs select
 the called functions (`on-pre-call`, `on-post-call`), `sessions` globs the

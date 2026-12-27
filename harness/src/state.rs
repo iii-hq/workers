@@ -127,7 +127,10 @@ pub(crate) async fn state_set(
     if is_deletion_scope(scope)
         || matches!(
             scope,
-            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
+            crate::ask_store::SCOPE
+                | IDEM_SCOPE
+                | crate::todo::SCOPE
+                | crate::app_picture::draw::SCOPE
         )
     {
         for _ in 0..8 {
@@ -173,7 +176,10 @@ pub(crate) async fn state_delete(
     if is_deletion_scope(scope)
         || matches!(
             scope,
-            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
+            crate::ask_store::SCOPE
+                | IDEM_SCOPE
+                | crate::todo::SCOPE
+                | crate::app_picture::draw::SCOPE
         )
     {
         return state_set(iii, scope, key, Value::Null, timeout_ms).await;
@@ -1028,6 +1034,8 @@ const PRIVATE_SCOPES: [&str; 11] = [
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
+    // A picture's border names the server it is from, by this record.
+    crate::app_picture::draw::SCOPE,
 ];
 
 fn is_binding_scope(scope: &str) -> bool {
@@ -1904,6 +1912,7 @@ mod tests {
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
             crate::todo::SCOPE,
+            crate::app_picture::draw::SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),

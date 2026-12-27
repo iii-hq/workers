@@ -192,6 +192,10 @@ pub async fn resolve(
             };
             // The wrapper's description lives only in the transcript.
             let description = find_call_description(deps, &record, &req.function_call_id).await;
+            // A call held before the note existed has none: nobody can tell.
+            let mut held_changed = checkpoint
+                .changed_by_hook
+                .unwrap_or(crate::hooks::changed::ChangedByHook::BOTH);
             // What a side chat's conversation came to refuse since the hold
             // does not run, whatever the person answered.
             let judged = crate::side_chat::consult::judge::release(
@@ -199,11 +203,12 @@ pub async fn resolve(
                 &record,
                 &function_id,
                 &namespace,
-                arguments,
+                arguments.clone(),
             )
             .await;
             let released = match judged {
-                Ok(arguments) => {
+                Ok(judged) => {
+                    held_changed.input |= judged != arguments;
                     deps.hooks
                         .run_pre_call(
                             &record,
@@ -211,7 +216,7 @@ pub async fn resolve(
                             &req.function_call_id,
                             &function_id,
                             &namespace,
-                            &arguments,
+                            &judged,
                             description.as_deref(),
                             crate::side_chat::consult::judge::resumes_after(&held_by),
                         )
@@ -219,11 +224,12 @@ pub async fn resolve(
                 }
                 Err(reason) => crate::hooks::runner::PreCallOutcome::Deny(reason),
             };
-            let (arguments, pre_annotations) = match released {
+            let (arguments, pre_annotations, pre_changed) = match released {
                 crate::hooks::runner::PreCallOutcome::Continue {
                     arguments,
                     annotations,
-                } => (arguments, annotations),
+                    changed_by_hook,
+                } => (arguments, annotations, held_changed.and(changed_by_hook)),
                 crate::hooks::runner::PreCallOutcome::Deny(reason) => {
                     let mut data = crate::call::ResultData {
                         content: vec![ContentBlock::text(reason.clone())],
@@ -280,12 +286,14 @@ pub async fn resolve(
                     held_by,
                     arguments,
                     annotations: _,
+                    changed_by_hook,
                 } => {
                     // A later hook held the released call: re-park under the
                     // new holder, keeping the chain's mutations so far.
                     if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
                         cp.held_by = Some(held_by);
                         cp.held_arguments = Some(arguments);
+                        cp.changed_by_hook = Some(held_changed.and(changed_by_hook));
                         cp.pending_at = Some(AgentMessage::now_ms());
                     }
                     record.status = TurnStatus::AwaitingFunctions;
@@ -459,20 +467,23 @@ pub async fn resolve(
                     raw,
                 )
                 .await;
-            let (data, annotations, moved_root) = match post_outcome {
+            let (data, annotations, moved_root, post_changed) = match post_outcome {
                 crate::hooks::runner::PostCallOutcome::Result {
                     result,
                     annotations,
                     fs_scope_root,
-                } => (result, annotations, fs_scope_root),
+                    changed_by_hook,
+                } => (result, annotations, fs_scope_root, changed_by_hook),
                 crate::hooks::runner::PostCallOutcome::Hold {
                     held_by,
                     annotations: _,
+                    changed_by_hook,
                 } => {
                     if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
                         cp.state = CallState::Pending;
                         cp.held_by = Some(held_by);
                         cp.held_arguments = Some(arguments.clone());
+                        cp.changed_by_hook = Some(pre_changed.and(changed_by_hook));
                         cp.pending_at = Some(AgentMessage::now_ms());
                     }
                     record.status = TurnStatus::AwaitingFunctions;
@@ -510,6 +521,7 @@ pub async fn resolve(
             for (k, v) in annotations {
                 origin.insert(k, v);
             }
+            pre_changed.and(post_changed).write_to(&mut origin);
             // Repairs applied before the hold (MOT-4847) ride on the
             // checkpoint: settle exactly as the turn loop would have. The
             // diagnosis reads the arguments without the harness's own stamp.
@@ -1003,6 +1015,7 @@ mod tests {
             held_by: held_by.map(str::to_string),
             held_arguments: None,
             reconciled: None,
+            changed_by_hook: None,
             pending_timeout_ms: timeout_ms,
             pending_at: Some(pending_at),
             namespace: None,

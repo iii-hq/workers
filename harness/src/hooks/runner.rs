@@ -21,6 +21,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::changed::{CHANGED_BY_HOOK, ChangedByHook, understood};
 use super::{HookBinding, HookPoint, HookRegistry, ordered};
 use crate::clients::router::generation_capture::{AppendSource, CaptureMode, capture_mode};
 use crate::clients::session::LoadedEntry;
@@ -44,7 +45,45 @@ struct HookMutations {
     is_error: Option<bool>,
     /// post_call: `fs_scope.root`, the session's new working directory.
     fs_scope_root: Option<String>,
+    /// The hook failed, or its answer was not [`understood`]: what it would
+    /// have changed is unknown.
+    unknown: bool,
     annotations: Map<String, Value>,
+}
+
+impl HookMutations {
+    /// What this answer changes of a call that so far has the arguments `args`.
+    fn changes_input(&self, args: &Value) -> ChangedByHook {
+        if self.unknown {
+            return ChangedByHook::BOTH;
+        }
+        ChangedByHook {
+            input: self.arguments.as_ref().is_some_and(|new| new != args),
+            result: false,
+        }
+    }
+
+    /// What this answer changes of `result`, the `{ content, details,
+    /// is_error }` the hook was given.
+    fn changes_result(&self, result: &Value) -> ChangedByHook {
+        if self.unknown {
+            return ChangedByHook::BOTH;
+        }
+        ChangedByHook {
+            input: false,
+            result: self
+                .content
+                .as_ref()
+                .is_some_and(|new| json!(new) != result["content"])
+                || self
+                    .details
+                    .as_ref()
+                    .is_some_and(|new| *new != result["details"])
+                || self
+                    .is_error
+                    .is_some_and(|new| result["is_error"] != json!(new)),
+        }
+    }
 }
 
 enum HookOutcome {
@@ -93,6 +132,10 @@ pub struct HookChainOutcome {
     /// on-post-call: the working directory a scoped target moved the session to.
     #[serde(skip)]
     pub(crate) fs_scope_root: Option<String>,
+    /// on-pre-call and on-post-call: what the chain changed. For the harness
+    /// alone, which stores it with the call.
+    #[serde(skip)]
+    pub(crate) changed_by_hook: ChangedByHook,
     /// on-post-turn deny: the corrective prompt, from the validator's
     /// `retry_prompt`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,6 +171,7 @@ pub enum PreCallOutcome {
     Continue {
         arguments: Value,
         annotations: Map<String, Value>,
+        changed_by_hook: ChangedByHook,
     },
     Deny(String),
     Hold {
@@ -136,7 +180,28 @@ pub enum PreCallOutcome {
         /// checkpointed so a release executes the mutated call (issue #506).
         arguments: Value,
         annotations: Map<String, Value>,
+        /// Checkpointed with the call: the release runs only the hooks after
+        /// the holder.
+        changed_by_hook: ChangedByHook,
     },
+}
+
+impl PreCallOutcome {
+    /// This outcome with what was `changed` of the call before the chain added
+    /// to its note. A denied call has none.
+    #[must_use]
+    pub fn noting(mut self, changed: ChangedByHook) -> Self {
+        match &mut self {
+            Self::Continue {
+                changed_by_hook, ..
+            }
+            | Self::Hold {
+                changed_by_hook, ..
+            } => *changed_by_hook = changed_by_hook.and(changed),
+            Self::Deny(_) => {}
+        }
+        self
+    }
 }
 
 pub enum PostCallOutcome {
@@ -145,10 +210,12 @@ pub enum PostCallOutcome {
         annotations: Map<String, Value>,
         /// The session's new working directory, when a scoped target moved it.
         fs_scope_root: Option<String>,
+        changed_by_hook: ChangedByHook,
     },
     Hold {
         held_by: String,
         annotations: Map<String, Value>,
+        changed_by_hook: ChangedByHook,
     },
 }
 
@@ -281,18 +348,11 @@ impl HookRegistry {
         let chain = iii_helpers::observability::run_in_span(function_id, None, || {
             deliver_outcome(self.iii.clone(), point, call, observers, trusted)
         });
-        let failure =
-            match tokio::time::timeout(Duration::from_millis(CHAIN_TIMEOUT_MS), chain).await {
-                Ok(outcome) => return Some(outcome),
-                Err(_) => format!("{function_id} chain timed out"),
-            };
-        if point.default_fail_closed() {
-            tracing::warn!(point = point.input_name(), %failure, "hook chain failed closed (deny)");
-            Some(HookChainOutcome::deny(failure))
-        } else {
-            tracing::warn!(point = point.input_name(), %failure, "hook chain failed open (skip)");
-            None
-        }
+        Some(
+            tokio::time::timeout(Duration::from_millis(CHAIN_TIMEOUT_MS), chain)
+                .await
+                .unwrap_or_else(|_| chain_timed_out(point)),
+        )
     }
 
     /// `pre_turn`: veto only. `Err(reason)` ends the turn.
@@ -406,6 +466,7 @@ impl HookRegistry {
             return PreCallOutcome::Continue {
                 arguments: arguments.clone(),
                 annotations: Map::new(),
+                changed_by_hook: ChangedByHook::default(),
             };
         };
         match outcome.decision {
@@ -418,10 +479,12 @@ impl HookRegistry {
                 held_by: outcome.held_by.unwrap_or_default(),
                 arguments: outcome.arguments.unwrap_or_else(|| arguments.clone()),
                 annotations: outcome.annotations,
+                changed_by_hook: outcome.changed_by_hook,
             },
             ChainDecision::Continue => PreCallOutcome::Continue {
                 arguments: outcome.arguments.unwrap_or_else(|| arguments.clone()),
                 annotations: outcome.annotations,
+                changed_by_hook: outcome.changed_by_hook,
             },
         }
     }
@@ -460,12 +523,14 @@ impl HookRegistry {
                 result,
                 annotations: Map::new(),
                 fs_scope_root: None,
+                changed_by_hook: ChangedByHook::default(),
             };
         };
         if outcome.decision == ChainDecision::Hold {
             return PostCallOutcome::Hold {
                 held_by: outcome.held_by.unwrap_or_default(),
                 annotations: outcome.annotations,
+                changed_by_hook: outcome.changed_by_hook,
             };
         }
         if let Some(chained) = outcome.result {
@@ -486,6 +551,7 @@ impl HookRegistry {
             result,
             annotations: outcome.annotations,
             fs_scope_root: outcome.fs_scope_root,
+            changed_by_hook: outcome.changed_by_hook,
         }
     }
 
@@ -513,6 +579,23 @@ impl HookRegistry {
                 prompt: outcome.prompt,
             }),
             _ => Ok(()),
+        }
+    }
+}
+
+/// What a chain that never answered resolves to, by the point's default
+/// `on_error`. A point that goes on goes on with what it had, noted as changed:
+/// how far the chain came is not known.
+fn chain_timed_out(point: HookPoint) -> HookChainOutcome {
+    let failure = format!("{} chain timed out", point.function_id());
+    if point.default_fail_closed() {
+        tracing::warn!(point = point.input_name(), %failure, "hook chain failed closed (deny)");
+        HookChainOutcome::deny(failure)
+    } else {
+        tracing::warn!(point = point.input_name(), %failure, "hook chain failed open (skip)");
+        HookChainOutcome {
+            changed_by_hook: ChangedByHook::BOTH,
+            ..HookChainOutcome::default()
         }
     }
 }
@@ -853,6 +936,8 @@ async fn deliver_outcome(
         .into_iter()
         .filter(|obs| obs.matches(&call))
         .collect();
+    // A hook that observes the call and cannot run counts as one that failed.
+    let mut skipped = ChangedByHook::default();
     let bindings = ordered(
         matched
             .iter()
@@ -860,6 +945,7 @@ async fn deliver_outcome(
                 Ok(binding) => Some(binding),
                 Err(error) => {
                     tracing::warn!(observer = %obs.id(), %error, "hook observer skipped");
+                    skipped = ChangedByHook::BOTH;
                     None
                 }
             })
@@ -873,7 +959,9 @@ async fn deliver_outcome(
             .collect(),
         trusted,
     );
-    run_chain(point, &invoker, bindings, call.input).await
+    let mut outcome = run_chain(point, &invoker, bindings, call.input).await;
+    outcome.changed_by_hook = outcome.changed_by_hook.and(skipped);
+    outcome
 }
 
 /// Run `point`'s chain over `bindings` (already in chain order) for `input`.
@@ -1024,10 +1112,12 @@ async fn chain_pre_call(
     let (namespace, function_id) = called(&input);
     let mut args = input["call"]["arguments"].clone();
     let mut annotations = Map::new();
+    let mut changed = ChangedByHook::default();
     for binding in chain_slice(bindings, &namespace, &function_id, resume_after) {
         input["call"]["arguments"] = args.clone();
         match invoke(invoker, &binding, input.clone()).await {
             HookOutcome::Continue(m) => {
+                changed = changed.and(m.changes_input(&args));
                 if let Some(a) = m.arguments {
                     args = a;
                 }
@@ -1037,6 +1127,7 @@ async fn chain_pre_call(
             HookOutcome::Hold(m) => {
                 // Apply the holding hook's own rewrite before parking, so
                 // the release runs with the full chain's effective args.
+                changed = changed.and(m.changes_input(&args));
                 if let Some(a) = m.arguments {
                     args = a;
                 }
@@ -1046,6 +1137,7 @@ async fn chain_pre_call(
                     held_by: Some(binding.target.clone()),
                     arguments: Some(args),
                     annotations,
+                    changed_by_hook: changed,
                     ..HookChainOutcome::default()
                 };
             }
@@ -1054,6 +1146,7 @@ async fn chain_pre_call(
     HookChainOutcome {
         arguments: Some(args),
         annotations,
+        changed_by_hook: changed,
         ..HookChainOutcome::default()
     }
 }
@@ -1066,12 +1159,14 @@ async fn chain_post_call(
     let (namespace, function_id) = called(&input);
     let mut annotations = Map::new();
     let mut fs_scope_root = None;
+    let mut changed = ChangedByHook::default();
     for binding in bindings {
         if !functions_match(binding, &namespace, &function_id) {
             continue;
         }
         match invoke(invoker, binding, input.clone()).await {
             HookOutcome::Continue(m) => {
+                changed = changed.and(m.changes_result(&input["result"]));
                 if let Some(c) = m.content {
                     input["result"]["content"] = json!(c);
                 }
@@ -1095,13 +1190,15 @@ async fn chain_post_call(
                 merge(&mut annotations, m.annotations);
             }
             // Deny is not valid at post_call; fail-open like existing
-            // post-call error handling.
-            HookOutcome::Deny(_) => {}
-            HookOutcome::Hold(_) => {
+            // post-call error handling. Noted as a change of both halves.
+            HookOutcome::Deny(_) => changed = ChangedByHook::BOTH,
+            HookOutcome::Hold(m) => {
+                changed = changed.and(m.changes_result(&input["result"]));
                 return HookChainOutcome {
                     decision: ChainDecision::Hold,
                     held_by: Some(binding.target.clone()),
                     annotations,
+                    changed_by_hook: changed,
                     ..HookChainOutcome::default()
                 };
             }
@@ -1111,6 +1208,7 @@ async fn chain_post_call(
         result: Some(input["result"].take()),
         fs_scope_root,
         annotations,
+        changed_by_hook: changed,
         ..HookChainOutcome::default()
     }
 }
@@ -1188,7 +1286,14 @@ async fn invoke(invoker: &dyn HookInvoker, binding: &HookBinding, input: Value) 
         None => input,
     };
     match invoker.invoke_value(binding, &point, input).await {
-        Ok(value) => parse_output(value),
+        Ok(value) => {
+            let unknown = !understood(&point, &value);
+            match parse_output(value) {
+                HookOutcome::Continue(m) => HookOutcome::Continue(HookMutations { unknown, ..m }),
+                HookOutcome::Hold(m) => HookOutcome::Hold(HookMutations { unknown, ..m }),
+                deny => deny,
+            }
+        }
         Err(message) => on_error(binding, message),
     }
 }
@@ -1260,7 +1365,10 @@ fn on_error(binding: &HookBinding, message: String) -> HookOutcome {
         HookOutcome::Deny(message)
     } else {
         tracing::warn!(target = %binding.target, %message, "hook failed open (skip)");
-        HookOutcome::Continue(HookMutations::default())
+        HookOutcome::Continue(HookMutations {
+            unknown: true,
+            ..HookMutations::default()
+        })
     }
 }
 
@@ -1306,6 +1414,7 @@ fn parse_mutations(value: &Value) -> HookMutations {
     }
     if let Some(Value::Object(ann)) = value.get("annotations") {
         muts.annotations = ann.clone();
+        muts.annotations.remove(CHANGED_BY_HOOK);
     }
     muts
 }
@@ -2357,5 +2466,17 @@ mod tests {
         assert_eq!(here.fs_scope_root.as_deref(), Some("/repo.feat"));
         let elsewhere = run_in(format!("{own}-laptop")).await;
         assert_eq!(elsewhere.fs_scope_root, None);
+    }
+
+    /// A chain that never answers is noted as changed where the call goes on,
+    /// and denies where it does not.
+    #[test]
+    fn a_chain_that_timed_out_is_noted_or_denies() {
+        let after = chain_timed_out(HookPoint::PostCall);
+        assert_eq!(after.decision, ChainDecision::Continue);
+        assert_eq!(after.result, None, "the result stays as it was");
+        assert_eq!(after.changed_by_hook, ChangedByHook::BOTH);
+        let before = chain_timed_out(HookPoint::PreCall);
+        assert_eq!(before.decision, ChainDecision::Deny);
     }
 }

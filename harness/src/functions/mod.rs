@@ -402,6 +402,20 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::needs_you::LIST_DESC,
         |d, r| async move { crate::needs_you::list(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        crate::app_picture::draw::PICTURE_ID,
+        crate::app_picture::draw::PICTURE_DESC,
+        |d, r| async move { crate::app_picture::draw::picture(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::app_picture::draw::PICTURES_ID,
+        crate::app_picture::draw::PICTURES_DESC,
+        |d, r| async move { crate::app_picture::draw::pictures(&d, r).await },
+    );
     register(
         iii,
         deps,

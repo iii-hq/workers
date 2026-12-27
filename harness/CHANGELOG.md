@@ -4,6 +4,16 @@
 
 ### Added
 
+- **A picture of the MCP App a call brought.** `harness::app::picture
+  {session_id, entry_id, dark?, again?}`, internal, for the page that shows the
+  call: the app's page is read from the call's own server, told the stored
+  input and result, drawn by `browser::render-html` and kept with the session.
+  What a hook changed is not handed to the app. An app that loads from outside
+  has no picture. Needs a browser worker whose `render-html` takes `app`.
+- **A stored result says whether hooks changed the call.** Its entry's
+  `origin` carries `changed_by_hook {input, result}`, saved with the call when
+  it is held and added to after the release. A hook that fails or times out
+  counts as a change of both.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

@@ -1,0 +1,550 @@
+//! `harness::app::picture`: the picture of the app a stored call brought.
+//!
+//! The console asks when a call of an MCP server is on screen, by the entry
+//! its result is stored in and nothing else: which server, which page and what
+//! the app is told are read here. The page is read from the call's own server,
+//! the browser worker draws it alone and without a network, and the picture is
+//! kept with the session. It is drawn once.
+
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use iii_sdk::protocol::CallRequest;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::Handover;
+use crate::deps::Deps;
+use crate::error::HarnessError;
+use crate::locks::SessionLocks;
+use crate::types::message::AgentMessage;
+
+pub const PICTURE_ID: &str = "harness::app::picture";
+pub const PICTURE_DESC: &str = "The picture of the MCP App a finished call brought, for the page \
+     that shows the call. Drawn once and kept with the session.";
+pub const PICTURES_ID: &str = "harness::app::pictures";
+pub const PICTURES_DESC: &str = "The kept pictures of a session's MCP Apps, by the transcript \
+     entry of each call's result. Draws nothing.";
+/// `{ <entry id>: AppPicture }` of each session.
+pub const SCOPE: &str = "harness_app_pictures";
+
+/// The width an app is laid out in, and its window's height; a picture is as
+/// tall as the app, up to [`MOST_HEIGHT`].
+const WIDTH: u32 = 760;
+const HEIGHT: u32 = 200;
+const MOST_HEIGHT: u32 = 2_000;
+const SCALE: u32 = 2;
+const PAGE_MS: u64 = 20_000;
+/// The browser worker's queue, a Chromium's start and the page's own time.
+const DRAW_MS: u64 = 150_000;
+const READ_MS: u64 = 20_000;
+/// New pictures of one session in an hour, failed ones too.
+const MOST_IN_AN_HOUR: usize = 20;
+const HOUR_MS: i64 = 60 * 60 * 1000;
+/// A picture's bytes as base64: 2 MiB of WebP.
+const MOST_DATA: usize = 2 * 1024 * 1024 / 3 * 4;
+/// Addresses told to the person.
+const MOST_ADDRESSES: usize = 5;
+const MOST_ADDRESS_CHARS: usize = 80;
+
+/// Whether anything of the page can be seen.
+const SHOWS: &str = "!!document.body && (document.body.innerText.trim() !== '' || \
+     !!document.querySelector('img,svg,canvas,video,input,button,select,textarea,hr,meter,progress'))";
+
+/// One picture of a session is drawn at a time.
+static DRAWING: LazyLock<SessionLocks> = LazyLock::new(SessionLocks::new);
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AppPictureRequest {
+    pub session_id: String,
+    /// The transcript entry of the call's result.
+    pub entry_id: String,
+    /// The person's theme now. A picture keeps the one it was drawn in.
+    #[serde(default)]
+    pub dark: bool,
+    /// Draw again where there was no picture the last time.
+    #[serde(default)]
+    pub again: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AppPicturesRequest {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct AppPicturesResponse {
+    pub pictures: BTreeMap<String, AppPicture>,
+}
+
+/// Why there is no picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NoPicture {
+    /// The app loads from addresses outside, and none is let through.
+    NeedsInternet,
+    /// The server, or the app's page, couldn't be read.
+    Unread,
+    /// No browser worker, or none that draws apps.
+    NoBrowser,
+    /// No Chromium to draw with.
+    NoChromium,
+    /// Chromium has no sandbox on this machine.
+    NoSandbox,
+    TooBig,
+    TooSlow,
+    /// This session had its pictures for the hour. Not kept.
+    TooMany,
+    /// The app went to another page.
+    LeftItsPage,
+    /// The app drew nothing.
+    Empty,
+    /// The app drew nothing from what is left of a call that a hook changed,
+    /// or failed on.
+    Withheld,
+    /// Anything else that went wrong while it was drawn.
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Drawn {
+    /// Read with `session::get-attachment`.
+    pub attachment_id: String,
+    /// In CSS pixels.
+    pub width: u32,
+    pub height: u32,
+    /// The app goes on below the picture.
+    pub cut: bool,
+    /// Drawn without what a hook changed or didn't clear.
+    pub reduced: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AppPicture {
+    /// The MCP server's name in this installation's settings.
+    pub server: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Drawn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<NoPicture>,
+    /// Addresses the app didn't get, as it wrote them. At most five.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
+    /// Epoch ms.
+    pub at: i64,
+}
+
+/// `null` when the call brought no app.
+pub type AppPictureResponse = Option<AppPicture>;
+
+type Pictures = BTreeMap<String, AppPicture>;
+
+/// A call's app: whose it is, and where its page is read.
+#[derive(Debug, PartialEq)]
+struct App {
+    server: String,
+    uri: String,
+}
+
+/// The app of `function_id`, by what it is registered with. Only a tool of an
+/// MCP server has one, and its page is read from that server alone.
+fn app_of(function_id: &str, registered: &Value) -> Option<App> {
+    let metadata = &registered["metadata"];
+    let server = metadata["mcp"]["server"].as_str()?;
+    let uri = metadata["ui"]["resourceUri"].as_str()?;
+    let its_own = function_id
+        .strip_prefix("mcp::")
+        .and_then(|rest| rest.strip_prefix(server))
+        .is_some_and(|rest| rest.starts_with("::"));
+    (its_own && metadata["ui_read"] == json!(read_id(server)) && uri.starts_with("ui://")).then(
+        || App {
+            server: server.to_string(),
+            uri: uri.to_string(),
+        },
+    )
+}
+
+fn read_id(server: &str) -> String {
+    format!("mcp::{server}::ui::read")
+}
+
+/// The addresses a page says it loads from (`_meta.ui.csp`).
+fn wants(page: &Value) -> Vec<String> {
+    let csp = &page["_meta"]["ui"]["csp"];
+    let named = [
+        "resourceDomains",
+        "connectDomains",
+        "frameDomains",
+        "baseUriDomains",
+    ]
+    .iter()
+    .filter_map(|kind| csp[kind].as_array())
+    .flatten()
+    .filter_map(Value::as_str);
+    shortened(named)
+}
+
+/// Addresses as the person is told them: each once, short, and few.
+fn shortened<'a>(addresses: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut told: Vec<String> = Vec::new();
+    for address in addresses {
+        let plain: String = address
+            .chars()
+            .filter(|c| !c.is_control() && !c.is_whitespace())
+            .take(MOST_ADDRESS_CHARS)
+            .collect();
+        if !plain.is_empty() && !told.contains(&plain) {
+            told.push(plain);
+        }
+        if told.len() == MOST_ADDRESSES {
+            break;
+        }
+    }
+    told
+}
+
+/// The reason in an error of the browser worker, by its code.
+fn reason(error: &str) -> NoPicture {
+    let has = |code: &str| error.contains(&format!("{code}:"));
+    if has("no_sandbox") {
+        NoPicture::NoSandbox
+    } else if has("chromium_missing") {
+        NoPicture::NoChromium
+    } else if has("too_big") || has("too_much_memory") || has("no_memory") {
+        NoPicture::TooBig
+    } else if has("timeout") || has("busy") || error.contains("timed out") {
+        NoPicture::TooSlow
+    } else if has("left") {
+        NoPicture::LeftItsPage
+    } else if error.contains("not found") || error.contains("not_found") {
+        NoPicture::NoBrowser
+    } else {
+        NoPicture::Failed
+    }
+}
+
+/// What `browser::render-html` is asked for.
+fn asked(html: &str, given: &Handover, dark: bool) -> Value {
+    let mut app = json!({ "result": given.result });
+    if let Some(input) = given.input.as_ref().filter(|input| input.is_object()) {
+        app["arguments"] = input.clone();
+    }
+    json!({
+        "html": html,
+        "width": WIDTH,
+        "height": HEIGHT,
+        "scale": SCALE,
+        // As tall as the app, but no taller than the window it is cut to.
+        "clip": { "x": 0, "y": 0, "w": WIDTH, "h": MOST_HEIGHT },
+        "format": "webp",
+        "dark": dark,
+        "measure": SHOWS,
+        "timeout_ms": PAGE_MS,
+        "app": app,
+    })
+}
+
+async fn call(deps: &Deps, function_id: &str, payload: Value, ms: u64) -> Result<Value, String> {
+    let request = CallRequest {
+        function_id: function_id.into(),
+        payload,
+        action: None,
+        timeout_ms: Some(ms),
+    };
+    deps.iii.call(request).await.map_err(|e| e.to_string())
+}
+
+async fn kept(deps: &Deps, session_id: &str, ms: u64) -> Result<Pictures, HarnessError> {
+    let value = crate::state::state_get(&deps.iii, SCOPE, session_id, ms).await?;
+    // One of a newer harness reads as none: it is drawn again.
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+pub async fn pictures(
+    deps: &Deps,
+    request: AppPicturesRequest,
+) -> Result<AppPicturesResponse, HarnessError> {
+    let ms = deps.cfg().await.session_timeout_ms;
+    Ok(AppPicturesResponse {
+        pictures: kept(deps, &request.session_id, ms).await?,
+    })
+}
+
+pub async fn picture(
+    deps: &Deps,
+    request: AppPictureRequest,
+) -> Result<AppPictureResponse, HarnessError> {
+    let ms = deps.cfg().await.session_timeout_ms;
+    let _alone = DRAWING.guard(&request.session_id).await;
+    let mut pictures = kept(deps, &request.session_id, ms).await?;
+    if let Some(picture) = pictures.get(&request.entry_id)
+        && (picture.picture.is_some() || !request.again)
+    {
+        return Ok(Some(picture.clone()));
+    }
+
+    let entries = deps
+        .session()
+        .await
+        .messages(&request.session_id, false)
+        .await?;
+    let Some(call_of) = super::stored_call(&entries, &request.entry_id) else {
+        return Ok(None);
+    };
+    let Some(given) = super::handover(&entries, &request.entry_id) else {
+        return Ok(None);
+    };
+    if !call_of.function_id.starts_with("mcp::") {
+        return Ok(None);
+    }
+    let registered = call(
+        deps,
+        "engine::functions::info",
+        json!({ "function_id": call_of.function_id, "namespace": call_of.namespace }),
+        READ_MS,
+    )
+    .await
+    // The server is gone: whether the call brought an app can't be told.
+    .unwrap_or_default();
+    let Some(app) = app_of(&call_of.function_id, &registered) else {
+        return Ok(None);
+    };
+
+    let now = AgentMessage::now_ms();
+    let lately = pictures
+        .values()
+        .filter(|picture| now - picture.at < HOUR_MS)
+        .count();
+    let mut answer = AppPicture {
+        server: app.server.clone(),
+        picture: None,
+        reason: None,
+        left_out: Vec::new(),
+        at: now,
+    };
+    if lately >= MOST_IN_AN_HOUR {
+        answer.reason = Some(NoPicture::TooMany);
+        return Ok(Some(answer));
+    }
+    match draw(
+        deps,
+        &request,
+        &app,
+        &call_of.namespace,
+        &given,
+        &mut answer.left_out,
+    )
+    .await
+    {
+        Ok(drawn) => answer.picture = Some(drawn),
+        Err(why) => answer.reason = Some(why),
+    }
+    pictures.insert(request.entry_id, answer.clone());
+    let value = serde_json::to_value(&pictures)
+        .map_err(|e| HarnessError::State(format!("app pictures serialize: {e}")))?;
+    crate::state::state_set(&deps.iii, SCOPE, &request.session_id, value, ms).await?;
+    Ok(Some(answer))
+}
+
+async fn draw(
+    deps: &Deps,
+    request: &AppPictureRequest,
+    app: &App,
+    namespace: &str,
+    given: &Handover,
+    left_out: &mut Vec<String>,
+) -> Result<Drawn, NoPicture> {
+    let read = CallRequest {
+        function_id: read_id(&app.server),
+        payload: json!({ "uri": app.uri }),
+        action: None,
+        timeout_ms: Some(READ_MS),
+    };
+    let page = deps
+        .iii
+        .call(iii_sdk::protocol::CallRequestWithMetadata::from(read).namespace(namespace))
+        .await
+        .map_err(|error| {
+            tracing::warn!(server = %app.server, %error, "an app's page was not read");
+            NoPicture::Unread
+        })?;
+    let html = page["text"].as_str().ok_or(NoPicture::Unread)?;
+    *left_out = wants(&page);
+    if !left_out.is_empty() {
+        return Err(NoPicture::NeedsInternet);
+    }
+
+    let drawn = call(
+        deps,
+        "browser::render-html",
+        asked(html, given, request.dark),
+        DRAW_MS,
+    )
+    .await
+    .map_err(|error| {
+        tracing::warn!(server = %app.server, %error, "an app was not drawn");
+        reason(&error)
+    })?;
+    let errors = drawn["errors"].as_array().cloned().unwrap_or_default();
+    *left_out = shortened(
+        errors
+            .iter()
+            .filter(|error| error["kind"] == "refused")
+            .filter_map(|error| error["text"].as_str()),
+    );
+    let threw = errors.iter().any(|error| error["kind"] == "script");
+    let shows = drawn["measured"] == true;
+    if given.reduced && (threw || !shows) {
+        return Err(NoPicture::Withheld);
+    }
+    if !shows {
+        return Err(NoPicture::Empty);
+    }
+    if drawn["data"]
+        .as_str()
+        .is_none_or(|data| data.len() > MOST_DATA)
+    {
+        return Err(NoPicture::TooBig);
+    }
+    let side = |name: &str| drawn[name].as_u64().unwrap_or_default() as u32 / SCALE;
+    let stored = call(
+        deps,
+        "session::put-attachment",
+        json!({
+            "session_id": request.session_id,
+            "name": "app-picture.webp",
+            "mime": drawn["mime"],
+            "data": drawn["data"],
+        }),
+        READ_MS,
+    )
+    .await
+    .map_err(|error| {
+        tracing::warn!(%error, "an app's picture was not kept");
+        NoPicture::Failed
+    })?;
+    Ok(Drawn {
+        attachment_id: stored["attachment"]["attachment_id"]
+            .as_str()
+            .ok_or(NoPicture::Failed)?
+            .to_string(),
+        width: side("width"),
+        height: side("height"),
+        cut: drawn["page"]["height"].as_u64().unwrap_or_default() > u64::from(MOST_HEIGHT),
+        reduced: given.reduced,
+    })
+}
+
+/// A deleted session's. Its attachments go with session-manager.
+pub async fn forget(deps: &Deps, session_id: &str, ms: u64) -> Result<(), HarnessError> {
+    // The delete is a compare-and-set write: an absent key would get a null row.
+    if crate::state::state_get(&deps.iii, SCOPE, session_id, ms)
+        .await?
+        .is_null()
+    {
+        return Ok(());
+    }
+    crate::state::state_delete(&deps.iii, SCOPE, session_id, ms).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn registered(server: &str, uri: &str, read: &str) -> Value {
+        json!({ "metadata": { "mcp": { "server": server, "tool": "beds" },
+            "ui": { "resourceUri": uri }, "ui_read": read } })
+    }
+
+    #[test]
+    fn only_a_servers_own_tool_brings_its_app() {
+        let own = registered("garden", "ui://garden/beds.html", "mcp::garden::ui::read");
+        let app = app_of("mcp::garden::beds", &own).unwrap();
+        assert_eq!(
+            (app.server.as_str(), app.uri.as_str()),
+            ("garden", "ui://garden/beds.html")
+        );
+        for (function, registered) in [
+            ("shell::exec", own.clone()),
+            ("mcp::gardener::beds", own.clone()),
+            (
+                "mcp::garden::beds",
+                registered("garden", "ui://garden/beds.html", "shell::exec"),
+            ),
+            (
+                "mcp::garden::beds",
+                registered("garden", "https://acme.test/", "mcp::garden::ui::read"),
+            ),
+            (
+                "mcp::garden::beds",
+                json!({ "metadata": { "mcp": { "server": "garden" } } }),
+            ),
+            ("mcp::garden::beds", Value::Null),
+        ] {
+            assert_eq!(
+                app_of(function, &registered),
+                None,
+                "{function} {registered}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_addresses_a_page_names_are_told_short_and_once() {
+        let page = json!({ "_meta": { "ui": { "csp": {
+            "resourceDomains": ["https://cdn.example.com", "https://cdn.example.com", "a\nb"],
+            "connectDomains": ["https://api.example.com", 3],
+            "frameDomains": [format!("https://{}", "x".repeat(500))],
+        } } } });
+        let told = wants(&page);
+        assert_eq!(
+            told[..3],
+            ["https://cdn.example.com", "ab", "https://api.example.com"]
+        );
+        assert_eq!(told[3].chars().count(), MOST_ADDRESS_CHARS);
+        assert!(
+            wants(&json!({ "_meta": { "ui": { "csp": { "resourceDomains": [] } } } })).is_empty()
+        );
+        assert!(wants(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn each_refusal_has_its_reason() {
+        for (error, why) in [
+            (
+                "handler error: no_sandbox: this page is only drawn",
+                NoPicture::NoSandbox,
+            ),
+            ("chromium_missing: no Chromium", NoPicture::NoChromium),
+            ("too_big: the picture", NoPicture::TooBig),
+            ("too_much_memory: the page took", NoPicture::TooBig),
+            ("timeout: the page wasn't drawn", NoPicture::TooSlow),
+            ("busy: other pages", NoPicture::TooSlow),
+            ("left: the page went to about:blank", NoPicture::LeftItsPage),
+            (
+                "function not found: browser::render-html",
+                NoPicture::NoBrowser,
+            ),
+            ("crashed: the page's process ended", NoPicture::Failed),
+        ] {
+            assert_eq!(reason(error), why, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_call_without_its_input_says_so_by_leaving_it_out() {
+        let given = |input| Handover {
+            input,
+            result: json!({ "content": [] }),
+            reduced: false,
+        };
+        let whole = asked("<p>", &given(Some(json!({ "bed": 3 }))), true);
+        assert_eq!(whole["app"]["arguments"], json!({ "bed": 3 }));
+        assert_eq!(whole["dark"], true);
+        for input in [None, Some(json!("text"))] {
+            let without = asked("<p>", &given(input), false);
+            assert!(without["app"].get("arguments").is_none(), "{without}");
+        }
+    }
+}
