@@ -84,11 +84,9 @@ impl Chat<'_> {
         let listener = std::env::current_exe()?;
         self.start("web", &listener.to_string_lossy(), &["listen"])
             .await?;
-        let names = self.names().await?;
-        if names != ["command:web server running"] {
-            ensure!(names == ["command:web command running"], "{names:?}");
-            self.reads_until(&["command:web server running"]).await?;
-        }
+        // Its port opens later: only the ring can say so.
+        ensure!(self.names().await? == ["command:web command running"]);
+        self.reads_until(&["command:web server running"]).await?;
         self.stop("command:web").await?;
         self.reads_until(&[]).await
     }
