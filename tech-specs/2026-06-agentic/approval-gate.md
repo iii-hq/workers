@@ -309,9 +309,13 @@ decision.
 
 A call released by `approval::resolve` reaches its function exactly as one an `allow` rule, a
 grant or mode `full` let through, and the pending record is gone by the time anyone could look. A
-function that spends money or sends something on a person's behalf needs more: that a person
-allowed exactly these arguments, once. Seeing the call in `approval::list-pending` is not that:
-the record exists while the person is still deciding.
+receipt tells the function that a connection `deciders` names allowed exactly these arguments, once.
+Seeing the call in `approval::list-pending` does not: the record exists while the person is still
+deciding.
+
+A receipt is evidence of a named connection, not of a person: a connection chooses its own name, and
+the engine does not authenticate it. It must not be the only guard before an action that cannot be
+undone, such as a payment or a message sent as someone.
 
 - **Issued** by `approval::resolve`, and only there: for a `kind: "function"` record, decision
   `allow`, that the floor does not refuse, just before `harness::function::resolve`
@@ -357,7 +361,7 @@ them at release (it re-stamps `fs_scope` on `shell::*` / `coder::*` calls from t
 grants as they are then). A later hook that holds the released call again releases it after the
 receipt was withdrawn, so that call is refused too.
 
-**Using it.** A function that must not act unless a person approved exactly this call puts
+**Using it.** A function that wants every call held and allowed by a named connection puts
 itself in the floor's `always_ask` (so every call is held, in every mode), has the connections people
 allow from named in `deciders` (an allow by a caller only `*` admits is no proof) and, at the top of its
 handler, calls `approval::receipt::consume` with its session (the harness stamps
@@ -592,7 +596,7 @@ Decision plane (human/console-only — see [Agent exposure](#agent-exposure)):
   configuration defaults); never writes.
 - `approval::clear-settings` — drop the session's stored settings record.
 - `approval::receipt::consume` — called by a released function, not a console: take the
-  single-use receipt a person's allow left for exactly this call (see
+  single-use receipt an allow left for exactly this call (see
   [Approval receipts](#approval-receipts)).
 
 Inbox reads (operator/console):
@@ -920,7 +924,7 @@ type GetSettingsResponse = {
 
 ### `approval::receipt::consume`
 
-Take the receipt a person's allow left for exactly this call, once (see
+Take the receipt an allow left for exactly this call, once (see
 [Approval receipts](#approval-receipts)). Denied to agents by the gate, as every `approval::*`
 function; a caller that reaches it another way can spend a receipt, never make one.
 
@@ -935,11 +939,11 @@ type ConsumeReceiptRequest = {
 };
 type ConsumeReceiptResponse = {
   approved: boolean;               // true once, for the first consume of a live receipt
-  decided_at?: number;             // ms epoch of the person's allow, when approved
+  decided_at?: number;             // ms epoch of the allow, when approved
   decided_by?: string;             // the stamped name of the caller that recorded it, when approved
-  // Why not, when not approved: no person's allow of this function in this session is in
+  // Why not, when not approved: no allow of this function in this session is in
   // flight; an earlier consume took this receipt (same namespace) while its release still
-  // runs (after it ends: no_allow); a person allowed this function with other arguments; or
+  // runs (after it ends: no_allow); this function was allowed with other arguments; or
   // this call was allowed by a caller only `*` in `deciders` admits.
   refused?: "no_allow" | "used" | "arguments_changed" | "decider_not_named";
 };

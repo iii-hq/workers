@@ -178,7 +178,7 @@ async fn resolve_record(
         None
     };
 
-    // A person's allow of a `function` call leaves a receipt the released
+    // An allow of a `function` call leaves a receipt the released
     // function can take once (`approval::receipt::consume`). It is issued
     // before the release, since the function runs during the harness call,
     // and withdrawn when that call ends, whether it worked or not: what the

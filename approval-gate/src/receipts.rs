@@ -1,10 +1,12 @@
-//! Approval receipts: proof that a person allowed exactly one call.
+//! Approval receipts: evidence that a connection the configuration's
+//! `deciders` name allowed exactly one call. A connection chooses its own
+//! name, so a receipt is no proof that a person did.
 //!
-//! `approval::resolve` issues one when a person allows a held `function` call
+//! `approval::resolve` issues one when a held `function` call is allowed
 //! (and the floor does not refuse it), just before it asks the harness to
 //! release the call, and withdraws it once the harness answers: the released
 //! function runs during that harness call. The function, if it wants to know
-//! that a person allowed exactly these arguments, calls
+//! that exactly these arguments were allowed, calls
 //! `approval::receipt::consume`, which takes the receipt away; a second consume
 //! finds nothing. Grants, mode `full`, `allow` rules and a policy `allow` issue
 //! none.
@@ -153,7 +155,7 @@ fn canonical_number(n: &serde_json::Number) -> String {
     }
 }
 
-/// The receipt a person's allow of `record` writes, from the gate's own copy
+/// The receipt an allow of `record` writes, from the gate's own copy
 /// of the call (`held`, which the caller has checked `record` agrees with).
 pub fn for_allow(
     record: &PendingApprovalRecord,

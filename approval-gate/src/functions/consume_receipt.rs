@@ -1,5 +1,5 @@
-//! `approval::receipt::consume` — a function that must not run unless a
-//! person allowed exactly this call asks here, once. It answers
+//! `approval::receipt::consume` — a function that wants to know that a named
+//! connection allowed exactly this call asks here, once. It answers
 //! `approved: true` only when `approval::resolve` left a receipt for these
 //! arguments (by digest) in this session and namespace, an entry of
 //! `deciders` other than `*` names who allowed it, and this consume is the

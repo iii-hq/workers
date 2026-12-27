@@ -17,8 +17,8 @@ worker:
    See [Folder-access grant watch](#folder-access-grant-watch) below.
 3. **The decision plane** — `approval::resolve` plus the per-session settings
    RPCs (`set_mode`, `add_always_allow`, `approve_always`, …). Human/console
-   only. A person's `allow` leaves a single-use receipt the released function
-   can take with `approval::receipt::consume`, once `deciders` names who allows
+   only. An `allow` leaves a single-use receipt the released function can take
+   with `approval::receipt::consume`, once `deciders` names who allows
    (see [Approval receipts](#approval-receipts)).
 4. **The pending inbox** — an **ephemeral** index of held calls
    (`approval::list-pending` / `approval::get-pending`) plus two event
@@ -401,12 +401,11 @@ admits, so it cannot decide once the list is narrowed.
 
 ## Approval receipts
 
-No function can tell from its call whether a person allowed it: a call
+No function can tell from its call whether it was held and allowed: a call
 `approval::resolve` released arrives exactly as one an `allow` rule, a grant
 or mode `full` let through. Finding the call in `approval::list-pending` is not
 approval either: the record is there while the person is still deciding. A
-function that spends money or sends something on a person's behalf asks
-instead, from inside its handler:
+function that wants to know asks from inside its handler:
 
 ```bash
 iii call approval::receipt::consume session_id=s_1 function_id=pay::send \
@@ -417,8 +416,14 @@ iii call approval::receipt::consume session_id=s_1 function_id=pay::send \
 # → { "approved": false, "refused": "decider_not_named" }  `deciders` is still ["*"]
 ```
 
-- **Who issues one.** Only `approval::resolve`, for a held `function` call a
-  person allows and the floor does not refuse, just before it asks the harness
+**A receipt is evidence that a named connection allowed exactly this call, not
+that a person did.** A connection chooses its own name, and the engine does not
+authenticate it. Use a receipt as one check among others: do not let it be the
+only guard before an action that cannot be undone, such as a payment or a
+message sent as someone.
+
+- **Who issues one.** Only `approval::resolve`, for a held `function` call that
+  is allowed there and the floor does not refuse, just before it asks the harness
   to release the call; the harness runs the function during that call. The
   gate withdraws the receipt when the harness call ends, worked or not, or
   when the gate stops waiting for it (the SDK's default 30 s), so the function
@@ -443,11 +448,11 @@ iii call approval::receipt::consume session_id=s_1 function_id=pay::send \
   `namespace` is the one the function runs in, absent for the implicit one)
   and answers `{ approved, decided_at?, decided_by?, refused? }`. `decided_by`
   is the caller that recorded the allow, by the name the engine stamps: write
-  it down with what the function did. `refused` says why not: `no_allow` (no person's allow of this function in this session is in
+  it down with what the function did. `refused` says why not: `no_allow` (no allow of this function in this session is in
   flight), `used` (an earlier consume took the receipt for these arguments in
   this namespace while its release still runs; once the release ends the
-  answer is `no_allow`), `arguments_changed` (a person allowed this
-  function in this session with other arguments) or `decider_not_named` (this
+  answer is `no_allow`), `arguments_changed` (this function was
+  allowed in this session with other arguments) or `decider_not_named` (this
   call was allowed, by a caller only `*` admits).
   It digests
   `arguments`, then under one lock finds the receipt, checks the namespace and
@@ -471,8 +476,8 @@ iii call approval::receipt::consume session_id=s_1 function_id=pay::send \
   otherwise visible arguments could be guessed from it: it is never stored in
   the state worker, shown in the inbox or sent to notification observers.
 
-A function that wants "a person approved exactly this" goes in `always_ask`,
-so every call to it is held in every mode, and refuses unless `consume`
+A function that wants every call held and allowed goes in `always_ask`, which
+holds it in every mode, and refuses unless `consume`
 answers `approved: true`; calls an "approve always" grant lets through are
 then refused too. `consume` answers `false` when the function's arguments are
 not the ones the gate held: a later `pre_call` hook changed them, or the
@@ -520,11 +525,10 @@ event.
 
 **Limits.**
 
-- A receipt says that a connection `deciders` names allowed the call, not that
-  a person did. An agent that runs `iii call` arrives as a person at a terminal
-  does: where one runs, name only connections it cannot use (see
+- An agent that runs `iii call` arrives as a person at a terminal does: where
+  one runs, name only connections it cannot use (see
   [Who decides](#who-decides)).
-- A gate that restarted has no copies: a person's allow still releases the
+- A gate that restarted has no copies: an allow still releases the
   call, without a receipt. Copies are dropped a day after the hold, and past
   10 000 the oldest goes; such a call is like one held before a restart.
 - The harness runs the arguments in its turn record, in a public state scope.

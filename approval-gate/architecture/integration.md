@@ -119,8 +119,10 @@ and can adapt.
 
 ## Approval receipts
 
-For a function that must not act unless a person allowed exactly this call
-(a payment, a message sent as someone):
+A receipt tells a function that a named connection allowed exactly this call.
+That is not proof of a person: a connection chooses its own name, and the
+engine does not authenticate it. Do not make a receipt the only guard before an
+action that cannot be undone (a payment, a message sent as someone). To use one:
 
 1. Put the function in the floor's `always_ask`, so every call to it is held
    in every mode.
@@ -132,7 +134,7 @@ For a function that must not act unless a person allowed exactly this call
    is ignored), and its namespace (absent for the implicit one). Refuse
    unless the answer is `approved: true`.
 
-Only `approval::resolve` issues a receipt: for a person's `allow` of a held
+Only `approval::resolve` issues a receipt: for an `allow` of a held
 `function` call the floor does not refuse, just before the release, keyed
 `<session_id>/<function_id>/<arguments_digest>` in the gate's memory (never
 in `state`, where anything with `state::set` could forge one). The gate
