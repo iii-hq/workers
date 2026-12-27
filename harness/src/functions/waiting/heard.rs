@@ -214,6 +214,9 @@ pub struct Work {
     pub job_id: Option<String>,
     #[serde(default)]
     pub session_id: Option<String>,
+    /// The sub-agent's chat, when a sub-agent of `session_id` runs the command.
+    #[serde(default)]
+    pub transcript_session_id: Option<String>,
     #[serde(default)]
     pub servers: Option<serde_json::Value>,
     #[serde(default)]
@@ -238,6 +241,7 @@ pub async fn on_work_changed(
     let Work {
         job_id,
         session_id,
+        transcript_session_id,
         servers,
         status,
     } = req.input;
@@ -246,7 +250,10 @@ pub async fn on_work_changed(
         // Of a sub-agent. A turn of iii's rings by itself.
         (None, Some(agent), Some(status)) if status != "working" => deps.ears.ended(agent),
         (None, Some(_), Some(_)) => BTreeSet::new(),
-        _ => session_id.iter().cloned().collect(),
+        _ => session_id
+            .into_iter()
+            .chain(transcript_session_id)
+            .collect(),
     };
     if servers.is_some() {
         chats.extend(deps.ears.known().with_servers.iter().cloned());
