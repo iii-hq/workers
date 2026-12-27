@@ -2,6 +2,7 @@
   {
     "id": "whatsapp::calls::reject",
     "description": "Request rejection using the call ID, peer and creator from an incoming call event",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -46,6 +47,7 @@
   {
     "id": "whatsapp::chats::archive",
     "description": "Archive a chat with an optional synchronized message range.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -164,6 +166,7 @@
   {
     "id": "whatsapp::chats::clear",
     "description": "Clear messages while keeping the chat, with explicit starred/media flags.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -290,6 +293,7 @@
   {
     "id": "whatsapp::chats::delete",
     "description": "Delete a chat on this account's linked devices.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -412,6 +416,7 @@
   {
     "id": "whatsapp::chats::list",
     "description": "List locally captured conversations and received history; never marks chats read",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -600,6 +605,7 @@
   {
     "id": "whatsapp::chats::lock",
     "description": "Move a chat into the locked chats folder.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -758,6 +764,7 @@
   {
     "id": "whatsapp::chats::mute",
     "description": "Mute a chat until a future timestamp or indefinitely when omitted.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -801,6 +808,7 @@
   {
     "id": "whatsapp::chats::pin",
     "description": "Pin a chat across linked devices.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -968,6 +976,7 @@
   {
     "id": "whatsapp::chats::unarchive",
     "description": "Unarchive a chat with an optional synchronized message range.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -1086,6 +1095,7 @@
   {
     "id": "whatsapp::chats::unlock",
     "description": "Remove a chat from the locked chats folder.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -1122,6 +1132,7 @@
   {
     "id": "whatsapp::chats::unmute",
     "description": "Unmute a chat across linked devices.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -1158,6 +1169,7 @@
   {
     "id": "whatsapp::chats::unpin",
     "description": "Unpin a chat across linked devices.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -1194,6 +1206,7 @@
   {
     "id": "whatsapp::cloud::chats::list",
     "description": "List retained Cloud API conversations without reading native sessions or sending read receipts",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -1377,6 +1390,7 @@
   {
     "id": "whatsapp::cloud::check_connection",
     "description": "Check configured phone, business account membership and webhook subscriptions using read-only Meta requests",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -1461,6 +1475,7 @@
   {
     "id": "whatsapp::cloud::messages::list",
     "description": "Read retained Cloud API messages; no historical Meta webhook fetch or automatic read receipt",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -1610,6 +1625,7 @@
   {
     "id": "whatsapp::cloud::messages::send_template",
     "description": "Submit one existing approved Cloud API template; delivery is reported by webhook and sends are never retried automatically",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -1679,6 +1695,7 @@
   {
     "id": "whatsapp::cloud::messages::send_text",
     "description": "Submit one Cloud API text message; requires an open customer service window and never retries automatically",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -1745,6 +1762,7 @@
   {
     "id": "whatsapp::cloud::status",
     "description": "Read local Cloud API readiness without contacting Meta or returning credentials",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -1812,6 +1830,7 @@
   {
     "id": "whatsapp::cloud::templates::list",
     "description": "List existing Meta templates without creating or changing them",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -1900,6 +1919,7 @@
   {
     "id": "whatsapp::communities::create",
     "description": "Create a community with optional general chat",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -2127,6 +2147,7 @@
   {
     "id": "whatsapp::communities::create_subgroup",
     "description": "Create a group linked to a community",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -2351,6 +2372,7 @@
   {
     "id": "whatsapp::communities::get_subgroup",
     "description": "Fetch metadata for a linked group",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -2564,6 +2586,7 @@
   {
     "id": "whatsapp::communities::link_subgroups",
     "description": "Link existing groups with explicit visibility",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -2653,6 +2676,7 @@
   {
     "id": "whatsapp::communities::list",
     "description": "List participating communities",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -2716,6 +2740,7 @@
   {
     "id": "whatsapp::communities::participants",
     "description": "Fetch linked group participants",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -2781,6 +2806,7 @@
   {
     "id": "whatsapp::communities::subgroup_counts",
     "description": "Fetch linked-group participant counts",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -2834,6 +2860,7 @@
   {
     "id": "whatsapp::communities::subgroups",
     "description": "List a community's linked groups",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -2923,6 +2950,7 @@
   {
     "id": "whatsapp::communities::unlink_subgroups",
     "description": "Unlink existing groups, optionally removing orphan members",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -2998,6 +3026,7 @@
   {
     "id": "whatsapp::contacts::block",
     "description": "Update a contact's block state",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -3025,6 +3054,7 @@
   {
     "id": "whatsapp::contacts::blocked",
     "description": "List blocked contacts",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -3072,6 +3102,7 @@
   {
     "id": "whatsapp::contacts::check",
     "description": "Check WhatsApp registration and PN/LID mappings",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -3215,6 +3246,7 @@
   {
     "id": "whatsapp::contacts::info",
     "description": "Fetch server contact metadata for supplied JIDs",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -3389,6 +3421,7 @@
   {
     "id": "whatsapp::contacts::is_blocked",
     "description": "Check whether a contact is blocked",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -3424,6 +3457,7 @@
   {
     "id": "whatsapp::contacts::picture",
     "description": "Look up a profile photo with explicit privacy and rate-limit outcomes",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -3566,6 +3600,7 @@
   {
     "id": "whatsapp::contacts::pictures",
     "description": "Fetch up to 50 contact photos, retaining per-contact lookup errors",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -3736,6 +3771,7 @@
   {
     "id": "whatsapp::contacts::resolve_phone",
     "description": "Resolve a PN or LID contact to phone digits when a mapping is available",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -3820,6 +3856,7 @@
   {
     "id": "whatsapp::contacts::unblock",
     "description": "Update a contact's block state",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -3847,6 +3884,7 @@
   {
     "id": "whatsapp::events::poll",
     "description": "Poll bounded session events after a sequence cursor, with retention-gap reporting",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -3936,6 +3974,7 @@
   {
     "id": "whatsapp::groups::add_participants",
     "description": "Add participants; preserves individual failures",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -4024,6 +4063,7 @@
   {
     "id": "whatsapp::groups::approve_requests",
     "description": "Approve group membership requests",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -4112,6 +4152,7 @@
   {
     "id": "whatsapp::groups::create",
     "description": "Create a WhatsApp group",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -4328,6 +4369,7 @@
   {
     "id": "whatsapp::groups::demote_participants",
     "description": "Demote group admins",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -4416,6 +4458,7 @@
   {
     "id": "whatsapp::groups::get",
     "description": "Fetch group metadata and settings",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -4625,6 +4668,7 @@
   {
     "id": "whatsapp::groups::invite_info",
     "description": "Fetch group metadata for an invite code",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -4834,6 +4878,7 @@
   {
     "id": "whatsapp::groups::invite_link",
     "description": "Get or reset the group's invite link",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -4869,6 +4914,7 @@
   {
     "id": "whatsapp::groups::join",
     "description": "Join using an invite code; may require approval",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -4912,6 +4958,7 @@
   {
     "id": "whatsapp::groups::leave",
     "description": "Leave a group",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -4939,6 +4986,7 @@
   {
     "id": "whatsapp::groups::list",
     "description": "List participating WhatsApp groups",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5002,6 +5050,7 @@
   {
     "id": "whatsapp::groups::membership_requests",
     "description": "List pending group membership requests",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5053,6 +5102,7 @@
   {
     "id": "whatsapp::groups::picture",
     "description": "Look up a group profile picture and preserve privacy/rate-limit outcomes",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5195,6 +5245,7 @@
   {
     "id": "whatsapp::groups::promote_participants",
     "description": "Promote participants to admin",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5283,6 +5334,7 @@
   {
     "id": "whatsapp::groups::reject_requests",
     "description": "Reject group membership requests",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5371,6 +5423,7 @@
   {
     "id": "whatsapp::groups::remove_participants",
     "description": "Remove group participants",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5459,6 +5512,7 @@
   {
     "id": "whatsapp::groups::remove_picture",
     "description": "Remove a group's picture",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5494,6 +5548,7 @@
   {
     "id": "whatsapp::groups::revoke_invite",
     "description": "Get or reset the group's invite link",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5529,6 +5584,7 @@
   {
     "id": "whatsapp::groups::set_announcement",
     "description": "Restrict group messages to admins",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5560,6 +5616,7 @@
   {
     "id": "whatsapp::groups::set_description",
     "description": "Set or remove a group description with version checking",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5600,6 +5657,7 @@
   {
     "id": "whatsapp::groups::set_ephemeral",
     "description": "Set group disappearing-message duration in seconds",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5633,6 +5691,7 @@
   {
     "id": "whatsapp::groups::set_locked",
     "description": "Restrict group info editing to admins",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5664,6 +5723,7 @@
   {
     "id": "whatsapp::groups::set_member_add_mode",
     "description": "Choose whether all members may add people",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5696,6 +5756,7 @@
   {
     "id": "whatsapp::groups::set_membership_approval",
     "description": "Require approval for new members",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5727,6 +5788,7 @@
   {
     "id": "whatsapp::groups::set_picture",
     "description": "Set a group picture from prepared JPEG bytes",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5766,6 +5828,7 @@
   {
     "id": "whatsapp::groups::set_subject",
     "description": "Set a group's subject",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5797,6 +5860,7 @@
   {
     "id": "whatsapp::labels::add_chat",
     "description": "Associate a label with a chat.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5837,6 +5901,7 @@
   {
     "id": "whatsapp::labels::add_message",
     "description": "Associate a label with a message using the native legacy app-state mutation.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5881,6 +5946,7 @@
   {
     "id": "whatsapp::labels::delete",
     "description": "Delete a label by id.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5917,6 +5983,7 @@
   {
     "id": "whatsapp::labels::remove_chat",
     "description": "Remove a label from a chat.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -5957,6 +6024,7 @@
   {
     "id": "whatsapp::labels::remove_message",
     "description": "Remove a message label using the native legacy app-state mutation.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -6046,6 +6114,7 @@
   {
     "id": "whatsapp::media::download",
     "description": "Download bounded media through native CDN routing and verify its supplied hashes.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -6126,6 +6195,7 @@
   {
     "id": "whatsapp::media::send",
     "description": "Upload and send encoded image/video/audio/document/WebP media; no URL fetching or codec processes.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -6277,6 +6347,7 @@
   {
     "id": "whatsapp::media::upload",
     "description": "Encrypt and upload bounded base64 media to WhatsApp's CDN.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -6371,6 +6442,7 @@
   {
     "id": "whatsapp::messages::delete",
     "description": "Revoke a message for everyone; group admins may specify its original sender.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -6460,6 +6532,7 @@
   {
     "id": "whatsapp::messages::delete_for_me",
     "description": "Delete a message only on this account's linked devices.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -6536,6 +6609,7 @@
   {
     "id": "whatsapp::messages::edit",
     "description": "Edit this account's text message in a direct or group chat.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -6622,6 +6696,7 @@
   {
     "id": "whatsapp::messages::keep",
     "description": "Keep or unkeep a disappearing message for all participants.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -6733,6 +6808,7 @@
   {
     "id": "whatsapp::messages::list",
     "description": "Read retained messages newest first, without sending read receipts",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -6983,6 +7059,7 @@
   {
     "id": "whatsapp::messages::pin",
     "description": "Pin a message for all participants for 24 hours, 7 days or 30 days.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -7102,6 +7179,7 @@
   {
     "id": "whatsapp::messages::react",
     "description": "Set or remove a reaction using the original message key.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -7214,6 +7292,7 @@
   {
     "id": "whatsapp::messages::reply",
     "description": "Reply quoting a text message with its original sender and stanza id.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -7308,6 +7387,7 @@
   {
     "id": "whatsapp::messages::request_history",
     "description": "Ask the primary phone for older messages before the oldest locally known message; response arrives asynchronously",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -7355,6 +7435,7 @@
   {
     "id": "whatsapp::messages::send_contact",
     "description": "Send a contact as a supplied vCard.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -7442,6 +7523,7 @@
   {
     "id": "whatsapp::messages::send_location",
     "description": "Send a static geographic location.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -7542,6 +7624,7 @@
   {
     "id": "whatsapp::messages::send_poll",
     "description": "Create a poll and return the secret needed to process votes.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -7652,6 +7735,7 @@
   {
     "id": "whatsapp::messages::send_text",
     "description": "Send a text message; returns submission metadata, not delivery confirmation.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -7734,6 +7818,7 @@
   {
     "id": "whatsapp::messages::star",
     "description": "Star a message on this account's linked devices.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -7799,6 +7884,7 @@
   {
     "id": "whatsapp::messages::unpin",
     "description": "Unpin a message for all participants.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -7906,6 +7992,7 @@
   {
     "id": "whatsapp::messages::unstar",
     "description": "Remove a message's star on linked devices.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -7971,6 +8058,7 @@
   {
     "id": "whatsapp::messages::vote_poll",
     "description": "Submit or clear a poll selection using the poll's original secret.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -8068,6 +8156,7 @@
   {
     "id": "whatsapp::newsletters::create",
     "description": "Create a channel with a name and optional description.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -8177,6 +8266,7 @@
   {
     "id": "whatsapp::newsletters::edit",
     "description": "Edit a channel text message using its stanza message id, not server id.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -8221,6 +8311,7 @@
   {
     "id": "whatsapp::newsletters::get",
     "description": "Fetch channel metadata.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -8324,6 +8415,7 @@
   {
     "id": "whatsapp::newsletters::get_by_invite",
     "description": "Look up channel metadata using its invite code.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -8427,6 +8519,7 @@
   {
     "id": "whatsapp::newsletters::join",
     "description": "Subscribe to a channel.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -8530,6 +8623,7 @@
   {
     "id": "whatsapp::newsletters::leave",
     "description": "Unsubscribe from a channel.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -8566,6 +8660,7 @@
   {
     "id": "whatsapp::newsletters::list",
     "description": "List subscribed channels.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -8673,6 +8768,7 @@
   {
     "id": "whatsapp::newsletters::messages",
     "description": "Fetch a bounded page of channel messages with typed envelope metadata and protobuf JSON content.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -8908,6 +9004,7 @@
   {
     "id": "whatsapp::newsletters::mute_updates",
     "description": "Mute or unmute channel updates for this account.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -8948,6 +9045,7 @@
   {
     "id": "whatsapp::newsletters::react",
     "description": "Set or remove a channel reaction using its server-assigned message id.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -8993,6 +9091,7 @@
   {
     "id": "whatsapp::newsletters::revoke",
     "description": "Revoke a channel message using its stanza message id, not server id.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9033,6 +9132,7 @@
   {
     "id": "whatsapp::newsletters::subscribe_updates",
     "description": "Subscribe to channel counters and return the server's renewal interval.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9070,6 +9170,7 @@
   {
     "id": "whatsapp::privacy::get",
     "description": "Fetch current account privacy settings",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9113,6 +9214,7 @@
   {
     "id": "whatsapp::privacy::set",
     "description": "Set a validated account privacy category",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9152,6 +9254,7 @@
   {
     "id": "whatsapp::privacy::set_disappearing_default",
     "description": "Set the default disappearing-message duration in seconds",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9181,6 +9284,7 @@
   {
     "id": "whatsapp::profile::remove_picture",
     "description": "Remove the account's profile photo",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9212,6 +9316,7 @@
   {
     "id": "whatsapp::profile::set_about",
     "description": "Set profile About text, not a story/status post",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9239,6 +9344,7 @@
   {
     "id": "whatsapp::profile::set_name",
     "description": "Set the account's display name",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9266,6 +9372,7 @@
   {
     "id": "whatsapp::profile::set_picture",
     "description": "Set the account photo from prepared JPEG bytes",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9301,6 +9408,7 @@
   {
     "id": "whatsapp::sessions::create",
     "description": "Create persistent session metadata without connecting to WhatsApp",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9357,6 +9465,7 @@
   {
     "id": "whatsapp::sessions::delete",
     "description": "Stop and remove one session and its local credentials",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9413,6 +9522,7 @@
   {
     "id": "whatsapp::sessions::get",
     "description": "Get a session summary without credentials or pairing secrets",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9469,6 +9579,7 @@
   {
     "id": "whatsapp::sessions::list",
     "description": "List persistent sessions without connecting",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9523,6 +9634,7 @@
   {
     "id": "whatsapp::sessions::logout",
     "description": "Request native best-effort device unlink, stop, and clear local credentials",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9579,6 +9691,7 @@
   {
     "id": "whatsapp::sessions::pair_code",
     "description": "Request a native phone-number pairing code for a started session",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9621,6 +9734,7 @@
   {
     "id": "whatsapp::sessions::qr",
     "description": "Read the current unexpired pairing QR payload; null when unavailable",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9671,6 +9785,7 @@
   {
     "id": "whatsapp::sessions::start",
     "description": "Start a native session and return its current connection state",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9727,6 +9842,7 @@
   {
     "id": "whatsapp::sessions::stop",
     "description": "Stop a native session while preserving credentials",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -9783,6 +9899,7 @@
   {
     "id": "whatsapp::cloud::tunnel::status",
     "description": "Read the development webhook tunnel state and current verified callback URL",
+    "needs_human": false,
     "request_format": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -9848,6 +9965,7 @@
   {
     "id": "whatsapp::cloud::tunnel::start",
     "description": "Acquire or renew this worker’s development webhook tunnel lease",
+    "needs_human": true,
     "request_format": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -9978,6 +10096,7 @@
   {
     "id": "whatsapp::cloud::media::upload_document",
     "description": "Upload one officially supported document to Meta Cloud API from bounded base64; returns a reusable media_id. No linked session, host paths, URL fetches, conversion or automatic retries. Markdown is unsupported; explicitly choose TXT or PDF.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -10059,6 +10178,7 @@
   {
     "id": "whatsapp::cloud::messages::send_document",
     "description": "Submit one Cloud API document using an existing Meta media_id; requires an open customer service window. Returns API acceptance only; delivery comes by webhook. Never retries or switches to templates or native transport automatically.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -10211,6 +10331,7 @@
   {
     "id": "whatsapp::cloud::messages::send_reaction",
     "description": "Apply or remove an emoji reaction to a received Cloud message. Meta rejects targets older than 30 days, deleted targets and reaction targets. Returns acceptance only; reactions emit sent status, not delivered/read. No automatic retry.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -10279,6 +10400,7 @@
   {
     "id": "whatsapp::cloud::messages::send_location",
     "description": "Send a Cloud API location within the customer service window. Coordinates are required, including zero. Returns acceptance only; delivery comes by webhook. No automatic retry.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -10362,6 +10484,7 @@
   {
     "id": "whatsapp::cloud::messages::send_contacts",
     "description": "Send 1..257 structured contacts within the customer service window. Contact JSON is capped at 65536 bytes by the worker. Metadata display depends on the recipient device. Returns acceptance only; no automatic retry.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -10589,6 +10712,7 @@
   {
     "id": "whatsapp::cloud::messages::send_list",
     "description": "Send an interactive list in the customer service window: 1..10 sections, 1..10 total rows, unique row IDs. Body allows 4096 characters under current Meta docs. Returns acceptance only; no automatic retry.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -10745,6 +10869,7 @@
   {
     "id": "whatsapp::cloud::messages::send_buttons",
     "description": "Send 1..3 interactive reply buttons with unique IDs and labels within the customer service window. Optional header supports text or an uploaded media ID. Returns acceptance only; no automatic retry.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -10873,6 +10998,7 @@
   {
     "id": "whatsapp::cloud::messages::send_cta_url",
     "description": "Send an interactive URL button within the customer service window. URLs are display destinations, not media sources. Returns acceptance only; no automatic retry.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -10987,6 +11113,7 @@
   {
     "id": "whatsapp::cloud::messages::request_location",
     "description": "Ask the recipient to share their location within the customer service window. The response arrives as a message.received event of whatsapp::cloud::on-events. Returns acceptance only; no automatic retry.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -11054,6 +11181,7 @@
   {
     "id": "whatsapp::cloud::messages::send_carousel",
     "description": "Send 2..10 media carousel cards within the service window. Each has an uploaded image/video header and either one URL button or 1..3 quick replies. Button kind/count must match across cards. Returns acceptance only; no automatic retry.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -11202,6 +11330,7 @@
   {
     "id": "whatsapp::cloud::messages::send_flow",
     "description": "Launch an existing Flow inside the customer service window. Exactly one flow_id or flow_name; version 3. Defaults published/navigate; navigate requires screen. data_exchange uses the existing Flow endpoint. Returns acceptance only; no automatic retry.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -11349,6 +11478,7 @@
   {
     "id": "whatsapp::cloud::media::upload",
     "description": "Upload supported Cloud API media from base64 bytes and return a reusable media ID; validates MIME, content and byte limits without reading host paths or URLs.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudMediaUploadRequest",
@@ -11424,6 +11554,7 @@
   {
     "id": "whatsapp::cloud::media::get",
     "description": "Read phone-scoped Cloud API media metadata without exposing the authenticated download URL.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudMediaIDRequest",
@@ -11475,6 +11606,7 @@
   {
     "id": "whatsapp::cloud::media::download",
     "description": "Download phone-scoped Cloud API media by ID, validating trusted HTTPS Meta hosts, MIME, SHA-256 and max_media_bytes; returns base64 bytes and never follows redirects.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudMediaIDRequest",
@@ -11530,6 +11662,7 @@
   {
     "id": "whatsapp::cloud::media::delete",
     "description": "Delete a phone-scoped Cloud API media asset by ID. No automatic retry is made.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudMediaIDRequest",
@@ -11570,6 +11703,7 @@
   {
     "id": "whatsapp::cloud::messages::send_image",
     "description": "Send a Cloud API image by reusable media ID, with an optional quoted reply. Returns API acceptance; delivery is confirmed separately by webhook. No automatic retry.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudImageMessageRequest",
@@ -11639,6 +11773,7 @@
   {
     "id": "whatsapp::cloud::messages::send_audio",
     "description": "Send a Cloud API audio by reusable media ID, with an optional quoted reply. Returns API acceptance; delivery is confirmed separately by webhook. No automatic retry.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudAudioMessageRequest",
@@ -11701,6 +11836,7 @@
   {
     "id": "whatsapp::cloud::messages::send_video",
     "description": "Send a Cloud API video by reusable media ID, with an optional quoted reply. Returns API acceptance; delivery is confirmed separately by webhook. No automatic retry.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudVideoMessageRequest",
@@ -11770,6 +11906,7 @@
   {
     "id": "whatsapp::cloud::messages::send_sticker",
     "description": "Send a Cloud API sticker by reusable media ID, with an optional quoted reply. Returns API acceptance; delivery is confirmed separately by webhook. No automatic retry.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudStickerMessageRequest",
@@ -11832,6 +11969,7 @@
   {
     "id": "whatsapp::cloud::flows::create",
     "description": "Create or clone a Flow in the configured WABA. Publishing requires an explicit publish=true. Flow JSON is bounded by max_media_bytes and 10 MB.",
+    "needs_human": true,
     "request_format": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -11949,6 +12087,7 @@
   {
     "id": "whatsapp::cloud::flows::list",
     "description": "List Flows in the configured WABA with safe cursor pagination.",
+    "needs_human": false,
     "request_format": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -11995,6 +12134,7 @@
   {
     "id": "whatsapp::cloud::flows::get",
     "description": "Read Flow details after verifying configured WABA ownership.",
+    "needs_human": false,
     "request_format": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -12076,6 +12216,7 @@
   {
     "id": "whatsapp::cloud::flows::update",
     "description": "Update draft Flow metadata. Published Flows cannot be edited.",
+    "needs_human": true,
     "request_format": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -12143,6 +12284,7 @@
   {
     "id": "whatsapp::cloud::flows::delete",
     "description": "Delete a draft Flow; published Flows must be deprecated.",
+    "needs_human": true,
     "request_format": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -12182,6 +12324,7 @@
   {
     "id": "whatsapp::cloud::flows::publish",
     "description": "Publish a valid Flow. Publishing is irreversible; verify the draft before invoking.",
+    "needs_human": true,
     "request_format": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -12221,6 +12364,7 @@
   {
     "id": "whatsapp::cloud::flows::deprecate",
     "description": "Deprecate a published Flow. This cannot be undone.",
+    "needs_human": true,
     "request_format": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -12292,6 +12436,7 @@
   {
     "id": "whatsapp::cloud::flows::assets::list",
     "description": "List Flow asset names/types. Use assets::download to retrieve JSON bytes.",
+    "needs_human": false,
     "request_format": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -12335,6 +12480,7 @@
   {
     "id": "whatsapp::cloud::flows::assets::upload",
     "description": "Upload flow.json as application/json multipart. Bytes only; no host paths or caller URLs. Maximum min(max_media_bytes, 10000000) bytes.",
+    "needs_human": true,
     "request_format": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -12380,6 +12526,7 @@
   {
     "id": "whatsapp::cloud::flows::assets::download",
     "description": "Download the configured-account Flow JSON through a checked Meta origin; no redirects or retries.",
+    "needs_human": false,
     "request_format": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -12429,6 +12576,7 @@
   {
     "id": "whatsapp::cloud::flows::encryption::get",
     "description": "Get the configured phone public encryption key and Meta signature status.",
+    "needs_human": false,
     "request_format": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -12452,6 +12600,7 @@
   {
     "id": "whatsapp::cloud::flows::encryption::set",
     "description": "Set the configured phone RSA-2048 public key. Omit public_key to derive it from the configured private key. Private key is never returned.",
+    "needs_human": true,
     "request_format": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -12488,6 +12637,7 @@
   {
     "id": "whatsapp::cloud::flows::endpoint::status",
     "description": "Read local encrypted Flow endpoint readiness and callback path. Does not contact Meta.",
+    "needs_human": false,
     "request_format": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -12527,6 +12677,7 @@
   {
     "id": "whatsapp::cloud::templates::create",
     "description": "Create a template for Meta review. Components are bounded documented template JSON; examples/media handles and eligibility remain Meta-validated. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -12736,6 +12887,7 @@
   {
     "id": "whatsapp::cloud::templates::get",
     "description": "Read one template, including status and quality. Verifies its membership in the configured WABA. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": false,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -12888,6 +13040,7 @@
   {
     "id": "whatsapp::cloud::templates::update",
     "description": "Edit a template belonging to the configured WABA. At least one editable field is required; editing may require reapproval. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -13040,6 +13193,7 @@
   {
     "id": "whatsapp::cloud::templates::delete",
     "description": "Delete by name; omitting template_id deletes all languages of that name. Name plus ID targets one translation. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -13149,6 +13303,7 @@
   {
     "id": "whatsapp::cloud::templates::unpause",
     "description": "Request manual unpause of an eligible paused template in the configured WABA; this does not pause templates. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -13252,6 +13407,7 @@
   {
     "id": "whatsapp::cloud::profile::get",
     "description": "Read the configured business phone profile. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": false,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -13386,6 +13542,7 @@
   {
     "id": "whatsapp::cloud::profile::update",
     "description": "Update only supplied business profile fields; empty strings/lists explicitly clear eligible fields. profile_picture_handle comes from Meta resumable upload, not a media ID. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -13545,6 +13702,7 @@
   {
     "id": "whatsapp::cloud::phone_numbers::get",
     "description": "Read configured phone fields. Default fields are id, display_phone_number, verified_name, quality_rating and code_verification_status; optional fields may require eligibility. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": false,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -13712,6 +13870,7 @@
   {
     "id": "whatsapp::cloud::phone_numbers::list",
     "description": "List phones in the configured WABA with a bounded page and opaque next_cursor. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": false,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -13885,6 +14044,7 @@
   {
     "id": "whatsapp::cloud::phone_numbers::request_code",
     "description": "Request SMS/voice OTP for the configured number. This can send an actual verification call or SMS. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -13996,6 +14156,7 @@
   {
     "id": "whatsapp::cloud::phone_numbers::verify_code",
     "description": "Verify a received OTP for the configured number. The code is sent in the HTTPS body. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -14101,6 +14262,7 @@
   {
     "id": "whatsapp::cloud::phone_numbers::register",
     "description": "Register the configured phone with a six-digit PIN. Optional region explicitly enables local storage and can require later deregistration to change. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -14225,6 +14387,7 @@
   {
     "id": "whatsapp::cloud::phone_numbers::deregister",
     "description": "Deregister the configured number: stops its Cloud API use and disables local storage. Coexistence numbers are not eligible. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -14319,6 +14482,7 @@
   {
     "id": "whatsapp::cloud::phone_numbers::set_pin",
     "description": "Set the configured phone six-digit two-step verification PIN. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -14424,6 +14588,7 @@
   {
     "id": "whatsapp::cloud::phone_numbers::set_display_name",
     "description": "Submit a new display name for review. After approval an explicit re-registration is required; never performed automatically. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -14526,6 +14691,7 @@
   {
     "id": "whatsapp::cloud::subscriptions::list",
     "description": "List apps subscribed to this WABA; returns cursor only, never Graph paging URLs. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": false,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -14675,6 +14841,7 @@
   {
     "id": "whatsapp::cloud::subscriptions::subscribe",
     "description": "Subscribe the app associated with the configured token to the WABA. Optional HTTPS callback override uses configured cloud.verify_token. Does not configure app-token webhook fields. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -14776,6 +14943,7 @@
   {
     "id": "whatsapp::cloud::subscriptions::unsubscribe",
     "description": "Unsubscribe the app associated with the configured token from this WABA. Incoming webhooks for this subscription stop. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -14870,6 +15038,7 @@
   {
     "id": "whatsapp::cloud::commerce::get",
     "description": "Read cart/catalog visibility on the configured phone. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": false,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -14980,6 +15149,7 @@
   {
     "id": "whatsapp::cloud::commerce::update",
     "description": "Enable/disable cart or catalog visibility on the configured phone. Supply at least one field. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -15082,6 +15252,7 @@
   {
     "id": "whatsapp::cloud::analytics::get",
     "description": "Read aggregate WABA analytics with validated field/time/granularity. UTC Unix seconds; messaging uses DAY/MONTH, other datasets DAILY/MONTHLY. Template/group datasets require IDs and DAILY. Dataset eligibility and lookback rules apply; see docs/cloud-management.md. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": false,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -15267,6 +15438,7 @@
   {
     "id": "whatsapp::cloud::qr_codes::create",
     "description": "Create a public business QR/short link. prefilled_message is at most 140 characters. This is not a linked-device login QR. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -15389,6 +15561,7 @@
   {
     "id": "whatsapp::cloud::qr_codes::list",
     "description": "List business QR/short links. Meta allows at most 25 results per page. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": false,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -15526,6 +15699,7 @@
   {
     "id": "whatsapp::cloud::qr_codes::get",
     "description": "Read a business QR/short link by code; items is empty when not found. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": false,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -15661,6 +15835,7 @@
   {
     "id": "whatsapp::cloud::qr_codes::update",
     "description": "Update an existing QR/short link prefilled message. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -15790,6 +15965,7 @@
   {
     "id": "whatsapp::cloud::qr_codes::delete",
     "description": "Permanently retire the specified QR/short link on the configured phone. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -15893,6 +16069,7 @@
   {
     "id": "whatsapp::cloud::conversational_components::get",
     "description": "Read configured icebreakers and commands on the business phone. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": false,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -16025,6 +16202,7 @@
   {
     "id": "whatsapp::cloud::conversational_components::update",
     "description": "Update supplied icebreakers/commands. Empty arrays clear that component. Up to four prompts (80 chars) and 30 commands (32-char name, 256-char hint); emojis are not supported. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -16159,6 +16337,7 @@
   {
     "id": "whatsapp::cloud::blocking::list",
     "description": "List blocked Cloud users. This is separate from native linked-device blocklists. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": false,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -16292,6 +16471,7 @@
   {
     "id": "whatsapp::cloud::blocking::block",
     "description": "Block up to 1000 phone-number users who contacted the business in the last 24h. Business accounts cannot be blocked. A bulk error may include partial success; reconcile with blocking::list before retrying. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -16405,6 +16585,7 @@
   {
     "id": "whatsapp::cloud::blocking::unblock",
     "description": "Unblock up to 1000 phone-number users. A bulk error may include partial success; reconcile with blocking::list before retrying. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -16518,6 +16699,7 @@
   {
     "id": "whatsapp::cloud::identity::get",
     "description": "Read only identity-change settings from the phone settings endpoint; null means not returned by Meta. SIP and other unrelated credentials are never returned. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": false,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -16629,6 +16811,7 @@
   {
     "id": "whatsapp::cloud::identity::update",
     "description": "Enable/disable identity-key checks using user_identity_change.enable_identity_key_check. Sending with a recorded recipient_identity_key_hash is explicit; no automatic trust reset or resend. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -16729,6 +16912,7 @@
   {
     "id": "whatsapp::cloud::messages::send_catalog",
     "description": "Send the WABA connected catalog in the customer service window. Optional thumbnail SKU selects a product image. Requires existing connected inventory. API acceptance only; no automatic retry.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -16802,6 +16986,7 @@
   {
     "id": "whatsapp::cloud::messages::send_product",
     "description": "Send one connected-catalog product in the customer service window, with optional body/footer. API acceptance only; no automatic retry.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -16882,6 +17067,7 @@
   {
     "id": "whatsapp::cloud::messages::send_products",
     "description": "Send a multi-product message: 1..10 sections, up to 30 products total, required text header. Requires customer service window and connected catalog. API acceptance only; no automatic retry.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -16995,6 +17181,7 @@
   {
     "id": "whatsapp::cloud::messages::send_product_carousel",
     "description": "Send 2..10 product carousel cards from one connected catalog inside the customer service window. Card indices follow input order. API acceptance only; no automatic retry.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -17078,6 +17265,7 @@
   {
     "id": "whatsapp::cloud::messages::request_address",
     "description": "Request an address from an Indian phone recipient. Available only to businesses based in India. country must be IN. Address data capped at 8192 JSON bytes per object; at most 10 saved addresses (worker bounds). Replies arrive via messages webhook. API acceptance only; no automatic retry.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -17293,6 +17481,7 @@
   {
     "id": "whatsapp::cloud::messages::send_order_details",
     "description": "Send a Brazil/BRL order-details message with Pix, payment link, boleto or offsite-card instructions. Amounts use integer cents/offset100; totals must match item sums and adjustments. Caller supplies unique reference_id and existing PSP data. This communicates a payment request; it does not settle a payment. Eligibility/window required. No retries.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -17743,6 +17932,7 @@
   {
     "id": "whatsapp::cloud::messages::send_order_status",
     "description": "Report a BR order/payment status for an existing reference_id. At least one order/payment object required. A captured status is caller-provided confirmation from its PSP, never inferred by this worker. Meta enforces status transitions. API acceptance only; no retries.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -17865,6 +18055,7 @@
   {
     "id": "whatsapp::cloud::messages::send_marketing_template",
     "description": "Send an approved marketing template via the dedicated marketing_messages endpoint. Defaults to STRICT routing; fallback requires explicit CLOUD_API_FALLBACK. Meta enforces template category and account onboarding. No worker retries; delivery via webhook.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -17946,6 +18137,7 @@
   {
     "id": "whatsapp::cloud::messages::send_direct",
     "description": "Direct Send beta: explicit utility/authentication/service category with text, 1..3 reply buttons or one URL button. Eligibility required; authentication cannot target BSUID. No URL previews. Worker never retries; Meta may retry its own template creation. Returns acceptance only; webhook may later reject generated templates.",
+    "needs_human": true,
     "request_format": {
       "type": "object",
       "additionalProperties": false,
@@ -18115,6 +18307,7 @@
   {
     "id": "whatsapp::cloud::groups::list",
     "description": "List active groups owned by the configured Cloud phone. Requires Meta Groups API eligibility.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudGroupListRequest",
@@ -18143,6 +18336,7 @@
   {
     "id": "whatsapp::cloud::groups::get",
     "description": "Read group metadata after confirming ownership under the configured phone.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudGroupGetRequest",
@@ -18186,6 +18380,7 @@
   {
     "id": "whatsapp::cloud::groups::create",
     "description": "Create an invite-only Cloud group; completion and invite link arrive in group_lifecycle_update. Requires an Official Business Account.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudGroupCreateRequest",
@@ -18224,6 +18419,7 @@
   {
     "id": "whatsapp::cloud::groups::update",
     "description": "Update subject or description of an owned Cloud group.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudGroupUpdateRequest",
@@ -18260,6 +18456,7 @@
   {
     "id": "whatsapp::cloud::groups::delete",
     "description": "Delete an owned Cloud group and remove all participants; asynchronous completion is reported by webhook. No automatic retry.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudGroupDeleteRequest",
@@ -18287,6 +18484,7 @@
   {
     "id": "whatsapp::cloud::groups::photo::set",
     "description": "Upload a square JPEG group photo from base64 bytes, at least 192x192 pixels, at most min(max_media_bytes, 5 MB). No host paths or URLs.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudGroupPhotoSetRequest",
@@ -18332,6 +18530,7 @@
   {
     "id": "whatsapp::cloud::groups::invite_link::get",
     "description": "Get the current invite link for an owned Cloud group.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudGroupInvite_LinkGetRequest",
@@ -18359,6 +18558,7 @@
   {
     "id": "whatsapp::cloud::groups::invite_link::reset",
     "description": "Reset an owned Cloud group invite link; previous invite links become invalid.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudGroupInvite_LinkResetRequest",
@@ -18386,6 +18586,7 @@
   {
     "id": "whatsapp::cloud::groups::join_requests::list",
     "description": "List pending join requests for an owned Cloud group; use the returned cursor for pagination.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudGroupJoin_RequestsListRequest",
@@ -18421,6 +18622,7 @@
   {
     "id": "whatsapp::cloud::groups::join_requests::approve",
     "description": "Approve pending join requests for an owned Cloud group. Check per-request failures in the response.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudGroupJoin_RequestsApproveRequest",
@@ -18459,6 +18661,7 @@
   {
     "id": "whatsapp::cloud::groups::join_requests::reject",
     "description": "Reject pending join requests for an owned Cloud group. Check per-request failures in the response.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudGroupJoin_RequestsRejectRequest",
@@ -18497,6 +18700,7 @@
   {
     "id": "whatsapp::cloud::groups::participants::remove",
     "description": "Remove 1..8 participants from an owned Cloud group. Removed users cannot rejoin through its invite link.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudGroupParticipantsRemoveRequest",
@@ -18533,6 +18737,7 @@
   {
     "id": "whatsapp::cloud::groups::messages::send_text",
     "description": "Send official Cloud group text, with optional quoted reply. API acceptance is distinct from webhook delivery.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudGroupMessagesSend_TextRequest",
@@ -18594,6 +18799,7 @@
   {
     "id": "whatsapp::cloud::groups::messages::send_media",
     "description": "Send an uploaded image/audio/video/sticker/document to an owned official Cloud group. Captions only for image/video/document; file_name only for document.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudGroupMessagesSend_MediaRequest",
@@ -18673,6 +18879,7 @@
   {
     "id": "whatsapp::cloud::groups::messages::send_template",
     "description": "Send an approved text/media template to an owned official Cloud group. Meta rejects unsupported authentication, commerce and interactive templates.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudGroupMessagesSend_TemplateRequest",
@@ -18742,6 +18949,7 @@
   {
     "id": "whatsapp::cloud::groups::messages::pin",
     "description": "Pin one message in an owned official Cloud group for 1..30 days. Meta permits at most 3 simultaneous pins.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudGroupMessagesPinRequest",
@@ -18802,6 +19010,7 @@
   {
     "id": "whatsapp::cloud::groups::messages::unpin",
     "description": "Unpin a message in an owned official Cloud group.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudGroupMessagesUnpinRequest",
@@ -18856,6 +19065,7 @@
   {
     "id": "whatsapp::cloud::calls::settings::get",
     "description": "Read Calling API settings for the configured Cloud phone without retrieving SIP passwords.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudCallSettingsGetRequest",
@@ -18875,6 +19085,7 @@
   {
     "id": "whatsapp::cloud::calls::settings::update",
     "description": "Update Calling API settings for the configured phone, including hours, SIP routing, codecs and voicemail. Does not create a SIP/WebRTC media server.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudCallSettingsUpdateRequest",
@@ -19143,6 +19354,7 @@
   {
     "id": "whatsapp::cloud::calls::connect",
     "description": "Initiate an official Cloud call with an externally generated SDP offer. User calling permission and Meta eligibility are required. No automatic retry.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudCallConnectRequest",
@@ -19214,6 +19426,7 @@
   {
     "id": "whatsapp::cloud::calls::pre_accept",
     "description": "Pre Accept an incoming Cloud call; supply the externally generated SDP answer. Accept may omit session after pre-accept.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudCallPre_AcceptRequest",
@@ -19287,6 +19500,7 @@
   {
     "id": "whatsapp::cloud::calls::accept",
     "description": "Accept an incoming Cloud call; supply the externally generated SDP answer. Accept may omit session after pre-accept.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudCallAcceptRequest",
@@ -19359,6 +19573,7 @@
   {
     "id": "whatsapp::cloud::calls::reject",
     "description": "Reject an official Cloud call. API acceptance does not confirm remote completion; observe call webhooks.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudCallRejectRequest",
@@ -19406,6 +19621,7 @@
   {
     "id": "whatsapp::cloud::calls::terminate",
     "description": "Terminate an official Cloud call. API acceptance does not confirm remote completion; observe call webhooks.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudCallTerminateRequest",
@@ -19453,6 +19669,7 @@
   {
     "id": "whatsapp::cloud::calls::permissions::get",
     "description": "Read current calling permission and applicable limits for a phone recipient or BSUID.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudCallPermissionsGetRequest",
@@ -19478,6 +19695,7 @@
   {
     "id": "whatsapp::cloud::calls::permissions::request",
     "description": "Send an interactive calling-permission request during an open customer-service window. The user chooses whether to grant permission.",
+    "needs_human": true,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudCallPermissionsRequestRequest",
@@ -19536,6 +19754,7 @@
   {
     "id": "whatsapp::cloud::media::upload_voicemail_announcement",
     "description": "Upload a mono Opus voicemail announcement shorter than 60 seconds with the required Meta use_case. This media is exempt from standard messaging TTL and cannot be sent as an ordinary message.",
+    "needs_human": false,
     "request_format": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "CloudVoicemailUploadRequest",
