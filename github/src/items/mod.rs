@@ -22,6 +22,8 @@ pub mod choices;
 mod choices_tests;
 pub mod format;
 #[cfg(all(test, unix))]
+mod format_tests;
+#[cfg(all(test, unix))]
 mod host_tests;
 mod known;
 pub mod list;
@@ -49,6 +51,8 @@ pub mod sources;
 pub mod talk;
 #[cfg(all(test, unix))]
 mod tests;
+#[cfg(all(test, unix))]
+mod vectors;
 pub mod whole_file;
 
 use iii_sdk::IIIClient;
