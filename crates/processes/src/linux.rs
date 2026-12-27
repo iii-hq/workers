@@ -5,17 +5,27 @@
 //! user that isn't dumpable. There, there is the port and nothing else.
 //!
 //! Reading every fd link of every process is the expensive part, so owners
-//! are cached by inode, also that there was none to find, and the fd walk only
-//! runs for a LISTEN inode that is new or whose owner has ended.
+//! are cached by inode, also that there was none to find. The fd walk only runs
+//! for a LISTEN inode that is new or that its owner no longer holds, and once in
+//! [`SEARCH_AGAIN`] while there is one without an owner.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::{AddressFamily, ForeignPort, NetEntry, ProcTable, SocketListener, parse_proc_net_tcp};
 
-/// Who holds each listening socket, by its inode. `None`: nobody whose fd table
-/// can be read.
-pub type Owners = HashMap<u64, Option<u32>>;
+/// How long a socket nobody was found for is left at that. A program can become
+/// readable later, but most never do, and a search reads every process.
+const SEARCH_AGAIN: Duration = Duration::from_secs(60);
+
+/// Who holds each listening socket, as the last search found it.
+#[derive(Debug, Default)]
+pub struct Owners {
+    /// By the socket's inode. `None`: nobody whose fd table can be read.
+    by_inode: HashMap<u64, Option<u32>>,
+    searched_at: Option<Instant>,
+}
 
 fn current_uid() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.
@@ -133,24 +143,42 @@ fn holders(live: &HashSet<u64>) -> HashMap<u64, u32> {
     found
 }
 
-/// Brings `owners` up to date for `rows`. `search` runs only when one of them
-/// is new, or its owner has ended.
-fn update_owners(
-    owners: &mut Owners,
-    rows: &[NetEntry],
-    table: &ProcTable,
-    search: impl FnOnce(&HashSet<u64>) -> HashMap<u64, u32>,
-) {
-    let live: HashSet<u64> = rows.iter().map(|row| row.inode).collect();
-    owners.retain(|inode, owner| {
-        live.contains(inode) && owner.is_none_or(|pid| table.get(pid).is_some())
-    });
-    if live.iter().any(|inode| !owners.contains_key(inode)) {
-        let found = search(&live);
-        *owners = live
+impl Owners {
+    /// Brings them up to date for `rows`. `sockets_of` reads one process, and only
+    /// those that were found before are asked. `search` reads all: when a socket is
+    /// new or its owner let go of it, and after [`SEARCH_AGAIN`] when one has none.
+    fn update(
+        &mut self,
+        rows: &[NetEntry],
+        now: Instant,
+        sockets_of: impl Fn(u32) -> Vec<u64>,
+        search: impl FnOnce(&HashSet<u64>) -> HashMap<u64, u32>,
+    ) {
+        let live: HashSet<u64> = rows.iter().map(|row| row.inode).collect();
+        self.by_inode.retain(|inode, _| live.contains(inode));
+        // An owner may have closed its socket and live on, while a program it
+        // started still has it.
+        let owners: HashSet<u32> = self.by_inode.values().flatten().copied().collect();
+        let held: HashSet<(u32, u64)> = owners
             .into_iter()
-            .map(|inode| (inode, found.get(&inode).copied()))
+            .flat_map(|pid| sockets_of(pid).into_iter().map(move |inode| (pid, inode)))
             .collect();
+        self.by_inode
+            .retain(|inode, owner| owner.is_none_or(|pid| held.contains(&(pid, *inode))));
+
+        let unknown = live.iter().any(|inode| !self.by_inode.contains_key(inode));
+        let without_owner = self.by_inode.values().any(Option::is_none);
+        let long_ago = self
+            .searched_at
+            .is_none_or(|at| now.duration_since(at) >= SEARCH_AGAIN);
+        if unknown || (without_owner && long_ago) {
+            let found = search(&live);
+            self.by_inode = live
+                .into_iter()
+                .map(|inode| (inode, found.get(&inode).copied()))
+                .collect();
+            self.searched_at = Some(now);
+        }
     }
 }
 
@@ -184,12 +212,12 @@ pub fn listeners(
     // Of another user's there is no use in searching, except for root.
     let (rows, others): (Vec<_>, Vec<_>) =
         rows.into_iter().partition(|row| uid == 0 || row.uid == uid);
-    update_owners(owners, &rows, table, holders);
+    owners.update(&rows, Instant::now(), socket_inodes, holders);
 
     let mut out = Vec::new();
     let mut foreign: Vec<ForeignPort> = others.into_iter().map(ForeignPort::from).collect();
     for row in rows {
-        match owners.get(&row.inode).copied().flatten() {
+        match owners.by_inode.get(&row.inode).copied().flatten() {
             // One that isn't in the table yet is there in the next reading.
             Some(pid) if table.get(pid).is_none() => {}
             Some(pid) => out.push(SocketListener {
@@ -218,7 +246,7 @@ mod tests {
         let port = socket.local_addr().unwrap().port();
         let mut scanner = super::super::Scanner::new();
         let table = scanner.processes();
-        let mut owners = HashMap::new();
+        let mut owners = Owners::default();
         let (found, foreign) = listeners(&table, &mut owners).unwrap();
         let mine = found
             .iter()
@@ -232,45 +260,84 @@ mod tests {
         assert!(again.iter().any(|listener| listener.port == port));
     }
 
-    #[test]
-    fn a_socket_without_a_readable_owner_is_searched_for_once() {
-        let rows = |inodes: &[u64]| -> Vec<NetEntry> {
-            let row = |inode: &u64| NetEntry {
-                inode: *inode,
-                address: "127.0.0.1".to_string(),
-                port: 5432,
-                uid: 999,
-                family: AddressFamily::Ipv4,
-            };
-            inodes.iter().map(row).collect()
+    fn rows(inodes: &[u64]) -> Vec<NetEntry> {
+        let row = |inode: &u64| NetEntry {
+            inode: *inode,
+            address: "127.0.0.1".to_string(),
+            port: 5432,
+            uid: 999,
+            family: AddressFamily::Ipv4,
         };
-        let table = ProcTable::from_procs([super::super::ProcInfo {
-            pid: 7,
-            ppid: None,
-            name: "server".to_string(),
-            argv: Vec::new(),
-            cwd: None,
-        }]);
-        let mut owners = Owners::new();
+        inodes.iter().map(row).collect()
+    }
+
+    #[test]
+    fn a_socket_without_a_readable_owner_is_searched_for_once_in_a_while() {
+        let start = Instant::now();
+        let mut owners = Owners::default();
         let mut searches = 0;
-        // Socket 1 is held by process 7, of the others nobody is found.
-        let mut searches_after = |inodes: &[u64]| {
-            update_owners(&mut owners, &rows(inodes), &table, |live| {
+        // Socket 1 is held by process 7. Of the others nobody is found, until
+        // process 8 lets itself be read.
+        let mut searches_after = |inodes: &[u64], seconds: u64, readable: bool| {
+            let now = start + Duration::from_secs(seconds);
+            let sockets_of = |pid| if pid == 7 { vec![1] } else { vec![2] };
+            owners.update(&rows(inodes), now, sockets_of, |live| {
                 searches += 1;
                 let mut found = HashMap::from([(1, 7)]);
+                if readable {
+                    found.insert(2, 8);
+                }
                 found.retain(|inode, _| live.contains(inode));
                 found
             });
-            (searches, owners.get(&1).copied(), owners.get(&2).copied())
+            let owner = |inode| owners.by_inode.get(&inode).copied();
+            (searches, owner(1), owner(2))
         };
         let (held, nobody) = (Some(Some(7)), Some(None));
-        assert_eq!(searches_after(&[1, 2]), (1, held, nobody));
-        assert_eq!(searches_after(&[1, 2]), (1, held, nobody));
+        assert_eq!(searches_after(&[1, 2], 0, false), (1, held, nobody));
+        assert_eq!(searches_after(&[1, 2], 3, false), (1, held, nobody));
         // A new one is a reason to search.
-        assert_eq!(searches_after(&[1, 2, 3]), (2, held, nobody));
+        assert_eq!(searches_after(&[1, 2, 3], 6, false), (2, held, nobody));
         // One that is gone is forgotten.
-        assert_eq!(searches_after(&[1]), (2, held, None));
-        assert_eq!(searches_after(&[1, 2]), (3, held, nobody));
+        assert_eq!(searches_after(&[1], 9, false), (2, held, None));
+        assert_eq!(searches_after(&[1, 2], 12, false), (3, held, nobody));
+        // So is time, counted from the last search, and it starts anew.
+        assert_eq!(searches_after(&[1, 2], 71, true), (3, held, nobody));
+        assert_eq!(searches_after(&[1, 2], 72, false), (4, held, nobody));
+        assert_eq!(searches_after(&[1, 2], 131, true), (4, held, nobody));
+        let found = Some(Some(8));
+        assert_eq!(searches_after(&[1, 2], 132, true), (5, held, found));
+        // Every one has its owner now, so there is nothing to search for.
+        assert_eq!(searches_after(&[1, 2], 900, true), (5, held, found));
+    }
+
+    /// A program opened the port, started another one with it, and closed its own.
+    #[test]
+    fn a_socket_belongs_to_the_one_that_still_holds_it() {
+        use std::os::fd::OwnedFd;
+        use std::process::{Command, Stdio};
+
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let inherited = OwnedFd::from(socket.try_clone().unwrap());
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::from(inherited))
+            .spawn()
+            .unwrap();
+        let mut scanner = super::super::Scanner::new();
+        let mut owner = || {
+            let table = scanner.processes();
+            let found = scanner.listeners(&table).unwrap();
+            found.iter().find(|it| it.port == port).map(|it| it.pid)
+        };
+        let before = owner();
+        drop(socket);
+        let after = owner();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(before, Some(std::process::id()));
+        assert_eq!(after, Some(child.id()));
     }
 
     #[test]

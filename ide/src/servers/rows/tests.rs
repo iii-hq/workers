@@ -392,13 +392,14 @@ fn a_program_on_one_port_is_one_server_and_two_are_two() {
 }
 
 /// gunicorn's workers and node's cluster all listen on the port their parent
-/// opened, and macOS names every one of them.
+/// opened, and macOS names every one of them. A stop reaches those in its group.
 #[test]
 fn a_server_and_its_helpers_on_its_port_are_one() {
     let mut made = Made::new();
     made.runs(300, 1, 300, "gunicorn", Some(started_from("chat")));
     made.listens(300, "127.0.0.1", 8000);
-    // The second one's own parent has no port, and the third left the group.
+    // The second one's own parent has no port. The third left the group, so it
+    // is a server of its own.
     for (pid, ppid, group) in [(301, 300, 300), (302, 299, 300), (303, 300, 303)] {
         made.runs(pid, ppid, group, "gunicorn", Some(started_from("chat")));
         made.listens(pid, "127.0.0.1", 8000);
@@ -415,6 +416,7 @@ fn a_server_and_its_helpers_on_its_port_are_one() {
         rows,
         [
             ("300-3000-8000", "0.0.0.0", [9000].as_slice()),
+            ("303-3030-8000", "127.0.0.1", [].as_slice()),
             ("301-3010-9000", "127.0.0.1", [8000].as_slice()),
         ]
     );

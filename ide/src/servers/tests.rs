@@ -22,6 +22,7 @@ const REPORT: &str = "SERVERS_TEST_REPORT";
 const WITH_CHILD: &str = "SERVERS_TEST_WITH_CHILD";
 const STAYS: &str = "SERVERS_TEST_STAYS";
 const WITH_HEIR: &str = "SERVERS_TEST_WITH_HEIR";
+const REPLACES_ITSELF: &str = "SERVERS_TEST_REPLACES_ITSELF";
 #[cfg(target_os = "linux")]
 const HIDES: &str = "SERVERS_TEST_HIDES";
 /// Stands for a password in a command line: one more test name to run.
@@ -33,7 +34,8 @@ extern "C" fn asked_to_end(_: libc::c_int) {
     ASKED_TO_END.store(true, Ordering::Relaxed);
 }
 
-/// Where a listener that `report`s says that it was asked to end.
+/// Where a listener that `report`s says that it was asked to end, with the number
+/// of the one it left in its place, or 0.
 fn farewell(report: &str) -> String {
     format!("{report}.ended")
 }
@@ -89,7 +91,14 @@ fn listener() {
     let mut socket = Some(socket);
     for _ in 0..12_000 {
         if ASKED_TO_END.load(Ordering::Relaxed) {
-            std::fs::write(farewell(&report), "").unwrap();
+            let next = socket
+                .filter(|_| std::env::var(REPLACES_ITSELF).is_ok())
+                .map(|socket| {
+                    let mut next = Command::new("sleep");
+                    next.arg("120").stdin(Stdio::from(OwnedFd::from(socket)));
+                    next.spawn().unwrap().id()
+                });
+            std::fs::write(farewell(&report), next.unwrap_or(0).to_string()).unwrap();
             break;
         }
         if socket.is_some() && Path::new(&let_go(pid)).exists() {
@@ -657,6 +666,146 @@ async fn one_that_doesnt_want_to_end_is_ended() {
     assert!(!runs(server.pid));
     assert_eq!(finished(&job).await.stopped_by, Some(StoppedBy::Person));
     jobs::JOBS.map.lock().await.remove(&job);
+}
+
+/// One that starts another in its place when it is asked to end, and goes: the
+/// port is still taken, so it isn't stopped before that one has ended too.
+#[tokio::test]
+async fn one_that_replaces_itself_is_ended_with_its_replacement() {
+    let bench = Bench::new().await;
+    let report = bench.report();
+    let job = bench
+        .shell_job(
+            r#"exec "$0" "$@""#,
+            json!({ LISTEN: "127.0.0.1:0", REPORT: report, REPLACES_ITSELF: "1" }),
+        )
+        .await;
+    let server = running(&written(&report).await);
+    let id = bench.at(server.port).await.unwrap().id;
+    let stopped = bench.click(&id, false).await;
+    let next = written(Path::new(&farewell(&report.to_string_lossy()))).await;
+    let next: u32 = next.parse().unwrap();
+    let still = runs(next);
+    if still {
+        end_now(next);
+    }
+    let record = finished(&job).await;
+    jobs::JOBS.map.lock().await.remove(&job);
+
+    assert_ne!(next, 0, "it left one in its place");
+    assert_eq!(stopped, Ok(StopState::Stopped));
+    assert!(!still, "the replacement still has the port");
+    assert_eq!(record.stopped_by, Some(StoppedBy::Person));
+}
+
+/// Its command has ended, and somebody asks before its record is finished.
+#[tokio::test]
+async fn a_job_that_ended_by_itself_was_stopped_by_nobody() {
+    let bench = Bench::new().await;
+    // What it started holds its output a little longer.
+    let job = bench.shell_job("sleep 1 &", json!({})).await;
+    let handle = jobs::get(&job).await.unwrap();
+    let command = handle.lock().await.host_pid.unwrap();
+    until("the command has ended", || {
+        iii_processes::process_group(command).is_none()
+    })
+    .await;
+    assert!(!jobs::request_end(&job, command, true).await);
+    let record = finished(&job).await;
+    jobs::JOBS.map.lock().await.remove(&job);
+    assert_eq!(record.status, JobStatus::Finished);
+    assert_eq!(record.stopped_by, None);
+}
+
+/// The first answer to a new observer, and a change: both wait for a round in
+/// which they can be sent, and what is shown moves on meanwhile.
+#[tokio::test]
+async fn an_answer_that_couldnt_be_sent_is_sent_later() {
+    let bench = Bench::new().await;
+    let servers = &bench.servers;
+    let (first_job, first) = bench.job("a", "127.0.0.1:0", &[]).await;
+    let (second_job, second) = bench.job("a", "127.0.0.1:0", &[]).await;
+    let (first, second) = (running(&first), running(&second));
+    // What the observer `page` got last, which of the two is in it.
+    let has = || {
+        let of_page = [json!({ "for_observer": "page" }), json!({ "all": false })];
+        let sent = servers.sent();
+        let mut calls = sent.iter().rev();
+        let (_, answer) = calls.find(|(metadata, _)| of_page.contains(metadata))?;
+        let at = |port: u16| answer.servers.iter().any(|it| it.port == port);
+        Some((at(first.port), at(second.port)))
+    };
+
+    servers.observe_for_test(true);
+    servers.cant_send_for_test(true);
+    servers.send_current("page", false).await;
+    let nothing_yet = has();
+    servers.cant_send_for_test(false);
+    servers.look().await;
+    let at_first = has();
+
+    servers.cant_send_for_test(true);
+    end_now(first.pid);
+    until("the first one has ended", || !runs(first.pid)).await;
+    // Missing twice, and nobody could be told.
+    servers.look().await;
+    servers.look().await;
+    let untold = has();
+    servers.cant_send_for_test(false);
+    servers.look().await;
+    let in_the_end = has();
+
+    end_now(second.pid);
+    for job in [first_job, second_job] {
+        finished(&job).await;
+        jobs::JOBS.map.lock().await.remove(&job);
+    }
+    assert_eq!(nothing_yet, None);
+    assert_eq!(at_first, Some((true, true)));
+    assert_eq!(untold, Some((true, true)));
+    assert_eq!(in_the_end, Some((false, true)));
+}
+
+/// Somebody who came in between may have got the change by itself.
+#[tokio::test]
+async fn after_a_failed_answer_the_one_before_it_is_sent_again() {
+    let bench = Bench::new().await;
+    let servers = &bench.servers;
+    let (stays_job, stays) = bench.job("a", "127.0.0.1:0", &[]).await;
+    let stays = running(&stays);
+    let for_all = || {
+        let sent = servers.sent();
+        let mut calls = sent.iter().filter(|(to, _)| *to == json!({ "all": false }));
+        let count = calls.clone().count();
+        (count, calls.next_back().map(|(_, it)| it.servers.len()))
+    };
+    servers.observe_for_test(true);
+    servers.look().await;
+    let before = for_all();
+
+    servers.cant_send_for_test(true);
+    let (goes_job, goes) = bench.job("a", "127.0.0.1:0", &[]).await;
+    let goes = running(&goes);
+    servers.look().await;
+    end_now(goes.pid);
+    until("the other one has ended", || !runs(goes.pid)).await;
+    // Missing twice: now it is as it was.
+    servers.look().await;
+    servers.look().await;
+    servers.cant_send_for_test(false);
+    servers.look().await;
+    let after = for_all();
+    servers.look().await;
+    let once = for_all();
+
+    end_now(stays.pid);
+    for job in [stays_job, goes_job] {
+        finished(&job).await;
+        jobs::JOBS.map.lock().await.remove(&job);
+    }
+    assert_eq!(before, (1, Some(1)));
+    assert_eq!(after, (2, Some(1)));
+    assert_eq!(once, after);
 }
 
 /// Which chat an agent calls from is the harness's word, in the metadata of
