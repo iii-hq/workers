@@ -167,6 +167,17 @@ pub struct ReportedContext {
     pub cache_expires_at_ms: Option<i64>,
 }
 
+fn sizes_only<S: serde::Serializer>(
+    context: &Option<ReportedContext>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let sizes = context.map(|context| ReportedContext {
+        cache_expires_at_ms: None,
+        ..context
+    });
+    sizes.serialize(serializer)
+}
+
 /// A session's foreign turn. `name` and `worker` are the described ones, for
 /// messages a person reads; the turn inputs are reused by a queued message
 /// that carries none.
@@ -184,7 +195,10 @@ pub struct ExtTurnRecord {
     pub started_at: i64,
     #[serde(default)]
     pub last_report_at: Option<i64>,
-    #[serde(default)]
+    /// Stored without `cache_expires_at_ms`, which `harness_context` keeps: a
+    /// harness from before it would rewrite the row without it, compare that
+    /// with what is stored, and never end or stop the turn again.
+    #[serde(default, serialize_with = "sizes_only")]
     pub context: Option<ReportedContext>,
     #[serde(default)]
     pub model: Option<String>,
@@ -2336,6 +2350,21 @@ pub(crate) fn foreign_snapshot(rec: &ExtTurnRecord) -> Option<ContextSnapshotV1>
     })
 }
 
+/// [`foreign_snapshot`] of a stored record, with the cache's end from the row
+/// [`store_context`] wrote for the same numbers.
+async fn reported_context(deps: &Deps, rec: &ExtTurnRecord) -> Option<ContextSnapshotV1> {
+    let mut snapshot = foreign_snapshot(rec)?;
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let stored = crate::context_snapshot::get(&deps.iii, &rec.session_id, timeout).await;
+    if let Ok(Some(stored)) = stored
+        && stored.provider == snapshot.provider
+        && (stored.total, stored.usable) == (snapshot.total, snapshot.usable)
+    {
+        snapshot.cache_expires_at_ms = stored.cache_expires_at_ms;
+    }
+    Some(snapshot)
+}
+
 /// Stores a foreign turn's context where the ADE's meter reads it live, the
 /// row iii's own generations write (`harness_context`). Best effort: the
 /// next report writes it again, and `harness::status` answers from the turn.
@@ -2670,7 +2699,10 @@ pub async fn status(
             .failure
             .clone()
             .filter(|_| record.status == TurnStatus::Failed),
-        context: req.verbose.then(|| foreign_snapshot(&record)).flatten(),
+        context: match req.verbose {
+            true => reported_context(deps, &record).await,
+            false => None,
+        },
         todo: None,
     }))
 }

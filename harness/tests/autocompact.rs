@@ -2304,3 +2304,51 @@ async fn a_summary_goes_with_its_conversation() {
     let _ = harness::functions::on_session_deleted::handle(&stack.deps, event).await;
     assert!(!stack.deps.ahead.is_ready(S));
 }
+
+/// A `/compact` that is running writes the newer summary: a step leaves the
+/// one written ahead alone, and it is dropped with that record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_does_not_swap_while_a_compact_command_runs() {
+    let stack = Arc::new(Stack::ahead_of(step_world()).await);
+    stack.reply_at(140_000).await;
+    stack.summary_ready().await;
+    {
+        let mut store = stack.store();
+        store.hold = Some("context::compact");
+        store.compact_reply["summary"] = json!("## Goal\n- the guided one");
+        turn_at(&mut store, 161_000);
+    }
+    let command = tokio::spawn({
+        let stack = stack.clone();
+        async move {
+            let request = compact_request(MODEL, Some("keep the ticket ids"));
+            harness::functions::compact::handle(&stack.deps, request).await
+        }
+    });
+    stack.held("context::compact").await;
+    stack.run(S, 0).await;
+    assert!(stack.store().custom(S, "compaction", None).is_none());
+    stack.release();
+    command.await.unwrap().unwrap();
+    assert!(!stack.deps.ahead.is_ready(S));
+    let record = stack.store().custom(S, "compaction", None).unwrap()["data"].clone();
+    assert_eq!(record["summary"], "## Goal\n- the guided one");
+}
+
+/// What a summary keeps was changed after it was written: a new one is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_summary_with_older_guidance_is_not_used() {
+    let stack = Stack::ahead_of(ended_world(150_000, 12_000, 916_000)).await;
+    stack.reply_at(140_000).await;
+    stack.summary_ready().await;
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.autocompact.instructions = Some("keep the prices".into());
+    *stack.deps.config.write().await = Arc::new(cfg);
+    turn_at(&mut stack.store(), 162_000);
+    stack.run(S, 3).await;
+    stack.completions(1).await;
+    let store = stack.copy();
+    let sent = store.sent("context::compact");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["options"]["instructions"], "keep the prices");
+}

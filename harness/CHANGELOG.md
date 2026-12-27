@@ -42,7 +42,6 @@
   `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
   conversation with limits iii is told that a card, not words, takes the yes. No agent
   calls `voice::talk::*`.
-  person knows: `unheld: true`.
 - **Compact before a message** (`harness::send` `options.compact_first`). The
   turn's first step compacts the conversation, then runs the message; another
   harness that takes `/compact` gets it first, with the message queued behind

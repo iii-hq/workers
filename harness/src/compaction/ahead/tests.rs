@@ -41,7 +41,12 @@ fn prepared(path: &[LoadedEntry], tail: Option<&str>) -> Prepared {
     Prepared {
         id: "cmp_1".into(),
         model: "m".into(),
-        covers: covered("s", path, &summary),
+        covers: covered("s", path, &summary)
+            .iter()
+            .map(|entry| entry.entry_id.clone())
+            .collect(),
+        contents: contents_of(covered("s", path, &summary)),
+        instructions: None,
         read_to: path.last().map(|entry| entry.entry_id.clone()),
         record: latest_record(path).map(str::to_string),
         summary,
@@ -76,6 +81,23 @@ fn an_edit_of_what_it_covers_drops_it_and_a_later_one_does_not() {
         user("u1", "a"),
         user("u2", "b"),
         user("u3-again", "c")
+    ]));
+}
+
+/// `session::update-message` keeps the entry's id.
+#[test]
+fn a_message_it_covers_that_was_rewritten_drops_it() {
+    let prepared = prepared(&path(), Some("u2"));
+    let edited = |rows| prepared.still_holds(&entries(rows));
+    assert!(!edited(vec![
+        user("u1", "a, corrected"),
+        user("u2", "b"),
+        user("u3", "c")
+    ]));
+    assert!(edited(vec![
+        user("u1", "a"),
+        user("u2", "b"),
+        user("u3", "c, corrected")
     ]));
 }
 

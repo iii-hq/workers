@@ -1,12 +1,11 @@
 import { Minimize2 } from '@iii-workers/icons'
+import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
-import { Pressable } from '@/components/ui/Pressable'
 import { formatTokens } from '@/lib/autocompact'
-import { cn } from '@/lib/utils'
 
 export interface CompactBeforeSend {
   /** What the next message would read again. */
@@ -34,18 +33,15 @@ export function CompactBeforeSendChip({
     <Tooltip>
       <TooltipTrigger
         render={
-          <Pressable
+          <Button
+            variant="quiet"
             data-compact-before-send={keep ? 'keep' : 'compact'}
             aria-pressed={!keep}
             aria-label={`Compact ${size} tokens of history before sending`}
             // The caret stays in the message.
             onPointerDown={(event) => event.preventDefault()}
             onClick={onToggle}
-            className={cn(
-              'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm font-medium tabular-nums pointer-coarse:min-h-control-touch',
-              'text-ink-faint hover:bg-surface-hover hover:text-ink',
-              'aria-pressed:bg-surface-hover aria-pressed:text-ink',
-            )}
+            className="px-2 tabular-nums"
           >
             <Minimize2 aria-hidden className="size-4 text-ink-faint" />
             {narrow ? null : (
@@ -54,7 +50,7 @@ export function CompactBeforeSendChip({
             <span data-compact-size="" className="text-ink-faint">
               {size}
             </span>
-          </Pressable>
+          </Button>
         }
       />
       <TooltipContent side="top">

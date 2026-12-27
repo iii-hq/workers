@@ -144,48 +144,55 @@ function withCompaction(
   settings: ChatSettings,
   change: Record<string, unknown>,
 ): ChatSettings {
-  const group = settings.compaction
-  const compaction =
-    group && typeof group === 'object' && !Array.isArray(group) ? group : {}
-  return { ...settings, compaction: { ...compaction, ...change } }
+  return {
+    ...settings,
+    compaction: { ...compactionGroup(settings), ...change },
+  }
 }
 
-/** Write `compaction.background`: shown at once, rolled back alone. */
-async function setBackgroundSummary(on: boolean): Promise<void> {
-  const show = (background: boolean) => {
-    if (state.settings) set(withCompaction(state.settings, { background }))
-  }
-  const was = parseBackgroundSummary(state.settings)?.on
-  show(on)
+function compactionGroup(
+  settings: ChatSettings | null,
+): Record<string, unknown> {
+  const group = settings?.compaction
+  return group && typeof group === 'object' && !Array.isArray(group)
+    ? (group as Record<string, unknown>)
+    : {}
+}
+
+/** The latest `compaction` change; an earlier one that ends after it is ignored. */
+let compactionRequest = 0
+
+/** Write one key of `compaction`, as [`setSkipPermissions`] writes its own. */
+async function setCompaction(key: string, value: unknown): Promise<void> {
+  const seq = ++compactionRequest
+  const was = compactionGroup(state.settings)[key]
+  if (state.settings) set(withCompaction(state.settings, { [key]: value }))
   try {
-    set(await setChatSettings({ compaction: { background: on } }))
+    const answer = await setChatSettings({ compaction: { [key]: value } })
+    if (seq === compactionRequest) set(answer)
   } catch (err) {
-    // Unless another change came meanwhile.
-    if (
-      was !== undefined &&
-      parseBackgroundSummary(state.settings)?.on === on
-    ) {
-      show(was)
+    if (seq === compactionRequest) {
+      if (state.settings && was !== undefined) {
+        set(withCompaction(state.settings, { [key]: was }))
+      }
+      void getChatSettings().then(
+        (settings) => {
+          if (seq === compactionRequest) set(settings)
+        },
+        () => {
+          // keep the rolled-back value
+        },
+      )
     }
     throw err
   }
 }
 
-/** Write `compaction.idle`: shown at once, rolled back alone. */
-async function setIdleCompaction(idle: IdleCompaction): Promise<void> {
-  const show = (value: IdleCompaction) => {
-    if (state.settings) set(withCompaction(state.settings, { idle: value }))
-  }
-  const was = parseIdleCompaction(state.settings)
-  show(idle)
-  try {
-    set(await setChatSettings({ compaction: { idle } }))
-  } catch (err) {
-    // Unless another change came meanwhile.
-    if (was && parseIdleCompaction(state.settings) === idle) show(was)
-    throw err
-  }
-}
+const setIdleCompaction = (idle: IdleCompaction): Promise<void> =>
+  setCompaction('idle', idle)
+
+const setBackgroundSummary = (on: boolean): Promise<void> =>
+  setCompaction('background', on)
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
@@ -311,5 +318,6 @@ export function seedChatSettingsForTests(settings: ChatSettings | null): void {
 export function resetChatSettingsForTests(): void {
   stop()
   skipRequest = 0
+  compactionRequest = 0
   set(null)
 }
