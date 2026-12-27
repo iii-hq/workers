@@ -17,6 +17,9 @@ pub const ASK_OPEN_TIMEOUT_MS: u64 = 10_000;
 pub(crate) const MIN_OPTIONS: usize = 2;
 pub(crate) const MAX_OPTIONS: usize = 4;
 const MAX_LABEL_CHARS: usize = 80;
+/// An option's name fits its label and the line under it, with a `…` at the
+/// end of the one and the start of the other.
+const MAX_NAME_CHARS: usize = REPEATED_LABEL_CHARS + MAX_DESCRIPTION_CHARS - 2;
 /// Leaves room for ` (<n>)` within `MAX_LABEL_CHARS`.
 const REPEATED_LABEL_CHARS: usize = 74;
 /// What a card asks about is there whole, or there is no card: a person can't
@@ -51,6 +54,10 @@ impl Card {
         let Some(options) = options.filter(|options| options.len() < MAX_OPTIONS) else {
             return;
         };
+        // Nobody should say yes for good to what they can't read.
+        if plain.is_some_and(|plain| plain.chars().count() > MAX_DESCRIPTION_CHARS) {
+            return;
+        }
         let mut option = json!({"label": label});
         if let Some(plain) = plain {
             option["description"] = json!(single_line(plain, MAX_DESCRIPTION_CHARS));
@@ -103,7 +110,12 @@ pub struct AnswerResponse {
 /// `name` is the agent's, for a tool call with no title.
 pub fn card(params: &Value, name: &str) -> Option<Card> {
     let all = params["options"].as_array().into_iter().flatten();
-    let mut options: Vec<&Value> = all.collect();
+    // One that holds for good is left out when the card can't show all of it.
+    let whole = |option: &&Value| {
+        let name = option["name"].as_str().unwrap_or_default();
+        option["kind"] != "allow_always" || name.chars().count() <= MAX_NAME_CHARS
+    };
+    let mut options: Vec<&Value> = all.filter(whole).collect();
     if options.len() > MAX_OPTIONS {
         let mut kinds = Vec::new();
         options.retain(|o| {
@@ -155,7 +167,7 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
     });
     let why = params[wire::V2_DESCRIPTION]
         .as_str()
-        .map(|d| single_line(d, MAX_WHY_CHARS));
+        .map(|d| cut_line(d, MAX_WHY_CHARS));
     if let Some(why) = why.filter(|w| !w.is_empty()) {
         request["about"]["why"] = json!(why);
     }
@@ -277,7 +289,6 @@ pub(crate) fn unique_labels<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec
     labels
 }
 
-/// `single_line`, ending in `…` within `max` when it cuts.
 /// What `label` dropped of `name`, as a line that goes on from it
 /// (`…<the rest>`), when the label does not hold the whole name.
 pub(crate) fn dropped(label: &str, name: &str) -> Option<String> {
@@ -297,6 +308,7 @@ pub(crate) fn dropped(label: &str, name: &str) -> Option<String> {
     ))
 }
 
+/// `single_line`, ending in `…` within `max` when it cuts.
 fn cut_line(text: &str, max: usize) -> String {
     let line = single_line(text, usize::MAX);
     match line.chars().count() > max {
@@ -348,6 +360,61 @@ mod tests {
             "answers": [item], "dismissed": dismissed,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_yes_for_good_nobody_can_read_whole_is_not_offered() {
+        let options = |chars: usize| {
+            let request = json!({"toolCall": {"title": "ls"}, "options": [
+                {"optionId": "once", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "always", "name": "a".repeat(chars), "kind": "allow_always"},
+                {"optionId": "no", "name": "n".repeat(chars), "kind": "reject_once"},
+            ]});
+            let card = super::card(&request, "Fake").unwrap();
+            card.request["questions"][0]["options"].clone()
+        };
+        let fits = options(MAX_NAME_CHARS);
+        assert_eq!(fits.as_array().unwrap().len(), 3);
+        let rest = fits[1]["description"].as_str().unwrap();
+        assert!(!rest.ends_with('…'), "all of it is there: {rest}");
+        let over = options(MAX_NAME_CHARS + 1);
+        let labels: Vec<&str> = over
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| &o["label"].as_str().unwrap()[..1])
+            .collect();
+        assert_eq!(labels, ["A", "n"]);
+
+        let mut card = super::card(
+            &json!({"options": [
+                {"optionId": "once", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "no", "name": "Deny", "kind": "reject_once"},
+            ]}),
+            "Fake",
+        )
+        .unwrap();
+        card.offer_here(
+            "Always here",
+            Some(&"p".repeat(201)),
+            "once".into(),
+            json!({}),
+        );
+        assert_eq!(
+            card.request["questions"][0]["options"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        card.offer_here("Always here", Some("Runs ls."), "once".into(), json!({}));
+        assert_eq!(
+            card.request["questions"][0]["options"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
     }
 
     #[test]
