@@ -1,0 +1,22 @@
+{
+  "phrases": [
+    "babysit this PR",
+    "keep an eye on",
+    "見る",
+    "follow-up",
+    "web 3",
+    "a b c d e f g h",
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  ],
+  "refused": [
+    ["ab", "has fewer than 3 characters"],
+    ["字", "has fewer than 2 characters"],
+    ["c++", "must start and end with a letter or digit"],
+    ["@me", "must start and end with a letter or digit"],
+    ["/goal", "must start and end with a letter or digit"],
+    ["…", "must start and end with a letter or digit"],
+    ["", "must start and end with a letter or digit"],
+    ["a b c d e f g h i", "has more than 8 words"],
+    ["xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "has more than 60 characters"]
+  ]
+}

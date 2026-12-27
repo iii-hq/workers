@@ -57,8 +57,29 @@ async fn overwrite_skill_file(
 
 // ── skills::list ────────────────────────────────────────────────────
 
+/// As a saved setting reaches the running worker: the live handle is swapped.
+#[when(regex = r#"^the person sets the phrases of "([^"]+)" to (\[.*\])$"#)]
+async fn person_sets_phrases(_world: &mut IiiSkillsWorld, id: String, phrases: String) {
+    let Some(shared) = crate::common::workers::shared() else {
+        return;
+    };
+    let mut cfg = (**shared.live.load()).clone();
+    let phrases = serde_json::from_str(&phrases).expect("a JSON list of texts");
+    cfg.skill_phrases.insert(id, phrases);
+    shared.live.store(std::sync::Arc::new(cfg));
+}
+
 #[when("I list skills")]
 async fn list_skills(world: &mut IiiSkillsWorld) {
+    list_with(world, json!({})).await;
+}
+
+#[when("I list skills without descriptions")]
+async fn list_light(world: &mut IiiSkillsWorld) {
+    list_with(world, json!({ "include_description": false })).await;
+}
+
+async fn list_with(world: &mut IiiSkillsWorld, payload: Value) {
     world.stash.remove(LAST_LIST);
     let Some(iii) = world.iii.clone() else {
         return;
@@ -66,7 +87,7 @@ async fn list_skills(world: &mut IiiSkillsWorld) {
     if let Ok(v) = iii
         .call(CallRequest {
             function_id: "directory::skills::list".to_string(),
-            payload: json!({}),
+            payload,
             action: None,
             timeout_ms: Some(5_000),
         })
@@ -145,6 +166,25 @@ fn listing_entry_null_type(world: &mut IiiSkillsWorld, id: String) {
         entry["type"].is_null(),
         "expected null type for {id:?}; got: {entry:?}"
     );
+}
+
+/// The fields named in the table's first column, as JSON; an empty cell: not there.
+#[then(regex = r#"^the listing entry "([^"]+)" answers:$"#)]
+fn listing_entry_answers(world: &mut IiiSkillsWorld, id: String, step: &cucumber::gherkin::Step) {
+    if world.iii.is_none() {
+        return;
+    }
+    let entry = list_entry(world, &id).unwrap_or_else(|| panic!("id {id:?} missing from listing"));
+    for row in &step.table.as_ref().expect("a table").rows {
+        let expected = (!row[1].is_empty())
+            .then(|| serde_json::from_str::<Value>(&row[1]).expect("JSON in the second column"));
+        assert_eq!(
+            entry.get(&row[0]),
+            expected.as_ref(),
+            "{} of {entry}",
+            row[0]
+        );
+    }
 }
 
 // ── skills::get ─────────────────────────────────────────────────────

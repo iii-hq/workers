@@ -129,7 +129,7 @@ pub struct SkillFrontmatter {
     pub disable_model_invocation: bool,
     /// Phrases in a person's message that ask for this skill.
     #[serde(default, deserialize_with = "crate::phrases::in_file")]
-    pub triggers: Vec<String>,
+    pub triggers: crate::phrases::Phrases,
 }
 
 // ───────────────────────── pure helpers ──────────────────────────────
