@@ -23,7 +23,7 @@ import {
 } from '@iii-dev/native-ui'
 import { kanban, type Project, type Release } from '../api'
 import { EMPTY_FILTERS } from '../filters'
-import { hueOf, shortDate } from '../format'
+import { projectHue, shortDate } from '../format'
 import { nameOf, online, readable, setFilters, toast } from '../state'
 
 interface PlanRow {
@@ -77,7 +77,7 @@ export function projectRows(list: readonly Project[]): PlanRow[] {
     title: p.name,
     subtitle: [p.lead ? nameOf(p.lead) : '', progress(p.done, p.total)].filter(Boolean).join(' · '),
     icon: 'folder',
-    hue: hueOf(p.color),
+    hue: projectHue(p.color),
     badge: 'Archived',
     badgeVariant: 'default',
     hasBadge: p.archived,

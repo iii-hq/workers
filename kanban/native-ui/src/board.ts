@@ -47,9 +47,39 @@ const time = (iso: string) => {
   return Number.isNaN(t) ? 0 : t
 }
 
+const moved = new WeakMap<Summary, number>()
+
+/** When a ticket changed last, epoch ms (NaN when its date is none): read once per version of it. */
+export function movedAt(ticket: Summary): number {
+  let at = moved.get(ticket)
+  if (at === undefined) {
+    at = Date.parse(ticket.updated_at)
+    moved.set(ticket, at)
+  }
+  return at
+}
+
+/**
+ * Whether the app has heard of the ticket since: the worker tells of a write after letting the next one in, so two
+ * events can come in the other order. Every write has its own `updated_at`, later than all before it.
+ */
+export const isLate = (memo: Memo, s: Summary): boolean => (memo.versions.get(s.id) ?? 0) > time(s.updated_at)
+
+/** Whether `a` says less than `b`, of the same ticket, already does. */
+export const isOlder = (a: Summary, b: Summary): boolean => time(a.updated_at) < time(b.updated_at)
+
 export const partial = (lane: Lane) => lane.rows.length < lane.total
 
-const renumber = (rows: Summary[]) => rows.map((row, i) => (row.order === i + 1 ? row : { ...row, order: i + 1 }))
+/**
+ * A row's place is written into it, not into a copy of it: nothing on screen
+ * shows the number, and new rows would have thousands of cards drawn again.
+ */
+const renumber = (rows: Summary[]) => {
+  rows.forEach((row, i) => {
+    row.order = i + 1
+  })
+  return rows
+}
 
 export function laneOf(lanes: readonly Lane[], id: string): Lane | undefined {
   return lanes.find((lane) => lane.rows.some((row) => row.id === id))
@@ -71,7 +101,9 @@ export function findRow(lanes: readonly Lane[], id: string): Summary | undefined
  * is not drawn: it comes with the next page, and only the total changes
  * (`placed` remembers where it was counted).
  */
-export function upsert(lanes: readonly Lane[], s: Summary, kind: WriteKind = {}, placed?: Placed): Lane[] {
+export function upsert(lanes: readonly Lane[], write: Summary, kind: WriteKind = {}, placed?: Placed): Lane[] {
+  // Its own copy: the lanes number their rows, and the write may be applied again over a read.
+  const s = { ...write }
   const from = laneOf(lanes, s.id)
   const into = s.deleted_at ? undefined : lanes.find((lane) => lane.id === s.status)
   if (from && from === into && !kind.moved) {
@@ -149,7 +181,7 @@ export function applyRead(read: BoardRead, journal: readonly Write[], memo: Memo
     })
     return { id: column.id, label: column.label, rows, total: column.total - (column.rows.length - rows.length) }
   })
-  for (const lane of lanes) for (const row of lane.rows) memo.versions.set(row.id, time(row.updated_at))
+  for (const lane of lanes) for (const row of lane.rows) memo.versions.set(row.id, movedAt(row) || 0)
   const readAt = time(read.as_of)
   for (const { summary, kind } of journal) {
     if (time(summary.updated_at) <= readAt) continue
@@ -185,7 +217,7 @@ export function appendPage(
       if (known !== undefined && known > time(row.updated_at)) return false
       const deletedAt = memo.tombstones.get(row.id)
       if (deletedAt !== undefined && time(row.updated_at) <= deletedAt) return false
-      memo.versions.set(row.id, time(row.updated_at))
+      memo.versions.set(row.id, movedAt(row) || 0)
       memo.placed.delete(row.id)
       return true
     })
