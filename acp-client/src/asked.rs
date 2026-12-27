@@ -429,6 +429,15 @@ mod tests {
             "{long}"
         );
         assert!(long.ends_with("x; rm -rf x"), "{long}");
+        // pi's question is all that comes of it.
+        let asked = json!({"title": format!("Allow bash? echo {}; rm -rf x", "x".repeat(4985))});
+        let long = title(&Asked::default(), asked);
+        assert!(long.starts_with("Allow bash? echo xxx"), "{long}");
+        assert!(
+            long.contains("(1012 characters here are not shown)"),
+            "{long}"
+        );
+        assert!(long.ends_with("x; rm -rf x"), "{long}");
         // The title may be the command itself.
         for (says, wanted) in [
             ("echo hi\nrm -rf x", "echo hi ⏎ rm -rf x"),
