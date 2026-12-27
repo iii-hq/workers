@@ -11,6 +11,8 @@
 //! - `exit_on_start`: exit with this code right after `stderr`.
 //! - `prints`: `{"<arguments>": "<text>"}`: started with those arguments, joined
 //!   by a space, it writes the text to stdout and exits; `null` never ends.
+//! - `prints_given`: the same in place of `prints` where the environment has
+//!   `OPENCODE_CONFIG_CONTENT`.
 //! - `answers`: `{"<method>": {"result": ..} | {"error": ..} | {"hang": true}
 //!   | {"exit": <code>}}` replaces the default answer of that request; `hang`
 //!   never answers, `exit` exits with that code without answering. A list of
@@ -199,7 +201,9 @@ fn main() {
         std::process::exit(code as i32);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match script["prints"].get(args.join(" ")) {
+    let given = std::env::var_os("OPENCODE_CONFIG_CONTENT").is_some();
+    let prints = script.get("prints_given").filter(|_| given);
+    match prints.unwrap_or(&script["prints"]).get(args.join(" ")) {
         Some(Value::String(text)) => {
             println!("{text}");
             return;

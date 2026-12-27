@@ -621,7 +621,7 @@ impl Turn {
                 cwd: Path::new(cwd),
                 also: &[],
             };
-            let (settings, listed) = tokio::select! {
+            let settings = tokio::select! {
                 settings = opencode::settings(&spec, version.as_deref()) => settings,
                 Some(event) = next_stop(events) => {
                     self.note(&event);
@@ -631,12 +631,7 @@ impl Turn {
                     };
                 }
             };
-            if !listed {
-                self.option_notices.push(format!(
-                    "{} did not say what its own settings allow, so in this chat it asks before everything, also before what they refuse.",
-                    self.entry.name
-                ));
-            }
+            let settings = settings.map_err(|why| self.asks_nobody(&why))?;
             env.insert(opencode::SETTINGS.to_string(), settings);
         }
         if self.row.asks_by_rules != asks {
@@ -2514,6 +2509,14 @@ impl Turn {
         let setting = self.manager.auto_allow();
         options::setting_mode(chat, setting, self.row.asks_by_rules)
             .is_some_and(|chat| chat != ChatMode::Full)
+    }
+
+    /// Why an agent that should ask did not start.
+    fn asks_nobody(&self, why: &str) -> Failure {
+        Failure::Other(format!(
+            "{} would not ask before it acts, so this chat did not start it: {why}. Put the chat on Full to run it without asking.",
+            self.entry.name
+        ))
     }
 
     /// True when the chat's permission mode changed since this turn began, and
