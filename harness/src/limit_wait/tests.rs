@@ -246,15 +246,16 @@ async fn a_run_that_waits_is_over_once_the_wait_is() {
     // One that observes something too is not over with its wait.
     let stack = Stack::new().await;
     let mut parked = failed_at_limit("s1", "t1");
-    let say = async |turn: &TurnRecord| {
-        let turn = crate::child_report::ChildTurn::Iii(Box::new(turn.clone()));
+    let mut say = async |finished: bool| {
+        parked.exchange_finished = finished;
+        let turn = crate::child_report::ChildTurn::Iii(Box::new(parked.clone()));
         crate::child_report::say_over(&stack.deps, &turn).await;
+        // Answered only once the event before it has arrived.
+        put_turn(&stack, &parked).await;
         ends(&stack).len()
     };
-    parked.exchange_finished = false;
-    assert_eq!(say(&parked).await, 0);
-    parked.exchange_finished = true;
-    assert_eq!(say(&parked).await, 1);
+    assert_eq!(say(false).await, 0);
+    assert_eq!(say(true).await, 1);
 }
 
 // Prevents: a setting that says on and a chat that stays put, a deleted chat that
