@@ -323,17 +323,19 @@ async fn a_comment_goes_to_the_line_that_was_read() {
         assert!(words.ends_with("Nothing was sent."), "{words}");
     }
     // It goes into another branch, and nobody pushed: an old line is another
-    // one now. Without a `version` nothing says so, and the commit is the same.
+    // one now. Without a `version` nothing says so: refused before and after.
+    let mut plain = line(HEAD, "Still?");
+    plain["on"].as_object_mut().unwrap().remove("version");
+    let refused = day.refused(function, review(json!([plain]))).await;
+    assert_eq!(refused.0, "version_needed", "{}", refused.1);
     day.change(482, json!({ "base": "release" }));
     let mut removed = line(HEAD, "?");
     removed["on"] = json!({ "path": path, "old_line": 1, "head_sha": HEAD, "version": "main" });
     let refused = day.refused(function, review(json!([removed]))).await;
     assert_eq!(refused.0, "base_moved", "{}", refused.1);
+    let refused = day.refused(function, review(json!([plain]))).await;
+    assert_eq!(refused.0, "version_needed", "{}", refused.1);
     assert_eq!(day.runs(reviews), 1);
-    let mut plain = line(HEAD, "Still?");
-    plain["on"].as_object_mut().unwrap().remove("version");
-    day.call(function, review(json!([plain]))).await;
-    assert_eq!(day.runs(reviews), 2);
     // Somebody pushed: the line may be another one now. A comment by its
     // number stays on the commit it names, as before.
     day.change(482, json!({ "sha": "eeeeeee" }));
@@ -341,7 +343,7 @@ async fn a_comment_goes_to_the_line_that_was_read() {
         .refused(function, review(json!([line(HEAD, "?")])))
         .await;
     assert_eq!(code, "head_moved", "{words}");
-    assert_eq!(day.runs(reviews), 2);
+    assert_eq!(day.runs(reviews), 1);
 }
 
 /// The SDK that a page uses drops the code of an error and keeps its words.
@@ -354,7 +356,8 @@ async fn the_words_of_an_error_begin_with_its_code() {
         let more = json!({ "event": "approve", "commit_sha": other, "comments": [comment] });
         on(482, more)
     };
-    let line = json!({ "path": "inventory/src/sync.ts", "new_line": 1, "head_sha": other });
+    let path = "inventory/src/sync.ts";
+    let line = json!({ "path": path, "new_line": 1, "head_sha": other, "version": "main" });
     for (function, data, code) in [
         ("github::items::read", json!({ "id": "x" }), "invalid"),
         (

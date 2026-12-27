@@ -1,5 +1,5 @@
 {
-  "description": "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews. comments puts comments on lines of the diff and sends them with the review as one; with them a comment review needs no body. Each has path and line, or on: the line as github::items::files or github::items::read has it, with the commit it was read at, and then every review fails with head_moved when a newer one arrived. commit_sha is the commit that was read: an approval or a request for changes then fails with head_moved when a newer one arrived, and nothing is sent. With auto-merge on, an approval can be the last thing it waits for: GitHub merges it then.",
+  "description": "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews. comments puts comments on lines of the diff and sends them with the review as one; with them a comment review needs no body. Each has path and line, or on: the line as github::items::files or github::items::read gave it, with its head_sha and version. Every review with on fails with head_moved when a newer commit arrived, and with base_moved when the pull request goes into another branch by now, since the line may be another one then. commit_sha is the commit that was read: an approval or a request for changes then fails with head_moved when a newer one arrived, and nothing is sent. With auto-merge on, an approval can be the last thing it waits for: GitHub merges it then.",
   "function_id": "github::pr::review",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -29,7 +29,7 @@
                 "type": "null"
               }
             ],
-            "description": "In place of the four above: the line as it was read, with the commit it was read at. When that is no longer the newest one, the review fails with `head_moved`, and with `base_moved` when its `version` is of another branch than the one it goes into now."
+            "description": "In place of the four above: the line as `github::items::files` or `github::items::read` gave it, with its `head_sha` and `version`. The review fails with `version_needed` without a `version`, with `head_moved` when there is a newer commit, and with `base_moved` when the pull request goes into another branch by now."
           },
           "path": {
             "description": "File the comment is on. Required without `on`.",

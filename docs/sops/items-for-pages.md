@@ -171,7 +171,8 @@ object, so that a page never needs to know how the service counts lines:
   as it came. It changes when the same commit is compared with something else.
 - Refuse it with `head_moved` when `head_sha` is no longer the newest commit:
   the line may be another one by then. Refuse it with `base_moved` when `version`
-  is of another diff.
+  is of another diff, and refuse one without a `version` where `files` gives one:
+  nobody can tell then.
 
 A review that only comments needs a text or comments on lines: one of the two.
 

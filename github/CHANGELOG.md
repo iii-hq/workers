@@ -11,7 +11,8 @@
   pushes while more than one page is read (100 files or more). Past 300 files it
   answers `next`.
 - **`github::pr::review` takes `on` in a comment** in place of `path` and `line`.
-  With neither, the comment is refused with `invalid_comment`.
+  With neither, the comment is refused with `invalid_comment`, and an `on`
+  without its `version` with `version_needed`.
 
 ### Added
 

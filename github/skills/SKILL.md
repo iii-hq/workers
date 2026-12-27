@@ -101,9 +101,6 @@ an address: another host is refused unless a person listed it in
   with `account_changed`, somebody else signed in to gh in between. A team is
   `organization/team`, of the repository's own organization.
   `github::repo::choices { repo, number }` has whom GitHub suggests.
-- Comment on the line you read: `github::pr::review` takes it as `on`, with the
-  `head_sha` and `version` of `github::items::files`. If the line may be another
-  one by now, it is refused.
 - After you fixed what a thread asked for, reply in it, then
   `github::pr::resolve`. Leave a person's thread open unless they agreed.
 - Follow an issue until it is closed: observe `github::issue::on-event`, then
