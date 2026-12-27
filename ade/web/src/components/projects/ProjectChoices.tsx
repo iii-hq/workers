@@ -324,7 +324,7 @@ function ChoiceRow({
         <span className="truncate text-xs text-muted-foreground">
           {place.folders[0]
             ? tildePath(place.folders[0])
-            : 'The chat starts without a folder'}
+            : 'The chat isn’t part of a project'}
         </span>
       </span>
       {number > 0 ? (
