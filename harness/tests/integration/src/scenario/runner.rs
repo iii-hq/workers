@@ -228,6 +228,10 @@ impl<'a> ScenarioRunner<'a> {
             let error = RunError::runner(RunPhase::Allocate, "write fixture skill files", error);
             return Err(self.finish_without_stack(error));
         }
+        if let Err(error) = write_programs(&paths.programs_dir(), &self.fixture.programs) {
+            let error = RunError::runner(RunPhase::Allocate, "write fixture programs", error);
+            return Err(self.finish_without_stack(error));
+        }
         let mut stack = match Stack::boot(self.bins, paths).await {
             Ok(stack) => stack,
             Err(failure) => {
@@ -397,6 +401,16 @@ fn write_fixture_files(root: &Path, files: &[(String, String)]) -> anyhow::Resul
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(&path, content)?;
+    }
+    Ok(())
+}
+
+/// The same for programs, which can be run then.
+fn write_programs(root: &Path, programs: &[(String, String)]) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    write_fixture_files(root, programs)?;
+    for (name, _) in programs {
+        std::fs::set_permissions(root.join(name), std::fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
 }

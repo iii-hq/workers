@@ -38,6 +38,7 @@ mod leaf_denied_control_plane;
 mod linked_items_created;
 mod linked_items_own_chat;
 mod linked_items_refresh;
+mod linked_items_shell;
 mod linked_items_told;
 mod multi_turn_traces;
 mod observer_after_spawn_silences_report;
@@ -116,6 +117,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         linked_items_created::scenario(),
         linked_items_own_chat::scenario(),
         linked_items_refresh::scenario(),
+        linked_items_shell::scenario(),
         linked_items_told::scenario(),
         multi_turn_traces::scenario(),
         oversized_function_result::scenario(),
@@ -159,7 +161,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 68);
+        assert_eq!(fixtures.len(), 69);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

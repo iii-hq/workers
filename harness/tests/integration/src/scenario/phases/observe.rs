@@ -31,6 +31,11 @@ impl ScenarioRunner<'_> {
             .await
             .map_err(|error| RunError::setup(phase, "bind scenario observers", error))?;
 
+        for worker in &self.fixture.extra_workers {
+            stack
+                .spawn_extra_worker(self.bins, worker)
+                .map_err(|error| RunError::setup(phase, format!("spawn {worker}"), error))?;
+        }
         stack
             .spawn_harness(self.bins, &self.fixture.harness_env)
             .map_err(|error| RunError::setup(phase, "spawn harness under test", error))?;
