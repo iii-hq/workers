@@ -10,14 +10,15 @@ export interface PaletteOpenRequest {
   page?: 'add-project'
   /** The unsent chat a project is being picked for; it moves to the new one. */
   chatId?: string
-  /** Where the page's first step leads back to; without it, the search. */
-  onBack?: () => void
+  /** Leads back from the page's first step; false when there is no way any
+   *  more. Without it, the search is next. */
+  onBack?: () => boolean
 }
 
 export interface PalettePage {
   page: 'add-project'
   chatId?: string
-  onBack?: () => void
+  onBack?: () => boolean
 }
 
 /**

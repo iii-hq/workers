@@ -24,7 +24,10 @@ vi.mock('@/lib/iii-client', () => ({
   getIiiClient: () => new Promise(() => {}),
 }))
 
-import { onPaletteOpenRequest } from '@/lib/palette/open-request'
+import {
+  onPaletteOpenRequest,
+  requestPaletteOpen,
+} from '@/lib/palette/open-request'
 import { loadNewChatNoProject } from '@/lib/storage'
 import {
   api,
@@ -38,6 +41,7 @@ import {
   field,
   files,
   heading,
+  later,
   lit,
   mount,
   pageBack,
@@ -350,6 +354,8 @@ describe('the caret', () => {
       document.querySelector('[role="dialog"]')?.getAttribute('aria-label'),
     ).toBe('New chat in…')
     expect(document.activeElement).not.toBe(field())
+    // But it is in the window, for whoever hears the page.
+    expect(document.activeElement?.closest('[role="dialog"]')).not.toBeNull()
     let duringTheTap = 0
     await act(async () => {
       row('web')?.click()
@@ -443,6 +449,57 @@ describe('one window with the search', () => {
     expect(dialog()).toBe(window)
     await choose('web')
     expect(chatNow()?.workingDir).toBe('/w/web')
+    // Answered: neither the page nor the search comes back.
+    expect(dialog()).toBeNull()
+  })
+
+  it('closes for good, whatever was in the window before', async () => {
+    await mount([web, api])
+    await act(async () => requestPaletteOpen({ page: 'add-project' }))
+    await ask()
+    expect(field()).not.toBeNull()
+    await press('Escape')
+    expect(dialog()).toBeNull()
+  })
+
+  it('keeps the caret in the window, also after an earlier answer', async () => {
+    await mount([web, api])
+    await ask()
+    await press('Enter')
+    await later(() => {})
+    await editChat({ workingDirPrefilled: true })
+    spies.focused.mockClear()
+    await ask()
+    await paste('a stack trace')
+    await press('Backspace')
+    await later(() => {})
+    expect(document.activeElement).toBe(search())
+    expect(spies.focused).not.toHaveBeenCalled()
+    expect(spies.inserted).toHaveBeenCalledWith(
+      expect.objectContaining({ focus: false }),
+    )
+  })
+
+  it('answers nothing when "Add project" is opened over it by its key', async () => {
+    await mount([web, api], { chat: draft({ workingDir: '/w/web' }) })
+    await ask()
+    expect(lit()).toBe('api')
+    await act(async () => requestPaletteOpen({ page: 'add-project' }))
+    expect(field()).toBeNull()
+    expect(dialog()?.getAttribute('aria-label')).toBe('add-project')
+    expect(spies.onWorkingDir).not.toHaveBeenCalled()
+  })
+
+  it('goes back to the search when the pane that asked is gone', async () => {
+    const opened = vi.fn()
+    const off = onPaletteOpenRequest(opened)
+    await mount([web, api])
+    await ask()
+    await choose('Add project')
+    const { onBack } = opened.mock.lastCall?.[0] ?? {}
+    await unmount()
+    expect(onBack()).toBe(false)
+    off()
   })
 
   it('takes a project by its number, "No project" has none', async () => {

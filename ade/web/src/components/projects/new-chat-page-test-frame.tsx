@@ -1,14 +1,9 @@
-/** The palette around a pane's question, as `PaletteHost` puts it, for tests. */
-import { useEffect, useState } from 'react'
+/** The palette around a pane's question, for tests: `App`'s own window state
+ *  (`usePaletteWindow`) with a stand-in for the "Add project" page. */
 import { CommandPalette } from '@/components/CommandPalette'
-import {
-  dismissNewChatPage,
-  useNewChatQuestion,
-} from '@/lib/palette/new-chat-page'
-import {
-  onPaletteOpenRequest,
-  type PaletteOpenRequest,
-} from '@/lib/palette/open-request'
+import { useKeybindings } from '@/hooks/use-keybindings'
+import { usePaletteWindow } from '@/hooks/use-palette-window'
+import { useNewChatQuestion } from '@/lib/palette/new-chat-page'
 import { newChatPage } from './new-chat-page'
 
 const readInventory = async () => ({ workers: [], functions: [], error: null })
@@ -16,21 +11,18 @@ const nothing = () => {}
 
 export function PaletteFrame() {
   const question = useNewChatQuestion()
-  const [asked, setAsked] = useState<PaletteOpenRequest | null>(null)
-  useEffect(
-    () =>
-      onPaletteOpenRequest((request) => {
-        dismissNewChatPage()
-        setAsked(request)
-      }),
-    [],
-  )
+  const { open, setOpen, page, setPage, toggle } = usePaletteWindow()
+  useKeybindings({ 'palette.toggle': toggle })
+  const exit = () => {
+    if (!page?.onBack?.()) setPage(null)
+  }
   return (
     <CommandPalette
-      open={question !== null || asked !== null}
+      open={open}
       onClose={() => {
         question?.dismiss()
-        setAsked(null)
+        setOpen(false)
+        setPage(null)
       }}
       localEntries={[]}
       onOpenWorker={nothing}
@@ -39,13 +31,11 @@ export function PaletteFrame() {
       page={
         question
           ? newChatPage(question)
-          : asked?.page
+          : page
             ? {
-                label: asked.page,
-                onEscape: nothing,
-                content: (
-                  <button type="button" data-page-back onClick={asked.onBack} />
-                ),
+                label: page.page,
+                onEscape: exit,
+                content: <button type="button" data-page-back onClick={exit} />,
               }
             : null
       }
