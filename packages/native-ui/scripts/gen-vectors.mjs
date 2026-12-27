@@ -130,9 +130,12 @@
  *     capsule as if nothing cut it, [x, w]; box, what is in view; cut,
  *     whether the axis cuts its start and its end; blocks, null when it is
  *     drawn as a capsule; parts, from the whole capsule's start; due and
- *     lands, the marks' middles; way, what is dashed up to where it lands;
- *     open, an open one's dotted line with no face and no word; end, where
- *     the last thing drawn ends: a note begins 8 dp after it.
+ *     lands, the marks' middles, null out of the axis; way, what is dashed
+ *     up to where it lands; open, an open one's dotted line with no face
+ *     and no word; end, where the last thing drawn ends: a note begins 8 dp
+ *     after it. Of these box and open alone are cut at the axis's ends:
+ *     whole, blocks, parts, way and end are the numbers before it, and can
+ *     be under 0 or over w.
  *   tiles: [{name, width, height?, gap?, ids, hidden?, layouts?, natural,
  *     place: {layout, height, tiles: [{id, x, y, w, h}]}}], parts.tiles and
  *     parts.heights: natural, how tall each child is by itself at any width;
