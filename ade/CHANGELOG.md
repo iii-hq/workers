@@ -27,6 +27,9 @@
   press Tab or choose "Use it" in its card. Dictated words light up too ("baby sit this PR"), but not
   a phrase that only the clean-up wrote. Pasted text, quotes, code and a message that starts with `/`
   never light up. Settings › Chat has the switch. Needs an iii-directory that answers `phrases`.
+  **Skills by meaning**, a second switch there, is off by default: "tell me when CI is done" gets
+  the same dotted offer without any phrase. For that the sentences you write go to your judge's
+  provider while you write, before you send, so it needs the `judge` worker.
 - **A page can mark the caret in a chat's draft for text that comes later.** `host.chat.holdPlace()`
   keeps the place while the person types on, sends or opens another chat, and puts the text there in
   one undo step. Voice uses it for dictation. `host.chat.compose` is unchanged.

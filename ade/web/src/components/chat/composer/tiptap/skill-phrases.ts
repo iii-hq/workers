@@ -12,6 +12,7 @@ import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import { COMPOSER_TOKEN_NODE } from '@/lib/composer-editor/tokens'
 import { isPasteTransaction } from '@/lib/composer-editor/undo-grouping'
 import type { TextRange } from '@/lib/phrase-words'
+import { sentencesOf } from '@/lib/skill-meaning'
 import {
   onSkillPhrases,
   refreshSkillPhrases,
@@ -31,6 +32,7 @@ import {
   dictate,
   dictatedIn,
   followSpoken,
+  moveRanges,
   type Spoken,
   spokenIn,
 } from './spoken-words'
@@ -53,12 +55,20 @@ export interface LitPhrase {
   going: string[]
 }
 
+/** A sentence that means a skill without a phrase of it. */
+interface Meant extends TextRange {
+  skill: string
+  /** As it was asked about. Once the person took the skill, it may change. */
+  text: string
+}
+
 /** What is known about the draft beside its text. */
 interface Kept {
   /** Not the person's words, by place in `text`. */
   foreign: TextRange[]
   /** Dictated words, by place too. */
   spoken: Spoken[]
+  meant: Meant[]
   /** Skills taken back in this message. */
   off: ReadonlySet<string>
   /** Offers the person took. */
@@ -74,7 +84,6 @@ interface PhraseState extends Kept {
   trail: Trail
   /** The choices the draft was opened with. */
   opened: Pick<Kept, 'off' | 'picked'>
-  index: PhraseIndex | null
   lit: LitPhrase[]
   decorations: DecorationSet
 }
@@ -88,6 +97,7 @@ const COMMAND = /^[\s\uFFFC]*\//
 const NOTHING: Kept = {
   foreign: [],
   spoken: [],
+  meant: [],
   off: new Set(),
   picked: new Set(),
 }
@@ -153,6 +163,31 @@ function codeIn({ node }: Line): TextRange[] {
   return ranges
 }
 
+/** What of `ranges` is in a line, by place in the line. */
+function within<T extends TextRange>(line: Line, ranges: readonly T[]): T[] {
+  return ranges.flatMap((range) => {
+    const start = Math.max(range.start - line.start, 0)
+    const end = Math.min(range.end - line.start, line.text.length)
+    return end > start ? [{ ...range, start, end }] : []
+  })
+}
+
+/** The whole sentences of the person's own, by place in the draft's text. */
+const ownSentences = (lines: readonly Line[], foreign: readonly TextRange[]) =>
+  lines
+    .filter((line) => !line.silent)
+    .flatMap((line) =>
+      sentencesOf(line.text, [...within(line, foreign), ...codeIn(line)]).map(
+        ({ start, end }) => ({
+          start: line.start + start,
+          end: line.start + end,
+          text: line.text.slice(start, end),
+          from: line.pos + start,
+          to: line.pos + end,
+        }),
+      ),
+    )
+
 // Nodes never change, so typing looks only at the line it changed. `asked`:
 // what else the answer hangs on.
 const foundIn = new WeakMap<
@@ -168,14 +203,8 @@ function matchesIn(
   spoken: readonly Dictated[],
 ): PhraseMatch[] {
   const { length } = line.text
-  const here = <T extends TextRange>(ranges: readonly T[]) =>
-    ranges.flatMap((range) => {
-      const start = Math.max(range.start - line.start, 0)
-      const end = Math.min(range.end - line.start, length)
-      return end > start ? [{ ...range, start, end }] : []
-    })
-  const inserted = here(foreign)
-  const dictated = here(spoken)
+  const inserted = within(line, foreign)
+  const dictated = within(line, spoken)
   if (inserted.some(({ start, end }) => start === 0 && end === length))
     return []
   const asked = JSON.stringify([
@@ -272,7 +301,7 @@ function carryOn(
   tr: Transaction,
   now: ReturnType<typeof linesOf>,
 ): Kept {
-  let { text, foreign, spoken, off, picked } = old
+  let { text, foreign, spoken, meant, off, picked } = old
   // Words dragged within the draft leave it as long as it was.
   const isInsert =
     isPasteTransaction(tr) ||
@@ -307,23 +336,25 @@ function carryOn(
     touched ||= touches(foreign, change)
     const isForeign = isInsert || (touched && !isTyped && !isIme)
     foreign = follow(foreign, change, isForeign)
+    meant = moveRanges(meant, change)
     moved.push(...spokenIn(spoken, change))
     const again = isInsert || isTyped ? [] : moved
     spoken = followSpoken(spoken, change, text, again)
   })
-  return { foreign, spoken, off, picked }
+  return { foreign, spoken, meant, off, picked }
 }
 
 /** The draft as it was at this place of the undo history. What the history
  *  doesn't know can have changed since: Markdown shown at the caret, a file. */
 function comeBack(back: Trail[number] | undefined, text: string): Kept {
   if (!back) return { ...NOTHING, foreign: [{ start: 0, end: text.length }] }
-  const { foreign, spoken, off, picked } = back
-  if (back.text === text) return { foreign, spoken, off, picked }
+  const { foreign, spoken, meant, off, picked } = back
+  if (back.text === text) return { foreign, spoken, meant, off, picked }
   const change = difference(back.text, text)
   return {
     foreign: follow(foreign, change, touches(foreign, change)),
     spoken: followSpoken(spoken, change, text, spokenIn(spoken, change)),
+    meant: moveRanges(meant, change),
     off,
     picked,
   }
@@ -349,6 +380,7 @@ export function ownAsDictated(
   const kept = {
     foreign: follow(known.foreign, { start, oldEnd: end, newEnd: end }, false),
     spoken: dictate(known.spoken, text, { start, end }, heard),
+    meant: known.meant,
     off: chosen.off,
     picked: chosen.picked,
   }
@@ -361,6 +393,7 @@ export function ownAsDictated(
 interface Remembered extends Pick<Kept, 'off' | 'picked'> {
   foreign: (TextRange | undefined)[]
   spoken: (Spoken | undefined)[]
+  meant: (Meant | undefined)[]
 }
 
 /** Drafts left a moment ago (another chat, a message that was sent and
@@ -382,7 +415,7 @@ export function rememberDraft(
 ): void {
   const known = Key.getState(state)
   if (chat === undefined || !known || isBlank(known.text)) return
-  const { text, foreign, spoken, off, picked } = known
+  const { text, foreign, spoken, meant, off, picked } = known
   const key = keyOf(chat, text)
   const byLetter = <T extends TextRange>(ranges: readonly T[]) =>
     lettersIn(text).map((at) =>
@@ -392,6 +425,7 @@ export function rememberDraft(
   remembered.set(key, {
     foreign: byLetter(foreign),
     spoken: byLetter(spoken),
+    meant: byLetter(meant),
     off,
     picked,
   })
@@ -421,10 +455,11 @@ export function recallDraft(chat: string | undefined, view: EditorView): void {
     })
     return ranges
   }
-  const { foreign, spoken, off, picked } = kept
+  const { foreign, spoken, meant, off, picked } = kept
   tell(view, {
     foreign: placed(foreign),
     spoken: placed(spoken),
+    meant: placed(meant),
     off,
     picked,
   })
@@ -445,6 +480,22 @@ export function openAsOwn(view: EditorView, skills: readonly string[]): void {
     kept = { ...kept, spoken: dictate([], text, all, heardAs(text)) }
     tell(view, kept)
   }
+  const now = new Set(going())
+  const others = skills.filter((id) => !now.has(id))
+  if (others.length > 0) {
+    // They went along by a sentence's meaning. Which one, nobody remembers.
+    const { lines, text } = linesOf(view.state.doc)
+    const whole = { start: 0, end: text.length, text }
+    const places = [...ownSentences(lines, []), whole]
+    kept = {
+      ...kept,
+      meant: others.map((skill, n) => {
+        const at = places[Math.min(n, places.length - 1)]
+        return { start: at.start, end: at.end, text: at.text, skill }
+      }),
+    }
+    tell(view, kept)
+  }
   const off = new Set(going().filter((id) => !picked.has(id)))
   if (off.size > 0) tell(view, { ...kept, off })
 }
@@ -462,6 +513,97 @@ function tell(
 ): void {
   const told: Told = { kept, opened }
   view.dispatch(view.state.tr.setMeta(Key, told).setMeta('addToHistory', false))
+}
+
+/* ── sentences that mean a skill ─────────────────────────────────── */
+
+/** The sentences of the person's own that no skill is lit in, the nearest to
+ *  the caret first. */
+export function unlitSentences(state: EditorState): string[] {
+  const known = Key.getState(state)
+  if (!known || COMMAND.test(known.text)) return []
+  const { from: caret } = state.selection
+  const away = ({ from, to }: { from: number; to: number }) =>
+    Math.max(from - caret, caret - to, 0)
+  return ownSentences(linesOf(state.doc).lines, known.foreign)
+    .filter(({ from, to }) => !known.lit.some(overlaps(from, to)))
+    .sort((a, b) => away(a) - away(b))
+    .map(({ text }) => text)
+}
+
+/** Offers `skill` for `sentence`, wherever the draft still has it unlit. */
+export function offerSkill(
+  view: EditorView,
+  sentence: string,
+  skill: string,
+): void {
+  const known = Key.getState(view.state)
+  if (!known) return
+  const { foreign, meant, lit } = known
+  const isKnown = (at: TextRange) =>
+    meant.some(
+      (each) =>
+        each.skill === skill && each.start === at.start && each.end === at.end,
+    )
+  const places = ownSentences(linesOf(view.state.doc).lines, foreign).filter(
+    (at) =>
+      at.text === sentence &&
+      !isKnown(at) &&
+      !lit.some(overlaps(at.from, at.to)),
+  )
+  if (places.length === 0) return
+  const others = meant.filter(
+    (each) => !places.some((at) => each.start < at.end && each.end > at.start),
+  )
+  const added = places.map(({ from, to, ...at }) => ({ ...at, skill }))
+  tell(view, { ...known, meant: [...others, ...added] }, known.opened)
+}
+
+const overlaps = (from: number, to: number) => (phrase: LitPhrase) =>
+  phrase.from < to && phrase.to > from
+
+/** The longest part of `from` to `to` without a phrase in it. */
+function besides(from: number, to: number, phrases: readonly LitPhrase[]) {
+  const inside = phrases.filter(overlaps(from, to))
+  const ends = [...inside.map((phrase) => phrase.from), to]
+  return [from, ...inside.map((phrase) => phrase.to)]
+    .map((start, n) => ({ from: start, to: ends[n] }))
+    .reduce((a, b) => (b.to - b.from > a.to - a.from ? b : a))
+}
+
+/** What is lit by its meaning, beside `phrases`. An offer is for the sentence
+ *  as it was asked about, and a phrase in it wins. One that was taken stays
+ *  with its words. `present`: skills that go along already. */
+function litByMeaning(
+  lines: readonly Line[],
+  { meant, foreign, off, picked }: Kept,
+  phrases: readonly LitPhrase[],
+  present: ReadonlySet<string>,
+): LitPhrase[] {
+  const { skills } = skillPhrases()
+  const wanted = meant.filter(
+    ({ skill }) => skills.has(skill) && !off.has(skill) && !present.has(skill),
+  )
+  if (wanted.length === 0) return []
+  const sentences = ownSentences(lines, foreign)
+  return wanted.flatMap(({ skill, start, end, text }): LitPhrase[] => {
+    if (picked.has(skill)) {
+      return lines
+        .filter((line) => !line.silent)
+        .flatMap((line) =>
+          within(line, [{ start, end }]).map((part) =>
+            besides(line.pos + part.start, line.pos + part.end, phrases),
+          ),
+        )
+        .filter(({ from, to }) => to > from)
+        .map((place) => ({ ...place, skills: [skill], going: [skill] }))
+    }
+    const same = sentences.find(
+      (one) => one.start === start && one.end === end && one.text === text,
+    )
+    if (!same || phrases.some(overlaps(same.from, same.to))) return []
+    return [{ from: same.from, to: same.to, skills: [skill], going: [] }]
+  })
 }
 
 /* ── what the person says to a phrase ────────────────────────────── */
@@ -579,13 +721,14 @@ function lightUp(
   lines: readonly Line[],
   state: Omit<PhraseState, 'lit' | 'decorations'>,
 ): PhraseState {
-  const { index, picked, text } = state
-  if (!index || COMMAND.test(text))
+  const { picked, text } = state
+  const { index } = skillPhrases()
+  if (COMMAND.test(text))
     return { ...state, lit: [], decorations: DecorationSet.empty }
   const present = skillsNamed(doc)
   const dictated = dictatedIn(text, state.spoken)
-  const lit = lines.flatMap((line) =>
-    line.silent
+  const phrases = lines.flatMap((line) =>
+    line.silent || !index
       ? []
       : matchesIn(line, index, state, present, dictated).map(
           ({ start, end, skills, sure }): LitPhrase => ({
@@ -596,6 +739,14 @@ function lightUp(
           }),
         ),
   )
+  const going = phrases.flatMap((phrase) => phrase.going)
+  const meant = litByMeaning(
+    lines,
+    state,
+    phrases,
+    new Set([...present, ...going]),
+  )
+  const lit = [...phrases, ...meant].sort((a, b) => a.from - b.from)
   const decorations = DecorationSet.create(
     doc,
     lit.map(({ from, to, going }) =>
@@ -627,7 +778,6 @@ export const ComposerSkillPhrases = Extension.create({
               text,
               depth: 0,
               trail: [],
-              index: skillPhrases().index,
             })
           },
           apply: (tr, old, _, state) => {
@@ -636,9 +786,16 @@ export const ComposerSkillPhrases = Extension.create({
             const { doc } = state
             const { lines, text } = linesOf(doc)
             const depth = undoDepth(state)
-            const { foreign, spoken, off, picked } = old
+            const { foreign, spoken, meant, off, picked } = old
             const trail = [...old.trail]
-            trail[old.depth] = { text: old.text, foreign, spoken, off, picked }
+            trail[old.depth] = {
+              text: old.text,
+              foreign,
+              spoken,
+              meant,
+              off,
+              picked,
+            }
             const isUndo = isHistoryTransaction(tr)
             // The history forgets its oldest edits, several at once.
             if (!isUndo && depth < old.depth) {
@@ -653,7 +810,6 @@ export const ComposerSkillPhrases = Extension.create({
               text,
               depth,
               trail,
-              index: skillPhrases().index,
             })
           },
         },

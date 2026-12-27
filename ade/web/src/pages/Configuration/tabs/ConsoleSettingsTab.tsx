@@ -80,6 +80,7 @@ import {
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { SkillMeaningRow } from './SkillMeaningRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
@@ -588,6 +589,9 @@ export function ConsoleSettingsTab({
                 />
               }
             />
+          ) : null}
+          {composer === 'rich' && skillPhrasesOn ? (
+            <SkillMeaningRow probe={realBackend} />
           ) : null}
         </SettingsList>
       </SettingsSection>
