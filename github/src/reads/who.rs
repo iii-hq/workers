@@ -13,6 +13,7 @@ use tokio::time::Instant;
 use super::gh::{args, classify, failure, push_host, run};
 use super::kept::{FRESH_EVERY, Got, Kept};
 use crate::config::Config;
+use crate::functions::steps::KILLED;
 use crate::token::{self, Token};
 
 /// How long the token of a login stands before gh is asked again: a video
@@ -113,6 +114,10 @@ async fn find(cfg: &Config, host: Option<&str>, now: bool) -> Result<Account, Er
     let mut args = args(["auth", "token"]);
     push_host(&mut args, host);
     let out = run(cfg, &args, None).await?;
+    if out.exit_code.is_none() {
+        // Something killed it. That says nothing about who is signed in.
+        return Err(failure("github_error", KILLED));
+    }
     let token = out.stdout.trim();
     let token = (out.exit_code == Some(0) && !token.is_empty()).then(|| token.to_string());
     let account = Account {
@@ -238,6 +243,8 @@ where
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::functions::steps::unsent;
+    use crate::items::format::ProblemCode;
     use std::os::unix::fs::PermissionsExt;
 
     /// On an enterprise host too, where gh passes GH_TOKEN over.
@@ -268,6 +275,31 @@ mod tests {
             // Whoever runs this may have one of their own in the environment.
             assert_eq!(other == wants, enterprise, "{configured:?} on {host:?}");
         }
+    }
+
+    /// Such as by a computer that runs out of memory. Nobody is signed out by it,
+    /// and the next one who asks gets the answer.
+    #[tokio::test]
+    async fn a_gh_that_was_killed_signs_nobody_out() {
+        let folder = tempfile::tempdir().unwrap();
+        let gh = folder.path().join("gh");
+        let killed = r#"[ -e "$0.up" ] && echo gho_ana || kill -9 $$"#;
+        std::fs::write(&gh, format!("#!/bin/sh\n{killed}\n")).unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cfg = Config {
+            gh_executable: gh.to_str().unwrap().into(),
+            token: String::new(),
+            ..Config::default()
+        };
+        let got = crate::items::sources::sources(&cfg).await.unwrap();
+        let problem = got.sources[0].problem.as_ref().unwrap();
+        assert_eq!(problem.code, ProblemCode::Unavailable, "{problem:?}");
+        // A write that looked first never went out.
+        let unsent = account_now(&cfg, None).await.map_err(unsent);
+        assert!(unsent.is_err_and(|e| e.to_string().contains("Nothing was sent")));
+        std::fs::write(folder.path().join("gh.up"), "").unwrap();
+        let account = account(&cfg, None).await.unwrap();
+        assert_eq!(account.token.as_deref(), Some("gho_ana"));
     }
 
     /// Whose the answer is could not be asked: neither it nor a part of it is

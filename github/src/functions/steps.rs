@@ -33,7 +33,7 @@ fn is_unknown(code: &str, why: &str) -> bool {
 }
 
 /// What `expect_ok` says of a gh that did not end by itself.
-pub(super) const KILLED: &str = "gh was killed before exiting";
+pub(crate) const KILLED: &str = "gh was killed before exiting";
 
 /// The error of a write, told apart from a refusal when nobody knows how it
 /// ended: whoever takes it for one sends the same comment twice. The code
