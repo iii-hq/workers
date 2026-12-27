@@ -26,6 +26,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::protocol::CallRequest;
 use serde_json::{Value, json};
 
+use super::rows::Strangers;
 use super::{Found, Server, Servers, StopOwnRequest, StopRequest, StopResponse, StopState};
 use crate::calling;
 use crate::exec::error::ExecError;
@@ -145,11 +146,20 @@ impl Servers {
         if let Some(why_not) = &server.why_not {
             return Err(ExecError::new("cannot_stop", why_not.as_str()));
         }
+        // What doesn't listen ends with it as well.
+        if matches!(by, By::Chat(_)) && found.strangers != Strangers::default() {
+            return Err(ExecError::new(
+                "not_this_chat",
+                "a program that wasn't started in your chat runs in one process group with this \
+                 server and would end with it, so only the person can stop it",
+            ));
+        }
         if server.ask_first && !matches!(by, By::Person { asked: true }) {
             return Err(ExecError::new(
                 "ask_first",
-                "iii didn't start this server, or one that ends with it: ask the person, naming \
-                 the program and its folder, then pass asked: true",
+                "iii didn't start this server, or one that ends with it, or something of another \
+                 chat ends with it: ask the person, naming the program and its folder, then pass \
+                 asked: true",
             ));
         }
         let ended = end(found, matches!(by, By::Person { .. })).await;

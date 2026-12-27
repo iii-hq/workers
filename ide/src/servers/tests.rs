@@ -619,7 +619,7 @@ async fn servers_that_end_together_say_so_and_are_all_asked_about() {
         ("", false, Ok(StopState::Stopped)),
         (
             "export III_STARTED_FROM_SESSION=b;",
-            false,
+            true,
             Err("not_this_chat".to_string()),
         ),
         (
@@ -650,6 +650,63 @@ async fn servers_that_end_together_say_so_and_are_all_asked_about() {
         assert!(!runs(first.pid) && !runs(second.pid), "{before}");
         finished(&job).await;
         jobs::JOBS.map.lock().await.remove(&job);
+    }
+}
+
+/// A server's group can have something that listens on nothing.
+#[tokio::test]
+async fn an_agent_doesnt_end_what_others_have_in_its_servers_group() {
+    let bench = Bench::new().await;
+    let not_this_chat = || Err("not_this_chat".to_string());
+    for (before, ask_first, own) in [
+        ("", false, Ok(StopState::Stopped)),
+        ("export III_STARTED_FROM_SESSION=b;", true, not_this_chat()),
+        (
+            "unset III_STARTED_FROM_SESSION III_SESSION_ID;",
+            false,
+            not_this_chat(),
+        ),
+    ] {
+        let (report, beside) = (bench.report(), bench.report());
+        // The other one says its number once it is what it stays.
+        let script = format!(
+            r#"({before} exec sh -c 'echo $$ > "$BESIDE.half"; mv "$BESIDE.half" "$BESIDE"; while :; do sleep 1; done') & exec "$0" "$@""#
+        );
+        let env = json!({ LISTEN: "127.0.0.1:0", REPORT: report, "BESIDE": beside });
+        let job = bench.shell_job(&script, env).await;
+        let server = running(&written(&report).await);
+        let beside: u32 = written(&beside).await.trim().parse().unwrap();
+
+        let found = bench.at(server.port).await.unwrap();
+        let by_agent = bench.stop_own(&found.id, own_turn("a")).await;
+        let still = (runs(server.pid), runs(beside));
+        let unasked = match &own {
+            Ok(_) => None,
+            Err(_) => Some(bench.click(&found.id, false).await),
+        };
+        let asked = match ask_first {
+            true => Some(bench.click(&found.id, true).await),
+            false => None,
+        };
+        let left = runs(server.pid) || runs(beside);
+        for pid in [server.pid, beside].into_iter().filter(|pid| runs(*pid)) {
+            end_now(pid);
+        }
+        finished(&job).await;
+        jobs::JOBS.map.lock().await.remove(&job);
+
+        assert_eq!(found.session_id.as_deref(), Some("a"), "{before}");
+        assert_eq!(found.ask_first, ask_first, "{before}");
+        assert_eq!(by_agent, own, "{before}");
+        let stays = own.is_err();
+        assert_eq!(still, (stays, stays), "{before}");
+        let expected = match ask_first {
+            true => Err("ask_first".to_string()),
+            false => Ok(StopState::Stopped),
+        };
+        assert_eq!(unasked, stays.then_some(expected), "{before}");
+        assert_eq!(asked, ask_first.then_some(Ok(StopState::Stopped)));
+        assert!(!left, "{before}");
     }
 }
 
