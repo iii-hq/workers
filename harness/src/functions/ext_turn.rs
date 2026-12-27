@@ -957,6 +957,8 @@ pub async fn send(
             } else {
                 answer
             };
+            // Words said aloud are given back below, not held.
+            let held = arrives_held && !crate::side_chat::voice::returnable(voice.as_ref());
             let row = QueuedMessage {
                 alone: None,
                 id,
@@ -969,11 +971,11 @@ pub async fn send(
                 turn_opts: Some(opts),
                 voice,
                 hold_on_restart: options.hold_on_restart,
-                held: arrives_held || at_limit,
+                held: held || at_limit,
                 held_for: if at_limit {
                     Some(HeldFor::Limit)
                 } else {
-                    arrives_held.then_some(HeldFor::Stop)
+                    held.then_some(HeldFor::Stop)
                 },
                 queued_at: place.unwrap_or_else(AgentMessage::now_ms),
             };
@@ -1002,9 +1004,9 @@ pub async fn send(
             deps.events
                 .emit_queued(&session_id, &row.entry_id, row.queued_at)
                 .await;
-            if arrives_held {
+            if held {
                 // It waits for the person, with the rest.
-            } else if stopped {
+            } else if arrives_held || stopped {
                 crate::held_queue::hold_again(deps, together).await;
             } else if behind_held {
                 if let Err(error) = start_idle(deps, &session_id).await {
