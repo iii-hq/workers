@@ -86,6 +86,25 @@ describe('filesWithPulledBack', () => {
       ['d', 'typed'],
     ])
   })
+
+  it('tells two files of one name apart, and leaves a stored one its name', () => {
+    const shot = (id: string, attachmentId?: string) => ({
+      ...file(id),
+      name: 'image.png',
+      attachmentId,
+    })
+    const rows = [
+      { id: '1', text: 'one', attachments: [shot('a')] },
+      { id: '2', text: 'two', attachments: [shot('b')] },
+    ]
+    expect(
+      filesWithPulledBack([shot('c', 'a_1')], rows).map((f) => [f.id, f.name]),
+    ).toEqual([
+      ['a', 'image-2.png'],
+      ['b', 'image-3.png'],
+      ['c', 'image.png'],
+    ])
+  })
 })
 
 describe('missingFromComposer', () => {

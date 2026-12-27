@@ -231,7 +231,9 @@ async function fileFor(
       })
       if (stored?.data) {
         const mime = stored.attachment?.mime || entry.type
-        return new File([base64ToBlob(stored.data, mime)], entry.name, {
+        // A message just sent has the picture's size behind its name.
+        const name = stored.attachment?.name || entry.name
+        return new File([base64ToBlob(stored.data, mime)], name, {
           type: mime,
         })
       }
