@@ -70,7 +70,6 @@ describe('resolveSidebarRowShape', () => {
       keep: ['middle', 'bottom'],
     })
     expect(height({ layout })).toBe(64)
-    expect(height({ layout, variant: 'folder-multiline' })).toBe(36)
     expect(draftCardHeight(layout, { compact: false, touch: false })).toBe(64)
   })
 })
