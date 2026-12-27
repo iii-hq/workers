@@ -659,6 +659,12 @@ impl Manager {
             old_turn
         };
         let host = self.host().as_ref();
+        // The old turn no longer takes itself off the row, so a start that fails does.
+        let clear_old = || async {
+            if let Some(old) = &old_turn {
+                clear_turn(host, &session_id, &old.turn_id).await;
+            }
+        };
         let saved = async {
             // Held until this turn's row is in: the one after it waits for that.
             let over = saves.lock().await;
@@ -671,8 +677,15 @@ impl Manager {
                 return Err("another turn took its place".to_string());
             }
             // Read before the turn runs, so its first request knows whether the chat asks.
-            let (row, ()) =
-                tokio::try_join!(load_row(host, &session_id), self.load_options(&session_id))?;
+            let read =
+                tokio::try_join!(load_row(host, &session_id), self.load_options(&session_id));
+            let (row, ()) = match read {
+                Ok(read) => read,
+                Err(error) => {
+                    clear_old().await;
+                    return Err(error);
+                }
+            };
             let row = row.unwrap_or_default();
             let row = if row.agent == key {
                 row
@@ -696,7 +709,11 @@ impl Manager {
                 },
                 ..row
             };
-            save_row(host, &row).await.map(|()| row)
+            let saved = save_row(host, &row).await;
+            if saved.is_err() {
+                clear_old().await;
+            }
+            saved.map(|()| row)
         };
         match saved.await {
             Ok(row) => {
@@ -705,17 +722,9 @@ impl Manager {
             }
             Err(error) => {
                 // Dropping `go` ends its task; a newer call may own the slot.
-                let own = {
-                    let mut slot = lock(&conv.turn);
-                    let own = slot.as_ref().is_some_and(|h| h.turn_id == turn_id);
-                    if own {
-                        *slot = None;
-                    }
-                    own
-                };
-                // It no longer does so itself.
-                if let Some(old) = old_turn.filter(|_| own) {
-                    clear_turn(host, &session_id, &old.turn_id).await;
+                let mut slot = lock(&conv.turn);
+                if slot.as_ref().is_some_and(|h| h.turn_id == turn_id) {
+                    *slot = None;
                 }
                 Err(format!("Could not save the conversation's state: {error}"))
             }

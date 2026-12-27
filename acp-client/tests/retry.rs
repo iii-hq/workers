@@ -327,8 +327,8 @@ async fn a_replaced_turn_leaves_the_row_alone() {
     s.turn("s1", "t1", json!({})).await.unwrap();
     eventually("the first prompt", || async { prompts(&s).len() == 1 }).await;
     // The old turn's next write is slow: it is under way when the harness moves on.
-    let slow = Duration::from_millis(200);
-    s.host.delay_state("state::set", SESSION_SCOPE, slow, 1);
+    s.host
+        .send_slowly(SESSION_SCOPE, Duration::from_millis(200));
     tokio::time::sleep(Duration::from_millis(160)).await;
     s.turn("s1", "t2", json!({"user_entry_id": "e_second"}))
         .await
@@ -349,11 +349,17 @@ async fn a_replaced_turn_leaves_the_row_alone() {
 async fn a_turn_that_only_reports_leaves_the_next_ones_row_alone() {
     let steps = json!([{"updates": [says("Done")]}, {"error": limit()}]);
     let s = boot(json!({"prompts": steps}), json!({}), fast_run()).await;
+    // Once the harness has the report, only one write is left: the turn goes off the row.
+    let host = std::sync::Arc::downgrade(&s.host);
+    s.host.answer_with("harness::turn::report", move |report| {
+        if report["kind"] == "completed" && report["turn_id"] == "t1" {
+            let host = host.upgrade().ok_or("the host is gone")?;
+            host.send_slowly(SESSION_SCOPE, Duration::from_millis(150));
+        }
+        Ok(json!({"ok": true}))
+    });
     s.turn("s1", "t1", json!({})).await.unwrap();
     s.completed("s1", "t1").await;
-    // Its last write, the one that takes it off the row.
-    let slow = Duration::from_millis(150);
-    s.host.delay_state("state::set", SESSION_SCOPE, slow, 1);
     let second = json!({"user_entry_id": "e_second"});
     s.turn("s1", "t2", second).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
