@@ -174,7 +174,10 @@ export async function awaitTurn(worker, session_id, { timeoutMs = 240_000, inter
     }
     const status = s?.status;
     if (status === 'completed') return s.result;
-    if (status === 'failed' || status === 'cancelled') {
+    // A failed turn is not the end while `observing`: at its provider's usage limit
+    // the harness may start the session again by itself. The deadline stops that too.
+    const goesOn = status === 'failed' && s.observing;
+    if (!goesOn && (status === 'failed' || status === 'cancelled')) {
       throw new Error(`harness turn ${status}${s?.result_error ? `: ${s.result_error}` : ''}`);
     }
     if (Date.now() > deadline) {

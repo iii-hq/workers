@@ -2079,10 +2079,13 @@ busy provider, another harness's agent that says so or whose worker didn't
 answer in time) may have reached the provider, and an expired sign-in can look
 the same: that uses up a `step`, and after the last one the failure stands. The
 harness also looks again every minute, and starts nothing, while the chat is
-archived or a question, a permission or a held call is open; a closed card or a
-worker that comes back usually wakes it sooner. A chat stops waiting when it
-would go on with another account by then, picked for the chat, its project or
-as the default.
+archived or a question, a permission or a held call is open, or approval-gate
+has not said since the harness started what it holds (without a gate, for the
+harness's first 30 seconds); a closed card or a worker that comes back usually
+wakes it sooner. A chat stops waiting when it would go on with another account
+by then, picked for the chat, its project or as the default. Should that be
+picked between the look at the account and a turn's first step in iii's loop,
+the turn fails with `harness.account_changed` and sends nothing.
 
 The clock on the wall counts, at least once a minute, so a time that passed
 while the computer slept or the harness was down is noticed. Several chats due
@@ -2092,10 +2095,13 @@ in a waiting chat as any other message.
 
 `harness::status` carries `waiting_for_limit: { until_ms, provider_named }` on
 the failed turn of a chat that carries on by itself: when it starts next, and
-whether the provider named that time or it is a `step`. Whoever follows a run
-goes on following it then. Without the field, the failure is the end. It is
-written before `harness::on-turn-completed` and a moment after the turn's
-record: a poller that finds a new `llm.usage_limit` without it reads once more.
+whether the provider named that time or it is a `step`. It answers `observing`
+as true beside it, so whoever polls a run and goes on while that holds follows it
+to its end. Without the field, the failure is the end. A failed turn that says
+neither really is over: while the harness still decides, the answer waits, or
+says `observing: true`. `harness::on-turn-completed` says `terminal: true` for
+that failed turn all the same: who follows a run by its events and wants to
+outlast a limit asks `harness::status` then.
 
 A sub-agent waits like any chat. Its parent is not told of a failure while it
 waits, and hears once: the result, or the failure when it no longer waits. A
@@ -2106,7 +2112,8 @@ hears that none came.
 there is none), `limit_is_back` when `resets_at_ms` has passed or is unknown,
 and `unsupported_by_harness`. Switching the setting off ends the waits it
 started; switching it on starts those of chats whose limit is still ahead, but
-not where the person said no.
+not where the person said no. A `set` that could not reach all of them fails with
+the setting saved: set it again.
 
 ## Accounts of every harness (`harness::accounts`)
 
@@ -3073,7 +3080,11 @@ refused it before it ran, say): its reason is in `result_error` and `failure`.
 It is final only when `status` there is `completed`, `failed` or `cancelled`
 and `observing` is false: a turn that waits on an observer of its own, or one a
 queued message's turn follows at once, is not the last. Otherwise observe it
-again, then read it once more. When a read right after observing is final,
+again, then read it once more. One that failed with `waiting_for_limit` goes on
+by itself at its `until_ms`. A person can end that, and nothing tells you: give
+the observer you wait with a `lifecycle.expires_in_ms` a few minutes past that
+time, and read once more when it expires.
+When a read right after observing is final,
 that observer stays active with nothing to wait for (it counts toward the 64 and
 sends an expiry notice later): remove it with
 `harness::unobserve { session_id, id }`, `id` the `observer_id` that

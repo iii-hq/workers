@@ -97,7 +97,7 @@ fn refused(mut wait: Wait, ended: &Ended, limit: &Limit, now: i64) -> Wait {
         end_wait(&mut wait, WaitState::Off);
         return wait;
     }
-    if by_harness && wait.refused > MAX_REFUSED {
+    if by_harness && wait.refused >= MAX_REFUSED {
         end_wait(&mut wait, WaitState::GaveUp);
         return wait;
     }

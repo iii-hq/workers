@@ -181,6 +181,10 @@ pub struct ExtTurnRecord {
     /// report event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
+    /// The code of the error the harness ended the turn with, when its worker
+    /// did not ([`TurnEnd::error_notice`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_notice: Option<String>,
 }
 
 impl ExtTurnRecord {
@@ -1121,7 +1125,16 @@ async fn launch(
         parent_session_id: opts.parent_session_id.clone(),
         user_entry_id,
         ended_at: None,
+        error_notice: None,
     };
+    if by == Trier::Harness && refused.is_none() {
+        Box::pin(crate::limit_wait::may_start_on(
+            deps,
+            session_id,
+            record.account.as_ref(),
+        ))
+        .await?;
+    }
     Box::pin(crate::limit_wait::starting(deps, session_id, by)).await?;
     if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
         let timeout = deps.cfg().await.session_timeout_ms;
@@ -1593,7 +1606,6 @@ pub(crate) async fn finalize_locked(
     turn_id: &str,
     end: TurnEnd,
 ) -> Result<bool, HarnessError> {
-    let notice = end.error_notice.clone();
     let Some((finished, queued)) = settle(deps, session_id, turn_id, end).await? else {
         return Ok(false);
     };
@@ -1604,11 +1616,7 @@ pub(crate) async fn finalize_locked(
     {
         // [`settle`] left to the message that was to follow what the chat does
         // at a usage limit.
-        let notice = notice.as_deref();
-        Box::pin(crate::limit_wait::foreign_turn_ended(
-            deps, &finished, notice,
-        ))
-        .await;
+        Box::pin(crate::limit_wait::foreign_turn_ended(deps, &finished)).await;
     }
     started.map(|()| true)
 }
@@ -1681,6 +1689,7 @@ async fn settle(
     done.ended_at = Some(AgentMessage::now_ms());
     done.reason = end.reason.clone();
     done.result_error = end.result_error.clone();
+    done.error_notice = end.error_notice.clone();
     done.failure = end
         .failure
         .clone()
@@ -1766,8 +1775,7 @@ async fn settle(
     // Before the event, so whoever hears of the failure finds what the chat
     // does about it. A queued message that starts now decides at its own end.
     if queued.is_empty() || done.status != TurnStatus::Failed {
-        let notice = end.error_notice.as_deref();
-        Box::pin(crate::limit_wait::foreign_turn_ended(deps, &done, notice)).await;
+        Box::pin(crate::limit_wait::foreign_turn_ended(deps, &done)).await;
     }
     // Nothing continues it: no queued message starts now, and its own
     // message is not held for a retry ([`holds_queue`]).
@@ -2301,16 +2309,17 @@ pub async fn run_liveness(deps: Arc<Deps>) {
 /// holds the session lock. A wait for a usage limit goes first: it has no
 /// failed turn left to carry on.
 pub async fn forget(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
-    crate::limit_wait::forget(deps, session_id).await;
+    // A failure is told at the end: the agent has to stop all the same.
+    let forgot = crate::limit_wait::forget(deps, session_id).await;
     for _ in 0..3 {
         let Some(record) = get_record(deps, session_id).await? else {
-            return Ok(());
+            return forgot;
         };
         if swap_record(deps, Some(&record), None).await? {
             if record.status == TurnStatus::Running {
                 spawn_cancel(deps, &record);
             }
-            return Ok(());
+            return forgot;
         }
     }
     Err(HarnessError::State(format!(
@@ -2325,9 +2334,22 @@ pub async fn status(
     deps: &Deps,
     req: &StatusRequest,
 ) -> Result<Option<StatusReport>, HarnessError> {
-    let Some(record) = get_record(deps, &req.session_id).await? else {
+    let Some(mut record) = get_record(deps, &req.session_id).await? else {
         return Ok(None);
     };
+    let end = crate::limit_wait::end_noted(
+        deps,
+        &record.session_id,
+        &record.turn_id,
+        record.status,
+        record.failure.as_ref(),
+    )
+    .await?;
+    if end == crate::limit_wait::EndNoted::Since
+        && let Some(again) = get_record(deps, &req.session_id).await?
+    {
+        record = again;
+    }
     let queued = if req.verbose {
         let timeout = deps.cfg().await.session_timeout_ms;
         Some(crate::state::list_queued(&deps.iii, &req.session_id, timeout).await?)
@@ -2335,6 +2357,10 @@ pub async fn status(
     } else {
         None
     };
+    let waiting_for_limit =
+        crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id, record.status)
+            .await?;
+    let goes_on = waiting_for_limit.is_some() || end == crate::limit_wait::EndNoted::NotYet;
     Ok(Some(StatusReport {
         session_id: record.session_id.clone(),
         turn_id: Some(record.turn_id.clone()),
@@ -2361,8 +2387,8 @@ pub async fn status(
             .flatten(),
         skip_permissions: record.skip_permissions.filter(|_| req.verbose),
         children: Vec::new(),
-        observing: false,
-        expects_wake: false,
+        observing: goes_on,
+        expects_wake: goes_on,
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,
         observers: None,
         armed_wakes: None,
@@ -2375,8 +2401,7 @@ pub async fn status(
             .failure
             .clone()
             .filter(|_| record.status == TurnStatus::Failed),
-        waiting_for_limit: crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id)
-            .await?,
+        waiting_for_limit,
         context: req.verbose.then(|| foreign_snapshot(&record)).flatten(),
         todo: None,
     }))

@@ -27,11 +27,12 @@ use std::sync::{Arc, Mutex};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub(crate) use account::{GONE, TryAccount, may_start_on, try_account};
 pub use control::{
     CarryOnRequest, DontWaitRequest, LimitsListRequest, LimitsListResponse, WaitingForLimit,
     carry_on, dont_wait, list,
 };
-pub(crate) use control::{setting_changed, stopped, waiting};
+pub(crate) use control::{EndNoted, end_noted, setting_changed, stopped, waiting};
 pub use run::run;
 pub use store::SCOPE;
 pub use turns::recover;
@@ -207,6 +208,8 @@ pub struct LimitWaits {
     /// that ends while the harness boots) is met by the write's
     /// compare-and-set, or when it is due.
     known: Arc<Mutex<HashSet<String>>>,
+    /// They could not be read at boot: any chat may have one until they are.
+    unread: Arc<AtomicBool>,
     changed: Arc<tokio::sync::Notify>,
     /// A chat that is due is held by something that passes, or none could be
     /// read; and whether anything that may hold one has changed since the
@@ -216,7 +219,11 @@ pub struct LimitWaits {
 }
 
 impl LimitWaits {
+    /// Whether the chat may have a record.
     fn has(&self, session_id: &str) -> bool {
+        if self.unread.load(Ordering::SeqCst) {
+            return true;
+        }
         let known = self.known.lock().unwrap_or_else(|p| p.into_inner());
         known.contains(session_id)
     }

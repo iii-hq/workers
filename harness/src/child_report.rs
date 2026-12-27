@@ -21,6 +21,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::Duration;
 
 pub const SOURCE_ID: &str = "harness::child-report";
 pub const EXPIRY_MS: i64 = 6 * 60 * 60 * 1000;
@@ -632,38 +633,59 @@ pub(crate) fn on_foreign_completed(deps: &Deps, record: &ExtTurnRecord, terminal
 
 /// The end the parent of `child` was not told while the child waited for its
 /// usage limit ([`gate`]), now that it no longer does. Nothing for a chat no
-/// agent started, or one whose last turn runs.
+/// agent started, or one whose last turn runs. The wait is over only once, so
+/// this tries again until the parent could be told or its report has expired.
 pub(crate) fn tell_held_end(deps: &Deps, child: &str) {
     let (deps, child) = (deps.clone(), child.to_string());
     tokio::spawn(async move {
-        let last = read_child(&deps, &child, None).await;
-        match last {
-            Ok(Some(record)) if record.ended_for_good() => {
-                if let Some(event) = record.event() {
-                    emit(deps, event).await;
-                }
+        let expired = tokio::time::Instant::now() + Duration::from_millis(EXPIRY_MS as u64);
+        let mut pause = HELD_END_PAUSE;
+        while let Err(error) = held_end(&deps, &child).await {
+            tracing::warn!(child, %error, "could not tell a child's parent that it no longer waits for its usage limit; trying again");
+            if tokio::time::Instant::now() >= expired {
+                return;
             }
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(child, %error, "could not tell a child's parent that it no longer waits for its usage limit");
-            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(Duration::from_secs(60));
         }
     });
 }
 
-/// The report event, stamped for the parent: the deliver hop admits a call made for its owner.
+#[cfg(not(test))]
+const HELD_END_PAUSE: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const HELD_END_PAUSE: Duration = Duration::from_millis(20);
+
+async fn held_end(deps: &Deps, child: &str) -> Result<(), HarnessError> {
+    let last = read_child(deps, child, None).await?;
+    match last
+        .filter(ChildTurn::ended_for_good)
+        .and_then(|last| last.event())
+    {
+        Some(event) => send(deps, event).await,
+        None => Ok(()),
+    }
+}
+
 async fn emit(deps: Deps, event: ChildEnded) {
+    if let Err(error) = send(&deps, event).await {
+        tracing::warn!(function_id = SOURCE_ID, %error, "harness event call failed");
+    }
+}
+
+/// The report event, stamped for the parent: the deliver hop admits a call made for its owner.
+async fn send(deps: &Deps, event: ChildEnded) -> Result<(), HarnessError> {
     if !deps.iii.is_observed(SOURCE_ID) {
-        return;
+        return Ok(());
     }
     let request = CallRequest::new(SOURCE_ID, json!(event))
         .metadata(crate::clients::engine::session_stamp(
             &event.parent_session_id,
         ))
         .action(CallAction::Void);
-    if let Err(error) = deps.iii.call(request).await {
-        tracing::warn!(function_id = SOURCE_ID, %error, "harness event call failed");
-    }
+    let sent = deps.iii.call(request).await;
+    sent.map(|_| ())
+        .map_err(|error| HarnessError::Dependency(error.to_string()))
 }
 
 /// The parent's unfired reports on `child`'s turn that ended at `ended_at`: one that
@@ -734,8 +756,15 @@ pub(crate) async fn gate(deps: &Deps, b: &Binding, event: Value) -> Result<Value
     if !final_end {
         return Err(stop("not the child's final ending"));
     }
-    if crate::limit_wait::holds_report(deps, child).await {
-        return Err(stop("the child waits for its usage limit"));
+    match crate::limit_wait::holds_report(deps, child).await {
+        Ok(false) => {}
+        Ok(true) => return Err(stop("the child waits for its usage limit")),
+        Err(error) => {
+            return Err(DeliverResult::stopped(
+                "store",
+                format!("child limit read failed: {error}"),
+            ));
+        }
     }
     // A child parked on an observer of its own has not ended for good. Only
     // iii's loop parks a turn on an observer.

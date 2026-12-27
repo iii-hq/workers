@@ -121,7 +121,7 @@ async fn stop_ends_the_wait_and_the_setting_does_not_bring_it_back() {
     assert_eq!(state(&stack).await, Some(WaitState::Off));
     let refused = starting(&stack.deps, "s1", Trier::Harness).await;
     assert!(refused.is_err(), "the loop's start loses to the press");
-    setting_changed(&stack.deps, true).await;
+    setting_changed(&stack.deps, true).await.unwrap();
     assert_eq!(state(&stack).await, Some(WaitState::Off));
 
     // The person can still ask for it, and then the setting has no say.
@@ -132,7 +132,7 @@ async fn stop_ends_the_wait_and_the_setting_does_not_bring_it_back() {
     let wait = carry_on(&stack.deps, asked).await.unwrap();
     assert_eq!((wait.state, wait.by), (WaitState::Waiting, AskedBy::Person));
     assert_eq!(wait.due_at_ms, wait.resets_at_ms);
-    setting_changed(&stack.deps, false).await;
+    setting_changed(&stack.deps, false).await.unwrap();
     assert_eq!(state(&stack).await, Some(WaitState::Waiting));
 }
 
@@ -158,6 +158,94 @@ async fn a_stop_that_cannot_end_the_wait_says_so() {
         stop().await.unwrap();
         assert_eq!(state(&stack).await, Some(WaitState::Off));
     }
+}
+
+// Prevents: a run given up on by whoever asks just between a failed turn and the
+// note that the chat goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whoever_asks_as_the_turn_fails_hears_that_the_chat_goes_on() {
+    let stack = Stack::new().await;
+    set_carry_on(&stack.deps, true).await;
+    let ending = stack.deps.locks.guard("s1").await;
+    let failed = failed_at_limit("s1", "t1");
+    put_turn(&stack, &failed).await;
+    let deps = stack.deps.clone();
+    let asked = tokio::spawn(async move {
+        let request = crate::functions::status::StatusRequest {
+            session_id: "s1".into(),
+            verbose: false,
+        };
+        crate::functions::status::handle(&deps, request).await
+    });
+    let waits = async {
+        while !stack.deps.locks.wanted("s1") {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let waits = tokio::time::timeout(Duration::from_secs(10), waits).await;
+    waits.expect("it waits for the turn's end");
+    turn_ended(&stack.deps, &failed).await;
+    drop(ending);
+    let report = asked.await.unwrap().unwrap().unwrap();
+    assert_eq!(report.status, TurnStatus::Failed);
+    assert!(report.waiting_for_limit.is_some() && report.observing);
+
+    let session_id = "s1".to_string();
+    dont_wait(&stack.deps, DontWaitRequest { session_id })
+        .await
+        .unwrap();
+    let request = crate::functions::status::StatusRequest {
+        session_id: "s1".into(),
+        verbose: false,
+    };
+    let report = crate::functions::status::handle(&stack.deps, request).await;
+    assert!(!report.unwrap().unwrap().observing, "now it is the end");
+}
+
+// Prevents: a setting that says on and a chat that stays put, a deleted chat that
+// leaves its wait behind, and a wait that nobody hears of after a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_store_that_is_away_for_a_moment_loses_nothing() {
+    let stack = agent().await;
+    set_carry_on(&stack.deps, false).await;
+    let turn = hit(&stack).await;
+    set_carry_on(&stack.deps, true).await;
+    let writes = |fail| stack.data.lock().unwrap().fail_limit_swap = fail;
+    writes(true);
+    assert!(setting_changed(&stack.deps, true).await.is_err());
+    writes(false);
+    setting_changed(&stack.deps, true).await.unwrap();
+    assert_eq!(state(&stack).await, Some(WaitState::Waiting));
+
+    // A harness that starts knows of no chat before it has read them.
+    let mut deps = stack.deps.clone();
+    deps.limit_waits = LimitWaits::default();
+    stack.data.lock().unwrap().fail_scope = Some(SCOPE);
+    recover(&deps).await;
+    assert!(
+        waiting(&deps, "s1", &turn, TurnStatus::Failed)
+            .await
+            .is_err(),
+        "not: it is over"
+    );
+    stack.data.lock().unwrap().fail_scope = None;
+    assert!(
+        waiting(&deps, "s1", &turn, TurnStatus::Failed)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    recover(&deps).await;
+    assert!(
+        !deps.limit_waits.has("s2"),
+        "and then it reads no other chat's"
+    );
+
+    writes(true);
+    assert!(forget(&stack.deps, "s1").await.is_err());
+    writes(false);
+    forget(&stack.deps, "s1").await.unwrap();
+    assert_eq!(state(&stack).await, None);
 }
 
 // Prevents: a stop pressed while the answer is just failing at the limit, which
@@ -216,9 +304,9 @@ async fn the_setting_reaches_the_chats_that_stand_at_a_limit() {
     set_carry_on(&stack.deps, false).await;
     hit(&stack).await;
     assert_eq!(state(&stack).await, Some(WaitState::Off));
-    setting_changed(&stack.deps, true).await;
+    setting_changed(&stack.deps, true).await.unwrap();
     assert_eq!(state(&stack).await, Some(WaitState::Waiting));
-    setting_changed(&stack.deps, false).await;
+    setting_changed(&stack.deps, false).await.unwrap();
     assert_eq!(state(&stack).await, Some(WaitState::Off));
     // One whose limit is back already does not start by it.
     store::update(&stack.deps, "s1", |wait| {
@@ -228,7 +316,7 @@ async fn the_setting_reaches_the_chats_that_stand_at_a_limit() {
     })
     .await
     .unwrap();
-    setting_changed(&stack.deps, true).await;
+    setting_changed(&stack.deps, true).await.unwrap();
     assert_eq!(state(&stack).await, Some(WaitState::Off));
 }
 
@@ -426,12 +514,22 @@ async fn the_chat_above_hears_once_when_the_sub_agent_no_longer_waits() {
         .unwrap();
     assert!(!held.delivered, "{held:?}");
     assert!(stack.calls(TURN).is_empty());
+    // Whether it waits can't be read: the report is not sent, and tried again.
+    let fails = |scope| stack.data.lock().unwrap().fail_scope = scope;
+    fails(Some(SCOPE));
+    let unread = crate::child_report::catch_up(&stack.deps, &id).await;
+    assert_eq!(unread.unwrap().gate.as_deref(), Some("store"));
+    fails(None);
     told(&stack, 0).await;
 
+    // The wait is over only once: a failed read then must not lose the report.
+    fails(Some(crate::state::TURN_SCOPE));
     let session_id = "c1".to_string();
     dont_wait(&stack.deps, DontWaitRequest { session_id })
         .await
         .unwrap();
+    told(&stack, 0).await;
+    fails(None);
     told(&stack, 1).await;
     let heard = crate::child_report::catch_up(&stack.deps, &id)
         .await

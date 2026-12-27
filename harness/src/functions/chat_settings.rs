@@ -455,8 +455,16 @@ pub async fn set(
             .await
             .map_err(HarnessError::Dependency)?;
     }
-    if limits.carry_on != carried_on {
-        crate::limit_wait::setting_changed(deps, limits.carry_on).await;
+    // Also when it was so already: a set that failed here is sent again.
+    if limits.carry_on != carried_on || request.patch.get("limits").is_some() {
+        crate::limit_wait::setting_changed(deps, limits.carry_on)
+            .await
+            .map_err(|error| {
+                HarnessError::Dependency(format!(
+                    "limits.carry_on is saved, but not every waiting conversation has it yet; \
+                     set it again: {error}"
+                ))
+            })?;
     }
     Ok(ChatSettingsSetResponse {
         settings: ChatSettings {

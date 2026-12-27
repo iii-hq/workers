@@ -72,6 +72,20 @@ const ACCOUNTS_UNAVAILABLE_FAILURE: FailureInfo<'static> = FailureInfo {
     limit: None,
 };
 
+/// A chat's own try at its usage limit would have run on another account than
+/// the one it waited with.
+const ACCOUNT_CHANGED_FAILURE: FailureInfo<'static> = FailureInfo {
+    code: "harness.account_changed",
+    phase: "pre_turn",
+    retryable: false,
+    kind: None,
+    detail: None,
+    provider: None,
+    model: None,
+    limit: None,
+};
+const ACCOUNT_CHANGED_MESSAGE: &str = "The account was changed just as this conversation was to carry on after its usage limit. Nothing was sent. Send a message, or try again, to go on with the new account.";
+
 /// A turn pinned (by its conversation, project or side chat lock) to a
 /// Claude Code account that tmux no longer has.
 const UNKNOWN_ACCOUNT_FAILURE: FailureInfo<'static> = FailureInfo {
@@ -769,6 +783,7 @@ async fn generate_step(
             .await
             .map(PreparedStep::Finished);
         }
+        let try_account = Box::pin(crate::limit_wait::try_account(deps, &record)).await?;
         deps.events
             .emit_started(
                 &record.session_id,
@@ -813,6 +828,30 @@ async fn generate_step(
                 .map(PreparedStep::Finished);
             }
             _ => {}
+        }
+        let refused = match try_account {
+            crate::limit_wait::TryAccount::Same => None,
+            crate::limit_wait::TryAccount::Gone => Some((
+                crate::accounts::ACCOUNTS_UNAVAILABLE_MESSAGE,
+                FailureInfo {
+                    detail: Some(crate::limit_wait::GONE),
+                    ..ACCOUNTS_UNAVAILABLE_FAILURE
+                },
+            )),
+            crate::limit_wait::TryAccount::Another => {
+                Some((ACCOUNT_CHANGED_MESSAGE, ACCOUNT_CHANGED_FAILURE))
+            }
+        };
+        if let Some((message, failure)) = refused {
+            return Box::pin(finalize_failed(
+                deps,
+                &session,
+                &mut record,
+                message,
+                failure,
+            ))
+            .await
+            .map(PreparedStep::Finished);
         }
         if let Err(reason) = Box::pin(deps.hooks.run_pre_turn(&record, payload.step)).await {
             return finalize_failed(
