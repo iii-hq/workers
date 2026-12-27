@@ -29,9 +29,9 @@ import type { SidebarProviderEntry } from './thread-row/SidebarProviderStack'
 import { sidebarRowContent } from './thread-row/sidebarRowContent'
 import {
   cardLayout,
-  cardVariant,
   draftCardHeight,
   namesHarness,
+  namesModel,
   resolveSidebarRowShape,
   type SidebarThreadRowVariant,
 } from './thread-row/sidebarRowLines'
@@ -226,7 +226,8 @@ export interface ConversationRowView {
   /** The section's header already names the project. */
   underProject: boolean
   providers: ReadonlyMap<string, SidebarProviderEntry>
-  /** What the row names in place of a project, for its description. */
+  /** What the row names in place of a project, the harness or the model, for
+   *  its description. */
   harnessName?: string
   runningSubagentCount: number
   /** The chat's model by the name the catalog gives it. */
@@ -282,7 +283,7 @@ const rowContent = (
   conversation: Conversation,
   view: Pick<
     ConversationRowView,
-    'project' | 'providers' | 'runningSubagentCount'
+    'project' | 'underProject' | 'providers' | 'runningSubagentCount'
   >,
 ) =>
   sidebarRowContent({
@@ -290,8 +291,14 @@ const rowContent = (
       runningSubagentCount: view.runningSubagentCount,
     }),
     project: view.project,
+    underProject: view.underProject,
     providerEntryByInstanceId: view.providers,
   })
+
+const labelOfModel = (
+  { model }: Conversation,
+  { models }: Pick<ConversationRowContext, 'models'>,
+) => (model ? getModelPresentation(model, models ?? []).label : null)
 
 export function conversationRowView(
   conversation: Conversation,
@@ -301,34 +308,36 @@ export function conversationRowView(
   const { underProject, runningSubagentCount } = place
   const { providers } = context
   const project = rowProject(conversation, context)
-  // Compact, and every sub-agent, is one line whatever the layout says.
-  const oneOf =
+  // Compact, and every sub-agent, is one line whatever the layout says. Every
+  // other chat is a card, so that its title never shares a line with its status.
+  const variant =
     context.rows === 'compact' || place.depth > 0
       ? 'folder'
-      : underProject
-        ? 'folder-multiline'
-        : place.group.archived
-          ? 'slim'
-          : null
+      : place.group.archived && !underProject
+        ? 'slim'
+        : 'card'
   const content = rowContent(conversation, {
     project,
+    underProject,
     providers,
     runningSubagentCount,
   })
-  const layout = oneOf ? context.layout : cardLayout(context.layout, content)
+  const layout =
+    variant === 'card' ? cardLayout(context.layout, content) : context.layout
+  const modelLabel = labelOfModel(conversation, context)
   return {
-    variant: oneOf ?? cardVariant(layout, content),
+    variant,
     layout,
     project,
     underProject,
     providers,
     harnessName: layout.top.some(namesHarness)
       ? providers.get(conversationHarnessId(conversation))?.name
-      : undefined,
+      : layout.top.some(namesModel)
+        ? (modelLabel ?? undefined)
+        : undefined,
     runningSubagentCount,
-    modelLabel: conversation.model
-      ? getModelPresentation(conversation.model, context.models ?? []).label
-      : null,
+    modelLabel,
     touch: context.touch,
   }
 }
@@ -338,7 +347,9 @@ export interface DraftRowView {
   project: SidebarRowProject | null
   /** Named in place of a project. */
   harness?: SidebarProviderEntry
-  /** One line instead of a card: also where there is nothing to name. */
+  /** Named where it has neither. */
+  modelLabel: string | null
+  /** One line instead of a card. */
   compact: boolean
   height: number
 }
@@ -351,20 +362,21 @@ export function draftRowView(
   const project = rowProject(conversation, context)
   const content = rowContent(conversation, {
     project,
+    underProject: false,
     providers,
     runningSubagentCount: 0,
   })
   const harness =
     !project &&
-    cardLayout(layout, content).top.some(({ id }) => id === 'agents')
+    (cardLayout(layout, content).top.some(namesHarness) ||
+      layout.top.some(({ id }) => id === 'agents'))
       ? providers.get(conversationHarnessId(conversation))
       : undefined
-  const compact =
-    context.rows === 'compact' ||
-    (!project && !harness && layout.keepLines.length === 0)
+  const compact = context.rows === 'compact'
   return {
     project,
     harness,
+    modelLabel: labelOfModel(conversation, context),
     compact,
     height: draftCardHeight(layout, { compact, touch }),
   }
