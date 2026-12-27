@@ -34,12 +34,12 @@ export function HeaderBadge({
               data-abandons-rename=""
               aria-label={tooltip}
               onClick={onClick}
-              className="relative ml-2 inline-flex min-w-0 max-w-48 shrink-[4] cursor-pointer rounded-sm"
+              className="relative ml-1 inline-flex min-w-0 max-w-48 shrink-[4] cursor-pointer rounded-sm"
             />
           ) : (
             <span
               data-header-badge=""
-              className="ml-2 inline-flex min-w-0 max-w-48 shrink-[4]"
+              className="ml-1 inline-flex min-w-0 max-w-48 shrink-[4]"
             />
           )
         }

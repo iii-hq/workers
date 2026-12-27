@@ -217,7 +217,7 @@ export function ChatHeader({
     >
       {project ? (
         <>
-          <WorkspaceBreadcrumbItem className="shrink">
+          <WorkspaceBreadcrumbItem className="max-w-1/3 shrink">
             <ProjectCrumb project={project} onNewChat={onNewChatInProject} />
           </WorkspaceBreadcrumbItem>
           <Separator />
@@ -293,7 +293,7 @@ export function ChatHeader({
               <ChevronDown
                 aria-hidden
                 data-thread-title-chevron=""
-                className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/thread-title:opacity-100 group-focus-visible/thread-title:opacity-100 pointer-coarse:opacity-100"
+                className="size-4 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/thread-title:opacity-100 group-focus-visible/thread-title:opacity-100 pointer-coarse:hidden"
               />
             </TooltipTrigger>
             <TooltipContent side="bottom">
@@ -308,7 +308,7 @@ export function ChatHeader({
         {/* Beside the title only what sets this chat apart: read-only, or
  an agent other than the default. The model is in the composer. */}
         {aside && !renaming ? (
-          <span className="ml-2 flex min-w-0 shrink-[2] items-center gap-2 text-ink-faint">
+          <span className="ml-1 flex min-w-0 shrink-[2] items-center gap-2 text-ink-faint">
             <span className="shrink-0 text-ink-ghost" aria-hidden>
               ·
             </span>

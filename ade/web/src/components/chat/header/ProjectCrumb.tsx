@@ -55,6 +55,9 @@ export function ProjectCrumb({
               value={project.name}
               showTitle={false}
               variant="cap-aligned"
+              // A narrow pane leaves the room to the chat's title: the
+              // folder stands for the project, and its menu says the name.
+              className="@max-[30rem]:hidden"
             />
           </TooltipTrigger>
           <TooltipContent side="bottom">{label}</TooltipContent>
@@ -64,7 +67,7 @@ export function ProjectCrumb({
         {onNewChat ? (
           <ChatMenuItem onClick={onNewChat}>
             <SquarePen aria-hidden />
-            New chat
+            <span className="max-w-64 truncate">{label}</span>
           </ChatMenuItem>
         ) : null}
         <ChatMenuItem onClick={edit}>
