@@ -7,6 +7,7 @@
 
 mod aside;
 mod base;
+mod beside;
 mod clone_dir;
 mod create;
 mod elsewhere;
@@ -14,11 +15,13 @@ mod fast_checkout;
 mod git;
 mod ignored;
 mod index_stat;
+mod kept;
 mod list;
 mod losses;
 mod mark;
 mod processes;
 mod remove;
+mod restore;
 mod running;
 mod sweep;
 #[cfg(test)]
@@ -32,5 +35,7 @@ pub use create::{CREATE_FN_ID, CreateRequest, CreateResponse, create};
 pub use fast_checkout::{CheckoutCache, Filled};
 #[allow(unused_imports)]
 pub use remove::{REMOVE_FN_ID, RemoveRequest, Removed, remove};
+#[allow(unused_imports)]
+pub use restore::{RESTORE_FN_ID, RestoreRequest, restore};
 #[allow(unused_imports)]
 pub use sweep::{Kept, SWEEP_FN_ID, SweepRequest, SweepResponse, sweep};

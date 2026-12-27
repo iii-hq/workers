@@ -56,16 +56,11 @@ impl Aside {
             let place = place.display();
             return Err(format!("cannot be moved aside, as there is a {place}"));
         }
-        let lock = match fs::File::create_new(lock_file(admin)) {
-            Ok(file) => Arc::new(file),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err("is locked".into()),
-            Err(e) => return Err(format!("cannot be locked: {e}")),
-        };
         let aside = Self {
             folder: folder.to_path_buf(),
             admin: admin.to_path_buf(),
             place,
-            lock,
+            lock: Arc::new(take(admin)?),
         };
         if let Err(why) = aside.start() {
             let _ = aside.unlock();
@@ -75,11 +70,6 @@ impl Aside {
     }
 
     fn start(&self) -> Result<(), String> {
-        // Before the note: nobody else may find it there and not locked.
-        let locked = self.lock.try_lock();
-        locked.map_err(|e| format!("cannot be locked: {e}"))?;
-        let written = (&*self.lock).write_all(NOTE.as_bytes());
-        written.map_err(|e| format!("cannot be locked: {e}"))?;
         let noted = note_down(&self.folder, &self.admin);
         noted.map_err(|e| format!("cannot be moved aside, as that cannot be noted: {e}"))?;
         fs::rename(&self.folder, &self.place).map_err(|e| format!("cannot be moved aside: {e}"))
@@ -115,6 +105,57 @@ impl Aside {
                 let folder = self.folder.display();
                 FsError::new("S216", format!("not all of {folder} could be deleted: {e}"))
             })
+    }
+}
+
+/// Git's lock on a worktree, for this worker. The error is the rest of a
+/// sentence that starts with "it".
+fn take(admin: &Path) -> Result<fs::File, String> {
+    let path = lock_file(admin);
+    let mut lock = match fs::File::create_new(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err("is locked".into()),
+        Err(e) => return Err(format!("cannot be locked: {e}")),
+    };
+    // Before the note: nobody else may find it there and not locked.
+    let locked = lock.try_lock().map_err(|e| e.to_string());
+    let taken = locked.and_then(|()| {
+        let written = lock.write_all(NOTE.as_bytes());
+        written.map_err(|e| e.to_string())
+    });
+    match taken {
+        Ok(()) => Ok(lock),
+        Err(e) => {
+            let _ = fs::remove_file(&path);
+            Err(format!("cannot be locked: {e}"))
+        }
+    }
+}
+
+/// The same lock while a worktree's folder is made again: another worker that
+/// is removing it can't take what is new for the old one. One that was left by
+/// a worker that died goes with the next [`bring_back`].
+pub struct Filling {
+    folder: PathBuf,
+    admin: PathBuf,
+    _lock: fs::File,
+}
+
+impl Filling {
+    pub fn begin(folder: &Path, admin: &Path) -> Result<Self, String> {
+        Ok(Self {
+            _lock: take(admin)?,
+            folder: folder.to_path_buf(),
+            admin: admin.to_path_buf(),
+        })
+    }
+}
+
+impl Drop for Filling {
+    fn drop(&mut self) {
+        if let Err(error) = unlock(&self.folder, &self.admin) {
+            tracing::warn!(%error, "git's lock on a worktree could not be taken off");
+        }
     }
 }
 

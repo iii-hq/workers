@@ -98,10 +98,9 @@ pub async fn touch(worktree: At<'_>) {
     }
 }
 
-/// The mark of the worktree at `folder` (as [`real`] gives it), also when that
-/// folder is gone. `None` without a readable one, for one of another worker's,
-/// and when git has two entries for the folder.
-pub fn of(common: &Path, folder: &Path) -> Option<Marked> {
+/// Git's own folder for the worktree at `folder` (as [`real`] gives it), also
+/// when that folder is gone. `None` when git has two entries for it.
+pub fn admin_of(common: &Path, folder: &Path) -> Option<PathBuf> {
     let serves = |admin: &PathBuf| {
         let Ok(text) = fs::read_to_string(admin.join("gitdir")) else {
             return false;
@@ -115,9 +114,16 @@ pub fn of(common: &Path, folder: &Path) -> Option<Marked> {
         .flatten()
         .map(|entry| entry.path())
         .filter(serves);
-    let (Some(admin), None) = (admins.next(), admins.next()) else {
-        return None;
-    };
+    match (admins.next(), admins.next()) {
+        (admin, None) => admin,
+        _ => None,
+    }
+}
+
+/// The mark of the worktree at `folder`, which [`admin_of`] finds. `None`
+/// without a readable one, and for one of another worker's.
+pub fn of(common: &Path, folder: &Path) -> Option<Marked> {
+    let admin = admin_of(common, folder)?;
     let text = fs::read(admin.join(FILE)).ok()?;
     let mark: Mark = serde_json::from_slice(&text).ok()?;
     (mark.owner.as_deref() == Some(owner())).then_some(Marked { admin, mark })

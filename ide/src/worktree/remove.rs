@@ -8,9 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use super::aside::{Aside, bring_back};
 use super::base::default_branch;
+use super::beside::repositories_beside;
 use super::create::allowed;
 use super::elsewhere::Remotes;
 use super::git::{At, QUICK, git, hold};
+use super::kept;
 use super::list::{Listed, cannot, drop_branch, gone, listed, real, refuse};
 use super::losses::{last_look, losses};
 use super::mark::{self, Marked};
@@ -66,7 +68,12 @@ pub async fn remove(
     let request = WorkspaceValidateRequest { path: req.path };
     let from = match handle_validate(request, cfg.clone()).await {
         Ok(found) => PathBuf::from(found.path),
-        Err(e) => main_beside(&folder, &cfg).await.ok_or(e)?,
+        Err(e) => {
+            let beside = repositories_beside(&folder, &cfg).await;
+            let lists_it =
+                |(_, all): &(PathBuf, Vec<Listed>)| all.iter().any(|wt| real(&wt.path) == folder);
+            beside.into_iter().find(lists_it).ok_or(e)?.0
+        }
     };
     let at = |dir| At { dir, cfg: &cfg };
     let all = listed(at(&from)).await?;
@@ -99,32 +106,6 @@ pub async fn remove(
         Fate::Goes(removed) => Ok(removed),
         Fate::Stays(why) => Err(FsError::new("S224", format!("{shown} stays: {why}"))),
     }
-}
-
-/// The repository of a worktree whose folder is gone: `<repo>` or `<repo>.git`
-/// beside `<repo>.<branch>`, when it still lists that folder.
-async fn main_beside(folder: &Path, cfg: &Arc<ShellConfig>) -> Option<PathBuf> {
-    if !folder.is_absolute() || !gone(folder) {
-        return None;
-    }
-    let name = folder.file_name()?.to_str()?;
-    // A name that starts with a dot has no `<repo>` before it.
-    let dots = name.match_indices('.').map(|(dot, _)| dot);
-    let dots: Vec<usize> = dots.filter(|dot| *dot > 0).collect();
-    for dot in dots {
-        for end in ["", ".git"] {
-            let dir = folder.with_file_name(format!("{}{end}", &name[..dot]));
-            let path = dir.to_string_lossy().into_owned();
-            let request = WorkspaceValidateRequest { path };
-            if handle_validate(request, cfg.clone()).await.is_ok()
-                && let Ok(all) = listed(At { dir: &dir, cfg }).await
-                && all.iter().any(|wt| real(&wt.path) == folder)
-            {
-                return Some(dir);
-            }
-        }
-    }
-    None
 }
 
 /// A worker that died while it removed this one left it aside.
@@ -175,9 +156,20 @@ pub(super) async fn take_away(
                 format!("git worktree remove failed: {detail}"),
             ));
         }
+        // Before the branch goes: without the note nothing could bring it back.
+        let noted = match (&wt.branch, &wt.head) {
+            (Some(name), Some(tip)) => kept::keep(repo, &folder, name, tip).await,
+            _ => kept::forget(repo, &folder).await,
+        };
+        if let Err(error) = &noted {
+            let error = &error.message;
+            tracing::warn!(%error, "a removed worktree could not be noted; its branch stays");
+        }
         let dropped = match (&branch, &wt.head) {
             // A commit made since then keeps the branch.
-            (Some(name), Some(tip)) => drop_branch(repo, name, tip).await.unwrap_or(false),
+            (Some(name), Some(tip)) if noted.is_ok() => {
+                drop_branch(repo, name, tip).await.unwrap_or(false)
+            }
             _ => false,
         };
         if !dropped {
