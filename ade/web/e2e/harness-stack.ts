@@ -94,6 +94,7 @@ function workerArgs(): string[] {
     ['cron', 'CRON_BIN'],
     ['state', 'STATE_BIN'],
     ['database', 'DATABASE_BIN'],
+    ['ide', 'IDE_BIN'],
   ].flatMap(([name, env]) => ['--worker-bin', `${name}=${required(env)}`])
 }
 
