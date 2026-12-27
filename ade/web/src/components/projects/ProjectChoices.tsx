@@ -7,7 +7,7 @@
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
  */
 import { Autocomplete } from '@base-ui/react/autocomplete'
-import { FolderPlus, FolderX, Search } from '@iii-workers/icons'
+import { ArrowLeft, FolderPlus, FolderX, X } from '@iii-workers/icons'
 import {
   type ClipboardEventHandler,
   type ReactNode,
@@ -15,9 +15,13 @@ import {
   useRef,
   useState,
 } from 'react'
+import { NEW_CHAT_PAGE } from '@/components/projects/new-chat-page'
 import { ProjectDot } from '@/components/projects/ProjectDot'
+import { IconButton } from '@/components/ui/IconButton'
 import { Kbd } from '@/components/ui/Kbd'
+import { KeyHint } from '@/components/ui/KeyHint'
 import { tildePath } from '@/lib/backend/projects'
+import { bindingsFor, matchDigitIndex } from '@/lib/keybindings/registry'
 import type { NewChatPlace } from '@/lib/new-chat-places'
 import type { ChoiceGroup } from '@/lib/project-choice-search'
 import { cn } from '@/lib/utils'
@@ -33,11 +37,15 @@ interface ProjectChoicesProps {
   onChoose: (place: NewChatPlace) => void
   /** The last row, whatever is typed. */
   onAddProject: () => void
+  /** One step back, to the whole palette. */
+  onBack: () => void
+  /** What Escape does, for a finger. */
+  onClose: () => void
   onPaste: ClipboardEventHandler<HTMLInputElement>
   /** A line under the field, read out when it changes. */
   status?: ReactNode
   /** What Escape does, in the footer. */
-  escapeLabel: ReactNode
+  escapeLabel: string
   /** Rows for a finger, and no keyboard until the field is tapped. */
   phone: boolean
 }
@@ -50,6 +58,8 @@ export function ProjectChoices({
   onQueryChange,
   onChoose,
   onAddProject,
+  onBack,
+  onClose,
   onPaste,
   status,
   escapeLabel,
@@ -60,6 +70,11 @@ export function ProjectChoices({
   // typing mistake and Enter must not start a chat without a project.
   const [reached, setReached] = useState(false)
   const lights = matched || reached
+  // The first nine have a number, as in the palette's search.
+  const numbered = groups
+    .flatMap((group) => group.items)
+    .filter((place) => place.kind !== 'none')
+    .slice(0, 9)
 
   // The dialog moves focus a moment after it opens; letters typed until then
   // must not land in the composer behind it.
@@ -82,15 +97,23 @@ export function ProjectChoices({
     >
       <div
         className={cn(
-          'flex shrink-0 items-center gap-2.5 border-b border-border px-4',
-          phone ? 'h-12' : 'h-14',
+          'flex h-14 shrink-0 items-center gap-1.5 border-b border-border pl-2',
+          phone ? 'pr-1' : 'pr-3',
         )}
       >
-        <Search className="size-4 shrink-0 text-ink-ghost" aria-hidden />
+        <IconButton
+          label="Back to search"
+          tooltip={false}
+          size={phone ? 'touch' : 'sm'}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onBack}
+        >
+          <ArrowLeft aria-hidden className="size-4" />
+        </IconButton>
         <Autocomplete.Input
           ref={inputRef}
-          aria-label="Search projects and folders"
-          placeholder="Search projects and folders…"
+          aria-label={`${NEW_CHAT_PAGE} Search projects and folders`}
+          placeholder={NEW_CHAT_PAGE}
           className="h-full min-w-0 flex-1 bg-transparent text-base text-foreground outline-none placeholder:text-ink-ghost"
           autoCapitalize="none"
           autoCorrect="off"
@@ -99,6 +122,26 @@ export function ProjectChoices({
           onPaste={onPaste}
           {...(lights ? {} : { 'aria-activedescendant': undefined })}
           onKeyDown={(event) => {
+            // The keys of an IME that is still composing are its own.
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return
+            const place = numbered[matchDigitIndex('palette.pick', event) ?? -1]
+            if (place) {
+              event.preventDefault()
+              event.preventBaseUIHandler()
+              onChoose(place)
+              return
+            }
+            if (
+              event.key === 'Backspace' &&
+              query === '' &&
+              !event.repeat &&
+              !(event.ctrlKey || event.metaKey || event.altKey)
+            ) {
+              event.preventDefault()
+              event.preventBaseUIHandler()
+              onBack()
+              return
+            }
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
               setReached(true)
               // The first press only shows the row that is chosen already.
@@ -121,6 +164,16 @@ export function ProjectChoices({
               event.currentTarget.focus()
           }}
         />
+        {phone ? (
+          <IconButton
+            label={escapeLabel}
+            tooltip={false}
+            size="touch"
+            onClick={onClose}
+          >
+            <X aria-hidden className="size-4" />
+          </IconButton>
+        ) : null}
       </div>
       <p
         role="status"
@@ -154,6 +207,7 @@ export function ProjectChoices({
                   <ChoiceRow
                     key={place.id}
                     place={place}
+                    number={phone ? 0 : numbered.indexOf(place) + 1}
                     phone={phone}
                     lights={lights}
                     onChoose={onChoose}
@@ -192,6 +246,7 @@ export function ProjectChoices({
         <div className="flex h-10 shrink-0 items-center gap-4 border-t border-border bg-muted/80 px-4 text-xs text-muted-foreground">
           <Hint keys={['↑', '↓']}>Navigate</Hint>
           <Hint keys={['Enter']}>Select</Hint>
+          <Hint keys={['Backspace']}>Search everything</Hint>
           <Hint keys={['Esc']}>{escapeLabel}</Hint>
         </div>
       )}
@@ -226,11 +281,14 @@ const rowClass = (lights: boolean, phone: boolean) =>
 
 function ChoiceRow({
   place,
+  number,
   phone,
   lights,
   onChoose,
 }: {
   place: NewChatPlace
+  /** The digit that takes it, 0 without one. */
+  number: number
   phone: boolean
   /** The row Enter takes is shown as such. */
   lights: boolean
@@ -264,6 +322,15 @@ function ChoiceRow({
             : 'The chat starts without a folder'}
         </span>
       </span>
+      {number > 0 ? (
+        <KeyHint
+          binding={(bindingsFor('palette.pick')[0] ?? '').replace(
+            /[1-9]$/,
+            String(number),
+          )}
+          className="shrink-0"
+        />
+      ) : null}
     </Autocomplete.Item>
   )
 }

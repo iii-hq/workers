@@ -41,7 +41,14 @@ import {
   placeGroups,
   placeWasChosen,
 } from '@/lib/new-chat-places'
-import { requestPaletteOpen } from '@/lib/palette/open-request'
+import {
+  closeNewChatPage,
+  type NewChatQuestion,
+} from '@/lib/palette/new-chat-page'
+import {
+  type PaletteOpenRequest,
+  requestPaletteOpen,
+} from '@/lib/palette/open-request'
 import { loadNewChatNoProject, saveNewChatNoProject } from '@/lib/storage'
 import type { Conversation } from '@/types/chat'
 
@@ -104,8 +111,9 @@ const NOTHING_ASKED: Asked = {
 }
 
 /**
- * A new chat asks which project it is for. The chat is there already, so its
- * text, files and model are not touched by the answer.
+ * A new chat asks which project it is for, on a page of the command palette.
+ * The chat is there already, so its text, files and model are not touched by
+ * the answer.
  */
 export function AskProject({
   ref,
@@ -123,7 +131,8 @@ export function AskProject({
   const setting = useNewChatProject()
   const caps = useChatCapabilities()
   const { available, loaded, error, projects } = useChatProjects()
-  const phone = useMediaQuery('(max-width: 767px)')
+  // As wide as the palette when it fills the screen.
+  const phone = useMediaQuery('(max-width: 639px)')
   const saved = useSavedFoldersRead(caps)
   const [open, setOpen] = useState(false)
   const [asked, setAsked] = useState<Asked>(NOTHING_ASKED)
@@ -274,19 +283,34 @@ export function AskProject({
     if (composerId !== null) requestComposerFocus(composerId)
   }
 
+  const latest = useRef({ show, dismiss: () => {} })
+  const [question] = useState<NewChatQuestion>(() => ({
+    dismiss: () => latest.current.dismiss(),
+  }))
   /**
-   * What was pasted here is kept: in this chat, which moves once it has a
-   * project, or, from the quick dialog, in a new chat of its own.
+   * The window goes on to something else without an answer. What was pasted
+   * here is kept: in this chat, which stays where it is, or, from the quick
+   * dialog, in a new chat of its own.
    */
+  const leaveFor = (request: PaletteOpenRequest) => {
+    if (!open) return
+    const { chatId } = asked
+    // Both in one step: the window stays, only what is in it changes.
+    closeNewChatPage(question)
+    setOpen(false)
+    requestPaletteOpen(request)
+    if (!hasPasted(pasted)) return
+    if (conversations.some((chat) => chat.id === chatId))
+      void addToDraft(chatId as string, pasted, drafts)
+    else onStartAnother({ noProject: false, ...pasted })
+  }
   const addProject = () => {
     const { chatId } = asked
-    if (chatId === null) {
-      setOpen(false)
-      if (hasPasted(pasted)) onStartAnother({ noProject: false, ...pasted })
-    } else answer(null)
-    requestPaletteOpen({
+    leaveFor({
       page: 'add-project',
       ...(chatId === null ? {} : { chatId }),
+      // Back leads here again, with the projects as they are then.
+      onBack: () => latest.current.show(chatId, true),
     })
   }
 
@@ -309,11 +333,9 @@ export function AskProject({
     setPasted((before) => withPasted(before, more))
   }
 
-  const dismiss = (next: boolean) => {
-    if (!next) answer(marked?.place ?? null)
-  }
-  const afterClose = (next: boolean) => {
-    if (next || asked.chatId === null) return
+  latest.current = { show, dismiss: () => answer(marked?.place ?? null) }
+  const afterClose = () => {
+    if (asked.chatId === null) return
     const composerId = composerForSession(asked.chatId)
     if (caretIsFree.current?.() && composerId !== null)
       requestComposerFocus(composerId)
@@ -325,13 +347,7 @@ export function AskProject({
 
   return (
     <>
-      <AskProjectSurface
-        phone={phone}
-        open={open}
-        closeLabel={closes}
-        onOpenChange={dismiss}
-        onOpenChangeComplete={afterClose}
-      >
+      <AskProjectSurface question={question} open={open} onClosed={afterClose}>
         <ProjectChoices
           open={open}
           groups={groups}
@@ -340,6 +356,8 @@ export function AskProject({
           onQueryChange={setQuery}
           onChoose={answer}
           onAddProject={addProject}
+          onBack={() => leaveFor({})}
+          onClose={question.dismiss}
           onPaste={onPaste}
           status={
             hasPasted(pasted) ? 'What you pasted goes into your message.' : null

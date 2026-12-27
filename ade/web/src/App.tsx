@@ -81,6 +81,7 @@ import {
   useConversationsCtx,
 } from '@/lib/conversations-context'
 import { registerPageCommands } from '@/lib/page-commands'
+import { dismissNewChatPage } from '@/lib/palette/new-chat-page'
 import {
   onPaletteOpenRequest,
   type PalettePage,
@@ -256,6 +257,7 @@ export function App({
   useEffect(
     () =>
       onPaletteOpenRequest((request) => {
+        dismissNewChatPage()
         setPaletteQuery(request.query ?? '')
         setPalettePage((shown) => palettePageAfter(shown, request))
         setPaletteOpen(true)
@@ -603,6 +605,7 @@ export function App({
  down, is the registry's call — not this component's. */
   useKeybindings({
     'palette.toggle': () => {
+      if (dismissNewChatPage()) return
       setPaletteQuery('')
       setPalettePage(null)
       setPaletteOpen((current) => !current)

@@ -10,11 +10,14 @@ export interface PaletteOpenRequest {
   page?: 'add-project'
   /** The unsent chat a project is being picked for; it moves to the new one. */
   chatId?: string
+  /** Where the page's first step leads back to; without it, the search. */
+  onBack?: () => void
 }
 
 export interface PalettePage {
   page: 'add-project'
   chatId?: string
+  onBack?: () => void
 }
 
 /**
@@ -23,12 +26,16 @@ export interface PalettePage {
  */
 export function palettePageAfter(
   shown: PalettePage | null,
-  { page, chatId }: PaletteOpenRequest,
+  { page, chatId, onBack }: PaletteOpenRequest,
 ): PalettePage | null {
   if (!page) return null
-  return shown?.page === page && chatId === undefined
+  return shown?.page === page && chatId === undefined && !onBack
     ? shown
-    : { page, ...(chatId === undefined ? {} : { chatId }) }
+    : {
+        page,
+        ...(chatId === undefined ? {} : { chatId }),
+        ...(onBack ? { onBack } : {}),
+      }
 }
 
 type Listener = (request: PaletteOpenRequest) => void

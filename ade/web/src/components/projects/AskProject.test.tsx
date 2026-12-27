@@ -40,6 +40,7 @@ import {
   heading,
   lit,
   mount,
+  pageBack,
   paste,
   press,
   project,
@@ -47,6 +48,7 @@ import {
   removeComposer,
   row,
   rows,
+  search,
   setUpWorld,
   spies,
   tearDownWorld,
@@ -135,7 +137,11 @@ describe('a new chat asks for its project', () => {
     await ask()
     await type('zzz')
     await choose('Add project')
-    expect(opened).toHaveBeenCalledWith({ page: 'add-project', chatId: 'chat' })
+    expect(opened).toHaveBeenCalledWith({
+      page: 'add-project',
+      chatId: 'chat',
+      onBack: expect.any(Function),
+    })
     expect(field()).toBeNull()
     expect(chatNow()?.workingDir).toBe('/w/web')
     off()
@@ -336,41 +342,24 @@ describe('what is pasted into the list', () => {
 })
 
 describe('the caret', () => {
-  /** The list is still on its way out, as in a browser. */
-  const slowly = () => {
-    let done = () => {}
-    const finished = new Promise<void>((resolve) => {
-      done = resolve
-    })
-    Object.assign(Element.prototype, {
-      getAnimations: () => [{ finished, pending: false }],
-    })
-    return async () => {
-      Object.assign(Element.prototype, { getAnimations: () => [] })
-      await act(async () => done())
-    }
-  }
-
   it('is in the composer within the tap on a phone, and no keyboard before', async () => {
     mocks.phone = true
     await mount([web, api])
     await ask()
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      'Which project is this chat for?',
-    )
+    expect(
+      document.querySelector('[role="dialog"]')?.getAttribute('aria-label'),
+    ).toBe('New chat in…')
     expect(document.activeElement).not.toBe(field())
-    const finish = slowly()
     let duringTheTap = 0
     await act(async () => {
       row('web')?.click()
       duringTheTap = spies.focused.mock.calls.length
     })
     expect(duringTheTap).toBe(1)
-    await finish()
   })
 
   it.each([false, true])(
-    'stays with what the person clicked meanwhile (phone: %s)',
+    'stays with what the person clicked right after (phone: %s)',
     async (phone) => {
       mocks.phone = phone
       const opener = document.body.appendChild(document.createElement('button'))
@@ -378,42 +367,92 @@ describe('the caret', () => {
       opener.focus()
       await mount([web, api])
       await ask()
-      const finish = slowly()
+      vi.useFakeTimers()
       await press('Enter')
       const before = spies.focused.mock.calls.length
       other.dispatchEvent(new Event('pointerdown', { bubbles: true }))
       other.focus()
-      await finish()
+      await act(async () => vi.runAllTimers())
+      vi.useRealTimers()
       expect(spies.focused).toHaveBeenCalledTimes(before)
       expect(document.activeElement).toBe(other)
     },
   )
 
-  it('is not pulled back into the list while that fades out', async () => {
+  it('is kept by the list while it is open', async () => {
     const composer = document.body.appendChild(document.createElement('div'))
     composer.setAttribute('contenteditable', 'true')
-    const leaveFor = (list: HTMLElement) =>
-      act(async () => {
-        list.dispatchEvent(
-          new FocusEvent('focusout', {
-            bubbles: true,
-            relatedTarget: composer,
-          }),
-        )
-      })
     await mount([web, api])
     await ask()
-    const list = field() as HTMLInputElement
-    const back = vi.spyOn(list, 'focus')
-    // While it is open the list keeps the caret.
-    await leaveFor(list)
+    const back = vi.spyOn(field() as HTMLInputElement, 'focus')
+    await act(async () => {
+      field()?.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true, relatedTarget: composer }),
+      )
+    })
     expect(back).toHaveBeenCalled()
-    const finish = slowly()
-    await press('Enter')
-    expect(field()).toBe(list)
-    back.mockClear()
-    await leaveFor(list)
-    expect(back).not.toHaveBeenCalled()
-    await finish()
+  })
+})
+
+describe('one window with the search', () => {
+  const dialog = () => document.querySelector('[role="dialog"]')
+
+  it('goes back to the whole palette with Backspace, and the chat stays as it is', async () => {
+    await mount([web, api], { chat: draft({ workingDir: '/w/web' }) })
+    await ask()
+    const window = dialog()
+    await type('w')
+    await press('Backspace')
+    expect(field()).not.toBeNull()
+    await type('')
+    await press('Backspace')
+    expect(field()).toBeNull()
+    expect(search()).not.toBeNull()
+    expect(document.activeElement).toBe(search())
+    // It is the same window all along.
+    expect(dialog()).toBe(window)
+    expect(spies.onWorkingDir).not.toHaveBeenCalled()
+    expect(chatNow()?.workingDir).toBe('/w/web')
+  })
+
+  it('does not run through on a key held down', async () => {
+    await mount([web, api])
+    await ask()
+    await press('Backspace', { repeat: true })
+    expect(field()).not.toBeNull()
+  })
+
+  it('keeps what was pasted on the way back', async () => {
+    await mount([web, api])
+    await ask()
+    await paste('a stack trace')
+    await press('Backspace')
+    expect(spies.inserted).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'a stack trace' }),
+    )
+  })
+
+  it('comes back from "Add project" to the list', async () => {
+    await mount([web, api])
+    await ask()
+    const window = dialog()
+    await choose('Add project')
+    expect(field()).toBeNull()
+    await pageBack()
+    expect(rows()).toContain('web')
+    expect(dialog()).toBe(window)
+    await choose('web')
+    expect(chatNow()?.workingDir).toBe('/w/web')
+  })
+
+  it('takes a project by its number, "No project" has none', async () => {
+    await mount([web, api], { chat: draft({ workingDir: '/w/web' }) })
+    await ask()
+    expect(rows()).toEqual(['api', 'web', 'notes', 'No project', 'Add project'])
+    await press('4', { altKey: true, code: 'Digit4' })
+    expect(field()).not.toBeNull()
+    await press('2', { altKey: true, code: 'Digit2' })
+    expect(field()).toBeNull()
+    expect(chatNow()?.workingDir).toBe('/w/web')
   })
 })

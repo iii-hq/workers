@@ -58,6 +58,7 @@ vi.mock('@/lib/iii-client', () => ({
   getIiiClient: () => new Promise(() => {}),
 }))
 
+import { PaletteFrame } from '@/components/projects/new-chat-page-test-frame'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { CONSOLE_CONFIG_QUERY_KEY } from '@/hooks/lib/console-config-writer'
 import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
@@ -123,6 +124,7 @@ const rerender = () =>
       <QueryClientProvider client={queries}>
         <TooltipProvider>
           <ChatPanel />
+          <PaletteFrame />
         </TooltipProvider>
       </QueryClientProvider>,
     ),

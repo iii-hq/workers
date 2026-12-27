@@ -37,6 +37,7 @@ import {
   type AddProjectPageHandle,
 } from '@/components/projects/add-project/AddProjectPage'
 import { useAddProjectHost } from '@/components/projects/add-project/use-add-project-host'
+import { newChatPage } from '@/components/projects/new-chat-page'
 import { ProjectCloneToastCoordinator } from '@/components/projects/ProjectCloneToastCoordinator'
 import {
   RegistrySearch,
@@ -63,6 +64,7 @@ import {
 } from '@/lib/onboarding/open'
 import { usePageCommands } from '@/lib/page-commands'
 import { chatSearchEntries } from '@/lib/palette/chat-search'
+import { useNewChatQuestion } from '@/lib/palette/new-chat-page'
 import type { PalettePage } from '@/lib/palette/open-request'
 import { usePaletteSources } from '@/lib/palette/providers'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
@@ -180,7 +182,7 @@ export interface PaletteHostProps {
 }
 
 export function PaletteHost({
-  open,
+  open: asked,
   onOpenChange,
   openScreen,
   workspace,
@@ -192,6 +194,9 @@ export function PaletteHost({
   page = null,
   onPageChange,
 }: PaletteHostProps) {
+  // A pane that asks for a new chat's project borrows the window.
+  const question = useNewChatQuestion()
+  const open = asked || question !== null
   const { screenOptions, extPageTitles } = useScreenOptions()
   const { conversations, select, active, backend, presentProviders } =
     useConversationsCtx()
@@ -578,6 +583,7 @@ export function PaletteHost({
     onPageChange,
   ])
   const closePalette = () => {
+    question?.dismiss()
     onOpenChange(false)
     onPageChange?.(null)
   }
@@ -589,7 +595,7 @@ export function PaletteHost({
     openChat,
     openWorker,
     onClose: closePalette,
-    onExit: () => onPageChange?.(null),
+    onExit: () => (page?.onBack ? page.onBack() : onPageChange?.(null)),
   })
 
   return (
@@ -603,15 +609,17 @@ export function PaletteHost({
         open={open}
         onClose={closePalette}
         page={
-          open && page
-            ? {
-                label: 'Add project',
-                content: (
-                  <AddProjectPage ref={addProjectPage} {...addProject.host} />
-                ),
-                onEscape: () => addProjectPage.current?.back(),
-              }
-            : null
+          question
+            ? newChatPage(question)
+            : open && page
+              ? {
+                  label: 'Add project',
+                  content: (
+                    <AddProjectPage ref={addProjectPage} {...addProject.host} />
+                  ),
+                  onEscape: () => addProjectPage.current?.back(),
+                }
+              : null
         }
         registryNotice={
           live &&
