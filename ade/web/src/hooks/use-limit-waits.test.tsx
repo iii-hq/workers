@@ -119,10 +119,15 @@ describe('useLimitWait', () => {
     expect([shown.get('a'), due('b')]).toEqual([null, 9])
   })
 
-  it('keeps the last answer when a list fails, and asks again', async () => {
+  it.each([
+    ['fails', () => Promise.reject(new Error('timeout'))],
+    ['is empty', async () => null],
+    ['has no list', async () => ({})],
+    ['has another list', async () => ({ waits: {} })],
+  ])('keeps the last answer when one %s, and asks again', async (_, bad) => {
     await open()
     vi.useFakeTimers()
-    answer = async () => Promise.reject(new Error('timeout'))
+    answer = bad
     await act(async () => connection('connected'))
     expect(due('a')).toBe(1)
     // Nothing else would ask before the next connection.
