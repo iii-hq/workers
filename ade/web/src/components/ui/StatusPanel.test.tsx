@@ -26,26 +26,27 @@ it('keeps the colour on the icon when it is quiet', () => {
 })
 
 // Prevents: an empty gap under the words while there is nothing to choose, and
-// an X that slides down the side of a tall card.
-it('draws what belongs to it under the words, and only when there is some', () => {
+// a chip or an X that takes its width from everything under it.
+it('draws what belongs to it under the words and the action, and only when there is some', () => {
   const later: React.ReactNode = null
-  const plain = draw(
-    <StatusPanel headline="Ready" action={<button type="button">X</button>}>
-      {later}
-      {false}
-    </StatusPanel>,
-  )
-  expect(plain.firstElementChild?.childElementCount).toBe(1)
-  expect(plain.lastElementChild?.className).toContain('self-center')
-
-  const tall = draw(
-    <StatusPanel headline="Ready" action={<button type="button">X</button>}>
-      {later}
-      <button type="button">Open setup</button>
-    </StatusPanel>,
-  )
-  expect(tall.firstElementChild?.textContent).toBe('ReadyOpen setup')
-  expect(tall.lastElementChild?.className).toContain('self-start')
+  const rows = (children: React.ReactNode) =>
+    Array.from(
+      draw(
+        <StatusPanel headline="Ready" action={<button type="button">X</button>}>
+          {children}
+        </StatusPanel>,
+      ).lastElementChild?.children ?? [],
+      (row) => row.textContent,
+    )
+  expect(rows([later, false])).toEqual(['ReadyX'])
+  expect(
+    rows([
+      later,
+      <button key="open" type="button">
+        Open setup
+      </button>,
+    ]),
+  ).toEqual(['ReadyX', 'Open setup'])
 })
 
 // Prevents: a corner card that each caller lifts off the page in its own way.
