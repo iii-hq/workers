@@ -831,10 +831,22 @@ pub(crate) mod tests {
                 config(vec![], Some("p::check")),
             ] {
                 for (function_id, arguments, expected) in [
-                    ("configuration::set", json!({ "id": "approval-gate", "value": lift }), &own),
+                    (
+                        "configuration::set",
+                        json!({ "id": "approval-gate", "value": lift }),
+                        &own,
+                    ),
                     ("configuration::set", json!({ "value": lift }), &own),
-                    ("configuration::ensure", json!({ "id": "approval-gate" }), &own),
-                    ("configuration::register", json!({ "id": "approval-gate" }), &own),
+                    (
+                        "configuration::ensure",
+                        json!({ "id": "approval-gate" }),
+                        &own,
+                    ),
+                    (
+                        "configuration::register",
+                        json!({ "id": "approval-gate" }),
+                        &own,
+                    ),
                     (
                         "configuration::migrate",
                         json!({ "from_id": "scratch", "to_id": "approval-gate" }),
@@ -845,13 +857,21 @@ pub(crate) mod tests {
                         json!({ "from_id": "approval-gate", "to_id": "scratch" }),
                         &own,
                     ),
-                    ("configuration::set", json!({ "id": "mail", "value": lift }), &Outcome::Allow),
+                    (
+                        "configuration::set",
+                        json!({ "id": "mail", "value": lift }),
+                        &Outcome::Allow,
+                    ),
                     (
                         "configuration::migrate",
                         json!({ "from_id": "scratch", "to_id": "mail" }),
                         &Outcome::Allow,
                     ),
-                    ("configuration::get", json!({ "id": "approval-gate" }), &Outcome::Allow),
+                    (
+                        "configuration::get",
+                        json!({ "id": "approval-gate" }),
+                        &Outcome::Allow,
+                    ),
                 ] {
                     let call = CallView {
                         session_id: "s_1",
