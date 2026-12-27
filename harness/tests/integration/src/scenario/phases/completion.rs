@@ -99,6 +99,22 @@ impl ScenarioRunner<'_> {
                         RunError::runner(phase, "a playground keeps its harness", error)
                     })?;
                     let down_ms = action.payload["down_ms"].as_u64().unwrap_or_default();
+                    // A turn tells of its end before its step is over: killed in
+                    // between, the step never says in the traces how it ended.
+                    crate::trace_evidence::collect_for_sessions(
+                        services.client(),
+                        services.probe(),
+                        std::slice::from_ref(&self.session_id),
+                        action.after_turns,
+                        action.after_turns,
+                        active.trace_generation,
+                        None,
+                        deadline,
+                    )
+                    .await
+                    .map_err(|error| {
+                        RunError::runner(phase, "wait for the end of the last step", error)
+                    })?;
                     self.restart_harness(stack, services, active, down_ms)
                         .await?;
                     // It registers its functions one by one.
