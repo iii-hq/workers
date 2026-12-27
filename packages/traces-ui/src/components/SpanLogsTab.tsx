@@ -21,6 +21,7 @@ interface SpanLogsTabProps {
 }
 
 export function SpanLogsTab({ span, redact }: SpanLogsTabProps) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const sortedEvents = [...(span.events || [])].sort(
     (a, b) => a.timestamp_unix_nano - b.timestamp_unix_nano,

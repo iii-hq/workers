@@ -29,6 +29,7 @@ import {
 import { TickSlider } from '@/components/ui/TickSlider'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
+import { LiveText } from '@/hooks/use-live-text'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   AUTOCOMPACT_DEFAULT_TOKENS,
@@ -759,7 +760,11 @@ export function AutocompactDialog({
                           )}
                         </span>
                         <span className="w-10 shrink-0 text-right font-mono text-meta text-ink-faint tabular-nums">
-                          {entry.at_ms ? formatRelative(entry.at_ms) : ''}
+                          {entry.at_ms ? (
+                            <LiveText
+                              read={() => formatRelative(entry.at_ms as number)}
+                            />
+                          ) : null}
                         </span>
                       </Pressable>
                     </li>

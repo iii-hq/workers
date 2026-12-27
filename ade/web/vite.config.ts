@@ -67,7 +67,12 @@ export default defineConfig({
   // Relative asset paths so the embedded SPA works behind a reverse
   // proxy that mounts the console at an arbitrary subpath.
   base: './',
-  plugins: [react(), tailwindcss(), workerUiOverrides(), notice()],
+  plugins: [
+    react({ compiler: true }),
+    tailwindcss(),
+    workerUiOverrides(),
+    notice(),
+  ],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

@@ -1,4 +1,3 @@
-import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import {
   Check,
   Copy,
@@ -38,6 +37,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
 import { Prompt } from '@/components/ui/Prompt'
 import { Card, CardBody, CardHeader } from '@/components/ui/Surface'
+import { LiveText } from '@/hooks/use-live-text'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   AskInSideChatContext,
@@ -92,7 +92,7 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { Eyebrow, eyebrowClassName } from '@/components/ui/Eyebrow'
-import { rememberedProvider } from '@/lib/models-catalog'
+import { useRememberedProvider } from '@/lib/models-catalog'
 import { connectionKindOf } from '@/lib/provider-connection'
 import { cn } from '@/lib/utils'
 
@@ -1065,7 +1065,6 @@ function ReplyFooter({
   turnDurationMs: number | null
   changedFiles: ChangedFile[]
 }) {
-  useDateTimeFormat()
   const sideChat = useContext(AskInSideChatContext)
   const sideReplies = useContext(SideChatRepliesContext)
   const fork = sideChat?.fork
@@ -1099,7 +1098,11 @@ function ReplyFooter({
         ) : null}
         <Tooltip>
           <TooltipTrigger
-            render={<span>{formatReplyClock(message.createdAt)}</span>}
+            render={
+              <span>
+                <LiveText read={() => formatReplyClock(message.createdAt)} />
+              </span>
+            }
           />
           <TooltipContent side="top">When the reply landed</TooltipContent>
         </Tooltip>
@@ -1383,7 +1386,7 @@ function ReplyModel({
   model: string
   providerId: string | null
 }) {
-  const provider = providerId ? rememberedProvider(providerId) : undefined
+  const provider = useRememberedProvider(providerId)
   const providerLabel = providerName(providerId, provider?.display_name)
   // A reply records no account: the one in use now may not be the one that
   // answered (the chat or the global account changed since), so a past

@@ -503,6 +503,7 @@ export function HistoryRow({
   onOpen: () => void
   onKeyDown?: (event: KeyboardEvent<HTMLButtonElement>) => void
 }) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const title = conversationTitle(conversation)
   const project = projectName(conversation.cwd)
@@ -772,6 +773,7 @@ export function PreviewPane({
   /** listed: asks the agent again after a failed replay. */
   onRetry?: () => void
 }) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const rows = useMemo(
     () => (preview ? previewRows(preview.messages) : []),
