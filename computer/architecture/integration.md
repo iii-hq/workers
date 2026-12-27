@@ -122,8 +122,9 @@ called.
 `computer::on-acted`. Nor can `computer::frame`, `computer::look` and
 `computer::journal::picture`: they answer with somebody's screen. The same goes
 for `computer::snapshots::*`, with which a console page fetches a person's own
-pictures of their windows; they refuse conversations, as does
-`computer::on-snapshot`, which tells the page that there is a new one.
+pictures of their windows. They refuse conversations, observers and workers that
+call for others. `computer::on-snapshot`, which tells the page that there is a
+new one, refuses conversations.
 
 None takes args; select a session with a filter on `input.session_id`
 (`{ "input.session_id": { "$eq": "c1" } }`). Observe them instead of polling

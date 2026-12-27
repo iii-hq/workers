@@ -840,9 +840,9 @@ jobs:
   # and, on Windows (hosted runners have an interactive desktop, so UI
   # Automation works), the semantic e2e against the AccessKit fixture. Linux:
   # the rust job already lints and tests, so only the e2e runs here, on a
-  # private Xvfb + D-Bus + AT-SPI stack (tests/run-linux-live.sh). macOS e2e
-  # stays manual: TCC grants to cargo-hashed test binaries are not reliable on
-  # hosted runners.
+  # private Xvfb + D-Bus + AT-SPI stack (tests/run-linux-live.sh). On macOS
+  # the SnapShots e2e runs too; the semantic e2e stays manual there: TCC grants
+  # to cargo-hashed test binaries are not reliable on hosted runners.
   # ──────────────────────────────────────────────────────────────
   computer-native:
     name: "computer: native build + semantic e2e (${{ matrix.os }})"
