@@ -429,7 +429,7 @@ interface FunctionCallRowTextProps {
   title?: ObserveRowTitle | null
   functionId: string
   status: FunctionCallStatus
-  /** The second line, and whether it is drawn mono. */
+  /** What follows the title, and whether it is drawn mono. */
   line: string | null
   mono: boolean
   /** A claiming renderer's `rowSummary` title; it wins over the description. */
@@ -446,11 +446,11 @@ interface FunctionCallRowTextProps {
 }
 
 /**
- * The row's title and its optional second line. The title is what the worker
- * says happened (`rowSummary`), else the agent's short description, else the
- * function id. Under a worker's words the description is the second line,
- * and a call that waits for approval says both. The line opens its own height
- * track, so a failure reason can arrive under a title already on screen.
+ * The row's title and what may follow it on the line. The title is what the
+ * worker says happened (`rowSummary`), else the agent's short description, else
+ * the function id. A worker's words are followed by the description, and a call
+ * that waits for approval says both. A failure's reason fades in beside a title
+ * already on screen.
  */
 function FunctionCallRowText({
   description,
@@ -470,8 +470,15 @@ function FunctionCallRowText({
   const worded = !title && functionId !== OBSERVE_FUNCTION_ID && !!summaryTitle
   // The row cuts a long summary title (often a whole command): hover shows it.
   const summaryShown = worded ? summaryTitle : undefined
+  // Why it failed or what it waits for: that is never pushed off the line.
+  const reason =
+    line !== null && (linkFailed || (status !== 'done' && status !== 'running'))
   return (
-    <div className="chat-tool-row__text" id={textId}>
+    <div
+      className="chat-tool-row__text"
+      id={textId}
+      data-reason={reason || undefined}
+    >
       <div className="chat-tool-row__title">
         <span
           className={cn(status === 'running' && 'function-call-shimmer')}
@@ -828,7 +835,7 @@ export function FunctionCallCard({
         : (unloaded ? !message.resultEntryId : message.output === undefined)
           ? 'unanswered'
           : 'done'
-  // The line under the title: what the row needs from the reader, or why
+  // What follows the title: what the row needs from the reader, or why
   // it failed. A gate denial reads as a denial, not as a failed execution.
   // A renderer's summary line replaces the error digest, never a denial. One
   // without a line keeps the digest: a failed row always says why.
@@ -867,11 +874,11 @@ export function FunctionCallCard({
     (openLink || 'url' in summary.link.to)
       ? summary.link
       : undefined
-  // The second line lives here, not in the row's text: the toggle that covers
-  // a linked row shows the whole of it on hover.
+  // What follows the title lives here, not in the row's text: the toggle that
+  // covers a linked row shows the whole of it on hover.
   const [linkFailure, setLinkFailure] = useState<string | null>(null)
   const linkError = link ? linkFailure : null
-  // Under a worker's words the agent's description is the second line.
+  // A worker's words are followed by the agent's description.
   const intent =
     message.functionId !== OBSERVE_FUNCTION_ID &&
     summary?.title &&

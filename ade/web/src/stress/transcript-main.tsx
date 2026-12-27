@@ -42,6 +42,8 @@ interface TranscriptDriver {
   setWorking: (working: boolean) => void
   /** Park one call of a batch for approval. */
   holdCall: (id: string) => void
+  /** Let one call of a batch fail, under a title as long as a command. */
+  failCall: (id: string, reason: string) => void
 }
 
 interface SidebarDriver {
@@ -77,6 +79,7 @@ function call(
     input: { command: id },
     output: { ok: true },
     functionCallId: `fc_${id}`,
+    durationMs: 1_200,
     createdAt: 0,
     ...extra,
   }
@@ -240,6 +243,13 @@ function App() {
           pendingApproval: true,
           sessionId: 'stress-session',
           output: undefined,
+        })
+      },
+      failCall(id, reason) {
+        patchCalls((message) => message.id === id, {
+          running: false,
+          description: `call ${id} ${'with a long command '.repeat(12)}`,
+          output: { error: reason },
         })
       },
       holdForApproval(index) {

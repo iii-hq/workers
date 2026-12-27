@@ -21,6 +21,21 @@ describe('offscreenQuestions', () => {
     ).toBe(NO_OFFSCREEN_QUESTIONS)
   })
 
+  it('counts what the card shows in its own list of calls', () => {
+    const card = { top: 180, bottom: 380 }
+    const list = { top: 370, bottom: 650 }
+    expect(
+      offscreenQuestions(['a'], () => ({ ...card, list }), viewport),
+    ).toEqual({ count: 1, target: 'a', direction: 'up' })
+    expect(
+      offscreenQuestions(
+        ['a'],
+        () => ({ ...card, list: { ...list, top: 150 } }),
+        viewport,
+      ),
+    ).toBe(NO_OFFSCREEN_QUESTIONS)
+  })
+
   it('targets the oldest card out of view, above the viewport', () => {
     const spans: Record<string, { top: number; bottom: number }> = {
       old: { top: -900, bottom: -600 },

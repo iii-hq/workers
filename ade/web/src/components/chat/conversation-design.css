@@ -722,7 +722,6 @@
 
 .conversation-transcript [data-message-action="toggle"] {
   border-radius: var(--radius-md);
-  min-height: 32px;
 }
 
 .conversation-transcript .function-call-display-slot {
@@ -969,10 +968,6 @@
 
   .chat-prose :is(p, ul, ol) {
     font-size: 16px;
-  }
-
-  .chat-tool-group__list {
-    padding-inline: 4px;
   }
 }
 
