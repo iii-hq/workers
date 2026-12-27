@@ -37,7 +37,7 @@ const project = (id: string, name: string, folder: string): ChatProject => ({
 const projects = [
   project('acme', 'acme-web', '/home/u/work/acme'),
   project('mobile', 'Mobile', '/home/u/work/phone'),
-  project('cafe', 'Café', '/home/u/work/coffee'),
+  project('cafe', 'Müller Café', '/home/u/work/coffee'),
 ]
 const chats = [
   chat('a1', { projectId: 'acme', updatedAt: 9 }),
@@ -162,6 +162,14 @@ afterEach(async () => {
 
 /** What a browser gives with a dragged chat: no files. */
 const DATA = { types: [], setData: () => {} }
+/** One event of a drag, with the time the list takes to show it. */
+const send = (type: string, el: Element | null) =>
+  act(async () => {
+    const event = new Event(type, { bubbles: true, cancelable: true })
+    el?.dispatchEvent(Object.assign(event, { dataTransfer: DATA }))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+const marked = () => document.querySelector('[data-drop-here]')
 
 describe('a chat dragged to another project', () => {
   it('goes there from its heading or a chat in it, and comes back', async () => {
@@ -186,19 +194,12 @@ describe('a chat dragged to another project', () => {
   it('says over which project it is, and only there', async () => {
     render()
     const heading = header('mobile')?.closest('[data-flip-key]')
-    const send = (type: string, el: Element | null) =>
-      act(async () => {
-        const event = new Event(type, { bubbles: true, cancelable: true })
-        Object.assign(event, { dataTransfer: DATA })
-        el?.dispatchEvent(event)
-        await new Promise((resolve) => setTimeout(resolve, 20))
-      })
     await send('dragstart', row('a1'))
-    expect(document.querySelector('[data-drop-here]')).toBeNull()
+    expect(marked()).toBeNull()
     await send('dragover', header('mobile'))
     expect(heading?.hasAttribute('data-drop-here')).toBe(true)
     await send('dragover', header('acme'))
-    expect(document.querySelector('[data-drop-here]')).toBeNull()
+    expect(marked()).toBeNull()
     await send('dragend', row('a1'))
     expect(engine.calls).toEqual([])
   })
@@ -300,29 +301,16 @@ describe('a chat dragged to another project', () => {
 
   it('is forgotten with the next press when nobody heard its end', async () => {
     render()
-    await act(async () => {
-      for (const [type, el] of [
-        ['dragstart', row('a1')],
-        ['dragover', header('mobile')],
-      ] as const) {
-        const event = new Event(type, { bubbles: true, cancelable: true })
-        Object.assign(event, { dataTransfer: DATA })
-        el?.dispatchEvent(event)
-        await new Promise((resolve) => setTimeout(resolve, 20))
-      }
-    })
+    await send('dragstart', row('a1'))
+    await send('dragover', header('mobile'))
+    expect(marked()).not.toBeNull()
     await act(async () => {
       header('mobile')?.dispatchEvent(
         new Event('pointerdown', { bubbles: true }),
       )
     })
-    expect(document.querySelector('[data-drop-here]')).toBeNull()
-    await act(async () => {
-      const event = new Event('drop', { bubbles: true, cancelable: true })
-      header('mobile')?.dispatchEvent(
-        Object.assign(event, { dataTransfer: DATA }),
-      )
-    })
+    expect(marked()).toBeNull()
+    await send('drop', header('mobile'))
     expect(engine.calls).toEqual([])
   })
 
@@ -338,7 +326,7 @@ describe('a chat dragged to another project', () => {
     )
     await undo()
     expect(where('a1')).toBe('cafe')
-    expect(failure).toBe('“a1” stays as it is: it is in “Café” by now.')
+    expect(failure).toBe('“a1” stays as it is: it is in “Müller Café” by now.')
   })
 })
 
@@ -348,7 +336,7 @@ describe('"Move to project…" in a chat’s menu', () => {
     await ask('a1')
     expect(offered().map((text) => text.split(' ')[0])).toEqual([
       'Mobile',
-      'Café',
+      'Müller Café',
       'No',
     ])
     await choose('Mobile')
@@ -360,7 +348,7 @@ describe('"Move to project…" in a chat’s menu', () => {
   it('finds a project by its name without the accent, and by a folder', async () => {
     render()
     await ask('a1')
-    await write(search(), 'cafe')
+    await write(search(), 'muller')
     expect(offered()).toHaveLength(1)
     expect(offered()[0]).toContain('Café')
     // It shows the folder that was found.
