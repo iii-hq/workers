@@ -1210,6 +1210,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             inherits_prompt,
             budget_ledger: None,
             voice: None,
+            spoken: false,
             hold_on_restart: false,
         };
         seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d, false)
@@ -1252,6 +1253,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         inherits_prompt: true,
         budget_ledger: None,
         voice: None,
+        spoken: false,
         hold_on_restart: false,
     };
     seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d, false)
@@ -3357,6 +3359,7 @@ async fn deliver_on_ledger(
             inherits_prompt: false,
             budget_ledger: Some(id),
             voice: None,
+            spoken: false,
             hold_on_restart: false,
         },
     )
@@ -5783,6 +5786,7 @@ mod sent_again_after_a_crash {
                 inherits_prompt: true,
                 budget_ledger: None,
                 voice: None,
+                spoken: false,
                 hold_on_restart: false,
             };
             let (outcome, _) = deliver(&stack.deps, &cfg, "s", options, copy)

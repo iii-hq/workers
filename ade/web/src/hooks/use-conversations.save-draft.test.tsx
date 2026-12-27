@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { uploadAttachments } from '@/lib/attachments/store'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchTranscriptTail,
@@ -20,6 +21,10 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   getSession: vi.fn(),
   fetchTranscriptTail: vi.fn(),
   setSessionDraft: vi.fn(),
+}))
+vi.mock('@/lib/attachments/store', async (original) => ({
+  ...(await original<typeof import('@/lib/attachments/store')>()),
+  uploadAttachments: vi.fn(),
 }))
 vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: () => () => {},
@@ -133,6 +138,65 @@ it('a save whose answer was lost counts as not known', async () => {
     await api.saveDraftNow('s-1')
   })
   expect(setSessionDraft).toHaveBeenLastCalledWith('s-1', 'And the pears', [])
+})
+
+const picture = () => ({
+  id: 'chip',
+  name: 'gate.png',
+  size: 3,
+  type: 'image/png',
+  file: new File(['png'], 'gate.png', { type: 'image/png' }),
+})
+
+it('a file still on its way is waited for, and the text is saved before it', async () => {
+  let stored = () => {}
+  vi.mocked(uploadAttachments).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        stored = () =>
+          resolve({
+            uploaded: [{ attachmentId: 'att-1' }],
+            failures: [],
+          } as never)
+      }),
+  )
+  await act(async () => {
+    api.setDraftText('s-1', 'And the pears')
+    api.setDraftAttachments('s-1', [picture()], { reason: 'attach' } as never)
+    const saved = api.saveDraftNow('s-1')
+    await vi.waitFor(() =>
+      expect(setSessionDraft).toHaveBeenLastCalledWith(
+        's-1',
+        'And the pears',
+        [],
+      ),
+    )
+    stored()
+    expect(await saved).toBe(true)
+  })
+  expect(setSessionDraft).toHaveBeenLastCalledWith('s-1', 'And the pears', [
+    'att-1',
+  ])
+})
+
+it('a file that could not be stored is not said to be saved, and goes again', async () => {
+  vi.mocked(uploadAttachments).mockResolvedValue({
+    uploaded: [],
+    failures: [],
+  } as never)
+  await act(async () => {
+    api.setDraftText('s-1', 'And the pears')
+    api.setDraftAttachments('s-1', [picture()], { reason: 'attach' } as never)
+    expect(await api.saveDraftNow('s-1')).toBe(false)
+    vi.mocked(uploadAttachments).mockResolvedValue({
+      uploaded: [{ attachmentId: 'att-2' }],
+      failures: [],
+    } as never)
+    expect(await api.saveDraftNow('s-1')).toBe(true)
+  })
+  expect(setSessionDraft).toHaveBeenLastCalledWith('s-1', 'And the pears', [
+    'att-2',
+  ])
 })
 
 it('what the draft is about to become does not come back as the draft', async () => {

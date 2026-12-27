@@ -2,7 +2,7 @@
 //! restart is `hold_at_boot` on the stored queue: that is all a new process
 //! has of it.
 use super::*;
-use crate::held_queue::{ResumeQueuedRequest, hold_at_boot, hold_session, resume};
+use crate::held_queue::{ResumeQueuedRequest, hold_at_boot, hold_session, release, resume};
 use crate::state::{QueuedMessage, list_queued};
 
 /// The person writes in a client that shows held messages.
@@ -179,20 +179,125 @@ async fn a_message_written_without_an_answer_from_the_store_gets_its_turn() {
 // next start must find that one is owed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_is_promised_before_anything_is_written() {
+    for writes in [false, true] {
+        let stack = restarted(TurnStatus::Completed).await;
+        let promised = Arc::new(Mutex::new(None));
+        let seen = promised.clone();
+        let look: Meanwhile = Box::new(move |data| {
+            *seen.lock().unwrap() = Some(data.get(crate::state::TURN_SCOPE, "s"));
+        });
+        stack.data.lock().unwrap().meanwhile = Some(("session::append", look));
+
+        if writes {
+            write(&stack, "third", "k3").await;
+        } else {
+            resumed(&stack).await.unwrap();
+        }
+
+        let record = promised.lock().unwrap().take().unwrap();
+        assert_eq!(record["turn_id"], "t-s", "{writes}");
+        assert_eq!(record["status"], "completed", "{writes}");
+        assert_eq!(record["continues"], true, "{writes}");
+        let next = turn(&stack).await;
+        assert_ne!(next.turn_id, "t-s", "{writes}");
+        assert!(!next.continues, "{writes}");
+    }
+}
+
+// Prevents: a promised turn that comes although nothing was written for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_whose_held_ones_cannot_be_written_promises_nothing() {
     let stack = restarted(TurnStatus::Completed).await;
-    let promised = Arc::new(Mutex::new(None));
-    let seen = promised.clone();
-    let look: Meanwhile = Box::new(move |data| {
-        *seen.lock().unwrap() = Some(data.get(crate::state::TURN_SCOPE, "s"));
+    stack.data.lock().unwrap().fail_appends = 1;
+    let mut req = request("s", "third", Some("k3"), None);
+    req.options.as_mut().unwrap().hold_on_restart = true;
+
+    assert!(handle_call(&stack.deps, req).await.is_err());
+
+    assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
+    let last = turn(&stack).await;
+    assert_eq!((&*last.turn_id, last.continues), ("t-s", false));
+}
+
+// Prevents: a message whose turn was stopped, sent again because nobody confirmed it, being
+// taken for answered because others were held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_message_sent_again_gets_its_turn_with_the_held_ones() {
+    use crate::types::turn::IdemRecord;
+    let stack = restarted(TurnStatus::Cancelled).await;
+    let text = AgentMessage::user_text("stopped");
+    let mut stopped = turn(&stack).await;
+    stopped.stopped_at = Some(stack.deps.cancels.tick(None));
+    stopped.sends = vec![IdemRecord::of("s", "t-s", "e_idem_k0", &text, true)];
+    crate::state::put_turn(&stack.deps.iii, &stopped, 1000)
+        .await
+        .unwrap();
+
+    let again = write(&stack, "stopped", "k0").await;
+
+    assert_ne!(again.deduplicated, Some(true));
+    assert_ne!(turn(&stack).await.turn_id, "t-s");
+    assert!(held(&stack).await.is_empty());
+}
+
+// Prevents: a message edited just as it is released staying behind, and the one after it
+// going first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_edited_during_the_release_keeps_its_place() {
+    let stack = restarted(TurnStatus::Running).await;
+    let edited: Meanwhile = Box::new(|data| {
+        let rows = data.state.iter_mut();
+        let mut rows = rows.filter(|((scope, _), _)| scope == crate::state::QUEUE_SCOPE);
+        let first = rows.find(|(_, row)| row["entry_id"] == "e_idem_k1");
+        first.unwrap().1["message"] = json!(AgentMessage::user_text("edited"));
     });
-    stack.data.lock().unwrap().meanwhile = Some(("session::append", look));
+    // The first row is read once more before it is written.
+    stack.data.lock().unwrap().meanwhile = Some(("state::get", edited));
+    let at = stack.deps.cancels.tick(None);
 
-    resumed(&stack).await.unwrap();
+    let released = release(&stack.deps, "s", at).await.unwrap();
 
-    let record = promised.lock().unwrap().take().unwrap();
-    assert_eq!(record["turn_id"], "t-s");
-    assert_eq!(record["status"], "completed");
-    assert_eq!(record["continues"], true);
+    let ids: Vec<_> = released.iter().map(|row| &*row.entry_id).collect();
+    assert_eq!(ids, ["e_idem_k1", "e_idem_k2"]);
+    assert_eq!(json!(released[0].message)["content"][0]["text"], "edited");
+    assert!(held(&stack).await.is_empty());
+}
+
+// Prevents: a Stop that leaves the second of two messages from before a restart that set
+// the clock back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_holds_all_from_before_the_clock_was_set_back() {
+    let stack = waiting().await;
+    let ahead = AgentMessage::now_ms() + 3_600_000;
+    for (at, row) in rows(&stack).await.into_iter().enumerate() {
+        let row = QueuedMessage {
+            written_at: Some(ahead + at as i64),
+            ..row
+        };
+        crate::state::enqueue_message(&stack.deps.iii, &row, 1000)
+            .await
+            .unwrap();
+    }
+
+    let asked_at = stack.deps.cancels.tick(None);
+    hold_session(&stack.deps, "s", asked_at).await.unwrap();
+
+    assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
+}
+
+// Prevents: words said aloud in a chat that is no side chat sending what is paused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn words_said_aloud_leave_them_held() {
+    for after in [TurnStatus::Completed, TurnStatus::Running] {
+        let stack = restarted(after).await;
+        let mut said = request("s", "What about the hedge?", Some("k3"), None);
+        said.options.as_mut().unwrap().voice = Some(Default::default());
+
+        handle_call(&stack.deps, said).await.unwrap();
+
+        let still = held(&stack).await;
+        assert_eq!(still, ["e_idem_k1", "e_idem_k2"], "{after:?}");
+    }
 }
 
 // Prevents: messages stranded when the turn ends just as they are released.
@@ -554,7 +659,7 @@ async fn a_stop_right_after_the_first_message_of_an_idle_chat_queues_nothing() {
 // find, because the message that took them along could not be written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_that_cannot_be_written_leaves_the_held_ones_an_answer() {
-    // With a folder the append runs under the session lock, without one not.
+    // A folder is checked before the held ones are written.
     for folder in [None, Some("/tmp")] {
         let stack = restarted(TurnStatus::Completed).await;
         stack.data.lock().unwrap().fail_append_of = Some("e_idem_k3");
