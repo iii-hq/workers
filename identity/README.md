@@ -32,8 +32,12 @@ iii call identity::member::invite name=ana
 
 ```json
 { "id": "0b9c…", "name": "ana", "invite": "wss://team.example.com#idi_4f1c…",
-  "expires_at": "2027-01-03T10:00:00.000Z" }
+  "expires_at": "2027-01-03T10:00:00.000Z", "existing": false }
 ```
+
+With `existing: true` the name is of somebody who is on the team already, or was:
+whoever uses the invite is that person, on one more machine. Give somebody new a
+name of their own.
 
 Send the invite to Ana as you would a password: it works once, for a week. She
 passes it on her own machine:

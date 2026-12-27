@@ -270,6 +270,10 @@ pub struct Invited {
     /// What the person passes to `identity::join`. It works once, for a week.
     pub invite: String,
     pub expires_at: String,
+    /// The name is of somebody who is on the team, or was: whoever uses the invite is that person, on one more
+    /// machine. For somebody else, take it back (`identity::member::remove` with `id`) and invite another name.
+    #[serde(default)]
+    pub existing: bool,
 }
 
 pub async fn invite(ctx: Arc<Ctx>, input: InviteInput) -> Result<Invited, Error> {
@@ -290,6 +294,7 @@ pub async fn invite(ctx: Arc<Ctx>, input: InviteInput) -> Result<Invited, Error>
             Ok(Invited {
                 invite: format!("{url}#{code}"),
                 id: invite.id,
+                existing: team.member(&invite.name).is_some(),
                 name: invite.name,
                 expires_at: invite.expires_at,
             })

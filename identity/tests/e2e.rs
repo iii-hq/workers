@@ -573,8 +573,23 @@ async fn an_invite_is_not_lost_and_a_removed_member_is_out() {
     assert_eq!(roster["members"][1]["name"], "bruno");
     assert_eq!(roster["members"][1]["active"], false);
 
-    // Back with a new invite, on the machine that still has the old membership.
-    let back = server.invite("bruno", false).await;
+    // Back with a new invite, on the machine that still has the old membership. The answer says whose name it is.
+    let named = async |name: &str| {
+        server
+            .get("identity::member::invite", json!({ "name": name }))
+            .await
+    };
+    assert_eq!(named("davi").await["existing"], false);
+    let back = named("Bruno").await;
+    assert_eq!(back["existing"], true, "removed, and still his name");
+    let back = back["invite"].as_str().unwrap();
+    // Cut short on the way: said at once, and the invite is still good.
+    let cut = &back[..back.len() - 1];
+    let refused = bruno.ask("identity::join", json!({ "invite": cut })).await;
+    let Err(Error::Remote { message, .. }) = refused else {
+        panic!("joined with a part of an invite: {refused:?}");
+    };
+    assert!(message.contains("missing"), "{message}");
     let joined = bruno.get("identity::join", json!({ "invite": back })).await;
     assert_eq!(joined["name"], "bruno");
     let new = bruno.token(&host).await.unwrap();

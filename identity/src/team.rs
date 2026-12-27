@@ -192,6 +192,12 @@ fn secret(prefix: &str) -> String {
     format!("{prefix}{}{}", half(), half())
 }
 
+/// Whether this is a whole code of an invite, open or not.
+pub fn is_code(text: &str) -> bool {
+    text.strip_prefix(CODE_PREFIX)
+        .is_some_and(|random| random.len() == 64 && random.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
@@ -720,6 +726,8 @@ mod tests {
     fn an_invite_works_once_and_for_a_week() {
         let mut team = team();
         let (invite, code) = team.invite("ana", false, "clara", at()).unwrap();
+        assert!(is_code(&code), "{code}");
+        assert!(!is_code(&code[..code.len() - 1]) && !is_code(&code[1..]));
         assert!(team.invite_for(&code, "2027-01-03T09:59:59.000Z").is_some());
         assert!(team.invite_for(&code, "2027-01-03T10:00:00.000Z").is_none());
         assert!(team.join("idi_other", NOW).is_err());

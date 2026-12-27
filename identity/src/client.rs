@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::provider::{self, Token, UNAVAILABLE, coded};
-use crate::team::{CODE_PREFIX, INVITE};
+use crate::team::{CODE_PREFIX, INVITE, is_code};
 
 /// This machine is not on that team, or not any more.
 pub const NOT_JOINED: &str = "NOT_JOINED";
@@ -68,6 +68,10 @@ pub fn parse_invite(invite: &str) -> Result<(&str, &str), String> {
         .ok_or("this is not an invite to a team; paste all of it, from ws to the end")?;
     let url = url.trim_end_matches('/');
     check_url(url)?;
+    // The server could only say that it does not know the code, and a door in front of it not even that.
+    if !is_code(code) {
+        return Err("part of this invite is missing; copy all of it and paste it again".into());
+    }
     Ok((url, code))
 }
 
@@ -375,12 +379,23 @@ mod tests {
 
     #[test]
     fn an_invite_is_an_address_and_a_code() {
+        let code = format!("idi_{}", "1f".repeat(32));
         assert_eq!(
-            parse_invite(" wss://team.example.com/#idi_1f \n"),
-            Ok(("wss://team.example.com", "idi_1f"))
+            parse_invite(&format!(" wss://team.example.com/#{code} \n")),
+            Ok(("wss://team.example.com", code.as_str()))
         );
-        for other in ["", "wss://h", "idi_1f", "wss://h#1f", "https://h#idi_1f"] {
-            assert!(parse_invite(other).is_err(), "{other:?}");
+        for other in [
+            String::new(),
+            "wss://h".into(),
+            code.clone(),
+            format!("wss://h#{}", &code[4..]),
+            format!("https://h#{code}"),
+        ] {
+            assert!(parse_invite(&other).is_err(), "{other:?}");
+        }
+        for cut in ["wss://h#idi_".into(), format!("wss://h#{}", &code[..67])] {
+            let why = parse_invite(&cut).unwrap_err();
+            assert!(why.contains("missing"), "{cut}: {why}");
         }
     }
 
