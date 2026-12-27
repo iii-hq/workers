@@ -53,6 +53,14 @@ pub struct Harness {
     pub words: String,
 }
 
+impl Harness {
+    /// Whether nothing holds it to the four lines, as the screen says. `None`:
+    /// it is only starting, and says nothing of it yet.
+    pub fn unheld(&self) -> Option<bool> {
+        (self.state != "soon").then_some(self.holds == Holds::None)
+    }
+}
+
 /// A harness by its id, for a sentence about one that nobody lists now:
 /// "Claude Code" for `claude-code`, "Gemini" for `acp-gemini`.
 pub fn name_of(id: &str) -> String {

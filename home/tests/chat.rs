@@ -416,6 +416,115 @@ async fn what_stands_in_the_way_is_said_and_nothing_is_chosen_for_the_person() {
     assert_eq!(check(&chats).await, problem("harness_gone", "who"));
 }
 
+/// The list, with a Claude Code of which nobody says yet whether it `holds`.
+fn claude(state: &str, holds: bool) -> Value {
+    let mut list = harnesses(state);
+    list["harnesses"][1]["capabilities"]["limits"] = json!(holds);
+    list
+}
+
+fn word(chat: &Chat) -> Option<bool> {
+    chat.send.options["functions"]
+        .get("unheld")
+        .map(|word| word.as_bool().unwrap())
+}
+
+/// What a harness may do without asking anybody is the person's yes, given on a
+/// screen that said so, and never what this worker reads today.
+#[tokio::test]
+async fn a_harness_that_stops_holding_the_lines_waits_for_the_person_to_choose_it_again() {
+    let (_, engine, chats) = world();
+    let first = chats.set(run_by("claude-code")).await.unwrap();
+    assert_eq!(word(&first), None);
+    engine.told();
+
+    // An older worker was put back.
+    engine.says("harness::harnesses::list", claude("ready", false));
+    let chat = chats.get(checked()).await.unwrap();
+    assert_eq!(word(&chat), None);
+    let problem = chat.problem.unwrap();
+    assert_eq!((&*problem.code, &*problem.way_out), ("not_held", "who"));
+    assert!(problem.message.starts_with("Nothing holds Claude Code"));
+    // Another line, or a call, is no yes to that.
+    let line = chats.set(may(json!({ "act": "never" }))).await.unwrap();
+    assert_eq!(word(&line), None);
+
+    let yes = chats.set(run_by("claude-code")).await.unwrap();
+    assert_eq!(word(&yes), Some(true));
+    assert_eq!(yes.session_id, first.session_id);
+    assert_eq!(check(&chats).await, None);
+    let line = chats.set(may(json!({ "act": "ask" }))).await.unwrap();
+    assert_eq!(word(&line), Some(true));
+    let again = chats.fresh(FreshRequest::default()).await.unwrap();
+    assert_eq!(word(&again), Some(true));
+    let rev = first.rev;
+    let told = [(1, "may"), (2, "who"), (3, "may"), (4, "fresh")];
+    assert_eq!(engine.told(), told.map(|(n, why)| (rev + n, why.into())));
+
+    // It holds them again: the next time that it does not is seen too.
+    engine.says("harness::harnesses::list", claude("ready", true));
+    assert_eq!(word(&get(&chats).await), Some(true), "nobody looked");
+    let held = chats.get(checked()).await.unwrap();
+    assert_eq!((word(&held), held.rev), (None, rev + 5));
+    assert_eq!(engine.told(), [(rev + 5, "who".to_string())]);
+    engine.says("harness::harnesses::list", claude("ready", false));
+    assert_eq!(check(&chats).await.unwrap().0, "not_held");
+
+    // Whoever talks to one that asks nobody is told so.
+    engine.says("voice::talk::start", takes("conversation"));
+    engine.says("harness::side-chat::said", takes("own"));
+    let refused = chats.call(String::new()).await.unwrap_err();
+    assert_eq!(refused.data.unwrap()["problem"]["code"], "not_held");
+    chats.set(run_by("claude-code")).await.unwrap();
+    let call = chats.call(String::new()).await.unwrap();
+    assert!(call.conversation.acts_alone);
+    assert_eq!(call.conversation.send.options["functions"]["unheld"], true);
+
+    // Of iii there is nothing to know.
+    let own = chats.set(run_by("iii")).await.unwrap();
+    assert_eq!((word(&own), check(&chats).await), (None, None));
+}
+
+/// One whose worker is away, or starts, neither holds the lines nor does not.
+#[tokio::test]
+async fn while_nobody_can_say_what_holds_a_harness_nothing_is_kept_or_taken_back() {
+    let mut without = harnesses("ready");
+    without["harnesses"].as_array_mut().unwrap().pop();
+    let away = [
+        (Ok(without), Some("harness_gone")),
+        (Ok(claude("soon", false)), Some("harness_gone")),
+        (Ok(claude("soon", true)), Some("harness_gone")),
+        (Err(Error::Timeout), None),
+        (Err(absent()), Some("harness_gone")),
+    ];
+    for (list, problem) in away {
+        for known in [false, true] {
+            let (_, engine, chats) = world();
+            engine.says("harness::harnesses::list", claude("ready", !known));
+            let before = chats.set(run_by("claude-code")).await.unwrap();
+            let had = known.then_some(true);
+            assert_eq!(word(&before), had);
+            engine.told();
+            let list = match &list {
+                Ok(list) => Ok(list.clone()),
+                Err(Error::Timeout) => Err(Error::Timeout),
+                Err(_) => Err(absent()),
+            };
+            engine.answers("harness::harnesses::list", list);
+            let chat = chats.get(checked()).await.unwrap();
+            assert_eq!(word(&chat), had);
+            assert_eq!(chat.problem.map(|problem| problem.code).as_deref(), problem);
+            let chat = chats.set(run_by("claude-code")).await.unwrap();
+            assert_eq!((word(&chat), chat.rev), (had, before.rev));
+            assert_eq!(engine.told(), []);
+            // Chosen while nobody can say, it has no word.
+            chats.set(run_by("iii")).await.unwrap();
+            let chat = chats.set(run_by("claude-code")).await.unwrap();
+            assert_eq!(word(&chat), None);
+        }
+    }
+}
+
 #[tokio::test]
 async fn the_app_is_handed_the_call_that_keeps_by_itself_true() {
     let (_, engine, chats) = world();

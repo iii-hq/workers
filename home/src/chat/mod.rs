@@ -169,6 +169,11 @@ pub struct Choice {
     pub may: Lines,
     pub talk: Talk,
     pub began_at: u64,
+    /// The person chose `who` while its screen said that nothing holds it to
+    /// the lines. It is their word, never a reading of today: a harness that
+    /// stops holding them gets no message until they choose it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unheld: bool,
     /// Keys of a newer version, kept as they came.
     #[serde(flatten)]
     extra: Map<String, Value>,
@@ -184,6 +189,7 @@ impl Choice {
             may: Lines::default(),
             talk: Talk::default(),
             began_at: now_ms(),
+            unheld: false,
             extra: Map::new(),
         }
     }
@@ -331,7 +337,8 @@ pub enum Gate {
 /// Why the next message would fail, as far as it is known.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Problem {
-    /// `harness_gone`, `sign_in`, `install`, `model_gone` or `no_model`.
+    /// `harness_gone`, `sign_in`, `install`, `not_held`, `model_gone` or
+    /// `no_model`.
     pub code: String,
     pub message: String,
     /// `who`: choose another. `sign_in` and `install`: what the app has for the
@@ -534,8 +541,27 @@ impl Chats {
     }
 
     pub async fn get(&self, request: GetRequest) -> Result<Chat, Refusal> {
-        let choice = self.choice().await?;
-        Ok(self.said(choice, request.check.unwrap_or_default()).await)
+        let mut choice = self.choice().await?;
+        let check = request.check.unwrap_or_default();
+        let harness = choice.who.harness.clone();
+        if check && choice.unheld && self.unheld(&harness).await == Some(false) {
+            // It holds them again. The person's word was for before.
+            let held = self.change(|own| {
+                let mut next = own.clone();
+                next.unheld = false;
+                let still = own.unheld && own.who.harness == harness;
+                Ok(still.then_some((next, Reason::Who)))
+            });
+            choice = held.await.unwrap_or(choice);
+        }
+        Ok(self.said(choice, check).await)
+    }
+
+    /// Whether the screen says of `harness` that nothing holds it to the lines.
+    /// `None`: nobody can say, for its worker is away or starting.
+    async fn unheld(&self, harness: &str) -> Option<bool> {
+        let all = self.harnesses().await.ok()?;
+        all.iter().find(|one| one.id == harness)?.unheld()
     }
 
     pub async fn set(&self, request: SetRequest) -> Result<Chat, Refusal> {
@@ -550,6 +576,10 @@ impl Chats {
                 id("a voice", voice, MAX_ID)?;
             }
         }
+        let unheld = match &who {
+            Some(who) => self.unheld(&who.harness).await,
+            None => None,
+        };
         let may = request.may.unwrap_or_default();
         if may.spend == Some(May::Itself) {
             return Err(bad_choice(
@@ -576,12 +606,16 @@ impl Chats {
                     next.may = lines;
                     reason = Some(Reason::May);
                 }
-                if let Some(who) = who.as_ref().filter(|who| **who != own.who) {
-                    if who.harness != own.who.harness {
+                if let Some(who) = &who {
+                    let same = who.harness == own.who.harness;
+                    if !same {
                         next.begin();
                     }
                     next.who = who.clone();
-                    reason = Some(Reason::Who);
+                    next.unheld = unheld.unwrap_or(same && own.unheld);
+                    if next.who != own.who || next.unheld != own.unheld {
+                        reason = Some(Reason::Who);
+                    }
                 }
                 Ok(reason.map(|reason| (next, reason)))
             })
@@ -667,6 +701,8 @@ impl Chats {
             self.takes(call).await?;
         }
         let choice = self.choice().await?;
+        // One that nothing holds asks by its own rules, or not at all.
+        let acts_alone = choice.may.act == May::Itself || choice.unheld;
         let (chat, all) = tokio::join!(self.said(choice, true), self.harnesses());
         if let Some(problem) = chat.problem {
             let mut refusal = Refusal::new(HARNESS_UNAVAILABLE, problem.message.clone());
@@ -684,7 +720,7 @@ impl Chats {
                 about: TOLD.to_string(),
                 name: "Home".to_string(),
                 harness_name: name.unwrap_or_else(|| harnesses::name_of(&chat.who.harness)),
-                acts_alone: chat.may.act == May::Itself,
+                acts_alone,
             },
             talk: chat.talk,
         })
@@ -749,7 +785,7 @@ impl Chats {
             },
             async {
                 match check {
-                    true => self.wrong(&choice.who).await,
+                    true => self.wrong(&choice).await,
                     false => None,
                 }
             },
@@ -839,7 +875,8 @@ impl Chats {
 
     /// What stands in the way of the next message. Nothing else is chosen by
     /// itself: the person does.
-    async fn wrong(&self, who: &Who) -> Option<Problem> {
+    async fn wrong(&self, choice: &Choice) -> Option<Problem> {
+        let who = &choice.who;
         let list = match self.ask("harness::harnesses::list", json!({}), LIST).await {
             Ok(list) => list,
             Err(error) => return missing(&error).then(no_harness),
@@ -861,6 +898,14 @@ impl Chats {
             "sign_in" => return Some(problem("sign_in", named("needs you to sign in"), "sign_in")),
             "install" => return Some(problem("install", named("is not installed"), "install")),
             _ => return Some(problem("harness_gone", named("cannot start yet"), "who")),
+        }
+        if own.unheld() == Some(true) && !choice.unheld {
+            let message = format!(
+                "Nothing holds {} to what this chat may do: what has to wait for your yes would not wait. \
+                 Update its worker, or choose it again if that is fine with you.",
+                own.name
+            );
+            return Some(problem("not_held", message, "who"));
         }
         let model = who.model.as_ref()?;
         let ask = json!({ "harness": who.harness });
@@ -1019,7 +1064,11 @@ fn send(choice: &Choice, who: &Who) -> Send {
         "system_prompt".into(),
         json!(told::text(&who.harness, &choice.session_id)),
     );
-    options.insert("functions".into(), lines::policy(&choice.may, choice.rev));
+    let mut functions = lines::policy(&choice.may, choice.rev);
+    if choice.unheld {
+        functions["unheld"] = json!(true);
+    }
+    options.insert("functions".into(), functions);
     let mut metadata = json!({
         "home": { "v": 1 },
         // The harness names the chat after its first answer.

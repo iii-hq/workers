@@ -116,7 +116,9 @@ iii.call(CallRequest::new("harness::send", send)).await?;
 
 A function that is in none of them asks, and is refused when `act` is `never`. The harness holds the chat to it, also when
 the chat is opened from Chats; `home::chat::harnesses` says, for each harness, how far that goes: every call of iii's own,
-what Claude Code and Codex call on this engine, and nothing of a harness that asks nobody. With
+what Claude Code and Codex call on this engine, and nothing of a harness that asks nobody. Choosing one of those is the
+person's word that this is fine, and `send` carries it. A harness that held the chat when it was chosen and does not any
+more gets no message: `problem` is then `not_held`, until the person chooses it again. With
 [`approval-gate`](https://github.com/iii-hq/workers/tree/main/approval-gate) on the engine, `gate` is the call by which the
 app tells it, before the chat's first message, that these lines do the asking here.
 

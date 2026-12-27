@@ -158,11 +158,7 @@ fn sentence(telling: &Telling<'_>, record: &Record, deed: &Deed<'_>) -> String {
     ids.sort_unstable();
     ids.dedup();
     let what = || match (ids.len(), deed.ops.as_slice()) {
-        (1, [op, ..]) => {
-            // One that is gone is known by what puts it back.
-            let knows = back(op, "kind").unwrap_or(op);
-            telling.called(text(op, "id"), text(op, "view"), knows)
-        }
+        (1, [op, ..]) => telling.called(text(op, "id"), text(op, "view"), op),
         (count, _) => widgets(count),
     };
     match deed.verb {

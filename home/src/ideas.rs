@@ -100,7 +100,8 @@ mod tests {
         let any = json!({ "key": "queue", "kind": "from", "default": "any" });
         let scope = json!({ "key": "scope", "kind": "from", "default": "" });
         let kinds = [
-            ("queue/live", vec![any]),
+            ("queue/live", vec![any.clone()]),
+            ("queue/wait", vec![any]),
             ("state/live", vec![scope]),
             ("system/machine", vec![]),
             ("system/gpu", vec![]),
@@ -168,6 +169,9 @@ mod tests {
         assert_eq!(texts(nothing), anywhere);
         assert_eq!(texts(json!([])), anywhere);
         // Not twice.
+        let any = |kind| widget(kind, json!({ "queue": "any" }));
+        let queues = texts(json!([any("queue/live"), any("queue/wait")]));
+        assert_eq!(queues[..2], ["Is any queue behind, and why?", ANYWHERE[0]]);
         let chat = texts(json!([widget("chat", json!({}))]));
         assert_eq!(chat[..2], ANYWHERE);
         assert_eq!(chat[2], "Make a view of all that waits for me");

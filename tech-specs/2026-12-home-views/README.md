@@ -2,7 +2,7 @@
 
 Status: built on 2026-12-26 (`home` 0.1.0). The apps' side is in `projects/home-views` of the app repository
 (`iii-hq/app`). Decisions H1 to H39 are below, each with the section it belongs to; Home's own chat is section 10, H42 to
-H46, H50, H59 to H66 and H69. What the harness and the agents' workers do for it is Part 9 of
+H46, H50, H59 to H66, H69 and H76 to H79. What the harness and the agents' workers do for it is Part 9 of
 [`2026-12-chat-harnesses`](../2026-12-chat-harnesses/README.md), which has the numbers in between.
 
 Base: workers `main` at `e87cde3e0`.
@@ -489,6 +489,14 @@ is asked nothing while the chat runs.
   `holds` is `all` (iii), `calls` (what Claude Code and Codex call on this engine; their other commands ask by their own
   rules), `partly` (iii with an older harness: what it does by itself, and it can't ask) or `none`. `knows` is `told` or
   `note`.
+- **H79 One that holds nothing runs the chat only by the person's word.** The harness refuses a message under these lines
+  to a harness that doesn't hold them, unless its policy says `unheld: true` (Part 9, H57). `home::chat::set {who}` keeps
+  that the one chosen was shown as `none`, and `send` has the word for as long as that choice stands: it is never a
+  reading of today, or an older worker put back would be let through by the next `get`. Then `problem` is `not_held`, and
+  so is the message's refusal; choosing the same harness again is the yes, in the same conversation. One that holds them
+  again loses the word at the next `check`, so that the next time is seen too. While its worker is away or starting
+  nobody can say: nothing is kept or taken back, and `problem` is `harness_gone`. A call with such a one says that
+  whoever is near the microphone can ask for things, whatever the lines say.
 
 ### Talking
 
@@ -498,7 +506,8 @@ side chat since this change (`conversation`).
 - **H60** `home::chat::talk` answers what `voice::talk::start` takes: the chat's `send`, `brief` (the text of
   `home::look` at that `device`), `about` (what the brief tells, for the question to the person), the names, and the
   silence and voice chosen. Only the person's apps may ask (H21), and voice starts such a call for the same names; a
-  connection without a name, as an older app's, is a screen for voice, and for Home nobody it knows. It refuses before anybody is asked for a yes that costs money: `HOME_TALK_MISSING`,
+  connection without a name, as an older app's, is a screen for voice, and for Home nobody it knows. It refuses before
+  anybody is asked for a yes that costs money: `HOME_TALK_MISSING`,
   `HOME_TALK_OLD` (read off the request schemas that the engine has: `voice::talk::start` without `conversation`,
   `harness::side-chat::said` without `own` or not there at all; the data names the worker to update), and
   `HOME_HARNESS_UNAVAILABLE` with the `problem` in its data. It starts nothing.
