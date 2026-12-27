@@ -82,7 +82,8 @@ any agent that calls with `iii call`). Read this conversation's iii session id
 once, with `printenv III_SESSION_ID || true`, and write it out as `session_id`
 in every write: `ticket::create`, `update`, `move`, `plan` and `criterion`,
 `comment::create`, `question::record`, `milestone::create` and `update`. Without
-it the board shows nobody at work on your ticket. Don't put the variable in the
+it the board shows nobody at work on your ticket; with it, a conversation that
+iii runs shows, and one iii doesn't know is only linked. Don't put the variable in the
 command: a command with one may ask the person every time. If it printed
 nothing, leave it out. An agent of iii's own leaves it out too: its turn says it.
 
@@ -104,7 +105,7 @@ kanban::ticket::criterion { "id": "KAN-7", "criterion": "Two keys can be active 
 - **Mark one when you have seen it hold**, right then, not all of them at the
   end. `proof` says how you know, in a few words, and may carry a link:
   `{ "text": "Screenshot at 390 px", "link": "iii://storage/…" }`. An agent that
-  gives none is refused.
+  gives none is refused, and so is a call that doesn't say who makes it.
 - **Take it back** with `"met": false` when it stops holding, and when you
   review it and it doesn't hold.
 - `criteria` on `kanban::ticket::update` replaces the whole list. The ones with

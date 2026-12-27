@@ -36,7 +36,8 @@ the comment observer's args key on, so a typo silently breaks the loop.
 
 If you run outside iii (Claude Code, Codex: you call with `iii call`), read this conversation's
 iii session id once with `printenv III_SESSION_ID || true` and write it out as `session_id` in
-every `kanban::` write below, the claim first: it is how the board shows that you are at work.
+every `kanban::` write below, the claim first: it is how the board shows that you are at work
+(when iii runs this conversation; one iii doesn't know is only linked).
 
 1. **Check the parent.** If the ticket has a `parent` whose `status` is the `done_status`
    column, the feature it belongs to already closed: do not claim. Comment on **your own ticket** saying the parent is done and that you stopped, and

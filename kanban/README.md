@@ -167,8 +167,9 @@ command, which says nothing of its turn: it gives its conversation in
 it: `kanban::ticket::create`, `update`, `move`, `criterion` and `plan`,
 `kanban::comment::create`, `kanban::question::record`,
 `kanban::milestone::create` and `update`. The session of the turn wins when
-both are there. An id the harness doesn't know is kept as a link, and never
-shows as working:
+both are there. A conversation that iii runs (Claude Code or Codex in the Chat)
+shows as working on the ticket while its turn runs. One that iii doesn't know
+(an agent in a terminal of its own) is only linked, and never shows as working:
 
 ```bash
 iii call kanban::ticket::plan --json '{"id":"KAN-64","doing":"Reading the header","actor":"frontend-engineer","session_id":"<what printenv III_SESSION_ID prints>"}'
@@ -274,6 +275,10 @@ and the ticket page.
 
 A write goes to a file beside the old one, is put on the disk, and then takes
 its place: a crash or a power cut leaves the old file or the new one, whole.
+Where the system can put a folder on the disk (Linux, macOS), a write that was
+answered is there to stay; elsewhere (Windows, some network disks) a power cut
+right after it may bring the old file back. A write that fails leaves the old
+file and nothing beside it.
 Fields a newer worker added are kept, and an edit by hand is seen at the next
 read.
 
@@ -445,7 +450,8 @@ iii call kanban::milestone::list project="Webhooks v2" zone=America/Sao_Paulo
 **Criteria** are what done means, one line each, on the ticket itself
 (`criteria` on create and update, up to 50). `kanban::ticket::criterion` marks
 one met with its proof, a few words and an optional link, by its id or its
-words:
+words. Only a person's tick goes without a proof: `"actor": "user"`, in a call
+that names no session:
 
 ```bash
 iii call kanban::ticket::criterion --json '{"id":"KAN-62","criterion":"Two keys can be active at once","met":true,"proof":"7 tests","actor":"backend-engineer"}'
