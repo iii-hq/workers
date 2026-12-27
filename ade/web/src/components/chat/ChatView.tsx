@@ -165,6 +165,7 @@ import {
   limitDismissed,
 } from '@/lib/limit-card'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
+import { createModelTroubles } from '@/lib/model-trouble'
 import {
   type ProviderListEntry,
   preferredStartingModel,
@@ -1158,6 +1159,24 @@ export function ChatView({
     setStopRequested(false)
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
+  // What went wrong around the model is one row per spell, only in the list.
+  const [withTroubles] = useState(createModelTroubles)
+  const listedMessages = useMemo(
+    () =>
+      withTroubles(shownMessages, {
+        // Also in the moment after Stop, until the harness has stopped.
+        working: isStreaming || serverWorking,
+        carriesOnAt: null,
+        scheduled: conversation.kind === 'automation',
+      }),
+    [
+      withTroubles,
+      shownMessages,
+      isStreaming,
+      serverWorking,
+      conversation.kind,
+    ],
+  )
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
@@ -5050,7 +5069,7 @@ export function ChatView({
                     <ReplyHarnessContext.Provider value={replyHarness}>
                       <BackgroundStoreContext.Provider value={backgroundStore}>
                         <MessageList
-                          messages={shownMessages}
+                          messages={listedMessages}
                           header={
                             side && shownMessages.length === 0
                               ? side.empty
