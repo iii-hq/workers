@@ -3,13 +3,14 @@ import { expect, type Page, test } from '@playwright/test'
 /**
  * Copying a marked part of a chat, with the browser's own mouse and keys: how
  * far a mark reaches and how many ranges it has differs from browser to
- * browser, and jsdom has neither. Run it in all three:
- * `pnpm test:stress transcript-marks --browser=all`.
+ * browser, and jsdom has neither. `pnpm test:marks` runs it in all three.
  */
 
 const LIST = '[data-message-list]'
 
 const open = async (page: Page, ...replies: string[]) => {
+  // A page that never comes up says why.
+  page.on('pageerror', (error) => console.error(`the page: ${error}`))
   const query = new URLSearchParams(replies.map((text) => ['say', text]))
   await page.goto(`/transcript-stress.html?${query}`)
   await expect(page.locator(`${LIST} [data-markdown]`)).toHaveCount(

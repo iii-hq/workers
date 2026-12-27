@@ -42,9 +42,11 @@ It proves in a real layout what jsdom cannot: the mounted rows stay bounded whil
 a session grows, and scrolling, history landing and jumps keep the reader's
 place. The same page with `?sidebar=300` does the same for `ConversationSidebar`.
 It asserts behaviour, not timings, so it has no budgets.
-`transcript-marks.spec.ts` copies marked parts of replies (`?say=`) with the mouse
-and the keyboard. Browsers mark differently, so run it in all of them:
-`pnpm test:stress transcript-marks --browser=all`.
+
+`pnpm test:marks` runs `transcript-marks.spec.ts`: it copies marked parts of
+replies (`?say=`) with the mouse and the keyboard. Browsers mark differently, so
+it runs in Chromium, Firefox and WebKit, against a production build of the page
+(`pnpm exec playwright install chromium firefox webkit` once before).
 
 ## Cold start
 
