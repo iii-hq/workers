@@ -5035,6 +5035,15 @@ export function useConversations(
       if (hasUnstoredDraftAttachments(left))
         throw new Error('a file was not stored')
     }
+    // The browser's own copy goes after this: the draft has to name them.
+    const ids = draftAttachmentIds(draftAttachmentsRef.current.get(id) ?? files)
+    if (ids.length === 0) return
+    queueDraftSave(id, { attachmentIds: ids })
+    flushDraft()
+    await draftSaveChainRef.current.get(id)
+    const saved = lastSavedDraftRef.current.get(id)?.attachmentIds
+    if (!ids.every((one) => saved?.includes(one)))
+      throw new Error('the draft does not name its files')
   }
 
   const getDraftText = useCallback((id: string): string | undefined => {

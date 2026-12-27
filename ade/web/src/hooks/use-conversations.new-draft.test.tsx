@@ -12,6 +12,7 @@ import {
   getSession,
   listSessions,
   patchSessionMeta,
+  putAttachment,
   setSessionDraft,
   setSessionMeta,
 } from '@/lib/sessions/api'
@@ -35,6 +36,7 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   ensureSession: vi.fn(),
   patchSessionMeta: vi.fn(),
   setSessionDraft: vi.fn(),
+  putAttachment: vi.fn(),
   setSessionMeta: vi.fn(),
 }))
 vi.mock('@/lib/sessions/events', () => ({
@@ -122,6 +124,9 @@ beforeEach(() => {
   } as never)
   vi.mocked(subscribeSessionDirectory).mockImplementation(() => () => {})
   vi.mocked(listSessions).mockResolvedValue([])
+  vi.mocked(putAttachment).mockImplementation(
+    async ({ name }) => ({ block: { attachment_id: `at-${name}` } }) as never,
+  )
   vi.mocked(fetchTranscriptTail).mockResolvedValue({
     items: [],
     hasMore: false,
@@ -751,9 +756,30 @@ describe('unsent chats', () => {
     expect(record(id)?.files).toMatchObject([{ id: 'not-yet' }])
     await settle()
     expect(api.getDraftAttachments(id)).toMatchObject([
-      { attachmentId: 'at-1' },
-      { id: 'not-yet' },
+      { id: 'stored', attachmentId: 'at-1' },
+      { id: 'not-yet', attachmentId: 'at-not-yet.txt' },
     ])
+    // Stored once, and named in the draft before the browser lets go of it.
+    expect(putAttachment).toHaveBeenCalledTimes(1)
+    const [, text, ids] = vi.mocked(setSessionDraft).mock.lastCall ?? []
+    expect([text, ids]).toEqual(['my words!', ['at-1', 'at-not-yet.txt']])
+    expect(record(id)).toBeNull()
+    expect(files.has(id)).toBe(false)
+  })
+
+  it('lets go of nothing while the draft does not name its files', async () => {
+    const chip = chipOf('unnamed')
+    const { file, ...named } = chip
+    files.set('console-listed', new Map([[chip.id, file]]))
+    const id = await listed({ files: [named] })
+    vi.mocked(setSessionDraft).mockImplementation(async (_id, _text, ids) => {
+      if (ids?.length) throw new Error('away')
+      return undefined as never
+    })
+    await settle()
+    expect(putAttachment).toHaveBeenCalledTimes(1)
+    expect(record(id)).toMatchObject({ files: [{ id: 'unnamed' }] })
+    expect(files.get(id)?.size).toBe(1)
   })
 
   it('keeps record and files while the browser cannot read them', async () => {

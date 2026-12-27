@@ -54,21 +54,23 @@ const SETTLE_MS = 1_500
 /** A draft the session would not take is offered to it again after this. */
 const HAND_AGAIN_MS = 30_000
 
-/** The files `named` has and `there` doesn't. A stored copy has another id. */
-function onlyIn(named: Attachment[], there: readonly Attachment[]) {
-  const left = [...there]
-  return named.filter((file) => {
+/** The chips of this tab with the copies the session has of them, after what
+ *  only the session has. A stored copy goes by another id. */
+function withStored(chips: Attachment[], stored: readonly Attachment[]) {
+  const left = [...stored]
+  const known = chips.map((chip) => {
     const at = left.findIndex(
       (a) =>
-        a.id === file.id ||
-        (a.attachmentId !== undefined &&
-          (file.attachmentId
-            ? a.attachmentId === file.attachmentId
-            : a.name === file.name && a.size === file.size)),
+        a.id === chip.id ||
+        (chip.attachmentId
+          ? a.attachmentId === chip.attachmentId
+          : a.name === chip.name && a.size === chip.size),
     )
-    if (at >= 0) left.splice(at, 1)
-    return at < 0
+    if (at < 0) return chip
+    const [{ attachmentId }] = left.splice(at, 1)
+    return { ...chip, attachmentId }
   })
+  return [...left, ...known]
 }
 
 const notReadBack = (names: readonly string[]) =>
@@ -128,6 +130,8 @@ export function useUnsentChats({
   const sentHere = useRef(new Set<string>())
   /** Chats with a session typed in here since another tab changed the record. */
   const typedOn = useRef(new Set<string>())
+  /** Chats whose session's files were taken up here once. */
+  const joined = useRef(new Set<string>())
 
   const isWritten = useCallback(
     (c: Conversation) =>
@@ -142,6 +146,7 @@ export function useUnsentChats({
       sending.current.delete(id)
       sentHere.current.delete(id)
       typedOn.current.delete(id)
+      joined.current.delete(id)
       keptFrom.delete(id)
       filesOf.current.delete(id)
       forgetUnsentChat(id)
@@ -232,9 +237,13 @@ export function useUnsentChats({
       // over what another tab wrote meanwhile.
       if (lost.length === 0) filesOf.current.set(id, files)
       // Without its bytes it would go out as nothing at all.
-      if (lost.length > 0) notice(id, notReadBack(lost.map((a) => a.name)))
+      if (lost.length > 0) {
+        notice(id, notReadBack(lost.map((a) => a.name)))
+        // An open composer lets go of the chip, too.
+        replaceLiveDraft(id, draftTextsRef.current.get(id))
+      }
     },
-    [conversationsRef, draftAttachmentsRef, patchFiles, notice],
+    [conversationsRef, draftAttachmentsRef, draftTextsRef, patchFiles, notice],
   )
 
   /** Bring the file store and the record in line with a chat's chips. */
@@ -278,9 +287,15 @@ export function useUnsentChats({
       if (!record) return
       if (!record.placedDraft && draftTextsRef.current.get(c.id) === undefined)
         draftTextsRef.current.set(c.id, record.text)
-      if (draftAttachmentsRef.current.get(c.id)) return
-      const theirs = c.draftAttachments ?? []
-      const files = [...theirs, ...onlyIn(record.files ?? [], theirs)]
+      if (joined.current.has(c.id)) return
+      joined.current.add(c.id)
+      const live = draftAttachmentsRef.current.get(c.id)
+      // An empty list is one that was sent or cleared.
+      if (live?.length === 0) return
+      const files = withStored(
+        live ?? record.files ?? [],
+        c.draftAttachments?.filter((a) => a.attachmentId) ?? [],
+      )
       if (files.length === 0) return
       draftAttachmentsRef.current.set(c.id, files)
       patchFiles(c.id, (now) => now)
@@ -336,7 +351,7 @@ export function useUnsentChats({
         draftAttachmentsRef.current.set(id, files)
         if (files.length > 0 || mine.length > 0) patchFiles(id, () => files)
         // A composer that shows them already keeps its caret.
-        if (typed) publishLiveDraft(id, now)
+        if (typed && gone.length === 0) publishLiveDraft(id, now)
         else replaceLiveDraft(id, now)
         if (now.trim() || files.length > 0) await handToSession(id, now, files)
         letGo(id)
