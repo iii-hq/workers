@@ -91,6 +91,8 @@ function worker(routes: RouteSummary[]) {
     hangs: null as string | null,
     /** When set, the routes are answered only once it resolves. */
     slow: null as Promise<void> | null,
+    /** Why the routes cannot be read. */
+    unread: null as string | null,
     refuses: null as string | null,
     /** What a change that is accepted does. */
     saved: () => {},
@@ -98,6 +100,7 @@ function worker(routes: RouteSummary[]) {
   const call = vi.fn(async (id: string, payload?: Record<string, unknown>) => {
     if (id === 'tailscale::egress::routes::list') {
       await now.slow
+      if (now.unread) throw new Error(now.unread)
       return { routes: structuredClone(now.routes) }
     }
     if (id === 'tailscale::egress::exit-nodes::list') {
@@ -275,7 +278,11 @@ describe('opening the page at a route', () => {
     const [focus, shown] = useRouteFocus(request, open)
     return <EgressRoutes host={host} focus={focus} onShown={shown} />
   }
-  const request = (id: number): PanelContextEvent => ({ id, pageId: 'tailscale', context: { section: 'egress-routes', route: 'office' } })
+  const request = (id: number, route = 'office'): PanelContextEvent => ({
+    id,
+    pageId: 'tailscale',
+    context: { section: 'egress-routes', route },
+  })
 
   it('brings the route into view once for each request', async () => {
     const { host, changed } = worker([route('home'), route('office')])
@@ -296,28 +303,79 @@ describe('opening the page at a route', () => {
     expect(scrolled).toHaveBeenCalledTimes(2)
   })
 
-  it('waits for a route that the read under way brings, and for no other', async () => {
-    const { host, now, changed } = worker([route('home')])
+  /** The page with nothing asked for yet, and a way to ask for the route `office`. */
+  const opened = async (routes: RouteSummary[]) => {
+    const { host, now, changed } = worker(routes)
     const open = () => {}
-    await render(<Page host={host} request={{ id: 10, pageId: 'tailscale', context: null }} open={open} />)
+    const ask = (request: PanelContextEvent) => render(<Page host={host} request={request} open={open} />)
+    await ask({ id: 10, pageId: 'tailscale', context: null })
+    return { now, changed, ask }
+  }
+  const none = 'There is no egress route named office'
+
+  it('waits for a route that the read under way brings', async () => {
+    const { now, changed, ask } = await opened([route('home')])
     let answer = () => {}
     now.slow = new Promise((done) => {
       answer = done
     })
     now.routes = [route('home'), route('office')]
     await changed()
-    await render(<Page host={host} request={request(11)} open={open} />)
+    await ask(request(11))
     expect(scrolled).not.toHaveBeenCalled()
+    expect(page.textContent).not.toContain(none)
     await settled(answer)
     expect(scrolled).toHaveBeenCalledTimes(1)
     expect(document.activeElement).toBe(card('office'))
+  })
 
-    // A route that is not there when the read is over is not waited for.
-    now.routes = [route('home')]
+  it('finds a route that was added without the page hearing of it yet', async () => {
+    const { now, ask } = await opened([route('home')])
+    now.routes = [route('home'), route('office')]
+    await ask(request(12))
+    expect(document.activeElement).toBe(card('office'))
+    expect(page.textContent).not.toContain(none)
+  })
+
+  it('says that there is no such route, until there is one', async () => {
+    const { now, changed, ask } = await opened([route('home')])
+    await ask(request(13))
+    expect(page.textContent).toContain(none)
+
+    now.unread = 'timed out'
     await changed()
-    await render(<Page host={host} request={request(12)} open={open} />)
+    expect(page.textContent).toContain('The egress routes could not be read: timed out')
+    expect(page.textContent).not.toContain(none)
+
+    now.unread = null
     now.routes = [route('home'), route('office')]
     await changed()
-    expect(scrolled).toHaveBeenCalledTimes(1)
+    expect(page.textContent).not.toContain(none)
+    now.routes = [route('home')]
+    await changed()
+    expect(page.textContent).not.toContain(none)
+    expect(scrolled).not.toHaveBeenCalled()
+  })
+
+  it('says so for the route asked for last, also when the one before is there by now', async () => {
+    const { now, ask } = await opened([route('home')])
+    await ask(request(15))
+    expect(page.textContent).toContain(none)
+    now.routes = [route('home'), route('office')]
+    await ask(request(16, 'cabin'))
+    expect(page.textContent).toContain('There is no egress route named cabin')
+    expect(page.textContent).not.toContain(none)
+  })
+
+  it('keeps a request while the routes cannot be read', async () => {
+    const { now, changed, ask } = await opened([route('home')])
+    now.unread = 'timed out'
+    await changed()
+    await ask(request(14))
+    expect(page.textContent).not.toContain(none)
+    now.unread = null
+    now.routes = [route('home'), route('office')]
+    await changed()
+    expect(document.activeElement).toBe(card('office'))
   })
 })

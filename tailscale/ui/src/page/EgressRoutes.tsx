@@ -181,17 +181,34 @@ export function EgressRoutes({ host, focus, onShown }: { host: Host; focus: Rout
     handlerId: 'iii::tailscale-ui::egress-routes',
   })
   const section = useRef<HTMLDivElement>(null)
+  /** The route last asked for, when there was none of that name. */
+  const [missing, setMissing] = useState<string | null>(null)
+  /** The request the routes were read again for. */
+  const readFor = useRef<number | null>(null)
 
   useEffect(() => {
     if (!focus || data === null) return
     const cards = section.current?.querySelectorAll<HTMLElement>('[data-route]') ?? []
     const card = [...cards].find((candidate) => candidate.dataset.route === focus.route)
-    // A route that was just added comes with the read under way.
-    if (!card && loading) return
+    if (!card && focus.route !== null) {
+      // It may have just been added: it comes with the read under way, or with one more.
+      if (loading || error) return
+      if (readFor.current !== focus.id) {
+        readFor.current = focus.id
+        refresh()
+        return
+      }
+    }
     card?.scrollIntoView({ block: 'center' })
     card?.focus({ preventScroll: true })
+    setMissing(card ? null : focus.route)
     onShown()
-  }, [focus, data, loading, onShown])
+  }, [focus, data, loading, error, refresh, onShown])
+
+  // Once it is there, the request is answered, also when it is removed again later.
+  useEffect(() => {
+    setMissing((now) => (data?.some((route) => route.route === now) ? null : now))
+  }, [data])
 
   return (
     <div className="ts-routes" ref={section}>
@@ -202,6 +219,9 @@ export function EgressRoutes({ host, focus, onShown }: { host: Host; focus: Rout
         </IconButton>
       </div>
       {error ? <StatusPanel variant="alert" headline="The egress routes could not be read" detail={error} /> : null}
+      {missing !== null && !focus && !error && !data?.some((route) => route.route === missing) ? (
+        <StatusPanel variant="warn" headline={`There is no egress route named ${missing}`} />
+      ) : null}
       {data === null ? (
         error ? null : (
           <div className="ts-skeletons" aria-busy="true" role="status" aria-label="Loading egress routes">
