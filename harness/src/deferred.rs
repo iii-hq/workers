@@ -198,29 +198,28 @@ pub async fn resolve(
                 .unwrap_or(crate::hooks::changed::ChangedByHook::BOTH);
             // What a side chat's conversation came to refuse since the hold
             // does not run, whatever the person answered.
-            let judged = crate::side_chat::consult::judge::release(
+            let judged = Box::pin(crate::side_chat::consult::judge::release(
                 deps,
                 &record,
                 &function_id,
                 &namespace,
                 arguments.clone(),
-            )
+            ))
             .await;
             let released = match judged {
                 Ok(judged) => {
                     held_changed.input |= judged != arguments;
-                    deps.hooks
-                        .run_pre_call(
-                            &record,
-                            record.step,
-                            &req.function_call_id,
-                            &function_id,
-                            &namespace,
-                            &judged,
-                            description.as_deref(),
-                            crate::side_chat::consult::judge::resumes_after(&held_by),
-                        )
-                        .await
+                    Box::pin(deps.hooks.run_pre_call(
+                        &record,
+                        record.step,
+                        &req.function_call_id,
+                        &function_id,
+                        &namespace,
+                        &judged,
+                        description.as_deref(),
+                        crate::side_chat::consult::judge::resumes_after(&held_by),
+                    ))
+                    .await
                 }
                 Err(reason) => crate::hooks::runner::PreCallOutcome::Deny(reason),
             };
@@ -325,13 +324,13 @@ pub async fn resolve(
                 // Released by the approval gate's hold: the person approved
                 // it. A hold of another hook is no approval of theirs.
                 let released_by_gate = held_by == crate::hooks::APPROVAL_GATE_ID;
-                let (mut data, child) = match crate::subagent::spawn_from_turn(
+                let (mut data, child) = match Box::pin(crate::subagent::spawn_from_turn(
                     deps,
                     &record,
                     &req.function_call_id,
                     &arguments,
                     released_by_gate,
-                )
+                ))
                 .await
                 {
                     Ok(child) => (crate::subagent::spawned_result(&child), Some(child)),
@@ -340,7 +339,7 @@ pub async fn resolve(
                 let mut origin = serde_json::Map::new();
                 origin.insert("turn_id".into(), json!(record.turn_id));
                 origin.extend(pre_annotations);
-                crate::reconcile::settle_result(
+                Box::pin(crate::reconcile::settle_result(
                     deps,
                     &cfg,
                     &mut data,
@@ -350,7 +349,7 @@ pub async fn resolve(
                     &function_id,
                     &arguments,
                     crate::reconcile::contract_in_context(&record, &namespace, &function_id),
-                )
+                ))
                 .await;
                 let entry_id =
                     ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
@@ -440,9 +439,9 @@ pub async fn resolve(
                 kind: crate::policy::CallKind::Call,
                 namespace: checkpoint.namespace.clone(),
             };
-            let Some(raw) = crate::turn_loop::invoke_unless_stopped(
+            let Some(raw) = Box::pin(crate::turn_loop::invoke_unless_stopped(
                 deps, &engine, &policy, &record, &call, &arguments,
-            )
+            ))
             .await
             else {
                 // The stop waits for this session's lock to end the turn. If it
@@ -455,18 +454,16 @@ pub async fn resolve(
                 });
             };
             let info_raw = (function_id == "engine::functions::info").then(|| raw.clone());
-            let post_outcome = deps
-                .hooks
-                .run_post_call(
-                    &record,
-                    record.step,
-                    &req.function_call_id,
-                    &function_id,
-                    &namespace,
-                    &arguments,
-                    raw,
-                )
-                .await;
+            let post_outcome = Box::pin(deps.hooks.run_post_call(
+                &record,
+                record.step,
+                &req.function_call_id,
+                &function_id,
+                &namespace,
+                &arguments,
+                raw,
+            ))
+            .await;
             let (data, annotations, moved_root, post_changed) = match post_outcome {
                 crate::hooks::runner::PostCallOutcome::Result {
                     result,
@@ -529,7 +526,7 @@ pub async fn resolve(
             if let Some(map) = unstamped.as_object_mut() {
                 map.remove(crate::filesystem_scope::FS_SCOPE_FIELD);
             }
-            crate::reconcile::settle_result(
+            Box::pin(crate::reconcile::settle_result(
                 deps,
                 &cfg,
                 &mut data,
@@ -539,7 +536,7 @@ pub async fn resolve(
                 &function_id,
                 &unstamped,
                 crate::reconcile::contract_in_context(&record, &namespace, &function_id),
-            )
+            ))
             .await;
             let moved_from = crate::turn_loop::adopt_moved_root(&mut record, &mut data, moved_root);
             // A released file call feeds the read ledger (chat-ux W2.2).
