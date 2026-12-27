@@ -155,7 +155,9 @@ impl PrivateNamespaces {
                 }
                 continue; // already ours
             }
-            fresh.push(scope.clone());
+            if !fresh.contains(scope) {
+                fresh.push(scope.clone());
+            }
         }
         if fresh.is_empty() {
             return ClaimOutcome::AlreadyOwned;
@@ -187,7 +189,7 @@ impl PrivateNamespaces {
         }
     }
 
-    /// Exact inverse of one `claim`'s fresh reservations. Used when the claim
+    /// Exact inverse of one `reserve`'s fresh reservations. Used when the claim
     /// could not be persisted: rolled back, the retry re-enters `claim` and
     /// persists again — left in place, the retry would see `AlreadyOwned` and
     /// skip both persistence and accessor registration forever.
@@ -1158,7 +1160,7 @@ async fn claim_and_persist(
         } => (fresh, namespace_is_new),
         ClaimOutcome::AlreadyOwned => (Vec::new(), false),
     };
-    // `claim` never returns `Claimed` with nothing fresh.
+    // `reserve` never returns `Claimed` with nothing fresh.
     let claimed = !fresh.is_empty();
     let mut scopes: Vec<String> = ctx
         .private
@@ -2094,12 +2096,14 @@ mod private_namespace_tests {
         let adapter = Arc::new(crate::adapters::KvStoreAdapter::new(Some(config.clone())));
         let ctx = test_ctx(adapter.clone());
         for (wanted, saved) in [
-            (&["acme_ledger"][..], &["acme_ledger"][..]),
+            // Named twice, it is one scope.
+            (&["acme_ledger", "acme_ledger"][..], &["acme_ledger"][..]),
             (&["acme_owner"][..], &["acme_ledger", "acme_owner"][..]),
         ] {
-            claim_and_persist(&ctx, "acme", &scopes(wanted))
+            let (_, _, owned) = claim_and_persist(&ctx, "acme", &scopes(wanted))
                 .await
                 .unwrap();
+            assert_eq!(owned, scopes(saved));
             assert_eq!(
                 saved_claims(&config).await,
                 [("acme".to_string(), scopes(saved))]
