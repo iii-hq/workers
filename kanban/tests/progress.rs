@@ -577,11 +577,14 @@ async fn a_plan_written_while_the_folder_changes_keeps_the_others() {
 
 /* ── the criteria ─────────────────────────────────────────────────────── */
 
+const NOBODY: &str = "a call that says nobody";
+
 #[test]
 fn a_criterion_writes_one_line_and_an_agent_shows_its_proof() {
     let mut board = board();
     let mark = |board: &mut Board, met: bool, proof: Option<&str>, actor: &str, minute: u32| {
         let proof = proof.map(|words| ProofInput::Text(words.into()));
+        let actor = (actor != NOBODY).then_some(actor);
         set_criterion(
             board,
             "KAN-1",
@@ -594,8 +597,10 @@ fn a_criterion_writes_one_line_and_an_agent_shows_its_proof() {
     };
     let writes = |board: &Board| find_ticket(board, "KAN-1").unwrap().activity.len();
     let before = writes(&board);
-    let error = mark(&mut board, true, None, "backend-engineer", 5).unwrap_err();
-    assert!(error.contains("pass proof"), "{error}");
+    for actor in ["backend-engineer", NOBODY, " "] {
+        let error = mark(&mut board, true, None, actor, 5).unwrap_err();
+        assert!(error.contains("pass proof"), "{actor}: {error}");
+    }
     assert_eq!(writes(&board), before);
 
     let (_, marked, changed) = mark(
@@ -645,8 +650,12 @@ fn a_criterion_writes_one_line_and_an_agent_shows_its_proof() {
         (&json!("Both SDKs verify it"), &Value::Null)
     );
     assert!(mark(&mut board, true, None, "user", 8).unwrap().unwrap().2);
+    // Who says nobody is written as before, and takes one back without a word.
+    mark(&mut board, false, None, NOBODY, 8).unwrap();
+    let ticket = find_ticket(&board, "KAN-1").unwrap();
+    assert_eq!(ticket.activity.last().unwrap().actor, "user");
 
-    let unknown = set_criterion(&mut board, "KAN-9", "x", true, None, "user", &at(9));
+    let unknown = set_criterion(&mut board, "KAN-9", "x", true, None, Some("user"), &at(9));
     assert_eq!(unknown, Ok(None));
     delete_ticket(&mut board, "KAN-1", "user", &at(9));
     assert!(
@@ -666,7 +675,7 @@ fn the_list_is_replaced_and_what_was_met_stays_met() {
         "Both SDKs verify it",
         true,
         Some(&words),
-        "qa",
+        Some("qa"),
         &at(5),
     )
     .unwrap();

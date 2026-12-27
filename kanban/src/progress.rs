@@ -196,7 +196,7 @@ pub fn set_criterion(
     criterion: &str,
     met: bool,
     proof: Option<&ProofInput>,
-    actor: &str,
+    actor: Option<&str>,
     at: &str,
 ) -> Result<Option<(String, Criterion, bool)>, String> {
     let Some(ticket) = find_ticket(board, reference) else {
@@ -207,8 +207,11 @@ pub fn set_criterion(
     }
     let id = ticket.id.clone();
     let mut list = ticket.criteria.clone();
-    let an_agent = actor != "user" || crate::session_links::caller().is_some();
-    let (place, changed) = criteria::mark(&mut list, criterion, met, proof, an_agent, actor, at)?;
+    // A call that says nobody may be an agent's: only one that says a person makes it goes without a proof.
+    let a_person =
+        trimmed(actor).as_deref() == Some("user") && crate::session_links::caller().is_none();
+    let actor = &actor_or_user(actor);
+    let (place, changed) = criteria::mark(&mut list, criterion, met, proof, !a_person, actor, at)?;
     let marked = list[place].clone();
     if changed {
         let ticket = board.tickets.get_mut(&id).expect("resolved id exists");
@@ -248,7 +251,7 @@ pub struct CriterionSetInput {
     pub criterion: String,
     /// true when it is met, false to take that back.
     pub met: bool,
-    /// How you know it is met: a few words (`12 tests pass`), or `{ "text": "12 tests pass", "link": "https://…" }`. An agent always gives it.
+    /// How you know it is met: a few words (`12 tests pass`), or `{ "text": "12 tests pass", "link": "https://…" }`. Needed to say it is met, but for a person who ticks it on the board.
     #[serde(default)]
     pub proof: Option<ProofInput>,
     /// Your agent profile id. Defaults to `user`.
@@ -321,7 +324,6 @@ pub async fn ticket_plan(ctx: Arc<Ctx>, input: PlanInput) -> Result<Standing, Er
 }
 
 pub async fn ticket_criterion(ctx: Arc<Ctx>, input: CriterionSetInput) -> Result<Standing, Error> {
-    let actor = actor_or_user(input.actor.as_deref());
     let outcome = apply(&ctx, PROGRESS_EVENT, |board, context, at| {
         let marked = set_criterion(
             board,
@@ -329,7 +331,7 @@ pub async fn ticket_criterion(ctx: Arc<Ctx>, input: CriterionSetInput) -> Result
             &input.criterion,
             input.met,
             input.proof.as_ref(),
-            &actor,
+            input.actor.as_deref(),
             at,
         )?;
         Ok(match marked {
