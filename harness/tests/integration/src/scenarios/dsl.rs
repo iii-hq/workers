@@ -645,6 +645,13 @@ impl OtherHarnessStep {
         }
     }
 
+    pub(super) fn turn_asks(harness: &str, question: &str) -> Self {
+        Self::TurnAsks {
+            harness: harness.to_string(),
+            question: question.to_string(),
+        }
+    }
+
     pub(super) fn run_ends(label: &str, schedule_id: &str) -> Self {
         Self::RunEnds {
             label: label.to_string(),

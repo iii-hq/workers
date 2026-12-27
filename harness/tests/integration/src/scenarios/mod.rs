@@ -43,6 +43,7 @@ mod provider_family_errors;
 mod provider_recovery_exhausted;
 mod provider_startup_timeout;
 mod queued_message_edit_unqueue;
+mod quiet_schedule;
 mod repeated_failed_call_breaker;
 mod reseed_parked_message;
 mod router_midstream_terminal_error;
@@ -121,6 +122,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         repeated_failed_call_breaker::scenario(),
         reseed_parked_message::scenario(),
         router_midstream_terminal_error::scenario(),
+        quiet_schedule::scenario(),
         schedule_in_other_harness::scenario(),
         set_description_ends_turn::scenario(),
         side_chat_same_prefix::scenario(),

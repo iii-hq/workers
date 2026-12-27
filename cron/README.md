@@ -400,9 +400,12 @@ the chat after the run's prompt, such as a person's message. `quiet` is refused
 together with `session_id`, since others write there too, and with a prompt that
 starts with `/`, which is a command and sent as it is. The answer is read in the
 chat (`session::messages-tail`), of any harness. Never quiet are a run that fails,
-is blocked or interrupted, or waits for a person, and one whose agent started
-sub-agents: one of them may still find something. What an agent says only beside a
-call, on its way, is no answer.
+is blocked or interrupted, or waits for a person, and one with a sub-agent still
+at work, which may find something yet. The harness says whether one is
+(`harness::metrics`, `complete`), for the agents of every harness. It doesn't know
+of a command or a workflow that Claude Code leaves running in the background: what
+comes of it later is in the chat, and not in this run. What an agent says only
+beside a call, on its way, is no answer.
 
 A run whose time is up while its chat waits for a permission or an answer is
 `failed`, and says that this is what it waited for. The card stays, and the agent

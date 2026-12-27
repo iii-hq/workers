@@ -15,6 +15,7 @@ pub const HARNESS_FIRE_FN: &str = "harness::schedules::fire";
 pub const HARNESS_RELEASE_FN: &str = "harness::schedules::release";
 const HARNESS_SEND_FN: &str = "harness::send";
 const HARNESS_STATUS_FN: &str = "harness::status";
+const HARNESS_METRICS_FN: &str = "harness::metrics";
 const HARNESS_UNQUEUE_FN: &str = "harness::unqueue";
 const HARNESSES_FN: &str = "harness::harnesses::list";
 const GET_MESSAGE_FN: &str = "session::get-message";
@@ -45,6 +46,10 @@ const FOLLOW_EVERY: Duration = Duration::from_secs(5);
 const TAKE_BACK_TRIES: u32 = 3;
 /// How often a target that is not there yet is looked for.
 const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// How often a chat whose turn has just ended is asked whether all is done, and
+/// how long after: the harness still writes the end down.
+const SETTLED_TRIES: u32 = 3;
+const SETTLED_EVERY: Duration = Duration::from_secs(1);
 const CONNECTION_CHECK: Duration = Duration::from_millis(100);
 
 /// Waits until every function a run of `definition` calls is on the engine,
@@ -502,11 +507,13 @@ async fn found_nothing(
     }
     let status = look(bus, session_id, began, LAST_LOOK_TIMEOUT).await;
     let status = status.unwrap_or_default();
-    // One of its sub-agents may still work, or wait for a person.
-    let alone = status["children"].as_array().is_none_or(Vec::is_empty);
     // It ran out of steps, say.
     let whole = status["stop_reason"].is_null();
-    if status["turn_id"] != *turn || ended(&status) != Some(Outcome::Ok) || !alone || !whole {
+    if status["turn_id"] != *turn || ended(&status) != Some(Outcome::Ok) || !whole {
+        return false;
+    }
+    // Before the chat is read: what a sub-agent found until then is in it.
+    if !settled(bus, session_id).await {
         return false;
     }
     // As far back as it goes: another harness writes each step on its own.
@@ -516,6 +523,26 @@ async fn found_nothing(
     chat["messages"]
         .as_array()
         .is_some_and(|messages| quiet::answered(messages, prompt))
+}
+
+/// Whether nothing works in the chat or below it any more: a sub-agent, of any
+/// harness, may still find something. Nobody saying so is a no.
+async fn settled(bus: &dyn Bus, session_id: &str) -> bool {
+    let request = json!({
+        "root_session_id": session_id, "subtree": true, "omit_context": true, "omit_traces": true,
+    });
+    for attempt in 0..SETTLED_TRIES {
+        if attempt > 0 {
+            tokio::time::sleep(SETTLED_EVERY).await;
+        }
+        let call = Outgoing::new(HARNESS_METRICS_FN, request.clone(), STATUS_TIMEOUT);
+        match bus.call(call).await {
+            Ok(tree) if tree["complete"] == true => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// Whether the chat last `seen` working waits for a permission or an answer.
@@ -697,6 +724,9 @@ mod tests {
     struct Harness {
         sends: Result<Value, &'static str>,
         statuses: Mutex<VecDeque<Value>>,
+        /// Whether all is done in and below the chat, the last one from then
+        /// on.
+        settled: Mutex<VecDeque<Result<bool, ()>>>,
         calls: Mutex<Vec<Outgoing>>,
         /// The harness the chat was moved to: a send that names one is refused.
         moved: bool,
@@ -724,6 +754,7 @@ mod tests {
             Self {
                 sends: Ok(json!({ "accepted": true })),
                 statuses: Mutex::new(statuses.iter().cloned().collect()),
+                settled: Mutex::new([Ok(true)].into()),
                 calls: Mutex::default(),
                 moved: false,
                 absent: Mutex::default(),
@@ -776,6 +807,14 @@ mod tests {
                     statuses.pop_front();
                 }
                 Ok(next)
+            } else if call.function_id == HARNESS_METRICS_FN {
+                let mut settled = self.settled.lock().unwrap();
+                let next = settled.front().copied().unwrap_or(Err(()));
+                if settled.len() > 1 {
+                    settled.pop_front();
+                }
+                next.map(|complete| json!({ "complete": complete }))
+                    .map_err(|()| Error::Timeout)
             } else if call.function_id == HARNESSES_FN {
                 let mut absent = self.absent.lock().unwrap();
                 let there = *absent == 0;
@@ -1090,15 +1129,39 @@ mod tests {
             (json!({}), status(json!({ "turn_id": "t-2" }))),
             (json!({ "turn_id": null }), status(json!({}))),
             (json!({}), status(json!({ "stop_reason": "max_turns" }))),
-            // Its sub-agent may still find something.
-            (
-                json!({}),
-                status(json!({ "children": [{ "session_id": "c" }] })),
-            ),
         ] {
             let harness = answering(sent.clone(), &status, nothing());
             let outcome = run(&harness, &quietly(schedule(None, None))).await;
             assert_eq!(outcome, Outcome::Ok, "{sent} {status}");
+        }
+    }
+
+    /// Prevents: a run called quiet while a sub-agent, of whatever harness, may
+    /// still find something.
+    #[tokio::test(start_paused = true)]
+    async fn a_run_is_quiet_only_once_its_sub_agents_are_done() {
+        let done =
+            json!({ "status": "completed", "turn_id": "t-1", "children": [{ "session_id": "c" }] });
+        for (settled, outcome) in [
+            (vec![Ok(true)], Outcome::Quiet),
+            // The end is still being written down.
+            (vec![Ok(false), Ok(false), Ok(true)], Outcome::Quiet),
+            (vec![Ok(false)], Outcome::Ok),
+            // Nobody says.
+            (vec![Err(())], Outcome::Ok),
+        ] {
+            let harness = Harness {
+                settled: Mutex::new(settled.clone().into()),
+                ..answering(json!({}), &done, nothing())
+            };
+            let outcome_of = run(&harness, &quietly(in_claude_code(None))).await;
+            assert_eq!(outcome_of, outcome, "{settled:?}");
+            let asked = harness.calls.lock().unwrap().iter().find_map(|call| {
+                (call.function_id == HARNESS_METRICS_FN).then(|| call.payload.clone())
+            });
+            let asked = asked.expect("the harness is asked");
+            assert_eq!(asked["root_session_id"], harness.sent()["session_id"]);
+            assert_eq!(asked["subtree"], true, "only what is below the chat");
         }
     }
 

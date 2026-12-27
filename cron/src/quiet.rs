@@ -22,14 +22,6 @@ pub fn asked(prompt: &str) -> String {
 /// iii's own agent makes these beside its last words, which end its turn all
 /// the same.
 const BESIDE_AN_ANSWER: [&str; 2] = ["harness::set-description", "harness::todo"];
-/// The sub-agents of other harnesses, which may find something after the
-/// answer. Those of iii's own agent are in the chat's status.
-const SUB_AGENTS: [&str; 4] = [
-    "agent::subagent",
-    "claude-code::Agent",
-    "claude-code::Task",
-    "claude-code::Workflow",
-];
 
 /// What a `function_call` block calls, also through the harness's wrapper.
 fn called(call: &Value) -> &str {
@@ -88,9 +80,7 @@ pub fn answered(messages: &[Value], asked: &str) -> bool {
             }
             Some("assistant") => {
                 let mut calls = blocks.iter().filter(|block| is_call(block));
-                if message["streaming"] == true
-                    || calls.clone().any(|call| SUB_AGENTS.contains(&called(call)))
-                {
+                if message["streaming"] == true {
                     return false;
                 }
                 if calls.any(|call| !beside(call)) {
@@ -258,7 +248,6 @@ mod tests {
         };
         let (ended, cut) = (stopped("end"), stopped("length"));
         let work = || with_call("", "ci::list", &json!({}));
-        let helper = |function: &str| with_call("", function, &json!({}));
         let mut half = nothing.clone();
         half["message"]["streaming"] = json!(true);
         for after in [
@@ -271,8 +260,6 @@ mod tests {
             vec![found.clone(), note, nothing.clone()],
             vec![ended, work(), result("c-9"), nothing.clone()],
             vec![cut, work(), result("c-9"), nothing.clone()],
-            vec![helper("claude-code::Task"), result("c-9"), nothing.clone()],
-            vec![helper("agent::subagent"), result("c-9"), nothing.clone()],
             vec![found, nothing],
             vec![half],
         ] {

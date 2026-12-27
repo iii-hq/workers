@@ -93,6 +93,10 @@ async fn take_step<'a>(
                 .await?;
             Ok(None)
         }
+        OtherHarnessStep::TurnAsks { harness, question } => {
+            stand_in(services, harness)?.ask(question, deadline).await?;
+            Ok(None)
+        }
         OtherHarnessStep::RunEnds { label, schedule_id } => {
             let run = run_end(services, schedule_id, deadline).await?;
             Ok(Some((label, run)))

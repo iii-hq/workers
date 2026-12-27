@@ -1106,6 +1106,11 @@ async fn a_quiet_run_is_said_to_be_one_in_the_history_and_the_event() {
     for function in ["harness::send", "harness::status"] {
         world.serves(function, Duration::ZERO, Ok(turn.clone()));
     }
+    world.serves(
+        "harness::metrics",
+        Duration::ZERO,
+        Ok(json!({ "complete": true })),
+    );
     let says = |role: &str, text: &str| json!({ "message": { "role": role, "content": [{ "type": "text", "text": text }] } });
     let chat = json!({ "messages": [
         says("user", &crate::quiet::asked("Look")),

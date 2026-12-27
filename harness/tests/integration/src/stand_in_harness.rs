@@ -120,14 +120,7 @@ impl StandInHarness {
         failure: Option<&str>,
         deadline: Deadline,
     ) -> anyhow::Result<()> {
-        let turn = self
-            .turns()
-            .pop()
-            .ok_or_else(|| anyhow::anyhow!("{} was given no turn to end", self.id))?;
-        let turn_id = turn["turn_id"]
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("a turn without turn_id: {turn}"))?;
-        let session_id = &turn["session_id"];
+        let (session_id, turn_id) = self.latest_turn()?;
         self.call(
             "session::append",
             json!({
@@ -163,6 +156,33 @@ impl StandInHarness {
             self.id
         );
         Ok(())
+    }
+
+    /// Opens a card for the latest turn, which waits for the person.
+    pub(crate) async fn ask(&self, question: &str, deadline: Deadline) -> anyhow::Result<()> {
+        let (session_id, turn_id) = self.latest_turn()?;
+        let request = json!({
+            "session_id": session_id,
+            "turn_id": turn_id,
+            "question_id": format!("{turn_id}_ask"),
+            "request": {
+                "questions": [{ "header": "Question", "question": question, "options": [] }],
+            },
+        });
+        self.call("harness::ask::open", request, deadline).await?;
+        Ok(())
+    }
+
+    /// The chat and the id of the turn the harness handed over last.
+    fn latest_turn(&self) -> anyhow::Result<(String, String)> {
+        let turn = self
+            .turns()
+            .pop()
+            .ok_or_else(|| anyhow::anyhow!("{} was given no turn", self.id))?;
+        let field = |name: &str| turn[name].as_str().map(str::to_string);
+        field("session_id")
+            .zip(field("turn_id"))
+            .ok_or_else(|| anyhow::anyhow!("a turn without its ids: {turn}"))
     }
 
     async fn call(

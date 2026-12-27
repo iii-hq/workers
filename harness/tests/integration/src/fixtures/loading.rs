@@ -138,6 +138,8 @@ pub enum OtherHarnessStep {
         reply: String,
         failure: Option<String>,
     },
+    /// The latest turn of `harness` asks the person `question`, and goes on.
+    TurnAsks { harness: String, question: String },
     /// Wait until the schedule's latest run is over and keep it as `label`.
     RunEnds { label: String, schedule_id: String },
 }
@@ -347,6 +349,7 @@ impl ScenarioFixture {
                                 "other-harness label {label:?} is used twice"
                             ),
                             OtherHarnessStep::RunReaches { harness, .. }
+                            | OtherHarnessStep::TurnAsks { harness, .. }
                             | OtherHarnessStep::TurnEnds { harness, .. } => anyhow::ensure!(
                                 self.stand_in_harnesses.contains(&harness.as_str()),
                                 "other-harness step names no stand-in: {harness:?}"
