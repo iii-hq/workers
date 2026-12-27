@@ -168,6 +168,11 @@
   color: var(--color-ink-faint);
 }
 
+/* Left of the copy button, 4px between them. */
+.chat-user-copy-link {
+  right: 46px;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .chat-user-copy:hover {
     color: var(--color-ink);

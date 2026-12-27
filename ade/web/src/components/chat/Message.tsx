@@ -8,6 +8,7 @@ import {
   FileCode,
   FileIcon,
   FileText,
+  Link,
   MessageSquareQuote,
   MessagesSquare,
   Sparkles,
@@ -46,6 +47,7 @@ import {
   SideChatRepliesContext,
   splitQuotedMessage,
 } from '@/lib/chat-aside'
+import { messageLink } from '@/lib/chat-link'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { FileMessageContext, useOpenMessageFile } from '@/lib/file-navigation'
 import { BUILT_IN_CATALOG, harnessEntry } from '@/lib/harnesses'
@@ -647,6 +649,8 @@ function UserMessage({
     () => splitMessageBlocks(text, blockRenderers),
     [text, blockRenderers],
   )
+  // A side chat has no address: it opens from its chat's side panel.
+  const link = sideReplies ? null : messageLink(sessionId, message.id)
   const bubbleRef = useRef<HTMLDivElement>(null)
   useComposerHandoff(message.id, bubbleRef)
   // The summary prompt `harness::side-chat::summarize` sent: one quiet line.
@@ -730,6 +734,21 @@ function UserMessage({
               />
               <TooltipContent side="top">Copy message</TooltipContent>
             </Tooltip>
+            {link ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <CopyMessageButton
+                      text={link}
+                      label="copy link to message"
+                      icon={Link}
+                      className="chat-user-copy chat-user-copy-link"
+                    />
+                  }
+                />
+                <TooltipContent side="top">Copy link</TooltipContent>
+              </Tooltip>
+            ) : null}
           </div>
         </div>
       ) : null}
@@ -893,6 +912,7 @@ function AssistantMessage({
         >
           <ReplyFooter
             message={message}
+            sessionId={sessionId}
             copySource={copySource}
             agentName={agentName}
             turnDurationMs={turnDurationMs}
@@ -1054,12 +1074,14 @@ function ChangedFileChip({
  */
 function ReplyFooter({
   message,
+  sessionId,
   copySource,
   agentName,
   turnDurationMs,
   changedFiles,
 }: {
   message: AssistantMessageType
+  sessionId?: string
   copySource?: string | (() => string)
   agentName?: string
   turnDurationMs: number | null
@@ -1070,6 +1092,7 @@ function ReplyFooter({
   const sideReplies = useContext(SideChatRepliesContext)
   const fork = sideChat?.fork
   const forkHere = fork ? () => fork(entryIdOfMessage(message.id)) : undefined
+  const link = sideReplies ? null : messageLink(sessionId, message.id)
   const openFile = useOpenMessageFile()
   const [showAllFiles, setShowAllFiles] = useState(false)
   const visible = showAllFiles
@@ -1174,6 +1197,12 @@ function ReplyFooter({
             >
               <MessageSquareQuote aria-hidden />
               Ask about this in side chat
+            </ChatMenuItem>
+          ) : null}
+          {link ? (
+            <ChatMenuItem onClick={() => void copyTextToClipboard(link)}>
+              <Link aria-hidden />
+              Copy link
             </ChatMenuItem>
           ) : null}
           <ChatMenuItem onClick={() => downloadReply(message)}>

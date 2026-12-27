@@ -393,11 +393,16 @@ describe('ConversationRow menu', () => {
       (el) => el.textContent?.replace(/⌥.$/, '').trim(),
     )
 
-  it('lists Conversation details, Pin and Delete, each with an icon', () => {
+  it('lists Conversation details, Copy link, Pin and Delete, each with an icon', () => {
     const onSelect = vi.fn()
     mount({ onRemove: vi.fn(), onTogglePin: vi.fn(), onSelect })
     open()
-    expect(items()).toEqual(['Conversation details', 'Pin', 'Delete'])
+    expect(items()).toEqual([
+      'Conversation details',
+      'Copy link',
+      'Pin',
+      'Delete',
+    ])
     for (const item of document.querySelectorAll(
       '[data-slot="dropdown-menu-item"]',
     )) {

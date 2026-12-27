@@ -1,6 +1,7 @@
 import {
   AppWindow,
   Info,
+  Link,
   PanelRight,
   PanelRightClose,
   Sidebar,
@@ -130,10 +131,12 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import { chatLink } from '@/lib/chat-link'
 import { beginChatSend, type HeldSend } from '@/lib/chat-sends'
 import { chatWindowSession } from '@/lib/chat-window-identity'
 import { becomeWindow } from '@/lib/chat-window-target'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
+import { copyTextToClipboard } from '@/lib/clipboard'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import {
   chatAccountResolution,
@@ -4814,6 +4817,13 @@ export function ChatView({
           menu={
             conversation.id === chatWindowSession()
               ? [
+                  {
+                    id: 'copy-link',
+                    label: 'Copy link',
+                    icon: <Link aria-hidden />,
+                    onSelect: () =>
+                      void copyTextToClipboard(chatLink(conversation.id)),
+                  },
                   {
                     id: 'chat-window',
                     label: 'Return to main window',

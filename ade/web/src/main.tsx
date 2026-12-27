@@ -19,6 +19,7 @@ import {
 } from '@/hooks/use-hash-route'
 import { bootShell, followAddresses } from '@/lib/app-shell'
 import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
+import { followMessageLinks } from '@/lib/chat-link'
 import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
 import { getIiiClient } from '@/lib/iii-client'
@@ -106,6 +107,7 @@ const migratedHash = normalizeLegacyControlPlaneHash(window.location.hash)
 if (migratedHash) replaceHash(migratedHash)
 const shell = bootShell(window.location.hash)
 followAddresses(shell)
+followMessageLinks()
 const Root = shell === 'standalone' ? Standalone : App
 
 // Agentation's annotation toolbar, in dev builds only (the import is dropped

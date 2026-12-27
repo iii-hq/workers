@@ -40,6 +40,7 @@ export const CopyMessageButton = forwardRef<
     /** Accessible name while idle; flips to "copied". The caller wraps
  the button in a `Hint` for the hover label. */
     label?: string
+    icon?: typeof Copy
     className?: string
     /** Files sent with the message: they go on the clipboard beside the
  words, so the prompt pastes whole into another chat's composer. */
@@ -48,7 +49,14 @@ export const CopyMessageButton = forwardRef<
     sessionId?: string
   }
 >(function CopyMessageButton(
-  { text, label = 'copy message', className, attachments, sessionId },
+  {
+    text,
+    label = 'copy message',
+    icon: Icon = Copy,
+    className,
+    attachments,
+    sessionId,
+  },
   ref,
 ) {
   const [copied, setCopied] = useState(false)
@@ -82,7 +90,7 @@ export const CopyMessageButton = forwardRef<
       {copied ? (
         <DrawnCheck className="size-4 shrink-0 text-ok" drawOnMount />
       ) : (
-        <Copy className="size-4 shrink-0" aria-hidden />
+        <Icon className="size-4 shrink-0" aria-hidden />
       )}
     </MotionPressable>
   )

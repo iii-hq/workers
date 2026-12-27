@@ -1,0 +1,114 @@
+import { expect, openSession, test } from './harness-stack'
+
+/**
+ * A link to one message: copied in the chat, opened in a page of its own,
+ * where the chat goes back to the message although it opens without it.
+ */
+test.use({
+  scenario: 'streamed-text',
+  permissions: ['clipboard-read', 'clipboard-write'],
+})
+
+const CHAT = 's_message_link'
+const LENGTH = 240
+const OLD = 30
+const RECENT = LENGTH - 4
+const said = (at: number) => `Note ${at} says that the weather was calm.`
+
+test('a copied link opens the chat at its message', async ({
+  page,
+  stack,
+}, testInfo) => {
+  const completed = stack.waitForTurnCompleted()
+  await stack.send()
+  expect(await completed).toMatchObject({ status: 'completed' })
+  await stack.invoke('session::ensure', {
+    session_id: CHAT,
+    title: 'Lighthouse notes',
+  })
+  const { entry_ids: entries } = (await stack.invoke('session::append-many', {
+    session_id: CHAT,
+    messages: Array.from({ length: LENGTH }, (_, at) => ({
+      role: 'user',
+      content: [{ type: 'text', text: said(at) }],
+      timestamp: 1_760_000_000_000 + at * 60_000,
+    })),
+  })) as { entry_ids: string[] }
+  const address = (at?: number) =>
+    new URL(
+      `/#/chat/${CHAT}${at === undefined ? '' : `?message=${entries[at]}`}`,
+      stack.consoleUrl,
+    ).href
+  const copied = () => page.evaluate(() => navigator.clipboard.readText())
+  const chat = page.locator(`[data-chat-session-id="${CHAT}"]`)
+  const note = (at: number) => chat.getByText(said(at), { exact: true })
+
+  // From the chat list, and from the message itself.
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await openSession(page, stack)
+  const row = page.getByRole('button', {
+    name: 'open Lighthouse notes',
+    exact: true,
+  })
+  await row.hover()
+  await page
+    .getByRole('button', { name: 'more actions for Lighthouse notes' })
+    .click()
+  await page.getByRole('menuitem', { name: 'Copy link' }).click()
+  await expect.poll(copied).toBe(address())
+
+  await page.goto(address())
+  await expect(note(RECENT)).toBeVisible()
+  await note(RECENT).hover()
+  const link = chat
+    .locator('article', { has: note(RECENT) })
+    .getByRole('button', { name: 'copy link to message' })
+  await expect(link).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('copy.png') })
+  await link.click()
+  await expect.poll(copied).toBe(address(RECENT))
+
+  // The same page, a message it hasn't loaded, twice.
+  await expect(note(OLD)).toHaveCount(0)
+  for (const again of [false, true]) {
+    if (again) {
+      await chat.getByRole('button', { name: 'jump to latest message' }).click()
+      await expect(note(OLD)).not.toBeInViewport()
+    }
+    await page.evaluate(
+      (hash) => {
+        window.location.hash = hash
+      },
+      new URL(address(OLD)).hash,
+    )
+    await expect(note(OLD)).toBeInViewport()
+    await expect(chat.locator('[data-flash="true"]')).toContainText(said(OLD))
+    if (!again)
+      await page.screenshot({ path: testInfo.outputPath('landed.png') })
+  }
+  await expect(page).toHaveURL(address())
+})
+
+test('and on a phone', async ({ browser, stack }, testInfo) => {
+  await stack.invoke('session::ensure', { session_id: CHAT, title: 'Notes' })
+  const { entry_ids: entries } = (await stack.invoke('session::append-many', {
+    session_id: CHAT,
+    messages: Array.from({ length: LENGTH }, (_, at) => ({
+      role: 'user',
+      content: [{ type: 'text', text: said(at) }],
+      timestamp: 1_760_000_000_000 + at * 60_000,
+    })),
+  })) as { entry_ids: string[] }
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  })
+  const page = await context.newPage()
+  await page.goto(
+    new URL(`/#/chat/${CHAT}?message=${entries[OLD]}`, stack.consoleUrl).href,
+  )
+  await expect(page.getByText(said(OLD), { exact: true })).toBeInViewport()
+  await page.screenshot({ path: testInfo.outputPath('phone.png') })
+  await context.close()
+})

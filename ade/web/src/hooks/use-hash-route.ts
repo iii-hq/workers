@@ -293,12 +293,21 @@ export function hashForStandalone(route: StandaloneRoute): string {
  */
 export function chatWindowFromHash(hash: string): string | null {
   if (!hash.startsWith(CHAT_WINDOW_PREFIX)) return null
-  const id = decodeSegment(hash.slice(CHAT_WINDOW_PREFIX.length)).trim()
+  const [path] = hash.slice(CHAT_WINDOW_PREFIX.length).split('?', 1)
+  const id = decodeSegment(path).trim()
   return id.length > 0 ? id : null
 }
 
-export function hashForChatWindow(sessionId: string): string {
-  return `${CHAT_WINDOW_PREFIX}${encodeURIComponent(sessionId)}`
+/** The transcript entry a chat's address names: `#/chat/<session id>?message=<entry id>`. */
+export function chatMessageFromHash(hash: string): string | null {
+  const query = hash.indexOf('?')
+  if (query === -1 || chatWindowFromHash(hash) === null) return null
+  return new URLSearchParams(hash.slice(query + 1)).get('message') || null
+}
+
+export function hashForChatWindow(sessionId: string, entryId?: string): string {
+  const chat = `${CHAT_WINDOW_PREFIX}${encodeURIComponent(sessionId)}`
+  return entryId ? `${chat}?message=${encodeURIComponent(entryId)}` : chat
 }
 
 /**

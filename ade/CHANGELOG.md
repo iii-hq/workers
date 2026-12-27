@@ -36,6 +36,11 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **Copy a link to a chat or to one message.** "Copy link" is in a chat's menu in the sidebar, in
+  the palette ("Copy link to this chat"), beside the copy button of a message you sent and in the
+  menu under a reply. A link to a message opens the chat there and marks it for a moment, also
+  when the message is far up and not loaded yet. The link opens on the console it was copied from
+  and gives nobody access.
 - **A chat has an address of its own.** `#/chat/<session id>` opens the ADE around that one chat:
   no chat list and no workspace tabs, the chat's name as the page's title. It survives a reload and
   works as a bookmark. Files, terminals and side chats open beside the chat there and never touch

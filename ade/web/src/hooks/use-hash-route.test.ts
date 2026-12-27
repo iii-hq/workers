@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  chatMessageFromHash,
   chatWindowFromHash,
   hashForChatWindow,
   hashForSettingsLanding,
@@ -209,6 +210,16 @@ describe("a chat's own window", () => {
   it('reads an address typed without encoding', () => {
     expect(chatWindowFromHash('#/chat/a/b')).toBe('a/b')
     expect(chatWindowFromHash('#/chat/50%')).toBe('50%')
+  })
+
+  it('can name a message in the chat', () => {
+    const hash = hashForChatWindow('a?b', 'e_1&2')
+    expect(chatWindowFromHash(hash)).toBe('a?b')
+    expect(chatMessageFromHash(hash)).toBe('e_1&2')
+    expect(shellForHash(hash)).toBe(shellForHash(hashForChatWindow('a?b')))
+    expect(chatMessageFromHash('#/chat/s_1')).toBeNull()
+    expect(chatMessageFromHash('#/chat/s_1?message=')).toBeNull()
+    expect(chatMessageFromHash('#/worker/x?message=e_1')).toBeNull()
   })
 
   it('names no chat without an id, and #/chat keeps its default view', () => {
