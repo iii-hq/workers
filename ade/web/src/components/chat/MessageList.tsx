@@ -598,7 +598,7 @@ export function MessageList({
   const landingUntilRef = useRef(0)
   const lastScrollTopRef = useRef(0)
   const lastTouchYRef = useRef<number | null>(null)
-  const lastClientHeightRef = useRef<number | undefined>(undefined)
+  const lastTailDistanceRef = useRef<number | undefined>(undefined)
   // A mouse button held on the list: a scrollbar drag or a selection
   // auto-scroll is the one upward scroll that reaches handleScroll with no
   // wheel, touch or key event of its own.
@@ -1401,12 +1401,12 @@ export function MessageList({
         lastScrollTopRef.current,
         container,
         mouseHeldRef.current,
-        lastClientHeightRef.current,
+        lastTailDistanceRef.current,
       )
       if (nextState === 'paused') cancelTailAnimation()
       transitionTailState(nextState)
       lastScrollTopRef.current = currentScrollTop
-      lastClientHeightRef.current = container.clientHeight
+      lastTailDistanceRef.current = tailDistanceFromBottom(container)
       // A prepend restores against the offset the reader was at, not the
       // one at the last commit.
       recordScrollMetrics(container)

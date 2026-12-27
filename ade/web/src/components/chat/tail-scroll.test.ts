@@ -69,15 +69,17 @@ describe('tail scroll state', () => {
     expect(tailStateAfterScroll('paused', 397, atTail, false)).toBe('following')
   })
 
-  it('stays paused when a closing keyboard brings the tail to the reader', () => {
-    // The keyboard gave 300px back: the browser clamps 380 to the new end.
+  it('stays paused when the tail comes to the reader', () => {
+    // A closing keyboard gave 300px back: the browser clamps 380 to the end,
+    // and may say so more than once.
     const grown = { scrollTop: 100, scrollHeight: 640, clientHeight: 540 }
-    expect(isAtTail(grown)).toBe(true)
-    expect(tailStateAfterScroll('paused', 380, grown, false, 240)).toBe(
-      'paused',
-    )
-    // Reading on to the end afterwards follows again.
-    expect(tailStateAfterScroll('paused', 60, grown, false, 540)).toBe(
+    expect(tailStateAfterScroll('paused', 380, grown, false, 20)).toBe('paused')
+    expect(tailStateAfterScroll('paused', 100, grown, false, 0)).toBe('paused')
+    // A row above gets its real height: offset and tail move down together.
+    const taller = { scrollTop: 220, scrollHeight: 760, clientHeight: 540 }
+    expect(tailStateAfterScroll('paused', 100, taller, false, 0)).toBe('paused')
+    // Up a little and down again is a way back.
+    expect(tailStateAfterScroll('paused', 60, grown, false, 40)).toBe(
       'following',
     )
   })
