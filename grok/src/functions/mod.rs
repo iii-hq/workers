@@ -62,7 +62,8 @@ pub fn register_all(iii: &IIIClient, cell: ConfigCell) {
                 "Run a Grok coding-agent turn and wait for its result. Accepts `prompt` or a \
                  `messages` array; delivers raw Grok events on grok::on-raw-event and AgentEvent \
                  frames on grok::on-agent-event; returns {session_id, result, stop_reason}.",
-            ),
+            )
+            .metadata(json!({ "needs_human": true })),
         );
     }
 
@@ -116,7 +117,8 @@ pub fn register_all(iii: &IIIClient, cell: ConfigCell) {
                 "Start a Grok turn and return immediately; observe grok::on-agent-event (or \
                  grok::on-raw-event) with args { session_id } for progress and turn_end, or poll \
                  grok::status.",
-            ),
+            )
+            .metadata(json!({ "needs_human": true })),
         );
     }
 
