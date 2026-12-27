@@ -210,7 +210,7 @@ pub(crate) async fn branch(cfg: &Config, r: &BranchRequest) -> Result<BranchResp
 
 /// A path as git keeps one. GitHub answers any other with words about a
 /// deletion that nobody asked for.
-fn is_path(path: &str) -> bool {
+pub(crate) fn is_path(path: &str) -> bool {
     !path.contains('\0')
         && path
             .split('/')

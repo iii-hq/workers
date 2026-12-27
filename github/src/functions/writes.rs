@@ -7,11 +7,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::lines;
 use super::pr::{MergeRequest, ReviewEvent, ReviewRequest};
 use super::{TextResponse, argv, push_bool, push_opt};
 use crate::config::Config;
 use crate::events::{MAX_ARGS, truncate};
-use crate::reads::gh::{Problem, Repo, classify, failure, graphql, push_host, run};
+use crate::reads::facts::text;
+use crate::reads::gh::{Problem, Repo, classify, failure, graphql, push_host, rest, run};
 use crate::reads::who;
 use crate::repo;
 
@@ -30,32 +32,6 @@ pub const VIEWED_DESC: &str =
 
 pub const READY_ID: &str = "github::pr::ready";
 pub const READY_DESC: &str = "Take a pull request out of draft, and ask `reviewers` for a review in the same call; or make it a draft again, with `undo`. One that is out of draft already stays so, and who is named is asked all the same. When asking fails, the pull request is out of draft and `not_asked` says why: call again with the same `reviewers`. With auto-merge on, this can be the last thing it waits for: GitHub merges it then.";
-
-/// A comment on lines of a pull request's diff.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-pub struct LineComment {
-    /// File the comment is on.
-    pub path: String,
-    /// Its line, in the new file (or in the old one, with `side: LEFT`). It
-    /// has to be in the diff.
-    pub line: u64,
-    /// `RIGHT` for the new file (default), `LEFT` for the old one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub side: Option<Side>,
-    /// First line, for a comment on several.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub start_line: Option<u64>,
-    /// Comment body (markdown).
-    pub body: String,
-}
-
-/// Which file of a diff.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "UPPERCASE")]
-pub enum Side {
-    Left,
-    Right,
-}
 
 /// The error of a write that was meant for a commit that is no longer the
 /// newest.
@@ -116,15 +92,21 @@ pub(crate) async fn same_base(cfg: &Config, r: &MergeRequest) -> Result<(), Erro
 }
 
 /// A review of the commit that was read. GitHub takes an approval of an older
-/// one and counts it as one of the pull request: here it stops instead.
+/// one and counts it as one of the pull request: here it stops instead. So does
+/// one with lines that were read at an older commit, or before it went into
+/// another branch.
 pub(crate) async fn review(cfg: &Config, r: &ReviewRequest) -> Result<String, Error> {
     let repo = Repo::from(&r.repo);
-    let commit = whole_commit("commit_sha", r.commit_sha.as_deref())?;
-    if let Some(read) = commit.as_deref()
-        && !matches!(r.event, ReviewEvent::Comment)
-    {
-        let newest = of_pull(cfg, &repo, r.number, ".head.sha").await?;
-        if newest != read {
+    let comments = r.comments.as_deref().unwrap_or_default();
+    let sent = lines::sent(comments)?;
+    let mut read = lines::read_at(comments)?;
+    let by_line = !read.is_empty();
+    read.extend(whole_commit("commit_sha", r.commit_sha.as_deref())?);
+    if !read.is_empty() && (by_line || !matches!(r.event, ReviewEvent::Comment)) {
+        let pull = repo.path(&format!("pulls/{}", r.number));
+        let now = rest(cfg, repo.host.as_deref(), &pull).await?;
+        let (newest, base) = (text(&now["head"]["sha"]), text(&now["base"]["ref"]));
+        if let Some(read) = read.iter().find(|read| **read != newest) {
             return Err(failure(
                 HEAD_MOVED,
                 format!(
@@ -135,27 +117,34 @@ pub(crate) async fn review(cfg: &Config, r: &ReviewRequest) -> Result<String, Er
                 ),
             ));
         }
+        if lines::is_of_another(comments, &base) {
+            let pull = format!("{}#{}", repo.full(), r.number);
+            let why = format!(
+                "{pull} goes into {base} now, and a line was read when it went into another branch. Nothing was sent."
+            );
+            return Err(failure(BASE_MOVED, why));
+        }
     }
     let (args, stdin) = review_with_comments(
         &repo,
         r.number,
         r.event.as_event(),
         r.body.as_deref(),
-        commit.as_deref(),
-        r.comments.as_deref().unwrap_or_default(),
+        read.first().map(String::as_str),
+        &sent,
     );
     printed(cfg, &args, Some(stdin)).await
 }
 
 /// A review with a commit or line comments, through REST: `gh pr review` has none. The
-/// argv, and the JSON for its stdin.
+/// argv, and the JSON for its stdin. `comments`: as [`lines::sent`] gives them.
 pub(crate) fn review_with_comments(
     repo: &Repo,
     number: u64,
     event: &str,
     body: Option<&str>,
     commit: Option<&str>,
-    comments: &[LineComment],
+    comments: &[Value],
 ) -> (Vec<String>, String) {
     let mut a = argv([
         "api",
@@ -505,11 +494,12 @@ mod tests {
 
     #[test]
     fn a_review_with_comments_is_one_rest_call() {
-        let comments: Vec<LineComment> = serde_json::from_value(json!([
+        let comments: Vec<lines::LineComment> = serde_json::from_value(json!([
             { "path": "a.ts", "line": 14, "body": "Why?" },
             { "path": "b.ts", "line": 9, "start_line": 7, "side": "LEFT", "body": "Gone?" }
         ]))
         .unwrap();
+        let comments = lines::sent(&comments).unwrap();
         let repo = Repo::from(&"acme/shop".parse().unwrap());
         let (args, stdin) =
             review_with_comments(&repo, 482, "COMMENT", None, Some("9f2c1ab"), &comments);

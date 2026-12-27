@@ -11,6 +11,9 @@ by name with `engine::functions::list`, and a new service needs no new page.
 | `<worker>::items::sources` | Which accounts there are, and what a list of one can be asked for |
 | `<worker>::items::list` | A page of items over any number of places |
 | `<worker>::items::read` | One item whole, with what can be done to it |
+| `<worker>::items::files` | What a pull request changes, file by file, with the threads on the code |
+| `<worker>::items::file` | One whole file of a pull request, before or after the change |
+| `<worker>::items::choices` | Names to choose from: people, labels, milestones |
 | `<worker>::items::on-change` | A private event: these items changed, read them again |
 
 A field that the service does not have is left out. Never fill one with a guess,
@@ -84,7 +87,7 @@ Answer: `{ items, next?, total?, problems, unsupported, read_at, late?, refresh_
 | Ask one question for all places where the service has one. | Twenty places must not cost twenty requests, every two minutes. |
 | Name what could not be read in `problems`, by source or place. | An empty list with a problem is not "nothing is open". |
 | Give the last answer with `late: { since, problem }` when the service gives no new one. | The person keeps what they were looking at. |
-| When there is none either, answer without items and with `problems`. Fail only for a wrong question, with `invalid`. `sources` does the same. | An error has a code and a sentence: until when to wait and where to sign in would be lost. |
+| When there is none either, answer without items and with `problems`. Fail only for a wrong question, with `invalid`. `sources` and `choices` do the same. | An error has a code and a sentence: until when to wait and where to sign in would be lost. |
 | When a later page could not be read, its `next` is the same place again. Ask for it after `refresh_after_ms`, not at once. | A page would go round in a circle otherwise. |
 | Say in `problems` when the service ends a list before all of it came. | The last page looks like the end otherwise. |
 | Take a place by the name it had before too, where the service still knows that one. | A renamed place is an empty list otherwise. |
@@ -123,7 +126,8 @@ Answer: `{ item, body, talk, earlier?, checks?, approvals?, reviewers?, ties?, c
 | `choices?`, `needs?` | What there is to choose from, and what has to be filled in: `[{ field, name, required, values?, of? }]`. A choice can have `needs` of its own |
 
 `of` says what goes into a field: a text when it is missing, `boolean`,
-`number`, `people`, `labels` or `milestone`.
+`number`, `line`, `line_comments`, `people`, `labels` or `milestone`. The names
+for the last three are in `choices`, with the item's `id`.
 
 `edit` of an item carries the description that was read in `was`, for the same
 reason as below. `watch` is there while the item is open, when a chat can
@@ -135,10 +139,10 @@ belongs to them: answer or `resolve` a thread, `edit`, `delete`, `react`. An id
 says nothing to whoever approves a call, so `edit` and `delete` carry the text
 that was read, and the worker refuses when it is another one by then.
 
-### A thread on the code
+### A comment on a line
 
-A thread says where it is in `on`, so that a page never needs to know how the
-service counts lines:
+A thread says where it is in `on`, and a comment is written with the same
+object, so that a page never needs to know how the service counts lines:
 `{ path, old_path?, old_line?, new_line?, start_old_line?, start_new_line?, outdated?, head_sha, version? }`
 
 - An added line has `new_line`, a removed one `old_line`, one that did not
@@ -148,8 +152,17 @@ service counts lines:
 - `outdated: true` on a thread whose lines are gone. The numbers are then those
   it was written on. A thread on the whole file has none.
 - A service that names a thread's line by one side only gives that one.
-- `version` is an opaque text that says which diff the line is of. It
-  changes when the same commit is compared with something else.
+- In a write the page sends `on` as it read it. A field of `needs` with
+  `of: "line"` takes one, and one with `of: "line_comments"` several comments
+  for a single review, each `{ on, body }`. The function takes `on` beside its
+  own fields, and turns it into what the service wants.
+- `version` is an opaque text that says which diff the line is of, and goes back
+  as it came. It changes when the same commit is compared with something else.
+- Refuse it with `head_moved` when `head_sha` is no longer the newest commit:
+  the line may be another one by then. Refuse it with `base_moved` when `version`
+  is of another diff.
+
+A review that only comments needs a text or comments on lines: one of the two.
 
 Offer nothing that destroys: an edit that replaces a whole text has no field for
 it when the text was `cut`. Say in `blocked` only what the service says. A check
@@ -157,6 +170,65 @@ that failed is not the reason when nobody read whether it is a required one.
 
 The writes stay functions of their own, because approvals go by the name of a
 function.
+
+## The files of a pull request
+
+`files` takes `{ id, head_sha?, commit?, after?, path?, patches?, fresh? }`, for
+a pull request only.
+
+Answer: `{ head_sha, version?, files, total?, next?, threads, more_threads?, problems, read_at, late?, refresh_after_ms }`
+
+A file is `{ path, was?, status, additions, deletions, patch?, no_patch?, url?, viewed?, changed_since?, open_threads?, can? }`.
+`status` is `added`, `removed`, `modified`, `renamed`, `copied` or `changed`.
+
+- `head_sha` in the question is the commit on the screen. When it is no longer
+  the newest one, the call fails with `head_moved`. `after` holds the commit and
+  the branch it goes into, and fails with `head_moved` or `base_moved`. The page
+  then reads the item, and begins again.
+- `threads` have the shape they have in `talk`, with the same `can`. The first
+  part has all of them, also on files that are no longer changed, and later
+  parts have none.
+- `path` gives one file with its patch and its threads, wherever it is in the
+  list. `patches: true` gives every patch, as far as they fit.
+- `no_patch` says why one that was asked for is missing: `none` when the
+  service gives none, `too_big` when it did not fit and is asked for by `path`.
+- `url` is the file at the service, at `head_sha`. One that is removed has it at
+  its old side, or has none: leave it out rather than guess.
+- `commit` gives what that one commit changes: no `viewed`, no `threads`, and
+  nobody comments on its lines.
+- `can` of a file has `view_file` where the service has such a mark.
+- `total` is missing while the service does not say it. A list that the service
+  ends before all files came says so in `problems`.
+
+`file` takes `{ id, path, head_sha, side? }` and answers
+`{ kind, text?, size?, executable?, lfs?, submodule? }`. `kind` is `text`,
+`binary`, `folder`, `other_encoding`, `too_big`, `lfs`, `link`, `submodule`, or
+`missing` for a side on which there is none.
+
+- `side` is `new` when omitted. `old` is the file at the commit where the branch
+  left the other one, since that is what a diff compares with: the other branch
+  as it is now has changes that nobody made here.
+- `path` is always the name it has now. The worker knows the one it had.
+- Outside the changed parts both sides are the same, so `new` is enough to open
+  the lines around a change.
+
+## Names to choose from
+
+`choices` takes `{ kind, field, places?, id?, search? }`, where `field` is
+`author`, `assignee`, `reviewer`, `label` or `milestone`, and answers
+`{ choices: [{ id, name, avatar_url?, color? }], more?, problems }`.
+
+- `id` is exactly what a filter or a field in `needs` takes, and `name` what a
+  person reads. Nobody should have to know a login.
+- With `id`, an item: who or what can be set on this one. The author of a pull
+  request is not among its reviewers where the service refuses that. With
+  `places`: for the filters of a list, ten places at most. Without both: what
+  the lists read so far had in them, with `more: true` and without a question to
+  the service.
+- At most 50, and `more: true` when there are others.
+- `search` is called with every word that somebody types. Keep what was read for
+  some minutes, and answer from it when it already had all there are. A page
+  waits until nobody typed for 300 milliseconds.
 
 ## A change
 
@@ -187,7 +259,7 @@ function.
 is a sentence for a person, without a token or a text from an item.
 `rate_limited` has `retry_at` whenever the service says it.
 
-Where a call has to fail, as `read` and new writes, its message
+Where a call has to fail, as `read`, `files`, `file` and new writes, its message
 begins with the code and a colon: `head_moved: acme/shop#12 has a new commit`.
 Not every SDK passes the code of an error on.
 

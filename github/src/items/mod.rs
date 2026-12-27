@@ -14,9 +14,16 @@ pub mod can;
 #[cfg(all(test, unix))]
 mod can_tests;
 mod change;
+pub mod changes;
+#[cfg(all(test, unix))]
+mod changes_tests;
+pub mod choices;
+#[cfg(all(test, unix))]
+mod choices_tests;
 pub mod format;
 #[cfg(all(test, unix))]
 mod host_tests;
+mod known;
 pub mod list;
 mod looks;
 #[cfg(all(test, unix))]
@@ -42,6 +49,7 @@ pub mod sources;
 pub mod talk;
 #[cfg(all(test, unix))]
 mod tests;
+pub mod whole_file;
 
 use iii_sdk::IIIClient;
 
@@ -51,6 +59,7 @@ use crate::reads::gh::coded;
 use crate::reads::kept::Order;
 use crate::reads::register;
 pub(crate) use change::{wrote, wrote_in};
+use choices::ChoiceOf;
 use format::Kind;
 
 /// Something was written to GitHub: every list is read again, with the checks
@@ -89,6 +98,27 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell) {
         read::READ_DESC,
         |c, r| async move { read::read(&c, &r).await.map_err(coded) },
     );
+    register(
+        iii,
+        cell,
+        changes::FILES_ID,
+        changes::FILES_DESC,
+        |c, r| async move { changes::changes(&c, &r).await.map_err(coded) },
+    );
+    register(
+        iii,
+        cell,
+        whole_file::FILE_ID,
+        whole_file::FILE_DESC,
+        |c, r| async move { whole_file::whole_file(&c, &r).await.map_err(coded) },
+    );
+    register(
+        iii,
+        cell,
+        choices::CHOICES_ID,
+        choices::CHOICES_DESC,
+        |c, r| async move { choices::choices(&c, &r).await.map_err(coded) },
+    );
 }
 
 /// The wire surface, in registration order.
@@ -100,6 +130,18 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<search::ListRequest, list::ListResponse>(list::LIST_ID, list::LIST_DESC),
         spec::<read::ReadRequest, read::ReadResponse>(read::READ_ID, read::READ_DESC),
+        spec::<changes::ChangesRequest, changes::ChangesResponse>(
+            changes::FILES_ID,
+            changes::FILES_DESC,
+        ),
+        spec::<whole_file::WholeFileRequest, crate::reads::code::FileResponse>(
+            whole_file::FILE_ID,
+            whole_file::FILE_DESC,
+        ),
+        spec::<choices::ChoicesRequest, choices::ChoicesResponse>(
+            choices::CHOICES_ID,
+            choices::CHOICES_DESC,
+        ),
     ]
 }
 
@@ -116,5 +158,22 @@ pub(crate) fn documents() -> Vec<(&'static str, String)> {
         ("items list, issues", ask::query(Kind::Issue, 2, 1, host)),
         ("items parts", parts::query(Kind::PullRequest)),
         ("items parts, issues", parts::query(Kind::Issue)),
+        (
+            "choices, authors",
+            choices::query(ChoiceOf::Author, 2, false),
+        ),
+        (
+            "choices, people",
+            choices::query(ChoiceOf::Assignee, 1, false),
+        ),
+        (
+            "choices, reviewers",
+            choices::query(ChoiceOf::Reviewer, 1, true),
+        ),
+        ("choices, labels", choices::query(ChoiceOf::Label, 1, false)),
+        (
+            "choices, milestones",
+            choices::query(ChoiceOf::Milestone, 1, false),
+        ),
     ]
 }

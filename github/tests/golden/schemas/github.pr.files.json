@@ -4,6 +4,13 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "after": {
+        "description": "For the files after these: the `next` of the answer. When a commit arrived since, the call fails with `head_moved`, and with `base_moved` when it goes into another branch: begin again.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "fresh": {
         "description": "Read GitHub again instead of answering what was read in the last 20 seconds.",
         "type": [
@@ -322,19 +329,35 @@
         ],
         "description": "Why this is an older answer, when GitHub did not give a new one."
       },
+      "more_threads": {
+        "description": "How many more threads there are, neither here nor counted in `open_threads`: GitHub gave the first 100.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "next": {
+        "description": "Send it back as `after` for the files after these. GitHub lists the first 3,000.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "read_at": {
         "description": "When GitHub was read (RFC 3339).",
         "type": "string"
       },
       "threads": {
-        "description": "The review threads of `path`, or of every file with `patches`.",
+        "description": "The review threads of `path`, or of every file with `patches`. The first part has those of all parts, also on files that are no longer changed; with `after`, only `path` gives some.",
         "items": {
           "$ref": "#/definitions/Thread"
         },
         "type": "array"
       },
       "total": {
-        "description": "Files it changes in all; `files` has the first 300.",
+        "description": "Files it changes in all; `files` has 300 at most.",
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"

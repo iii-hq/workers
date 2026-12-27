@@ -2,6 +2,7 @@
 
 use iii_sdk::IIIClient;
 
+use super::code::{self, CommitFilesRequest, CommitFilesResponse, FileRequest, FileResponse};
 use super::gh::coded;
 use super::reactions::{self, ReactionsRequest, ReactionsResponse};
 use super::register;
@@ -33,6 +34,20 @@ pub(super) fn register_all(iii: &IIIClient, cell: &ConfigCell) {
         templates::TEMPLATES_DESC,
         |c, r| async move { templates::templates(&c, &r).await.map_err(coded) },
     );
+    register(
+        iii,
+        cell,
+        code::FILE_ID,
+        code::FILE_DESC,
+        |c, r| async move { code::file(&c, &r).await.map_err(coded) },
+    );
+    register(
+        iii,
+        cell,
+        code::COMMIT_ID,
+        code::COMMIT_DESC,
+        |c, r| async move { code::commit_files(&c, &r).await.map_err(coded) },
+    );
 }
 
 pub(super) fn catalog() -> Vec<FunctionSpec> {
@@ -46,6 +61,8 @@ pub(super) fn catalog() -> Vec<FunctionSpec> {
             templates::TEMPLATES_ID,
             templates::TEMPLATES_DESC,
         ),
+        spec::<FileRequest, FileResponse>(code::FILE_ID, code::FILE_DESC),
+        spec::<CommitFilesRequest, CommitFilesResponse>(code::COMMIT_ID, code::COMMIT_DESC),
     ]
 }
 
@@ -53,6 +70,7 @@ pub(super) fn documents() -> Vec<(&'static str, String)> {
     vec![
         ("reactions", reactions::query(2)),
         ("templates", templates::TEMPLATES_QUERY.into()),
+        ("file", code::FILE_QUERY.into()),
     ]
 }
 

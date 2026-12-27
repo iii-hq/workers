@@ -19,7 +19,7 @@ pub struct Action {
     /// `stop_auto_merge`, `ready`, `draft`, `update_branch`,
     /// `close`, `reopen`, `edit`, `labels`, `reviewers`, `assignees`,
     /// `milestone`, `react`, `revert`, `rerun` or `watch`; and with something in
-    /// the conversation also `resolve` and `delete`.
+    /// the conversation also `resolve` and `delete`, and with a file `view_file`.
     /// For `watch` the page adds `watch_id` and `expires_at`, and observes first.
     pub action: String,
     /// This worker's function for it.
@@ -83,7 +83,12 @@ pub enum Of {
     /// True or false.
     Boolean,
     Number,
-    /// A list with the `id` of each. So are `labels`, and `milestone` is one.
+    /// The `on` of a line, as it was read.
+    Line,
+    /// Several comments, each `{ on, body }`.
+    LineComments,
+    /// A list with the `id` of each, as github::items::choices has them for
+    /// this item. So are `labels`, and `milestone` is one.
     People,
     Labels,
     /// The `id` of one.
@@ -307,13 +312,17 @@ fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) 
         };
         let review = to("review", pr::REVIEW_ID).with(seen.clone());
         let review = review.one_of("event", "What it comes to", true, events);
-        let review = review.needs("body", "Review", true);
+        // Comments on lines need no other word, and nothing else goes without.
+        let review = review.needs_with("comment", Need::new("body", "Review", false));
+        let review = review.needs_with("request-changes", Need::new("body", "Review", true));
+        let review = review.takes("comments", "Comments on lines", false, Of::LineComments);
         all.push(review.blocked_by(no_review.clone()));
     }
     if can.review {
         let approve = to("approve", pr::REVIEW_ID).with(seen);
         let approve = approve.with(json!({ "event": "approve" }));
         let approve = approve.needs("body", "Review", false);
+        let approve = approve.takes("comments", "Comments on lines", false, Of::LineComments);
         // It can be the last thing that auto-merge waits for.
         all.push(approve.blocked_by(no_review).asks_if(auto));
     }

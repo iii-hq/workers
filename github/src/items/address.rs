@@ -2,7 +2,7 @@
 
 use iii_sdk::errors::Error;
 
-use super::format::Problem;
+use super::format::{Kind, Problem};
 use super::me::{Host, hosts, learn};
 use super::problems::invalid;
 use crate::config::Config;
@@ -59,6 +59,17 @@ pub(super) async fn find(cfg: &Config, id: &str) -> Result<(Host, Repo, u64), Er
             "This is not the `id` of an item on a host this worker reads. A list gives them, such as pull_request:github.com/acme/shop#482.",
         ),
     })
+}
+
+/// [`find`] for what only a pull request has.
+pub(super) async fn find_pull(cfg: &Config, id: &str) -> Result<(Host, Repo, u64), Error> {
+    let found = find(cfg, id).await?;
+    if id.split(':').next() != Some(Kind::PullRequest.name()) {
+        return Err(invalid(
+            "Only a pull request changes files, and this is an issue.",
+        ));
+    }
+    Ok(found)
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::again_tests::FAR;
 use super::ask::Ask;
+use super::choices::choices;
 use super::format::ProblemCode;
 use super::list::ListResponse;
 use super::me::{Host, forget, me};
@@ -62,6 +63,9 @@ async fn the_first_list_after_the_start_knows_its_own_host() {
     let got = listed(&day, pulls(&[at(FAR)])).await.unwrap();
     assert!(got.problems.is_empty(), "{:?}", got.problems);
     assert_eq!(hosts(&got), BTreeSet::from([FAR]));
+    let labels = json!({ "kind": "issue", "field": "label", "places": [at(FAR)] });
+    let got = choices(&day.cfg, &asked(labels)).await.unwrap();
+    assert!(!got.choices.is_empty() && got.problems.is_empty());
 }
 
 /// One that is on no connected host is a line, and nobody is asked about it.
@@ -81,11 +85,20 @@ async fn a_place_on_no_host_takes_no_other_with_it() {
     assert!(got.problems[0].message.contains("allowed_hosts"));
     assert_eq!(spent(&day), before, "it is the same question to GitHub");
 
+    let labels = |places: &[String]| json!({ "kind": "issue", "field": "label", "places": places });
+    let both = asked(labels(&[at(STRANGER), at(NEAR)]));
+    let got = choices(&day.cfg, &both).await.unwrap();
+    assert!(!got.choices.is_empty());
+    assert_eq!(got.problems[0].place.as_ref(), Some(&stranger));
+
     let before = spent(&day);
-    let (code, message) = said(listed(&day, pulls(&[at(STRANGER)])).await);
-    assert_eq!(code, "invalid");
-    assert!(message.contains("allowed_hosts"), "{message}");
-    assert!(!message.contains(STRANGER), "{message}");
+    let list = said(listed(&day, pulls(&[at(STRANGER)])).await);
+    let names = said(choices(&day.cfg, &asked(labels(&[at(STRANGER)]))).await);
+    for (code, message) in [list, names] {
+        assert_eq!(code, "invalid");
+        assert!(message.contains("allowed_hosts"), "{message}");
+        assert!(!message.contains(STRANGER), "{message}");
+    }
     assert_eq!(spent(&day), before);
 }
 

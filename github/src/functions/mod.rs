@@ -362,7 +362,9 @@ fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
             let cell = cell.clone();
             let emitter = emitter.clone();
             async move {
-                let comments = req.comments.as_deref().unwrap_or_default().len();
+                let comments = req.comments.as_deref().unwrap_or_default();
+                let by_line = comments.iter().any(|comment| comment.on.is_some());
+                let comments = comments.len();
                 let args = pr::review_args(&req);
                 let mut args_summary = events::summarize_args(&args);
                 if comments > 0 {
@@ -383,7 +385,14 @@ fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
                                 .map_err(Error::from)?;
                             expect_ok(pr::REVIEW_ID, out, OK).map(|out| TextResponse::of(&out))
                         } else {
-                            writes::review(&cfg, &req).await.map(TextResponse::printed)
+                            let sent = writes::review(&cfg, &req).await;
+                            sent.map(TextResponse::printed).map_err(|e| {
+                                if by_line {
+                                    crate::reads::gh::coded(e)
+                                } else {
+                                    e
+                                }
+                            })
                         };
                         crate::items::wrote(&args, "");
                         output

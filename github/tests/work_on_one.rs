@@ -277,21 +277,105 @@ async fn a_thread_is_opened_again_and_resolved() {
     assert_eq!(thread().await["resolved"], true);
 }
 
+/// What a page read goes back as it is, and lands on the line it was read at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_comment_goes_to_the_line_that_was_read() {
+    let day = Day::new().await;
+    let path = "inventory/src/backoff.ts";
+    let line = |head: &str, body: &str| {
+        let on = json!({ "path": path, "new_line": 3, "start_new_line": 2, "head_sha": head, "version": "main" });
+        json!({ "on": on, "body": body })
+    };
+    let review = |comments: Value| {
+        let more = json!({ "event": "comment", "commit_sha": HEAD, "comments": comments });
+        on(482, more)
+    };
+    let function = "github::pr::review";
+    let reviews = "repos/acme/shop/pulls/482/reviews";
+    // Two in one review, without another word.
+    let two = json!([line(HEAD, "Why?"), { "path": path, "line": 1, "body": "And this?" }]);
+    day.call(function, review(two)).await;
+    assert_eq!(day.runs(reviews), 1);
+    let talk = day.item(482).await["talk"].as_array().unwrap().clone();
+    let mine = talk.last().unwrap()["threads"].as_array().unwrap();
+    let lines: Vec<_> = mine
+        .iter()
+        .map(|t| (&t["line"], &t["start_line"]))
+        .collect();
+    assert_eq!(lines, [(&json!(3), &json!(2)), (&json!(1), &Value::Null)]);
+    // The page has it back as it sent it.
+    let id = json!({ "id": "pull_request:github.com/acme/shop#482", "fresh": true });
+    let item = day.call("github::items::read", id).await;
+    let talk = item["talk"].as_array().unwrap();
+    let thread = talk.iter().find(|t| t["body"]["value"] == "Why?").unwrap();
+    assert_eq!(thread["on"], line(HEAD, "")["on"]);
+
+    // Either of the two ways, and never the short id of a commit.
+    let mut both = line(HEAD, "?");
+    both["path"] = json!(path);
+    for (comment, wants) in [
+        (both, "invalid_comment"),
+        (json!({ "path": path, "body": "?" }), "invalid_comment"),
+        (line("9f2c1ab", "?"), "invalid_commit"),
+    ] {
+        let (code, words) = day.refused(function, review(json!([comment]))).await;
+        assert_eq!(code, wants, "{words}");
+        assert!(words.ends_with("Nothing was sent."), "{words}");
+    }
+    // It goes into another branch, and nobody pushed: an old line is another
+    // one now. Without a `version` nothing says so, and the commit is the same.
+    day.change(482, json!({ "base": "release" }));
+    let mut removed = line(HEAD, "?");
+    removed["on"] = json!({ "path": path, "old_line": 1, "head_sha": HEAD, "version": "main" });
+    let refused = day.refused(function, review(json!([removed]))).await;
+    assert_eq!(refused.0, "base_moved", "{}", refused.1);
+    assert_eq!(day.runs(reviews), 1);
+    let mut plain = line(HEAD, "Still?");
+    plain["on"].as_object_mut().unwrap().remove("version");
+    day.call(function, review(json!([plain]))).await;
+    assert_eq!(day.runs(reviews), 2);
+    // Somebody pushed: the line may be another one now. A comment by its
+    // number stays on the commit it names, as before.
+    day.change(482, json!({ "sha": "eeeeeee" }));
+    let (code, words) = day
+        .refused(function, review(json!([line(HEAD, "?")])))
+        .await;
+    assert_eq!(code, "head_moved", "{words}");
+    assert_eq!(day.runs(reviews), 2);
+}
+
 /// The SDK that a page uses drops the code of an error and keeps its words.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_words_of_an_error_begin_with_its_code() {
     let day = Day::new().await;
+    let id = "pull_request:github.com/acme/shop#482";
+    let other = "a".repeat(40);
+    let review = |comment: Value| {
+        let more = json!({ "event": "approve", "commit_sha": other, "comments": [comment] });
+        on(482, more)
+    };
+    let line = json!({ "path": "inventory/src/sync.ts", "new_line": 1, "head_sha": other });
     for (function, data, code) in [
         ("github::items::read", json!({ "id": "x" }), "invalid"),
+        (
+            "github::items::files",
+            json!({ "id": id, "head_sha": other }),
+            "head_moved",
+        ),
         ("github::pr::close", on(475, json!({})), "merged"),
+        (
+            "github::pr::review",
+            review(json!({ "on": line, "body": "?" })),
+            "head_moved",
+        ),
     ] {
         let (said, words) = day.error(function, data).await;
         assert_eq!(said, code, "{function}");
         assert!(words.starts_with(&format!("{code}: ")), "{words}");
     }
     // What was released answers as it did.
-    let review = json!({ "event": "approve", "commit_sha": "a".repeat(40) });
-    let (code, words) = day.error("github::pr::review", on(482, review)).await;
+    let by_number = json!({ "path": "inventory/src/sync.ts", "line": 1, "body": "?" });
+    let (code, words) = day.error("github::pr::review", review(by_number)).await;
     assert_eq!(code, "head_moved");
     assert!(
         words.starts_with("acme/shop#482: the newest commit"),

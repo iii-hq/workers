@@ -5,6 +5,7 @@ use iii_sdk::errors::Error;
 
 use super::format::{Problem, ProblemCode};
 use crate::config::Config;
+use crate::functions::writes::{BASE_MOVED, HEAD_MOVED};
 use crate::reads::gh;
 use crate::reads::limit;
 
@@ -54,6 +55,16 @@ pub(crate) struct Asked {
     pub name: String,
     pub source: String,
     pub account: Option<String>,
+}
+
+/// What a page hears of a read that failed. That something moved it hears by
+/// that name: it begins again with what is there now.
+pub(crate) fn failed(cfg: &Config, asked: &Asked, error: Error, place: &str) -> Error {
+    let moved = |code: &str| code == HEAD_MOVED || code == BASE_MOVED;
+    if matches!(&error, Error::Remote { code, .. } if moved(code)) {
+        return error;
+    }
+    Problem::of(cfg, asked, &error, Some(place)).into_error()
 }
 
 /// Nothing could be read. That is an answer too, with everything a problem says:

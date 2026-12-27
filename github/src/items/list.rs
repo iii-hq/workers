@@ -17,6 +17,7 @@ use tokio::task::JoinSet;
 
 use super::ask::{Ask, Index};
 use super::format::{Item, Late, Problem};
+use super::known;
 use super::me::Me;
 use super::merge::{MOST, Picked, Run, pick};
 use super::parts::{Parts, parts};
@@ -243,6 +244,7 @@ async fn assemble(
             let id = p.node["id"].as_str().unwrap_or_default();
             let parts = known.get(id).map(|parts| &**parts);
             if let Some(item) = row(me, p.node, parts, p.wants_me) {
+                known::saw(me, &item);
                 items.push((n, item));
             }
         }

@@ -43,7 +43,7 @@
         "description": "Something that can be done, and with which call.",
         "properties": {
           "action": {
-            "description": "`comment`, `review`, `approve`, `unapprove`, `merge`, `auto_merge`, `stop_auto_merge`, `ready`, `draft`, `update_branch`, `close`, `reopen`, `edit`, `labels`, `reviewers`, `assignees`, `milestone`, `react`, `revert`, `rerun` or `watch`; and with something in the conversation also `resolve` and `delete`. For `watch` the page adds `watch_id` and `expires_at`, and observes first.",
+            "description": "`comment`, `review`, `approve`, `unapprove`, `merge`, `auto_merge`, `stop_auto_merge`, `ready`, `draft`, `update_branch`, `close`, `reopen`, `edit`, `labels`, `reviewers`, `assignees`, `milestone`, `react`, `revert`, `rerun` or `watch`; and with something in the conversation also `resolve` and `delete`, and with a file `view_file`. For `watch` the page adds `watch_id` and `expires_at`, and observes first.",
             "type": "string"
           },
           "asks": {
@@ -725,7 +725,21 @@
             "type": "string"
           },
           {
-            "description": "A list with the `id` of each. So are `labels`, and `milestone` is one.",
+            "description": "The `on` of a line, as it was read.",
+            "enum": [
+              "line"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Several comments, each `{ on, body }`.",
+            "enum": [
+              "line_comments"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A list with the `id` of each, as github::items::choices has them for this item. So are `labels`, and `milestone` is one.",
             "enum": [
               "people"
             ],

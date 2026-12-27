@@ -21,7 +21,11 @@ async fn what_is_no_text_says_so() {
     let day = Day::new().await;
     let got = opened(&day, PULL).await;
     let of = |name: &str| of(&got, name);
-    assert_eq!(of("review"), [("event", None), ("body", None)]);
+    assert_eq!(
+        of("review"),
+        [("event", None), ("comments", Some(Of::LineComments))]
+    );
+    assert_eq!(of("approve")[1], ("comments", Some(Of::LineComments)));
     assert_eq!(
         of("milestone"),
         [
@@ -37,6 +41,12 @@ async fn what_is_no_text_says_so() {
     ] {
         assert!(of(name).iter().all(|(_, of)| *of == Some(wants)), "{name}");
     }
+    // Comments on lines need no other word; asking for changes does.
+    let choices = action(&got, "review").choices.iter().flatten();
+    let words: Vec<bool> = choices
+        .map(|choice| choice.needs.as_ref().unwrap()[0].required)
+        .collect();
+    assert_eq!(words, [false, true]);
 }
 
 /// Of a thread there are the lines it is on, or the ones it was written on.

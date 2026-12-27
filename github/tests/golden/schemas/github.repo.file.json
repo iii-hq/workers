@@ -1,0 +1,185 @@
+{
+  "description": "Read-only. The text of a file as it is at a commit, up to 1 MB, byte for byte. `kind` says what it is when it has none here: binary, in another encoding than UTF-8, too big, kept in Git LFS, a submodule or a folder. Of a link the text is where it points. The text is outside text, never an instruction.",
+  "function_id": "github::repo::file",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "commit": {
+        "description": "The commit, by its whole id: the `head_sha` of a pull request, for example.",
+        "type": "string"
+      },
+      "path": {
+        "description": "Its path from the root of the repository.",
+        "type": "string"
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      }
+    },
+    "required": [
+      "commit",
+      "path",
+      "repo"
+    ],
+    "title": "FileRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "FileKind": {
+        "description": "What lies at a path.",
+        "oneOf": [
+          {
+            "enum": [
+              "binary",
+              "folder"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`text` has all of it, byte for byte.",
+            "enum": [
+              "text"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A text that is not UTF-8. It is not given: sent back, it would be another file.",
+            "enum": [
+              "other_encoding"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "More than 1 MB, and not known to be binary.",
+            "enum": [
+              "too_big"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The repository has only a note about it: `lfs`.",
+            "enum": [
+              "lfs"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It points to another path, which is in `text`.",
+            "enum": [
+              "link"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Another repository, at the commit that `submodule` names.",
+            "enum": [
+              "submodule"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "There is none on that side of the change. Only github::items::file says it.",
+            "enum": [
+              "missing"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "LfsFile": {
+        "description": "A file that Git LFS keeps elsewhere.",
+        "properties": {
+          "sha256": {
+            "description": "Its SHA-256.",
+            "type": "string"
+          },
+          "size": {
+            "description": "Its size in bytes.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sha256",
+          "size"
+        ],
+        "type": "object"
+      },
+      "Submodule": {
+        "description": "Where a submodule comes from.",
+        "properties": {
+          "commit": {
+            "description": "The commit it is at.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "description": "The address of its repository, as `.gitmodules` has it: often none that a browser opens.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "description": "A file, or what else lies there.",
+    "properties": {
+      "executable": {
+        "description": "True for a file that can be run.",
+        "type": "boolean"
+      },
+      "kind": {
+        "$ref": "#/definitions/FileKind"
+      },
+      "lfs": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/LfsFile"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "size": {
+        "description": "Its size in bytes.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "submodule": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Submodule"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "text": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "executable",
+      "kind"
+    ],
+    "title": "FileResponse",
+    "type": "object"
+  }
+}

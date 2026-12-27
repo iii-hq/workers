@@ -1,8 +1,12 @@
 query($owner: String!, $name: String!, $number: Int!) {
+  rateLimit { limit remaining resetAt }
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    headRefOid changedFiles
+    state headRefOid baseRefName baseRefOid changedFiles
+    mergeCommit { oid parents(first: 1) { nodes { oid } } }
+    locked repository { isArchived viewerPermission } autoMergeRequest { mergeMethod }
+    unsent: reviews(states: [PENDING], first: 1) { totalCount }
     files(first: 100) { nodes { path viewerViewedState } pageInfo { hasNextPage endCursor } }
-    reviewThreads(first: 100) { ...Threads }
+    reviewThreads(first: 100) { totalCount ...Threads }
   } }
 }
 fragment Who on Actor { __typename login ... on User { name } }

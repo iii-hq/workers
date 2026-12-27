@@ -650,6 +650,7 @@ merging or committing a change to a workflow file also needs `workflow`
 | `github::pr::ready` | `repo` (`public_repo` for public ones) | Pull requests: write |
 | `github::pr::merge`, `github::pr::disable-auto-merge`, `github::pr::revert` | `repo`, and `workflow` when the change touches a workflow | Contents and Pull requests: write; Workflows: write when it touches one |
 | `github::branch::create`, `github::commit::create` | the same | Contents: write; Workflows: write when it touches one |
+| `github::repo::file`, `github::commit::files` | `repo` for private repositories, none for public ones | Contents: read |
 | `github::repo::templates` | the same | Contents: read, also of the owner's `.github` |
 | `github::pr::close`, `github::pr::reopen`, `github::pr::reviewers`, `github::pr::edit`, `github::pr::resolve` | `repo` (`public_repo` for public ones) | Pull requests: write |
 | `github::comment::edit`, `github::comment::delete`, `github::comment::react` | the same | Issues or Pull requests: write, by where the comment is |
@@ -799,7 +800,8 @@ older one refuses it and nothing is closed.
 ## The reads behind the native UI
 
 Read-only and allowed by `iii-permissions.yaml`. Each keeps its last answer
-for a short time, answers it again with `late` when GitHub does not give a new
+for a short time (not `github::repo::file` and `github::commit::files`, which
+read what never changes), answers it again with `late` when GitHub does not give a new
 one (`rate_limited`, `offline`, `timeout`, `github_error`), and takes
 `fresh: true` to ask anyway. The account that asked is part of what is kept:
 after a change of login nothing of the one before is answered. What a person
@@ -816,7 +818,13 @@ fails with `too_big` only when one of those is as large.
 gh writes the characters that control a terminal in another way in every answer
 of GitHub's, `^[` for an escape, also where a text only spells one out
 (`\u001b`). So such a character in a comment, a patch, a commit message or a
-template is not what somebody wrote.
+template is not what somebody wrote. `github::repo::file` reads a file with one
+again in a way that gh leaves alone.
+
+A commit is found through any repository that shares it: GitHub keeps those of a
+fork and of its parent together, as a pull request from a fork needs. That
+`github::repo::file` or `github::commit::files` has one is no sign that it is on
+a branch of that repository.
 
 | Function | Asks | Answers |
 |---|---|---|
@@ -826,7 +834,9 @@ template is not what somebody wrote.
 | `github::repo::recent` | `{ limit? }` | The repositories the person works in |
 | `github::repo::options` | `{}` | The same, as the choices of a widget's form |
 | `github::repo::choices` | `{ repo, number? }` | Its labels, people and milestones; with `number`, whom GitHub suggests for the review of that pull request, in `suggested` |
-| `github::pr::files` | `{ repo, number, path?, patches? }` | The files with their patches, the threads on their lines, and which the person has read |
+| `github::pr::files` | `{ repo, number, path?, patches?, after? }` | The files with their patches, the threads on their lines, and which the person has read. 300 at a time: `next`, sent back as `after`, gives the ones after them. With 100 files or more they take several requests. When a commit arrives between two of them, or another branch becomes the base, it is another list: `head_moved` or `base_moved`, begin again. With fewer that is not noticed, and `head_sha` is then the older commit. The threads of all parts come with the first; `more_threads` says how many are missing past the first 100 |
+| `github::repo::file` | `{ repo, commit, path }` | A file as it is at a commit. `kind` is `text`, with all of it in `text` up to 1 MB, byte for byte, or says why there is none: `binary`, `other_encoding` (no UTF-8), `too_big`, `lfs` (with the size of the real one), `submodule` (with its repository and commit), `folder`. Of a `link`, `text` is where it points |
+| `github::commit::files` | `{ repo, commit, page?, path? }` | What one commit changes, 100 files a page, with their patches, and its message. `next_page` leads on; `more` says that GitHub's list ends at 3,000 files and the commit may not; `path` gives the patch of one that was `too_big` for the page |
 | `github::run::failed-log` | `{ repo, run_id, lines? }` | The end of what the failed steps printed, and the errors in it |
 | `github::pr::artifacts` | `{ repo, number }` | The reports of the pull request's Artifacts tab, each with how many commits came after it. `available: false` says why there is no such tab |
 | `github::pr::artifact` | `{ repo, number, artifact, version? }` | One, in one of its versions |
@@ -879,10 +889,15 @@ sent.
 `github::pr::review` takes `commit_sha`. When the branch has a newer commit, a
 merge, an approval and a request for changes are refused with `head_moved` and
 nothing is sent; an approval is tied to that commit on GitHub too. A review
-that only comments goes to the commit it names. Both take the whole id of a
-commit, 40 or 64 hexadecimal characters: anything else is refused with
-`invalid_commit`. `github::pr::merge` takes `base` as well, the branch that was
-read. GitHub has nothing that ties a merge to it, so the worker looks right
+that only comments goes to the commit it names. A comment on a line can have
+`on` in place of `path` and `line`: the line as `github::items::files` or
+`github::items::read` gave it, with the commit it was read at. Then every review
+is refused with `head_moved` once there is a newer one. Its `version` goes back
+too: when the pull request goes into another branch by then, the review is
+refused with `base_moved`, since an old line is another one there. Both take the
+whole id of a commit, 40 or 64 hexadecimal characters: anything else is refused
+with `invalid_commit`. `github::pr::merge` takes `base` as well, the branch that
+was read. GitHub has nothing that ties a merge to it, so the worker looks right
 before, and refuses with `base_moved` when the pull request goes into another
 one by then. A merge that waits for its
 checks (`auto`) holds only for the moment it is asked: what people with write
@@ -908,6 +923,9 @@ every worker with such items answers, so the page needs to know none of them:
 | `github::items::sources` | `{}` | The accounts, one for each host: gh's own, and those in `allowed_hosts`. One that is not signed in is there with its `problem` |
 | `github::items::list` | `{ kind, sources?, places?, mine?, state?, filters?, search?, sort?, cursor?, limit?, fresh? }` | Pull requests or issues over any repositories, a page at a time, with what could not be read in `problems` |
 | `github::items::read` | `{ id, account?, before?, fresh? }` | One of them whole: its text, conversation, checks and reviewers, what is missing in `unread`, and in `can` what the login can do with it now |
+| `github::items::files` | `{ id, head_sha?, commit?, after?, path?, patches?, fresh? }` | What a pull request changes, or one `commit` of it: 300 files at a time with the marks of the login, and the threads as `read` has them. `path` and `patches` add the patches |
+| `github::items::file` | `{ id, path, head_sha, side? }` | One whole file of a pull request with the change (`new`), or as it was where its branch began (`old`) |
+| `github::items::choices` | `{ kind, field, id?, places?, search? }` | People, labels or milestones to choose from, each with its name and with the `id` that a filter or a call takes |
 
 ```typescript
 const list = await iii.call('github::items::list', {
@@ -951,6 +969,30 @@ thread, `react`, and `edit` and `delete` for what the login wrote itself. Those
 two carry the text that was read in `was`, so nothing else can be meant.
 Resolving a thread, `ready` and `update_branch` have `asks: true` while
 auto-merge is on, since GitHub may merge right after.
+
+**The files.** `head_sha` is the commit on the screen: once there is a newer one,
+`github::items::files` fails with `head_moved` in place of showing lines that a
+comment would miss. The same read serves `github::pr::files`, and all windows for
+a minute. It costs 1 point, and 1 more for each further hundred files; one
+`commit` costs none. GitHub lists the first 3,000 files, and `problems` says when
+there are more. `github::items::file` costs 1 point. For the old side it also asks
+once where the branch began, which costs none, and reads the list when nobody
+has in the last ten minutes, for the name that the file had. A picture has no
+bytes here. For a merged pull request the old side is the one before the commit
+that merged it, and `unsupported` when GitHub does not name one.
+
+**Names to choose from.** With `id`, `github::items::choices` gives what can be
+set on that item; with `places`, up to ten, what a list of them can be filtered
+by; without both, what the lists read so far had in them, which asks GitHub
+nothing. A question costs 1 point, however many places, and stands for five
+minutes. While somebody types, GitHub is asked again only as long as there are
+more than a hundred that fit: a page should wait until nobody typed for 300
+milliseconds. Teams are not among the reviewers: name one as
+`organization/team`. Who wrote something in a repository is not a list that
+GitHub has, so `author` gives those in the lists first and then whoever can be
+mentioned there, always with `more`: an app is in no such list. What the lists
+had in them is offered for an hour, and no longer than the login can see the
+repository.
 
 **When to read again.** Observe `github::items::on-change`, with the
 repositories and kinds that the page shows, or without `places` for what
@@ -1010,10 +1052,10 @@ Opening an item goes on to the last point, as every write does; only bringing
 one that is open up to date stops. An item that was read in the last quarter of
 an hour counts as open.
 
-**When something fails.** `sources` and `list` answer also when
+**When something fails.** `sources`, `list` and `choices` answer also when
 nothing could be read: `problems` then says until when to wait, or where to sign
-in. They fail only for a wrong question. `read` and the newer writes do
-fail, and the message begins with the code: `head_moved: …`. The older
+in. They fail only for a wrong question. `read`, `files`, `file` and the newer
+writes do fail, and the message begins with the code: `head_moved: …`. The older
 functions, such as `github::pr::merge`, have the code beside the message only.
 
 **When a host is silent.** No list waits for a server that it is not over. One
