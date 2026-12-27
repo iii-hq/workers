@@ -168,15 +168,18 @@ function ChoiceSelect({
   const choices: ToolChoice[] = ['inherit', 'on', 'off']
   // Off in general already: "On here" is the same thing.
   if (choice === 'only' || (general && row.installed)) choices.push('only')
-  const items = choices.map((value) => ({
-    value,
-    label: toolChoiceLabel(value, general),
-  }))
+  const items = row.turnedOff
+    ? [{ value: choice, label: 'Off in all of iii' }]
+    : choices.map((value) => ({
+        value,
+        label: toolChoiceLabel(value, general),
+      }))
   return (
     <Select
       value={choice}
       onValueChange={(value) => onChoose(value as ToolChoice)}
       items={items}
+      disabled={row.turnedOff}
     >
       <FormSelectTrigger
         aria-label={`${row.name}, ${KIND_WORDS[row.kind]}: in this project`}

@@ -163,6 +163,11 @@ test("a project's own switches come first, and only what changed is sent", async
   await choose(page, 'sandbox', 'As everywhere (on)')
   await choose(page, 'release', 'Off here')
   await picture(page, info, 'project')
+  const files = item(page, 'servers:files')
+  await files.scrollIntoViewIfNeeded()
+  await expect(files.getByRole('combobox')).toHaveText('Off in all of iii')
+  await expect(files.getByRole('combobox')).toBeDisabled()
+  await picture(page, info, 'project-off-in-iii')
   await page.getByRole('button', { name: 'Save' }).click()
   await expect(project(page)).toBeHidden()
   expect(await sent(page, 'harness::projects::update')).toEqual([

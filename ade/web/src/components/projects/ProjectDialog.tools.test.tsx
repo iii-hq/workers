@@ -23,6 +23,7 @@ vi.mock('@/components/chat/DirectoryPicker', () => ({
 interface Dropdown {
   value: string
   items: { value: string; label: string }[]
+  disabled?: boolean
   onValueChange: (value: string) => void
 }
 vi.mock('@/components/shadcn/select', async (importOriginal) => {
@@ -38,6 +39,7 @@ vi.mock('@/components/shadcn/select', async (importOriginal) => {
         <select
           aria-label={props['aria-label']}
           value={dropdown?.value}
+          disabled={dropdown?.disabled}
           onChange={(e) => dropdown?.onValueChange(e.currentTarget.value)}
         >
           {dropdown?.items.map((item) => (
@@ -250,6 +252,21 @@ describe("the project's skills and servers", () => {
       'Off here',
       'Only in this project',
     ])
+  })
+
+  // Prevents: a server that is off for all of iii looks as if it were on.
+  it('offers no choice for a server that is off for all of iii', async () => {
+    engine.answers['mcp-client::servers::list'] = () => ({
+      servers: [{ name: 'linear', target: 'https://l', state: 'disabled' }],
+    })
+    await render()
+    await press('Show')
+    expect(dropdown('linear')?.disabled).toBe(true)
+    expect(labels('linear')).toEqual(['Off in all of iii'])
+    expect(section()?.textContent).toContain(
+      'Turned off on the MCP client page, for all of iii.',
+    )
+    expect(section()?.querySelector('a')?.target).toBe('_blank')
   })
 
   it('sends the names that were chosen, whatever was stored', async () => {
