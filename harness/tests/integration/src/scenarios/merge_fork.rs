@@ -1,11 +1,13 @@
-//! INT-067 — a fork is merged back into its chat, twice.
+//! INT-067 — a fork is merged back into its chat, again and again.
 //!
 //! After the chat's turn the probe forks it at the reply (`session::fork`),
 //! writes a message into the fork and merges it back (`harness::merge-fork`),
-//! writes another and merges again, and merges once more with nothing new.
-//! Each merge leaves one `fork-merged` notice with what came since the one
-//! before, the last one is refused, and the chat's next turn reads both
-//! notices before its new message.
+//! writes two more and merges again, and merges once more with nothing new,
+//! which is refused. Then the fork goes back to between those two
+//! (`session::set-active-leaf`), gets another message there and is merged.
+//! Each merge leaves one `fork-merged` notice with only what the source did
+//! not have yet, and the chat's next turn reads all three before its new
+//! message.
 
 use serde_json::{Value, json};
 
@@ -17,9 +19,15 @@ use crate::fixtures::{MERGE_FORK_ACTION, ScenarioFixture};
 const ID: &str = "INT-067";
 const FIRST_MESSAGE: &str = "Which cookie flags does the login need?";
 const FIRST_TEXT: &str = "HttpOnly and Secure.";
-const ADDED: [&str; 2] = [
-    "Safari also wants SameSite set to Lax.",
-    "The admin login needs SameSite set to Strict.",
+/// What each merge brings. The last message is written after the fork went
+/// back to before the one that ends the second merge.
+const ADDED: [&[&str]; 3] = [
+    &["Safari also wants SameSite set to Lax."],
+    &[
+        "The admin login needs SameSite set to Strict.",
+        "The old login page can stay as it is.",
+    ],
+    &["The old login page goes away."],
 ];
 const SECOND_MESSAGE: &str = "So what do we set?";
 const SECOND_TEXT: &str = "Lax for the login and Strict for the admin login.";
@@ -30,8 +38,9 @@ pub(super) fn scenario() -> ScenarioFixture {
     Scenario::new(
         ID,
         "merge-fork",
-        "A fork merged back twice leaves two notices in its source, each with what the fork added \
-         since the last merge; a third merge is refused, and the source's next turn reads both.",
+        "Each merge of a fork leaves one notice in its source with only what the source did not \
+         have, also after the fork went back into a merged part; a merge with nothing new is \
+         refused, and the source's next turn reads every notice.",
         ScenarioDriver::Direct,
         model.clone(),
     )
@@ -46,11 +55,12 @@ pub(super) fn scenario() -> ScenarioFixture {
     .probe_after_matching(
         1,
         MERGE_FORK_ACTION,
-        json!({ "added": ADDED }),
+        json!({ "added": ADDED[..2], "instead": ADDED[2][0] }),
         json!([
             { "messages": 1, "omitted": 0 },
-            { "messages": 1, "omitted": 0 },
+            { "messages": 2, "omitted": 0 },
             { "refused": "nothing_new" },
+            { "messages": 1, "omitted": 0 },
         ]),
     )
     .probe_after(
@@ -94,23 +104,29 @@ pub(super) fn scenario() -> ScenarioFixture {
             .filter(|data| data["kind"] == "fork-merged")
             .collect();
         anyhow::ensure!(
-            notices.len() == 2,
-            "the source holds {} merged forks, expected 2: {notices:?}",
-            notices.len()
+            notices.len() == ADDED.len(),
+            "the source holds {} merged forks, expected {}: {notices:?}",
+            notices.len(),
+            ADDED.len()
         );
         for (at, notice) in notices.iter().enumerate() {
             let text = notice["text"].as_str().unwrap_or_default();
+            let just_the_new = ADDED.iter().enumerate().all(|(merge, texts)| {
+                texts
+                    .iter()
+                    .all(|added| text.contains(added) == (merge == at))
+            });
             anyhow::ensure!(
-                text.contains(ADDED[at])
-                    && !text.contains(ADDED[1 - at])
-                    && !text.contains(FIRST_MESSAGE),
+                just_the_new && !text.contains(FIRST_MESSAGE),
                 "merge {at} does not hold just what was new: {text}"
             );
         }
         anyhow::ensure!(
-            notices[0]["fork"]["session_id"] == notices[1]["fork"]["session_id"]
-                && notices[0]["through_entry_id"] != notices[1]["through_entry_id"],
-            "the merges are not two steps of one fork: {notices:?}"
+            notices.windows(2).all(|pair| {
+                pair[0]["fork"]["session_id"] == pair[1]["fork"]["session_id"]
+                    && pair[0]["through_entry_id"] != pair[1]["through_entry_id"]
+            }),
+            "the merges are not steps of one fork: {notices:?}"
         );
         let request = run.router_evidence["calls"]
             .as_array()
@@ -123,13 +139,14 @@ pub(super) fn scenario() -> ScenarioFixture {
             .map(message_text)
             .collect::<Vec<_>>()
             .join("\n");
-        let places: Vec<Option<usize>> = [FIRST_TEXT, ADDED[0], ADDED[1], SECOND_MESSAGE]
-            .iter()
+        let places: Vec<Option<usize>> = std::iter::once(&FIRST_TEXT)
+            .chain(ADDED.into_iter().flatten())
+            .chain([&SECOND_MESSAGE])
             .map(|text| read.find(text))
             .collect();
         anyhow::ensure!(
             places.iter().all(Option::is_some) && places.is_sorted(),
-            "the second turn does not read both merges before its message: {read}"
+            "the second turn does not read every merge before its message: {read}"
         );
         run.expect_no_duplicate_messages()
     })

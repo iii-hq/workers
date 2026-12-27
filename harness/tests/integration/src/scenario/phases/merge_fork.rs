@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 use crate::client::Client;
 use crate::deadline::Deadline;
 
-/// Fork `session_id` at its last reply, add to the fork and merge it back
+/// Fork `session_id` at its last reply, add to the fork, merge it back, and
+/// do so again after the fork went back into what was merged
 /// ([`crate::fixtures::MERGE_FORK_ACTION`]).
 pub(super) async fn fork_and_merge(
     client: &Client,
@@ -41,20 +42,42 @@ pub(super) async fn fork_and_merge(
         .with_context(|| format!("session::fork answered no session_id: {forked}"))?;
 
     let mut merges = Vec::new();
-    for text in payload["added"].as_array().into_iter().flatten() {
-        // Its time is older than the fork: what is new is known by the point
-        // the fork was cut at, not by the clock.
-        let message = json!({
-            "role": "user",
-            "content": [{ "type": "text", "text": text }],
-            "timestamp": 1
-        });
-        let append = json!({ "session_id": fork, "message": message });
-        call(client, "session::append", append, deadline).await?;
+    let mut written = Vec::new();
+    for texts in payload["added"].as_array().into_iter().flatten() {
+        for text in texts.as_array().into_iter().flatten() {
+            written.push(write(client, fork, text, deadline).await?);
+        }
         merges.push(merge(client, fork, deadline).await);
     }
     merges.push(merge(client, fork, deadline).await);
+
+    let [.., before_last, _] = written.as_slice() else {
+        bail!("the fork needs two messages to go back by one: {payload}");
+    };
+    let back = json!({ "session_id": fork, "entry_id": before_last });
+    call(client, "session::set-active-leaf", back, deadline).await?;
+    write(client, fork, &payload["instead"], deadline).await?;
+    merges.push(merge(client, fork, deadline).await);
     Ok(Value::Array(merges))
+}
+
+/// Write `text` into `fork` as a person's message, and say which entry it is.
+async fn write(
+    client: &Client,
+    fork: &str,
+    text: &Value,
+    deadline: Deadline,
+) -> anyhow::Result<Value> {
+    // Its time is older than the fork: what is new is known by the point
+    // the fork was cut at, not by the clock.
+    let message = json!({
+        "role": "user",
+        "content": [{ "type": "text", "text": text }],
+        "timestamp": 1
+    });
+    let append = json!({ "session_id": fork, "message": message });
+    let mut appended = call(client, "session::append", append, deadline).await?;
+    Ok(appended["entry_id"].take())
 }
 
 async fn merge(client: &Client, fork: &str, deadline: Deadline) -> Value {
