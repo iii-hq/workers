@@ -1,4 +1,5 @@
-//! The policy function the gate asks about a call no inline rule matched
+//! The policy function the gate asks about a call no inline rule matched, and
+//! about a function that would say what a held call does ([`crate::describe`])
 //! (approval-gate.md § Yaml policy dependency). Configured by
 //! [`crate::config::PolicyConfig`]; absent, a call no rule matched holds.
 //!
@@ -138,6 +139,14 @@ pub trait PolicyClient: Send + Sync {
     }
 }
 
+/// The `request_format` in the engine's answer about a function.
+pub(crate) fn format_of(info: &Value) -> Option<Value> {
+    ["request_schema", "request_format"]
+        .iter()
+        .find_map(|key| info.get(*key).filter(|f| !f.is_null()))
+        .cloned()
+}
+
 /// The engine's answer about one function (`engine::functions::info`).
 fn info_request(function_id: &str, namespace: Option<&str>, timeout_ms: u64) -> CallRequest {
     let mut payload = json!({ "function_id": function_id });
@@ -180,10 +189,7 @@ impl PolicyClient for IIIClient {
             }
             // The engine answers with `request_schema`; `request_format` is
             // the registration's name for it.
-            Ok(["request_schema", "request_format"]
-                .iter()
-                .find_map(|key| info.get(*key).filter(|f| !f.is_null()))
-                .cloned())
+            Ok(format_of(&info))
         })
     }
 

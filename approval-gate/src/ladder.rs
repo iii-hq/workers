@@ -417,6 +417,23 @@ pub(crate) fn is_blocked(
     decision::is_human_only(function_id) || floor_denial(cfg, &call).is_some() || held || denied
 }
 
+/// Whether an inline rule lets everybody make this call, in every mode. Such a
+/// line is the operator's own, so the policy isn't asked.
+pub(crate) fn is_allowed_by_rule(
+    cfg: &WorkerConfig,
+    namespace: Option<&str>,
+    function_id: &str,
+    arguments: &Value,
+) -> bool {
+    use crate::types::PermissionMode::{Auto, Full, Manual};
+    cfg.rules_if_valid().is_some_and(|rules| {
+        [Manual, Auto, Full].into_iter().all(|mode| {
+            let decision = rules.check_call(namespace, None, function_id, arguments, mode);
+            matches!(decision, Decision::Allow { .. })
+        })
+    })
+}
+
 /// Step 2, after `never`: a sub-agent in another harness, which the person
 /// approves each time. Only a deny makes it stricter, as for `always_ask`: the first
 /// inline rule to match it (a list not valid as a whole runs its deny lines

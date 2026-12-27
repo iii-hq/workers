@@ -327,6 +327,7 @@ async fn hold(
     };
     // From here on the call waits, so its worker is asked once and not in vain.
     let held = describe::Held {
+        session_id: &input.session_id,
         function_id: &call.function_id,
         namespace,
         arguments: &call.arguments,
@@ -972,6 +973,104 @@ mod tests {
                 HookOutput::Continue
             );
             assert_eq!(asked.lock().unwrap().len(), 1);
+        })
+        .await;
+    }
+
+    // Prevents: a credential in the sentence because the worker repeats what it
+    // was asked with, under a name that says so or one only the function's own
+    // contract marks. With a contract the gate can't follow, any may be one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_call_is_described_without_its_credentials() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let echo = |question: serde_json::Value| async move {
+                Ok::<_, iii_sdk::errors::Error>(
+                    json!({ "summary": question["arguments"].to_string() }),
+                )
+            };
+            let contract = json!({ "type": "object", "properties": {
+                "pin": { "type": "string", "writeOnly": true } } });
+            let closed = json!({ "type": "object",
+                "patternProperties": { "^p": { "writeOnly": true } } });
+            for (id, contract) in [("pay::send", contract), ("pay::closed", closed)] {
+                stack.iii.register_function(
+                    id,
+                    iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                        Ok::<_, iii_sdk::errors::Error>(json!({}))
+                    })
+                    .request_format(contract)
+                    .metadata(json!({ "approval_describe": "pay::describe" })),
+                );
+            }
+            stack.iii.register_function(
+                "pay::describe",
+                iii_sdk::RegisterFunction::new_async(echo).metadata(json!({ "read_only": true })),
+            );
+            settle().await;
+            let mut input = test_hook_input("s_1", "c_1", "pay::send");
+            input["call"]["arguments"] =
+                json!({ "to": "ada", "pin": 4711, "api_key": "sk-secret" });
+            let input = serde_json::from_value(input).unwrap();
+            assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+            let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            let summary = record["summary"].as_str().unwrap();
+            assert!(summary.contains("ada"), "{summary}");
+            assert!(!summary.contains("4711"), "{summary}");
+            assert!(!summary.contains("sk-secret"), "{summary}");
+
+            let mut input = test_hook_input("s_1", "c_2", "pay::closed");
+            input["call"]["arguments"] = json!({ "to": "ada" });
+            let input = serde_json::from_value(input).unwrap();
+            assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+            let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_2").await;
+            assert!(record.get("summary").is_none(), "{record}");
+        })
+        .await;
+    }
+
+    // Prevents: the gate running a function on its own that the deployment's
+    // policy would not let run.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_policy_decides_whether_a_describer_is_asked() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let reply = json!({ "summary": "Send 10 €" });
+            let logs = ["open", "closed", "ruled", "broken"]
+                .map(|worker| register_described(&stack.iii, &stack.iii, worker, reply.clone(), 0));
+            stack.iii.register_function(
+                "test-policy::check",
+                iii_sdk::RegisterFunction::new_async(|req: serde_json::Value| async move {
+                    let decision = match req["function_id"].as_str() {
+                        Some("open::describe") => "allow",
+                        Some("closed::describe") => "deny",
+                        Some("broken::describe") => "perhaps",
+                        _ => "needs_approval",
+                    };
+                    Ok::<_, iii_sdk::errors::Error>(json!({ "decision": decision }))
+                }),
+            );
+            settle().await;
+            let mut config = (**stack.config.read().await).clone();
+            config.policy = Some(crate::config::PolicyConfig {
+                function_id: "test-policy::check".into(),
+                timeout_ms: 1_000,
+            });
+            // The operator's own line stands above the policy.
+            config.rules.push(json!("ruled::describe"));
+            *stack.config.write().await = std::sync::Arc::new(config);
+            for (worker, asked, summary) in [
+                ("open", &logs[0], "Send 10 €"),
+                ("closed", &logs[1], "Sends money."),
+                ("ruled", &logs[2], "Send 10 €"),
+                ("broken", &logs[3], "Sends money."),
+            ] {
+                let input = test_hook_input("s_1", worker, &format!("{worker}::send"));
+                let input = serde_json::from_value(input).unwrap();
+                assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+                let record = state_get(&stack.iii, PENDING_SCOPE, &format!("s_1/{worker}")).await;
+                assert_eq!(record["summary"], json!(summary), "{worker}");
+                let expected = usize::from(summary == "Send 10 €");
+                assert_eq!(asked.lock().unwrap().len(), expected, "{worker}");
+            }
         })
         .await;
     }

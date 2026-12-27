@@ -125,7 +125,8 @@ Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
 Inline `rules` are the operator's explicit lines and always win; the policy
 decides the rest, so it can judge what a glob cannot (a call's arguments,
-which functions write). `approval::*` targets never reach it.
+which functions write). It is also asked about a function that would say what a
+held call does (`approval_describe`, below), with `args: { arguments, within_ms }`. `approval::*` targets never reach it.
 The gate calls the policy function in its own namespace with
 
 ```jsonc
@@ -337,17 +338,23 @@ an error then (`approval/mark_unavailable`), not with a verdict.
 - **What this very call would do:** a function can name another one in its
   metadata, `approval_describe: "pay::describe"`. When the gate holds a call, for
   whatever reason, it asks that function once, with
-  `{ arguments, within_ms }`: the call's whole arguments, and how long the answer
-  still counts. The answer's `summary` ("Send 10 € to Ada") goes on the pending
-  record in place of the description, as one line of at most 300 characters. The
+  `{ arguments, within_ms }`: the call's arguments and how long the answer still
+  counts. A credential, as the `policy` function's request knows them, arrives as
+  the string `"<redacted>"` whatever its type was, so read `arguments` loosely.
+  When the gate can't follow the function's own schema, any value may be one, and
+  it doesn't ask. The answer's
+  `summary` ("Send 10 € to Ada") goes on the pending record in place of the
+  description, as one line of at most 300 characters. The
   gate asks before anybody said yes, so only a function the same worker connection
   registered, marked `read_only: true` and not `private`, that no `needs_human`,
-  `never`, `always_ask` or `deny` rule covers. Nobody else is asked about it: not
-  the `policy` function, not the harness's rules, no other `on-pre-call` hook. To
-  keep the gate from asking, use `never` or a `deny` rule. Otherwise, and without
+  `never`, `always_ask` or `deny` rule covers. Where a `policy` function is
+  configured and no `allow` rule covers the second function, the gate asks it
+  about that one too, and only its `allow` counts. That time is part of the two
+  seconds. The harness's rules and other `on-pre-call` hooks aren't asked. To keep
+  the gate from asking, use `never` or a `deny` rule. Otherwise, and without
   an answer within two seconds, the call waits without the sentence.
   It is the worker's word: the gate doesn't check it, and it can contain what
-  stands in the arguments.
+  else stands in the arguments.
 - **`needs_human: false` changes nothing.** A worker can ask for a person, but
   cannot free its own functions from a question this deployment asks. A
   function without a mark is decided as before.

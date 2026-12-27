@@ -3,12 +3,13 @@
 //!
 //! A function names its describer in its metadata (`approval_describe`). When
 //! the gate holds a call it asks that function, before anybody said yes and
-//! with the call's whole arguments. So it asks only what may see them and
+//! with the call's arguments, but for its credentials: the answer goes on the
+//! pending record, and into its events. It asks only what may see them and
 //! changes nothing: another function of the very connection that serves the
 //! called one, marked `read_only`, that no list, deny rule or mark this gate
-//! knows covers. Nobody else is asked about it: not the policy function, not the
-//! harness's rules, no other pre-call hook. No sentence is never a reason to
-//! deny.
+//! knows covers. Where a policy function decides what no rule does, it decides
+//! about this one too. The harness's rules and other pre-call hooks are not
+//! asked about it. No sentence is never a reason to deny.
 
 use std::time::Duration;
 
@@ -18,7 +19,8 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::config::WorkerConfig;
-use crate::policy::{NEEDS_HUMAN, detached, error_kind};
+use crate::credentials::{self, Contract};
+use crate::policy::{self, NEEDS_HUMAN, PolicyVerdict, detached, error_kind};
 
 /// The metadata key that names a function's describer.
 pub const APPROVAL_DESCRIBE: &str = "approval_describe";
@@ -34,6 +36,7 @@ const UNKNOWN: &str = "not found";
 /// The held call.
 #[derive(Debug, Clone, Copy)]
 pub struct Held<'a> {
+    pub session_id: &'a str,
     pub function_id: &'a str,
     /// Where it runs.
     pub namespace: Option<&'a str>,
@@ -85,13 +88,46 @@ async fn ask(
     let theirs = json!({ "name": worker, "namespace": namespace });
     let theirs = call(client, "engine::workers::info", None, theirs, deadline).await?;
     may_be_asked(&theirs, held.function_id, describer)?;
-    let within = left(deadline).saturating_sub(WAY_BACK).as_millis();
-    let within = u64::try_from(within).unwrap_or(u64::MAX);
-    let question = json!({ "arguments": held.arguments, "within_ms": within });
+    // The called function's own contract says what else is a credential.
+    let contract = Contract::Read(policy::format_of(&called));
+    let (arguments, withheld) = credentials::for_policy(held.arguments, &contract);
+    let mut question = json!({ "arguments": arguments, "within_ms": within_ms(deadline) });
     // The operator's own choice, so no warning.
     if crate::ladder::is_blocked(cfg, Some(namespace), describer, &question) {
         tracing::debug!(%describer, "denied or held on this deployment, so it is not asked");
         return Ok(None);
+    }
+    if withheld.is_everything() && credentials::holds_values(held.arguments) {
+        return Err("its contract can't be followed, so any argument may be a credential".into());
+    }
+    let ruled = crate::ladder::is_allowed_by_rule(cfg, Some(namespace), describer, &question);
+    if let Some(policy) = cfg.policy.as_ref().filter(|_| !ruled) {
+        let left = u64::try_from(left(deadline).as_millis()).unwrap_or(u64::MAX);
+        let mut policy = policy.clone();
+        policy.timeout_ms = policy.timeout_ms.min(left);
+        let subject = policy::Subject {
+            function_id: describer,
+            namespace: Some(namespace),
+            implicit_namespace: None,
+            session_id: held.session_id,
+            args: &question,
+        };
+        match policy::consult(client, &policy, &subject).await {
+            PolicyVerdict::Allow => {}
+            PolicyVerdict::Deny { .. } | PolicyVerdict::NeedsApproval { .. } => {
+                tracing::debug!(%describer, "the policy does not allow it, so it is not asked");
+                return Ok(None);
+            }
+            PolicyVerdict::Unparseable { error } | PolicyVerdict::Unavailable { error } => {
+                return Err(format!(
+                    "the policy did not decide about {describer}: {error}"
+                ));
+            }
+        }
+        question["within_ms"] = json!(within_ms(deadline));
+    }
+    if question["within_ms"] == 0 {
+        return Err("out of time".into());
     }
     let answer = call(client, describer, Some(namespace), question, deadline).await?;
     match answer["summary"].as_str() {
@@ -126,6 +162,12 @@ fn may_be_asked(worker: &Value, function_id: &str, describer: &str) -> Result<()
         return refused("needs a person itself");
     }
     Ok(())
+}
+
+/// How long an answer still counts, for the one who gives it.
+fn within_ms(deadline: Instant) -> u64 {
+    let within = left(deadline).saturating_sub(WAY_BACK).as_millis();
+    u64::try_from(within).unwrap_or(u64::MAX)
 }
 
 fn left(deadline: Instant) -> Duration {

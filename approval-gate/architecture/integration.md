@@ -164,7 +164,8 @@ the gate hold/deny.
   read-merge-write to edit one field. When `rules` is omitted, the built-in
   shipped defaults apply. Every field hot-reloads via snapshot swap.
 - **Policy function (optional)**: set `policy.function_id` to have the gate
-  ask a function of your own about a call no inline rule matched. It is
+  ask a function of your own about a call no inline rule matched, and about a
+  function that would say what a held call does (`approval_describe`). It is
   called in the gate's namespace with
   `{ function_id, namespace?, session_id, args, args_withheld? }` (args
   whole, credentials replaced: values under credential-named keys, values

@@ -13,7 +13,7 @@ For maintainers changing this worker. The integration contract lives in
 | `decision.rs` | **Pure** evaluation order (no I/O): human-only prefix check, mode/allow-list short-circuits, `*`-glob matching. |
 | `ladder.rs` | The decision ladder over one config + settings snapshot (`decide`), shared by `approval::gate` and `approval::evaluate` so the probe cannot drift from the hook. Returns allow / deny / hold with the cause; writes nothing. |
 | `policy.rs` | The optional policy function: the contract lookup and request shape (args whole but for credentials, see `credentials.rs`), reply parsing (only `decision` is strict) and the clipping of its text, a constraint value dropped when its field names a credential, the `PolicyClient` seam (the engine client in production, a fake in `ladder`'s unit tests). |
-| `describe.rs` | What a held call would do, in its worker's words: which function may be asked (`approval_describe`), and the two-second question |
+| `describe.rs` | What a held call would do, in its worker's words: which function may be asked (`approval_describe`), without which values, and the two-second question |
 | `credentials.rs` | Which argument values the policy may see: values under credential-named keys and values the called function's request schema marks `writeOnly` (through `$ref`, `allOf` / `anyOf` / `oneOf`, nesting and arrays) are replaced, every value when the schema could not be read. |
 | `permissions/` | Inline rule compiler + evaluator (first match wins; no match → hold). Built-in default: deny `approval::*` only. |
 | `denial.rs` | `DenialEnvelope` assembly + text rendering; reason strings ported verbatim from the prior art. |
