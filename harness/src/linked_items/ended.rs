@@ -33,12 +33,16 @@ static BETWEEN: LazyLock<Regex> = LazyLock::new(|| regex(r"&&|\|\|?"));
 /// Commands that print no pull request's address on a line of its own. One that
 /// ends a pipe, such as `tail -2`, only passes on what these print, and a `cat`
 /// is one when all it does is write a file: a heredoc's body is not in the code.
+/// `git log --oneline` and `git diff --stat` have a hash or a space before all
+/// they show, as long as no other flag is there.
 static QUIET: LazyLock<Regex> = LazyLock::new(|| {
     regex(concat!(
-        r"^\s*(?:(?:cd|export|set|echo|sleep|exit|gh\s+pr\s+checks",
+        r"^\s*(?:(?:cd|export|set|echo|sleep|exit|gh\s+pr\s+(?:checks|merge|ready)",
         r"|git\s+(?:-C\s+\S+\s+)?(?:add|commit|push|switch|checkout|fetch|pull|rebase|status",
         r"|stash\s+(?:push|pop|apply|drop)))(?:\s|$)",
-        r"|(?:git\s+stash|(?:tail|head)(?:\s+(?:-\S+|\d+))*",
+        r"|(?:git\s+(?:-C\s+\S+\s+)?(?:log\s+(?:-n?\s*\d+\s+)?--oneline|diff\s+--stat)",
+        r"(?:\s+(?:-n?\s*\d+|[\w.@/][\w.@/~^-]*))*",
+        r"|git\s+stash|(?:tail|head)(?:\s+(?:-\S+|\d+))*",
         r"|cat\s*(?:<<-?\s*\S+\s*)?>>?\s*[^\s&]\S*(?:\s*<<-?\s*\S+)?)\s*$)",
     ))
 });
@@ -66,8 +70,10 @@ static TO_FILE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?:^|[^\d&>])>>?\s*[^
 static AND_OR: LazyLock<Regex> = LazyLock::new(|| regex(r"&&|\|\|"));
 /// What a text or a command takes from a variable or another command.
 static TAKES: LazyLock<Regex> = LazyLock::new(|| regex(r"`|\$\(|\$\{?[\w?]*"));
+/// Variables that only have how a command ended, `$?` and `${PIPESTATUS[0]}`.
+const ENDINGS: [&str; 3] = ["?", "PIPESTATUS", "pipestatus"];
 /// `URL=$(gh pr create …)`: the variable that has the create command's output.
-static KEEPS: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*(\w+)=\$\("));
+static KEEPS: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*(?:export\s+)?(\w+)=\$\("));
 
 /// How a command ended, as far as its result says it.
 #[derive(Clone, Copy, PartialEq)]
@@ -121,13 +127,17 @@ pub(super) fn may_have_failed(command: &str, end: End) -> bool {
             .iter()
             .any(|step| step.contains('|') || BACKGROUND.is_match(step));
 
-    // What the create command printed itself is from nowhere else.
+    // What the create command printed itself is from nowhere else, and how a
+    // command ended is a number.
     let kept = KEEPS.captures(own[0]).and_then(|found| found.get(1));
     let kept = kept.map(|name| name.as_str());
     let kept = kept.filter(|name| code.matches(&format!("{name}=")).count() == 1);
     let takes = |step: &str| {
         let mut taken = TAKES.find_iter(step);
-        taken.any(|one| Some(one.as_str().trim_start_matches(['$', '{'])) != kept)
+        taken.any(|one| {
+            let name = one.as_str().trim_start_matches(['$', '{']);
+            Some(name) != kept && !ENDINGS.contains(&name)
+        })
     };
 
     let unclear = UNCLEAR.is_match(&code) || code.contains("$?");
