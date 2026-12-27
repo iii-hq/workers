@@ -7,6 +7,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **What to know before the first message.** An agent the worker knows can
+  describe a `notice`, such as whose account pays for it, and `full_only`,
+  for one that can't ask before a step. The console shows both before
+  anything is sent. No agent has either yet.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

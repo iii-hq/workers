@@ -342,3 +342,48 @@ it('keeps the keyboard at the list that was asked for', async () => {
   await click('Show 1 more from the ACP registry')
   expect(document.activeElement?.getAttribute('aria-label')).toBe('More agents')
 })
+
+const LIBRARY = {
+  id: 'opencode',
+  name: 'OPENCODE',
+  version: '1.0.0',
+  fingerprint: 'f',
+  notes: ['It is a library, not a program.'],
+  program: {
+    address: 'https://registry.npmjs.org/a-library/-/a-library-1.0.0.tgz',
+    folder: '/data/acp-agents/opencode/1.0.0',
+    npm: { package: 'a-library', packages: 5, list: 'abc' },
+    command: [],
+    env: {},
+  },
+}
+const starts = () =>
+  [...document.querySelectorAll('dt')].find(
+    (label) => label.textContent === 'iii starts',
+  )?.nextElementSibling?.textContent
+const openPage = async (program: object) => {
+  engine.answers = {
+    show: { ...LIBRARY, program: { ...LIBRARY.program, ...program } },
+  }
+  await render()
+  const row = document.querySelector('[data-registry-agent="opencode"]')
+  const button = row?.matches('button') ? row : row?.querySelector('button')
+  await act(async () => (button as HTMLElement).click())
+  await settle(20)
+}
+
+it('says what starts a library, which has no command of its own', async () => {
+  await openPage({})
+  expect(starts()).toBe('A program of iii’s own, with Node.js')
+})
+
+it('names the command of a program', async () => {
+  await openPage({ command: ['/data/bin/agent', '--acp'] })
+  expect(starts()).toBe('/data/bin/agent --acp')
+})
+
+it('shows no program that is not from npm and says no command', async () => {
+  await openPage({ npm: null, sha256: 'abc' })
+  expect(starts()).toBeUndefined()
+  expect(document.querySelector('[data-agent-confirm]')).toBeNull()
+})

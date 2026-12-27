@@ -343,3 +343,46 @@ describe('search and keys', () => {
     document.removeEventListener('keydown', heard)
   })
 })
+
+describe('what a harness says of itself', () => {
+  const told = entries.map((entry) =>
+    entry.instanceId === 'iii'
+      ? entry
+      : {
+          ...entry,
+          harness: {
+            ...entry.harness,
+            notice: { text: `${entry.displayName} runs on your account.` },
+          },
+        },
+  )
+  const notices = () =>
+    [...host.querySelectorAll('[data-harness-notice]')].map((note) =>
+      note.getAttribute('data-harness-notice'),
+    )
+
+  it('stands under its tab, also before it is signed in', async () => {
+    await open({ instanceEntries: told })
+    expect(notices()).toEqual([])
+    await tab('Codex')
+    expect(notices()).toEqual(['acp-codex'])
+    expect(host.textContent).toContain('Codex runs on your account.')
+    await tab('Grok')
+    expect(notices()).toEqual(['acp-grok'])
+  })
+
+  it('stands under a search and the favorites when one of its rows does', async () => {
+    await open({
+      instanceEntries: told,
+      favorites: [
+        { instanceId: 'iii', model: 'openai::luna' },
+        { instanceId: 'acp-codex', model: 'codex::sol' },
+      ],
+    })
+    expect(notices()).toEqual(['acp-codex'])
+    await type('luna')
+    expect(notices()).toEqual([])
+    await type('sol')
+    expect(notices()).toEqual(['acp-codex'])
+  })
+})

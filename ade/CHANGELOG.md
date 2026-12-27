@@ -30,6 +30,11 @@
 
 ### Added
 
+- **What to know before the first message to an agent.** An agent can say something a person
+  should know first, such as whose account pays for it. The model picker shows it under that
+  agent's models, and a new chat above its composer. One that can't ask before a step runs on
+  Full only: in a chat on Manual or Auto the chat says so, with what Full means and a button to
+  enable it for that chat. Nothing switches by itself.
 - **A star on every model.** A click on it makes the model a favorite, or takes that away. There
   is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
   already have stay, and are shared by every harness that offers the model.

@@ -4,6 +4,11 @@
 
 ### Added
 
+- **What a person should know before the first message to a harness.** A
+  harness may describe a `notice {text, url?}`, such as whose account pays for
+  it, and `full_only: true` when it can't ask before a step and so takes no
+  message in a conversation on Manual or Auto. `harness::harnesses::list`
+  passes both on; one of an unknown shape is left out.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

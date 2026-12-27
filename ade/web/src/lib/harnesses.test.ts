@@ -215,6 +215,43 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     expect('mark' in odd || 'icon_svg' in odd).toBe(false)
   })
 
+  it('reads what to know before the first message, whole or not at all', () => {
+    const read = (fields: object) => {
+      const row = { id: 'a', state: 'ready', ...fields }
+      const [entry] = parseHarnessCatalog({ harnesses: [row] }).harnesses
+      return [entry.notice, entry.full_only]
+    }
+    const words = 'Runs on your own account.'
+    expect(
+      read({
+        notice: { text: ` ${words} `, url: 'https://example.com/plans' },
+        full_only: true,
+      }),
+    ).toEqual([
+      { text: words, url: new URL('https://example.com/plans') },
+      true,
+    ])
+    expect(read({ notice: { text: words, url: null } })).toEqual([
+      { text: words },
+      undefined,
+    ])
+    // What an older harness worker answers.
+    expect(read({})).toEqual([undefined, undefined])
+    for (const notice of [
+      words,
+      [words],
+      { text: ' ' },
+      { text: 7 },
+      { text: words, url: 'http://example.com' },
+      { text: words, url: 'javascript:alert(1)' },
+      { text: words, url: 7 },
+    ])
+      expect(read({ notice, full_only: 'true' })).toEqual([
+        undefined,
+        undefined,
+      ])
+  })
+
   it('runs /compact as iii’s command only in iii; another harness gets it as a prompt (H21)', () => {
     const takes = { ...ALL_HARNESS_CAPABILITIES }
     const refuses = { ...ALL_HARNESS_CAPABILITIES, compact: false }

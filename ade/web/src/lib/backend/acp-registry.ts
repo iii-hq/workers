@@ -45,6 +45,7 @@ export interface RegistryProgram {
   sha256: string | null
   npm: FromNpm | null
   folder: string
+  /** Empty for a library: a program of iii's own starts and loads it. */
   command: string[]
   env: [name: string, value: string][]
 }
@@ -177,8 +178,10 @@ function parseProgram(raw: unknown): RegistryProgram | null {
   const [address, folder] = [str(r.address), str(r.folder)]
   const command = allStrings(r.command)
   const env = Object.entries(record(r.env))
-  if (!address || !folder || !command?.[0]) return null
   const [sha256, npm] = [str(r.sha256), parseNpm(r.npm)]
+  if (!address || !folder || !command) return null
+  // Only npm brings libraries: any other program says how it starts.
+  if (!command[0] && (command.length > 0 || !npm)) return null
   // One that says it is from npm has to say what comes.
   if (r.npm && !npm) return null
   if (!env.every(([, value]) => typeof value === 'string')) return null

@@ -3,6 +3,7 @@
 //! is skipped when an entry has its key or runs the same command, file or
 //! package.
 
+use crate::before::Before;
 use crate::config::{AgentEntry, RawConfig, Settings};
 use crate::process::is_executable;
 use serde_json::Value;
@@ -31,6 +32,8 @@ pub struct Builtin {
     /// that holds the family names each account's folder, and the agent
     /// starts with it ([`account_home`]).
     pub account_family: Option<&'static str>,
+    /// What a person should know before their first message to it.
+    pub before: Before,
 }
 
 /// The variable that names an account's folder, by family.
@@ -277,6 +280,7 @@ const fn row(
         protocol: 1,
         moves_sessions: false,
         account_family: None,
+        before: Before::NONE,
     }
 }
 
@@ -580,6 +584,7 @@ mod tests {
             protocol: 1,
             moves_sessions: false,
             account_family: None,
+            before: Before::NONE,
         },
         Builtin {
             key: "k2",
@@ -591,6 +596,7 @@ mod tests {
             protocol: 1,
             moves_sessions: false,
             account_family: None,
+            before: Before::NONE,
         },
     ];
 
@@ -712,6 +718,7 @@ mod tests {
                     protocol: row.protocol,
                     moves_sessions: row.moves_sessions,
                     account_family: row.account_family,
+                    before: row.before,
                 }
             );
         }
@@ -829,6 +836,7 @@ mod tests {
                     protocol: 1,
                     moves_sessions: false,
                     account_family: None,
+                    before: Before::NONE,
                 })
                 .collect()
         };

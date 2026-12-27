@@ -15,6 +15,7 @@ use serde_json::{Map, Value};
 use tokio::task::JoinHandle;
 
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
+use crate::before::Before;
 use crate::builtin::{Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter};
 use crate::cache::{AgentCache, ProbeStatus, SCOPE};
 use crate::config::{AgentEntry, AutoAllow, Issue, RawConfig, Settings, parse};
@@ -699,7 +700,9 @@ impl Manager {
     /// From the cache alone: never starts a process.
     pub async fn describe(&self, key: &str) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
-        Ok(describe::describe(&entry, cache.as_ref()))
+        let mut answer = describe::describe(&entry, cache.as_ref());
+        Before::of(self.options.builtins, &entry).tell(&mut answer);
+        Ok(answer)
     }
 
     pub async fn models(&self, key: &str) -> Result<Value, String> {
