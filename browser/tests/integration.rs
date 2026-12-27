@@ -3616,6 +3616,8 @@ async fn until_listed(client: &iii_sdk::IIIClient, lookup: &str, name: &str, lis
                 {
                     false
                 }
+                // No answer says nothing about `name`: ask again.
+                Err(iii_sdk::errors::Error::Timeout) => continue,
                 Err(error) => panic!("{lookup} {name}: {error:?}"),
             };
             if found == listed {
@@ -3625,7 +3627,10 @@ async fn until_listed(client: &iii_sdk::IIIClient, lookup: &str, name: &str, lis
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("{lookup} {name}: still not {listed}"));
+    .unwrap_or_else(|_| {
+        let still = if listed { "not listed" } else { "listed" };
+        panic!("{lookup} {name}: still {still}")
+    });
 }
 
 /// A provider build: `vendor-1/chrome`, a script that writes its arguments
