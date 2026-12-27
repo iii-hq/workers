@@ -20,6 +20,11 @@
 
 ### Added
 
+- **A new message box to try: Settings › Chat › "Rich text composer".** It shows headings, lists,
+  bold and code as you write, instead of their Markdown. It's off by default and set per browser. Both
+  boxes keep the same draft, so an unsent message and its files stay when you switch. If it can't be
+  loaded, the usual one takes over and says so. A build starts everybody on it with
+  `VITE_ADE_COMPOSER=rich`; a choice made in Settings wins.
 - **Say it, and the skill comes along** (rich text composer). "babysit this PR" lights up when you
   gave a skill the phrase `babysit`, and the message takes the skill with it, as if you had picked
   it from the `/` menu. The words show the skill when you point at them or tap them; Escape in them
@@ -80,6 +85,8 @@
 
 ### Fixed
 
+- **A draft that is only a file stays when you press ↑ or Edit a queued message.** Without words
+  it counted as empty, and the queued message took its place.
 - **A file you take out of a draft and bring back with an undo arrives.** Taking it out had deleted
   its stored copy, and the message then pointed at a file that was gone. It is stored again now.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
