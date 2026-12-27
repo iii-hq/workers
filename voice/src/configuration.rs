@@ -167,6 +167,21 @@ pub async fn stored(iii: &IIIClient) -> Result<Value, String> {
         .map_err(|_| "the settings of voice could not be read".to_string())
 }
 
+/// The model as it is set in the writing worker's settings, which stay when that
+/// worker is stopped; empty when none is.
+pub async fn set_for_writing(iii: &IIIClient) -> Result<String, String> {
+    let payload = json!({ "id": "writing", "raw": true });
+    match call_configuration_with_retry(iii, "configuration::get", payload).await {
+        Ok(reply) => Ok(reply["value"]["model"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_string()),
+        Err(e) if is_not_found(&e) => Ok(String::new()),
+        Err(_) => Err("the settings of writing could not be read".to_string()),
+    }
+}
+
 /// Keep `value` whole. The error does not repeat it: an old setting may hold a
 /// key in clear.
 pub async fn store(iii: &IIIClient, value: Value) -> Result<(), String> {

@@ -327,8 +327,8 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
     })
 }
 
-/// Where the clean-up pass stands: off, pinned to a model, or on the first
-/// configured provider's default (resolved now so the Settings page can say
+/// Where the clean-up pass stands: off, pinned to a model here or in the
+/// writing worker's settings, or on the first configured provider's default (resolved now so the Settings page can say
 /// which model will answer).
 async fn cleanup_report(state: &AppState, cfg: &crate::config::WorkerConfig) -> CleanupReport {
     let pinned = cfg.stt.cleanup.model.trim();
@@ -339,10 +339,20 @@ async fn cleanup_report(state: &AppState, cfg: &crate::config::WorkerConfig) -> 
             problem: None,
         };
     }
+    let pinned = match crate::cleanup::chosen(&state.iii, cfg).await {
+        Ok(pinned) => pinned,
+        Err(problem) => {
+            return CleanupReport {
+                enabled: true,
+                model: String::new(),
+                problem: Some(problem),
+            };
+        }
+    };
     if !pinned.is_empty() {
         return CleanupReport {
             enabled: true,
-            model: pinned.to_string(),
+            model: pinned,
             problem: None,
         };
     }

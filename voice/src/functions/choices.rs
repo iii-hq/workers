@@ -292,8 +292,11 @@ async fn look(state: &AppState, cfg: &WorkerConfig) -> Facts {
         faster,
         in_time(state.engine.in_memory()),
     );
-    let pinned = &cfg.stt.cleanup.model;
-    let tidies = Tidier::among(iii, listed.as_deref().unwrap_or_default(), pinned);
+    let tidies = async {
+        // One is chosen and can't be told: nobody tidies then, so nobody is named.
+        let pinned = crate::cleanup::chosen(iii, cfg).await.ok()?;
+        Tidier::among(iii, listed.as_deref().unwrap_or_default(), &pinned).await
+    };
     let summarizes = summarizes(state, cfg, listed.as_deref());
     let accents = in_time(accents(
         iii,

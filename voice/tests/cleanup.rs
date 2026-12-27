@@ -13,9 +13,9 @@
 mod common;
 
 use common::Bus;
-use iii_sdk::{InitOptions, register_worker};
+use iii_sdk::{CallRequest, InitOptions, register_worker};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use voice::cleanup::{Leave, polish};
 use voice::config::WorkerConfig;
 
@@ -101,6 +101,88 @@ async fn a_good_text_goes_through_as_it_is_and_an_answer_does_not() {
         );
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Which model tidied, with Voice's own setting and what the writing worker says.
+async fn tidied_by(bus: &Bus, iii: &iii_sdk::IIIClient, own: &str) -> Result<Value, String> {
+    let before = bus.asked("router::complete").len();
+    let said = "so the order leaves at eight";
+    polish(iii, &cfg(own), said, &[], &Leave::default()).await?;
+    let mut asked = bus.asked("router::complete");
+    assert_eq!(asked.len(), before + 1);
+    Ok(asked.pop().unwrap()["model"].clone())
+}
+
+/// What the writing worker's settings hold; the fake engine has one entry for all.
+async fn writing_is_set_to(iii: &iii_sdk::IIIClient, model: &str) {
+    let set = CallRequest {
+        function_id: "configuration::set".into(),
+        payload: json!({ "id": "writing", "value": { "model": model } }),
+        action: None,
+        timeout_ms: None,
+    };
+    iii.call(set).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_model_chosen_for_writing_tidies_while_voice_names_none() {
+    let (bus, url) = Bus::start(json!({})).await;
+    let iii = register_worker(&url, InitOptions::default());
+    let text = json!([{ "type": "text", "text": "So the order leaves at eight." }]);
+    bus.answer(
+        "router::complete",
+        json!({ "message": { "stop_reason": "end", "content": text } }),
+    );
+    let provider =
+        json!({ "id": "demo", "configured": true, "available": true, "default_model": "large" });
+    bus.answer("router::provider::list", json!({ "providers": [provider] }));
+    let kinds = |bus: &Bus, chosen: Value| {
+        let answer = json!({ "chosen_model": chosen, "automatic_model": "demo::mini" });
+        bus.answer("writing::kinds", answer);
+    };
+
+    // Nobody chose a model there: as before, whether that worker runs, runs into
+    // an error or is not there at all.
+    for state in ["runs", "older", "fails", "gone"] {
+        match state {
+            "runs" => kinds(&bus, Value::Null),
+            "older" => bus.answer("writing::kinds", json!({ "kinds": [] })),
+            "fails" => bus.fail("writing::kinds", "writing/broken: it is starting"),
+            _ => bus.is_gone("writing::kinds"),
+        }
+        let model = tidied_by(&bus, &iii, "").await;
+        assert_eq!(model.unwrap(), "demo::large", "{state}");
+    }
+
+    kinds(&bus, json!("demo::small"));
+    assert_eq!(tidied_by(&bus, &iii, "").await.unwrap(), "demo::small");
+    let own = tidied_by(&bus, &iii, "demo::own").await;
+    assert_eq!(own.unwrap(), "demo::own");
+
+    // One is chosen, and that worker does not say which: the settings do, or the
+    // text goes to nobody.
+    for state in ["runs", "older", "fails", "gone"] {
+        match state {
+            "runs" => kinds(&bus, Value::Null),
+            "older" => bus.answer("writing::kinds", json!({ "kinds": [] })),
+            "fails" => bus.fail("writing::kinds", "writing/broken: it is starting"),
+            _ => bus.is_gone("writing::kinds"),
+        }
+        writing_is_set_to(&iii, "local::tiny").await;
+        let model = tidied_by(&bus, &iii, "").await;
+        assert_eq!(model.unwrap(), "local::tiny", "{state}");
+        for short in ["small", "demo::default", "${MODEL}"] {
+            writing_is_set_to(&iii, short).await;
+            let asked = bus.asked("router::complete").len();
+            let error = tidied_by(&bus, &iii, "").await.unwrap_err();
+            assert!(error.contains("Writing"), "{state} {short}: {error}");
+            assert_eq!(
+                bus.asked("router::complete").len(),
+                asked,
+                "{state} {short}"
+            );
+        }
+    }
 }
 
 /// Lower case, without the marks a person would not miss. Lines and list

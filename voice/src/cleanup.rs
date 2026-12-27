@@ -522,7 +522,7 @@ pub struct Polished {
     pub model: String,
 }
 
-/// Clean `raw` up with the configured model, within `cfg.stt.cleanup.timeout_ms`.
+/// Clean `raw` up with the [`chosen`] model, within `cfg.stt.cleanup.timeout_ms`.
 /// `hints` are names and terms the speaker may have said ([`hints`]); `leave`
 /// says who may get the text.
 pub async fn polish(
@@ -538,7 +538,10 @@ pub async fn polish(
     }
     let budget = Duration::from_millis(cfg.stt.cleanup.timeout_ms);
     let started = std::time::Instant::now();
-    let asked = leave.model(iii, &cfg.stt.cleanup.model).await?;
+    let pinned = tokio::time::timeout(budget, chosen(iii, cfg))
+        .await
+        .map_err(|_| "clean-up timed out resolving a model".to_string())??;
+    let asked = leave.model(iii, &pinned).await?;
     let remaining = budget
         .checked_sub(started.elapsed())
         .ok_or_else(|| "clean-up timed out resolving a model".to_string())?;
@@ -637,6 +640,51 @@ pub fn extract_text(reply: &str) -> String {
         }
     }
     text.to_string()
+}
+
+/// Where the writing worker says which model the person chose for its texts.
+const WRITING: &str = "writing::kinds";
+const WRITING_TIMEOUT_MS: u64 = 2_000;
+const NO_WRITER: &str = "the model chosen under Settings, Writing is not available now; the text \
+                         went to no other one";
+
+/// The model that was chosen to tidy: Voice's own setting, else the one chosen
+/// for writing (Settings, Writing); empty when neither is. The one that writes
+/// there without a choice does not count: nobody chose it to get dictations.
+/// An error when one is chosen and nobody can tell which: the text goes to no
+/// other in its place.
+pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<String, String> {
+    let own = cfg.stt.cleanup.model.trim();
+    if !own.is_empty() {
+        return Ok(own.to_string());
+    }
+    let asked = iii
+        .call(CallRequest {
+            function_id: WRITING.into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(WRITING_TIMEOUT_MS),
+        })
+        .await;
+    if let Ok(reply) = &asked
+        && let Some(chosen) = reply["chosen_model"].as_str().map(str::trim)
+        && !chosen.is_empty()
+    {
+        return Ok(chosen.to_string());
+    }
+    // It names none, is an older one, or does not run. What was chosen stays in
+    // its settings all the same.
+    let set = crate::configuration::set_for_writing(iii).await?;
+    match set.split_once("::") {
+        _ if set.is_empty() => Ok(set),
+        Some((provider, model))
+            if !provider.is_empty() && !matches!(model, "" | "default") && !set.contains("${") =>
+        {
+            Ok(set)
+        }
+        // A short name: only that worker knows whose it is.
+        _ => Err(NO_WRITER.into()),
+    }
 }
 
 /// The configured model, else the default model of the first provider that

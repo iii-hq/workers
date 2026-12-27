@@ -465,11 +465,11 @@ export function createVoiceConfigForm(host: Host) {
               <>
                 <SettingsField
                   label="Model"
-                  description="provider::model. A small, fast model keeps it quick."
+                  description="provider::model. Empty takes the one chosen under Writing, else the provider's default."
                   renderControl={(c) => (
                     <Input
                       id={c.id}
-                      placeholder="provider default"
+                      placeholder="as for Writing"
                       value={stringAt(value, ['stt', 'cleanup', 'model'])}
                       onChange={(raw) => set(['stt', 'cleanup', 'model'], raw)}
                     />

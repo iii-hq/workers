@@ -4,6 +4,11 @@
 
 ### Added
 
+- **The clean-up follows the model chosen for writing.** While `stt.cleanup.model`
+  is empty, a dictation is tidied by the model chosen under Settings, Writing
+  (the `writing` worker), also while that worker is stopped. Without a choice there
+  nothing changes. When one is chosen by a short name that nobody can tell at the
+  moment, the text stays as it was heard and goes to no other model.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what
