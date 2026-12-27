@@ -409,7 +409,14 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
     let mut paragraph = 0;
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
-        let inner = after_markers(line);
+        let quoted = line.trim_start_matches([' ', '\t', '>']);
+        let words = after_markers(quoted);
+        // A list's marker ends no code block, and begins a paragraph.
+        let inner = if fence.is_some() { quoted } else { words };
+        if fence.is_none() && (words.len() < quoted.len() || words.starts_with('#')) {
+            hide_addresses(&text[paragraph..offset], paragraph, &mut hidden);
+            paragraph = offset;
+        }
         let mark = inner.chars().next().filter(|ch| ['`', '~'].contains(ch));
         let run = mark.map_or(0, |mark| inner.chars().take_while(|&ch| ch == mark).count());
         let mut is_code = fence.is_some();
@@ -433,7 +440,7 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
         offset += line.len();
     }
     hide_addresses(&text[paragraph..], paragraph, &mut hidden);
-    hidden.sort_unstable_by_key(|range| range.start);
+    hidden.sort_unstable_by_key(|range| (range.start, range.end));
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
     for range in hidden {
@@ -444,9 +451,9 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// `line` without what a quote or a list puts before its words.
+/// `line` without the markers a list puts before its words.
 fn after_markers(line: &str) -> &str {
-    let mut inner = line.trim_start_matches([' ', '\t', '>']);
+    let mut inner = line;
     loop {
         let number = inner.trim_start_matches(|ch: char| ch.is_ascii_digit());
         let marks: &[char] = if number.len() < inner.len() {
@@ -492,12 +499,9 @@ fn hide_addresses(text: &str, offset: usize, hidden: &mut Vec<Range<usize>>) {
                 if label > 0 && bytes[label - 1] == b'!' {
                     hidden.push(offset + label - 1..offset + label + 1);
                     hidden.push(offset + at..offset + at + 1);
-                    let inner = &text[at + 2..end - 1];
-                    let file = match inner.rfind('/') {
-                        _ if inner.trim_start().starts_with("data:") => inner.len(),
-                        slash => slash.map_or(0, |slash| slash + 1),
-                    };
-                    hidden.push(offset + at + 2..offset + at + 2 + file);
+                    let file = file_in(&text[at + 2..end - 1]);
+                    hidden.push(offset + at + 2..offset + at + 2 + file.start);
+                    hidden.push(offset + at + 2 + file.end..offset + end - 1);
                 } else {
                     hidden.push(offset + label..offset + label + 1);
                     hidden.push(offset + at..offset + end);
@@ -507,6 +511,23 @@ fn hide_addresses(text: &str, offset: usize, hidden: &mut Vec<Range<usize>>) {
             _ => at += 1,
         }
     }
+}
+
+/// Where the file name stands in a picture's `address "title"`.
+fn file_in(inner: &str) -> Range<usize> {
+    let from = inner.len() - inner.trim_start_matches([' ', '<']).len();
+    let address = &inner[from..];
+    if address.starts_with("data:") {
+        return from..from;
+    }
+    let ends: &[char] = if inner[..from].contains('<') {
+        &['>', '?', '#']
+    } else {
+        &[' ', '\t', '\n', '?', '#']
+    };
+    let address = &address[..address.find(ends).unwrap_or(address.len())];
+    let name = address.rfind('/').map_or(0, |slash| slash + 1);
+    from + name..from + address.len()
 }
 
 /// How many backticks `bytes` starts with.
@@ -540,6 +561,9 @@ fn address_len(rest: &str) -> Option<usize> {
             .take(MAX_ADDRESS)
             .position(|byte| byte == b'>')?
             + 1
+    } else if inner.starts_with("data:") {
+        // A whole picture can stand in there: longer than any other address.
+        inner.find([')', '[', ' ', '\n'])?
     } else {
         let mut depth = 0usize;
         inner.bytes().take(MAX_ADDRESS).position(|byte| {
@@ -655,16 +679,29 @@ impl Query {
         }))
     }
 
-    /// The part of a matched word to mark: all of it, or what was asked for
-    /// in a run of text without spaces.
-    fn part(&self, word: &str) -> Range<usize> {
-        self.terms
+    /// The parts of a matched word to mark: all of it, or each place of what
+    /// was asked for in a run of text without spaces.
+    fn parts(&self, word: &str) -> Vec<Range<usize>> {
+        let mut found: Vec<Range<usize>> = self
+            .terms
             .iter()
             .map(|term| term.lower.as_str())
             .filter(|term| term.contains(is_unspaced))
-            .filter_map(|term| word.find(term).map(|start| start..start + term.len()))
-            .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
-            .unwrap_or(0..word.len())
+            .flat_map(|term| word.match_indices(term))
+            .map(|(start, part)| start..start + part.len())
+            .collect();
+        if found.is_empty() {
+            return vec![0..word.len()];
+        }
+        found.sort_unstable_by_key(|part| part.start);
+        let mut parts: Vec<Range<usize>> = Vec::new();
+        for part in found {
+            match parts.last_mut() {
+                Some(last) if part.start < last.end => last.end = last.end.max(part.end),
+                _ => parts.push(part),
+            }
+        }
+        parts
     }
 }
 
@@ -710,7 +747,8 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
             .terms
             .iter()
             .any(|term| term.finds(&word.lower, word.spellings.as_deref()).is_some())
-            .then(|| query.part(text))
+            .then(|| query.parts(text))
+            .unwrap_or_default()
     });
 
     if all_in_title {
@@ -791,7 +829,8 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
             lookup(word)
                 .iter()
                 .any(Option::is_some)
-                .then(|| query.part(word))
+                .then(|| query.parts(word))
+                .unwrap_or_default()
         });
         Snippet {
             entry_id: message.entry_id.clone(),
@@ -980,10 +1019,12 @@ fn within(a: &[char], b: &[char], budget: usize) -> bool {
 fn is_unspaced(ch: char) -> bool {
     matches!(ch,
         '\u{e00}'..='\u{e7f}'
+        | '\u{3005}'..='\u{3007}'
         | '\u{3040}'..='\u{30ff}'
         | '\u{3400}'..='\u{4dbf}'
         | '\u{4e00}'..='\u{9fff}'
         | '\u{f900}'..='\u{faff}'
+        | '\u{ff66}'..='\u{ff9f}'
         | '\u{20000}'..='\u{3ffff}')
 }
 
@@ -1015,22 +1056,20 @@ fn words(text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-/// UTF-16 ranges of the words in `text` that `hit` accepts, or of the part of
-/// one that it names.
-fn mark(text: &str, hit: impl Fn(&str) -> Option<Range<usize>>) -> Vec<Range16> {
+/// UTF-16 ranges of what `hit` names of the words in `text`.
+fn mark(text: &str, hit: impl Fn(&str) -> Vec<Range<usize>>) -> Vec<Range16> {
     let mut ranges = Vec::new();
     let mut units = 0usize;
     let mut cursor = 0usize;
     for (start, end) in words(text) {
-        let Some(part) = hit(&text[start..end]) else {
-            continue;
-        };
-        let (from, to) = (start + part.start, start + part.end);
-        units += text[cursor..from].encode_utf16().count();
-        let len = text[from..to].encode_utf16().count();
-        ranges.push([units, units + len]);
-        units += len;
-        cursor = to;
+        for part in hit(&text[start..end]) {
+            let (from, to) = (start + part.start, start + part.end);
+            units += text[cursor..from].encode_utf16().count();
+            let len = text[from..to].encode_utf16().count();
+            ranges.push([units, units + len]);
+            units += len;
+            cursor = to;
+        }
     }
     ranges
 }
@@ -1041,12 +1080,12 @@ const SNIPPET_BEFORE: usize = 40;
 const SNIPPET_LENGTH: usize = 160;
 
 /// A window of `text` opening a little before byte offset `first` (a word
-/// start), whitespace collapsed to single spaces, with the accepted words, or
-/// the parts of them that `hit` names, marked.
+/// start), whitespace collapsed to single spaces, with what `hit` names of its
+/// words marked.
 fn snippet_of(
     text: &str,
     first: usize,
-    hit: impl Fn(&str) -> Option<Range<usize>>,
+    hit: impl Fn(&str) -> Vec<Range<usize>>,
 ) -> (String, Vec<Range16>) {
     let spans = words(text);
 
@@ -1085,7 +1124,10 @@ fn snippet_of(
     let marked: Vec<(usize, usize)> = spans
         .iter()
         .filter(|&&(s, e)| s >= start && e <= end)
-        .filter_map(|&(s, e)| hit(&text[s..e]).map(|part| (s + part.start, s + part.end)))
+        .flat_map(|&(s, e)| {
+            let parts = hit(&text[s..e]).into_iter();
+            parts.map(move |part| (s + part.start, s + part.end))
+        })
         .collect();
 
     let mut out = String::new();
@@ -1253,8 +1295,8 @@ mod tests {
     }
 
     /// Marks the whole of each accepted word.
-    fn whole(hit: impl Fn(&str) -> bool) -> impl Fn(&str) -> Option<Range<usize>> {
-        move |word| hit(word).then_some(0..word.len())
+    fn whole(hit: impl Fn(&str) -> bool) -> impl Fn(&str) -> Vec<Range<usize>> {
+        move |word| hit(word).then_some(0..word.len()).into_iter().collect()
     }
 
     /// The tier `asked` reaches in a message, and what its excerpt marks.
@@ -1321,6 +1363,11 @@ mod tests {
         assert_eq!(found("検索", "🚀 この検索を直す"), hit("検索"));
         assert_eq!(found("搜索", "请修复结果"), None);
         assert_eq!(found("readme", "把README更新一下"), hit("README"));
+        // Each place in a run, and nothing between them.
+        let (tier, marked) = found("修复 结果", "请修复搜索结果和结果").unwrap();
+        assert_eq!(tier, Tier::ContentWords);
+        assert_eq!(marked, ["修复", "结果", "结果"]);
+        assert_eq!(found("人々", "人は時々"), None);
         // Thai with its tone marks, and Japanese as a Mac writes a file name.
         assert_eq!(found("น้ำ", "ดื่มน้ำ"), hit("น้ำ"));
         assert_eq!(found("น้ำ", "นาำ"), None);
@@ -1705,7 +1752,14 @@ mod tests {
             ("[PR](https://x.y)s", "PRs"),
             ("a ![diagram](/tmp/a.png) b", "a diagram(a.png) b"),
             ("![x](data:image/png;base64,iVBOR/w0KG)", "x()"),
+            ("![a](https://x.y/b.png?z=c/d \"e / f\") g", "a(b.png) g"),
+            ("![a](</b c/d e.png>)", "a(d e.png)"),
             ("[the\nplan](https://x.y/1) b", "the\nplan b"),
+            ("- a ` b\n- [c](/d) and `e`", "- a ` b\n- c and `e`"),
+            (
+                "```diff\n- ```\n[a](b)\n```\n[c](d)",
+                "```diff\n- ```\n[a](b)\n```\nc",
+            ),
             ("[[1]](https://x.y/a_(b)) c", "[1] c"),
             ("[![build](a.svg)](https://x.y)", "build(a.svg)"),
             ("[a](<b c>) [d]( e 'f' )", "a d"),
@@ -1730,6 +1784,8 @@ mod tests {
         ] {
             assert_eq!(without_addresses(shown_as_written), shown_as_written);
         }
+        let long = format!("![a](data:image/png;base64,{}) b", "A".repeat(9000));
+        assert_eq!(without_addresses(&long), "a() b");
         assert_eq!(
             without_addresses("```\n[a](b)\n```\n[c](d)"),
             "```\n[a](b)\n```\nc"

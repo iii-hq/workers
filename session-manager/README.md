@@ -226,7 +226,7 @@ words marked (UTF-16 ranges). `kinds` defaults to `["user"]`; `roots: true`
 leaves sub-agents out. A number never matches with a typo. Accents don't
 count (`cafe` finds `café` and the other way round), an umlaut may be spelled
 out (`ueber` finds `über`), and a word in Chinese, Japanese or Thai is found
-anywhere in a run of text, and only it is marked there. A typo doesn't count
+anywhere in a run of text, and only its places are marked. A typo doesn't count
 together with another spelling. A query is at most 256 characters and 16 words;
 longer is `session/invalid_request`. The per-session text is cached and
 rebuilt when the session's `updated_at` or `message_count` moves or this
@@ -240,8 +240,8 @@ those parents up to eight levels, a deleted parent or a cycle ending the walk
 where it is, else the hit itself), and `relation`: `subagent` when the
 metadata has `spawned_by` (the mark `roots: true` reads), else `side_chat`
 when it has `side_chat_of`, else absent. A message match adds `match_count`,
-how many of the session's messages hold every query word as a whole word or
-a word's start (typo matches are not counted), and the snippet's
+how many of the session's messages hold every query word as a whole word, a
+word's start or inside such a run (typo matches are not counted), and the snippet's
 `created_at` (ms).
 
 `origin` (for example `{"memory_bank": "notes"}`) narrows the search to
