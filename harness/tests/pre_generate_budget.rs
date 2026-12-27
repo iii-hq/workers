@@ -276,6 +276,15 @@ impl Stack {
         (sent("context::assemble"), sent("context::count-tokens"))
     }
 
+    /// The next message seeds a new turn from this record.
+    fn finish_turn(&self) {
+        let mut store = self.store.lock().unwrap();
+        let key = ("harness_turn".to_string(), "s".to_string());
+        let mut turn = store.state[&key].clone();
+        turn["status"] = json!("completed");
+        store.state.insert(key, turn);
+    }
+
     async fn send(&self, text: &str) {
         let request = serde_json::from_value(json!({"session_id": "s",
             "message": text, "model": "fake", "options": {"system_prompt": "base"}}))
@@ -319,6 +328,12 @@ async fn static_hook_text_is_assembled_and_dynamic_hook_text_sizes_the_next_rese
         )
         .await;
 
+    // The first step of a day tells the day: a request with a new notice
+    // measures no hook text.
+    stack.send("hello").await;
+    stack.step().await;
+    stack.finish_turn();
+
     stack.send("first").await;
     let (assemble, counted) = stack.step().await;
     let assembled = assemble["system_prompt"].as_str().unwrap();
@@ -348,14 +363,7 @@ async fn static_hook_text_is_assembled_and_dynamic_hook_text_sizes_the_next_rese
     );
     let first_overhead = overhead(&assemble);
 
-    // A finished turn: the next message seeds a new one from this record.
-    {
-        let mut store = stack.store.lock().unwrap();
-        let key = ("harness_turn".to_string(), "s".to_string());
-        let mut turn = store.state[&key].clone();
-        turn["status"] = json!("completed");
-        store.state.insert(key, turn);
-    }
+    stack.finish_turn();
     stack.send("second").await;
     assert_eq!(stack.turn()["step"], 0);
     let (assemble, _) = stack.step().await;

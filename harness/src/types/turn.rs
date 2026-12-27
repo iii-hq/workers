@@ -328,6 +328,14 @@ pub struct TurnOptions {
     /// spawned children. `None` until a message is long enough to tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_language: Option<ResponseLanguage>,
+    /// The person's time zone (an IANA name), from their last message that
+    /// named one: inherited by every later turn and copied to spawned
+    /// children ([`crate::today`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
+    /// The zone a worker's message named (a schedule's): this turn's alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_time_zone: Option<String>,
     /// The run settings picked in the composer for this turn's agent profile
     /// (`crate::composer_args`), re-read from session metadata on every send
     /// that seeds a turn and never inherited by a spawned child.
@@ -1043,6 +1051,8 @@ pub(crate) mod tests {
                 system_prompt_ref: None,
                 response_language: None,
                 composer_args: None,
+                time_zone: None,
+                run_time_zone: None,
             },
             calls: Default::default(),
             parent: None,

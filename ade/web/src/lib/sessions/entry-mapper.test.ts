@@ -1321,6 +1321,21 @@ describe('entrySegments', () => {
     ).toEqual([])
   })
 
+  it('hides the day the model is told from the chat', () => {
+    expect(
+      entrySegments({
+        entry_id: 'e_t1_notice_0',
+        custom: {
+          custom_type: 'model_notice',
+          data: {
+            text: 'NOTE: today is Sunday, 27 December 2026 (UTC).',
+            kind: 'today',
+          },
+        },
+      }),
+    ).toEqual([])
+  })
+
   it('never renders harness bookkeeping custom entries', () => {
     for (const custom_type of ['message_order', 'runtime_context']) {
       expect(

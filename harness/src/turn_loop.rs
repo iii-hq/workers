@@ -1160,7 +1160,9 @@ async fn generate_step(
     } else {
         None
     };
+    let today = crate::today::notice(&record, &entries, &window, chrono::Utc::now());
     let step_notices: Vec<(&'static str, Value)> = [
+        (crate::today::NOTICE_KIND, today),
         (REGISTRY_CHANGED_NOTICE_KIND, registry_changed),
         (PRELOADED_STALE_NOTICE_KIND, preloaded_stale),
         (RUNTIME_CONTEXT_NOTICE_KIND, runtime_changed),
@@ -3814,7 +3816,7 @@ async fn reseed_after_finalize_drain(
         deps,
         &cfg,
         &record.session_id,
-        record.options.clone(),
+        crate::today::carried(record.options.clone()),
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,

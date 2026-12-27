@@ -523,20 +523,18 @@ async fn loopback_with_capture(
             })
             .await
             .unwrap();
-            let result = TEST_CAPTURE_MODE
-                .scope(
-                    capture_mode,
-                    crate::turn_loop::run_step(
-                        &deps,
-                        crate::turn_loop::TurnStepPayload {
-                            session_id: session_id.clone(),
-                            turn_id: turn_id.into(),
-                            step,
-                            depth: 0,
-                            message_preview: None,
-                        },
-                    ),
-                )
+            let step = crate::turn_loop::run_step(
+                &deps,
+                crate::turn_loop::TurnStepPayload {
+                    session_id: session_id.clone(),
+                    turn_id: turn_id.into(),
+                    step,
+                    depth: 0,
+                    message_preview: None,
+                },
+            );
+            let result = crate::today::UNTOLD
+                .scope((), TEST_CAPTURE_MODE.scope(capture_mode, step))
                 .await
                 .unwrap();
             assert_eq!(result.status, crate::types::turn::TurnStatus::Completed);

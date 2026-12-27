@@ -74,6 +74,7 @@ pub mod subscriptions;
 pub mod surface;
 pub mod timer;
 pub mod titles;
+pub mod today;
 pub mod todo;
 pub(crate) mod trace_tags;
 pub mod turn_compaction;

@@ -4,6 +4,9 @@
 
 ### Added
 
+- **The agent knows which day it is.** Once a day a conversation is told the date in the person's
+  time zone (`options.time_zone` on `harness::send`; UTC without one), as a notice, so the prompt
+  cache holds.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

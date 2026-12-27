@@ -969,7 +969,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
                 deps,
                 &cfg,
                 parent,
-                prior.options.clone(),
+                crate::today::carried(prior.options.clone()),
                 Some(prior),
                 super::send::Opening {
                     preview: Some("User cancelled a child subtree".into()),

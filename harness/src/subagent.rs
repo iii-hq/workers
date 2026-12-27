@@ -809,6 +809,8 @@ async fn seed_child(
         // Composer args are the person's picks for their own chat: never
         // inherited, so a child's runtime context has no Composer line.
         composer_args: None,
+        time_zone: parent_record.and_then(|p| crate::today::of_a_child(&p.options)),
+        run_time_zone: None,
         max_validation_retries: req
             .options
             .as_ref()
@@ -1636,6 +1638,8 @@ mod tests {
                 system_prompt_ref: None,
                 response_language: None,
                 composer_args: None,
+                time_zone: None,
+                run_time_zone: None,
             },
             calls: Default::default(),
             parent: None,

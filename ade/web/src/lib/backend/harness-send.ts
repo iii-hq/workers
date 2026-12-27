@@ -63,6 +63,8 @@ export interface HarnessSendOptions {
   functions?: HarnessFunctionPolicy
   /** Omitted/empty means all model-invocable skills; otherwise exact IDs. */
   skills?: string[]
+  /** The person's IANA time zone; an older harness ignores it. */
+  time_zone?: string
   /** Tracing passthrough (session_id / message_id propagate as baggage). */
   metadata?: Record<string, unknown>
 }

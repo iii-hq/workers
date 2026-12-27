@@ -20,6 +20,8 @@
 
 ### Added
 
+- **The agent knows which day it is for you.** Messages carry this browser's time zone. Settings ›
+  Chat › "Tell agents your time zone" turns it off; the agent then goes by UTC.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

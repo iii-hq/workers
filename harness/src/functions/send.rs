@@ -148,6 +148,12 @@ pub struct SendOptions {
     /// question of the agent: that takes a tap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<crate::side_chat::voice::SpokenMessage>,
+    /// The person's time zone, an IANA name such as `Europe/Paris`, so that
+    /// the agent knows which day it is for them. The day itself comes from
+    /// the harness's clock. A person's message sets it for the chat; one from
+    /// a worker for that turn. An unknown name counts as none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
     /// Only in a side chat of another harness's conversation: the person's
     /// yes to the provider whose model consults that conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1176,6 +1182,14 @@ async fn start_with_delivery_lock(
     )
     .await?;
 
+    // A queued message says for itself whether a person wrote it: who calls
+    // here then is the queue.
+    let by_a_person = written_at.is_some()
+        || (matches!(channel, DeliveryChannel::Direct)
+            && written_by_a_person(iii_sdk::current_invocation().as_ref(), &req));
+    let sent_zone = req.options.as_ref().and_then(|o| o.time_zone.as_deref());
+    crate::today::take_in(&mut options, sent_zone, by_a_person);
+
     // Normalise the incoming message and validate its role.
     let message = normalize_message(req.message)?;
     tag_send_span_with_message(&message);
@@ -1477,7 +1491,7 @@ pub async fn inject(
 
     let options = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
         .await?
-        .map(|rec| rec.options)
+        .map(|rec| crate::today::carried(rec.options))
         .ok_or_else(|| {
             HarnessError::InvalidRequest(format!(
                 "cannot deliver notification to session `{session_id}`: it has no prior turn to \
@@ -1990,10 +2004,12 @@ fn filesystem_root_refresh_needed(current: &TurnOptions, incoming: &TurnOptions)
 }
 
 /// Whether a queued steer must still reach the running record: a new working
-/// directory, or a response language the running turn has not pinned yet.
+/// directory, a response language the running turn has not pinned yet, or the
+/// person's new time zone.
 fn merge_refresh_needed(current: &TurnOptions, incoming: &TurnOptions) -> bool {
     filesystem_root_refresh_needed(current, incoming)
         || (current.response_language.is_none() && incoming.response_language.is_some())
+        || crate::today::moves(current, incoming)
 }
 
 async fn seed_or_merge_queued(
@@ -2445,6 +2461,8 @@ fn build_options(
         // Resolved in `start` once the message is normalised.
         response_language: None,
         composer_args: None,
+        time_zone: None,
+        run_time_zone: None,
     }
 }
 
@@ -2481,6 +2499,7 @@ pub(crate) async fn next_turn_options(
     prepare_skill_context(deps, &mut options, Some(&prev.options), None, true).await?;
     options.response_language = prev.options.response_language.clone();
     options.composer_args = prev.options.composer_args.clone();
+    crate::today::inherit(&mut options, &prev.options);
     options.output = prev.options.output.clone();
     crate::budget::prepare_root(deps, &prev.session_id, &mut options, Some(prev), None).await?;
     if let Some(provider_options) = options.provider_options.as_mut() {
@@ -3171,6 +3190,7 @@ async fn seed_or_merge(
                     // at its next step, and predates the claim.
                     let changed = r.options.refresh_filesystem_root_from(&options)
                         | r.options.adopt_response_language_from(&options)
+                        | crate::today::adopt(&mut r.options, &options)
                         | crate::side_chat::voice::adopt(&mut r.options, &options)
                         | merge_explicit_skill_filter(&mut r.options, &options, skills_explicit)?
                         | crate::bindings::note_fired_observer(
@@ -3375,6 +3395,7 @@ pub(crate) async fn seed_new(
         if options.response_language.is_none() {
             options.response_language = prior.options.response_language.clone();
         }
+        crate::today::inherit(&mut options, &prior.options);
         // So does a run ledger: a parentless spawn that re-tasks the session
         // names none, and an in-turn one keeps the target's, not its parent's.
         if prior.options.budget_ledger.is_some() {
@@ -4512,6 +4533,8 @@ mod tests {
             system_prompt_ref: None,
             response_language: None,
             composer_args: None,
+            time_zone: None,
+            run_time_zone: None,
         }
     }
 
