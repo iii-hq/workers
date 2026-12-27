@@ -29,6 +29,8 @@ const onAttachmentsChange = vi.fn()
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  // Lexical measures the caret; jsdom has no layout.
+  Object.assign(Range.prototype, { getBoundingClientRect: () => new DOMRect() })
   onAttachmentsChange.mockReset()
   root = createRoot(document.body.appendChild(document.createElement('div')))
 })
