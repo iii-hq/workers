@@ -11,15 +11,18 @@ import type { ContextSectionProps, Host } from '@iii-dev/console-ui'
 import { StatusDot, Switch, Tooltip, TooltipContent, TooltipTrigger, uiClasses } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
-import { CalendarClock, Play } from '@iii-workers/icons'
+import { CalendarClock, Pencil, Play, Settings2 } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { runWords, type Schedule, scheduleLine, untilRun, viewerTimezone, wentWrong } from '../lib/schedules'
 import { useChatSchedules } from './use-chat-schedules'
 
 /** Adds the section where the console has the slot; `undefined` on an older console. */
 export function registerSchedulesSection(host: Host): (() => void) | undefined {
+  const { panels } = host
+  const openPage =
+    panels && ((id?: string) => panels.open({ pageId: 'cron', context: { action: 'saved', ...(id ? { id } : {}) } }))
   function Render(props: ContextSectionProps) {
-    return <SchedulesSection {...props} iii={host.iii} />
+    return <SchedulesSection {...props} iii={host.iii} openPage={openPage} />
   }
   return host.chat?.registerContextSection?.({
     id: 'cron-schedules',
@@ -42,11 +45,16 @@ function dotTone(schedule: Schedule): DotTone {
 
 export function SchedulesSection({
   iii,
+  openPage,
   sessionId,
   active,
   isStreaming,
   setSummary,
-}: ContextSectionProps & { iii: Host['iii'] }) {
+}: ContextSectionProps & {
+  iii: Host['iii']
+  /** Opens the schedules page, on the editor of the schedule with this id; absent on an older console. */
+  openPage?: (id?: string) => void
+}) {
   const { schedules, error, refresh, now } = useChatSchedules({ iii, sessionId, active, isStreaming })
   // Times are written the way the person chose: draw again when that changes.
   useDateTimeFormat()
@@ -74,11 +82,24 @@ export function SchedulesSection({
       {count > 0 ? (
         <ul className="cron-ctx-list">
           {schedules.map((schedule) => (
-            <ScheduleRow key={schedule.id} iii={iii} schedule={schedule} now={now} onChanged={refresh} />
+            <ScheduleRow
+              key={schedule.id}
+              iii={iii}
+              schedule={schedule}
+              now={now}
+              onEdit={openPage && (() => openPage(schedule.id))}
+              onChanged={refresh}
+            />
           ))}
         </ul>
       ) : null}
       {error ? <p className="cron-ctx-error">Could not read the schedules: {error}</p> : null}
+      {openPage && count > 0 ? (
+        <button type="button" className={`${uiClasses.treeItem} cron-ctx-manage`} onClick={() => openPage()}>
+          <Settings2 aria-hidden />
+          Manage schedules
+        </button>
+      ) : null}
     </>
   )
 }
@@ -87,11 +108,13 @@ function ScheduleRow({
   iii,
   schedule,
   now,
+  onEdit,
   onChanged,
 }: {
   iii: Host['iii']
   schedule: Schedule
   now: number
+  onEdit?: () => void
   onChanged: () => void
 }) {
   // Not `disabled` meanwhile: that would take the keyboard's focus away.
@@ -124,6 +147,23 @@ function ScheduleRow({
           <span className="cron-ctx-line">{line}</span>
           <span className="cron-ui-sr">{state}</span>
         </span>
+        {onEdit ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  className={`${uiClasses.treeItemAction} cron-ctx-run`}
+                  aria-label={`Edit ${schedule.name}`}
+                  onClick={onEdit}
+                >
+                  <Pencil aria-hidden />
+                </button>
+              }
+            />
+            <TooltipContent side="bottom">Edit</TooltipContent>
+          </Tooltip>
+        ) : null}
         <Tooltip>
           <TooltipTrigger
             render={

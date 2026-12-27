@@ -81,7 +81,10 @@ afterEach(() => {
 const setSummary = (next: ContextSectionSummary) => {
   summary = next
 }
-const render = (sessionId = 'main', { active = true, isStreaming = false } = {}) =>
+const render = (
+  sessionId = 'main',
+  { active = true, isStreaming = false, ...more }: Partial<Parameters<typeof SchedulesSection>[0]> = {},
+) =>
   act(async () => {
     root.render(
       <SchedulesSection
@@ -90,6 +93,7 @@ const render = (sessionId = 'main', { active = true, isStreaming = false } = {})
         active={active}
         isStreaming={isStreaming}
         setSummary={setSummary}
+        {...more}
       />,
     )
   })
@@ -245,6 +249,17 @@ describe('the Schedules section', () => {
     await render()
     expect(summary).toMatchObject({ count: 0, empty: false })
     expect(view.textContent).toContain('timed out')
+  })
+
+  it('leads to the page and to the editor of one of them', async () => {
+    schedules = [row('a', 'main')]
+    await render()
+    expect(view.querySelector('[aria-label="Edit Schedule a"]')).toBeNull()
+    const openPage = vi.fn()
+    await render('main', { openPage })
+    await click('Edit Schedule a')
+    await act(async () => (view.querySelector('.cron-ctx-manage') as HTMLElement).click())
+    expect(openPage.mock.calls).toEqual([['a'], []])
   })
 
   it('stands after the project, and nowhere on an older console', () => {

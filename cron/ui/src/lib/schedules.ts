@@ -17,7 +17,8 @@ const asList = (value: unknown): unknown[] => (Array.isArray(value) ? value : []
 
 /** When a schedule fires, as the worker says it. `custom`: only the expression says it. */
 export type Cadence =
-  | { kind: 'every'; everyMs: number }
+  /** At every instant `t` (epoch ms) with `t % everyMs === phaseMs`. */
+  | { kind: 'every'; everyMs: number; phaseMs: number }
   /** Days count from Monday, 0; times are `HH:MM` or `HH:MM:SS` on the clock of `timezone`. */
   | { kind: 'days'; days: number[]; times: string[]; timezone: string }
   | { kind: 'once'; at: number }
@@ -43,6 +44,14 @@ export interface Schedule {
   last?: { status: RunStatus; error?: string }
   /** The chat its prompts go to. One that calls a function has none. */
   chat?: string
+  /** Somebody chose that chat; otherwise it is its own, made by its first run. */
+  chatChosen: boolean
+  /** How many runs it has started. */
+  fires: number
+  /** What it calls, when it starts no agent. */
+  functionId?: string
+  /** Why it cannot run. Nothing else of it counts then: it can only be deleted. */
+  broken?: string
 }
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
@@ -53,7 +62,7 @@ function readCadence(value: unknown): Cadence {
   const raw = asRecord(value)
   if (raw?.kind === 'every') {
     const everyMs = asNumber(raw.every_ms)
-    if (everyMs && everyMs > 0) return { kind: 'every', everyMs }
+    if (everyMs && everyMs > 0) return { kind: 'every', everyMs, phaseMs: asNumber(raw.phase_ms) ?? 0 }
   }
   if (raw?.kind === 'once') {
     const at = asNumber(raw.at)
@@ -86,13 +95,14 @@ export function readSchedules(answer: unknown): Schedule[] {
     const row = asRecord(entry)
     const id = asText(row?.id)
     const expression = asText(row?.expression)
-    if (!row || !id || !expression || row.origin !== 'saved') return []
+    const broken = asText(row?.broken)
+    if (!row || !id || (!expression && !broken) || row.origin !== 'saved') return []
     const agent = asRecord(asRecord(row.target)?.agent)
     return [
       {
         id,
         name: asText(row.name) ?? 'Untitled schedule',
-        expression,
+        expression: expression ?? '',
         timezone: asText(row.timezone) ?? 'UTC',
         cadence: readCadence(row.description),
         enabled: row.enabled === true,
@@ -101,9 +111,23 @@ export function readSchedules(answer: unknown): Schedule[] {
         running: asNumber(row.running) ?? 0,
         last: readLast(row.last),
         chat: asText(agent?.chat) ?? asText(agent?.session_id),
+        chatChosen: asText(agent?.session_id) !== undefined,
+        fires: asNumber(row.fires) ?? 0,
+        functionId: asText(asRecord(row.target)?.function_id),
+        broken,
       },
     ]
   })
+}
+
+/** Whether schedules can be saved: the state worker answers, is starting, or is not there. */
+export type Store = 'ready' | 'starting' | 'none'
+
+/** The saved schedules with what they are kept in. `durable: false`: they end with the state worker. */
+export function readSaved(answer: unknown): { schedules: Schedule[]; store: Store; durable: boolean } {
+  const raw = asRecord(answer)
+  const store = raw?.store === 'none' || raw?.store === 'starting' ? raw.store : 'ready'
+  return { schedules: readSchedules(answer), store, durable: raw?.durable !== false }
 }
 
 /** The timezone of this browser. */

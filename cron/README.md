@@ -488,10 +488,23 @@ is in [`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
 ## Console page
 
 While the worker is connected it injects a **cron** page into the console
-(page `cron`): every agent-owned schedule with its cadence, next UTC run and
-fire count, the `cron::on-tick` observers other workers created for their own
-functions, and a composer that turns "every weekday at 09:00, summarise open
-PRs" into a schedule. The composer and the manual form ask a harness agent to
+(page `cron`) with three lists:
+
+- **Schedules**, the saved ones: when each runs, on the reader's clock, how its
+  latest run went, a switch, and Edit, Run now and Delete. The editor saves a
+  prompt with `cron::schedules::create` and `update`, no agent in between: at a
+  time on some days, once, at an interval or by an expression, in any timezone,
+  in a chat of its own or in the open one. A single time saved here runs also
+  when the computer was off then (`missed: run_once`, `overlap: queue`), and goes
+  back to `skip` for both when it becomes a repeated one. What else the editor
+  does not show (`max_fires`, `timeout_ms`, …) stays as it is.
+- **Agent reminders**, what agents set with `harness::observe` on
+  `cron::on-tick`: cadence, next UTC run and fire count, and a composer that turns "every weekday at 09:00, summarise
+  open PRs" into one.
+- **System observers**, the `cron::on-tick` observers other workers created for
+  their own functions.
+
+The composer and its manual form ask a harness agent to
 call `harness::observe` with `{ function_id: 'cron::on-tick', args: {
 expression } }`; schedules created there live in a session of their own, so
 each routine keeps its own transcript.
@@ -501,8 +514,8 @@ each routine keeps its own transcript.
 In a Console whose chat has a Context panel, the worker adds a **Schedules**
 section to it: the saved schedules whose prompts go to that chat, chosen or the
 schedule's own. Each has a line with when it runs and what comes next, a dot for
-how its latest run went, a button that runs it now and a switch that pauses or
-resumes it. A chat without one has no section, unless the schedules cannot be
+how its latest run went, buttons that open it in the page's editor and run it
+now, and a switch that pauses or resumes it. A chat without one has no section, unless the schedules cannot be
 read: then the section says so. A schedule that calls a function writes into no
 chat and is in none.
 

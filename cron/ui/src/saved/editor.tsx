@@ -1,0 +1,419 @@
+import {
+  Button,
+  ConfirmDialog,
+  type Host,
+  Input,
+  SegmentedControl,
+  Selector,
+  ShadcnDialog,
+  ShadcnDialogContent,
+  ShadcnDialogDescription,
+  ShadcnDialogFooter,
+  ShadcnDialogTitle,
+  Skeleton,
+  StatusPanel,
+  Switch,
+} from '@iii-dev/console-ui'
+import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
+import { useEffect, useId, useState } from 'react'
+import { Field, TextArea } from '../components'
+import { readSchedules, viewerTimezone } from '../lib/schedules'
+import type { Editing } from '.'
+import { asRecord, type Choices, PROFILES, useChatTitles, useChoices, withCurrent } from './choices'
+import {
+  type Before,
+  createRequest,
+  type Draft,
+  draftOf,
+  INTERVALS,
+  intervalLabel,
+  type Mode,
+  newDraft,
+  newId,
+  problemOf,
+  updateRequest,
+  withMode,
+} from './draft'
+
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+const MODES: { value: Mode; label: string; icon: false }[] = [
+  { value: 'fixed', label: 'At a time', icon: false },
+  { value: 'once', label: 'Once', icon: false },
+  { value: 'interval', label: 'Every interval', icon: false },
+  { value: 'expression', label: 'Expression', icon: false },
+]
+const TIMEZONES: readonly string[] = ['UTC', ...(Intl.supportedValuesOf?.('timeZone') ?? [])]
+
+/** A schedule as it is saved, with its times on its own clock: the worker writes them on the reader's where it can. */
+async function readBefore(host: Host, id: string): Promise<Before> {
+  const get = async (viewer_timezone: string) =>
+    asRecord(asRecord(await host.iii.call('cron::schedules::get', { id, viewer_timezone }))?.schedule)
+  const viewer = viewerTimezone()
+  let row = await get(viewer)
+  if (typeof row?.timezone === 'string' && row.timezone !== viewer) row = await get(row.timezone)
+  const [schedule] = readSchedules({ schedules: [row] })
+  if (!row || !schedule) throw new Error('The schedule could not be read.')
+  const agent = asRecord(asRecord(row.target)?.agent)
+  const revision = typeof row.revision === 'number' ? row.revision : undefined
+  return { schedule, revision, agent, draft: draftOf(schedule, agent, Date.now()) }
+}
+
+export function ScheduleEditor({
+  host,
+  editing,
+  conversationId,
+  onClose,
+  onSaved,
+  setDirty,
+}: {
+  host: Host
+  editing: Editing
+  conversationId?: string | null
+  onClose: () => void
+  onSaved: () => void
+  setDirty?: (dirty: boolean | string) => void
+}) {
+  const id = 'id' in editing ? editing.id : undefined
+  const [before, setBefore] = useState<Before>()
+  const [draft, setDraft] = useState<Draft | null>(() =>
+    'id' in editing ? null : newDraft(viewerTimezone(), Date.now(), editing.from),
+  )
+  /** The draft before anybody typed: what differs from it is theirs to lose. */
+  const [untouched, setUntouched] = useState(draft)
+  // Of this opening: pressed twice, or again after a lost answer, it makes one schedule.
+  const [createId] = useState(newId)
+  const [saving, setSaving] = useState(false)
+  const [discarding, setDiscarding] = useState(false)
+  const [problem, setProblem] = useState<string>()
+  const choices = useChoices(host, (runsAs) => {
+    if (id !== undefined) return
+    const choose = (current: Draft | null) => current && { ...current, runsAs: current.runsAs || runsAs }
+    setDraft(choose)
+    setUntouched(choose)
+  })
+
+  const [attempt, setAttempt] = useState(0)
+  // attempt: read again after a read that failed.
+  useEffect(() => {
+    if (id === undefined) return
+    let current = true
+    readBefore(host, id).then(
+      (read) => {
+        if (!current) return
+        setBefore(read)
+        setDraft(read.draft)
+        setUntouched(read.draft)
+      },
+      (error) => current && setProblem(errorMessage(error)),
+    )
+    return () => {
+      current = false
+    }
+  }, [host, id, attempt])
+
+  const dirty = JSON.stringify(draft) !== JSON.stringify(untouched)
+  useEffect(() => {
+    setDirty?.(dirty && 'the schedule')
+    return () => setDirty?.(false)
+  }, [setDirty, dirty])
+  const leave = () => {
+    if (saving) return
+    if (dirty) setDiscarding(true)
+    else onClose()
+  }
+
+  const startsAgent = id === undefined || before?.agent !== undefined
+  const change = (over: Partial<Draft>) => {
+    setProblem(undefined)
+    setDraft((current) => current && { ...current, ...over })
+  }
+
+  const update = async (next: Draft, since: Before) => {
+    const request = updateRequest(next, since)
+    if (request) await host.iii.call('cron::schedules::update', request)
+  }
+  /** Saves the draft, or answers what has to be decided first. */
+  const send = async (next: Draft): Promise<string | undefined> => {
+    if (!before) {
+      try {
+        await host.iii.call('cron::schedules::create', createRequest(next, createId))
+      } catch (error) {
+        // A save whose answer was lost made it, and the draft has changed since.
+        if (errorCode(error) !== 'ALREADY_EXISTS') throw error
+        await update(next, await readBefore(host, createId))
+      }
+      return undefined
+    }
+    try {
+      await update(next, before)
+    } catch (error) {
+      if (errorCode(error) !== 'REVISION_CONFLICT') throw error
+      const now = await readBefore(host, before.schedule.id)
+      // Changed by this very draft, when only the answer was lost.
+      if (!updateRequest(next, now)) return undefined
+      setBefore(now)
+      return 'It was changed somewhere else meanwhile. Save again to put what stands here in its place.'
+    }
+    return undefined
+  }
+  const save = async () => {
+    if (!draft || saving) return
+    const missing = problemOf(draft, { startsAgent, now: Date.now(), before: before?.draft })
+    if (missing) {
+      setProblem(missing)
+      return
+    }
+    setSaving(true)
+    setProblem(undefined)
+    const refused = await send(draft).catch(errorMessage)
+    setSaving(false)
+    onSaved()
+    if (refused) setProblem(refused)
+    else onClose()
+  }
+
+  return (
+    <ShadcnDialog
+      open
+      onOpenChange={(open: boolean, details?: { reason?: string }) => {
+        // A stray press beside it is no wish to leave.
+        if (!open && details?.reason !== 'outside-press') leave()
+      }}
+    >
+      <ShadcnDialogContent className="cron-edit">
+        <ShadcnDialogTitle>{id === undefined ? 'New schedule' : 'Edit schedule'}</ShadcnDialogTitle>
+        <ShadcnDialogDescription>
+          {startsAgent
+            ? 'An agent starts on the prompt at each time, as long as this engine is running.'
+            : `Calls ${before?.schedule.functionId ?? 'a function'} at each time.`}
+        </ShadcnDialogDescription>
+        {draft ? (
+          <form
+            className="cron-edit-form"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void save()
+            }}
+          >
+            <Fields
+              host={host}
+              draft={draft}
+              change={change}
+              startsAgent={startsAgent}
+              before={before}
+              openChat={conversationId ?? undefined}
+              choices={choices}
+            />
+            {problem ? <StatusPanel role="alert" variant="alert" headline="Not saved" detail={problem} /> : null}
+            <ShadcnDialogFooter>
+              <Button type="button" variant="ghost" disabled={saving} onClick={leave}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" disabled={saving}>
+                {saving ? 'Saving' : 'Save'}
+              </Button>
+            </ShadcnDialogFooter>
+          </form>
+        ) : problem ? (
+          <StatusPanel
+            role="alert"
+            variant="alert"
+            headline="Could not read this schedule"
+            detail={problem}
+            action={
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setProblem(undefined)
+                  setAttempt((n) => n + 1)
+                }}
+              >
+                Try again
+              </Button>
+            }
+          />
+        ) : (
+          <Skeleton className="cron-ui-skeleton" />
+        )}
+        <ConfirmDialog
+          open={discarding}
+          onOpenChange={setDiscarding}
+          title="Discard what you changed?"
+          description="The schedule is not saved."
+          confirmLabel="Discard"
+          tone="danger"
+          onConfirm={onClose}
+        />
+      </ShadcnDialogContent>
+    </ShadcnDialog>
+  )
+}
+
+function Fields({
+  host,
+  draft,
+  change,
+  startsAgent,
+  before,
+  openChat,
+  choices,
+}: {
+  host: Host
+  draft: Draft
+  change: (over: Partial<Draft>) => void
+  startsAgent: boolean
+  before?: Before
+  /** The chat on screen, which may be a draft that is not there yet. */
+  openChat?: string
+  choices: Choices
+}) {
+  const id = useId()
+  const chosen = before?.draft.chat || undefined
+  const titles = useChatTitles(host, [openChat, chosen])
+  // Its own chat is no chat to choose: that is the first option.
+  const own = before && !before.schedule.chatChosen ? before.schedule.chat : undefined
+  const chats = [
+    ...(chosen ? [{ value: chosen, label: titles[chosen] || 'The chosen chat' }] : []),
+    ...(openChat && openChat !== chosen && openChat !== own && openChat in titles
+      ? [{ value: openChat, label: titles[openChat] || 'This chat' }]
+      : []),
+  ]
+  // A profile only says how a chat is made, and its own has been since its first run.
+  const made = own !== undefined && (before?.schedule.fires ?? 0) > 0
+  const offered = made ? choices.groups.filter((group) => group.label !== PROFILES) : choices.groups
+  return (
+    <>
+      <div className="cron-edit-top">
+        <Field label="Name" htmlFor={`${id}-name`} className="cron-edit-grow">
+          <Input id={`${id}-name`} value={draft.name} maxLength={120} onChange={(name) => change({ name })} />
+        </Field>
+        <Field label="Enabled" htmlFor={`${id}-enabled`}>
+          <Switch
+            id={`${id}-enabled`}
+            checked={draft.enabled}
+            aria-label="Enabled"
+            onChange={(event) => change({ enabled: event.target.checked })}
+          />
+        </Field>
+      </div>
+      {startsAgent ? (
+        <>
+          <Field label="Runs in" htmlFor={`${id}-chat`}>
+            <Selector
+              id={`${id}-chat`}
+              aria-label="Runs in"
+              value={draft.chat || 'own'}
+              onChange={(chat) => change({ chat: chat === 'own' ? '' : chat })}
+              options={[
+                {
+                  value: 'own',
+                  label: 'A chat of its own',
+                  description: 'Made at the first run; every run goes on in it',
+                },
+                ...chats,
+              ]}
+            />
+          </Field>
+          <Field label="Prompt" htmlFor={`${id}-prompt`}>
+            <TextArea
+              id={`${id}-prompt`}
+              value={draft.prompt}
+              onChange={(prompt) => change({ prompt })}
+              placeholder="What should the agent do each time this runs?"
+            />
+          </Field>
+          {draft.chat ? null : (
+            <Field label="Runs as" htmlFor={`${id}-as`} hint={choices.error}>
+              <Selector
+                id={`${id}-as`}
+                aria-label="Runs as"
+                value={draft.runsAs || undefined}
+                groups={withCurrent(offered, draft.runsAs)}
+                loading={choices.loading}
+                placeholder={made ? 'Choose a model' : 'Choose a model or a profile'}
+                onChange={(runsAs) => change({ runsAs })}
+              />
+            </Field>
+          )}
+        </>
+      ) : null}
+      <Field label="Schedule">
+        <SegmentedControl
+          aria-label="Schedule type"
+          value={draft.mode}
+          onChange={(mode) => change(withMode(draft, mode, viewerTimezone(), before?.draft))}
+          options={MODES}
+        />
+      </Field>
+      <Times id={id} draft={draft} change={change} />
+      {draft.mode === 'interval' ? null : (
+        <Field label="Timezone" htmlFor={`${id}-zone`}>
+          <Input
+            id={`${id}-zone`}
+            list={`${id}-zones`}
+            value={draft.timezone}
+            onChange={(timezone) => change({ timezone })}
+          />
+          <datalist id={`${id}-zones`}>
+            {TIMEZONES.map((zone) => (
+              <option key={zone} value={zone} />
+            ))}
+          </datalist>
+        </Field>
+      )}
+    </>
+  )
+}
+
+function Times({ id, draft, change }: { id: string; draft: Draft; change: (over: Partial<Draft>) => void }) {
+  switch (draft.mode) {
+    case 'fixed':
+      return (
+        <div className="cron-edit-times">
+          <Input type="time" aria-label="Run at" value={draft.time} onChange={(time) => change({ time })} />
+          <fieldset className="cron-edit-days" aria-label="On these days">
+            {DAYS.map((name, day) => {
+              const on = draft.days.includes(day)
+              const days = on ? draft.days.filter((other) => other !== day) : [...draft.days, day].sort((a, b) => a - b)
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  className="cron-edit-day"
+                  aria-pressed={on}
+                  onClick={() => change({ days })}
+                >
+                  {name}
+                </button>
+              )
+            })}
+          </fieldset>
+        </div>
+      )
+    case 'once':
+      return (
+        <Input
+          type="datetime-local"
+          aria-label="Run on"
+          value={draft.runAt}
+          onChange={(runAt) => change({ runAt: runAt.slice(0, 16) })}
+        />
+      )
+    case 'interval':
+      return (
+        <Selector
+          aria-label="Every"
+          value={String(draft.minutes)}
+          onChange={(minutes) => change({ minutes: Number(minutes) })}
+          options={INTERVALS.map((minutes) => ({ value: String(minutes), label: `Every ${intervalLabel(minutes)}` }))}
+        />
+      )
+    case 'expression':
+      return (
+        <Field label="Cron expression" hint="Second, minute, hour, day, month, weekday" htmlFor={`${id}-expression`}>
+          <Input id={`${id}-expression`} value={draft.expression} onChange={(expression) => change({ expression })} />
+        </Field>
+      )
+  }
+}

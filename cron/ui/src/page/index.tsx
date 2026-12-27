@@ -57,6 +57,7 @@ import {
 } from '../lib/prompts'
 import { ObserverDetail, TaskDetail } from './detail'
 import { ManualTaskForm, type ManualTaskSpec } from './manual-form'
+import { type Editing, SavedSchedules, useNow, useSavedSchedules } from '../saved'
 import { parseCronPanelContext } from './panel-context'
 import {
   cadenceLabel,
@@ -74,7 +75,7 @@ import {
   matchesQuery,
 } from './status'
 
-type View = 'tasks' | 'observers'
+type View = 'saved' | 'tasks' | 'observers'
 type Feedback = {
   tone: 'info' | 'success' | 'warn' | 'alert'
   message: string
@@ -137,8 +138,12 @@ export function CronSchedulesPage({
   conversationId,
   panelContext,
   commands,
+  setDirty,
 }: { host: Host } & Partial<PageRenderProps>) {
-  const [view, setView] = useState<View>('tasks')
+  const [view, setView] = useState<View>('saved')
+  const saved = useSavedSchedules(host)
+  const savedNow = useNow(saved.schedules)
+  const [editing, setEditing] = useState<Editing | null>(null)
   const [tasks, setTasks] = useState<SessionCronTask[]>([])
   const [observers, setObservers] = useState<SystemCronObserver[]>([])
   const [functions, setFunctions] = useState<FunctionSummary[]>([])
@@ -245,10 +250,12 @@ export function CronSchedulesPage({
     setObserversLoading(false)
   }, [host])
 
+  const refreshSaved = saved.refresh
   const refreshAll = useCallback(async () => {
+    refreshSaved()
     await Promise.all([refreshTasks(), refreshObservers()])
     setNow(new Date())
-  }, [refreshTasks, refreshObservers])
+  }, [refreshSaved, refreshTasks, refreshObservers])
 
   useEffect(() => {
     void refreshTasks()
@@ -590,11 +597,12 @@ export function CronSchedulesPage({
       appliedContextRef.current = panelContext.id
       return
     }
-    if (context.action === 'new') {
+    if (context.action !== 'schedule') {
       appliedContextRef.current = panelContext.id
-      setView('tasks')
-      setReplacementTask(null)
-      openInspector({ kind: 'new' })
+      setView('saved')
+      setInspector(null)
+      if (context.action !== 'saved') setEditing({})
+      else if (context.id) setEditing({ id: context.id })
       return
     }
     const task = tasks.find((t) => t.observerId === context.observerId)
@@ -645,18 +653,21 @@ export function CronSchedulesPage({
           title: 'Focus the schedule composer',
           detail: 'Describe a routine to schedule in plain language',
           keywords: ['compose', 'describe'],
-          enabled: () => !detailOnly,
-          run: () => composerRef.current?.focus(),
+          enabled: () => !detailOnly && editing === null,
+          run: () => {
+            setView('tasks')
+            window.requestAnimationFrame(() => composerRef.current?.focus())
+          },
         },
         {
           id: 'new-schedule',
           title: 'New schedule',
-          detail: 'Open the manual schedule form',
+          detail: 'Save a schedule that starts an agent',
           keywords: ['create', 'cron', 'add'],
           run: () => {
-            setView('tasks')
-            setReplacementTask(null)
-            openInspector({ kind: 'new' })
+            setView('saved')
+            setInspector(null)
+            setEditing({})
           },
         },
         {
@@ -674,7 +685,7 @@ export function CronSchedulesPage({
           run: () => void refreshAll(),
         },
       ]),
-    [commands, detailOnly, openInspector, refreshAll],
+    [commands, detailOnly, editing, openInspector, refreshAll],
   )
 
   const detailBody =
@@ -723,9 +734,9 @@ export function CronSchedulesPage({
               variant="secondary"
               size="sm"
               onClick={() => {
-                setView('tasks')
-                setReplacementTask(null)
-                openInspector({ kind: 'new' })
+                setView('saved')
+                setInspector(null)
+                setEditing({})
               }}
             >
               <Plus className={uiClasses.icon} aria-hidden />
@@ -754,6 +765,7 @@ export function CronSchedulesPage({
             <div className="cron-ui-content" ref={layoutRef}>
               <form
                 className="cron-ui-composer"
+                hidden={view !== 'tasks'}
                 data-disabled={sending || !model ? '' : undefined}
                 onSubmit={(event) => {
                   event.preventDefault()
@@ -867,7 +879,7 @@ export function CronSchedulesPage({
                 />
               ) : null}
 
-              {model ? null : (
+              {model || view !== 'tasks' ? null : (
                 <StatusPanel
                   variant="info"
                   headline="Choose a model before scheduling"
@@ -883,8 +895,14 @@ export function CronSchedulesPage({
                     refreshing what they show on the right. */}
                 <div className="cron-ui-toolbar">
                   <ShadcnTabsList variant="line" activateOnFocus>
-                    <ShadcnTabsTrigger value="tasks">
+                    <ShadcnTabsTrigger value="saved">
                       Schedules
+                      <span className="cron-ui-count">
+                        {saved.schedules?.length ?? 0}
+                      </span>
+                    </ShadcnTabsTrigger>
+                    <ShadcnTabsTrigger value="tasks">
+                      Agent reminders
                       <span className="cron-ui-count">{tasks.length}</span>
                     </ShadcnTabsTrigger>
                     <ShadcnTabsTrigger value="observers">
@@ -919,7 +937,31 @@ export function CronSchedulesPage({
                   </div>
                 </div>
 
+                <ShadcnTabsContent value="saved" className="cron-ui-tab-content">
+                  <SavedSchedules
+                    host={host}
+                    saved={saved}
+                    query={query}
+                    now={savedNow}
+                    conversationId={conversationId}
+                    editing={editing}
+                    onEdit={setEditing}
+                    setDirty={setDirty}
+                  />
+                </ShadcnTabsContent>
+
                 <ShadcnTabsContent value="tasks" className="cron-ui-tab-content">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="cron-ui-by-form"
+                    onClick={() => {
+                      setReplacementTask(null)
+                      openInspector({ kind: 'new' })
+                    }}
+                  >
+                    Fill in a form instead
+                  </Button>
                   {view === 'tasks' ? (
                     <SegmentedControl
                       aria-label="Filter by status"

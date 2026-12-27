@@ -1,0 +1,235 @@
+import { describe, expect, it } from 'vitest'
+import { validateCron } from '../lib/cron'
+import { readSchedules } from '../lib/schedules'
+import {
+  createRequest,
+  draftOf,
+  EVERY_DAY,
+  INTERVALS,
+  localTime,
+  newDraft,
+  newId,
+  problemOf,
+  TEMPLATES,
+  timesFor,
+  updateRequest,
+  withMode,
+} from './draft'
+
+const NOW = Date.UTC(2026, 11, 27, 12, 20)
+const ZONE = 'Europe/Paris'
+const filled = (over = {}) => newDraft(ZONE, NOW, { name: 'A', prompt: 'Do it', runsAs: 'model:m', ...over })
+const problem = (over = {}, startsAgent = true) => problemOf(filled(over), { startsAgent, now: NOW })
+const saved = (over: Record<string, unknown> = {}) => {
+  const [schedule] = readSchedules({
+    store: 'ready',
+    schedules: [
+      { id: 'a', origin: 'saved', name: 'A', expression: '0 0 9 * * Mon', timezone: ZONE, enabled: true, ...over },
+    ],
+  })
+  if (!schedule) throw new Error('not read')
+  return schedule
+}
+
+describe('when it runs', () => {
+  it('writes each way of giving the times as an expression the worker takes', () => {
+    expect(timesFor(filled({ time: '09:05', days: [4, 0] }))).toEqual({
+      expression: '0 5 9 * * Mon,Fri',
+      timezone: ZONE,
+    })
+    expect(timesFor(filled({ time: '16:00', days: EVERY_DAY })).expression).toBe('0 0 16 * * *')
+    expect(timesFor(filled({ mode: 'once', runAt: '2026-12-31T08:09' }))).toEqual({
+      expression: '0 9 8 31 12 * 2026',
+      timezone: ZONE,
+    })
+    expect(timesFor(filled({ mode: 'expression', expression: ' 0 0 1 * * * ' })).expression).toBe('0 0 1 * * *')
+  })
+
+  it('keeps the gaps of an interval even: in UTC, and only lengths that fit', () => {
+    const every = (minutes: number) => timesFor(filled({ mode: 'interval', minutes }))
+    expect(every(1)).toEqual({ expression: '0 * * * * *', timezone: 'UTC' })
+    expect(every(30).expression).toBe('0 */30 * * * *')
+    expect(every(60).expression).toBe('0 0 * * * *')
+    expect(every(360).expression).toBe('0 0 */6 * * *')
+    for (const minutes of INTERVALS) {
+      expect(minutes < 60 ? 60 % minutes : (1440 % minutes) + (minutes % 60), `${minutes}`).toBe(0)
+      expect(validateCron(every(minutes).expression)).toBeNull()
+    }
+  })
+
+  it('reads a saved one back into the same times', () => {
+    for (const [description, expected] of [
+      [
+        { kind: 'every', every_ms: 1_800_000 },
+        { mode: 'interval', minutes: 30 },
+      ],
+      [
+        { kind: 'weekly', days: ['Mon'], times: ['09:00'], timezone: ZONE },
+        { mode: 'fixed', time: '09:00', days: [0] },
+      ],
+      [
+        { kind: 'once', at: Date.UTC(2026, 11, 31, 7, 0) },
+        { mode: 'once', runAt: '2026-12-31T08:00' },
+      ],
+      // What the fields cannot say is shown as it is written.
+      [
+        { kind: 'every', every_ms: 5_000 },
+        { mode: 'expression', expression: '0 0 9 * * Mon' },
+      ],
+      [{ kind: 'daily', times: ['09:00', '17:00'], timezone: ZONE }, { mode: 'expression' }],
+      [{ kind: 'daily', times: ['09:00'], timezone: 'UTC' }, { mode: 'expression' }],
+      // Every hour, at a quarter past.
+      [{ kind: 'every', every_ms: 3_600_000, phase_ms: 900_000 }, { mode: 'expression' }],
+      [{ kind: 'custom' }, { mode: 'expression' }],
+    ] as const)
+      expect(draftOf(saved({ description }), undefined, NOW)).toMatchObject(expected)
+  })
+
+  it('reads an instant on the clock of its timezone, over a change of the clock too', () => {
+    expect(localTime(Date.UTC(2026, 6, 1, 22, 30), ZONE)).toBe('2026-07-02T00:30')
+    expect(localTime(Date.UTC(2026, 11, 1, 22, 30), ZONE)).toBe('2026-12-01T23:30')
+  })
+})
+
+describe('what is missing', () => {
+  it('says it, one thing at a time', () => {
+    expect(problem()).toBeNull()
+    expect(problem({ name: ' ' })).toBe('Give it a name.')
+    expect(problem({ prompt: '' })).toBe('Say what the agent should do.')
+    expect(problem({ prompt: '', runsAs: '' }, false)).toBeNull()
+    expect(problem({ runsAs: '' })).toContain('model')
+    expect(problem({ runsAs: '', chat: 'main' })).toBeNull()
+    expect(problem({ days: [] })).toContain('day')
+    expect(problem({ timezone: 'Mars/Olympus' })).toContain('Mars/Olympus')
+    // An interval has no timezone, and shows no field for it.
+    expect(problem({ mode: 'interval', timezone: 'Mars/' })).toBeNull()
+    expect(problem({ mode: 'expression', expression: 'every day' })).toContain('six fields')
+  })
+
+  it("measures a single time against its own timezone's clock", () => {
+    // 13:20 in Paris, 21:20 in Tokyo.
+    expect(problem({ mode: 'once', runAt: '2026-12-27T13:20' })).toBe('That time has passed.')
+    expect(problem({ mode: 'once', runAt: '2026-12-27T13:21' })).toBeNull()
+    expect(problem({ mode: 'once', runAt: '2026-12-27T21:00', timezone: 'Asia/Tokyo' })).toBe('That time has passed.')
+    expect(problem({ mode: 'once', runAt: '' })).toContain('date')
+    const before = filled({ mode: 'once', runAt: '2026-12-01T09:00' })
+    const again = (over = {}) => problemOf({ ...before, ...over }, { startsAgent: true, now: NOW, before })
+    expect(again({ name: 'Only renamed' })).toBeNull()
+    expect(again({ runAt: '2026-12-02T09:00' })).toBe('That time has passed.')
+  })
+})
+
+describe('what is asked of the worker', () => {
+  it('makes one with a chat of its own, or in a chosen one', () => {
+    expect(createRequest(filled({ time: '09:00', days: EVERY_DAY }), 'f'.repeat(32))).toEqual({
+      id: 'f'.repeat(32),
+      name: 'A',
+      expression: '0 0 9 * * *',
+      timezone: ZONE,
+      enabled: true,
+      target: { agent: { prompt: 'Do it', model: 'm' } },
+    })
+    expect(createRequest(filled({ runsAs: 'profile:ops:eu' }), 'i').target).toEqual({
+      agent: { prompt: 'Do it', profile: 'ops:eu' },
+    })
+    // The chat keeps its own model.
+    expect(createRequest(filled({ chat: 'main' }), 'i').target).toEqual({
+      agent: { prompt: 'Do it', session_id: 'main' },
+    })
+  })
+
+  it('does not lose a single time to a computer that was off or a run in progress', () => {
+    expect(createRequest(filled({ mode: 'once' }), 'i')).toMatchObject({ missed: 'run_once', overlap: 'queue' })
+    expect(createRequest(filled(), 'i')).not.toHaveProperty('missed')
+  })
+
+  const open = (over: Record<string, unknown>, agent?: Record<string, unknown>) => {
+    const schedule = saved(over)
+    const draft = draftOf(schedule, agent, NOW)
+    const before = { schedule, revision: 3, agent, draft }
+    return { draft, change: (next = {}) => updateRequest({ ...draft, ...next }, before) }
+  }
+
+  it('changes only what was changed, and keeps what it does not show', () => {
+    const agent = { prompt: 'Do it', model: 'm', chat: 'cron-a', each_run: 'new_chat', quiet: true }
+    const { change } = open({ description: { kind: 'custom' } }, agent)
+    expect(change()).toBeNull()
+    expect(change({ name: 'B' })).toEqual({ id: 'a', revision: 3, name: 'B' })
+    expect(change({ enabled: false })).toEqual({ id: 'a', revision: 3, enabled: false })
+    expect(change({ prompt: 'Do more' })).toEqual({
+      id: 'a',
+      revision: 3,
+      target: { agent: { prompt: 'Do more', model: 'm', each_run: 'new_chat', quiet: true } },
+    })
+    expect(change({ mode: 'interval', minutes: 15 })).toEqual({
+      id: 'a',
+      revision: 3,
+      expression: '0 */15 * * * *',
+      timezone: 'UTC',
+    })
+  })
+
+  it('keeps a model it does not show when only the prompt is changed', () => {
+    for (const agent of [
+      { prompt: 'Do it', profile: 'ops', model: 'm' },
+      { prompt: 'Do it', session_id: 'main', model: 'm' },
+    ])
+      expect(open({}, agent).change({ prompt: 'Do more' })?.target).toEqual({ agent: { ...agent, prompt: 'Do more' } })
+  })
+
+  it('leaves out how a chat of its own is made when a chat is chosen', () => {
+    const { change } = open({}, { prompt: 'Do it', model: 'm', each_run: 'new_chat' })
+    expect(change({ chat: 'main' })?.target).toEqual({ agent: { prompt: 'Do it', session_id: 'main' } })
+  })
+
+  it('compares the times with what is saved, not with how they are shown', () => {
+    const quarterPast = { kind: 'every', every_ms: 3_600_000, phase_ms: 900_000 }
+    const { change } = open({ expression: '0 15 * * * *', timezone: 'UTC', description: quarterPast })
+    expect(change({ expression: '0 0 * * * *' })).toMatchObject({ expression: '0 0 * * * *', timezone: 'UTC' })
+    // The same times in other words are no change.
+    const hourly = open({
+      expression: '0 0 */1 * * *',
+      timezone: ZONE,
+      description: { kind: 'every', every_ms: 3_600_000 },
+    })
+    expect(hourly.draft.mode).toBe('interval')
+    expect(hourly.change()).toBeNull()
+    expect(hourly.change({ mode: 'expression' })).toBeNull()
+  })
+
+  it('protects a single time, and only while it is one', () => {
+    const once = { expression: '0 0 9 31 12 * 2026', description: { kind: 'once', at: Date.UTC(2026, 11, 31, 8) } }
+    const { change } = open(once)
+    // Moved, it keeps what somebody chose for it.
+    expect(change({ runAt: '2026-12-30T09:00' })).toEqual({
+      id: 'a',
+      revision: 3,
+      expression: '0 0 9 30 12 * 2026',
+      timezone: ZONE,
+    })
+    expect(change({ mode: 'fixed' })).toMatchObject({ missed: 'skip', overlap: 'skip' })
+    const weekly = open({ description: { kind: 'weekly', days: ['Mon'], times: ['09:00'], timezone: ZONE } })
+    expect(weekly.change({ mode: 'once' })).toMatchObject({ missed: 'run_once', overlap: 'queue' })
+  })
+
+  it("reads a time of day on the reader's clock once an interval becomes one", () => {
+    const { draft } = open({ timezone: 'UTC', description: { kind: 'every', every_ms: 1_800_000 } })
+    expect(withMode(draft, 'fixed', ZONE, draft)).toMatchObject({ mode: 'fixed', timezone: ZONE })
+    expect(withMode(draft, 'expression', ZONE, draft).timezone).toBe('UTC')
+    // Chosen in a new one, UTC stays UTC.
+    expect(withMode(filled({ mode: 'interval', timezone: 'UTC' }), 'fixed', ZONE).timezone).toBe('UTC')
+  })
+
+  it('never touches the target of one that calls a function', () => {
+    expect(open({}).change({ name: 'B', prompt: 'x' })).toEqual({ id: 'a', revision: 3, name: 'B' })
+  })
+
+  it('makes ids the worker takes', () => {
+    expect(newId()).toMatch(/^[0-9a-f]{32}$/)
+    expect(newId()).not.toBe(newId())
+  })
+
+  it('offers examples that can be saved', () => {
+    for (const { title, prompt, times } of TEMPLATES) expect(problem({ name: title, prompt, ...times })).toBeNull()
+  })
+})
