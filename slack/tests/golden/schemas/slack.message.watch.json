@@ -345,6 +345,10 @@
           "null"
         ]
       },
+      "title": {
+        "description": "What a page calls the thing, such as `a thread in C0123`.",
+        "type": "string"
+      },
       "untold": {
         "description": "Only for a watch that has ended, or when `watch` starts it again: the messages it found and nobody was told of, the oldest first, without their text. No event follows for these.",
         "items": {
@@ -381,6 +385,7 @@
       "health",
       "snapshot",
       "status",
+      "title",
       "use_user_token",
       "watch_id",
       "workspace"

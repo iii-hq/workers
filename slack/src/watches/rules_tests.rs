@@ -463,3 +463,11 @@ fn a_restart_keeps_what_is_held_and_where_reading_stopped() {
     assert_eq!(watch.look.top, "101.0");
     assert_eq!(watch.due(QUIET_MS).unwrap().items.len(), 1);
 }
+
+#[test]
+fn a_page_calls_the_watch_by_what_it_watches() {
+    let title = |thread_ts, user| watch(thread_ts, user).response(true).title;
+    assert_eq!(title(None, None), "C1");
+    assert_eq!(title(Some("100.0"), None), "a thread in C1");
+    assert_eq!(title(None, Some("U1")), "U1 in C1");
+}

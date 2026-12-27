@@ -413,6 +413,7 @@ impl Watch {
         };
         WatchResponse {
             watch_id: self.watch_id.clone(),
+            title: self.thing.title(),
             thing: self.thing.clone(),
             use_user_token: self.as_person,
             status: self.status,

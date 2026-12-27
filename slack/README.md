@@ -421,7 +421,7 @@ iii call slack::message::watch '{
 |---|---|
 | `slack::message::watch` | `{ watch_id, link \| channel, thread_ts?, user?, workspace?, use_user_token?, expires_at }`. A link to a channel follows the channel with the replies in its threads, one to a message follows its thread, one to a profile (`/team/U…`) follows the person. `channel` with `user` is that person there. A person without a channel needs `use_user_token: true` (for Slack's search) or the bridge. The first answer has the channel's name, which is not kept |
 | `slack::message::unwatch` | `{ watch_id }` stops it. No event follows, and nothing is `untold` afterwards |
-| `slack::message::watch-status` | `{ watch_id }` gives its state, the newest message's ids, how many messages wait to be told, the last read error, why it ended and what is `untold`. Never asks Slack. When Slack's [lower limit](#how-soon-a-message-shows-up) makes messages late, `on_message_problems` in `slack::config-status` says so, not this. Known for 7 days after the end |
+| `slack::message::watch-status` | `{ watch_id }` gives its `title` for a page, its state, the newest message's ids, how many messages wait to be told, the last read error, why it ended and what is `untold`. Never asks Slack. When Slack's [lower limit](#how-soon-a-message-shows-up) makes messages late, `on_message_problems` in `slack::config-status` says so, not this. Known for 7 days after the end |
 | `slack::message::on-event` | The event. Args: `{ watch_id }`, required; an observer gets the events of that watch only. It may filter further, such as on `input.final_event` |
 
 **Who reads:** the bot. A conversation the bot is not in is refused, a public

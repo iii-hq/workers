@@ -62,6 +62,19 @@ pub struct Thing {
     pub user: Option<String>,
 }
 
+impl Thing {
+    /// What a page calls it. By its ids: the names are not kept.
+    pub fn title(&self) -> String {
+        let channel = self.channel.as_deref();
+        match (self.user.as_deref(), channel, &self.thread_ts) {
+            (Some(user), Some(channel), _) => format!("{user} in {channel}"),
+            (Some(user), None, _) => user.to_string(),
+            (None, Some(channel), Some(_)) => format!("a thread in {channel}"),
+            (None, channel, _) => channel.unwrap_or(&self.workspace).to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
@@ -120,6 +133,8 @@ pub struct Health {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WatchResponse {
     pub watch_id: String,
+    /// What a page calls the thing, such as `a thread in C0123`.
+    pub title: String,
     #[serde(flatten)]
     pub thing: Thing,
     /// Whether it is also read as the person whose user token is configured.
