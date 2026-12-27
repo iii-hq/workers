@@ -684,7 +684,12 @@ async fn question_observers_and_boot_reconciliation_use_the_harness_contract() {
     }
     assert!(complete, "boot retry did not replay both pages");
     arrived(&[("question pair", &comment_events)]).await;
-    let pair = taken(&comment_events);
+    // Each event is delivered on its own, so the answer's may arrive first.
+    let mut pair = taken(&comment_events);
+    if !pair[0]["comment"]["question"].is_object() {
+        eprintln!("the answer arrived first");
+        pair.reverse();
+    }
     assert_eq!(pair.len(), 2);
     assert!(pair[0]["comment"]["question"].is_object());
     assert_eq!(pair[1]["comment"]["parent_id"], pair[0]["comment"]["id"]);
