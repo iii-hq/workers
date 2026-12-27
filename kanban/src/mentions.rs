@@ -13,7 +13,7 @@ use mention_contract::{
 };
 use serde_json::json;
 
-use crate::board::{self, BoardContext, changed_at, summarize};
+use crate::board::{self, BoardContext, changed_at, name_line, summarize};
 use crate::config::KanbanConfig;
 use crate::milestones::{self, MilestoneState};
 use crate::plan::{self, ProjectStatus};
@@ -170,8 +170,13 @@ fn item(ticket: &Ticket, config: &KanbanConfig) -> MentionItem {
     }
 }
 
+/// A name as the agent's line has it: in quotes, on one line, so nothing in it reads as another part of the line.
+fn quoted(name: &str) -> String {
+    serde_json::to_string(&name_line(name)).unwrap_or_default()
+}
+
 fn summary(board: &Board, ticket: &Ticket, config: &KanbanConfig) -> String {
-    let title = serde_json::to_string(&ticket.title).unwrap_or_default();
+    let title = quoted(&ticket.title);
     let mut line = format!(
         "Kanban ticket {} {title} · status: {} · priority: {}",
         ticket.key,
@@ -184,6 +189,12 @@ fn summary(board: &Board, ticket: &Ticket, config: &KanbanConfig) -> String {
     }
     for (label, value) in relations(board, ticket) {
         if let Some(value) = value {
+            // A key is the worker's own; a project's or a release's name is somebody's words.
+            let value = if label == "Parent" {
+                value
+            } else {
+                quoted(&value)
+            };
             line.push_str(&format!(" · {}: {value}", label.to_lowercase()));
         }
     }
@@ -196,7 +207,7 @@ fn summary(board: &Board, ticket: &Ticket, config: &KanbanConfig) -> String {
     if ticket.deleted_at.is_some() {
         line.push_str(" · deleted");
     }
-    line
+    name_line(&line).into_owned()
 }
 
 fn column_label(config: &KanbanConfig, status: &str) -> String {
@@ -333,14 +344,21 @@ fn questions_field(open: u64) -> Option<MentionField> {
     (open > 0).then(|| MentionField::new("Open questions", open.to_string()).tone(tone::WARNING))
 }
 
-/// `label: value` for each field, as the agent's line has them.
-fn line(what: &str, name: &str, fields: &[MentionField]) -> String {
-    let name = serde_json::to_string(name).unwrap_or_default();
-    fields
+/// `label: value` for each field, as the agent's line has them. `named` is the label of the field that has another
+/// name in it, with what the line says there.
+fn line(what: &str, name: &str, fields: &[MentionField], named: (&str, String)) -> String {
+    let name = quoted(name);
+    let line = fields
         .iter()
         .fold(format!("Kanban {what} {name}"), |line, field| {
-            format!("{line} · {}: {}", field.label.to_lowercase(), field.value)
-        })
+            let value = if field.label == named.0 {
+                &named.1
+            } else {
+                &field.value
+            };
+            format!("{line} · {}: {value}", field.label.to_lowercase())
+        });
+    name_line(&line).into_owned()
 }
 
 /// The view of one project, by id or name, archived or not.
@@ -358,9 +376,11 @@ pub fn project_view(board: &Board, context: &BoardContext, reference: &str) -> O
         ),
         MentionField::new("Done", format!("{} of {}", view.done, view.total)),
     ];
-    if let Some(next) = steps.iter().find(|step| step.completed_at.is_none()) {
-        fields.push(MentionField::new("Next milestone", with_day(next)));
+    let next = steps.iter().find(|step| step.completed_at.is_none());
+    if let Some(next) = next {
+        fields.push(MentionField::new(NEXT, with_day(next, next.name.clone())));
     }
+    let named = next.map(|next| with_day(next, quoted(&next.name)));
     fields.extend(questions_field(view.open_questions));
     Some(MentionView {
         id: project.id.clone(),
@@ -370,17 +390,24 @@ pub fn project_view(board: &Board, context: &BoardContext, reference: &str) -> O
         icon: Some(PROJECT_ICON.to_string()),
         color: Some(project_color(Some(project)).to_string()),
         open: open_project(&project.id),
-        summary: Some(line("project", &project.name, &fields)),
+        summary: Some(line(
+            "project",
+            &project.name,
+            &fields,
+            (NEXT, named.unwrap_or_default()),
+        )),
         data: None,
         updated_at: Some(project.updated_at.clone()),
         fields,
     })
 }
 
-fn with_day(milestone: &Milestone) -> String {
+const NEXT: &str = "Next milestone";
+
+fn with_day(milestone: &Milestone, name: String) -> String {
     match &milestone.target_at {
-        Some(day) => format!("{}, due {day}", milestone.name),
-        None => milestone.name.clone(),
+        Some(day) => format!("{name}, due {day}"),
+        None => name,
     }
 }
 
@@ -466,7 +493,17 @@ pub fn milestone_view(
             None => project_color(project).to_string(),
         }),
         open: open_project(&step.project_id),
-        summary: Some(line("milestone", &step.name, &fields)),
+        summary: Some(line(
+            "milestone",
+            &step.name,
+            &fields,
+            (
+                "Project",
+                project
+                    .map(|project| quoted(&project.name))
+                    .unwrap_or_default(),
+            ),
+        )),
         data: None,
         updated_at: Some(step.updated_at.clone()),
         fields,

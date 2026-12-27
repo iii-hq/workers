@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::board::{
-    BoardContext, change, clean_day, find_project, find_release, key_number, record, release_name,
-    trimmed,
+    BoardContext, change, clean_day, find_project, find_release, key_number, name_line, record,
+    release_name, same_name, trimmed,
 };
 use crate::milestones::{self, Filing, MilestoneFields, MilestoneView};
 use crate::store::{Board, Project, Release, Ticket, default_actor};
@@ -289,7 +289,7 @@ pub fn release_views(board: &Board, context: &BoardContext) -> Vec<ReleaseView> 
 /* ── validation ───────────────────────────────────────────────────────── */
 
 fn clean_name(raw: &str, kind: &str) -> Result<String, String> {
-    trimmed(Some(raw)).ok_or_else(|| format!("{kind} name is required"))
+    trimmed(Some(&name_line(raw))).ok_or_else(|| format!("{kind} name is required"))
 }
 
 /// `name` must differ from every other name of the kind, and from every other
@@ -307,7 +307,7 @@ fn ensure_free<T>(
         .values()
         .filter(|entity| Some(id_of(entity)) != except)
     {
-        if name_of(entity).trim().eq_ignore_ascii_case(name) {
+        if same_name(name_of(entity), name) {
             return Err(format!("a {kind} named {name} already exists"));
         }
         if id_of(entity).eq_ignore_ascii_case(name) {
@@ -862,7 +862,7 @@ fn milestone_target(board: &Board, input: &ConvertInput) -> Result<Target, Strin
         .clone();
     if let Some(found) = milestones::of_project(board, &project)
         .into_iter()
-        .find(|step| step.id == name || step.name.trim().eq_ignore_ascii_case(&name))
+        .find(|step| step.id == name || same_name(&step.name, &name))
     {
         return Ok(Target::Existing(found.id.clone()));
     }

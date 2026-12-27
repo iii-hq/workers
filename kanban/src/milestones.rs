@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::board::{
     self, BoardContext, TicketBrief, change, clean_day, find_project, key_number, live_children,
-    project_name, record, trimmed,
+    name_line, project_name, record, same_name, trimmed,
 };
 use crate::days::{self, Calendar};
 use crate::functions::{Ctx, Outcome, apply as write, double_option, refused, views};
@@ -117,7 +117,7 @@ pub fn resolve<'a>(
         .filter(|milestone| {
             milestone.deleted_at.is_none()
                 && !wanted.is_empty()
-                && milestone.name.trim().eq_ignore_ascii_case(wanted)
+                && same_name(&milestone.name, wanted)
         })
         .collect();
     if let Some(own) = named
@@ -511,7 +511,7 @@ pub(crate) fn clean_name(
     raw: &str,
     except: Option<&str>,
 ) -> Result<String, String> {
-    let name = trimmed(Some(raw)).ok_or("milestone name is required")?;
+    let name = trimmed(Some(&name_line(raw))).ok_or("milestone name is required")?;
     let length = name.chars().count();
     if length > MAX_NAME_CHARS {
         return Err(format!(
@@ -530,7 +530,7 @@ pub(crate) fn clean_name(
         }
         if other.deleted_at.is_none()
             && other.project_id == project_id
-            && other.name.trim().eq_ignore_ascii_case(&name)
+            && same_name(&other.name, &name)
         {
             return Err(format!(
                 "{} already has a milestone named {}; put tickets in that one, or choose another name",

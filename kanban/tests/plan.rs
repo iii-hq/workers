@@ -10,7 +10,8 @@ use std::sync::{Arc, RwLock};
 use iii_kanban::board::{
     BoardContext, CreateCommentInput, CreateTicketInput, TicketFilter, TicketView, UpdatePatch,
     UpdateResult, create_comment, create_ticket, delete_ticket, event_projects, event_releases,
-    find_ticket, list_tickets, move_ticket, restore_ticket, ticket_view, update_ticket,
+    find_project, find_ticket, list_tickets, move_ticket, restore_ticket, ticket_view,
+    update_ticket,
 };
 use iii_kanban::config::{Column, KanbanConfig};
 use iii_kanban::events::{
@@ -21,6 +22,7 @@ use iii_kanban::functions::{
     self, BoardGetInput, BoardView, LabelConvertInput, ReleaseShipInput, TicketCreateInput,
     TicketUpdateInput, change_events, ticket_outcome, views,
 };
+use iii_kanban::milestones::{self, MilestoneFields};
 use iii_kanban::plan::{
     self, ConvertInput, ConvertInto, EntityView, ProjectFields, ProjectStatus, ReleaseFields,
     ReleaseStatus, natural_cmp,
@@ -3489,4 +3491,46 @@ fn canceled_tickets_leave_progress_project_and_release_totals_and_never_hold_a_r
     assert_eq!(moved.len(), 1, "the canceled ticket stays in the release");
     assert_eq!(shipped.status, ReleaseStatus::Released);
     assert_eq!((shipped.done, shipped.total), (1, 1));
+}
+
+/* ── names ────────────────────────────────────────────────────────────── */
+
+#[test]
+fn a_name_is_written_on_one_line_and_found_by_what_was_typed() {
+    let mut board = Board::empty();
+    let typed = " Docs\r\n\tsite  v2\u{7} ";
+    let project = |name: &str| ProjectFields {
+        name: Some(name.into()),
+        ..ProjectFields::default()
+    };
+    let release = |name: &str| ReleaseFields {
+        name: Some(name.into()),
+        ..ReleaseFields::default()
+    };
+    let made = plan::create_project(&mut board, &project(typed), &context(), &clock(1)).unwrap();
+    assert_eq!(
+        made.project.name, "Docs site  v2",
+        "the spaces somebody typed stay"
+    );
+    assert_eq!(find_project(&board, typed).unwrap().id, made.project.id);
+    let made = plan::create_release(&mut board, &release(typed), &context(), &clock(1)).unwrap();
+    assert_eq!(made.release.name, "Docs site  v2");
+    let step = MilestoneFields {
+        name: Some(typed.into()),
+        ..MilestoneFields::default()
+    };
+    let step = milestones::create(&mut board, typed, &step, None, &clock(1)).unwrap();
+    assert_eq!(board.milestones[&step].name, "Docs site  v2");
+    assert_eq!(milestones::named(&board, typed, None).unwrap().id, step);
+
+    // One from before names were cleaned is the same name.
+    let first = board.projects.values_mut().next().unwrap();
+    first.name = "Docs\nsite".into();
+    let id = first.id.clone();
+    let taken = plan::create_project(&mut board, &project("docs SITE"), &context(), &clock(2));
+    assert!(taken.unwrap_err().contains("already exists"));
+    assert_eq!(find_project(&board, "Docs site").unwrap().id, id);
+    for blank in ["\n", " \u{1b} "] {
+        assert!(plan::create_project(&mut board, &project(blank), &context(), &clock(2)).is_err());
+    }
 }

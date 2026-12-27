@@ -2,6 +2,7 @@
 //! in-memory [`Board`] before the store writes it back. No I/O, no engine —
 //! this is the module the tests exercise directly.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use schemars::JsonSchema;
@@ -451,6 +452,28 @@ pub(crate) fn trimmed(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// A name on one line, trimmed: breaks and other control characters are a space. The spaces between words stay as they
+/// were typed.
+pub(crate) fn name_line(raw: &str) -> Cow<'_, str> {
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let raw = raw.trim();
+    if !raw.contains(breaks) {
+        return Cow::Borrowed(raw);
+    }
+    let words = raw.split(breaks).map(str::trim);
+    Cow::Owned(
+        words
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+/// Whether two names are the same: on one line, ASCII case ignored.
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
+    name_line(a).eq_ignore_ascii_case(&name_line(b))
+}
+
 /// A day as `YYYY-MM-DD`, a real one of the calendar; blank is none. `field`
 /// is the name the caller knows it by.
 pub(crate) fn clean_day(field: &str, raw: &str) -> Result<Option<String>, String> {
@@ -540,7 +563,7 @@ pub(crate) fn find_entity<'a, T>(
         .or_else(|| {
             entities
                 .values()
-                .find(|entity| name(entity).trim().eq_ignore_ascii_case(wanted))
+                .find(|entity| same_name(name(entity), wanted))
         })
 }
 

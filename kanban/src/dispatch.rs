@@ -30,7 +30,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::board::{self, UpdatePatch};
+use crate::board::{self, UpdatePatch, same_name};
 use crate::functions::{self, CommentCreateInput, Ctx, Outcome};
 use crate::store::{Board, Pill, Ticket, config_snapshot};
 
@@ -304,8 +304,7 @@ pub(crate) fn resolve_project<'a>(board: &'a Board, reference: &str) -> Option<&
         .values()
         .filter(|project| project.archived_at.is_none())
         .find(|project| {
-            project.id.eq_ignore_ascii_case(reference)
-                || project.name.trim().eq_ignore_ascii_case(reference)
+            project.id.eq_ignore_ascii_case(reference) || same_name(&project.name, reference)
         })
         .map(|project| project.id.as_str())
 }

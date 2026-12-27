@@ -39,7 +39,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::board::{EntityRef, TicketSummary, TicketView, summarize};
+use crate::board::{EntityRef, TicketSummary, TicketView, same_name, summarize};
 use crate::store::{Activity, Board, Comment};
 
 pub const ON_CHANGE_FN: &str = "kanban::on-change";
@@ -491,9 +491,9 @@ fn selects_event(args: &Value, event: &str) -> bool {
 /// names none and is no filter.
 fn selects_entity<'r>(wanted: &str, found: impl IntoIterator<Item = (&'r str, &'r str)>) -> bool {
     wanted.is_empty()
-        || found.into_iter().any(|(id, name)| {
-            wanted.eq_ignore_ascii_case(id) || wanted.eq_ignore_ascii_case(name.trim())
-        })
+        || found
+            .into_iter()
+            .any(|(id, name)| wanted.eq_ignore_ascii_case(id) || same_name(wanted, name))
 }
 
 fn pairs(found: &[EntityRef]) -> impl Iterator<Item = (&str, &str)> {
