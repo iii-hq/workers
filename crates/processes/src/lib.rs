@@ -182,7 +182,7 @@ impl Scanner {
             system: System::new(),
             foreign: Vec::new(),
             #[cfg(target_os = "linux")]
-            inode_owners: linux::Owners::new(),
+            inode_owners: linux::Owners::default(),
         }
     }
 

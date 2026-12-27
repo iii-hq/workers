@@ -446,7 +446,8 @@ async fn main() -> Result<()> {
         .description(
             "Harness-internal: the running background jobs owned by the given harness \
              session_ids, for what a chat waits for. Returns { jobs: [{ job_id, session_id, \
-             program, started_at_ms }] }; program is a name, never the command line.",
+             program, started_at_ms, group? }] }; program is a name, never the command line, \
+             and group is its process group as shell::servers::list names it.",
         )
         .metadata(serde_json::json!({ "internal": true })),
     );

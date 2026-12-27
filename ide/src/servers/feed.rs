@@ -33,19 +33,32 @@ const READ_EVERY: Duration = Duration::from_secs(3);
 #[derive(Default)]
 pub(super) struct Feed {
     wake: Notify,
-    /// What the observers were last told; `None` while nobody observes.
-    shown: Mutex<Option<Shown>>,
+    /// `None` while nobody observes.
+    observed: Mutex<Option<Observed>>,
     #[cfg(test)]
-    observed: std::sync::atomic::AtomicBool,
+    has_observer: std::sync::atomic::AtomicBool,
+    /// Stand in for calls that can't be sent.
+    #[cfg(test)]
+    cant_send: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     sent: std::sync::Mutex<Vec<(Value, ServersAnswer)>>,
+}
+
+/// What goes on from round to round while somebody observes. What is shown moves
+/// on with every reading, whether or not the observers could be told.
+struct Observed {
+    shown: Shown,
+    /// The last answer that was sent, without `all` and with it.
+    told: [Option<ServersAnswer>; 2],
+    /// New observers whose first answer couldn't be sent yet, each with its `all`.
+    waiting: Vec<(String, bool)>,
 }
 
 impl Feed {
     /// `stopped` ended here: the next reading without them is enough.
     pub async fn expect_gone(&self, stopped: &[&Server]) {
-        if let Some(shown) = self.shown.lock().await.as_mut() {
-            for row in &mut shown.rows {
+        if let Some(observed) = self.observed.lock().await.as_mut() {
+            for row in &mut observed.shown.rows {
                 row.missing |= stopped.iter().any(|server| server.id == row.server.id);
             }
         }
@@ -119,9 +132,18 @@ impl Shown {
                         old.also_ends.contains(port) && !server.also_ends.contains(port)
                     }) =>
                 {
+                    // What was read now stays: another one may have come.
+                    let mut also_ends = server.also_ends.clone();
+                    also_ends.extend(
+                        kept.iter()
+                            .map(|row| row.server.port)
+                            .filter(|port| old.also_ends.contains(port)),
+                    );
+                    also_ends.sort_unstable();
+                    also_ends.dedup();
                     Server {
-                        also_ends: old.also_ends.clone(),
-                        ask_first: old.ask_first,
+                        also_ends,
+                        ask_first: server.ask_first || old.ask_first,
                         ..server
                     }
                 }
@@ -185,7 +207,7 @@ impl Servers {
             return self
                 .0
                 .feed
-                .observed
+                .has_observer
                 .load(std::sync::atomic::Ordering::Relaxed);
         }
         self.0
@@ -194,23 +216,38 @@ impl Servers {
             .is_some_and(|iii| iii.is_observed(ON_CHANGED_FN))
     }
 
-    async fn send(&self, answer: ServersAnswer, metadata: Value) {
+    /// `false`: it wasn't sent, and is still to be.
+    async fn send(&self, answer: &ServersAnswer, metadata: Value) -> bool {
         #[cfg(test)]
-        if let Ok(mut sent) = self.0.feed.sent.lock() {
-            sent.push((metadata.clone(), answer.clone()));
+        {
+            let feed = &self.0.feed;
+            if feed.cant_send.load(std::sync::atomic::Ordering::Relaxed) {
+                return false;
+            }
+            if let Ok(mut sent) = feed.sent.lock() {
+                sent.push((metadata.clone(), answer.clone()));
+            }
         }
         let Some(iii) = &self.0.iii else {
-            return;
+            return true;
         };
-        let Ok(payload) = serde_json::to_value(&answer) else {
-            return;
+        let Ok(payload) = serde_json::to_value(answer) else {
+            return false;
         };
         let request = CallRequest::new(ON_CHANGED_FN, payload)
             .metadata(metadata)
             .action(CallAction::Void);
-        if let Err(error) = iii.call(request).await {
+        let sent = iii.call(request).await;
+        if let Err(error) = &sent {
             tracing::debug!(%error, "{ON_CHANGED_FN} call failed");
         }
+        sent.is_ok()
+    }
+
+    /// The answer as it is now, to one observer.
+    async fn send_first(&self, observer_id: &str, answer: &ServersAnswer) -> bool {
+        self.send(answer, json!({ "for_observer": observer_id }))
+            .await
     }
 
     async fn read_after(&self, before: Option<&Shown>) -> Shown {
@@ -221,24 +258,47 @@ impl Servers {
         Shown::after(before, servers, read.at_ms)
     }
 
-    /// One round: a reading, and a call for each answer that changed. `false`
-    /// when nobody observes, and then nothing was read.
+    /// One round: a reading, and a call for each answer that isn't what was sent
+    /// last. What can't be sent is due again in the next round. `false` when
+    /// nobody observes, and then nothing was read.
     pub(super) async fn look(&self) -> bool {
-        let mut shown = self.0.feed.shown.lock().await;
+        let mut observed = self.0.feed.observed.lock().await;
         if !self.is_observed() {
-            *shown = None;
+            *observed = None;
             self.0.reader.lock().await.scanner = None;
             return false;
         }
-        let now = self.read_after(shown.as_ref()).await;
+        let shown = self.read_after(observed.as_ref().map(|it| &it.shown)).await;
+        let (told, waiting) = observed
+            .take()
+            .map(|before| (before.told, before.waiting))
+            .unwrap_or_default();
+        let now = observed.insert(Observed {
+            shown,
+            told,
+            waiting,
+        });
         for all in [false, true] {
-            let answer = now.answer(all);
-            let before = shown.as_ref().map(|before| before.answer(all));
-            if !before.is_some_and(|before| same(&before, &answer)) {
-                self.send(answer, json!({ "all": all })).await;
+            let answer = now.shown.answer(all);
+            let told = &mut now.told[usize::from(all)];
+            if told.as_ref().is_some_and(|told| same(told, &answer)) {
+                continue;
+            }
+            let sent = self.send(&answer, json!({ "all": all })).await;
+            if sent {
+                // It reached the new ones as well.
+                now.waiting.retain(|(_, wants_all)| *wants_all != all);
+            }
+            // After one that failed, not even the answer from before is sure to be
+            // what everybody has: a new observer may have got this one by itself.
+            *told = sent.then_some(answer);
+        }
+        for (observer_id, all) in std::mem::take(&mut now.waiting) {
+            let answer = now.shown.answer(all);
+            if !self.send_first(&observer_id, &answer).await {
+                now.waiting.push((observer_id, all));
             }
         }
-        *shown = Some(now);
         true
     }
 
@@ -246,14 +306,24 @@ impl Servers {
     /// is used when there is one.
     pub(super) async fn send_current(&self, observer_id: &str, all: bool) {
         {
-            let mut shown = self.0.feed.shown.lock().await;
-            let current = match shown.take() {
-                Some(current) => current,
-                None => self.read_after(None).await,
-            };
-            self.send(current.answer(all), json!({ "for_observer": observer_id }))
-                .await;
-            *shown = Some(current);
+            let mut observed = self.0.feed.observed.lock().await;
+            if observed.is_none() {
+                let shown = self.read_after(None).await;
+                // Every observer gets its first answer here, so nobody waits for
+                // one that is sent to all.
+                let told = [false, true].map(|all| Some(shown.answer(all)));
+                *observed = Some(Observed {
+                    shown,
+                    told,
+                    waiting: Vec::new(),
+                });
+            }
+            if let Some(now) = observed.as_mut() {
+                let answer = now.shown.answer(all);
+                if !self.send_first(observer_id, &answer).await {
+                    now.waiting.push((observer_id.to_string(), all));
+                }
+            }
         }
         self.0.feed.wake.notify_one();
     }
@@ -275,8 +345,15 @@ impl Servers {
     /// Stand in for an observer of the function, or for none.
     pub(super) fn observe_for_test(&self, observed: bool) {
         let feed = &self.0.feed;
-        feed.observed
+        feed.has_observer
             .store(observed, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// From now on calls fail to be sent, or no longer do.
+    pub(super) fn cant_send_for_test(&self, cant: bool) {
+        let feed = &self.0.feed;
+        feed.cant_send
+            .store(cant, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The calls so far: metadata and answer.

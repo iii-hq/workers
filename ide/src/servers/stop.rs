@@ -10,9 +10,9 @@
 //! that got into a group with something that has to stay is refused.
 //!
 //! The whole process group is asked to end (SIGTERM). What still runs after
-//! three seconds is ended, but only while one of those that were asked is still
-//! in the group: the system may give the number to somebody else once the group
-//! is empty.
+//! three seconds is ended, also one that was started in the meantime, as a server
+//! does that replaces itself. But only as long as it is still that group: the
+//! system may give the number to somebody else once it is empty ([`Group`]).
 //!
 //! A background job of this worker is ended by its own task as long as its
 //! command runs: the task holds the process and knows that its number is still
@@ -126,54 +126,117 @@ impl Servers {
 /// A process, told from a later one with its number.
 type Member = (u32, u64);
 
-async fn members(group: u32) -> Vec<Member> {
-    // Linux has no list of a group's members: every process is looked at.
-    tokio::task::spawn_blocking(move || {
-        group_members(group)
-            .into_iter()
-            .filter_map(|pid| Some((pid, start_token(pid)?)))
-            .collect()
-    })
-    .await
-    .unwrap_or_default()
+/// What a group's number stands for at one moment.
+#[derive(Debug, Default)]
+struct Look {
+    /// The running processes in it.
+    members: Vec<Member>,
+    /// When the process with the group's own number started, `None` without one.
+    first_start: Option<u64>,
 }
 
-/// Whether all of `first` have left `group`, looked at up to `looks` times.
-async fn have_ended(group: u32, first: &[Member], looks: u32) -> bool {
-    for _ in 0..looks {
-        tokio::time::sleep(LOOK_EVERY).await;
-        if !members(group).await.iter().any(|it| first.contains(it)) {
-            return true;
-        }
+impl Look {
+    async fn at(group: u32) -> Self {
+        // Linux has no list of a group's members: every process is looked at.
+        tokio::task::spawn_blocking(move || Self {
+            members: group_members(group)
+                .into_iter()
+                .filter_map(|pid| Some((pid, start_token(pid)?)))
+                .collect(),
+            // After them: if the number was given away in between, this shows it.
+            first_start: start_token(group),
+        })
+        .await
+        .unwrap_or_default()
     }
-    false
+
+    /// Whether this is still the group that `before` saw, with somebody in it.
+    ///
+    /// Whoever is there beside one from before was started by the group itself.
+    /// With all of those gone, it may be what they left behind on their way out, or
+    /// another group with the same number. That one begins with a process that has
+    /// this number, and no process gets it while the old group has anybody left. To
+    /// go unseen it would have to come, start another and end between two looks.
+    fn goes_on_from(&self, before: &Self) -> bool {
+        self.members.iter().any(|it| before.members.contains(it))
+            || (!self.members.is_empty()
+                && (self.first_start.is_none() || self.first_start == before.first_start))
+    }
+}
+
+/// A process group, followed from look to look.
+struct Group {
+    number: u32,
+    last: Look,
+}
+
+impl Group {
+    /// Whether anybody still runs in it.
+    async fn still_runs(&mut self) -> bool {
+        let mut now = Look::at(self.number).await;
+        if now.members.is_empty() {
+            // The processes are read one by one: one that started another and ended
+            // meanwhile can hide both.
+            now = Look::at(self.number).await;
+        }
+        let goes_on = now.goes_on_from(&self.last);
+        if goes_on {
+            self.last = now;
+        }
+        goes_on
+    }
+
+    /// Whether it is empty, looked at up to `looks` times. After a `false` the last
+    /// look has just seen somebody.
+    async fn has_ended(&mut self, looks: u32) -> bool {
+        for _ in 0..looks {
+            tokio::time::sleep(LOOK_EVERY).await;
+            if !self.still_runs().await {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 async fn end(found: &Found, by_person: bool) -> Result<StopState, ExecError> {
-    let group = found
+    let number = found
         .group
         .ok_or_else(|| ExecError::new("S216", "its process group can't be read"))?;
-    let first = members(group).await;
-    if !first.contains(&(found.pid, found.start)) {
+    let mut group = Group {
+        number,
+        last: Look::at(number).await,
+    };
+    if !group.last.members.contains(&(found.pid, found.start)) {
         return Ok(StopState::Gone);
     }
-    let by_its_job = match &found.server.job_id {
-        Some(job_id) => jobs::request_end(job_id, group, by_person).await,
+    let job_id = found.server.job_id.as_deref();
+    let by_its_job = match job_id {
+        Some(job_id) => jobs::request_end(job_id, number, by_person).await,
         None => false,
     };
     if !by_its_job {
+        // Held until the signal is sent, so that the record can say who asked.
+        let job = match job_id {
+            Some(job_id) => jobs::unfinished(job_id, number).await,
+            None => None,
+        };
         // Asking its job took a moment.
-        if !members(group).await.iter().any(|it| first.contains(it)) {
+        if !group.still_runs().await {
             return Ok(StopState::Stopped);
         }
-        signal(group, Signal::End)?;
+        if signal(number, Signal::End)?
+            && let Some(job) = &job
+        {
+            job.signals.was_asked_to_end(by_person);
+        }
     }
-    if have_ended(group, &first, LOOKS).await {
+    if group.has_ended(LOOKS).await {
         return Ok(StopState::Stopped);
     }
-    // The last look saw one of them.
-    signal(group, Signal::Kill)?;
-    if have_ended(group, &first, LOOKS_AFTER_KILL).await {
+    // Nothing comes between the last look and this.
+    signal(number, Signal::Kill)?;
+    if group.has_ended(LOOKS_AFTER_KILL).await {
         return Ok(StopState::Stopped);
     }
     Err(ExecError::new("S216", "it was ended, but still runs"))
@@ -185,9 +248,9 @@ enum Signal {
     Kill,
 }
 
-/// Signals every process of `group`. An empty group is no error.
+/// Signals every process of `group`. `false`: it was empty.
 #[cfg(unix)]
-fn signal(group: u32, signal: Signal) -> Result<(), ExecError> {
+fn signal(group: u32, signal: Signal) -> Result<bool, ExecError> {
     let refused = |why: String| ExecError::new("S216", format!("it could not be stopped: {why}"));
     let group = libc::pid_t::try_from(group)
         .ok()
@@ -198,20 +261,49 @@ fn signal(group: u32, signal: Signal) -> Result<(), ExecError> {
         Signal::End => libc::SIGTERM,
         Signal::Kill => libc::SIGKILL,
     };
-    // SAFETY: `group` is above 1 and not this worker's own, and one of the
-    // processes it was read with has just been seen in it.
+    // SAFETY: `group` is above 1 and not this worker's own, and has just been seen
+    // to be the one that was read ([`Look::goes_on_from`]).
     if unsafe { libc::kill(-group, number) } == 0 {
-        return Ok(());
+        return Ok(true);
     }
     let error = std::io::Error::last_os_error();
     if error.raw_os_error() == Some(libc::ESRCH) {
-        return Ok(());
+        return Ok(false);
     }
     Err(refused(error.to_string()))
 }
 
 /// Ports can't be read here, so no server is ever found to stop.
 #[cfg(not(unix))]
-fn signal(_group: u32, _signal: Signal) -> Result<(), ExecError> {
+fn signal(_group: u32, _signal: Signal) -> Result<bool, ExecError> {
     Err(ExecError::new("S216", "it can't be stopped here"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_group_goes_on_until_it_is_empty_or_its_number_is_somebody_elses() {
+        let look = |members: &[Member], first_start| Look {
+            members: members.to_vec(),
+            first_start,
+        };
+        let before = look(&[(300, 1), (301, 2)], Some(1));
+        // One from before is there, whoever else is.
+        assert!(look(&[(301, 2), (302, 9)], None).goes_on_from(&before));
+        // Only what they started: the first one has ended, or waits for its parent.
+        assert!(look(&[(302, 9)], None).goes_on_from(&before));
+        assert!(look(&[(302, 9)], Some(1)).goes_on_from(&before));
+        assert!(!look(&[], None).goes_on_from(&before));
+        assert!(!look(&[], Some(1)).goes_on_from(&before));
+        // The number was given away: to a new group's first process, also when only
+        // what that one started is still in the group.
+        assert!(!look(&[(300, 9)], Some(9)).goes_on_from(&before));
+        assert!(!look(&[(302, 10)], Some(9)).goes_on_from(&before));
+        // The first one had ended before the first look.
+        let before = look(&[(301, 2)], None);
+        assert!(look(&[(302, 9)], None).goes_on_from(&before));
+        assert!(!look(&[(300, 9)], Some(9)).goes_on_from(&before));
+    }
 }

@@ -7,7 +7,7 @@
 - **The harness can ask which commands of a chat still run.**
   `shell::list-session-jobs {session_ids}`, internal like
   `shell::kill-session-jobs`, names the running background jobs of these chats:
-  program and start, never the command line. `shell::stop-job {job_id}`, internal
+  program, start and process group, never the command line. `shell::stop-job {job_id}`, internal
   too, is a person's Stop on one of them: `shell::kill`, and the job says
   `stopped_by: "person"`.
 - **Running servers, by chat.** `shell::servers::list` says which programs
@@ -20,7 +20,9 @@
   `shell::servers::stop {id, asked?}` is the person's click and ends one server
   with what it started, never iii, a terminal or an agent that iii started; of
   agents started by hand it knows Claude Code, Codex, OpenCode and Gemini CLI by
-  their names (`also_ends` has the ports of others that end with it);
+  their names (`also_ends` has the ports of others that end with it). It is
+  `stopped` once its process group is empty, also of one it started in its place
+  when it was asked to end;
   `shell::servers::stop-own {id}` is an agent's, for its own chat's servers
   only. Linux and macOS.
 - **A command that a restart of this worker ends or loses says so.** Its chat gets a
