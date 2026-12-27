@@ -22,7 +22,7 @@ pub const CREATE_ID: &str = "github::pr::create";
 pub const CREATE_DESC: &str = "Open a pull request from a head branch. head is required: the worker runs outside any checkout, so gh cannot infer a current branch.";
 
 pub const EDIT_ID: &str = "github::pr::edit";
-pub const EDIT_DESC: &str = "Edit a pull request's title, body, base branch, or labels.";
+pub const EDIT_DESC: &str = "Edit a pull request's title, body, base branch, labels, assignees, or milestone. Labels and people are added and taken off one by one, so nobody else's change is lost.";
 
 pub const MERGE_ID: &str = "github::pr::merge";
 pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass. head_sha is the commit that was read: with a newer one the call fails with head_moved, and with another branch than base with base_moved, and nothing is merged.";
@@ -201,17 +201,37 @@ pub struct EditRequest {
     pub number: u64,
     /// New title.
     pub title: Option<String>,
-    /// New body (markdown).
+    /// New body (markdown). It replaces all of the old one.
     pub body: Option<String>,
+    /// The whole body that was read. When it says something else by now, the
+    /// call fails with the code `changed` and nothing is written.
+    pub was: Option<String>,
     /// New base branch.
     pub base: Option<String>,
     /// Labels to add.
     pub add_labels: Option<Vec<String>>,
     /// Labels to remove.
     pub remove_labels: Option<Vec<String>>,
+    /// Logins to assign, 10 at most. `@me` is the signed-in person.
+    pub add_assignees: Option<Vec<String>>,
+    /// Logins to take off. `@me` is the signed-in person.
+    pub remove_assignees: Option<Vec<String>>,
+    /// Title of the milestone to put it in, in place of the one it has.
+    pub milestone: Option<String>,
+    /// Take it out of its milestone.
+    pub remove_milestone: Option<bool>,
 }
 
+/// All that is asked for, in gh's words.
 pub fn edit_args(r: &EditRequest) -> Vec<String> {
+    let mut a = edit_but_people(r);
+    push_each(&mut a, "--add-assignee", &r.add_assignees);
+    push_each(&mut a, "--remove-assignee", &r.remove_assignees);
+    a
+}
+
+/// What gh does of it: the people go another way (`people::edit`).
+pub(crate) fn edit_but_people(r: &EditRequest) -> Vec<String> {
     let mut a = argv([
         "pr",
         "edit",
@@ -224,6 +244,8 @@ pub fn edit_args(r: &EditRequest) -> Vec<String> {
     push_opt(&mut a, "--base", r.base.as_deref());
     push_each(&mut a, "--add-label", &r.add_labels);
     push_each(&mut a, "--remove-label", &r.remove_labels);
+    push_opt(&mut a, "--milestone", r.milestone.as_deref());
+    push_bool(&mut a, "--remove-milestone", r.remove_milestone);
     a
 }
 

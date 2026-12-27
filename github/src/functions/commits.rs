@@ -153,8 +153,8 @@ fn refused(code: &'static str, why: impl std::fmt::Display) -> Error {
 
 /// One look or one write. When GitHub keeps a part of the answer back, that is
 /// why there is none.
-async fn ask(cfg: &Config, repo: &Repo, document: &str, vars: Value) -> Result<Value, Error> {
-    let got = graphql(cfg, repo.host.as_deref(), document, vars).await?;
+pub(crate) async fn ask(cfg: &Config, repo: &Repo, doc: &str, vars: Value) -> Result<Value, Error> {
+    let got = graphql(cfg, repo.host.as_deref(), doc, vars).await?;
     let Some(problem) = got.problems.first() else {
         return Ok(got.data);
     };

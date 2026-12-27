@@ -29,11 +29,12 @@ PAGE = "<img src='data:image/png;base64,iVBORw0KGgo='>"
 # By its number: a closed one can be opened again, and only a merged one
 # reverted.
 STATES = {2: "CLOSED", 3: "MERGED"}
+DRAFT = 4
 VALUES = {
     "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "viewerPermission": "ADMIN",
     "conclusion": "SUCCESS", "status": "COMPLETED", "hasIssuesEnabled": True,
-    "oid": SHA, "number": 1, "databaseId": 1, "line": 1, "originalLine": 1, "additions": 1, "deletions": 1,
-    "changedFiles": 1, "size": 1, "diskUsage": 1, "url": "https://ghe.example/x",
+    "oid": SHA, "headRefOid": SHA, "baseRefOid": SHA, "number": 1, "databaseId": 1, "line": 1, "originalLine": 1, "additions": 1, "deletions": 1,
+    "changedFiles": 1, "size": 1, "diskUsage": 1, "url": "https://ghe.example/x/pull/1", "viewerDidAuthor": True,
 }
 LISTS = {"nodes", "edges", "fields", "enumValues", "inputFields", "issueTemplates",
          "pullRequestTemplates", "reactionGroups"}
@@ -58,6 +59,7 @@ class Query:
         self.words = re.findall(r'\.\.\.|"[^"]*"|\w+|[^\s,\w]', text)
         number = variables.get("number") or variables.get("pr_number")
         self.state = STATES.get(number, "OPEN")
+        self.draft = number == DRAFT
         self.fragments, asked = {}, []
         while self.words:
             word = self.words.pop(0)
@@ -117,7 +119,8 @@ class Query:
             elif name == "__typename":
                 out[key] = kind
             elif own is None:
-                merge(out, {key: self.state if name == "state" else scalar(name)})
+                own = {"state": self.state, "isDraft": self.draft}
+                merge(out, {key: own.get(name) if name in own else scalar(name)})
             elif name in LISTS:
                 merge(out, {key: [] if none else [self.object(own)]})
             else:

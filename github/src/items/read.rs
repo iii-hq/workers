@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::address::find;
-use super::can::{Action, can};
+use super::can::{Action, can, is_archived, no_review, silenced};
 use super::format::*;
 use super::me::{Me, forget, owns};
 use super::problems::{Asked, invalid};
@@ -322,8 +322,17 @@ fn answer(
     let head_sha = item.branch.as_ref().map_or("", |b| b.head_sha.as_str());
     let named = repo.full();
     let room = Room {
+        repo: &named,
+        number,
         head_sha,
         base: item.branch.as_ref().map_or("", |b| b.base.as_str()),
+        archived: is_archived(node),
+        silenced: silenced(node, found.can.triage),
+        no_review: no_review(node, found.can.triage),
+        auto_merge: found
+            .pull
+            .as_ref()
+            .is_some_and(|pull| pull.auto_method.is_some()),
     };
     let rollup = &newest_commit(node)["statusCheckRollup"];
     let threads = node["threads"]["totalCount"].as_u64().unwrap_or(0);

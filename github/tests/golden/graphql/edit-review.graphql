@@ -1,0 +1,3 @@
+mutation($id: ID!, $body: String!) {
+  updatePullRequestReview(input: { pullRequestReviewId: $id, body: $body }) { clientMutationId }
+}

@@ -63,6 +63,7 @@
     "host": "github.com",
     "late": null,
     "milestone": null,
+    "node_id": "I_billing_205",
     "problems": [],
     "pull": null,
     "read_at": "2026-12-18T17:26:00Z",
@@ -71,8 +72,11 @@
       {
         "at": "2026-12-16T19:20:00Z",
         "body": "I have it. The order in the example is 10418.",
+        "can_delete": true,
+        "can_edit": true,
         "id": 9042,
         "kind": "comment",
+        "node_id": "IC_9042",
         "url": "https://github.com/acme/billing/issues/205#issuecomment-9042",
         "who": {
           "bot": false,
@@ -173,6 +177,7 @@
     "host": "github.com",
     "late": null,
     "milestone": null,
+    "node_id": "PR_billing_212",
     "problems": [],
     "pull": {
       "auto_method": null,
@@ -338,6 +343,7 @@
       "open": 3,
       "title": "Release 2.4"
     },
+    "node_id": "PR_shop_475",
     "problems": [],
     "pull": {
       "auto_method": null,
@@ -523,6 +529,7 @@
     "host": "github.com",
     "late": null,
     "milestone": null,
+    "node_id": "PR_shop_477",
     "problems": [],
     "pull": {
       "auto_method": null,
@@ -706,6 +713,7 @@
     "host": "github.com",
     "late": null,
     "milestone": null,
+    "node_id": "I_shop_478",
     "problems": [],
     "pull": null,
     "read_at": "2026-12-18T17:26:00Z",
@@ -716,6 +724,7 @@
         "body": "Me too, twice, always around noon. And the address is gone when I go back.",
         "id": 9016,
         "kind": "comment",
+        "node_id": "IC_9016",
         "url": "https://github.com/acme/shop/issues/478#issuecomment-9016",
         "who": {
           "bot": false,
@@ -728,6 +737,7 @@
         "body": "I opened #482. The page keeps what was typed, tries 5 times and says what it is waiting for. Pictures and a recording are in its artifacts.",
         "id": 9017,
         "kind": "comment",
+        "node_id": "IC_9017",
         "url": "https://github.com/acme/shop/issues/478#issuecomment-9017",
         "who": {
           "bot": true,
@@ -740,6 +750,7 @@
         "body": "Three people wrote to support between 11:30 and 11:44. One of them gave up. @ana this should go in 2.4.",
         "id": 9018,
         "kind": "comment",
+        "node_id": "IC_9018",
         "url": "https://github.com/acme/shop/issues/478#issuecomment-9018",
         "who": {
           "bot": false,
@@ -882,6 +893,7 @@
       "open": 3,
       "title": "Release 2.4"
     },
+    "node_id": "PR_shop_482",
     "problems": [],
     "pull": {
       "auto_method": null,
@@ -969,6 +981,7 @@
         "at": "2026-12-18T15:31:00Z",
         "id": 9004,
         "kind": "review",
+        "node_id": "PRR_9004",
         "state": "COMMENTED",
         "threads": [
           {
@@ -978,6 +991,7 @@
                 "at": "2026-12-18T15:31:00Z",
                 "body": "Adds up to 15 seconds. Is it not too long with somebody looking at the page?",
                 "id": 9008,
+                "node_id": "PRRC_9008",
                 "who": {
                   "bot": false,
                   "login": "mira",
@@ -988,6 +1002,7 @@
                 "at": "2026-12-18T15:40:00Z",
                 "body": "The page does not wait for it: they can go on to the payment. Only the sync waits.",
                 "id": 9009,
+                "node_id": "PRRC_9009",
                 "who": {
                   "bot": true,
                   "login": "acme-agent",
@@ -998,6 +1013,7 @@
             "hunk": "-    await sleep(200)\n+    if (n === pauses.length) break\n+    tell({ next: n + 2, of: 5 })\n+    await sleep(pauses[n])",
             "line": 46,
             "more": 0,
+            "node_id": "PRRT_shop_482_9008",
             "original_line": 46,
             "outdated": false,
             "path": "inventory/src/sync.ts",
@@ -1033,6 +1049,7 @@
         "body": "About [Checkout with a slow warehouse](https://github.com/acme/shop/pull/482/artifacts/1), version 2:\n\nThe button must stay on while we wait. People think that the page is stuck.",
         "id": 9002,
         "kind": "review",
+        "node_id": "PRR_9002",
         "state": "CHANGES_REQUESTED",
         "url": "https://github.com/acme/shop/pull/482#issuecomment-9002",
         "who": {
@@ -1061,6 +1078,7 @@
         "body": "Done in `9f2c1ab`. Whoever presses it goes to the payment, and the answer of the stock arrives there. New pictures in [Checkout with a slow warehouse](https://github.com/acme/shop/pull/482/artifacts/1), version 3.",
         "id": 9006,
         "kind": "comment",
+        "node_id": "IC_9006",
         "url": "https://github.com/acme/shop/pull/482#issuecomment-9006",
         "who": {
           "bot": true,
@@ -1073,6 +1091,7 @@
         "body": "Much better. I tried it with the warehouse off and on, on my phone.",
         "id": 9003,
         "kind": "review",
+        "node_id": "PRR_9003",
         "state": "APPROVED",
         "url": "https://github.com/acme/shop/pull/482#issuecomment-9003",
         "who": {
@@ -1086,6 +1105,7 @@
         "body": "2.4 waits for this, #481 and #470. The freeze starts at 16:00.",
         "id": 9007,
         "kind": "comment",
+        "node_id": "IC_9007",
         "url": "https://github.com/acme/shop/pull/482#issuecomment-9007",
         "who": {
           "bot": false,
@@ -1175,6 +1195,7 @@
     "host": "github.com",
     "late": null,
     "milestone": null,
+    "node_id": "I_mailer_95",
     "problems": [],
     "pull": null,
     "read_at": "2026-12-18T17:26:00Z",
@@ -1183,8 +1204,11 @@
       {
         "at": "2026-12-18T16:41:00Z",
         "body": "It opens one for each e-mail. I am on it.",
+        "can_delete": true,
+        "can_edit": true,
         "id": 9044,
         "kind": "comment",
+        "node_id": "IC_9044",
         "url": "https://github.com/acme/mailer/issues/95#issuecomment-9044",
         "who": {
           "bot": false,
@@ -1197,6 +1221,7 @@
         "body": "@ana is #96 for this? I would rather not restart the mailer by hand while people are at lunch.",
         "id": 9045,
         "kind": "comment",
+        "node_id": "IC_9045",
         "url": "https://github.com/acme/mailer/issues/95#issuecomment-9045",
         "who": {
           "bot": false,
@@ -1306,6 +1331,7 @@
     "host": "github.com",
     "late": null,
     "milestone": null,
+    "node_id": "PR_mailer_96",
     "problems": [],
     "pull": {
       "auto_method": null,
@@ -1384,6 +1410,7 @@
         "at": "2026-12-18T17:05:00Z",
         "id": 9005,
         "kind": "review",
+        "node_id": "PRR_9005",
         "state": "CHANGES_REQUESTED",
         "threads": [
           {
@@ -1393,6 +1420,7 @@
                 "at": "2026-12-18T17:05:00Z",
                 "body": "Is this 4 for each copy of the mailer, or 4 for all? At lunch we run three copies, so this can still open 12.",
                 "id": 9011,
+                "node_id": "PRRC_9011",
                 "who": {
                   "bot": false,
                   "login": "leo",
@@ -1403,6 +1431,7 @@
             "hunk": " const { host, port } = read()\n+// The server refuses the fifth connection.\n const pool = new Pool({\n+  max: 4,",
             "line": 31,
             "more": 0,
+            "node_id": "PRRT_mailer_96_9011",
             "original_line": 31,
             "outdated": false,
             "path": "mailer/src/smtp.ts",
@@ -2572,6 +2601,7 @@
             "at": "2026-12-18T15:31:00Z",
             "body": "Adds up to 15 seconds. Is it not too long with somebody looking at the page?",
             "id": 9008,
+            "node_id": "PRRC_9008",
             "who": {
               "bot": false,
               "login": "mira",
@@ -2582,6 +2612,7 @@
             "at": "2026-12-18T15:40:00Z",
             "body": "The page does not wait for it: they can go on to the payment. Only the sync waits.",
             "id": 9009,
+            "node_id": "PRRC_9009",
             "who": {
               "bot": true,
               "login": "acme-agent",
@@ -2592,6 +2623,7 @@
         "hunk": "-    await sleep(200)\n+    if (n === pauses.length) break\n+    tell({ next: n + 2, of: 5 })\n+    await sleep(pauses[n])",
         "line": 46,
         "more": 0,
+        "node_id": "PRRT_shop_482_9008",
         "original_line": 46,
         "outdated": false,
         "path": "inventory/src/sync.ts",
@@ -2640,6 +2672,7 @@
             "at": "2026-12-18T17:05:00Z",
             "body": "Is this 4 for each copy of the mailer, or 4 for all? At lunch we run three copies, so this can still open 12.",
             "id": 9011,
+            "node_id": "PRRC_9011",
             "who": {
               "bot": false,
               "login": "leo",
@@ -2650,6 +2683,7 @@
         "hunk": " const { host, port } = read()\n+// The server refuses the fifth connection.\n const pool = new Pool({\n+  max: 4,",
         "line": 31,
         "more": 0,
+        "node_id": "PRRT_mailer_96_9011",
         "original_line": 31,
         "outdated": false,
         "path": "mailer/src/smtp.ts",

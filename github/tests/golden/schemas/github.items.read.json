@@ -43,7 +43,7 @@
         "description": "Something that can be done, and with which call.",
         "properties": {
           "action": {
-            "description": "`comment`, `review`, `approve`, `unapprove`, `merge`, `auto_merge`, `stop_auto_merge`, `ready`, `draft`, `close`, `reopen`, `edit`, `labels`, `assignees`, `milestone`, `revert`, `rerun` or `watch`. For `watch` the page adds `watch_id` and `expires_at`, and observes first.",
+            "description": "`comment`, `review`, `approve`, `unapprove`, `merge`, `auto_merge`, `stop_auto_merge`, `ready`, `draft`, `update_branch`, `close`, `reopen`, `edit`, `labels`, `reviewers`, `assignees`, `milestone`, `react`, `revert`, `rerun` or `watch`; and with something in the conversation also `resolve` and `delete`. For `watch` the page adds `watch_id` and `expires_at`, and observes first.",
             "type": "string"
           },
           "asks": {
@@ -307,6 +307,16 @@
           },
           "name": {
             "type": "string"
+          },
+          "needs": {
+            "description": "What else goes into the input with this one, and with no other.",
+            "items": {
+              "$ref": "#/definitions/Need"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -702,6 +712,7 @@
         "oneOf": [
           {
             "enum": [
+              "number",
               "labels"
             ],
             "type": "string"
@@ -945,6 +956,16 @@
           "body": {
             "$ref": "#/definitions/Text"
           },
+          "can": {
+            "description": "What this account can do with it.",
+            "items": {
+              "$ref": "#/definitions/Action"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "hidden": {
             "description": "Why GitHub folds it: `abuse`, `off-topic`, `spam`…",
             "type": [
@@ -1108,6 +1129,16 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "can": {
+            "description": "What this account can do with it. Of a thread, `edit`, `delete` and `react` are about its first comment, which is its `body`.",
+            "items": {
+              "$ref": "#/definitions/Action"
+            },
+            "type": [
+              "array",
+              "null"
             ]
           },
           "hidden": {

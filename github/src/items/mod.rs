@@ -35,6 +35,7 @@ pub mod read;
 #[cfg(all(test, unix))]
 mod read_tests;
 pub(crate) mod rows;
+mod said;
 pub mod search;
 pub(crate) mod seen;
 pub mod sources;

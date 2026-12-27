@@ -56,10 +56,11 @@ fn needs_no_gh(id: &str) -> bool {
 static ALONE: Mutex<()> = Mutex::const_new(());
 
 /// What `every-server.py` answers with: the newest commit of any pull request,
-/// and the numbers of what is closed and of what is merged.
+/// and the numbers of what is closed, of what is merged and of a draft.
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 const CLOSED: u64 = 2;
 const MERGED: u64 = 3;
+const DRAFT: u64 = 4;
 
 /// Of a list of items: nothing but what the worker itself has given out is
 /// taken here, and anything else stops before gh. `src/items/search.rs`
@@ -300,6 +301,12 @@ impl Worker {
                 // It looks at what it is given before gh.
                 least.insert("head_sha".into(), json!(SHA));
                 least.insert("delete".into(), json!(["x"]));
+            }
+            if id == "github::pr::update-branch" {
+                least.insert("head_sha".into(), json!(SHA));
+            }
+            if id == "github::comment::reactions" {
+                least.insert("node_ids".into(), json!(["x"]));
             }
             found.push(Takes {
                 id: id.clone(),
@@ -628,6 +635,8 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         }
         // Each of these takes one thing or the other.
         own.remove("remove_milestone");
+        // And this one goes with a single reason.
+        own.remove("duplicate_of");
         if id == "github::pr::artifact-media" {
             own.remove("url");
             // Not the one that was read for `pr::artifact`, which it would lend.
@@ -636,9 +645,20 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         match id {
             // A path is written or deleted, not both.
             "github::commit::create" => full["delete"] = json!(["y"]),
-            "github::issue::reopen" => full["number"] = json!(CLOSED),
-            // Nobody is asked to review a draft.
-            "github::pr::ready" => full["undo"] = json!(false),
+            "github::issue::reopen" | "github::pr::reopen" => full["number"] = json!(CLOSED),
+            "github::pr::ready" => {
+                full["number"] = json!(DRAFT);
+                // Nobody is asked to review a draft.
+                full["undo"] = json!(false);
+            }
+            // Nobody is asked and let off in one call.
+            "github::pr::reviewers" => full["remove"] = json!(["y"]),
+            // What was read before is what that server says, and not x.
+            "github::pr::edit" | "github::issue::edit" => {
+                full.as_object_mut().unwrap().remove("was");
+            }
+            // What that server's comments say is x.
+            "github::comment::edit" => full["body"] = json!("y"),
             "github::pr::revert" => full["number"] = json!(MERGED),
             _ => {}
         }

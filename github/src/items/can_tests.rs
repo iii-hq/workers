@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::can::Action;
+use super::can::{Action, Of};
 use super::format::ProblemCode;
 use super::read::{ReadResponse, read};
 use super::read_tests::{PULL, action};
@@ -30,6 +30,18 @@ pub(super) async fn day(change: impl FnOnce(&mut Value)) -> Day {
 
 fn why(action: &Action) -> Option<&str> {
     action.blocked.as_ref().map(|blocked| blocked.why.as_str())
+}
+
+/// What can be done with each thing that was said, the answers in the threads
+/// included.
+fn said(got: &ReadResponse) -> Vec<&Action> {
+    let mut all = Vec::new();
+    for talk in &got.talk {
+        all.extend(talk.can.iter().flatten());
+        let replies = talk.replies.iter().flatten();
+        all.extend(replies.flat_map(|reply| reply.can.iter().flatten()));
+    }
+    all
 }
 
 fn fields(action: &Action) -> Vec<&str> {
@@ -102,9 +114,16 @@ async fn a_locked_conversation_takes_nothing_from_a_stranger() {
     later(Duration::from_secs(60)).await;
     let got = opened(&day, PULL).await;
     let locked = Some("Its conversation is locked.");
-    for name in ["comment", "review", "approve"] {
+    for name in ["comment", "review", "approve", "react"] {
         assert_eq!(why(action(&got, name)), locked, "{name}");
     }
+    // Nor to anything that was said there. It can still be closed, without a
+    // word.
+    let all: Vec<&Action> = said(&got);
+    assert!(all.iter().any(|a| a.action == "comment"));
+    assert!(all.iter().all(|a| why(a) == locked));
+    assert_eq!(why(action(&got, "close")), None);
+    assert!(fields(action(&got, "close")).is_empty());
     let issue = opened(&day, ISSUE).await;
     assert_eq!(why(action(&issue, "comment")), locked);
 }
@@ -115,6 +134,7 @@ async fn an_archived_repository_is_only_read() {
     for id in [PULL, ISSUE] {
         let got = opened(&day, id).await;
         assert!(got.can.is_empty(), "{:?}", got.can);
+        assert!(said(&got).is_empty());
     }
 }
 
@@ -134,6 +154,15 @@ async fn a_review_that_waits_unsent_comes_first() {
         let why = why(action(&got, name)).unwrap();
         assert!(why.starts_with("A review of yours waits"), "{why}");
     }
+    // So does an answer in a thread, and a reaction does not.
+    let all = said(&got);
+    let blocked = |name: &str| -> Vec<bool> {
+        let of = all.iter().filter(|a| a.action == name);
+        of.map(|a| why(a).is_some()).collect()
+    };
+    assert_eq!(blocked("comment"), [true]);
+    let reactions = blocked("react");
+    assert!(!reactions.is_empty() && !reactions.contains(&true));
     assert_eq!(why(action(&got, "comment")), None);
 }
 
@@ -283,19 +312,56 @@ async fn a_draft_is_not_offered_to_merge_by_itself() {
 
 /// GitHub merges by itself when the last thing it waits for is there.
 #[tokio::test]
-async fn a_draft_asks_while_auto_merge_is_on() {
-    let day = day(|state| item(state, 482)["auto"] = json!("SQUASH")).await;
-    // A draft holds it up, and is ready with one click.
+async fn what_can_make_github_merge_asks_first() {
+    let day = day(|state| {
+        let pull = item(state, 482);
+        pull["behind"] = json!(true);
+        pull["threads"][0]["isResolved"] = json!(false);
+    })
+    .await;
+    let turn = |got: &ReadResponse| {
+        let all = said(got).into_iter();
+        let mut turns = all.filter(|a| a.action == "resolve");
+        turns.next().unwrap().clone()
+    };
     let got = opened(&day, PULL).await;
+    assert!(!turn(&got).asks && !action(&got, "update_branch").asks);
+    day.change(|state| {
+        item(state, 482)["auto"] = json!("SQUASH");
+    });
+    later(Duration::from_secs(60)).await;
+    let got = opened(&day, PULL).await;
+    let thread = turn(&got);
+    assert!(thread.asks);
+    assert_eq!(thread.input["path"], "inventory/src/sync.ts");
+    assert_eq!(thread.input["resolved"], true);
+    let update = action(&got, "update_branch");
+    assert!(update.asks && why(update).is_none());
+    let head = got.item.branch.as_ref().unwrap().head_sha.as_str();
+    assert_eq!(update.input["head_sha"], head);
+    // A draft holds it up, and is ready with one click.
     let draft = action(&got, "draft");
     assert!(!draft.asks);
     assert_eq!(draft.function_id, "github::pr::ready");
     assert_eq!(draft.input["undo"], true);
-    day.change(|state| item(state, 482)["draft"] = json!(true));
+    day.change(|state| {
+        let pull = item(state, 482);
+        pull["draft"] = json!(true);
+        pull["conflicts"] = json!(true);
+        pull["threads"][0]["isResolved"] = json!(true);
+    });
     later(Duration::from_secs(60)).await;
     let got = opened(&day, PULL).await;
     let ready = action(&got, "ready");
     assert!(ready.asks && !ready.input.contains_key("undo"));
+    let conflict = "It has conflicts with the branch it goes into.";
+    assert_eq!(why(action(&got, "update_branch")), Some(conflict));
+    // Opening a thread again can only hold it up.
+    let thread = turn(&got);
+    assert_eq!(
+        (thread.asks, &thread.input["resolved"]),
+        (false, &json!(false))
+    );
 }
 
 #[tokio::test]
@@ -307,4 +373,60 @@ async fn a_merge_says_that_it_goes_into_the_queue() {
     drop(day);
     let without = opened(&Day::new().await, PULL).await;
     assert_eq!(action(&without, "merge").queues, None);
+}
+
+/// Only what somebody wrote themselves, with the text it has now.
+#[tokio::test]
+async fn ones_own_words_can_be_changed_and_taken_back() {
+    let long = "é".repeat(30_000);
+    let day = day(|state| {
+        let talk = item(state, 478)["talk"].as_array_mut().unwrap();
+        talk[0]["author"] = json!("ana");
+        talk[1]["author"] = json!("ana");
+        talk[1]["body"] = json!(long);
+        item(state, 482)["threads"][0]["comments"][1]["author"] = json!("ana");
+    })
+    .await;
+    let names = |all: &Option<Vec<Action>>| -> Vec<String> {
+        let all = all.iter().flatten();
+        all.map(|a| a.action.clone()).collect()
+    };
+    let got = opened(&day, ISSUE).await;
+    let own = got.talk[0].can.as_ref().unwrap();
+    assert_eq!(names(&got.talk[0].can), ["edit", "delete", "react"]);
+    let text = got.talk[0].body.as_ref().unwrap().value.as_str();
+    for action in &own[..2] {
+        assert_eq!(action.input["was"], text);
+        assert_eq!(action.asks, action.action == "delete");
+    }
+    assert_eq!(names(&got.talk[2].can), ["react"], "leo said that");
+    // Of this one only the start was read: it can go, and not be changed.
+    let cut = got.talk[1].can.as_ref().unwrap();
+    assert_eq!(why(&cut[0]), Some("It is too long to be read whole here."));
+    assert_eq!((why(&cut[1]), cut[1].asks), (None, true));
+    // An answer in a thread is somebody's own too.
+    let got = opened(&day, PULL).await;
+    let mut threads = got.talk.iter().filter(|t| t.kind == TalkKind::Thread);
+    let thread = threads.next().unwrap();
+    assert_eq!(names(&thread.can), ["comment", "resolve", "react"]);
+    let answer = &thread.replies.as_ref().unwrap()[0];
+    assert_eq!(names(&answer.can), ["edit", "delete", "react"]);
+}
+
+#[tokio::test]
+async fn an_issue_says_what_it_repeats() {
+    let day = Day::new().await;
+    let got = opened(&day, ISSUE).await;
+    let close = action(&got, "close");
+    for choice in close.choices.as_ref().unwrap() {
+        let needs = choice.needs.iter().flatten();
+        let needs: Vec<_> = needs
+            .map(|n| (n.field.as_str(), n.required, n.of))
+            .collect();
+        let wants: &[(&str, bool, Option<Of>)] = match choice.id.as_str() {
+            "duplicate" => &[("duplicate_of", true, Some(Of::Number))],
+            _ => &[],
+        };
+        assert_eq!(needs, wants, "{}", choice.id);
+    }
 }

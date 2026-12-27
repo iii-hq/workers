@@ -650,6 +650,11 @@ merging or committing a change to a workflow file also needs `workflow`
 | `github::pr::ready` | `repo` (`public_repo` for public ones) | Pull requests: write |
 | `github::pr::merge`, `github::pr::disable-auto-merge`, `github::pr::revert` | `repo`, and `workflow` when the change touches a workflow | Contents and Pull requests: write; Workflows: write when it touches one |
 | `github::branch::create`, `github::commit::create` | the same | Contents: write; Workflows: write when it touches one |
+| `github::repo::templates` | the same | Contents: read, also of the owner's `.github` |
+| `github::pr::close`, `github::pr::reopen`, `github::pr::reviewers`, `github::pr::edit`, `github::pr::resolve` | `repo` (`public_repo` for public ones) | Pull requests: write |
+| `github::comment::edit`, `github::comment::delete`, `github::comment::react` | the same | Issues or Pull requests: write, by where the comment is |
+| `github::comment::read`, `github::comment::reactions` | `repo` for private repositories, none for public ones | Issues and Pull requests: read |
+| `github::pr::update-branch` | the same, and `workflow` when what arrives touches a workflow | Contents and Pull requests: write |
 | `github::run::rerun` | `repo` | Actions: write |
 
 A login that lacks one gets a clear answer instead of an empty one:
@@ -688,6 +693,109 @@ GitHub writes the commit in the name of the signed-in person and signs it. A
 file that is replaced stays executable if it was, and a new one never is. For
 many or large files, for a merge or a rebase, use git.
 
+## Work on one pull request
+
+Each of these needs approval, and each looks at GitHub before it writes.
+`unchanged: true` says that it was so already and nothing was written, a
+comment neither.
+
+| Function | Asks | Does |
+|---|---|---|
+| `github::pr::close`, `github::pr::reopen` | `{ repo, number, comment? }` | Closes it without merging, or opens it again, and then says why. A merged one is refused with `merged` |
+| `github::pr::update-branch` | `{ repo, number, head_sha }` | Merges the base branch into its branch. `head_moved` when it has a newer commit than `head_sha`. GitHub does it a moment after the answer |
+| `github::pr::reviewers` | `{ repo, number, add?, remove? }` | Asks people and teams (`org/team`, of the repository's organization) for a review, or no longer asks them. Answers `{ asked, note? }`, everybody who is asked now, and whom GitHub passed over |
+| `github::pr::edit` | `{ repo, number, title?, body?, was?, base?, add_labels?, remove_labels?, add_assignees?, remove_assignees?, milestone?, remove_milestone? }` | Changes what is named and leaves the rest. With `was`, the body that was read, a new body is refused with `changed` when somebody else changed it meanwhile; `github::issue::edit` takes it too |
+| `github::pr::resolve` | `{ repo, number, node_id, path, resolved }` | Resolves a thread on the code, or opens it again. `node_id` and `path` are the thread's, from `github::item` or `github::pr::files`; with another path it is refused, since nobody who approves the call can read the id |
+
+**Auto-merge may be waiting for it.** Where the branch asks for resolved
+conversations, or to be up to date, `resolve`, `ready` or `update-branch` can be
+the last thing that was missing, and an approval most often is: GitHub then
+merges by itself, with whatever runs on the base branch after that.
+
+**People are added and taken off by name.** `gh pr edit` and `gh issue edit` send
+GitHub the whole list of assignees and of reviewers, so they take away whom
+somebody else added in that moment. `github::pr::edit`, `github::issue::edit` and
+`github::pr::reviewers` send only the names of the call (but for the assignee
+`@copilot`, which only gh knows). GitHub passes over an assignee it can't take,
+without a word; that fails with `not_assigned`, and the message says what was
+done.
+
+**Half of a call.** A call that takes two steps, such as closing with a comment,
+can get through the first and not the second. It then fails with `half_done`,
+and its message says what is done, what is not, and why. Send only what is
+missing: nothing here is sent a second time by itself.
+
+gh itself sends labels apart from the rest of an edit and reports only the first
+failure. When an edit with both fails, some of it may be done, and the message
+says so.
+
+## Comments and reactions
+
+`github::item` and `github::pr::files` give each comment and each review a
+`node_id`, and `can_edit` and `can_delete` to those that the signed-in person
+wrote and may change. The item itself has a `node_id` too, for reactions.
+
+| Function | Asks | Does |
+|---|---|---|
+| `github::comment::read` | `{ repo, number, node_id }` | Read-only. One comment or review with all of its text |
+| `github::comment::edit` | `{ repo, number, node_id, was, body }` | Changes the text of one's own comment, on the conversation or on the code, or of one's own review. `was` is all of the text it has |
+| `github::comment::delete` | `{ repo, number, node_id, was }` | Deletes one's own comment for good, and answers its text. GitHub deletes no review that was sent (`unsupported`) |
+| `github::comment::react` | `{ repo, number, node_id, reaction, on }` | Gives a reaction or takes it back: `thumbs_up`, `thumbs_down`, `laugh`, `hooray`, `confused`, `heart`, `rocket`, `eyes` |
+| `github::comment::reactions` | `{ repo, node_ids, fresh? }` | Read-only. How many of each there are, and which are one's own (`mine`), for 50 things at most. What was deleted meanwhile, or can't be read, is in `gone` and never one without reactions |
+
+GitHub lets anybody who can write in a repository change what others said there.
+These functions don't: `not_yours`. A `node_id` says by itself what it is of, so
+each write looks first whether that is the repository and the number of the
+call, which is what a person reads before they approve it.
+
+**The text that was read.** Nobody can tell from an id which comment it is, so
+an edit and a delete carry its text in `was`, and are refused with `changed` when
+it says something else: it was edited meanwhile, or it is another one. An edit
+replaces all of a text. `github::item` cuts a long one and says `cut: true`;
+sending that back would delete the rest, so the start alone is refused too, and
+`github::comment::read` gives the whole. To delete a comment its start is enough.
+How lines end makes no difference. What changes between the look and the write, a
+moment, is not seen: GitHub has no condition for it.
+
+Reactions are read apart because their price grows with the comments. GitHub
+counts a list for every one of them: in `github::item`, with up to 3,000
+comments, that would be some 30 points in place of one. Ask for those that are
+on the screen.
+
+## A new issue
+
+`github::repo::templates { repo }` says what a repository wants in one. It is
+read-only, and kept for two minutes.
+
+- `issues`: the templates, forms first, each with its `name`, `about`, `title`,
+  `labels`, `assignees` and `issue_type`. A Markdown one has a `body`. A form has
+  `fields`: `kind` (`markdown`, `input`, `textarea`, `dropdown`, `checkboxes`,
+  `upload`), `label`, `options`, `required`, `min_length`, `accept` and the rest
+  of what its file says. `projects` are those it is added to on GitHub's page.
+- `blank` says whether the person may begin without one, and `links` where the
+  repository sends people instead: web and mail addresses, no others.
+- `pulls`: the templates for a pull request, each with its text.
+- `broken`: files that can't be used, with the reason. A template is never left
+  out without a word. Also there: a file with more than 500 brackets, one whose
+  aliases unfold into more than a megabyte, and what comes after the first
+  megabyte of a folder. Anybody can write such files, and reading them would take
+  the worker's time or memory.
+- `problems`: what GitHub kept back, such as the files of a repository whose
+  code the login may not read. Then none here doesn't mean that there is none,
+  and those of the owner are not given in their place.
+
+A repository without a template and without a `config.yml` takes those of its
+owner's public `.github` repository, all or none, as on GitHub.
+
+Then `github::issue::create { repo, title, body, labels?, assignees?,
+milestone? }` files it. Whoever fills in a form writes its body: GitHub's page
+puts the `label` of each field as a heading (`### Version`) and the answer under
+it. GitHub's API does not check that a required field was answered.
+
+`github::issue::close` takes the reason `duplicate`, and in `duplicate_of` the
+number of the issue it repeats. That needs a gh that knows `--duplicate-of`; an
+older one refuses it and nothing is closed.
+
 ## The reads behind the native UI
 
 Read-only and allowed by `iii-permissions.yaml`. Each keeps its last answer
@@ -704,6 +812,11 @@ never left out without a word: the older entries of a conversation come with
 counted in its `more`; and a text that was cut says `cut: true`. When GitHub's
 own answer is over 24 MB, the worker asks for it again in smaller parts, and
 fails with `too_big` only when one of those is as large.
+
+gh writes the characters that control a terminal in another way in every answer
+of GitHub's, `^[` for an escape, also where a text only spells one out
+(`\u001b`). So such a character in a comment, a patch, a commit message or a
+template is not what somebody wrote.
 
 | Function | Asks | Answers |
 |---|---|---|
@@ -827,11 +940,17 @@ auto-merge is on, since GitHub may merge right after.
 `blocked` says why something cannot be done now: a merge that waits for
 a review, a locked conversation, a review of one's own that was never sent. `can`
 is empty in an archived repository. `watch` is there while the item is open: add
-`watch_id` and `expires_at`, and observe first. `edit` names no `body` when the
-text was too long to be read whole, since the function replaces all of it.
+`watch_id` and `expires_at`, and observe first. `edit` carries the description
+that was read in `was`, so nobody's words are overwritten, and names no `body`
+when the text was too long to be read whole, since the function replaces all of
+it. A `choice` can have `needs` of its own, such as the issue that a duplicate
+repeats.
 
-`ready` has `asks: true` while auto-merge is on, since GitHub may merge right
-after.
+Comments, reviews, threads and the answers in them have a `can` too: `resolve` a
+thread, `react`, and `edit` and `delete` for what the login wrote itself. Those
+two carry the text that was read in `was`, so nothing else can be meant.
+Resolving a thread, `ready` and `update_branch` have `asks: true` while
+auto-merge is on, since GitHub may merge right after.
 
 **When to read again.** Observe `github::items::on-change`, with the
 repositories and kinds that the page shows, or without `places` for what
@@ -848,6 +967,8 @@ iii.observe(
 ```
 
 It names the items by their `id`. A write through this worker calls it at once.
+One to a comment names an issue and a pull request of that number: GitHub numbers
+them together, and the call doesn't say which it is.
 What happens on GitHub itself it notices within two minutes where it shares the
 question of an open list, and else within four. It shares the one of a list that
 names the same repositories, or none, and nothing else: no filter, `mine`,
@@ -891,9 +1012,9 @@ an hour counts as open.
 
 **When something fails.** `sources` and `list` answer also when
 nothing could be read: `problems` then says until when to wait, or where to sign
-in. They fail only for a wrong question. `read` does fail, and the
-message begins with the code: `not_found: …`. The older functions, such as
-`github::pr::merge`, have the code beside the message only.
+in. They fail only for a wrong question. `read` and the newer writes do
+fail, and the message begins with the code: `head_moved: …`. The older
+functions, such as `github::pr::merge`, have the code beside the message only.
 
 **When a host is silent.** No list waits for a server that it is not over. One
 over several hosts answers when the slowest has, or has failed. `on-change` tells

@@ -92,6 +92,9 @@ pub struct ItemResponse {
     pub late: Option<Problem>,
     /// Ask again after this many milliseconds, when nothing runs.
     pub refresh_ms: u64,
+    /// Itself, for github::comment::react and github::comment::reactions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
     /// What the lists say about it.
     pub card: Card,
     /// Its text (markdown), as its author wrote it, 20,000 characters at most.
@@ -246,6 +249,17 @@ pub struct Entry {
     /// The comment's id, or the review's (for github::pr::dismiss-review).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<u64>,
+    /// The same comment or review, for github::comment::edit, delete, react
+    /// and reactions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    /// The signed-in person wrote it, and may change its text. That takes all of
+    /// it: when it is `cut`, github::comment::read has the whole.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_edit: bool,
+    /// They wrote it, and may delete it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_delete: bool,
     /// Markdown, as its author wrote it, 20,000 characters at most.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
@@ -290,6 +304,9 @@ pub struct CommitRef {
 pub struct Thread {
     /// Its first comment, for github::pr::reply.
     pub comment_id: u64,
+    /// Itself, for github::pr::resolve.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
     pub path: String,
     /// The line it is on now; null when the code moved.
     pub line: Option<u64>,
@@ -306,6 +323,9 @@ pub struct Thread {
     /// Comments left out, after the last one here: past the first 30, or past
     /// what fits in the answer.
     pub more: u64,
+    /// The signed-in person may resolve it, or open it again when it is.
+    #[serde(skip)]
+    pub can_turn: bool,
     /// The first line it was written on, when there were several.
     #[serde(skip)]
     pub original_start: Option<u64>,
@@ -321,6 +341,17 @@ pub struct Thread {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct ThreadComment {
     pub id: u64,
+    /// The same comment, for github::comment::edit, delete, react and
+    /// reactions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    /// The signed-in person wrote it, and may change its text. That takes all of
+    /// it: when it is `cut`, github::comment::read has the whole.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_edit: bool,
+    /// They wrote it, and may delete it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_delete: bool,
     pub who: Person,
     pub at: String,
     /// Markdown, as its author wrote it, 20,000 characters at most.
@@ -338,10 +369,10 @@ pub(crate) fn threads_of(comments: usize) -> String {
     format!(
         "
 fragment Threads on PullRequestReviewThreadConnection {{ nodes {{
-  isResolved isOutdated path line startLine originalLine originalStartLine diffSide startDiffSide subjectType
+  id isResolved isOutdated path line startLine originalLine originalStartLine diffSide startDiffSide subjectType viewerCanResolve viewerCanUnresolve
   comments(first: {comments}) {{ totalCount nodes {{
-    fullDatabaseId author {{ ...Who }} body createdAt diffHunk pullRequestReview {{ fullDatabaseId }}
-    isMinimized minimizedReason
+    id fullDatabaseId author {{ ...Who }} body createdAt diffHunk pullRequestReview {{ fullDatabaseId }}
+    isMinimized minimizedReason viewerDidAuthor viewerCanUpdate viewerCanDelete
   }} }}
 }} }}"
     )
@@ -349,7 +380,7 @@ fragment Threads on PullRequestReviewThreadConnection {{ nodes {{
 
 const TALK: &str = "pageInfo { hasPreviousPage } edges { cursor node {
       __typename
-      ... on IssueComment { fullDatabaseId url author { ...Who } body createdAt isMinimized minimizedReason }
+      ... on IssueComment { id fullDatabaseId url author { ...Who } body createdAt isMinimized minimizedReason viewerDidAuthor viewerCanUpdate viewerCanDelete }
       ... on AssignedEvent { createdAt actor { ...Who } assignee { ... on User { __typename login name } ... on Bot { __typename login } } }
       ... on UnassignedEvent { createdAt actor { ...Who } assignee { ... on User { __typename login name } ... on Bot { __typename login } } }
       ... on MilestonedEvent { createdAt actor { ...Who } milestoneTitle }
@@ -359,7 +390,7 @@ const TALK: &str = "pageInfo { hasPreviousPage } edges { cursor node {
       ... on CrossReferencedEvent { createdAt actor { ...Who } source { __typename ... on PullRequest { ...Tied } ... on Issue { number title issueState: state repository { nameWithOwner } } } }";
 
 const PULL_TALK: &str = "
-      ... on PullRequestReview { fullDatabaseId url author { ...Who } body submittedAt createdAt state isMinimized minimizedReason }
+      ... on PullRequestReview { id fullDatabaseId url author { ...Who } body submittedAt createdAt state isMinimized minimizedReason viewerDidAuthor viewerCanUpdate }
       ... on PullRequestCommit { commit { oid abbreviatedOid messageHeadline committedDate author { name user { login name } } } }
       ... on HeadRefForcePushedEvent { createdAt actor { ...Who } afterCommit { abbreviatedOid messageHeadline } }
       ... on ReviewRequestedEvent { createdAt actor { ...Who } requestedReviewer { ... on User { __typename login name } ... on Bot { __typename login } ... on Team { __typename team: name } } }
@@ -384,7 +415,7 @@ pub(crate) fn query(ask: Ask) -> String {
         ...PullCard ...PullRuns ...PullRow ...PullParts body closedAt mergedAt mergedBy {{ ...Who }} mergeCommit {{ abbreviatedOid }}
         locked repository {{ isArchived }}
         headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue
-        viewerDidAuthor viewerCanUpdate viewerCanClose viewerCanReopen viewerCanEnableAutoMerge
+        viewerDidAuthor viewerCanUpdate viewerCanClose viewerCanReopen viewerCanEnableAutoMerge viewerCanUpdateBranch
         due: milestone {{ ...Progress }}
         viewerLatestReview {{ fullDatabaseId state commit {{ oid }} }}
         ties: closingIssuesReferences(first: 10) {{ totalCount nodes {{ __typename number title issueState: state repository {{ nameWithOwner }} }} }}
@@ -467,6 +498,14 @@ fn start(s: &str, most: usize) -> (String, bool) {
     }
 }
 
+/// What a read gives of a text that it cuts: the start that one alone has room
+/// for, and the one that is left of it in a crowded answer.
+pub(crate) fn starts(text: &str) -> Vec<String> {
+    let all = [BODY_CHARS, START_CHARS].map(|most| start(text, most));
+    let cut = all.into_iter().filter(|(_, cut)| *cut);
+    cut.map(|(part, _)| part).collect()
+}
+
 fn chars(text: &str) -> usize {
     text.chars().count()
 }
@@ -538,6 +577,12 @@ fn tie(node: &Value) -> Option<Tie> {
     })
 }
 
+/// Whether the person wrote it and GitHub lets them do this to it. To what
+/// others wrote these functions do nothing, whatever GitHub allows.
+fn own(node: &Value, may: &str) -> bool {
+    node["viewerDidAuthor"] == true && node[may] == true
+}
+
 /// The threads, each with the id of the review that opened it.
 pub(crate) fn threads(connection: &Value) -> Vec<(Option<u64>, Thread)> {
     nodes(connection)
@@ -547,16 +592,24 @@ pub(crate) fn threads(connection: &Value) -> Vec<(Option<u64>, Thread)> {
             let first = comments.first()?;
             let review = id(&first["pullRequestReview"]["fullDatabaseId"]);
             let total = t["comments"]["totalCount"].as_u64().unwrap_or(0);
+            let resolved = t["isResolved"] == true;
+            let turn = if resolved {
+                "viewerCanUnresolve"
+            } else {
+                "viewerCanResolve"
+            };
             Some((
                 review,
                 Thread {
                     comment_id: id(&first["fullDatabaseId"])?,
+                    node_id: some(&t["id"]),
                     path: text(&t["path"]),
                     line: t["line"].as_u64(),
                     start_line: t["startLine"].as_u64(),
                     original_line: t["originalLine"].as_u64(),
                     side: some(&t["diffSide"]).unwrap_or_else(|| "RIGHT".into()),
-                    resolved: t["isResolved"] == true,
+                    resolved,
+                    can_turn: t[turn] == true,
                     original_start: t["originalStartLine"].as_u64(),
                     start_side: some(&t["startDiffSide"]),
                     on_file: t["subjectType"] == "FILE",
@@ -569,6 +622,9 @@ pub(crate) fn threads(connection: &Value) -> Vec<(Option<u64>, Thread)> {
                             let (said, cut) = body(&c["body"]);
                             Some(ThreadComment {
                                 id: id(&c["fullDatabaseId"])?,
+                                node_id: some(&c["id"]),
+                                can_edit: own(c, "viewerCanUpdate"),
+                                can_delete: own(c, "viewerCanDelete"),
                                 who: Person::read(&c["author"]),
                                 at: text(&c["createdAt"]),
                                 body: said,
@@ -599,6 +655,9 @@ fn entry(node: &Value) -> Option<Entry> {
             &node["author"]
         }),
         id: id(&node["fullDatabaseId"]),
+        node_id: some(&node["id"]),
+        can_edit: own(node, "viewerCanUpdate"),
+        can_delete: own(node, "viewerCanDelete"),
         body: None,
         cut: false,
         url: some(&node["url"]),
@@ -839,6 +898,7 @@ pub(crate) fn assess(data: &Value) -> Option<ItemResponse> {
     let rate = Rate::read(data);
     Some(ItemResponse {
         viewer,
+        node_id: some(&node["id"]),
         host: facts::host_of(&data["viewer"]),
         read_at: String::new(),
         late: None,

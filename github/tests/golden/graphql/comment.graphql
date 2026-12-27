@@ -1,0 +1,9 @@
+query($owner: String!, $name: String!, $id: ID!) {
+  repository(owner: $owner, name: $name) { nameWithOwner }
+  node(id: $id) {
+    __typename
+    ... on IssueComment { url body viewerDidAuthor repository { nameWithOwner } }
+    ... on PullRequestReview { url body viewerDidAuthor repository { nameWithOwner } }
+    ... on PullRequestReviewComment { url body viewerDidAuthor repository { nameWithOwner } }
+  }
+}

@@ -6,7 +6,8 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::format::{Category, Item, Kind, MergeState};
-use crate::functions::{actions, issue, pr, writes};
+use super::said::REACTIONS;
+use crate::functions::{actions, comments, issue, people, pr, pulls, writes};
 use crate::reads::facts::Outcome;
 use crate::reads::item::ItemResponse;
 use crate::webhooks::issues;
@@ -15,9 +16,10 @@ use crate::webhooks::issues;
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Action {
     /// `comment`, `review`, `approve`, `unapprove`, `merge`, `auto_merge`,
-    /// `stop_auto_merge`, `ready`, `draft`,
-    /// `close`, `reopen`, `edit`, `labels`, `assignees`, `milestone`, `revert`,
-    /// `rerun` or `watch`.
+    /// `stop_auto_merge`, `ready`, `draft`, `update_branch`,
+    /// `close`, `reopen`, `edit`, `labels`, `reviewers`, `assignees`,
+    /// `milestone`, `react`, `revert`, `rerun` or `watch`; and with something in
+    /// the conversation also `resolve` and `delete`.
     /// For `watch` the page adds `watch_id` and `expires_at`, and observes first.
     pub action: String,
     /// This worker's function for it.
@@ -55,6 +57,9 @@ pub struct Blocked {
 pub struct Choice {
     pub id: String,
     pub name: String,
+    /// What else goes into the input with this one, and with no other.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs: Option<Vec<Need>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -77,6 +82,7 @@ pub struct Need {
 pub enum Of {
     /// True or false.
     Boolean,
+    Number,
     /// A list with the `id` of each. So are `labels`, and `milestone` is one.
     People,
     Labels,
@@ -85,7 +91,7 @@ pub enum Of {
 }
 
 impl Action {
-    fn new(action: &str, function_id: &str) -> Self {
+    pub(super) fn new(action: &str, function_id: &str) -> Self {
         Self {
             action: action.into(),
             function_id: function_id.into(),
@@ -98,36 +104,44 @@ impl Action {
         }
     }
 
-    fn with(mut self, input: Value) -> Self {
+    pub(super) fn with(mut self, input: Value) -> Self {
         if let Value::Object(input) = input {
             self.input.extend(input);
         }
         self
     }
 
-    fn asks(self) -> Self {
+    pub(super) fn asks(self) -> Self {
         self.asks_if(true)
     }
 
-    fn asks_if(mut self, when: bool) -> Self {
+    pub(super) fn asks_if(mut self, when: bool) -> Self {
         self.asks = when;
         self
     }
 
     /// It cannot be done now, when there is something that keeps it.
-    fn blocked_by(mut self, by: Option<Blocked>) -> Self {
+    pub(super) fn blocked_by(mut self, by: Option<Blocked>) -> Self {
         self.blocked = by;
         self
     }
 
-    fn needs(mut self, field: &str, name: &str, required: bool) -> Self {
+    pub(super) fn needs(mut self, field: &str, name: &str, required: bool) -> Self {
         let need = Need::new(field, name, required);
         self.needs.get_or_insert_default().push(need);
         self
     }
 
-    /// [`Self::needs`] for a field that takes no text.
-    fn takes(mut self, field: &str, name: &str, required: bool, of: Of) -> Self {
+    /// What the last of `needs` can be.
+    pub(super) fn values(mut self, all: &[(&str, &str)]) -> Self {
+        if let Some(need) = self.needs.as_mut().and_then(|needs| needs.last_mut()) {
+            need.values = Some(all.iter().map(|(id, _)| id.to_string()).collect());
+        }
+        self
+    }
+
+    /// The same for a field that takes no text.
+    pub(super) fn takes(mut self, field: &str, name: &str, required: bool, of: Of) -> Self {
         let need = Need {
             of: Some(of),
             ..Need::new(field, name, required)
@@ -136,15 +150,22 @@ impl Action {
         self
     }
 
+    /// Only the choice `id` takes this one.
+    fn needs_with(mut self, id: &str, need: Need) -> Self {
+        let mut choices = self.choices.iter_mut().flatten();
+        if let Some(choice) = choices.find(|choice| choice.id == id) {
+            choice.needs.get_or_insert_default().push(need);
+        }
+        self
+    }
+
     /// `field` is one of these, each an id and its name.
     fn one_of(self, field: &str, name: &str, required: bool, all: &[(&str, &str)]) -> Self {
-        let mut this = self.needs(field, name, required);
-        if let Some(need) = this.needs.as_mut().and_then(|needs| needs.last_mut()) {
-            need.values = Some(all.iter().map(|(id, _)| id.to_string()).collect());
-        }
+        let mut this = self.needs(field, name, required).values(all);
         let choices = all.iter().map(|(id, name)| Choice {
             id: id.to_string(),
             name: name.to_string(),
+            needs: None,
         });
         this.choices = Some(choices.collect());
         this
@@ -164,7 +185,7 @@ impl Need {
 }
 
 impl Blocked {
-    fn new(why: &str) -> Self {
+    pub(super) fn new(why: &str) -> Self {
         Self {
             why: why.into(),
             name: None,
@@ -173,13 +194,13 @@ impl Blocked {
 }
 
 /// In an archived repository everything is only to be read.
-fn is_archived(node: &Value) -> bool {
+pub(super) fn is_archived(node: &Value) -> bool {
     node["repository"]["isArchived"] == true
 }
 
 /// Why this account cannot write in the conversation. In a locked one only
 /// those can who may moderate: `triage`.
-fn silenced(node: &Value, triage: bool) -> Option<Blocked> {
+pub(super) fn silenced(node: &Value, triage: bool) -> Option<Blocked> {
     let locked = node["locked"] == true && !triage;
     locked.then(|| Blocked::new("Its conversation is locked."))
 }
@@ -187,7 +208,7 @@ fn silenced(node: &Value, triage: bool) -> Option<Blocked> {
 /// Why it cannot give a review, or an answer in one. Several projects report
 /// that GitHub refuses a second review while the first waits unsent; whether it
 /// refuses an answer too is not known.
-fn no_review(node: &Value, triage: bool) -> Option<Blocked> {
+pub(super) fn no_review(node: &Value, triage: bool) -> Option<Blocked> {
     let unsent = node["unsent"]["totalCount"].as_u64().unwrap_or(0) > 0;
     let words = "A review of yours waits on GitHub. Send or discard it there first.";
     silenced(node, triage).or_else(|| unsent.then(|| Blocked::new(words)))
@@ -265,7 +286,7 @@ type To<'a> = dyn Fn(&str, &str) -> Action + 'a;
 fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) -> Vec<Action> {
     let silenced = silenced(node, read.can.triage);
     let comment = to("comment", pr::COMMENT_ID).needs("body", "Comment", true);
-    let mut all = vec![comment.blocked_by(silenced)];
+    let mut all = vec![comment.blocked_by(silenced.clone())];
     let (Some(pull), Some(branch)) = (&read.pull, &item.branch) else {
         return all;
     };
@@ -334,8 +355,8 @@ fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) 
         // With nothing to wait for, gh would merge at once.
         all.push(merge("auto_merge").with(json!({ "auto": true })));
     }
-    // With auto-merge on, this can be the last thing that it waits for, and then
-    // GitHub merges.
+    // With auto-merge on, each of these two can be the last thing that it waits
+    // for, and then GitHub merges.
     if open && may_write {
         let ready = |action: &str| to(action, writes::READY_ID);
         all.push(if draft {
@@ -344,12 +365,38 @@ fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) 
             ready("draft").with(json!({ "undo": true }))
         });
     }
+    if open && node["viewerCanUpdateBranch"] == true {
+        let conflict = item.merge.as_ref();
+        let conflict = conflict.is_some_and(|m| m.state == MergeState::Conflict);
+        let update = to("update_branch", pulls::UPDATE_ID).asks_if(auto);
+        let update = update.with(json!({ "head_sha": branch.head_sha }));
+        all.push(update.blocked_by(blocked(item, node).filter(|_| conflict)));
+    }
+    // Why goes into the conversation.
+    let turn = |action: &str, id: &str| match &silenced {
+        Some(_) => to(action, id),
+        None => to(action, id).needs("comment", "Why", false),
+    };
+    if can.close {
+        all.push(turn("close", pulls::CLOSE_ID));
+    }
+    if can.reopen {
+        all.push(turn("reopen", pulls::REOPEN_ID));
+    }
     if node["viewerCanUpdate"] == true {
         all.push(edit(to("edit", pr::EDIT_ID), read));
     }
     if can.triage {
         all.push(labels(to("labels", pr::EDIT_ID)));
+        if open {
+            let ask = to("reviewers", people::REVIEWERS_ID);
+            let ask = ask.takes("add", "Whom to ask for a review", false, Of::People);
+            all.push(ask.takes("remove", "Whom not to ask any more", false, Of::People));
+        }
+        all.push(assignees(to("assignees", pr::EDIT_ID)));
+        all.push(milestone(to("milestone", pr::EDIT_ID)));
     }
+    all.extend(react(to, read, silenced));
     if read.card.state == "MERGED" && can.write {
         all.push(to("revert", writes::REVERT_ID).asks());
     }
@@ -382,6 +429,8 @@ fn edit(edit: Action, read: &ItemResponse) -> Action {
     if read.cut {
         return edit;
     }
+    // Somebody else may write there meanwhile.
+    let edit = edit.with(json!({ "was": read.body }));
     edit.needs("body", "Description", false)
 }
 
@@ -401,14 +450,32 @@ fn milestone(edit: Action) -> Action {
     edit.takes("remove_milestone", out, false, Of::Boolean)
 }
 
+/// To the item itself. Those to a comment are with the comment.
+fn react(to: &To, read: &ItemResponse, silenced: Option<Blocked>) -> Option<Action> {
+    let this = json!({ "node_id": read.node_id.as_deref()? });
+    let react = to("react", comments::REACT_ID).with(this);
+    let react = react.one_of("reaction", "Reaction", true, &REACTIONS);
+    let react = react.takes("on", "Give it, or take it back", true, Of::Boolean);
+    Some(react.blocked_by(silenced))
+}
+
 fn on_issue(to: &To, node: &Value, read: &ItemResponse) -> Vec<Action> {
     let can = &read.can;
     let silenced = silenced(node, read.can.triage);
     let comment = to("comment", issue::COMMENT_ID).needs("body", "Comment", true);
-    let mut all = vec![comment.blocked_by(silenced)];
+    let mut all = vec![comment.blocked_by(silenced.clone())];
     if can.close {
-        let reasons = [("completed", "Done"), ("not-planned", "Not planned")];
-        all.push(to("close", issue::CLOSE_ID).one_of("reason", "Why", false, &reasons));
+        let reasons = [
+            ("completed", "Done"),
+            ("not-planned", "Not planned"),
+            ("duplicate", "A duplicate"),
+        ];
+        let close = to("close", issue::CLOSE_ID).one_of("reason", "Why", false, &reasons);
+        let repeats = Need {
+            of: Some(Of::Number),
+            ..Need::new("duplicate_of", "Number of the issue it repeats", true)
+        };
+        all.push(close.needs_with("duplicate", repeats));
     }
     if can.reopen {
         all.push(to("reopen", issue::REOPEN_ID));
@@ -421,5 +488,6 @@ fn on_issue(to: &To, node: &Value, read: &ItemResponse) -> Vec<Action> {
         all.push(assignees(to("assignees", issue::EDIT_ID)));
         all.push(milestone(to("milestone", issue::EDIT_ID)));
     }
+    all.extend(react(to, read, silenced));
     all
 }

@@ -1,0 +1,57 @@
+{
+  "description": "Bring a pull request's branch up to date: GitHub merges the newest commit of the base branch into it, a moment after the call. head_sha is the commit that was read: with a newer one on the branch the call fails with `head_moved` and nothing happens. A conflict is refused. With auto-merge on, this can be the last thing it waits for: GitHub merges it then, once its checks pass.",
+  "function_id": "github::pr::update-branch",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "head_sha": {
+        "description": "The newest commit the caller saw, by its whole id.",
+        "type": "string"
+      },
+      "number": {
+        "description": "Pull request number.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      }
+    },
+    "required": [
+      "head_sha",
+      "number",
+      "repo"
+    ],
+    "title": "UpdateRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Trimmed stdout of a mutating gh command (gh prints the created/updated URL or a confirmation line; some commands print nothing).",
+    "properties": {
+      "note": {
+        "description": "What gh warned about although it ended well, e.g. \"Pull request acme/shop#482 was already merged\".",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "output": {
+        "description": "gh's stdout, trimmed.",
+        "type": "string"
+      },
+      "unchanged": {
+        "description": "True when this call changed nothing, since it was so already: `note` says what. A comment sent with it is not on GitHub.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "output",
+      "unchanged"
+    ],
+    "title": "TextResponse",
+    "type": "object"
+  }
+}

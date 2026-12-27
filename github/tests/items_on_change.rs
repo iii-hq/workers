@@ -74,6 +74,10 @@ async fn a_write_reaches_the_pages_that_show_it() {
     for function in [
         ON_CHANGE_FN,
         "github::pr::comment",
+        "github::pr::create",
+        "github::pr::reviewers",
+        "github::pr::edit",
+        "github::comment::react",
         "github::branch::create",
     ] {
         engine.function("github", function).await;
@@ -138,14 +142,40 @@ async fn a_write_reaches_the_pages_that_show_it() {
     assert!(!event.to_string().contains("Soon."), "nothing of the text");
     assert!(docs.lock().unwrap().is_empty(), "it chose another place");
 
-    // So does a write that is no gh command. A branch is no item.
-    let branch = json!({ "repo": "acme/shop", "branch": "x" });
-    let request = CallRequest::new("github::branch::create", branch).namespace("github");
-    let done = console.call(request.timeout(Duration::from_secs(20))).await;
-    assert!(done.is_ok(), "{done:?}");
-    wait(|| written(&shop).len() == 2).await;
-    let last = written(&shop).pop().unwrap();
-    assert_eq!(last["input"]["items"], json!([]));
+    // So does a write that is no gh command. A comment does not say what it is
+    // on, and a branch is no item.
+    let pull = "pull_request:github.com/acme/shop#482";
+    let either = json!(["issue:github.com/acme/shop#482", pull]);
+    let heart = json!({ "number": 482, "node_id": "PR_shop_482", "reaction": "heart", "on": true });
+    let writes = [
+        (
+            "github::pr::reviewers",
+            json!({ "number": 482, "add": ["leo"] }),
+            json!([pull]),
+        ),
+        (
+            "github::pr::edit",
+            json!({ "number": 482, "add_assignees": ["leo"] }),
+            json!([pull]),
+        ),
+        ("github::comment::react", heart, either),
+        (
+            "github::branch::create",
+            json!({ "branch": "x" }),
+            json!([]),
+        ),
+    ];
+    // One was heard before these.
+    for (heard, (function, more, items)) in (2..).zip(writes) {
+        let mut payload = more;
+        payload["repo"] = json!("acme/shop");
+        let request = CallRequest::new(function, payload).namespace("github");
+        let done = console.call(request.timeout(Duration::from_secs(20))).await;
+        assert!(done.is_ok(), "{function}: {done:?}");
+        wait(|| written(&shop).len() == heard).await;
+        let last = written(&shop).pop().unwrap();
+        assert_eq!(last["input"]["items"], items, "{function}");
+    }
 
     // Only the github worker calls it.
     let forged = CallRequest::new(ON_CHANGE_FN, event).namespace("github");

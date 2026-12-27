@@ -1,0 +1,160 @@
+{
+  "description": "Read-only. The reactions to comments, reviews, issues or pull requests, 50 at most, by the `node_id` that github::item gives them: how many of each, and which are the signed-in person's own.",
+  "function_id": "github::comment::reactions",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "fresh": {
+        "description": "Read GitHub again instead of answering what was read in the last 20 seconds.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "node_ids": {
+        "description": "What to look at, by `node_id`: 50 at most.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "repo": {
+        "description": "The repository they are in, \"owner/name\".",
+        "type": "string"
+      }
+    },
+    "required": [
+      "node_ids",
+      "repo"
+    ],
+    "title": "ReactionsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Count": {
+        "description": "How often a reaction was given.",
+        "properties": {
+          "count": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "mine": {
+            "description": "True when the signed-in person is among them.",
+            "type": "boolean"
+          },
+          "reaction": {
+            "$ref": "#/definitions/Reaction"
+          }
+        },
+        "required": [
+          "count",
+          "mine",
+          "reaction"
+        ],
+        "type": "object"
+      },
+      "Problem": {
+        "description": "Something GitHub kept from an answer that still came.",
+        "properties": {
+          "code": {
+            "description": "`missing_scope`, `saml` (the organization wants the token authorized), `forbidden`, or `not_answered` for a part GitHub failed to give this time.",
+            "type": "string"
+          },
+          "message": {
+            "description": "GitHub's own words.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "Reacted": {
+        "description": "The reactions to one thing.",
+        "properties": {
+          "node_id": {
+            "type": "string"
+          },
+          "reactions": {
+            "description": "Only those that somebody gave.",
+            "items": {
+              "$ref": "#/definitions/Count"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "node_id",
+          "reactions"
+        ],
+        "type": "object"
+      },
+      "Reaction": {
+        "description": "A reaction, as GitHub names it.",
+        "enum": [
+          "thumbs_up",
+          "thumbs_down",
+          "laugh",
+          "hooray",
+          "confused",
+          "heart",
+          "rocket",
+          "eyes"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "`github::comment::reactions` response.",
+    "properties": {
+      "gone": {
+        "description": "By `node_id`: deleted meanwhile, not for this login to see, or nothing that takes reactions. Not the same as having none.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "late": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Problem"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Why this is an older answer, when GitHub did not give a new one."
+      },
+      "problems": {
+        "description": "Why GitHub kept some of those back.",
+        "items": {
+          "$ref": "#/definitions/Problem"
+        },
+        "type": "array"
+      },
+      "read_at": {
+        "description": "When GitHub was read (RFC 3339).",
+        "type": "string"
+      },
+      "subjects": {
+        "description": "What was asked about, in the same order, without what is `gone`.",
+        "items": {
+          "$ref": "#/definitions/Reacted"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "gone",
+      "problems",
+      "read_at",
+      "subjects"
+    ],
+    "title": "ReactionsResponse",
+    "type": "object"
+  }
+}

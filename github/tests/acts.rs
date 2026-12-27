@@ -197,6 +197,33 @@ async fn a_merge_goes_into_the_branch_that_was_read() {
     assert_eq!(day.item(482).await["pull"]["auto_method"], "squash");
 }
 
+/// Somebody else adds to a description while it is being changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_description_that_changed_meanwhile_is_not_overwritten() {
+    let day = Day::new(json!({})).await;
+    for (function, number) in [("github::pr::edit", 482), ("github::issue::edit", 478)] {
+        let was = day.item(number).await["body"].as_str().unwrap().to_string();
+        day.change(|s| the(s, number)["body"] = json!(format!("{was}\n\nAnd one thing more.")));
+        let change = |was: &str| json!({ "repo": "acme/shop", "number": number, "body": "New.", "was": was });
+        let (code, words) = day.refused(function, change(&was)).await;
+        assert_eq!(code, "changed", "{words}");
+        assert!(words.contains("Nothing was written."), "{words}");
+        // A title alone takes nothing away.
+        let title = json!({ "repo": "acme/shop", "number": number, "title": "Better", "was": was });
+        day.call(function, title).await;
+        day.call(
+            function,
+            change(&format!("{was}\r\n\r\nAnd one thing more.")),
+        )
+        .await;
+        let now = the(&mut read(&day.state()), number).clone();
+        assert_eq!(
+            (now["title"].as_str(), now["body"].as_str()),
+            (Some("Better"), Some("New."))
+        );
+    }
+}
+
 /// Everything as long as GitHub takes it: more than one answer of gh may have.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_longest_conversation_is_still_read() {
@@ -654,7 +681,7 @@ async fn out_of_draft_and_back_with_who_is_asked() {
     }
     assert_eq!(day.runs().len(), sent);
     // One of this organization goes, however it is written.
-    let team = ready(json!({ "reviewers": ["ACME/web"] })).await;
+    let team = ready(json!({ "reviewers": ["ACME/ghosts"] })).await;
     let why = team["not_asked"]["message"].as_str().unwrap();
     assert!(why.contains("not a collaborator of the acme/shop"), "{why}");
     ready(json!({ "undo": true })).await;

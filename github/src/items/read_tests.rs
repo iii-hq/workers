@@ -84,8 +84,13 @@ async fn what_can_be_done_is_what_was_seen() {
             "merge",
             "auto_merge",
             "draft",
+            "close",
             "edit",
             "labels",
+            "reviewers",
+            "assignees",
+            "milestone",
+            "react",
             "rerun",
             "watch"
         ]
@@ -124,6 +129,7 @@ async fn what_can_be_done_is_what_was_seen() {
             "labels",
             "assignees",
             "milestone",
+            "react",
             "watch"
         ]
     );
@@ -143,12 +149,21 @@ async fn what_can_be_done_is_what_was_seen() {
 
     // Each names a function of this worker, and only fields that it takes.
     let all = crate::functions::catalog();
+    let said = got.talk.iter().chain(&issue.talk);
+    let said = said.flat_map(|t| {
+        let answers = t.replies.iter().flatten();
+        let answers = answers.filter_map(|reply| reply.can.as_ref());
+        t.can.iter().chain(answers).flatten()
+    });
     let every = got.can.iter().chain(&issue.can).chain(&merged.can);
-    for action in every {
+    for action in every.chain(said) {
         let id = &action.function_id;
         let function = all.iter().find(|f| f.function_id == id).unwrap();
         let schema = serde_json::to_value(&function.request_schema).unwrap();
-        let needs = action.needs.iter().flatten().map(|need| &need.field);
+        let choices = action.choices.iter().flatten();
+        let more = choices.flat_map(|choice| choice.needs.iter().flatten());
+        let needs = action.needs.iter().flatten().chain(more);
+        let needs = needs.map(|need| &need.field);
         for field in action.input.keys().chain(needs) {
             assert!(schema["properties"][field].is_object(), "{field} of {id}");
         }

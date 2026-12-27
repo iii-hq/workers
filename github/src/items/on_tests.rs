@@ -22,8 +22,6 @@ async fn what_is_no_text_says_so() {
     let got = opened(&day, PULL).await;
     let of = |name: &str| of(&got, name);
     assert_eq!(of("review"), [("event", None), ("body", None)]);
-    let day = opened(&day, "issue:github.com/acme/shop#478").await;
-    let of = |name: &str| self::of(&day, name);
     assert_eq!(
         of("milestone"),
         [
@@ -31,7 +29,12 @@ async fn what_is_no_text_says_so() {
             ("remove_milestone", Some(Of::Boolean))
         ]
     );
-    for (name, wants) in [("labels", Of::Labels), ("assignees", Of::People)] {
+    assert_eq!(of("react")[1], ("on", Some(Of::Boolean)));
+    for (name, wants) in [
+        ("labels", Of::Labels),
+        ("reviewers", Of::People),
+        ("assignees", Of::People),
+    ] {
         assert!(of(name).iter().all(|(_, of)| *of == Some(wants)), "{name}");
     }
 }

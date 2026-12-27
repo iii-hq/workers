@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-const TITLES: [(&str, &str); 76] = [
+const TITLES: [(&str, &str); 87] = [
     ("github::pending", "See what waits for you"),
     ("github::item", "Read one pull request or issue"),
     ("github::items::sources", "See which accounts can be listed"),
@@ -26,6 +26,10 @@ const TITLES: [(&str, &str); 76] = [
     (
         "github::repo::choices",
         "List a repository's labels and people",
+    ),
+    (
+        "github::repo::templates",
+        "See how a new issue should begin",
     ),
     ("github::pr::list", "List pull requests"),
     ("github::pr::view", "See one pull request"),
@@ -53,6 +57,14 @@ const TITLES: [(&str, &str); 76] = [
         "github::pr::revert",
         "Open a pull request that undoes another",
     ),
+    ("github::pr::close", "Close a pull request"),
+    ("github::pr::reopen", "Open a pull request again"),
+    (
+        "github::pr::update-branch",
+        "Bring a pull request's branch up to date",
+    ),
+    ("github::pr::reviewers", "Choose who is asked for a review"),
+    ("github::pr::resolve", "Resolve a thread on the code"),
     ("github::pr::artifacts", "List a pull request's artifacts"),
     ("github::pr::artifact", "See one artifact"),
     (
@@ -83,6 +95,11 @@ const TITLES: [(&str, &str); 76] = [
         "See how watching an issue is going",
     ),
     ("github::issue::on-event", "Something happened to an issue"),
+    ("github::comment::read", "Read one comment whole"),
+    ("github::comment::edit", "Change what you said"),
+    ("github::comment::delete", "Delete a comment of yours"),
+    ("github::comment::react", "React with an emoji"),
+    ("github::comment::reactions", "See who reacted how"),
     ("github::run::list", "List the latest workflow runs"),
     ("github::run::view", "See one run, step by step"),
     ("github::run::rerun", "Run a workflow again"),

@@ -4,15 +4,20 @@
 
 pub mod actions;
 pub mod attention;
+pub mod comments;
 pub mod commits;
 pub mod info;
 pub mod issue;
 pub mod lines;
 pub mod passthrough;
+pub mod people;
 pub mod pr;
+pub mod pulls;
 pub mod release;
 pub mod repo;
 pub mod search;
+pub mod steps;
+pub mod work;
 pub mod writes;
 
 use std::future::Future;
@@ -46,7 +51,7 @@ pub struct ValueResponse {
 
 /// Trimmed stdout of a mutating gh command (gh prints the created/updated
 /// URL or a confirmation line; some commands print nothing).
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct TextResponse {
     /// gh's stdout, trimmed.
     pub output: String,
@@ -119,7 +124,8 @@ fn expect_ok(id: &str, out: GhOutcome, ok_codes: &[i32]) -> Result<GhOutcome, Er
         }
         Some(code) => Err(Error::Handler(format!("{id}: gh exited {code}: {}", why()))),
         None => Err(Error::Handler(format!(
-            "{id}: gh was killed before exiting: {}",
+            "{id}: {}: {}",
+            steps::KILLED,
             out.stderr.trim()
         ))),
     }
@@ -513,14 +519,6 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         pr::CREATE_DESC,
         pr::create_args,
     );
-    register_text(
-        iii,
-        cell,
-        emitter,
-        pr::EDIT_ID,
-        pr::EDIT_DESC,
-        pr::edit_args,
-    );
     register_merge(iii, cell, emitter);
     register_text(
         iii,
@@ -577,13 +575,17 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         issue::CREATE_DESC,
         issue::create_args,
     );
-    register_text(
+    register_write(
         iii,
         cell,
         emitter,
-        issue::EDIT_ID,
-        issue::EDIT_DESC,
-        issue::edit_args,
+        (issue::EDIT_ID, issue::EDIT_DESC),
+        |r: &issue::EditRequest| About {
+            summary: events::summarize_args(&issue::edit_args(r)),
+            repo: r.repo.as_str().into(),
+            items: vec![(Kind::Issue, r.number)],
+        },
+        |cfg, r| async move { people::edit_issue(&cfg, &r).await },
     );
     register_text(
         iii,
@@ -809,6 +811,7 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         },
         |cfg, r| async move { writes::ready(&cfg, &r).await },
     );
+    work::register(iii, cell, emitter);
 }
 
 // ---- argv-building helpers (pure; shared by the group modules) ----
@@ -995,6 +998,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<writes::ReadyRequest, writes::ReadyResponse>(writes::READY_ID, writes::READY_DESC),
     ];
+    all.extend(work::catalog());
     all.extend(crate::reads::catalog());
     all.extend(crate::items::catalog());
     all

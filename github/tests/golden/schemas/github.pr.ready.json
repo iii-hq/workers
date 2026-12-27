@@ -1,5 +1,5 @@
 {
-  "description": "Take a pull request out of draft, and ask `reviewers` for a review in the same call; or make it a draft again, with `undo`. One that is out of draft already stays so, and who is named is asked all the same. When asking fails, the pull request is out of draft and `not_asked` says why: call again with the same `reviewers`.",
+  "description": "Take a pull request out of draft, and ask `reviewers` for a review in the same call; or make it a draft again, with `undo`. One that is out of draft already stays so, and who is named is asked all the same. When asking fails, the pull request is out of draft and `not_asked` says why: call again with the same `reviewers`. With auto-merge on, this can be the last thing it waits for: GitHub merges it then.",
   "function_id": "github::pr::ready",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

@@ -1,5 +1,5 @@
 {
-  "description": "Close an issue, optionally with a closing comment and a completed / not-planned reason.",
+  "description": "Close an issue, optionally with a closing comment and a reason: completed, not-planned, or duplicate, with the issue it repeats in duplicate_of.",
   "function_id": "github::issue::close",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -8,7 +8,8 @@
         "description": "Close reason. The wire value is kebab-case; gh's flag value for `not-planned` is the space-separated \"not planned\".",
         "enum": [
           "completed",
-          "not-planned"
+          "not-planned",
+          "duplicate"
         ],
         "type": "string"
       }
@@ -18,6 +19,15 @@
         "description": "Closing comment.",
         "type": [
           "string",
+          "null"
+        ]
+      },
+      "duplicate_of": {
+        "description": "Number of the issue in the same repository that this one repeats. It makes the reason `duplicate`, and goes with no other.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
           "null"
         ]
       },

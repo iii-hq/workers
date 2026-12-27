@@ -1,5 +1,5 @@
 {
-  "description": "Open a new issue in a repository, with optional labels and assignees.",
+  "description": "Open a new issue in a repository, with optional labels, assignees and milestone. github::repo::templates says what the repository wants in one.",
   "function_id": "github::issue::create",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -25,6 +25,13 @@
         },
         "type": [
           "array",
+          "null"
+        ]
+      },
+      "milestone": {
+        "description": "Title of the milestone to put it in.",
+        "type": [
+          "string",
           "null"
         ]
       },

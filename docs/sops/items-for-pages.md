@@ -120,14 +120,20 @@ Answer: `{ item, body, talk, earlier?, checks?, approvals?, reviewers?, ties?, c
 | `queues?` | True for a merge that goes into the merge queue of its branch, which merges it later |
 | `asks` | True when the page asks the person first, and only for what is on the screen: a merge, a release, deleting, and whatever can set off a merge that waits for its last requirement |
 | `blocked?` | `{ why, name? }`: it exists and cannot be done now. The page shows it grey, with the reason |
-| `choices?`, `needs?` | What there is to choose from, and what has to be filled in: `[{ field, name, required, values?, of? }]` |
+| `choices?`, `needs?` | What there is to choose from, and what has to be filled in: `[{ field, name, required, values?, of? }]`. A choice can have `needs` of its own |
 
 `of` says what goes into a field: a text when it is missing, `boolean`,
-`people`, `labels` or `milestone`.
+`number`, `people`, `labels` or `milestone`.
 
-`watch` is there while the item is open, when a chat can
+`edit` of an item carries the description that was read in `was`, for the same
+reason as below. `watch` is there while the item is open, when a chat can
 [watch it](events-and-watches.md): the page adds `watch_id` and `expires_at`,
 and observes first.
+
+An entry of `talk` and an answer in a thread have a `can` as well, for what
+belongs to them: answer or `resolve` a thread, `edit`, `delete`, `react`. An id
+says nothing to whoever approves a call, so `edit` and `delete` carry the text
+that was read, and the worker refuses when it is another one by then.
 
 ### A thread on the code
 
@@ -181,8 +187,8 @@ function.
 is a sentence for a person, without a token or a text from an item.
 `rate_limited` has `retry_at` whenever the service says it.
 
-Where a call has to fail, as `read`, its message
-begins with the code and a colon: `not_found: acme/shop#12 was not found`.
+Where a call has to fail, as `read` and new writes, its message
+begins with the code and a colon: `head_moved: acme/shop#12 has a new commit`.
 Not every SDK passes the code of an error on.
 
 ## One reader

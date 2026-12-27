@@ -5,7 +5,7 @@
 use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::pr::{MergeRequest, ReviewEvent, ReviewRequest};
 use super::{TextResponse, argv, push_bool, push_opt};
@@ -29,7 +29,7 @@ pub const VIEWED_DESC: &str =
     "Mark a file of a pull request as viewed, or as not viewed, for the signed-in person alone.";
 
 pub const READY_ID: &str = "github::pr::ready";
-pub const READY_DESC: &str = "Take a pull request out of draft, and ask `reviewers` for a review in the same call; or make it a draft again, with `undo`. One that is out of draft already stays so, and who is named is asked all the same. When asking fails, the pull request is out of draft and `not_asked` says why: call again with the same `reviewers`.";
+pub const READY_DESC: &str = "Take a pull request out of draft, and ask `reviewers` for a review in the same call; or make it a draft again, with `undo`. One that is out of draft already stays so, and who is named is asked all the same. When asking fails, the pull request is out of draft and `not_asked` says why: call again with the same `reviewers`. With auto-merge on, this can be the last thing it waits for: GitHub merges it then.";
 
 /// A comment on lines of a pull request's diff.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -82,7 +82,12 @@ pub(crate) fn whole_commit(field: &str, sha: Option<&str>) -> Result<Option<Stri
 }
 
 /// One field of a pull request, through REST, which costs no points.
-async fn of_pull(cfg: &Config, repo: &Repo, number: u64, field: &str) -> Result<String, Error> {
+pub(crate) async fn of_pull(
+    cfg: &Config,
+    repo: &Repo,
+    number: u64,
+    field: &str,
+) -> Result<String, Error> {
     let mut args = argv(["api", &repo.path(&format!("pulls/{number}")), "--jq", field]);
     push_host(&mut args, repo.host.as_deref());
     printed(cfg, &args, None).await
@@ -302,6 +307,20 @@ pub(crate) async fn viewed(cfg: &Config, r: &ViewedRequest) -> Result<String, Er
     }
 }
 
+/// `gh api -X <method> <path>` with a JSON body, and the field it answers.
+pub(crate) async fn send(
+    cfg: &Config,
+    repo: &Repo,
+    (method, path): (&str, &str),
+    body: &Value,
+    field: &str,
+) -> Result<String, Error> {
+    let path = repo.path(path);
+    let mut args = argv(["api", "-X", method, &path, "--input", "-", "--jq", field]);
+    push_host(&mut args, repo.host.as_deref());
+    printed(cfg, &args, Some(body.to_string())).await
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReadyRequest {
     /// Target repository, "owner/name".
@@ -464,7 +483,6 @@ pub(crate) async fn printed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
 
     #[test]
     fn a_commit_is_named_whole() {
