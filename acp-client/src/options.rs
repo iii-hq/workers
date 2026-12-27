@@ -561,13 +561,14 @@ impl Manager {
         let mode = cache.as_ref().and_then(AgentCache::mode_id);
         let set_by_worker = entry.mode.clone().map(OptionValue::Text);
         // Where the chat's mode only says which one the agent may be in, a picked
-        // one stays when the agent leaves it: it is set again before a message.
+        // one, or the entry's, stays when the agent leaves it: it is set again
+        // before a message.
         let habits = Habits::of(&entry);
         let stays = |record: &ChatRecord, id: &String| {
             let option = after.iter().find(|option| option.id == *id);
             habits.keeps_its_mode()
                 && Some(id) == mode.as_ref()
-                && record.picks.contains(id)
+                && (record.picks.contains(id) || entry.mode.is_some())
                 && !option.is_some_and(|option| habits.modes.fit(option))
         };
         // A pick the session has not taken yet stays; the entry's own mode in

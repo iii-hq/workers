@@ -2208,19 +2208,19 @@ fn later_fx(now: &str) -> Value {
 
 /// A later fx whose new sessions start in `saved`, in chats on `chat`.
 #[cfg(unix)]
-async fn later(saved: &str, chat: &str) -> (tempfile::TempDir, Started, Value) {
+async fn later(saved: &str, chat: &str) -> (tempfile::TempDir, Started) {
     let (dir, entry) = as_program("fx");
     let mut script = fx(&FX);
     script["answers"]["session/new"]["result"]["configOptions"] = later_fx(saved);
-    let s = following(script.clone(), entry, chat).await;
-    (dir, s, script)
+    let s = following(script, entry, chat).await;
+    (dir, s)
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn a_reset_gives_a_later_fx_no_mode_that_asks_too_little() {
     let reset = json!({"session_id": "s1"});
-    let (_dir, s, _) = later("auto", "manual").await;
+    let (_dir, s) = later("auto", "manual").await;
     set(&s, "s1", "mode", json!("ask")).await.unwrap();
     assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
     s.host.invoke(RESET, reset.clone()).await.unwrap();
@@ -2231,7 +2231,7 @@ async fn a_reset_gives_a_later_fx_no_mode_that_asks_too_little() {
     assert_eq!(given(&s), ["ask", "auto"]);
 
     // The other way round it is what lets the message through.
-    let (_dir, s, _) = later("ask", "manual").await;
+    let (_dir, s) = later("ask", "manual").await;
     set(&s, "s1", "mode", json!("auto")).await.unwrap();
     assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
     s.host.invoke(RESET, reset).await.unwrap();
@@ -2242,24 +2242,31 @@ async fn a_reset_gives_a_later_fx_no_mode_that_asks_too_little() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_picked_mode_a_later_fx_leaves_by_itself_is_set_again() {
-    let (_dir, s, mut script) = later("auto", "manual").await;
-    let moves = json!({"updates": [msg("ok"), option_update(later_fx("auto"))]});
-    script["prompts"] = json!([moves, {"updates": [msg("ok")]}]);
-    script["answers"]["session/set_config_option"] =
-        json!({"result": {"configOptions": later_fx("ask")}});
-    s.agent.rewrite(script);
-    set(&s, "s1", "mode", json!("ask")).await.unwrap();
-    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
-    let view = get(&s, "s1").await;
-    assert_eq!(
-        (value(&view, "mode"), &view["asks"]),
-        (json!("ask"), &json!(true))
-    );
-    assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
-    assert_eq!(given(&s), ["ask", "ask"]);
+    for by_entry in [false, true] {
+        let (_dir, mut entry) = as_program("fx");
+        if by_entry {
+            entry["mode"] = json!("ask");
+        }
+        let mut script = fx(&FX);
+        script["answers"]["session/new"]["result"]["configOptions"] = later_fx("auto");
+        script["answers"]["session/set_config_option"] =
+            json!({"result": {"configOptions": later_fx("ask")}});
+        let moves = json!({"updates": [msg("ok"), option_update(later_fx("auto"))]});
+        script["prompts"] = json!([moves, {"updates": [msg("ok")]}]);
+        let s = following(script, entry, "manual").await;
+        if !by_entry {
+            set(&s, "s1", "mode", json!("ask")).await.unwrap();
+        }
+        assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+        let view = get(&s, "s1").await;
+        assert_eq!(value(&view, "mode"), "ask", "{by_entry}");
+        assert_eq!(view["asks"], !by_entry);
+        assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
+        assert_eq!(given(&s), ["ask", "ask"], "{by_entry}");
+    }
 
     // One nobody picked isn't written to a session that says it asks.
-    let (_dir, s, _) = later("ask", "manual").await;
+    let (_dir, s) = later("ask", "manual").await;
     let record = stored(json!({"mode": "auto"}), json!([]));
     s.host.set_state_value(SCOPE, "s1", record);
     assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
