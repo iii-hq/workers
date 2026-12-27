@@ -1,7 +1,8 @@
 import { ChevronDown } from '@iii-workers/icons'
-import { Fragment, type ReactNode, useId, useState } from 'react'
+import { Fragment, type ReactNode, useId } from 'react'
 import { TimelineActivityTrail } from '@/components/chat/TimelineActivityTrail'
 import { Pressable } from '@/components/ui/Pressable'
+import { callKey, useKeptOpen } from '@/lib/kept-open'
 import { cn } from '@/lib/utils'
 import type { FunctionCallMessage } from '@/types/chat'
 import {
@@ -127,7 +128,14 @@ export function ObserveRunCard({
   forceOpen,
   onOpen,
 }: ObserveRunCardProps) {
-  const [open, setOpen] = useState(!!defaultOpen || !!forceOpen)
+  const {
+    open,
+    set: setOpen,
+    choose,
+  } = useKeptOpen(
+    calls.map((call) => `run:${callKey(call)}`),
+    !!defaultOpen || !!forceOpen,
+  )
   // Render-phase latch, like the group's landing reveal: the member's DOM
   // row must exist in the same render the request resolves.
   if (forceOpen && !open) setOpen(true)
@@ -138,7 +146,7 @@ export function ObserveRunCard({
   const names = observeRunNames(summary)
   const toggle = () => {
     if (!open) onOpen?.()
-    setOpen((value) => !value)
+    choose(!open)
   }
   return (
     <section

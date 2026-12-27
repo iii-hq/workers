@@ -64,6 +64,7 @@ import {
   assistantCopyText,
   functionCallsByAssistant,
 } from '@/lib/function-call-copy'
+import { KeptOpenContext, keptOpenIn, useKeptOpen } from '@/lib/kept-open'
 import {
   entryIdOfMessage,
   notificationBindingId,
@@ -934,10 +935,9 @@ export function MessageList({
       )
     }
   })
-  // What the reader chose for a batch, kept here to outlive its time in the
-  // window. Nothing else is remembered: a batch left alone shows what a reload
-  // would show.
-  const expandedGroupsRef = useRef(new Map<string, boolean>())
+  // What the reader opened and closed, kept to outlive a row's time in the
+  // window and the time another chat is looked at.
+  const keptOpen = useMemo(() => keptOpenIn(sessionId), [sessionId])
   /** Whether the reader is in this element, so it must not change under them. */
   const readerIsIn = useCallback((element: HTMLElement | null) => {
     const container = containerRef.current
@@ -1726,8 +1726,6 @@ export function MessageList({
             registrations={registrations}
             reducedMotion={reducedMotion}
             livePhaseChildKeys={livePresentationKeys}
-            groupKey={flat.key}
-            expandedGroups={expandedGroupsRef.current}
             agentMovedOn={agentMovedPast(
               flatRows,
               index,
@@ -1925,14 +1923,16 @@ export function MessageList({
               onLoadOlder={onLoadOlder}
             />
           ) : null}
-          {virtualItems
-            ? rowsWithSpacers(
-                virtualItems,
-                virtualizer.getTotalSize(),
-                (index) => renderFlatRow(flatRows[index], index),
-                (key, slot) => <TranscriptSpacer key={key} slot={slot} />,
-              )
-            : flatRows.map(renderFlatRow)}
+          <KeptOpenContext value={keptOpen}>
+            {virtualItems
+              ? rowsWithSpacers(
+                  virtualItems,
+                  virtualizer.getTotalSize(),
+                  (index) => renderFlatRow(flatRows[index], index),
+                  (key, slot) => <TranscriptSpacer key={key} slot={slot} />,
+                )
+              : flatRows.map(renderFlatRow)}
+          </KeptOpenContext>
           {waitingMounted ? (
             <div
               className="chat-waiting-slot"
@@ -2061,10 +2061,6 @@ interface FunctionCallGroupProps {
   registrations: ReadonlyMap<string, ObserverRegistration>
   reducedMotion: boolean
   livePhaseChildKeys: ReadonlySet<string>
-  /** This row's key in the window, stable as older calls merge into it. */
-  groupKey: string
-  /** The reader's choices by group key, outliving this group's mount. */
-  expandedGroups: Map<string, boolean>
   /** The turn ended, or something other than a thought came after this batch. */
   agentMovedOn: boolean
   readerIsIn: (element: HTMLElement | null) => boolean
@@ -2170,8 +2166,6 @@ function FunctionCallGroup({
   registrations,
   reducedMotion,
   livePhaseChildKeys,
-  groupKey,
-  expandedGroups,
   agentMovedOn,
   readerIsIn,
   defaultOpenCalls,
@@ -2223,8 +2217,15 @@ function FunctionCallGroup({
   // Mounting settled means the window brought it back or history landed:
   // nothing in it is arriving, so nothing in it animates in.
   const [mountedSettled] = useState(!live)
-  const [expanded, setExpanded] = useState(
-    () => expandedGroups.get(groupKey) ?? (!!defaultOpenCalls || live),
+  const {
+    open: expanded,
+    set: setExpanded,
+    choose,
+    chosen,
+    foundOpen,
+  } = useKeptOpen(
+    row.items.map((item) => `batch:${timelineActivityPresentationKey(item)}`),
+    !!defaultOpenCalls || live,
   )
   // A batch that ran live folds when it is over, as a reload would show it,
   // unless the reader chose or is in it. Read once, when it finishes. One that
@@ -2234,7 +2235,7 @@ function FunctionCallGroup({
   // biome-ignore lint/correctness/useExhaustiveDependencies: fires when the batch finishes; the rest is read at that moment.
   useLayoutEffect(() => {
     if (!over || mountedSettled || defaultOpenCalls) return
-    if (expandedGroups.has(groupKey)) return
+    if (chosen()) return
     if (!readerIsIn(sectionRef.current)) setExpanded(false)
   }, [over])
   const contentId = useId()
@@ -2327,8 +2328,11 @@ function FunctionCallGroup({
   // shell or monitor still runs: fetched once, so the row shows its title
   // and command, not a bare function id. (The batch's last call stays the
   // lazy skeleton it always was; `display` placeholders MessageList fetches.)
+  // A batch found open again has nobody to press "show all", so it asks too.
   const keptUnloaded = expanded
-    ? []
+    ? foundOpen
+      ? unloadedCalls
+      : []
     : collapsedItems.flatMap((item) =>
         item.kind === 'function-call' &&
         item.message.unloaded &&
@@ -2346,8 +2350,7 @@ function FunctionCallGroup({
   }, [keptUnloadedSignature])
   const toggleExpanded = () => {
     if (!expanded) requestEntries(unloadedCalls, true)
-    expandedGroups.set(groupKey, !expanded)
-    setExpanded(!expanded)
+    choose(!expanded)
   }
   const presentedKeyValues = expanded
     ? row.items.map(timelineActivityPresentationKey)
@@ -2494,7 +2497,7 @@ function FunctionCallGroup({
           target.closest('.chat-activity-item') &&
           !target.closest('[data-approval-actions]')
         ) {
-          expandedGroups.set(groupKey, expanded)
+          choose(expanded)
         }
       }}
       className="chat-tool-group"
