@@ -336,6 +336,14 @@ export function DraftEditor(props: DraftEditorProps) {
       append: (text, inline, keepCaret) => {
         if (!onPage(editor)) return
         const write = () => {
+          const { doc } = editor.state
+          const last = doc.lastChild
+          const open = last?.type.name === 'paragraph' && !last.content.size
+          // The line it needs is part of it: one undo takes both.
+          if (!inline && text && !open && !isBlank(doc)) {
+            insertDraftText(editor, text, { newLineAt: doc.content.size })
+            return
+          }
           caretToEnd(editor, !inline)
           const { $from } = editor.state.selection
           const before = $from.nodeBefore

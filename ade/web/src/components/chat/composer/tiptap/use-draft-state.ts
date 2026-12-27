@@ -111,7 +111,7 @@ export function useDraftState(
   // The draft a send waits for: an Enter while the chat still loads, or an
   // answer with nowhere to go yet. Once it changes, it is the person's again.
   const waiting = useRef<string | null>(null)
-  // Files of a pasted prompt that are still on their way, and the draft whose
+  // How many pastes and drops still have files on their way, and the draft whose
   // send waits for them: without them it would be another message.
   const arriving = useRef(0)
   const waitsForFiles = useRef<string | null>(null)
@@ -150,7 +150,7 @@ export function useDraftState(
       }
       if (arriving.current > 0) {
         waitsForFiles.current = textRef.current
-        setNotice('This goes out as soon as the pasted files are here.')
+        setNotice('This goes out as soon as its files are here.')
         return
       }
       waiting.current = null
@@ -250,14 +250,8 @@ export function useDraftState(
     },
     [editorRef, reportFiles],
   )
-  const attachFiles = useCallback(
-    async (picked: File[]) => {
-      if (picked.length > 0) attach(await attachmentsFromFiles(picked))
-    },
-    [attach],
-  )
 
-  /** Take a pasted prompt's files in once they are here (`null` = gone). */
+  /** Take files in once they are here (`null` = gone). */
   const receive = useCallback(
     async <T>(
       files: Promise<ReadonlyArray<T | null>>,
@@ -265,6 +259,13 @@ export function useDraftState(
     ) => {
       arriving.current += 1
       const found = await files.catch(() => null)
+      try {
+        // Put into a word an input method is writing, they would double it.
+        // The limit is for Android, which can keep a word open while idle.
+        await editorRef.current?.waitForComposition(AbortSignal.timeout(10_000))
+      } catch {
+        // Without the wait the word may break, but the files are not lost.
+      }
       arriving.current -= 1
       // The files change the draft themselves; only the person's own changes
       // take the send back.
@@ -273,7 +274,7 @@ export function useDraftState(
       waitsForFiles.current = null
       if (!whole) return
       if (found === null || found.includes(null)) {
-        setNotice('A pasted file is gone. Attach it again, or send without it.')
+        setNotice('A file is gone. Attach it again, or send without it.')
       } else if (sends && arriving.current > 0) {
         waitsForFiles.current = textRef.current
       } else if (sends) {
@@ -281,10 +282,28 @@ export function useDraftState(
         submitRef.current()
       }
     },
-    [],
+    [editorRef],
   )
   const submitRef = useRef(submit)
   submitRef.current = submit
+
+  // Read at once, but put in one after the other, in the order they were added.
+  const lastAttach = useRef(Promise.resolve())
+  const attachFiles = useCallback(
+    (picked: File[]): Promise<void> => {
+      if (picked.length === 0) return Promise.resolve()
+      const read = attachmentsFromFiles(picked).catch(() => [null])
+      const inTurn = lastAttach.current.then(
+        () => read,
+        () => read,
+      )
+      lastAttach.current = receive<Attachment>(inTurn, (found) =>
+        attach(found.filter((file) => file !== null)),
+      )
+      return lastAttach.current
+    },
+    [attach, receive],
+  )
 
   // A copied prompt brings its files along (`prompt-clipboard`).
   const onCopy = useCallback(
