@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use crate::cli::chat::{call_block, stop_reason, tool_function_id};
 use crate::cli::config::{NS, PROVIDER};
 use crate::cli::proxy::{Headers, Sink, Tap};
-use crate::cli::util::{now_ms, sleep_ms};
+use crate::cli::util::{BoundedSet, now_ms, sleep_ms};
 use crate::cli::worker::Worker;
 
 pub const STREAM_BATCH_MS: u64 = 120;
@@ -179,21 +179,28 @@ struct Broken {
 /// with 2.1.358). So the Chat keeps the same. How it says that it asks again
 /// differs with what broke, and sometimes it does not, so what counts is that
 /// a reply follows with no Stop and no message in between.
-#[derive(Debug, Default)]
 pub struct Cut {
     broken: Vec<Broken>,
     /// Those that go as soon as the reply after them says something.
     replaced: Vec<Broken>,
-    /// The last reply with a line in the transcript.
-    written: Option<String>,
+    /// The replies with a line in the transcript, the newest ones.
+    written: BoundedSet<String>,
+}
+
+impl Default for Cut {
+    fn default() -> Self {
+        Self {
+            broken: Vec::new(),
+            replaced: Vec::new(),
+            written: BoundedSet::new(50),
+        }
+    }
 }
 
 impl Cut {
     /// The transcript has a line of the reply `message`.
     pub fn in_transcript(&mut self, message: &str) {
-        if self.written.as_deref() != Some(message) {
-            self.written = Some(message.to_string());
-        }
+        self.written.insert(message.to_string());
     }
 
     /// The reply `message` begins, and what Claude Code wrote before it was read.
@@ -203,7 +210,7 @@ impl Cut {
             .partition(|cut| cut.message == message);
         self.broken = own;
         for mut cut in before {
-            if self.written.as_ref() != Some(&cut.message) {
+            if !self.written.contains(&cut.message) {
                 cut.whole.clear();
             }
             self.replaced.push(cut);
@@ -698,6 +705,13 @@ mod tests {
         reply(&w, "m2", &["Spelt needs less."], Ends::Whole).await;
         assert_eq!(shown(&w, "m1"), ["Rye needs a day."]);
         assert_eq!(shown(&w, "m2"), ["Spelt needs less."]);
+
+        // The next try comes whole, without a stream.
+        reply(&w, "m5", &["Oats.", "Bar"], Ends::Dropped).await;
+        line(&w, "m5", "Oats.").await;
+        line(&w, "m6", "Barley.").await;
+        assert_eq!(shown(&w, "m5"), ["Oats."]);
+        assert_eq!(shown(&w, "m6"), ["Barley."]);
 
         // Claude Code kept none of them, so the next try says it all.
         reply(&w, "m3", &["One.", "Tw"], Ends::Dropped).await;
