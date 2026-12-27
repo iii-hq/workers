@@ -1454,6 +1454,7 @@ mod tests {
             waits_ms: None,
             own_settings: true,
             options: Default::default(),
+            limited: false,
         }
     }
 
