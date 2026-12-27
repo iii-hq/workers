@@ -215,10 +215,11 @@ describe('conversationRowView', () => {
     expect(inAcme.harness).toBeUndefined()
     expect(draft({}, { providers })).toMatchObject({
       harness: undefined,
-      compact: true,
-      height: 36,
+      compact: false,
+      height: 64,
     })
-    expect(draft({}, { providers, touch: true }).height).toBe(44)
+    const model = 'anthropic::claude-opus-5-6'
+    expect(draft({ model }, { providers }).modelLabel).toMatch(/opus/i)
     expect(draft({}, { rows: 'compact' })).toMatchObject({
       compact: true,
       height: 36,
@@ -237,8 +238,8 @@ describe('conversationRowView', () => {
     expect(view({ workingDir: '/home/u/x' }).variant).toBe('card')
     expect(view().variant).toBe('card')
     // No harness to name either.
-    expect(unnamed().variant).toBe('folder-multiline')
-    expect(view({}, { underProject: true }).variant).toBe('folder-multiline')
+    expect(unnamed().variant).toBe('card')
+    expect(view({}, { underProject: true }).variant).toBe('card')
     expect(view({}, { group: { archived: true } }).variant).toBe('slim')
     expect(view({}, { depth: 1 }).variant).toBe('folder')
     expect(view({}, {}, 'compact').variant).toBe('folder')
@@ -270,12 +271,9 @@ describe('conversationRowView', () => {
     // The same with its harness for a project.
     expect(conversationRowHeight(chat(), view())).toBe(64)
     expect(conversationRowHeight(chat(), view({}, busy))).toBe(82)
-    // With neither, the title is the upper line.
-    expect(conversationRowHeight(chat(), unnamed())).toBe(36)
-    expect(conversationRowHeight(chat(), unnamed(busy))).toBe(54)
-    expect(conversationRowHeight(chat(), { ...unnamed(), touch: true })).toBe(
-      44,
-    )
+    // And with its model for either.
+    expect(conversationRowHeight(chat(), unnamed())).toBe(64)
+    expect(conversationRowHeight(chat(), unnamed(busy))).toBe(82)
     expect(conversationRowHeight(chat(), view({}, busy, 'compact'))).toBe(36)
     // So does a linked pull request.
     const linked = { ...view(), badges: { pullRequests: '12' } }
