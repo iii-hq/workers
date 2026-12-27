@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **The way to an answer is one line.** Once a turn is over, its thoughts, calls and words in
+  between stand behind "Worked for 9s" above the answer; a click shows them. What needs you stays in
+  sight: an approval, a question, a failed call, a card such as a sub-agent's or a picture, and a
+  turn that failed. A turn you were reading, or opened a call in, stays open.
 - **What the agent did reads as quiet lines.** One call is one line without a card around it; several
   are a line that opens to their list. A long list stays about ten lines high and scrolls by itself.
   What waits for your approval keeps its card, so it stands out.

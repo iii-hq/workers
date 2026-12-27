@@ -89,8 +89,11 @@ describe('MessageList function-call groups', () => {
     expect(html).not.toContain('data-function-display-slot=""')
   })
 
+  // While the turn runs: once it is over its steps are behind one line.
   it('keeps lightweight call shells while mounting only the latest calls', () => {
-    const html = renderToStaticMarkup(<MessageList messages={transcript()} />)
+    const html = renderToStaticMarkup(
+      <MessageList messages={transcript()} turnVisualPhase="answering" />,
+    )
 
     expect(html.match(/data-message-role="function-call"/g)).toHaveLength(2)
     expect(

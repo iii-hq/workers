@@ -63,6 +63,8 @@ const initialTurns = Number(params.get('turns')) || 100
 const hasMore = params.get('more') === '1'
 const headBatch = params.get('headbatch') === '1'
 const uniform = Number(params.get('uniform')) || 0
+/** Finished turns as one line each; else every row counts. */
+const foldTurns = params.get('folds') === '1'
 
 const PROSE =
   'The transcript has to keep its reader in place while rows come and go. '
@@ -267,6 +269,7 @@ function App() {
         <MessageList
           messages={messages}
           turnVisualPhase={working ? 'calling' : 'idle'}
+          foldTurns={foldTurns}
           focusMessageId={focusMessageId}
           onFocusMessageHandled={() => setFocusMessageId(null)}
           history={

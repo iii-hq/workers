@@ -523,6 +523,44 @@ test.describe('transcript window', () => {
     await expect(page.locator(group)).toHaveAttribute('data-expanded', 'false')
   })
 
+  // In the long answer, with the line above the view, and around the line.
+  for (const up of [300, 2200]) {
+    test(`the line of a turn that ends moves nobody ${up}px up`, async ({
+      page,
+    }) => {
+      await open(page, 'turns=60&folds=1')
+      const line = page.locator('[data-fold-line] [aria-expanded="true"]')
+      await page.evaluate(() => {
+        window.__transcript?.setWorking(true)
+        window.__transcript?.stream('A long answer in many words. '.repeat(300))
+        window.__transcript?.finishStream()
+      })
+      await settle(page)
+      await expect(line).toHaveCount(0)
+      await page.hover('[data-message-list]')
+      await page.mouse.wheel(0, -up)
+      await settle(page)
+      const read = await page.evaluate((row) => {
+        const box = document
+          .querySelector('[data-message-list]')
+          ?.getBoundingClientRect()
+        const middle = box ? box.top + box.height / 2 : 0
+        const node = [...document.querySelectorAll<HTMLElement>(row)].find(
+          (el) => el.getBoundingClientRect().bottom > middle,
+        )
+        return {
+          key: node?.dataset.messageRow ?? '',
+          top: node?.getBoundingClientRect().top ?? Number.NaN,
+        }
+      }, ROW)
+      await page.evaluate(() => window.__transcript?.setWorking(false))
+      await settle(page)
+      await expect(line).toHaveCount(1)
+      const after = await rowState(page, read.key)
+      expect(Math.abs((after?.top ?? 1e9) - read.top)).toBeLessThan(2)
+    })
+  }
+
   test('a batch the reader chose stays as they left it', async ({ page }) => {
     await open(page, 'turns=100')
     await page.evaluate(() => {
