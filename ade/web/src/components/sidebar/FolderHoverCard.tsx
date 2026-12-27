@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
 import {
   Tooltip,
@@ -24,6 +24,7 @@ export function FolderHoverCard({
   folders,
   color,
   count,
+  status,
   disabled,
 }: {
   /** The element that shows the card while hovered (rendered as is). */
@@ -34,6 +35,8 @@ export function FolderHoverCard({
   color?: ProjectColor
   /** The project's chat count. */
   count?: number
+  /** What a folded project says of its chats. */
+  status?: ReactNode
   disabled?: boolean
 }) {
   if (folders.length === 0) return trigger
@@ -55,6 +58,11 @@ export function FolderHoverCard({
                   {plural.select(count) === 'one'
                     ? `${count} chat`
                     : `${count} chats`}
+                </span>
+              ) : null}
+              {status ? (
+                <span data-folder-card-status="" className="mt-1 flex text-xs">
+                  {status}
                 </span>
               ) : null}
             </span>

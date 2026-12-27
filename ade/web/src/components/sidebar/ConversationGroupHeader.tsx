@@ -59,7 +59,7 @@ interface ConversationGroupHeaderProps {
   /** How many chats in it wait for the person. */
   asks?: number
   /** The most urgent status inside, for one that is folded. */
-  status?: ReactNode
+  status?: (iconOnly: boolean) => ReactNode
   /** Drag to rearrange the projects. */
   reorder?: ReorderHandlers
   /** A harness's section (Group by Harness): its whole catalogue row, so an
@@ -75,7 +75,7 @@ interface ConversationGroupHeaderProps {
  */
 export function ConversationGroupHeader({
   asks = 0,
-  status,
+  status: statusOf,
   label,
   title,
   count,
@@ -93,6 +93,8 @@ export function ConversationGroupHeader({
   reorder,
   harness,
 }: ConversationGroupHeaderProps) {
+  // Beside a name and buttons there is room for the symbol.
+  const status = statusOf?.(Boolean(chatProject || project || harness))
   if (chatProject) {
     return (
       <ChatProjectHeader
@@ -100,6 +102,7 @@ export function ConversationGroupHeader({
         archived={archived}
         project={chatProject}
         status={status}
+        statusInWords={status ? statusOf?.(false) : null}
         count={count}
         collapsed={collapsed}
         onToggle={onToggle}
@@ -201,11 +204,15 @@ export function ConversationGroupHeader({
   )
 }
 
-/** What a folded heading, or "N more", says of its chats, at its end: the name
- *  gives way. */
+/** What a folded heading, or "N more", says of its chats, in its corner; with
+ *  the pointer on a heading its buttons stand there (conversation-tree.css). */
 export const HeadingStatus = ({ children }: { children: ReactNode }) =>
   children ? (
-    <span data-heading-status="" className="ml-auto shrink-0 pl-2 text-xs">
+    <span
+      data-heading-end=""
+      data-heading-status=""
+      className="ml-auto flex shrink-0 items-center pl-2 text-xs"
+    >
       {children}
     </span>
   ) : null
@@ -220,6 +227,7 @@ export const HeadingStatus = ({ children }: { children: ReactNode }) =>
 function ChatProjectHeader({
   project,
   status,
+  statusInWords,
   count,
   collapsed,
   onToggle,
@@ -233,6 +241,8 @@ function ChatProjectHeader({
   archived?: boolean
   project: ChatProject
   status?: ReactNode
+  /** For its card: under the pointer the symbol gives way to the buttons. */
+  statusInWords?: ReactNode
   count: number
   collapsed: boolean
   onToggle: () => void
@@ -266,6 +276,7 @@ function ChatProjectHeader({
         folders={project.folders}
         color={project.color}
         count={count}
+        status={statusInWords}
         disabled={narrow}
         trigger={
           <Pressable
@@ -374,7 +385,9 @@ function ProjectHeader({
   menu,
   reorder,
   archived,
-}: Omit<ConversationGroupHeaderProps, 'project'>) {
+}: Omit<ConversationGroupHeaderProps, 'project' | 'status'> & {
+  status?: ReactNode
+}) {
   return (
     <div
       {...dragProps(reorder)}
