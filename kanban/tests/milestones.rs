@@ -13,7 +13,9 @@ use iii_kanban::criteria::CriterionInput;
 use iii_kanban::milestones::{
     self, MilestoneFields, MilestoneState, MilestoneView, OTHER_PROJECT, PERSON_ONLY,
 };
-use iii_kanban::plan::{self, ConvertInput, ConvertInto, ProjectFields};
+use iii_kanban::plan::{
+    self, Buckets, ConvertInput, ConvertInto, Converted, EntityView, ProjectFields,
+};
 use iii_kanban::stages::Stage;
 use iii_kanban::store::{Board, BoardStore, Milestone, Ticket, read_board};
 use serde_json::{Value, json};
@@ -744,6 +746,7 @@ fn a_ticket_that_changes_project_leaves_its_milestones() {
         into: ConvertInto::Project,
         id: None,
         name: Some("Docs site".into()),
+        project: None,
         description: None,
         target_at: None,
         replace: true,
@@ -758,6 +761,201 @@ fn a_ticket_that_changes_project_leaves_its_milestones() {
         env.last("KAN-2"),
         ["project Webhooks v2>Docs site", "milestone Retry policy>-"]
     );
+}
+
+/* ── a label turned into a milestone ──────────────────────────────────── */
+
+fn into_milestone(label: &str, name: Option<&str>, project: Option<&str>) -> ConvertInput {
+    ConvertInput {
+        label: label.into(),
+        into: ConvertInto::Milestone,
+        id: None,
+        name: name.map(String::from),
+        project: project.map(String::from),
+        description: None,
+        target_at: None,
+        replace: false,
+        remove_label: false,
+        mark_released_if_done: false,
+    }
+}
+
+/// What `kanban::label::convert` does under the store lock.
+fn convert(env: &mut Env, input: &ConvertInput) -> Result<(Buckets, Converted), String> {
+    let at = env.at();
+    let planned = plan::plan_convert(&env.board, input)?;
+    let buckets = planned.buckets(&env.board);
+    let converted = plan::apply_convert(&mut env.board, &planned, input, &context(), &at);
+    Ok((buckets, converted))
+}
+
+fn step_of(converted: &Converted) -> &MilestoneView {
+    match &converted.entity {
+        EntityView::Milestone(view) => view,
+        other => panic!("a milestone was expected, not {other:?}"),
+    }
+}
+
+/// Six tickets, the first five labelled `retry`: in no project, in the project,
+/// in another milestone of it, in another project's milestone, deleted.
+fn labelled_board() -> Env {
+    let mut env = Env::new();
+    env.milestone("Webhooks v2", "Signed payloads");
+    env.milestone("Search v2", "Index");
+    env.ticket("Loose", "todo", None, &[]);
+    env.ticket("Ours", "done", Some("Webhooks v2"), &[]);
+    env.ticket("Two steps", "in_progress", None, &["Signed payloads"]);
+    env.ticket("Theirs", "todo", None, &["Index"]);
+    env.ticket("Gone", "todo", Some("Webhooks v2"), &[]);
+    env.ticket("Not labelled", "todo", Some("Webhooks v2"), &[]);
+    for key in ["KAN-1", "KAN-2", "KAN-3", "KAN-4", "KAN-5"] {
+        env.update(
+            key,
+            UpdatePatch {
+                add_labels: Some(strs(&["Retry"])),
+                ..UpdatePatch::default()
+            },
+        )
+        .unwrap();
+    }
+    let at = env.at();
+    delete_ticket(&mut env.board, "KAN-5", "user", &at).unwrap();
+    env
+}
+
+#[test]
+fn a_label_becomes_a_milestone_of_a_project() {
+    let mut env = labelled_board();
+    let input = ConvertInput {
+        description: Some(" three tries ".into()),
+        target_at: Some("2026-12-18".into()),
+        remove_label: true,
+        ..into_milestone("retry", Some(" Retry policy "), Some("webhooks v2"))
+    };
+    let (buckets, converted) = convert(&mut env, &input).unwrap();
+    assert_eq!(buckets.added, strs(&["KAN-1", "KAN-2", "KAN-3"]));
+    assert_eq!(buckets.in_other, strs(&["KAN-4"]), "in another project");
+    assert_eq!(buckets.deleted, strs(&["KAN-5"]));
+    assert!(buckets.already_here.is_empty());
+    assert!(converted.created);
+    assert_eq!(converted.changed.len(), 3);
+
+    let step = step_of(&converted);
+    assert_eq!(step.milestone.name, "Retry policy");
+    assert_eq!(step.milestone.description, "three tries");
+    assert_eq!(step.milestone.target_at.as_deref(), Some("2026-12-18"));
+    assert_eq!(step.milestone.source_label.as_deref(), Some("retry"));
+    assert_eq!(step.milestone.order, 2, "after the ones there are");
+    assert_eq!((step.counts.done, step.counts.total), (1, 3));
+
+    // In both, and in the milestone's project.
+    assert_eq!(env.of("KAN-1"), ["Retry policy"]);
+    assert_eq!(env.of("KAN-3"), ["Signed payloads", "Retry policy"]);
+    assert_eq!(
+        env.last("KAN-1"),
+        [
+            "project ->Webhooks v2",
+            "milestone ->Retry policy",
+            "labels ->-"
+        ]
+    );
+    assert_eq!(env.of("KAN-4"), ["Index"], "kept where it was");
+    assert_eq!(env.get("KAN-4").labels, ["Retry"]);
+    assert!(env.get("KAN-5").milestone_ids.is_empty());
+    assert!(env.of("KAN-6").is_empty(), "not labelled");
+}
+
+#[test]
+fn a_label_goes_into_an_existing_milestone_once() {
+    let mut env = labelled_board();
+    let input = ConvertInput {
+        replace: true,
+        ..into_milestone("retry", Some("signed PAYLOADS"), Some("Webhooks v2"))
+    };
+    let (buckets, converted) = convert(&mut env, &input).unwrap();
+    assert!(!converted.created);
+    assert_eq!(buckets.already_here, strs(&["KAN-3"]));
+    assert_eq!(buckets.in_other, strs(&["KAN-4"]));
+    assert_eq!(converted.changed.len(), 3);
+    assert_eq!(step_of(&converted).milestone.source_label, None);
+    // The one of another project changes project, and leaves its milestones.
+    assert_eq!(env.of("KAN-4"), ["Signed payloads"]);
+    assert_eq!(
+        env.last("KAN-4"),
+        [
+            "project Search v2>Webhooks v2",
+            "milestone Index>-",
+            "milestone ->Signed payloads"
+        ]
+    );
+
+    let (buckets, again) = convert(&mut env, &input).unwrap();
+    assert!(buckets.added.is_empty() && buckets.in_other.is_empty());
+    assert!(again.changed.is_empty(), "the second time adds nothing");
+
+    // By its id, no project is needed; by its name neither, when one has it.
+    for reference in [step_of(&again).milestone.id.as_str(), "Signed payloads"] {
+        let input = ConvertInput {
+            id: Some(reference.into()),
+            ..into_milestone("retry", None, None)
+        };
+        let planned = plan::plan_convert(&env.board, &input).unwrap();
+        assert_eq!(planned.buckets(&env.board).already_here.len(), 4);
+    }
+}
+
+#[test]
+fn a_label_is_refused_a_milestone_it_cannot_have() {
+    let mut env = labelled_board();
+    let at = env.at();
+    plan::set_project_archived(&mut env.board, "Search v2", true, &context(), &at).unwrap();
+    let index = milestones::named(&env.board, "Index", None)
+        .unwrap()
+        .id
+        .clone();
+    for (input, expected) in [
+        (into_milestone("retry", None, None), "pass id"),
+        (
+            into_milestone("retry", Some("Retry policy"), None),
+            "a milestone is a step of a project: pass the project (id or name) Retry policy is in",
+        ),
+        (
+            into_milestone("retry", Some("Retry policy"), Some("Docs")),
+            "project not found: Docs",
+        ),
+        (
+            into_milestone("retry", Some("Crawler"), Some("Search v2")),
+            "project Search v2 is archived",
+        ),
+        (
+            into_milestone("retry", Some("Index"), Some("Search v2")),
+            "project Search v2 is archived",
+        ),
+        (
+            into_milestone("retry", Some(&index), Some("Webhooks v2")),
+            "is the id of another milestone",
+        ),
+        (
+            ConvertInput {
+                id: Some("Index".into()),
+                ..into_milestone("retry", None, Some("Webhooks v2"))
+            },
+            OTHER_PROJECT,
+        ),
+        (
+            ConvertInput {
+                target_at: Some("Friday".into()),
+                ..into_milestone("retry", Some("Retry policy"), Some("Webhooks v2"))
+            },
+            "YYYY-MM-DD",
+        ),
+    ] {
+        let before = env.board.clone();
+        let error = convert(&mut env, &input).unwrap_err();
+        assert!(error.contains(expected), "{expected}: {error}");
+        assert_eq!(env.board.milestones, before.milestones);
+        assert_eq!(env.board.tickets, before.tickets);
+    }
 }
 
 #[test]

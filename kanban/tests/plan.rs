@@ -284,6 +284,7 @@ fn convert_input(label: &str, into: ConvertInto, name: Option<&str>) -> ConvertI
         into,
         id: None,
         name: name.map(String::from),
+        project: None,
         description: None,
         target_at: None,
         replace: false,
@@ -307,14 +308,14 @@ fn convert(
 fn release_of(entity: &EntityView) -> &plan::ReleaseView {
     match entity {
         EntityView::Release(view) => view,
-        EntityView::Project(_) => panic!("a release was expected"),
+        _ => panic!("a release was expected"),
     }
 }
 
 fn project_of(entity: &EntityView) -> &plan::ProjectView {
     match entity {
         EntityView::Project(view) => view,
-        EntityView::Release(_) => panic!("a project was expected"),
+        _ => panic!("a project was expected"),
     }
 }
 
@@ -3287,6 +3288,7 @@ fn the_catalog_registers_the_planning_functions_with_typed_inputs() {
     for field in [
         "id",
         "name",
+        "project",
         "description",
         "target_at",
         "replace",

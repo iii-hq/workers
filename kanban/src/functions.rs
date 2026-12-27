@@ -530,24 +530,27 @@ pub struct ReleaseShipInput {
 pub struct LabelConvertInput {
     /// The label to convert; matched ASCII case-insensitively.
     pub label: String,
-    /// Convert into a project or a release.
+    /// Convert into a project, a release or a milestone of a project.
     pub into: ConvertInto,
-    /// An existing project or release (id or name) to add the tickets to.
+    /// An existing project, release or milestone (id or name) to add the tickets to.
     #[serde(default)]
     pub id: Option<String>,
-    /// Without `id`: the name of the project or release to create, or to reuse when one has this name.
+    /// Without `id`: the name of the one to create, or to reuse when one has this name.
     #[serde(default)]
     pub name: Option<String>,
-    /// Description of a project or release created by this call.
+    /// Milestones: the project (id or name) it is a step of. Required with `name`.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Description of what this call creates.
     #[serde(default)]
     pub description: Option<String>,
-    /// Target date `YYYY-MM-DD` of a release created by this call.
+    /// Target date `YYYY-MM-DD` of a release or milestone created by this call.
     #[serde(default)]
     pub target_at: Option<String>,
-    /// Also move tickets that are in another project or release. Default false: they are kept where they are.
+    /// Also move tickets that are in another project or release; for a milestone, the ones in another project. Default false: they are kept where they are.
     #[serde(default)]
     pub replace: bool,
-    /// Remove the label from the tickets that end up in the project or release. Default false.
+    /// Remove the label from the tickets that end up in it. Default false.
     #[serde(default)]
     pub remove_label: bool,
     /// Releases: mark the release released when every live ticket in it is done, dated at the last of them.
@@ -709,7 +712,7 @@ pub struct Deleted {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ConvertResult {
-    /// The project or release after the conversion; with `dry_run`, the existing one or null.
+    /// The project, release or milestone after the conversion; with `dry_run`, the existing one or null.
     pub entity: Option<EntityView>,
     pub created: bool,
     /// Ticket keys per outcome, from where the tickets were before the call.
@@ -1825,6 +1828,7 @@ async fn label_convert(ctx: Arc<Ctx>, input: LabelConvertInput) -> Result<Conver
         into: input.into,
         id: input.id,
         name: input.name,
+        project: input.project,
         description: input.description,
         target_at: input.target_at,
         replace: input.replace,
@@ -2206,7 +2210,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::label::convert",
-        "Turn a label into a project or a release: create one (or reuse the one with that name, or pass an existing id) and file every ticket carrying the label under it. Reports which tickets were added, already there, in another project/release (kept unless replace) or deleted (skipped). Running it twice adds nothing; dry_run changes nothing.",
+        "Turn a label into a project, a release or a milestone: create one (or reuse the one with that name, or pass an existing id) and file every ticket carrying the label under it. A milestone needs its project; a ticket without a project gets it, and one already in another milestone of it is in both. Reports which tickets were added, already there, in another project/release (kept unless replace) or deleted (skipped). Running it twice adds nothing; dry_run changes nothing.",
         label_convert,
     );
     register_with(

@@ -457,7 +457,7 @@ pub fn view(milestone: &Milestone, tickets: &[&Ticket], stages: &Stages) -> Mile
     }
 }
 
-fn view_of(board: &Board, id: &str, context: &BoardContext) -> MilestoneView {
+pub(crate) fn view_of(board: &Board, id: &str, context: &BoardContext) -> MilestoneView {
     view(
         &board.milestones[id],
         members(board).get(id).map_or(&[], Vec::as_slice),
@@ -500,7 +500,7 @@ pub struct MilestoneFields {
     pub start_at: Option<Option<String>>,
 }
 
-fn clean_name(
+pub(crate) fn clean_name(
     board: &Board,
     project_id: &str,
     raw: &str,
