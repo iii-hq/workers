@@ -92,6 +92,8 @@ export interface TerminalWorkspaceProps {
 
 export interface TerminalWorkspaceHandle {
   closeDisconnected(): Promise<void>
+  /** Gives the keyboard to the pane used last. */
+  focus(): void
 }
 
 /**
@@ -671,7 +673,19 @@ export const TerminalWorkspace = forwardRef<
     }
   }, [closePanes, removePane, state.panes])
 
-  useImperativeHandle(ref, () => ({ closeDisconnected }), [closeDisconnected])
+  const focusedPaneIdRef = useRef(state.focusedPaneId)
+  focusedPaneIdRef.current = state.focusedPaneId
+  useImperativeHandle(
+    ref,
+    () => ({
+      closeDisconnected,
+      focus: () => {
+        const paneId = focusedPaneIdRef.current
+        if (paneId) sessionsRef.current.get(paneId)?.focus()
+      },
+    }),
+    [closeDisconnected],
+  )
 
   const context = useMemo<PaneContext>(
     () => ({
@@ -702,8 +716,6 @@ export const TerminalWorkspace = forwardRef<
 
   // Mounting a terminal used to focus it. Panes now stay mounted while the
   // panel is hidden, so showing it hands the keyboard to the focused pane.
-  const focusedPaneIdRef = useRef(state.focusedPaneId)
-  focusedPaneIdRef.current = state.focusedPaneId
   const shownBefore = useRef(false)
   useEffect(() => {
     if (hidden) return

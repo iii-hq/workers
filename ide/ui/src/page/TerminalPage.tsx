@@ -11,7 +11,7 @@ import { SquareTerminal } from '@iii-workers/icons'
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { workspaceValidate } from './coder'
 import { paneStateKey } from './pane-scope'
-import { TerminalWorkspace } from './TerminalWorkspace'
+import { TerminalWorkspace, type TerminalWorkspaceHandle } from './TerminalWorkspace'
 import { TERMINAL_KEYS } from './terminal-keys'
 import {
   loadTerminalLayout,
@@ -21,6 +21,7 @@ import {
 } from './terminal-layout'
 import type { TerminalOutputRouter } from './terminal-output-router'
 import type { TerminalConnectionCoordinator } from './terminal-session-state'
+import { mayTakeFocus } from './terminal-view'
 import { useChatTerminals } from './use-chat-terminals'
 
 /** Below this, side-by-side splits stack, as on a narrow IDE page. */
@@ -165,6 +166,7 @@ function Terminals({
   const coordinators = useRef(new Map<string, TerminalConnectionCoordinator>()).current
   const [frame, setFrame] = useState<HTMLDivElement | null>(null)
   const [narrow, setNarrow] = useState(false)
+  const workspaceRef = useRef<TerminalWorkspaceHandle>(null)
   useEffect(() => {
     if (!frame) return
     const observer = new ResizeObserver(([entry]) => {
@@ -176,8 +178,19 @@ function Terminals({
   }, [frame])
 
   return (
-    <div ref={setFrame} className="shui-terminal-page">
+    <div
+      ref={setFrame}
+      className="shui-terminal-page"
+      // The console hands the keyboard to the page it opens; it goes on to the
+      // terminal, unless the page only came back with a reload.
+      data-autofocus=""
+      tabIndex={-1}
+      onFocus={(event) => {
+        if (event.target === event.currentTarget && mayTakeFocus(event.currentTarget)) workspaceRef.current?.focus()
+      }}
+    >
       <TerminalWorkspace
+        ref={workspaceRef}
         state={state}
         dispatch={dispatch}
         root={root}

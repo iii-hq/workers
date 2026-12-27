@@ -3956,7 +3956,7 @@
     border-top: 0;
   }
   /* The terminal page: the chat's terminals without the IDE around them. */
-  .shui-terminal-page { flex: 1; display: flex; min-width: 0; min-height: 0; }
+  .shui-terminal-page { flex: 1; display: flex; min-width: 0; min-height: 0; outline: none; }
   .shui-terminal-folder {
     flex: 1;
     display: flex;
