@@ -50,6 +50,13 @@
 
 ### Fixed
 
+- **A finished answer is kept while the session store is away.** The last write of
+  an answer was tried once. When `session-manager` was restarting or slow at that
+  moment, the step ran again: the model answered a second time, billed again, and
+  the first answer was overwritten. When its storage failed, the turn ended as
+  failed. The write is tried again for about a minute now. It and the write of a
+  function's result are also tried again when the store went away during the call.
+
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
