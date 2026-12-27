@@ -21,6 +21,7 @@
  * layout, and the next window used shows it.
  */
 
+import { errorCode } from '@iii-dev/console-ui/format'
 import { withOwnIds } from '@/lib/layout-ids'
 import {
   newTabId,
@@ -28,7 +29,10 @@ import {
   parseWorkspaceTabs,
   type WorkspaceTab,
 } from '@/lib/workspace-tabs'
-import type { WorkspaceLayoutValue } from './workspace-layout'
+import {
+  WORKSPACE_CONFLICT,
+  type WorkspaceLayoutValue,
+} from './workspace-layout'
 
 const STORAGE_KEY = 'iii-workspace-window'
 
@@ -153,8 +157,10 @@ export function withWaitingOpen(
 
 export class WindowLayout {
   private readonly page = newTabId()
-  private own: WorkspaceLayoutValue | null = firstLayout(this.page)
-  private kept: WorkspaceLayoutValue | null = this.own
+  /** This window's layout without the changes still queued in the writer. */
+  private settled: WorkspaceLayoutValue | null = firstLayout(this.page)
+  /** The same with them: what is on screen, and what a reload brings back. */
+  private shown: WorkspaceLayoutValue | null = this.settled
   /** The stored layout is this window's: what changes there is meant for it. */
   private named = false
   /** The ADE worker keeps no layout, so there is nothing to be named in. */
@@ -175,31 +181,25 @@ export class WindowLayout {
 
   /** Say whether this window is gone, and its ids are free with it. */
   mark(left: boolean): void {
-    if (!this.own) return
-    const kept = { layout: this.own, page: this.page, left }
+    if (!this.shown) return
+    const kept = { layout: this.shown, page: this.page, left }
     save('sessionStorage', kept)
     // The device's copy is another window's once that one is used.
     if (load('localStorage')?.page === this.page) save('localStorage', kept)
   }
 
-  /** This window was used last on this device: the next one starts from it. */
-  private saveForNextWindow(): void {
-    if (this.own)
-      save('localStorage', { layout: this.own, page: this.page })
-  }
-
   /** This window's layout as far as it is known without asking anybody. */
   initial(): WorkspaceLayoutValue | undefined {
-    return this.own ?? undefined
+    return this.shown ?? undefined
   }
 
   /** Keep what the window shows now, for a reload and for the next window. */
   keep(value: WorkspaceLayoutValue): void {
-    if (value === this.kept) return
-    this.kept = value
-    this.own = value
-    save('sessionStorage', { layout: value, page: this.page })
-    this.saveForNextWindow()
+    if (value === this.shown) return
+    this.shown = value
+    const kept = { layout: value, page: this.page }
+    save('sessionStorage', kept)
+    save('localStorage', kept)
   }
 
   /** Whether the stored layout is this window's. */
@@ -224,59 +224,75 @@ export class WindowLayout {
 
   /** What the window shows. Only the named one has to ask the ADE worker. */
   async read(): Promise<WorkspaceLayoutValue | null> {
-    if (this.own && !this.named) return this.own
+    if (this.settled && !this.named) return this.settled
     const stored = await this.options.readStored()
-    if (!stored) return this.own
-    if (!this.own) return this.copyOf(stored)
+    if (!stored) return this.settled
+    if (!this.settled) return this.copyOf(stored)
     if (stored.windowId !== (await this.options.windowId())) {
       this.setNamed(false)
-      return this.own
+      return this.settled
     }
-    return contentOf(stored)
+    this.settled = contentOf(stored)
+    return this.settled
   }
 
   /** The stored layout for a window that has none yet. */
   private copyOf(stored: WorkspaceLayoutValue): WorkspaceLayoutValue {
-    this.own =
+    this.settled =
       stored.windowId === undefined
         ? contentOf(stored)
         : withOwnIds(contentOf(stored))
-    return this.own
+    return this.settled
   }
 
   /** The base of a change made in this window. */
   async readForWrite(): Promise<WorkspaceLayoutValue | null> {
-    const stored = await this.options.readStored()
+    let stored: WorkspaceLayoutValue | null
+    let windowId: string
+    try {
+      stored = await this.options.readStored()
+      windowId = await this.options.windowId()
+    } catch (error) {
+      // The engine is away. The change is this window's all the same.
+      // A copy: `settled` may be a base that was read from the store.
+      if (this.settled) return { ...this.settled }
+      throw error
+    }
     this.storeless = stored === null
-    if (!stored) return this.own
-    const mine =
-      this.named && stored.windowId === (await this.options.windowId())
-    const base = mine
-      ? contentOf(stored)
-      : { ...withWaitingOpen(this.own ?? this.copyOf(stored), stored) }
+    if (!stored) return this.settled && { ...this.settled }
+    const base =
+      this.named && stored.windowId === windowId
+        ? contentOf(stored)
+        : { ...withWaitingOpen(this.settled ?? this.copyOf(stored), stored) }
     this.readFrom.set(base, stored)
     return base
   }
 
-  /** Store a change computed from what `readForWrite` answered. */
+  /** Settle a change computed from what `readForWrite` answered, and store it. */
   async write(
     value: WorkspaceLayoutValue,
     base: WorkspaceLayoutValue,
   ): Promise<void> {
-    if (this.storeless) return
-    const windowId = await this.options.windowId()
-    try {
-      await this.options.writeStored(
-        { ...value, windowId },
-        this.readFrom.get(base) ?? {},
-      )
-    } catch (error) {
-      // The window keeps its change; its next one brings the store up to date.
+    const stored = this.readFrom.get(base)
+    if (!stored) {
+      // Nothing to store it in, or nobody there: the next change does it.
+      this.settled = value
       this.setNamed(false)
+      return
+    }
+    try {
+      const windowId = await this.options.windowId()
+      await this.options.writeStored({ ...value, windowId }, stored)
+    } catch (error) {
+      this.setNamed(false)
+      // Another write came first: the writer applies the change again.
+      if (errorCode(error) !== WORKSPACE_CONFLICT) this.settled = value
       throw error
     }
+    this.settled = value
     this.setNamed(true)
-    this.saveForNextWindow()
+    // This window was used last on this device: the next one starts from it.
+    save('localStorage', { layout: this.shown ?? value, page: this.page })
   }
 
   private setNamed(named: boolean): void {

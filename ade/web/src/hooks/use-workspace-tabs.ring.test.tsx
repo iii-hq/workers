@@ -183,4 +183,34 @@ describe('workspace layout ring', () => {
     expect(server.windowId).toBe('browser-1')
     expect(handlers.has(RING_FN)).toBe(true)
   })
+
+  it('applies a change once in a window that was not the one used last', async () => {
+    await mount()
+    await settle()
+    server = { ...home(['workers']), windowId: 'browser-2' }
+    await ring()
+    await settle()
+
+    await act(async () => api.addColumn('tab-home', 'right'))
+    await settle()
+    expect(api.tabs[0].screens).toEqual(['chat', null])
+    expect(server).toMatchObject({
+      windowId: 'browser-1',
+      tabs: [{ id: 'tab-home', screens: ['chat', null] }],
+    })
+  })
+
+  it('draws its own layout at once after a reload, before the engine answers', async () => {
+    await mount()
+    await settle()
+    await act(async () => api.renameTab('tab-home', 'Mine'))
+    await settle()
+    vi.mocked(fetchWorkspaceLayout).mockReturnValue(new Promise(() => {}))
+    await act(async () => root.unmount())
+    window.dispatchEvent(new Event('pagehide'))
+    root = createRoot(host)
+    await mount()
+    expect(api.layoutSource).toBe('server')
+    expect(api.tabs[0]).toMatchObject({ id: 'tab-home', name: 'Mine' })
+  })
 })

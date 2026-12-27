@@ -20,6 +20,7 @@ type Session = ReturnType<typeof memoryStorage>
 let stored: WorkspaceLayoutValue | null
 let reads = 0
 let writes = 0
+let away = false
 
 const conflict = () =>
   Object.assign(new Error('moved'), { code: 'WORKSPACE_CONFLICT' })
@@ -36,6 +37,7 @@ class Window {
       windowId: async () => id,
       readStored: async () => {
         reads += 1
+        if (away) throw new Error('no engine')
         return structuredClone(stored)
       },
       writeStored: async (value, base) => {
@@ -108,6 +110,7 @@ beforeEach(() => {
   }
   reads = 0
   writes = 0
+  away = false
 })
 afterEach(() => vi.unstubAllGlobals())
 
@@ -248,19 +251,17 @@ describe('what a function opens', () => {
 })
 
 describe('without the ADE worker', () => {
-  it('keeps a change whose write failed, and stores it with the next one', async () => {
+  it('keeps a change made while the engine is away, and stores it later', async () => {
     const a = new Window('a')
     await a.show()
     await a.change()
-    const good = stored
-    const base = (await a.layout.readForWrite()) ?? {}
-    const next = withTab('offline', ['workers'])(base)
-    a.layout.keep(next)
-    stored = { ...good, revision: 99 }
-    await expect(a.layout.write(next, base)).rejects.toThrow('moved')
+    away = true
+    await a.change(withTab('offline', ['workers']))
     expect(screens(await a.show())).toEqual([['chat', 'traces'], ['workers']])
+    expect(screens(stored ?? {})).toEqual([['chat', 'traces']])
+    away = false
     await a.change()
-    expect(screens(stored)).toEqual([['chat', 'traces'], ['workers']])
+    expect(screens(stored ?? {})).toEqual([['chat', 'traces'], ['workers']])
   })
 
   it('works on alone when an older one keeps no layout', async () => {
