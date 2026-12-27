@@ -207,8 +207,10 @@ pub const BUILTINS: &[Builtin] = &[
     row("antigravity", "Antigravity", "agy", &["acp"]),
     row("omp", "omp", "omp", &["acp"]),
     row("opencode", "OpenCode", "opencode", &["acp"]),
+    row("amp", "Amp", "amp-acp", &[]),
     row("auggie", "Auggie CLI", "auggie", &["--acp"]),
     row("autohand", "Autohand Code", "autohand", &["--acp"]),
+    shared("bob", "Bob", "bob", &["acp"]),
     row("cline", "Cline", "cline", &["--acp"]),
     row("codebuddy", "Codebuddy Code", "codebuddy", &["--acp"]),
     Builtin {
@@ -228,9 +230,11 @@ pub const BUILTINS: &[Builtin] = &[
         ..row("codex", "Codex", "codex-acp", &[])
     },
     row("copilot", "GitHub Copilot", "copilot", &["--acp"]),
+    shared("cortex", "Cortex Code", "cortex", &["acp", "serve"]),
     row("corust", "Corust Agent", "corust-agent-acp", &[]),
     row("crow", "crow-cli", "crow-cli", &["acp"]),
     row("cursor", "Cursor", "cursor-agent", &["acp"]),
+    row("deepagents", "DeepAgents", "deepagents-acp", &[]),
     row("devin", "Devin", "devin", &["acp"]),
     row("dimcode", "DimCode", "dimcode", &["acp"]),
     row("dirac", "Dirac", "dirac", &["--acp"]),
@@ -240,6 +244,8 @@ pub const BUILTINS: &[Builtin] = &[
         "droid",
         &["exec", "--output-format", "acp-daemon"],
     ),
+    shared("duo", "GitLab Duo", "duo", &["acp"]),
+    row("fast-agent", "fast-agent", "fast-agent-acp", &["-x"]),
     row("gemini", "Gemini CLI", "gemini", &["--acp"]),
     row("glm-acp", "GLM ACP Agent", "glm-acp-agent", &[]),
     row("goose", "goose", "goose", &["acp"]),
@@ -251,10 +257,12 @@ pub const BUILTINS: &[Builtin] = &[
     row("kimi", "Kimi Code", "kimi", &["acp"]),
     row("kiro", "Kiro CLI", "kiro-cli", &["acp"]),
     row("minimax", "MiniMax Code", "code-acp", &["acp"]),
+    row("minion-code", "Minion Code", "minion-code", &["acp"]),
     Builtin {
         env: &[("MUSE_EXPERIMENTAL_ACP", "on")],
         ..shared("muse", "Muse Code", "muse", &["acp"])
     },
+    shared("nova", "Nova", "nova", &["acp"]),
     Builtin {
         fallback: Some(Fallback {
             needs: "pi",
@@ -266,6 +274,7 @@ pub const BUILTINS: &[Builtin] = &[
         }),
         ..row("pi", "pi", "pi-acp", &[])
     },
+    shared("poolside", "Poolside", "pool", &["acp"]),
     row("qoder", "Qoder CLI", "qodercli", &["--acp"]),
     row(
         "qwen",
@@ -273,8 +282,13 @@ pub const BUILTINS: &[Builtin] = &[
         "qwen",
         &["--acp", "--experimental-skills"],
     ),
+    row("sigit", "siGit Code", "sigit", &[]),
     row("stakpak", "Stakpak", "stakpak", &["acp"]),
     row("vibe", "Mistral Vibe", "vibe-acp", &[]),
+    Builtin {
+        env: &[("VT_ACP_ENABLED", "1"), ("VT_ACP_ZED_ENABLED", "1")],
+        ..row("vtcode", "VT Code", "vtcode", &["acp"])
+    },
 ];
 
 const fn row(
@@ -713,7 +727,7 @@ mod tests {
 
     #[test]
     fn the_table_is_the_designs() {
-        assert_eq!(BUILTINS.len(), 33);
+        assert_eq!(BUILTINS.len(), 44);
         let spot = [
             ("antigravity", "Antigravity", "agy", &["acp"][..]),
             ("codex", "Codex", "codex-acp", &[][..]),
@@ -752,10 +766,10 @@ mod tests {
                 }
             );
         }
-        // A name a person may have another program under.
+        // Names a person may have another program under.
         let shared = BUILTINS.iter().filter(|r| r.shared_name);
         let shared: Vec<_> = shared.map(|r| r.key).collect();
-        assert_eq!(shared, ["muse"]);
+        assert_eq!(shared, ["bob", "cortex", "duo", "muse", "nova", "poolside"]);
         // Only Codex's accounts are held by a worker (harness-hub W8).
         let on_accounts: Vec<_> = BUILTINS
             .iter()
@@ -806,7 +820,7 @@ mod tests {
         assert!(CODEX_III_CLI_ENV[0].1.contains(r#""III_URL":"{III_URL}""#));
         assert_eq!(with_env[0].key, "codex");
         assert_eq!(BUILTINS[0].key, "antigravity");
-        assert_eq!(BUILTINS[32].key, "vibe");
+        assert_eq!(BUILTINS[43].key, "vtcode");
         // Claude Code is the `claude-code` Chat harness of provider-claude-code, not a built-in.
         assert!(BUILTINS.iter().all(|r| r.key != "claude"));
     }

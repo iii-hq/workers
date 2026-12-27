@@ -124,7 +124,7 @@ To avoid the download, install the adapter, turn the `codex` built-in off with `
 - **Turn one off** with `"agents": {"<key>": {"disabled": true}}` (a disabled entry needs no `command`); all of them with `"auto_detect": false`. A turn that is running on a built-in you turn off this way, or hide with your own entry, ends at once with a reason.
 - **Your own entry wins.** An entry with a built-in's key replaces it and keeps its harness id and its conversations. If that entry fails a check (such as `"args": "acp"`), it is skipped and still hides the built-in, so `acp-<key>` goes away; `acp-client::agents::list` says why. An entry under another key that runs the same command (by name, by path, or another name for the same file) hides the built-in, enabled or not; the built-in's conversations then say it is not available when sent to, until it comes back. An entry that runs the Codex adapter another way hides the `codex` built-in in the same way: its `args` name the adapter's package, `@agentclientprotocol/codex-acp` or the earlier `@zed-industries/codex-acp` (with or without a version, after an `=` such as `--package=`, as an `npm:` alias, or as a folder in a path), whatever its command (`npx`, `bunx`, `node`, …); its file lies in the adapter's package folder; or its `env` sets `CODEX_PATH`. For Codex through `npx`, the command that counts is `codex-acp`, not `npx`: another `npx` entry does not hide it. Any other wrapper script that runs the adapter is not recognized: give it the key `codex`, or Codex gets a second harness, which downloads the adapter at its first start when only `codex` and `npx` are installed.
 - **A CLI installed or removed later** is seen within 5 minutes. One removed while it runs goes once its process has stopped (no running turn and no running process); its conversations say it is not available until it is installed again.
-- **A program that only shares a command's name** (another `goose`, `copilot` or `kilo`) is started for its probe, fails it, and shows as `soon` with a `detail` that says how to turn it off. For `muse`, a name other programs have as well, nothing shows until the program has answered as an ACP agent once; `acp-client::agents::probe` with its key says why it doesn't. The 5-minute recheck does not start a built-in that failed its probe again until its file changes (an update or a reinstall; for Codex through `npx`, the file of `codex`); a worker restart, or the built-in coming back after it was turned off or hidden, probes it again.
+- **A program that only shares a command's name** (another `goose`, `copilot` or `kilo`) is started for its probe, fails it, and shows as `soon` with a `detail` that says how to turn it off. For `bob`, `cortex`, `duo`, `muse`, `nova` and `poolside`, whose command's name other programs have as well, nothing shows until the program has answered as an ACP agent once; `acp-client::agents::probe` with the key says why one doesn't. The 5-minute recheck does not start a built-in that failed its probe again until its file changes (an update or a reinstall; for Codex through `npx`, the file of `codex`); a worker restart, or the built-in coming back after it was turned off or hidden, probes it again.
 
 The agent CLIs the worker knows:
 
@@ -133,19 +133,25 @@ The agent CLIs the worker knows:
 | `antigravity` | Antigravity | `agy acp` | Verified live |
 | `omp` | omp | `omp acp` | Verified live |
 | `opencode` | OpenCode | `opencode acp` | Verified live |
+| `amp` | Amp | `amp-acp` | ACP registry |
 | `auggie` | Auggie CLI | `auggie --acp` | ACP registry |
 | `autohand` | Autohand Code | `autohand --acp` | ACP registry |
+| `bob` | Bob | `bob acp` | ACP registry |
 | `cline` | Cline | `cline --acp` | ACP registry |
 | `codebuddy` | Codebuddy Code | `codebuddy --acp` | ACP registry |
 | `codex` | Codex | `codex-acp`, else `npx --prefix=<prefix> -y @agentclientprotocol/codex-acp@2.13.0` when `codex` and `npx` are found | ACP registry |
 | `copilot` | GitHub Copilot | `copilot --acp` | ACP registry |
+| `cortex` | Cortex Code | `cortex acp serve` | ACP registry |
 | `corust` | Corust Agent | `corust-agent-acp` | ACP registry |
 | `crow` | crow-cli | `crow-cli acp` | ACP registry |
 | `cursor` | Cursor | `cursor-agent acp` | ACP registry |
+| `deepagents` | DeepAgents | `deepagents-acp` | ACP registry |
 | `devin` | Devin | `devin acp` | ACP registry |
 | `dimcode` | DimCode | `dimcode acp` | ACP registry |
 | `dirac` | Dirac | `dirac --acp` | ACP registry |
 | `droid` | Factory Droid | `droid exec --output-format acp-daemon` | ACP registry |
+| `duo` | GitLab Duo | `duo acp` | ACP registry |
+| `fast-agent` | fast-agent | `fast-agent-acp -x` | ACP registry |
 | `gemini` | Gemini CLI | `gemini --acp` | ACP registry |
 | `glm-acp` | GLM ACP Agent | `glm-acp-agent` | ACP registry |
 | `goose` | goose | `goose acp` | ACP registry |
@@ -157,12 +163,17 @@ The agent CLIs the worker knows:
 | `kimi` | Kimi Code | `kimi acp` | ACP registry |
 | `kiro` | Kiro CLI | `kiro-cli acp` | ACP registry |
 | `minimax` | MiniMax Code | `code-acp acp` | ACP registry |
+| `minion-code` | Minion Code | `minion-code acp` | ACP registry |
 | `muse` | Muse Code | `MUSE_EXPERIMENTAL_ACP=on muse acp` | ACP registry |
+| `nova` | Nova | `nova acp` | ACP registry |
 | `pi` | pi | `pi-acp`, else `npx --prefix=<prefix> -y pi-acp@0.0.36` when `pi` and `npx` are found | ACP registry |
+| `poolside` | Poolside | `pool acp` | ACP registry |
 | `qoder` | Qoder CLI | `qodercli --acp` | ACP registry |
 | `qwen` | Qwen Code | `qwen --acp --experimental-skills` | ACP registry |
+| `sigit` | siGit Code | `sigit` | ACP registry |
 | `stakpak` | Stakpak | `stakpak acp` | ACP registry |
 | `vibe` | Mistral Vibe | `vibe-acp` | ACP registry |
+| `vtcode` | VT Code | `VT_ACP_ENABLED=1 VT_ACP_ZED_ENABLED=1 vtcode acp` | ACP registry |
 
 The `pi` built-in also needs the `pi` CLI on the agent PATH, and pi runs its tools without asking: see [pi](#pi). A signed-out `omp` still shows as `ready`, and omp asks before only some of what it does: see [omp](#omp). Muse Code calls its own ACP mode experimental: sign in with `muse login` in a terminal first.
 
