@@ -12,14 +12,15 @@
 //! sub-agent ([`hold_at_end`]). In a session another harness runs, that goes for all
 //! that waits ([`hold_all`]).
 //!
-//! At a usage limit the whole queue waits along with its session
-//! ([`crate::limit_wait`]) and goes on with it.
-//!
 //! Words said aloud that can be given back are, and never held: a "yes, go ahead" was
 //! about that moment, and must not go out with what the person writes later.
 //!
+//! At a usage limit the whole queue waits along with its session
+//! ([`crate::limit_wait`]) and goes on with it.
+//!
 //! Two things release the others: [`resume`] (`harness::resume_queued`, a client's
-//! Resume button; `harness::send_queued` does it for one), and the person's next message. An agent's message, a
+//! Resume button; `harness::send_queued` does it for one), and the person's next
+//! message. An agent's message, a
 //! notification or the answer to a card leaves them held, also an answer that a
 //! client sends as a message (one `Header: answer` line per question).
 //!
@@ -396,8 +397,8 @@ pub(crate) fn left_behind(held_for: Option<HeldFor>) -> Option<HeldFor> {
     held_for.filter(|by| !matches!(by, HeldFor::Unconfirmed | HeldFor::Edit))
 }
 
-/// The one place that holds messages. Answers those it held; words said aloud are given
-/// back instead.
+/// The one place that holds messages. Answers those it held; words said aloud
+/// are given back instead.
 pub(crate) async fn hold(
     deps: &Deps,
     rows: Vec<QueuedMessage>,
