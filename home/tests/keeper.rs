@@ -296,6 +296,26 @@ async fn the_board_is_told_in_the_place_of_a_last_change_that_is_gone() {
     assert!(two.wire.told().is_empty());
 }
 
+/// And devices hear of it then, not with the next change.
+#[tokio::test]
+async fn the_board_is_told_in_the_place_of_a_last_change_that_is_never_read() {
+    let store = Arc::new(Store::default());
+    let (one, two) = (Worker::on(&store), Worker::on(&store));
+    one.apply(today(), "").await.unwrap();
+    two.keeper.refresh().await.unwrap();
+    two.wire.told();
+    let last = one.apply(add("tmux"), "").await.unwrap().rev;
+    store.hides(Some("home_changes_01/001"));
+    tokio::time::pause();
+    two.keeper.refresh().await.unwrap_err();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    two.keeper.refresh().await.unwrap();
+    let told = two.wire.changes();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].rev, last);
+    assert_eq!(told[0].views, two.board().await.views);
+}
+
 #[tokio::test]
 async fn a_write_nobody_heard_of_can_be_undone() {
     let store = Arc::new(Store::default());
@@ -740,6 +760,41 @@ async fn what_follows_a_board_made_again_is_the_newest_there_is() {
     let after = Worker::on(&store);
     assert_eq!(after.shows().await, there);
     assert!(after.board().await.rev > done.rev);
+}
+
+/// Nor does it write over one that the broken board does not name.
+#[tokio::test]
+async fn what_follows_a_board_made_again_goes_past_changes_it_did_not_name() {
+    let (store, one, mut old) = stored_home().await;
+    let behind = Worker::on(&store);
+    behind.board().await;
+    one.apply(add("folders"), "").await.unwrap();
+    one.apply(add("agents"), "").await.unwrap();
+    old["board"]["views"][0]["items"] = json!(3);
+    store.put("home_board/board", old);
+    behind.keeper.refresh().await.unwrap();
+    behind.apply(add("engine"), "").await.unwrap();
+    let there = behind.shows().await;
+    store.put("home_board/board", json!("Home"));
+    assert_eq!(Worker::on(&store).shows().await, there);
+}
+
+/// The clock may be behind, so the time is not enough.
+#[tokio::test]
+async fn a_board_made_again_is_above_every_change_there_is() {
+    let ahead = now_ms() + 1_000_000;
+    // One that is not the last, and one that the board does not name.
+    for (at, named) in [("01/001", 3), ("02/002", 1)] {
+        let (store, _, mut raw) = stored_home().await;
+        let at = format!("home_changes_{at}");
+        let mut change = store.records()[&at].clone();
+        change["changed"]["rev"] = json!(ahead);
+        store.put(&at, change);
+        raw["changes"].as_array_mut().unwrap().truncate(named);
+        raw["board"]["views"] = json!(null);
+        store.put("home_board/board", raw);
+        assert_eq!(Worker::on(&store).board().await.rev, ahead + 1, "{at}");
+    }
 }
 
 /// Making a board again leaves no record, so its revision is of the time.

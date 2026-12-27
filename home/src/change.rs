@@ -21,9 +21,16 @@ pub struct Changed {
     /// What the change was for, in the words of who made it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// What it did, as a sentence for the person, without a full stop: "Made
+    /// the view Release 2.4, 8 widgets".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub did: Option<String>,
     /// Whether it takes another change back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub undo: bool,
+    /// The `change_id` of the one it takes back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_of: Option<String>,
     /// What was done, normalised: `view` an id, ids filled in, the place `at`.
     pub ops: Vec<Value>,
     /// The views that changed, whole.
@@ -51,7 +58,9 @@ impl Changed {
                 harness: None,
             },
             note: None,
+            did: None,
             undo: false,
+            undo_of: None,
             ops: Vec::new(),
             views: board.views.clone(),
             removed: Vec::new(),
@@ -82,6 +91,10 @@ pub struct Answer {
 pub struct Done {
     /// What `home::undo` takes.
     pub id: String,
+    /// What it did, as a sentence for the person, without a full stop: "Made
+    /// Queue bigger".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub did: Option<String>,
     pub rev: u64,
     /// What was done, normalised: `view` an id, ids filled in, the place `at`.
     pub ops: Vec<Value>,
@@ -138,6 +151,7 @@ impl Record {
             rev,
             prev_rev,
             change_id,
+            did,
             ops,
             views,
             order,
@@ -148,6 +162,7 @@ impl Record {
             prev_rev,
             change: Done {
                 id: change_id,
+                did,
                 rev,
                 ops,
             },
@@ -166,6 +181,7 @@ impl Answer {
             prev_rev: board.rev,
             change: Done {
                 id,
+                did: None,
                 rev: board.rev,
                 ops: Vec::new(),
             },

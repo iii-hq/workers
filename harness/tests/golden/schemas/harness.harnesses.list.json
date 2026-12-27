@@ -71,6 +71,11 @@
             "description": "`harness::retry` re-runs the conversation's failed last turn: the worker is handed a turn with `retry: true` and no message, and continues the conversation on a newly resolved account.",
             "type": "boolean"
           },
+          "said": {
+            "default": false,
+            "description": "What was said aloud in the conversation and its agent has not read (home-views H63) reaches the agent beside the next message, as the turn's or the steer's `said`. Without it that is put at the head of the message itself.",
+            "type": "boolean"
+          },
           "side_chats": {
             "default": false,
             "description": "Its conversations have side chats (`harness::side-chat::open`). In another harness's a side chat is an iii session that consults the conversation (chat-harnesses H34): the harness answers `<id>::permissions::check` with what the conversation may do now, and its transcript is in session-manager. A client shows no side chat where it is not set.",
@@ -134,6 +139,13 @@
           "id": {
             "description": "What a session records as its `harness` (a worker name; `iii` for this worker's own loop).",
             "type": "string"
+          },
+          "limits_detail": {
+            "description": "Why a harness that can hold a conversation to its limits doesn't declare `limits` now, for the person: a rule of theirs in its agent lets it past them (chat-harnesses H56).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "mark": {
             "description": "The provider mark that stands for the harness, by provider id (`claude-code`, `openai-codex`): it runs that provider's agent. A client that carries the mark draws it in its brand colour.",
