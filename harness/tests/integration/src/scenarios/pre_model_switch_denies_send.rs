@@ -1,4 +1,4 @@
-//! INT-075 — a `harness::hook::on-pre-model-switch` observer that answers
+//! INT-077 — a `harness::hook::on-pre-model-switch` observer that answers
 //! `deny` refuses the send that names another model: the caller reads
 //! `model_switch_refused` with the hook's reason, and the conversation keeps
 //! its one turn. The hook is asked once, with both models.
@@ -23,7 +23,7 @@ const REPLY: &str = "ready";
 const REFUSED_MESSAGE: &str = "Go on with the other model.";
 
 pub(super) fn scenario() -> ScenarioFixture {
-    const ID: &str = "INT-075";
+    const ID: &str = "INT-077";
     const MESSAGE: &str = "Say ready.";
 
     let hook = ControlledFunction::new("{{run_id}}::keep_model", "Refuses every model switch.")
