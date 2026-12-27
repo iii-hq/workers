@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::ask::{AskAbout, AskClass, AskExpiry, AskQuestion, AskRequest, CardObjects};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::subagent::day_count;
 use crate::types::message::AgentMessage;
 
 pub const SCOPE: &str = "harness_ask";
@@ -201,6 +202,16 @@ impl Entry {
     /// takes an answer.
     pub(crate) fn is_open(&self) -> bool {
         matches!(self.state, AskState::Open | AskState::Expired)
+    }
+
+    /// The choice of its permission object the person answered with.
+    pub(crate) fn permission_choice(&self) -> Option<&Value> {
+        let answers = self.answers.as_ref()?;
+        let chosen = answers.first()?.choice.as_deref()?;
+        let choices = self.card.permission.as_ref()?.get("choices")?.as_array()?;
+        choices
+            .iter()
+            .find(|choice| choice["label"].as_str() == Some(chosen))
     }
 
     fn already_answered(&self) -> HarnessError {
@@ -711,6 +722,8 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
         }
         // So is the one a conversation's limits ask about.
         Some(crate::limits::DELIVER_TO) => crate::limits::answered(deps, &entry).await,
+        // A spawn that waits for room in the day's count is held in the harness too.
+        Some(day_count::DELIVER_TO) => day_count::answered(deps, &entry).await?,
         Some(namespace) => answer_worker(deps, &entry, namespace).await,
         None => send_answer(deps, &entry, block).await?,
     };
@@ -852,6 +865,7 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
         .cancel(&format!("ask-expiry:{}", next.key()));
     announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
     crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+    day_count::closed(deps, &next);
     Ok(next)
 }
 
@@ -1236,6 +1250,7 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
         .cancel(&format!("ask-expiry:{}", next.key()));
     announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
     crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+    day_count::closed(deps, &next);
     if let Err(error) = release_awaiting(deps, &req.session_id, None).await {
         tracing::warn!(session_id = %req.session_id, %error, "ask dismissed; awaiting-answer status not cleared");
     }

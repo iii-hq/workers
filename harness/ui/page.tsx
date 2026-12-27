@@ -12,7 +12,8 @@
  *   published Host type, so it is feature-detected: an older console simply
  *   gets no chip.
  * - src/function-call-message/    — how `harness::metrics` calls render.
- * - src/ask/                      — the clickable `harness::ask` card.
+ * - src/ask/                      — the clickable `harness::ask` card, and the
+ *   card a `harness::spawn` past the day's limit waits on.
  *
  * Registrations go through `host` so the loader disposes them on hot
  * reload / worker disconnect.
@@ -20,7 +21,7 @@
 
 import type { ComponentType } from 'react'
 import type { Host } from '@iii-dev/console-ui'
-import { createAskRenderer } from './src/ask'
+import { createAskRenderer, createHeldSpawnRenderer } from './src/ask'
 import { createContextChip, type SessionChipProps } from './src/context-chip'
 import { createMetricsRenderer } from './src/function-call-message'
 
@@ -39,4 +40,5 @@ export default function setup(host: Host) {
 
   host.functionCalls.register(createMetricsRenderer())
   host.functionCalls.register(createAskRenderer(host))
+  host.functionCalls.register(createHeldSpawnRenderer(host))
 }

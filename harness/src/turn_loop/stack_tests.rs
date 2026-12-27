@@ -2173,6 +2173,45 @@ async fn only_the_approval_gates_release_starts_a_sub_agent_in_another_harness()
     }
 }
 
+// Prevents: a mode that lets every call run (Full), or the person's yes in
+// approval-gate, that goes past the day's count; and a second question there
+// about a call that waited for room in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spawn_past_the_days_count_waits_in_every_mode_and_the_gate_judges_it_once() {
+    let spawn = json!({"task": "fix the test"});
+    let judged = |calls: &[(String, Value)]| {
+        let gate = |(f, _): &&(String, Value)| f == "harness::hook::on-pre-call";
+        calls.iter().filter(gate).count()
+    };
+    let created = |calls: &[(String, Value)]| calls.iter().any(|(f, _)| f == "session::create");
+    let mut hooks = gate_lets_it_through();
+    // A count nobody can read asks, as a full one does.
+    hooks[day_count::SCOPE] = json!("unreadable");
+    let mut reply = hold_reply()["message"].clone();
+    reply["content"][0]["arguments"] =
+        json!({"function": crate::functions::SPAWN_ID, "payload": spawn});
+    let (result, calls, turn) = generate_observed(reply, hooks.clone()).await;
+    assert_eq!(result.unwrap().status, TurnStatus::AwaitingFunctions);
+    let held = &turn["calls"]["call_hold"];
+    assert_eq!(held["state"], "pending", "{turn}");
+    assert_eq!(held["held_by"], "harness::spawn::day-count");
+    assert_eq!((judged(&calls), created(&calls)), (1, false));
+
+    let mut held = held_call();
+    held["function_id"] = json!(crate::functions::SPAWN_ID);
+    held["held_by"] = json!(crate::hooks::APPROVAL_GATE_ID);
+    held["held_arguments"] = spawn;
+    let (_, calls, turn) = release(json!({"call_hold": held}), hooks).await;
+    let waits = &turn["calls"]["call_hold"];
+    assert_eq!(waits["held_by"], "harness::spawn::day-count::approved");
+    assert!(!created(&calls), "{calls:?}");
+
+    // Room by now: it starts, and the gate is not asked again.
+    let waits = json!({"call_hold": waits});
+    let (_, calls, _) = release(waits, gate_lets_it_through()).await;
+    assert_eq!((judged(&calls), created(&calls)), (0, true), "{calls:?}");
+}
+
 /// A spawn approved for another namespace is refused: the generic release
 /// path would dispatch it to that namespace's harness, which seeds a child
 /// with none of this turn's guards.
@@ -4759,6 +4798,9 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 }
                 "state::get" | "harness::state::get" if data["scope"] == crate::todo::SCOPE => {
                     hooks[crate::todo::SCOPE].clone()
+                }
+                "harness::state::get" if data["scope"] == day_count::SCOPE => {
+                    hooks[day_count::SCOPE].clone()
                 }
                 "state::set" if data["scope"] == "harness_turn" => {
                     *stored_turn.lock().unwrap() = data["value"].clone();

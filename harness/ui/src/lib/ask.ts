@@ -346,6 +346,42 @@ export async function readAskEntry(
   return null
 }
 
+/** `deliver_to` of the card a `harness::spawn` past the day's limit waits on. */
+const HELD_SPAWN = 'harness::spawn'
+
+/**
+ * The open card the held spawn `callId` waits on. The harness opens it itself,
+ * so no `harness::ask` call in the chat carries it. `null` when there is none.
+ */
+export async function readHeldSpawn(iii: Pick<Host['iii'], 'call'>, callId: string): Promise<AskView | null> {
+  let cursor: string | undefined
+  do {
+    const reply = await iii.call(
+      'harness::ask::list',
+      { state: 'open', limit: 200, ...(cursor ? { cursor } : {}) },
+      { timeoutMs: 5000 },
+    )
+    if (!isRecord(reply) || !Array.isArray(reply.entries)) throw new Error('Could not read the question.')
+    for (const row of reply.entries as unknown[]) {
+      if (!isRecord(row) || row.deliver_to !== HELD_SPAWN) continue
+      if (!isRecord(row.permission) || row.permission.tool_use_id !== callId) continue
+      const { question_id, session_id, turn_id } = row
+      if (!isText(question_id) || !isText(session_id) || !isText(turn_id)) return null
+      const questions = Array.isArray(row.questions) ? row.questions.map(parseQuestion) : []
+      if (questions.length === 0 || questions.includes(null)) return null
+      return {
+        questionId: question_id,
+        sessionId: session_id,
+        turnId: turn_id,
+        questions: questions as AskQuestionView[],
+        ...(isRecord(row.about) ? { about: row.about as AskView['about'] } : {}),
+      }
+    }
+    cursor = typeof reply.cursor === 'string' && reply.cursor ? reply.cursor : undefined
+  } while (cursor)
+  return null
+}
+
 /** What became of a card: the answer was sent, or it was dismissed. */
 export type AskOutcome = 'answered' | 'dismissed'
 

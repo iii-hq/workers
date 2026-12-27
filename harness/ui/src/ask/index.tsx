@@ -20,6 +20,7 @@ import {
   type AskEntry,
   mayDismiss,
   readAskEntry,
+  readHeldSpawn,
   recommendedSelection,
   structuredAnswers,
   type AskOutcome,
@@ -38,6 +39,7 @@ import {
 } from '../lib/ask'
 
 const ASK_ID = 'harness::ask'
+const SPAWN_ID = 'harness::spawn'
 const STATUS_ID = 'harness::status'
 const SETTLEMENTS_ID = 'harness::ask::settlements'
 const SETTLE_ID = 'harness::ask::settle'
@@ -742,6 +744,50 @@ export function createAskRenderer(host: Host): FunctionCallRenderer {
   return {
     id: 'harness/page.js#ask',
     isMatch: (functionId) => functionId === ASK_ID,
+    metadata: { display: true },
+    tryRender: render,
+    tryRenderDisplay: render,
+  }
+}
+
+/** The card a spawn past the day's limit waits on, in the row of its call. */
+function HeldSpawn({ host, callId }: { host: Host; callId: string }) {
+  const [view, setView] = useState<AskView | null>(null)
+  useEffect(() => {
+    let live = true
+    const read = () => {
+      readHeldSpawn(host.iii, callId).then(
+        (next) => {
+          if (live && next) setView(next)
+        },
+        () => undefined,
+      )
+    }
+    const handler = `iii::harness-ui::held-spawn::${Math.random().toString(36).slice(2, 10)}`
+    const offs = [
+      host.iii.on(handler, read),
+      host.iii.observe({ function_id: 'harness::on-ask' }, `${handler}::${host.iii.browserId}`),
+    ]
+    read()
+    return () => {
+      live = false
+      for (const off of offs.reverse()) off()
+    }
+  }, [host, callId])
+  return view ? <AskCard key={`${view.sessionId}/${view.questionId}`} host={host} view={view} /> : null
+}
+
+/** Claims a spawn only while it runs: its result is the console's to draw. */
+export function createHeldSpawnRenderer(host: Host): FunctionCallRenderer {
+  const render = (message: FunctionCallMessage) => {
+    // The console hands over the call's id beside the published fields.
+    const { functionCallId: callId } = message as FunctionCallMessage & { functionCallId?: string }
+    const writing = typeof message.input === 'object' && message.input !== null && '_streaming' in message.input
+    return message.running && !writing && callId ? <HeldSpawn host={host} callId={callId} /> : null
+  }
+  return {
+    id: 'harness/page.js#held-spawn',
+    isMatch: (functionId) => functionId === SPAWN_ID,
     metadata: { display: true },
     tryRender: render,
     tryRenderDisplay: render,

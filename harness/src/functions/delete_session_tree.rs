@@ -738,6 +738,7 @@ async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
     crate::budget::purge(deps, id, timeout).await?;
     crate::context_snapshot::delete(&deps.iii, id, timeout).await?;
     crate::todo::delete(&deps.iii, id, timeout).await?;
+    crate::subagent::day_count::delete(deps, id).await?;
     crate::ask_settlement::purge(deps, id, timeout).await?;
     crate::ask_store::purge(deps, id).await?;
     crate::side_chat::delete_lock(deps, id).await?;

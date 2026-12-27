@@ -237,6 +237,7 @@ default_max_turns: 16            # per-turn generate-step cap when a send omits 
 default_pending_timeout_ms: 1800000  # legacy parked-call (hold / pre-deploy child) wait guard
 max_depth: 3                     # sub-agent depth budget
 max_children: 8                  # sub-agent spawns-per-turn budget
+max_children_per_day: 60         # new sub-agent chats a chat and everything below it start in 24 hours before the person is asked (0 = never ask)
 max_transient_resumes: 3         # recovery generations per run of consecutive retryable provider failures (a success resets it); a turn that still fails reports failure.retryable: true on harness::status
 max_result_bytes: 262144         # function-result byte cap at capture; oversized results become an elision marker (0 = off)
 prompt_cache_sections: true      # send the frozen profile prefix as its own cacheable section (+ digest) on router::chat
@@ -389,6 +390,33 @@ metadata. Icons are `agent`, `code`, `search`, `terminal`, `database`, `test`,
 `green`, `amber`, or `rose`. An icon outside this set is dropped (the
 profile's icon or the UI default applies) and a color outside it becomes
 `neutral`; neither fails the spawn.
+
+**After `max_children_per_day` sub-agents (60) in 24 hours, the person is
+asked.** `max_depth` and `max_children` bound one turn; this one counts over
+turns, for the top chat and everything below it together, so a sub-agent has
+no count of its own. Only a new sub-agent chat counts, in whatever harness it
+runs: another task for an existing one does not, and a start that fails gives
+its place back. The 24 hours roll, and the count survives a restart (state
+scope `harness_spawn_count`, private to the harness, one row per top chat,
+deleted with it).
+
+At the limit the spawn is not refused. The call is held, in every permission
+mode, and the chat whose agent asked gets a card (`deliver_to:
+"harness::spawn"`, a `permission` object):
+
+- *Start up to 60 more* starts the count again from here, and lets the other
+  spawns of the tree that wait go on too;
+- *Only this one* starts this one; the next that waits asks;
+- *Don't start it* ends this call and those that wait with a sentence for the
+  agent: work with the sub-agents you have.
+
+One card is open per tree; what else wants to start waits behind it. A count
+that cannot be read asks too, and says so. The yes makes room for starts and
+changes nothing else: the depth and fan-out guards and approval-gate judge the
+spawn before it is counted, and the sub-agent's own calls as ever. The answer
+goes through `harness::ask::answer`, which no agent may call. A card that is
+cleared or withdrawn counts as a no, and a turn that is stopped takes its card
+along. A direct `harness::spawn` (console, CLI, a worker) is not counted.
 
 No prompt prescribes an orchestration process — identity prompts carry function
 guidance only, enforced repo-wide by [`tests/prompts.rs`](tests/prompts.rs).
@@ -2776,8 +2804,8 @@ An agent's way to hand work to another harness's agent is a sub-agent there
 The child is a session of that harness (`harness: "claude-code"`) with the
 same linkage as an iii child (`parent_session_id`, `parent_turn_id`,
 `function_call_id`, `depth`, `spawned_by: "agent"`), taken from the turn that
-calls it, never from the arguments. Depth and fan-out count it like an iii
-child. Its turn runs through the foreign-turn contract above: the harness
+calls it, never from the arguments. Depth, fan-out and the day's count take it
+like an iii child. Its turn runs through the foreign-turn contract above: the harness
 calls `<namespace>::harness::turn` with `parent_session_id`, so the worker
 knows the turn is an agent's sub-agent, the `model` and `provider` it named,
 `thinking_level` (only when the harness declares `effort`) and `cwd`, the

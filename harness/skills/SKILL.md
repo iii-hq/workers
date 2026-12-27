@@ -70,7 +70,8 @@ is optional; without it no call is held and every allowed call runs un-gated.
   progress, so calling them out of band corrupts the turn record.
 - An in-run agent cannot start turns: `send` / `run` / `turn` / `stop` are denied
   to the model by policy. `harness::spawn` is the only turn-starter an agent calls,
-  and it self-enforces depth, fan-out, and policy subsetting. An observer never
+  and it self-enforces depth, fan-out, and policy subsetting; past
+  `max_children_per_day` in a chat it waits for the person. An observer never
   starts an agent: an agent observes with `harness::observe` to be notified (or
   to have a plain function called), and spawns from the turn the notification
   starts.

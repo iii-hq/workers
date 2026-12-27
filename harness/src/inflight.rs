@@ -516,6 +516,7 @@ pub async fn run(deps: std::sync::Arc<Deps>) {
         .ok();
     event_pass(&deps).await;
     if let Some(listing) = boot_listing {
+        crate::subagent::day_count::heal(&deps, &listing.records).await;
         let report = crate::turn_compaction::compact(&deps, &listing, AgentMessage::now_ms()).await;
         tracing::info!(
             converted = report.converted,

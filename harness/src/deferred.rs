@@ -15,6 +15,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::function_resolve::{FunctionResolveRequest, FunctionResolveResponse};
 use crate::ids;
+use crate::subagent::day_count::{self, Spawned};
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, FunctionResultMessage, FunctionResultRoleTag};
 use crate::types::turn::{CallState, FunctionContractLedgerEntry, TurnStatus};
@@ -25,6 +26,59 @@ fn apply_deferred_contract_updates_after_append(
     updates: Vec<(String, FunctionContractLedgerEntry)>,
 ) {
     crate::call::apply_contract_updates_after_append(ledger, call_id, updates);
+}
+
+/// Whether the person's answer still finds the held call: its turn goes on and
+/// the call has no result. One not on the record yet is being held right now.
+pub(crate) async fn waits(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    call_id: &str,
+) -> Result<bool, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
+    Ok(turn.is_some_and(|turn| {
+        turn.turn_id == turn_id
+            && !turn.status.is_terminal()
+            && turn
+                .calls
+                .get(call_id)
+                .is_none_or(|call| call.state == CallState::Pending)
+    }))
+}
+
+/// Let a held call run, or end it with the person's no (`refusal`). In a task
+/// of its own: a command may take minutes. `by_card`: as in the request.
+pub(crate) fn decide(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    call_id: &str,
+    refusal: Option<&str>,
+    by_card: bool,
+) {
+    let mut request = FunctionResolveRequest {
+        session_id: session_id.into(),
+        turn_id: turn_id.into(),
+        function_call_id: call_id.into(),
+        action: Some("execute".into()),
+        by_card,
+        ..FunctionResolveRequest::default()
+    };
+    if let Some(message) = refusal {
+        request.action = Some("deliver".into());
+        request.content = Some(vec![ContentBlock::text(message)]);
+        request.is_error = Some(true);
+        request.details = Some(json!({ "error": "denied_by_person", "message": message }));
+    }
+    let deps = deps.clone();
+    tokio::spawn(async move {
+        let session_id = request.session_id.clone();
+        if let Err(error) = resolve(&deps, request).await {
+            tracing::error!(session_id, %error, "a call the person decided on could not go on");
+        }
+    });
 }
 
 /// Settle a pending call and resume the parked turn.
@@ -305,17 +359,34 @@ pub async fn resolve(
 
                 // Released by the approval gate's hold: the person approved
                 // it. A hold of another hook is no approval of theirs.
-                let released_by_gate = held_by == crate::hooks::APPROVAL_GATE_ID;
-                let (mut data, child) = match crate::subagent::spawn_from_turn(
+                let released_by_gate = day_count::approved_in_gate(&held_by);
+                let (mut data, child) = match Box::pin(day_count::spawn(
                     deps,
                     &record,
                     &req.function_call_id,
                     &arguments,
                     released_by_gate,
-                )
+                ))
                 .await
                 {
-                    Ok(child) => (crate::subagent::spawned_result(&child), Some(child)),
+                    Ok(Spawned::Child(child)) => {
+                        (crate::subagent::spawned_result(&child), Some(child))
+                    }
+                    Ok(Spawned::Held(holder)) => {
+                        if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
+                            cp.state = CallState::Pending;
+                            cp.held_by = Some(holder.into());
+                            cp.held_arguments = Some(arguments);
+                            cp.pending_at = Some(AgentMessage::now_ms());
+                        }
+                        record.status = TurnStatus::AwaitingFunctions;
+                        record.updated_at = AgentMessage::now_ms();
+                        crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                        return Ok(FunctionResolveResponse {
+                            resolved: true,
+                            turn_resumed: false,
+                        });
+                    }
                     Err(data) => (data, None),
                 };
                 let mut origin = serde_json::Map::new();
@@ -754,6 +825,7 @@ pub async fn sweep_expired(
 ) -> Result<u64, HarnessError> {
     let cfg = deps.cfg().await;
     let now = AgentMessage::now_ms();
+    day_count::heal(deps, records).await;
 
     // Collect expired (session, turn, call) tuples first; resolve re-reads.
     let mut expired: Vec<(String, String, String)> = Vec::new();

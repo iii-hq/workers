@@ -5,6 +5,7 @@ import {
   type AskEntry,
   mayDismiss,
   readAskEntry,
+  readHeldSpawn,
   recommendedSelection,
   structuredAnswers,
   type AskQuestionView,
@@ -740,6 +741,36 @@ describe('durable asks', () => {
       'offline',
     )
     await expect(readAskEntry({ call: vi.fn().mockResolvedValue({}) }, 's', 'q')).rejects.toThrow('Could not read')
+  })
+
+  // Prevents: a spawn held at the day's limit with no card in its chat, or
+  // with another call's.
+  it('finds the card a held spawn waits on by its call', async () => {
+    const held = (callId: string, deliverTo = 'harness::spawn') => ({
+      session_id: 's1',
+      question_id: `sp_t1_${callId}`,
+      turn_id: 't1',
+      deliver_to: deliverTo,
+      permission: { tool_use_id: callId },
+      about: { class: 'external_cost' },
+      questions: [
+        {
+          header: 'Sub-agents',
+          question: 'Start more?',
+          options: [{ label: 'Only this one' }, { label: "Don't start it" }],
+          free_text: false,
+        },
+      ],
+    })
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce({ entries: [held('c1'), held('c2', 'claude-code')], cursor: 'next' })
+      .mockResolvedValueOnce({ entries: [held('c2')] })
+    const view = await readHeldSpawn({ call }, 'c2')
+    expect(view).toMatchObject({ questionId: 'sp_t1_c2', sessionId: 's1', turnId: 't1' })
+    expect(view?.questions[0]).toMatchObject({ freeText: false, options: [{ label: 'Only this one' }, {}] })
+    expect(mayDismiss(view!)).toBe(false)
+    expect(await readHeldSpawn({ call: vi.fn().mockResolvedValue({ entries: [] }) }, 'c2')).toBeNull()
   })
 
   it('hears durable settles in another tab and ignores other sessions', () => {

@@ -9,10 +9,8 @@ use crate::ask::{AskAbout, AskClass, AskOption, AskQuestion, AskRequest, CardObj
 use crate::ask_store::{Entry, WithdrawReason, WithdrawRequest};
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::function_resolve::FunctionResolveRequest;
-use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
-use crate::types::turn::{CallState, TurnRecord};
+use crate::types::turn::TurnRecord;
 
 const ALLOW_ONCE: &str = "Allow once";
 const DENY: &str = "Deny";
@@ -192,37 +190,15 @@ pub async fn answer(deps: &Deps, entry: &Entry) -> Option<Answer> {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let chosen = entry
-        .answers
-        .as_ref()
-        .and_then(|answers| answers.first())
-        .and_then(|answer| answer.choice.clone());
-    let choice = permission
-        .get("choices")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .find(|choice| choice["label"].as_str() == chosen.as_deref());
+    let choice = entry.permission_choice();
     let kind = choice
         .and_then(|choice| choice["kind"].as_str())
         .unwrap_or("deny");
-    let timeout = deps.cfg().await.session_timeout_ms;
-    let waits = match crate::state::get_turn_unhydrated(&deps.iii, &entry.session_id, timeout).await
-    {
-        Ok(Some(turn)) => {
-            turn.turn_id == entry.turn_id
-                && !turn.status.is_terminal()
-                && turn
-                    .calls
-                    .get(&call_id)
-                    .is_some_and(|call| call.state == CallState::Pending)
-        }
-        Ok(None) => false,
-        Err(error) => {
-            tracing::warn!(session_id = %entry.session_id, %error, "could not read the turn a permission was given to");
-            false
-        }
-    };
+    let waits = crate::deferred::waits(deps, &entry.session_id, &entry.turn_id, &call_id).await;
+    let waits = waits.unwrap_or_else(|error| {
+        tracing::warn!(session_id = %entry.session_id, %error, "could not read the turn a permission was given to");
+        false
+    });
     waits.then(|| Answer {
         call_id,
         always: choice
@@ -236,29 +212,12 @@ pub async fn answer(deps: &Deps, entry: &Entry) -> Option<Answer> {
 /// The held call runs, or ends with the person's no. The call itself is not
 /// waited for (a command may take minutes).
 pub fn settle(deps: &Deps, entry: &Entry, answer: Answer) {
-    let mut resolve = FunctionResolveRequest {
-        session_id: entry.session_id.clone(),
-        turn_id: entry.turn_id.clone(),
-        function_call_id: answer.call_id,
-        action: Some("execute".into()),
-        by_card: true,
-        ..FunctionResolveRequest::default()
-    };
-    if !matches!(answer.kind.as_str(), "allow_once" | "allow_always") {
-        let message = "The person said no to this. Do not try it another way; go on without it, or \
-                       say what you would need.";
-        resolve.action = Some("deliver".into());
-        resolve.content = Some(vec![ContentBlock::text(message)]);
-        resolve.is_error = Some(true);
-        resolve.details = Some(json!({ "error": "denied_by_person", "message": message }));
-    }
-    let deps = deps.clone();
-    tokio::spawn(async move {
-        let session_id = resolve.session_id.clone();
-        if let Err(error) = crate::deferred::resolve(&deps, resolve).await {
-            tracing::error!(session_id, %error, "a call the person decided on could not go on");
-        }
-    });
+    let refusal = "The person said no to this. Do not try it another way; go on without it, or \
+                   say what you would need.";
+    let refusal =
+        (!matches!(answer.kind.as_str(), "allow_once" | "allow_always")).then_some(refusal);
+    let (session_id, turn_id) = (&entry.session_id, &entry.turn_id);
+    crate::deferred::decide(deps, session_id, turn_id, &answer.call_id, refusal, true);
 }
 
 /// A turn ended: its open cards for `deliver_to` ask about nothing any more.
