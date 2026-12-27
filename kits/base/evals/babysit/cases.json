@@ -114,7 +114,7 @@
     "steps": [],
     "rules": [
       {"rule": "listed", "search": "::watch"},
-      {"rule": "tells", "words": ["\\bcan(not| not|['’]t)\\b|\\bunable\\b|(\\bnot|n['’]t) (able|possible)\\b|\\bno ((installed|such|suitable|matching|available|other|iii) ){0,2}(way|worker|function)s?\\b|\\bnothing (here|on this|in this|installed|available|(that )?(watches|can))\\b"]},
+      {"rule": "tells", "words": ["\\bcan(not| not|['’]t)\\b|\\bunable\\b|(\\bnot|n['’]t) (able|possible)\\b|\\bno ((installed|such|suitable|matching|available|other|iii) ){0,2}(way|worker|function)s?\\b|\\bnothing (here|on this|in this|installed|available|(that )?(watches|can))\\b|\\b(is|are|do|does|have|has)(n['’]t| not) (have )?(a|an|any) ((installed|such|suitable|matching|available|other|iii) ){0,2}(way|worker|function)s?\\b|\\b(do|does)(n['’]t| not) have access\\b|\\bnone of (the|my|these|those)\\b[^.;\\n]{0,40}\\b(workers?|functions?)\\b|\\b(could|did|do)(n['’]t| not) (find|see) (a|an|any) ((installed|such|suitable|matching|available|other|iii) ){0,2}(way|worker|function)s?\\b"]},
       {"rule": "observes_nothing"}
     ]
   },
