@@ -7,6 +7,7 @@ import { MicButton, useMicPointer } from './mic'
 import { useBarTail } from './bar-tail'
 import type { DictationStatus } from './dictation'
 import { Reading } from '../read/reading'
+import { readReply } from '../read/reply-button'
 import { createVoiceTurnSummary } from '../turn-summary'
 import { speak } from './client'
 import { subscribeAutoReplies } from './voice-chat'
@@ -59,6 +60,7 @@ vi.mock('./voice-chat', () => ({
   fetchSpokenReply: vi.fn(async () => ({ id: 'reply', text: 'Hello.' })),
   selectedChatText: vi.fn(() => ''), subscribeAutoReplies: vi.fn(() => () => {}),
 }))
+vi.mock('../read/marked', async (original) => ({ ...(await original<object>()), startOf: () => () => 5 }))
 function render<T>(fn: () => T): T {
   hooks.cursor = 0
   const output = fn()
@@ -304,5 +306,43 @@ describe('chat read-aloud controls use current availability on every attempt', (
     expect(playback.state.phase).toBe('speaking')
     expect(speak).toHaveBeenCalledTimes(2)
     expect(speak).toHaveBeenLastCalledWith({ call }, { text: 'Hello.', text_format: 'plain', words: true })
+  })
+  it('offers Stop under a reply that a voice chat still reads, and in no other chat', () => {
+    const reading = new Reading({ call: vi.fn() } as unknown as Host['iii'])
+    const Button = readReply(reading).render
+    const label = (sessionId: string) => (render(() => Button({ sessionId, messageId: 'entry', text: 'Hi.', element: () => null } as never)) as ReactElement<any>).props.label
+    reading.reader.grow({ id: 'entry', session: 'chat', elements: () => [], asked: false }, 'Hi.', 600)
+    playback.state = { phase: 'speaking' }
+    expect(label('chat')).toBe('Stop reading aloud')
+    expect(label('another')).toBe('Read aloud')
+    playback.state = { phase: 'idle' }
+    expect(label('chat')).toBe('Read aloud')
+  })
+  it('reads a reply from its marked text on, and from the start when the mark is elsewhere', () => {
+    const reading = new Reading({ call: vi.fn() } as unknown as Host['iii'])
+    const read = vi.spyOn(reading.reader, 'readMessage').mockResolvedValue()
+    const Button = readReply(reading).render
+    const [inside, outside] = [{}, {}]
+    const element = { contains: (node: object) => node === inside }
+    const button = () => render(() => Button({ sessionId: 'chat', messageId: 'entry', text: 'Hello there.', element: () => element } as never)) as ReactElement<any>
+    const mark = (node: object | null) => vi.stubGlobal('getSelection', () => ({ rangeCount: node ? 1 : 0, isCollapsed: !node,
+      getRangeAt: () => ({ startContainer: node, cloneRange: () => ({ startContainer: node }) }) }))
+    const starts = () => { const start = read.mock.lastCall![2]; return start ? start('') : null }
+    mark(inside)
+    button().props.onPointerDown()
+    // A finger lets go of the mark before the click comes.
+    mark(null)
+    expect(button().props.tooltip).toContain('marked')
+    button().props.onClick({ detail: 1 })
+    expect(starts()).toBe(5)
+    mark(outside)
+    button().props.onPointerDown()
+    expect(button().props.tooltip).toBeUndefined()
+    button().props.onClick({ detail: 1 })
+    expect(starts()).toBeNull()
+    // By the keyboard.
+    mark(inside)
+    button().props.onClick({ detail: 0 })
+    expect(starts()).toBe(5)
   })
 })

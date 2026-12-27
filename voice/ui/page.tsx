@@ -6,7 +6,7 @@
  * registers the voice page, its palette commands, the mic (in the composer
  * toolbar when the console has that slot, otherwise as a chat-header chip),
  * the live-transcript row above the composer, the way back to a dictation as it was said, what to do when the mic
- * cannot listen, and the read-aloud turn summary.
+ * cannot listen, the read-aloud turn summary, and the button that reads a reply.
  */
 
 import type { Host } from '@iii-dev/console-ui'
@@ -18,10 +18,12 @@ import { installDictationKeys } from './src/keys'
 import { AsSaid } from './src/lib/as-said'
 import { createDictationController } from './src/lib/dictation'
 import { DictationNotice, MicHelp } from './src/lib/mic-help'
-import type { ComposerCapableChat } from './src/lib/types'
+import type { ComposerCapableChat, ReplyCapableChat } from './src/lib/types'
 import { createVoiceLiveSummary } from './src/live'
 import { VoicePage } from './src/page'
 import { Reading } from './src/read/reading'
+import { readReply } from './src/read/reply-button'
+import { whileReadable } from './src/read/while-readable'
 import { createVoiceTurnSummary } from './src/turn-summary'
 
 export default function setup(host: Host) {
@@ -30,7 +32,10 @@ export default function setup(host: Host) {
   const asSaid = new AsSaid()
   const keys = installDictationKeys(host, controller, asSaid)
   const reading = new Reading(host.iii)
-  const chat = host.chat as (Host['chat'] & ComposerCapableChat) | undefined
+  const chat = host.chat as (Host['chat'] & ComposerCapableChat & ReplyCapableChat) | undefined
+  const withdrawReading = whileReadable(host, [
+    ...(chat?.registerReplyAction ? [() => chat.registerReplyAction!(readReply(reading))] : []),
+  ])
 
   host.pages.register({
     id: 'voice',
@@ -77,6 +82,7 @@ export default function setup(host: Host) {
   })
 
   return () => {
+    withdrawReading()
     reading.dispose()
     keys.dispose()
     asSaid.end()

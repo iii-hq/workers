@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Playable, PlaybackState } from '../lib/playback'
 import { Alignment, wordAt } from './align'
 import { pieces } from './pieces'
-import { type Heard, type Passage, Reader, type Speaker } from './reader'
+import { type Heard, type Passage, Reader, replyId, type Speaker } from './reader'
 import { entryElements } from './shown'
 import { estimateWords, givenWords, wordIndexAt } from './timing'
 
@@ -368,6 +368,28 @@ describe('the reader', () => {
     await vi.advanceTimersByTimeAsync(0)
     await speaker.next(); await speaker.next()
     expect(reader.getHeard()).toMatchObject({ passage: { id: 'a' }, word: { start: 5 } })
+  })
+  it('knows a reply by its message and its text, and lights it where it is drawn now', async () => {
+    const { reader } = rig(timed)
+    const id = replyId('entry', ` ${TEXT}\n`)
+    expect(id).toBe(replyId('entry', TEXT))
+    await reader.readMessage(passage(id), TEXT)
+    const elements = () => []
+    reader.drawnBy('another', elements)
+    expect(reader.getHeard()?.passage.elements).not.toBe(elements)
+    reader.drawnBy(id, elements)
+    expect(reader.getHeard()?.passage.elements).toBe(elements)
+  })
+  it('tells once that a reply is drawn by other elements, also when no word comes', async () => {
+    const { reader } = rig(timed)
+    await reader.readMessage(passage('a'), TEXT)
+    const told = vi.fn()
+    reader.subscribe(told)
+    const [first, second] = [{}, {}] as HTMLElement[]
+    for (const element of [first, first, second, second]) reader.drawnBy('a', () => [element])
+    expect(told).toHaveBeenCalledTimes(2)
+    reader.drawnBy('another', () => [first])
+    expect(told).toHaveBeenCalledTimes(2)
   })
   it('forgets everything when it is stopped, also while the text is prepared', async () => {
     const { reader, heard, speak, prepare } = rig(timed)

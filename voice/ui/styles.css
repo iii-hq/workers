@@ -968,6 +968,26 @@
   display: none;
 }
 
+/* the button under a reply: the size of the console's own beside it */
+[data-iii-ui='voice'] .voice-reply-action {
+  width: 1.25rem;
+  height: 1.25rem;
+  min-width: 0;
+  padding: 0;
+  color: var(--color-ink-ghost);
+}
+
+[data-iii-ui='voice'] .voice-reply-action:hover {
+  color: var(--color-ink);
+}
+
+@media (pointer: coarse) {
+  [data-iii-ui='voice'] .voice-reply-action {
+    width: 3rem;
+    height: 3rem;
+  }
+}
+
 /* The words that are read aloud, in the messages of the chat (src/read). They
    keep their own colour, so they stay legible on either theme. */
 ::highlight(voice-read-block) {

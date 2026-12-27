@@ -14,6 +14,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { doctor } from '../lib/client'
 import type { PlaybackState } from '../lib/playback'
 import { fetchSpokenReply, selectedChatText, subscribeAutoReplies, type SpokenReply } from '../lib/voice-chat'
+import { replyId } from '../read/reader'
 import type { Reading } from '../read/reading'
 import { entryElements, selectionPlace } from '../read/shown'
 
@@ -115,7 +116,7 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
     const onReadAloud = () => {
       if (!lastReply) return
       const { id, text } = lastReply
-      void reader.readMessage({ id, session: sessionId, elements: () => entryElements(sessionId, id), asked: true }, text)
+      void reader.readMessage({ id: replyId(id, text), session: sessionId, elements: () => entryElements(sessionId, id), asked: true }, text)
     }
     const onReadSelection = () => {
       const place = selectionPlace(window.getSelection()) ?? { id: 'selection', elements: () => [] }

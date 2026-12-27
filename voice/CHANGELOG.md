@@ -9,6 +9,10 @@
   along; a click on a word reads on from there. A long reply is read in clips of
   whole sentences, so it starts sooner and `tts.max_speak_chars` no longer ends
   it.
+- **Read aloud under every reply, and from any place in it.** A button beside Copy
+  reads that reply, or from the text on that you marked in it. It needs an ADE that
+  has a place for it, and shows while reading in the chat is on and there is a
+  voice.
 - **`voice::speak` says when each word is said.** With `words: true` the answer
   has `words`, `{text, start, end}` in seconds, from the voices of the router
   that know it. Reading in the chat asks for it.

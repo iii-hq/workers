@@ -39,13 +39,15 @@ export interface Passage {
  * One text of an entry, which can hold several. The console's own `textId` is
  * numbered anew when a chat is read again; the entry and what it says stay.
  */
-export const replyId = (messageId: string, text: string): string => `${messageId}\n${text}`
+export const replyId = (messageId: string, text: string): string => `${messageId}\n${text.trim()}`
 
 interface Said extends Passage {
   /** All that is said of it, as far as it is known. */
   text: string
   /** How much of `text` was given to the speaker. */
   queued: number
+  /** What drew it when somebody last said so. */
+  drawn?: HTMLElement[]
   /** Somebody clicked a word that was not given to it yet: what comes before that is left out. */
   skipTo?: number
 }
@@ -192,6 +194,20 @@ export class Reader {
   reading(id: string): { passage: Passage; text: string } | null {
     const said = this.said.find((one) => one.id === id)
     return said && this.heard ? { passage: said, text: said.text } : null
+  }
+
+  /** The message `id` is drawn by other elements now. */
+  drawnBy(id: string, elements: Passage['elements']): void {
+    const now = elements()
+    let moved = false
+    for (const said of this.said) {
+      if (said.id !== id) continue
+      const { drawn } = said
+      moved ||= said === this.heard?.passage && (drawn?.length !== now.length || now.some((element, index) => element !== drawn[index]))
+      Object.assign(said, { elements, drawn: now })
+    }
+    // While it is paused no word comes that would take the light along.
+    if (moved) for (const listener of this.listeners) listener()
   }
 
   /** What the reading began with, from the moment it was asked for until it is stopped. */

@@ -306,6 +306,24 @@ export interface ComposerCapableChat {
   registerComposerAction?(action: ComposerActionRegistration): () => void
 }
 
+/** What the console hands a button under a finished text of a reply. */
+export interface ReplyActionProps {
+  sessionId: string
+  messageId: string
+  /** Can change when a chat is read again: a reply is known by its message and its text. */
+  textId: string
+  /** The whole reply, in Markdown. */
+  text: string
+  /** The element it is drawn in; null while it isn't on the page. */
+  element(): HTMLElement | null
+  reveal(): void
+}
+
+/** `host.chat` on a console that takes it; feature-detect the method. */
+export interface ReplyCapableChat {
+  registerReplyAction?(action: { id: string; order?: number; render: ComponentType<ReplyActionProps> }): () => void
+}
+
 /* ── llm-router speech models, as `router::models::list` returns them ─── */
 
 export interface RouterSpeechModel {
