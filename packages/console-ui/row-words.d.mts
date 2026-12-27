@@ -51,10 +51,3 @@ export declare function namedFiles(paths: readonly unknown[]):
       link?: { text: string; to: { file: string; line?: number } }
     }
   | undefined
-
-/**
- * Why a command or a script that ended did not succeed (`exit 3 · no such
- * file`, `killed`, `timed out`), from an answer with `exit_code`, `timed_out`,
- * `stderr` and `stdout`. Undefined when it did, or when nothing tells.
- */
-export declare function commandFailure(output: unknown): string | undefined
