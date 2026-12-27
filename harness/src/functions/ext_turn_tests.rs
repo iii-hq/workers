@@ -1058,6 +1058,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         limits: None,
         person: false,
         told_from: None,
+        launched_on: None,
     };
     assert!(
         swap_record(&stack.deps, None, Some(&finished))
@@ -1198,6 +1199,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         limits: None,
         person: false,
         told_from: None,
+        launched_on: None,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
     assert_eq!(
@@ -2029,6 +2031,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         limits: None,
         person: false,
         told_from: None,
+        launched_on: None,
     }
 }
 

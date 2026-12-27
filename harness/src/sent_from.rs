@@ -169,6 +169,11 @@ pub(crate) struct Teller {
 }
 
 impl Teller {
+    /// The line told last.
+    pub(crate) fn told(&self) -> Option<&str> {
+        self.told.as_deref()
+    }
+
     /// The line that goes with the message of `entry`.
     pub(crate) fn line(&mut self, entry: &LoadedEntry) -> Option<String> {
         let Some(AgentMessage::User(user)) = &entry.message else {

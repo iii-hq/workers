@@ -5738,8 +5738,8 @@ async fn assemble_context(
     if strip_compacted_thinking(&mut out, &record.options.model) || marked {
         // The assembled count is of the blocks before that; an unchanged
         // request reuses it for the budget reservation and the snapshot, so
-        // measure what is actually sent. On failure the larger count stands
-        // (it only over-reserves).
+        // measure what is actually sent. On failure that count stands: too
+        // large by stripped thinking, or too small by one line about a device.
         let recount = context
             .count_tokens(crate::clients::context::CountTokensParams {
                 messages: out
@@ -5763,7 +5763,7 @@ async fn assemble_context(
             Err(error) => tracing::warn!(
                 session_id = %record.session_id,
                 %error,
-                "recount after stripping pre-compaction thinking failed; keeping the assembled count"
+                "recount of the messages kept at a compaction failed; keeping the assembled count"
             ),
         }
     }

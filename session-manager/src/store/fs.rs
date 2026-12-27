@@ -64,7 +64,7 @@ enum Record {
     },
     Append {
         entry: SessionEntry,
-        meta: SessionMeta,
+        meta: Box<SessionMeta>,
     },
     Commit {
         entry_id: String,
@@ -186,7 +186,7 @@ impl LoadedSession {
                 let id = self.index(&entry, loc);
                 self.leaf = Some(id.to_string());
                 self.meta_bytes = json_len(&meta);
-                self.meta = Some(meta);
+                self.meta = Some(*meta);
                 self.committed.insert(id);
                 self.pending_legacy_append = false;
             }
@@ -960,7 +960,8 @@ impl FsStore {
         // record replay would accept counts (an `append` without its
         // `entry` is rejected there, so here too).
         match serde_json::from_slice::<Record>(line).ok()? {
-            Record::Meta { meta } | Record::Append { meta, .. } => Some(meta),
+            Record::Meta { meta } => Some(meta),
+            Record::Append { meta, .. } => Some(*meta),
             _ => None,
         }
     }
@@ -1553,7 +1554,7 @@ impl SessionStore for FsStore {
         meta.updated_at = entry.timestamp();
         let record = Record::Append {
             entry: entry.clone(),
-            meta: meta.clone(),
+            meta: Box::new(meta.clone()),
         };
         let (loc, _) = self.append_record(session_id, &record)?;
         cache.session(session_id).apply(record, loc);

@@ -23,7 +23,7 @@
 - **Agents know which device you write on.** Each message says whether it comes from a
   computer, a phone or a tablet, its system and the browser, so "the downloads folder here"
   means the one in front of you. Settings › General › Chat names this device, and
-  turns it off for all your devices. Point at a message to see where it was written.
+  turns it off for new messages from all your devices. Point at a message to see where it was written.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

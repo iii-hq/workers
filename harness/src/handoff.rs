@@ -83,6 +83,21 @@ struct Item {
     text: String,
     /// A message from the person: a user entry with no origin.
     person: bool,
+    /// The line about the device that counts from here on ([`Teller`]).
+    device: Option<String>,
+}
+
+impl Item {
+    /// The device's line, where the message that has it was left out.
+    fn says_device(&mut self) {
+        let Some(line) = self.device.as_deref() else {
+            return;
+        };
+        let head = self.text.find('\n').unwrap_or(self.text.len());
+        if !self.text[head..].trim_start().starts_with(line) {
+            self.text.insert_str(head, &format!("\n{line}"));
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -150,7 +165,7 @@ pub fn render_entries(
     answers: &HashMap<String, String>,
     budget: usize,
 ) -> Option<Handoff> {
-    let items = items(entries, before_entry_id, answers, Limits::of(budget));
+    let mut items = items(entries, before_entry_id, answers, Limits::of(budget));
     if items.is_empty() {
         return None;
     }
@@ -161,14 +176,24 @@ pub fn render_entries(
         .position(|item| item.person)
         .map_or(0, |i| i + 1);
     let mut total: usize = items[..head].iter().map(cost).sum();
+    // Room for a device's line put on the tail.
+    let line = |item: &Item| item.device.as_ref().map_or(0, |line| line.len() + 1);
+    let room = items.iter().map(line).max().unwrap_or(0);
     let mut kept_head = head;
     let mut tail = items.len();
     if total > budget {
         kept_head = 0;
     } else {
-        while tail > head && total + cost(&items[tail - 1]) <= budget {
+        while tail > head && total + room + cost(&items[tail - 1]) <= budget {
             total += cost(&items[tail - 1]);
             tail -= 1;
+        }
+    }
+    if tail > kept_head {
+        let before = items[..kept_head].last().and_then(|it| it.device.clone());
+        let first = items[tail..].iter_mut().find(|item| item.person);
+        if let Some(first) = first.filter(|first| first.device != before) {
+            first.says_device();
         }
     }
     let left_out = &items[kept_head..tail];
@@ -227,11 +252,14 @@ fn items(
         .take_while(|entry| entry.entry_id != before_entry_id)
     {
         let id = &entry.entry_id;
+        let line = devices.line(entry);
+        let device = devices.told().map(str::to_string);
         let mut push = |text: String, person: bool| {
             items.push(Item {
                 entry_id: id.clone(),
                 text: escape_close_tags(&text),
                 person,
+                device: device.clone(),
             });
         };
         match (&entry.message, &entry.custom) {
@@ -242,7 +270,7 @@ fn items(
                     Some(_) => "teammate message",
                 };
                 let mut lines = vec![format!("[{kind}] {id}")];
-                lines.extend(devices.line(entry));
+                lines.extend(line);
                 let body = ContentBlock::join_text(&user.content);
                 if !body.is_empty() {
                     lines.push(cut(&body, limits.text));

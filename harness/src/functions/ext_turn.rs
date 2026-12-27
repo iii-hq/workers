@@ -269,14 +269,20 @@ pub struct ExtTurnRecord {
     /// have taken the line along.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told_from: Option<String>,
+    /// The account id the turn was launched on: `account` names another one
+    /// once its worker says it ran there ([`ran_on`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launched_on: Option<String>,
 }
 
 impl ExtTurnRecord {
     /// The context window its worker reports now.
     fn measured(&mut self, context: Option<ReportedContext>) {
         let Some(now) = context else { return };
-        // A window only grows, until its agent compacts it.
-        let shrank = |before: ReportedContext| now.used < before.used - before.used / 4;
+        // A window only grows, until its agent compacts it. Some report 0
+        // before they have counted.
+        let shrank =
+            |before: ReportedContext| now.used > 0 && now.used < before.used - before.used / 4;
         if self.context.is_some_and(shrank) {
             self.told_from = None;
         }
@@ -293,7 +299,7 @@ impl ExtTurnRecord {
     ) -> Option<&str> {
         let same = self.harness == target.harness
             && self.cwd.as_deref() == cwd
-            && self.account.as_ref().map(|a| &a.id) == account.map(|a| &a.id);
+            && self.launched_on.as_ref() == account.map(|account| &account.id);
         self.told_from.as_deref().filter(|_| same)
     }
 
@@ -1581,6 +1587,7 @@ async fn launch(
         limits: opts.limits.clone(),
         person: opts.person,
         told_from: line.clone().or_else(|| told.map(str::to_string)),
+        launched_on: account.as_ref().map(|account| account.id.clone()),
     };
     if refused.is_none() && !opts.already_runs {
         refused = unheld_end(deps, target, opts.limits.as_ref()).await;

@@ -46,8 +46,8 @@
   `options.from: { device: { name, form }, system, app }`, and "here" in the person's words
   means that device. The model is told in one line when the device changes, in iii and in
   every other harness; it is stored with the message as `from` and is a claim of the client
-  that nothing is allowed because of. The Chat setting `tell_device` turns it off for all
-  devices. `harness::edit_queued` takes `from` too.
+  that nothing is allowed because of. The Chat setting `tell_device` turns it off for new
+  messages from all devices. `harness::edit_queued` takes `from` too.
 - **A message remembers which chat sent it.** When a chat's agent calls
   `harness::send`, the message carries `sender { kind: "session", session_id,
   title }`: in the transcript entry, on `harness::status` as

@@ -483,8 +483,8 @@ device. Every field is optional and a client sends what it knows:
 - **The model is told when it changes,** not with each message: one line at the head of
   the message, `[This message was sent from "Studio Mac" (computer, macOS, iii Mobile). …]`,
   made with the request and never stored. Later requests repeat it at the same place, so
-  the prompt cache keeps its prefix. It is told again after a compaction, and taken back once
-  when a person's next message names no device. Pre-generate hooks get the messages without it.
+  the prompt cache keeps its prefix. It is told again with the first message of a person that a
+  compaction keeps, and taken back once when a person's next message names no device. Pre-generate hooks get the messages without it.
   A conversation handed to another agent (`harness::handoff::render`) has the lines too.
 - **Another harness's agent** gets the line beside the message (`said`) where its harness
   declares that, else before the words, and never with a command (`/…`, `!…`, `&…`, `#…`). It is
@@ -495,7 +495,8 @@ device. Every field is optional and a client sends what it knows:
   it. The texts are somebody's own: one line each, cut to 40 (name), 20 (form), 40
   (system) and 60 characters (app), without brackets, quotes or tags.
 - The Chat setting `tell_device` (`harness::chat-settings`, on by default) turns it off for
-  every device at once: the harness then drops the field.
+  every device at once: the harness then drops the field from new messages. Those sent
+  before keep theirs, and the model goes on reading it there.
 
 A conversation in a folder (`metadata.fs_scope.root` on its first send) starts
 with the `folder_preload` contracts in a `<preloaded_functions>` block, those

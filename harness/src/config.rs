@@ -275,7 +275,7 @@ pub struct ChatEntry {
 
     /// Agents are told which device and app a message was written on
     /// (`options.from` of `harness::send`), when the client says so. Off drops
-    /// it from every message, whatever device it comes from. Read and written
+    /// it from every new message, whatever device it comes from. Read and written
     /// by devices through `harness::chat-settings::get|set`. Left out while it
     /// is on, the default.
     #[serde(default = "default_tell_device", skip_serializing_if = "is_on")]

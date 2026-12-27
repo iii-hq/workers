@@ -230,6 +230,40 @@ fn a_conversation_that_is_handed_over_says_the_devices() {
     assert!(handed.text.contains(&format!("[person] u3\n{PHONE}\nu3")));
 }
 
+/// Prevents: a conversation cut for size read as sent from the device of its
+/// first message, when the message that says the other one was left out.
+#[test]
+fn a_hand_over_cut_for_size_still_says_the_last_device() {
+    let long = "x".repeat(300);
+    let mut entries = vec![entry("u1", Some(phone()))];
+    for n in 2..12 {
+        let mut next = entry(&format!("u{n}"), Some(mac()));
+        next.message = Some(AgentMessage::user_text(&long));
+        entries.push(next);
+    }
+    let budget = 1_600;
+    let answers = HashMap::new();
+    let render = |entries: &[LoadedEntry]| {
+        let handed = crate::handoff::render_entries(entries, "u99", &answers, budget).unwrap();
+        assert!(handed.omitted.is_some());
+        handed.text
+    };
+    let text = render(&entries);
+    assert!(
+        text.contains(&format!("[person] u1\n{PHONE}\nu1")),
+        "{text}"
+    );
+    let first = text.split("[person] ").nth(2).unwrap();
+    assert!(first.split_once('\n').unwrap().1.starts_with(MAC), "{text}");
+    assert_eq!(text.matches(MAC).count(), 1, "{text}");
+    assert!(text.len() <= budget + 400, "{}", text.len());
+    // The same device all along: the first message has said it.
+    for entry in &mut entries {
+        entry.from = Some(mac());
+    }
+    assert_eq!(render(&entries).matches(MAC).count(), 1);
+}
+
 /// Prevents: memory, mentions and other hooks reading the line as the
 /// person's words.
 #[test]

@@ -92,6 +92,10 @@ impl Worker {
         });
         if let Some((question, choice)) = chosen.flatten() {
             tracing::info!(session = %id, turn = %turn_id, "a message sent into the turn answers a held message's card");
+            // Told with the next prompt: the harness counts it as given.
+            if self.with(&id, |s| crate::cli::turns::keep_said(s, &payload)) == Some(true) {
+                self.save_state();
+            }
             let me = self.clone();
             tokio::spawn(async move { me.answer_held_by_message(&id, &question, choice).await });
             return json!({ "accepted": true });
