@@ -927,10 +927,14 @@ async fn the_card_of_a_kiro_sub_agent_says_whose_it_is_and_for_which_file() {
 #[cfg(unix)]
 #[tokio::test]
 async fn late_text_of_a_kiro_sub_agent_does_not_stay_streaming() {
+    let [read_a, done_a] = kiros_read("a");
     let updates = [
         kiros_call("a", "pending", None),
         kiros_call("a", "completed", Some("Found a.")),
-        kiros("a", msg("One more thing.")),
+        kiros("a", msg("One more ")),
+        kiros("a", msg("thing.")),
+        read_a,
+        done_a,
         msg("Done."),
     ];
     let (_dir, entry) = as_program("kiro-cli");
@@ -941,9 +945,13 @@ async fn late_text_of_a_kiro_sub_agent_does_not_stay_streaming() {
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     let session = child("call:t1:invoke_a");
     assert_eq!(said(&s, &session), "Found a.One more thing.");
+    // Its call keeps its own result.
+    let found = result_text(&s, &session, "read_a");
+    assert_eq!(found, Some("The text of a".to_string()));
     let entries = s.host.transcript(&session);
-    let last = &entries.last().unwrap()["message"];
-    assert_eq!(last["stop_reason"], "end", "{last}");
+    let open =
+        |e: &&Value| e["message"]["role"] == "assistant" && e["message"]["stop_reason"].is_null();
+    assert_eq!(entries.iter().find(open), None);
 }
 
 #[tokio::test]

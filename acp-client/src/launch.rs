@@ -98,10 +98,15 @@ impl Launches {
     /// its calls anew each turn apart; `cancelled` is a turn being stopped,
     /// whose calls end as stopped and not as failed.
     pub fn read(&mut self, update: Value, known: bool, scope: &str, cancelled: bool) -> Read {
-        if !known && let Some(child) = self.owner(&update) {
-            if let Some(call) = update["toolCallId"].as_str() {
-                self.made.insert(call.to_string(), child.clone());
+        let owner = self.owner(&update).filter(|_| !known);
+        if let Some(call) = update["toolCallId"].as_str() {
+            let ended = matches!(update["status"].as_str(), Some("completed" | "failed"));
+            match &owner {
+                Some(child) if !ended => drop(self.made.insert(call.into(), child.clone())),
+                _ => drop(self.made.remove(call)),
             }
+        }
+        if let Some(child) = owner {
             return Read::Own { child, update };
         }
         let kind = update.get("sessionUpdate").and_then(Value::as_str);
