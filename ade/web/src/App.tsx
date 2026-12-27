@@ -53,6 +53,7 @@ import {
   type ScreenOption,
   useScreenOptions,
 } from '@/components/workspace/use-screen-options'
+import { WindowTitle } from '@/components/workspace/WindowTitle'
 import { WorkspaceHeader } from '@/components/workspace/WorkspaceHeader'
 import {
   hashForSettingsLanding,
@@ -640,6 +641,7 @@ export function App({
         openWorkspaceScreen(chatSessionScreen(conversationId))
       }}
     >
+      <WindowTitle tab={workspace.activeTab} />
       <Sheet>
         <WorkspaceHeader
           workspace={workspace}
