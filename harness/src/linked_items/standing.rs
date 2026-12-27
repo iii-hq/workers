@@ -341,8 +341,12 @@ pub async fn standing(deps: &Deps, req: StandingRequest) -> Result<StandingRespo
     chats.retain(|id| named.insert(id.clone()));
     // An agent has one chat.
     if let Some(agent) = CallingAgent::now(deps).await {
-        let own = holder(deps, agent.session_id()).await.ok();
-        chats.retain(|id| own.as_ref().is_some_and(|(chat, _)| chat == id));
+        let own = match holder(deps, agent.session_id()).await {
+            Ok((chat, _)) => Some(chat),
+            Err(HarnessError::InvalidRequest(_)) => None,
+            Err(error) => return Err(error),
+        };
+        chats.retain(|id| own.as_ref() == Some(id));
     }
     // All rows with one call: most chats of a list have none.
     let timeout_ms = deps.cfg().await.session_timeout_ms;
@@ -355,21 +359,30 @@ pub async fn standing(deps: &Deps, req: StandingRequest) -> Result<StandingRespo
         .into_iter()
         .filter_map(|chat| rows.remove_entry(&chat))
         .collect();
-    let sessions = futures_util::stream::iter(asked)
+    let answers: Vec<_> = futures_util::stream::iter(asked)
         .map(|(chat, row)| of_chat(deps, chat, row.standings()))
         .buffered(AT_ONCE)
-        .filter_map(std::future::ready)
         .collect()
         .await;
-    Ok(StandingResponse { sessions })
+    // One that could not be read is no chat that is gone: whoever asked keeps
+    // what it had and asks again.
+    let sessions = answers.into_iter().filter_map(Result::transpose);
+    Ok(StandingResponse {
+        sessions: sessions.collect::<Result<_, _>>()?,
+    })
 }
 
 /// The answer for one chat; `None` when there is nothing to say.
-async fn of_chat(deps: &Deps, session_id: String, kept: Standings) -> Option<ChatStanding> {
-    let metadata = deps.session().await.metadata_of(&session_id).await;
-    let metadata = metadata.ok().flatten()?;
+async fn of_chat(
+    deps: &Deps,
+    session_id: String,
+    kept: Standings,
+) -> Result<Option<ChatStanding>, HarnessError> {
+    let Some(metadata) = deps.session().await.metadata_of(&session_id).await? else {
+        return Ok(None);
+    };
     if metadata.contains_key(SIDE_CHAT_OF) {
-        return None;
+        return Ok(None);
     }
     let links = Links::read(&metadata).with_record(kept);
     let told = seen::by_caller(deps, links.whole()).await;
@@ -384,7 +397,7 @@ async fn of_chat(deps: &Deps, session_id: String, kept: Standings) -> Option<Cha
             })
         })
         .collect();
-    (!items.is_empty()).then_some(ChatStanding { session_id, items })
+    Ok((!items.is_empty()).then_some(ChatStanding { session_id, items }))
 }
 
 /// Say that these items of `chat` changed.
