@@ -1,7 +1,8 @@
 //! `harness::waiting::list` and `harness::waiting::stop`, called over a real engine
 //! (`III_ENGINE_BIN`, or `iii` on PATH; skipped without one). The workers behind them
-//! (state, sessions, the shell, another harness) are stand-ins that keep to the real ones'
-//! contracts:
+//! (state, sessions, the shell, another harness) are stand-ins. What the shell's says and
+//! takes is in `fixtures/shell_work.json`, which the real one is held to as well
+//! (`ide/tests/harness_work.rs`). Held here:
 //!
 //! - the list reads across those workers, and names the part it could not read;
 //! - `harness::on-waiting-changed` rings when a command ends or becomes a server, so no
@@ -162,15 +163,53 @@ impl Runs {
     }
 }
 
+/// One call or event of the real shell.
+fn work(name: &str) -> Value {
+    let work: Value =
+        serde_json::from_str(include_str!("fixtures/shell_work.json")).expect("the shell's work");
+    work[name].clone()
+}
+
+fn changed(mut row: Value, change: Value) -> Value {
+    let change = change.as_object().unwrap().clone();
+    row.as_object_mut().unwrap().extend(change);
+    row
+}
+
 fn job(id: &str) -> Value {
-    json!({ "job_id": id, "session_id": "s", "program": "npm", "started_at_ms": 1 })
+    let row = work("list_jobs")["answer"]["jobs"][0].clone();
+    changed(row, json!({ "job_id": id }))
+}
+
+fn server(change: Value) -> Value {
+    changed(work("list_servers")["answer"]["servers"][0].clone(), change)
+}
+
+/// Answers `name` of the shell's work, once the harness asks for it as the real one is asked.
+fn does(
+    worker: &IIIClient,
+    name: &'static str,
+    answer: impl Fn(Value) -> Value + Send + Sync + 'static,
+) {
+    let call = work(name);
+    let id = call["function_id"].as_str().unwrap().to_string();
+    on(worker, &id, move |data| {
+        let asked = data.as_object().expect("an object");
+        let known = call["payload"].as_object().unwrap();
+        // The harness and the engine add names of their own; none of the shell's is missing.
+        for (field, value) in known {
+            let has = asked.get(field).map(std::mem::discriminant);
+            assert_eq!(has, Some(std::mem::discriminant(value)), "{name}: {field}");
+        }
+        changed(call["answer"].clone(), answer(data))
+    });
 }
 
 async fn shell(engine: &Engine, runs: &Runs) -> IIIClient {
     let worker = register_worker(&engine.url, worker_options("shell"));
     on(&worker, "shell::exec_bg", |_| json!({}));
     let of = runs.clone();
-    on(&worker, "shell::list-session-jobs", move |data| {
+    does(&worker, "list_jobs", move |data| {
         let jobs = of.commands.lock().unwrap().clone();
         let asked = data["session_ids"].as_array().cloned().unwrap_or_default();
         let jobs = jobs
@@ -179,18 +218,18 @@ async fn shell(engine: &Engine, runs: &Runs) -> IIIClient {
         json!({ "jobs": jobs.collect::<Vec<_>>() })
     });
     let of = runs.clone();
-    on(
+    does(
         &worker,
-        "shell::servers::list",
-        move |_| json!({ "servers": *of.servers.lock().unwrap(), "supported": true, "read_at_ms": 1 }),
+        "list_servers",
+        move |_| json!({ "servers": *of.servers.lock().unwrap() }),
     );
     let of = runs.clone();
-    on(&worker, "shell::stop-job", move |data| {
-        of.stopped("shell::stop-job", data, json!({ "killed": true }))
+    does(&worker, "stop_job", move |data| {
+        of.stopped("shell::stop-job", data, json!({}))
     });
     let of = runs.clone();
-    on(&worker, "shell::servers::stop", move |data| {
-        of.stopped("shell::servers::stop", data, json!({ "state": "stopped" }))
+    does(&worker, "stop_server", move |data| {
+        of.stopped("shell::servers::stop", data, json!({}))
     });
     event(&worker, "shell::on-job-finished");
     event(&worker, "shell::servers::on-changed");
@@ -330,8 +369,15 @@ async fn emit(worker: &IIIClient, id: &str, payload: Value) {
 }
 
 fn finished(id: &str) -> Value {
-    json!({ "job_id": id, "argv": ["npm"], "status": "finished", "exit_code": 0,
-        "started_at_ms": 1, "finished_at_ms": 2, "duration_ms": 1 })
+    changed(
+        work("job_finished")["event"].clone(),
+        json!({ "job_id": id }),
+    )
+}
+
+fn servers_changed(servers: Vec<Value>) -> Value {
+    let event = work("servers_changed")["event"].clone();
+    changed(event, json!({ "servers": servers }))
 }
 
 // Prevents: a list that takes a shell it could not ask for "nothing runs", a client that
@@ -353,9 +399,7 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
 
     let runs = Runs::default();
     *runs.commands.lock().unwrap() = vec![job("build"), job("dev"), job("tests")];
-    let server = json!({ "id": "42-1:5173", "name": "vite", "job_id": "dev", "can_stop": true,
-        "ask_first": true });
-    *runs.servers.lock().unwrap() = vec![server.clone()];
+    *runs.servers.lock().unwrap() = vec![server(json!({}))];
     let shell = shell(&engine, &runs).await;
     harness::discovery::refresh(&deps.iii, &deps.functions, 5_000).await;
     let observer = json!({ "id": "o1", "owner": { "session_id": "s" }, "created_at": 1,
@@ -441,23 +485,24 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
     assert!(runs.stops().is_empty());
 
     // A server that outlived its command is there by itself, until it ends.
-    let by_itself = json!({ "id": "50-1:3000", "name": "node", "session_id": "s",
-        "can_stop": true });
+    let by_itself = json!({ "id": "50-1:3000", "name": "node", "group": "50-1" });
+    let elsewhere = server(json!({ "session_id": "elsewhere" }));
     runs.commands.lock().unwrap().clear();
-    *runs.servers.lock().unwrap() = vec![server.clone(), by_itself];
+    *runs.servers.lock().unwrap() = vec![elsewhere.clone(), server(by_itself)];
     assert_eq!(
         client.entries("s").await,
         ["server:50-1:3000 server running"]
     );
     client.settles().await;
-    *runs.servers.lock().unwrap() = vec![server.clone()];
-    let now = json!({ "servers": [server], "supported": true, "read_at_ms": 2 });
+    *runs.servers.lock().unwrap() = vec![elsewhere.clone()];
+    let now = servers_changed(vec![elsewhere]);
     emit(&shell, "shell::servers::on-changed", now).await;
     client.hears("s", "the server ended").await;
     assert!(client.entries("s").await.is_empty());
 
     // Nothing left that could become a server: the shell need not look any more.
     *runs.commands.lock().unwrap() = vec![job("dev")];
+    *runs.servers.lock().unwrap() = vec![server(json!({}))];
     client.list("s").await;
     let looks = is_heard("shell::servers::on-changed");
     until("stops looking for servers", || !looks()).await;
@@ -508,9 +553,9 @@ async fn another_harnesss_commands_ring_and_stop_there() {
     client.settles().await;
 
     // Its port opens.
-    let server = json!({ "id": "42-1:5173", "name": "vite", "group": "42-1", "can_stop": true });
+    let server = server(json!({ "session_id": "elsewhere", "ask_first": false }));
     *on_shell.servers.lock().unwrap() = vec![server.clone()];
-    let now = json!({ "servers": [server], "supported": true, "read_at_ms": 2 });
+    let now = servers_changed(vec![server]);
     emit(&shell, "shell::servers::on-changed", now).await;
     client.hears("cc", "it is a server").await;
     assert_eq!(client.entries("cc").await, ["command:b1 server running"]);
