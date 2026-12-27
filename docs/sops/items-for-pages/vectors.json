@@ -9,7 +9,7 @@
     { "rule": "asks", "says": "`merge`, `auto_merge`, `revert`, `delete_branch` and `delete` have `asks: true`." },
     {
       "rule": "cut",
-      "says": "Where a text is `cut`, no `edit` that isn't blocked takes a new one: the rest would be lost."
+      "says": "Where a text is `cut`, no `edit` that isn't blocked takes a new one: the rest would be lost. The worker names that field itself: `body`, `description` or `text`."
     },
     {
       "rule": "choice",
@@ -145,8 +145,22 @@
     {
       "name": "the start of a text would go back as all of it",
       "in": "read",
-      "at": "/body",
-      "put": { "markup": "markdown", "value": "The start of a long", "cut": true },
+      "at": "/talk/0",
+      "put": {
+        "id": "1",
+        "at": "2026-12-18T17:26:00Z",
+        "kind": "comment",
+        "body": { "markup": "markdown", "value": "The start of a long", "cut": true },
+        "can": [
+          {
+            "action": "edit",
+            "function_id": "github::comment::edit",
+            "input": { "node_id": "IC_1" },
+            "asks": false,
+            "needs": [{ "field": "body", "name": "Comment", "required": true }]
+          }
+        ]
+      },
       "breaks": "cut"
     },
     {

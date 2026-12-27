@@ -23,7 +23,7 @@ pub(super) fn schema() -> Value {
 }
 
 /// The answers that `right` and `wrong` are about, each by its definition.
-pub(super) const ANSWERS: &[&str] = &["sources", "list", "on_change"];
+pub(super) const ANSWERS: &[&str] = &["sources", "list", "on_change", "read"];
 
 /// The cases of one table. Without any its test would be green for nothing.
 pub(super) fn cases(table: &str) -> Vec<Value> {
@@ -196,7 +196,8 @@ fn action(action: &Value, wrong: &mut Wrong) {
 fn replaces_a_text(can: &Value) -> bool {
     can.as_array().into_iter().flatten().any(|action| {
         let mut needs = action["needs"].as_array().into_iter().flatten();
-        let takes = needs.any(|need| need["field"] == "body" || need["field"] == "description");
+        let text = |field: &Value| ["body", "description", "text"].iter().any(|t| field == t);
+        let takes = needs.any(|need| text(&need["field"]));
         action["action"] == "edit" && action["blocked"].is_null() && takes
     })
 }

@@ -281,12 +281,12 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["id", "at", "who", "body"],
+            "required": ["id", "at", "body"],
             "properties": {
               "id": { "$ref": "#/definitions/text" },
               "at": { "type": "string", "format": "date-time" },
-              "who": { "$ref": "#/definitions/person" },
               "body": { "$ref": "#/definitions/written" },
+              "who": { "$ref": "#/definitions/person" },
               "hidden": { "$ref": "#/definitions/text" }
             }
           }

@@ -125,10 +125,15 @@ Answer: `{ item, body, talk, earlier?, checks?, approvals?, reviewers?, ties?, c
 | `queues?` | True for a merge that goes into the merge queue of its branch, which merges it later |
 | `asks` | True when the page asks the person first, and only for what is on the screen: a merge, a release, deleting, and whatever can set off a merge that waits for its last requirement |
 | `blocked?` | `{ why, name? }`: it exists and cannot be done now. The page shows it grey, with the reason |
-| `choices?`, `needs?` | What there is to choose from, and what has to be filled in: `[{ field, name, required, values?, of? }]` |
+| `also?` | What else happens with it, in whole sentences. The page shows them before the click |
+| `choices?` | What there is to choose from: `[{ id, name, input?, needs?, blocked? }]`. With `input` a choice brings its own part. Without, its `id` goes into the first of `needs` |
+| `needs?` | What has to be filled in: `[{ field, name, required, values?, value?, of? }]`. `value` is what the field starts with |
 
-`of` says what goes into a field: a text when it is missing, `boolean`,
-`people`, `labels` or `milestone`.
+`of` says what goes into a field: a text when it is missing, `boolean`, `number`,
+`date` (`YYYY-MM-DD`), `person`, `people`, `labels` or `milestone`.
+
+A `field` can have dots: `fields.due` is `{ fields: { due } }`. What is filled in
+is joined with `input` at every level, and what both have stays as `input` has it.
 
 `watch` is there while the item is open, when a chat can
 [watch it](events-and-watches.md): the page adds `watch_id` and `expires_at`,
