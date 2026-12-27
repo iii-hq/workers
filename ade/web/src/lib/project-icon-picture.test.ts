@@ -85,6 +85,15 @@ describe('sizedSvg', () => {
     expect(read(svg(''))).toEqual(['128', '128', null])
   })
 
+  it('takes the shape from the viewBox when only one side is known', () => {
+    for (const one of ['width="24"', 'width="100%" height="600"'])
+      expect(read(svg(`${one} viewBox="0 0 100 50"`))).toEqual([
+        '128',
+        '64',
+        '0 0 100 50',
+      ])
+  })
+
   it('refuses what is no SVG', () => {
     expect(() =>
       sizedSvg('<html xmlns="http://www.w3.org/1999/xhtml"/>'),

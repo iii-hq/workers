@@ -72,11 +72,11 @@ export function sizedSvg(markup: string): string {
     return /^[\d.]+(px)?$/.test(value) ? Number.parseFloat(value) : 0
   }
   const [width, height] = [of('width'), of('height')]
-  const size = pictureSize(
-    width || Number(box[2]),
-    height || Number(box[3]),
-    true,
-  )
+  // Both from one place: the two are measured in different units.
+  const size =
+    width && height
+      ? pictureSize(width, height, true)
+      : pictureSize(Number(box[2]), Number(box[3]), true)
   svg.setAttribute('width', String(size.width))
   svg.setAttribute('height', String(size.height))
   if (!svg.hasAttribute('viewBox') && width && height)

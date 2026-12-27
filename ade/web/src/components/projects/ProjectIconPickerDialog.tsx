@@ -402,7 +402,7 @@ function ProjectIconPickerBody({
         </DialogDescription>
       </DialogHeader>
       {/* On a short screen this part scrolls, and the buttons stay in sight. */}
-      <div className="-mx-4 flex min-h-0 flex-col gap-4 overflow-y-auto px-4">
+      <div className="-mx-4 -mb-1 flex min-h-0 flex-col gap-4 overflow-y-auto px-4 pb-1">
         <div className="flex shrink-0 items-center gap-3 rounded-lg border border-border bg-muted/40 p-3">
           <span className="flex size-11 shrink-0 items-center justify-center rounded-lg border border-border bg-background">
             <ProjectIconPreview
