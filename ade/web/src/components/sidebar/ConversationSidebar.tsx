@@ -36,6 +36,7 @@ import type { ChatProject } from '@/lib/backend/projects'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { moveBeside, useChatListArrangement } from '@/lib/chat-list-arrangement'
+import { registerChatOrder } from '@/lib/chat-order'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import {
   ARCHIVED_GROUP_KEY,
@@ -777,6 +778,26 @@ export function ConversationSidebar({
         ]
       }),
     [sections, headers, isFolded, projectsExpanded],
+  )
+  // Keys and actions that go to the next chat go by what stands here.
+  const listedRef = useRef({ items, activeId })
+  listedRef.current = { items, activeId }
+  useEffect(
+    () =>
+      registerChatOrder(() => ({
+        open: listedRef.current.activeId,
+        order: listedRef.current.items.flatMap((item) =>
+          item.kind === 'row' &&
+          !isInactiveToggle(item.row) &&
+          item.row.depth === 0 &&
+          // One whose parent isn't loaded stands at the top as well.
+          !item.row.conversation.parentId &&
+          !item.group.archived
+            ? [item.row.conversation.id]
+            : [],
+        ),
+      })),
+    [],
   )
   const [focusedKey, setFocusedKey] = useState<string | null>(null)
   const heldIndexes = useMemo(() => {
