@@ -21,6 +21,11 @@ const ANSWERS: Record<string, () => unknown> = {
       skill('acme/release-notes', LONG, { kind: 'kit', kit: 'acme/writing' }),
     ],
   }),
+  'directory::skills::get': () => ({
+    id: 'review',
+    title: 'review',
+    body: '# Review\n\n- Read the diff\n- Say what breaks\n\nBe `brief`.\n',
+  }),
   'engine::functions::list': () => ({ functions: [] }),
 }
 

@@ -510,6 +510,7 @@ export function useDraftState(
     blocked,
     canSend,
     notice,
+    say: setNotice,
     dismissNotice: () => setNotice(null),
     submit,
     attach,

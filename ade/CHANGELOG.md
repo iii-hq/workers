@@ -36,6 +36,10 @@
   list, the same order, workers' commands, `/side` and `/model` included.
 - **A menu row that is cut off shows in full** on a card beside the rich text composer's menus, for
   the row you are on. Not on a touch screen, where it would cover the others.
+- **`$` and `:` for skills, in the rich text composer.** `$` lists your skills alone and puts in the
+  one you pick, as `/skill:` does; prices such as `$5` open nothing. `:` puts the text of a skill
+  into the message, for you to change before it goes out. Enter waits while it is read, and if you
+  write on meanwhile your words stay as they are.
 - **Workers bring commands of their own.** A function with a `command` in its metadata is in the
   `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
   the command and answers with words for the composer, which you send yourself, or a line in the

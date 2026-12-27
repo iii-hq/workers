@@ -9,10 +9,14 @@ import {
 } from '../../lexical/SlashCommandsPlugin'
 import { isInCode } from './code-position'
 import { COMPOSER_ATTACHMENT_NODE } from './nodes'
+import { findSkillSign } from './skill-signs'
 
-/** The half-typed `/…`, `@…` or `#…` before the caret, and where it sits. */
+/**
+ * The half-typed `/…`, `@…`, `#…`, `$…` or `:…` before the caret, and where it
+ * sits. `skill` lists the skills, `skill-text` too, to put one's text here.
+ */
 export interface ComposerTrigger {
-  kind: 'slash' | 'mention' | 'file'
+  kind: 'slash' | 'mention' | 'file' | 'skill' | 'skill-text'
   query: string
   from: number
   to: number
@@ -58,7 +62,7 @@ export function findTrigger(
     state.doc.textBetween(0, $from.before(), '\n', words).trim() === ''
   const found = (
     kind: ComposerTrigger['kind'],
-    match: ReturnType<typeof atTriggerFn>,
+    match: { matchingString: string; replaceableString: string } | null,
   ) =>
     match && {
       kind,
@@ -67,12 +71,14 @@ export function findTrigger(
       to: $from.pos,
       leads,
     }
+  const skill = findSkillSign(line)
   return (
     found(
       'slash',
       (ownCommands ? agentSlashTriggerFn : slashTriggerFn)(line),
     ) ??
     found('mention', findMention(line)) ??
+    (skill && found(skill.kind, skill)) ??
     (files ? found('file', hashTriggerFn(line)) : null)
   )
 }

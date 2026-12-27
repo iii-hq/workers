@@ -17,6 +17,7 @@ import { RichComposerFromProps } from './like-classic/props.fixture'
 const SKILLS = 'directory::skills::list'
 const COMMANDS = 'harness::harnesses::commands'
 const FUNCTIONS = 'engine::functions::list'
+const SKILL = 'directory::skills::get'
 
 const call = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/iii-client', async (original) => ({
@@ -410,4 +411,129 @@ it('shows the highlighted row in full when it is cut off', async () => {
   await press('Escape')
   expect(card()).toBeNull()
   wide.mockRestore()
+})
+
+it('lists only the skills behind $, and puts in the one picked', async () => {
+  answers = {
+    [SKILLS]: () => skills('review', 'plan'),
+    [COMMANDS]: () => commands('init'),
+  }
+  await open('Use $', 'acp-rich-dollar', [
+    { command: '/model', description: 'pick one', anywhere: true },
+  ])
+  expect(rows()).toEqual(['review', 'plan'])
+  // Nothing says yet that a skill is meant: `5 $` is a price.
+  expect(highlighted()).toBeUndefined()
+  await type('rev')
+  expect(rows()).toEqual(['review'])
+  await press('Enter')
+  expect(onSubmit).not.toHaveBeenCalled()
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('Use /skill:review')
+})
+
+// Prevents: a skill that goes out as bare words, because its token touches `，`.
+it('puts a space before a skill behind $ where the words have none', async () => {
+  answers = { [SKILLS]: () => skills('review') }
+  await open('请用，$review')
+  await press('Enter')
+  expect(words()).toMatch(/^请用， ￼ /)
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('请用， /skill:review')
+})
+
+// Prevents: a smile or a price that turns into a skill on Enter.
+it.each(['great :D', ':-p', 'about 5 $'])('sends %j as it is', async (text) => {
+  answers = { [SKILLS]: () => skills('devices', 'test-plan') }
+  await open(text)
+  expect(document.querySelector('[data-composer-menu]')).not.toBeNull()
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe(text)
+})
+
+it('puts the text of a skill behind : where its name was', async () => {
+  const { answer, land } = late({
+    id: 'review',
+    body: '# Review\n\n- Read the diff\n- Say what breaks\n',
+  })
+  answers = { [SKILLS]: () => skills('review'), [SKILL]: answer }
+  await open(':rev')
+  await press('Enter')
+  expect(call).toHaveBeenCalledWith(SKILL, { id: 'review' }, expect.anything())
+  // The text is on its way: a second Enter does not send `:rev`.
+  expect(document.body.textContent).toContain("Reading the skill's text")
+  await press('Enter')
+  expect(onSubmit).not.toHaveBeenCalled()
+  await land()
+  await settle()
+  expect(document.querySelector('[data-composer-menu]')).toBeNull()
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe(
+    '# Review\n\n- Read the diff\n- Say what breaks',
+  )
+})
+
+// Prevents: a text that lands in a sentence somebody has gone on writing.
+it.each([
+  ['wrote on', () => type(' x'), ':rev x'],
+  ['closed the menu', () => press('Escape'), ':rev'],
+])(
+  'leaves the draft alone when the person %s meanwhile',
+  async (_, meanwhile, left) => {
+    const { answer, land } = late({ id: 'review', body: 'Read the diff.' })
+    answers = { [SKILLS]: () => skills('review'), [SKILL]: answer }
+    await open(':rev')
+    await press('Enter')
+    await meanwhile()
+    await land()
+    await settle()
+    expect(words()).toBe(left)
+  },
+)
+
+it.each([
+  ['fails', () => Promise.reject(new Error('gone'))],
+  ['is empty', () => ({ id: 'review', body: ' ' })],
+])('keeps the draft and says so when reading a skill %s', async (_, answer) => {
+  answers = { [SKILLS]: () => skills('review'), [SKILL]: answer }
+  await open(':rev')
+  await press('Enter')
+  expect(words()).toBe(':rev')
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+    'review could not be read',
+  )
+})
+
+it('lists skills behind a name with a colon that is no worker', async () => {
+  answers = { [SKILLS]: () => skills('review') }
+  await open('@bob: please $rev')
+  expect(rows()).toEqual(['review'])
+})
+
+// Prevents: a text put into a place the editor has left, before it is drawn.
+it('drops the text of a skill when a letter comes with it', async () => {
+  const { answer, land } = late({ id: 'review', body: 'Read the diff.' })
+  answers = { [SKILLS]: () => skills('review'), [SKILL]: answer }
+  await open(':rev')
+  await press('Enter')
+  await act(async () => {
+    void land()
+    editor().view.dispatch(editor().state.tr.insertText('x'))
+  })
+  await settle()
+  expect(words()).toBe(':revx')
+})
+
+it('does not revive a reading that was called off', async () => {
+  const { answer, land } = late({ id: 'review', body: 'Read the diff.' })
+  answers = { [SKILLS]: () => skills('review'), [SKILL]: answer }
+  await open(':rev')
+  await press('Enter')
+  await press('Escape')
+  await act(async () => editor().commands.setTextSelection(1))
+  await act(async () => editor().commands.setTextSelection(5))
+  expect(rows()).toEqual(['review'])
+  await land()
+  await settle()
+  expect(words()).toBe(':rev')
 })

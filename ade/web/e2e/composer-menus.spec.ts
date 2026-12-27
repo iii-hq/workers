@@ -94,6 +94,7 @@ const menu = (page: Page) => page.locator('[data-composer-menu]')
 const card = (page: Page) => page.locator('[data-composer-menu-row]')
 const row = (page: Page, name: string) =>
   menu(page).getByRole('option').filter({ hasText: name }).first()
+const sent = (page: Page) => page.locator('[data-sent]')
 const shot = (page: Page, name: string) =>
   page.screenshot({ path: test.info().outputPath(`${name}.png`) })
 const box = async (page: Page, what: ReturnType<typeof menu>) => {
@@ -175,4 +176,44 @@ test.describe('on a phone', () => {
     await expect(card(page)).toBeHidden()
     await shot(page, 'phone')
   })
+})
+
+test('lists skills behind $ and leaves prices alone', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 800 })
+  await open(page)
+  await page.keyboard.type('It costs $5, so $')
+  await expect(menu(page).getByRole('option')).toHaveCount(3)
+  await shot(page, 'dollar')
+  await page.keyboard.type('pla')
+  await page.keyboard.press('Enter')
+  await expect(menu(page)).toHaveCount(0)
+  await page.keyboard.press('Enter')
+  await expect(sent(page)).toHaveText('It costs $5, so /skill:plan')
+})
+
+test('puts the text of a skill into the message', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 800 })
+  await open(page)
+  await page.keyboard.type(':rev')
+  await expect(row(page, 'review')).toHaveAttribute('aria-selected', 'true')
+  await shot(page, 'colon')
+  await page.keyboard.press('Enter')
+  await expect(menu(page)).toContainText("Reading the skill's text")
+  await page.keyboard.press('Enter')
+  await expect(editor(page).locator('h1')).toHaveText('Review')
+  await expect(editor(page).locator('li')).toHaveCount(2)
+  await page.keyboard.type('And be kind.')
+  await shot(page, 'colon-text')
+  await page.keyboard.press('Enter')
+  await expect(sent(page)).toHaveText(
+    /^# Review.*Be `brief`\.\s+And be kind\.$/s,
+  )
+
+  // Written on meanwhile, the draft is the person's.
+  await page.keyboard.type(':rev')
+  await expect(row(page, 'review')).toHaveAttribute('aria-selected', 'true')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type(' or not')
+  await page.waitForTimeout(400)
+  await expect(editor(page)).toHaveText(':rev or not')
 })

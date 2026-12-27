@@ -37,6 +37,7 @@ import {
 import { useMentionSearch } from '@/lib/mentions/search'
 import { formatMention } from '@/lib/mentions/token'
 import { primeMentionView } from '@/lib/mentions/views'
+import { SKILL_PREFIX } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import { FileGlyph, MentionRow, MoreRow } from '../../lexical/MentionRow'
 import { menuSection, renderMentionRow } from '../../lexical/MentionsPlugin'
@@ -48,6 +49,8 @@ import { useHighlight } from './menu-highlight'
 import { insertDraftText } from './paste'
 import { RowInFull, type RowText } from './RowInFull'
 import { type ComposerTrigger, findTrigger } from './trigger'
+import { useSkillItems } from './use-skill-items'
+import { useSkillText } from './use-skill-text'
 import { useSlashItems } from './use-slash-items'
 
 export interface ComposerMenuHandle {
@@ -65,11 +68,13 @@ interface ComposerMenuProps {
   compact: boolean
   commands: ComposerCommandsHost
   search: ComposerFilesHost['search']
+  /** Says above the draft what went wrong. */
+  onNotice: (message: string) => void
 }
 
 /**
- * The composer's `/`, `@` and `#` menus. It follows the caret by itself, so
- * typing outside a menu renders nothing here either.
+ * The composer's menus: `/`, `$`, `:`, `@` and `#`. It follows the caret by
+ * itself, so typing outside a menu renders nothing here either.
  */
 export function ComposerMenu({
   ref,
@@ -79,6 +84,7 @@ export function ComposerMenu({
   compact,
   commands,
   search,
+  onNotice,
 }: ComposerMenuProps) {
   const [trigger, setTrigger] = useState<ComposerTrigger | null>(null)
   // Escape closes the menu until another trigger is typed.
@@ -113,7 +119,10 @@ export function ComposerMenu({
   const replace = (text: string) => {
     if (!editor || !trigger) return
     editor.view.dispatch(editor.state.tr.delete(trigger.from, trigger.to))
-    insertDraftText(editor, text)
+    // Behind `，` a sign can open a menu, but a skill's token needs a space.
+    const before = editor.state.selection.$from.nodeBefore?.text ?? ' '
+    const glued = text.startsWith(SKILL_PREFIX) && !/[\s(]$/.test(before)
+    insertDraftText(editor, glued ? ` ${text}` : text)
     editor.view.focus()
   }
   const slash = useSlashItems({
@@ -128,13 +137,31 @@ export function ComposerMenu({
     },
   })
   const mentions = useMentionItems(trigger, commands, search, replace)
-  const menu = trigger?.kind === 'slash' ? slash : mentions
+  const place = placeOf(trigger)
+  const skillText = useSkillText({
+    place,
+    placeNow: () =>
+      editor && !editor.isDestroyed && dismissed.current === null
+        ? placeOf(findTrigger(editor.state, { ownCommands, files }))
+        : '',
+    // The line below is where the person goes on.
+    insert: (text) => replace(`${text}\n`),
+    onFail: onNotice,
+  })
+  const skills = useSkillItems({
+    trigger,
+    insertText: skillText.read,
+  })
+  const menu = skillText.reading
+    ? READING
+    : trigger?.kind === 'slash'
+      ? slash
+      : trigger?.kind === 'skill' || trigger?.kind === 'skill-text'
+        ? skills
+        : mentions
   const { items, title, count, note } = menu
 
   const listId = useId()
-  const place = trigger
-    ? `${trigger.kind}:${trigger.from}:${trigger.query}`
-    : ''
   const [active, moveTo] = useHighlight(menu, place, trigger?.query === '')
   const pick = (item: MenuItem) => {
     if (item.disabled) return
@@ -279,6 +306,17 @@ export function ComposerMenu({
   )
 }
 
+function placeOf(trigger: ComposerTrigger | null): string {
+  return trigger ? `${trigger.kind}:${trigger.from}:${trigger.query}` : ''
+}
+
+/** Enter waits with the text it asked for, or `:name` would go out instead. */
+const READING: MenuContent = {
+  items: [],
+  scoped: true,
+  note: "Reading the skill's text…",
+}
+
 function candidateText(candidate: MentionCandidate): RowText {
   return { name: mentionName(candidate), detail: mentionDetail(candidate) }
 }
@@ -303,7 +341,10 @@ function useMentionItems(
   search: ComposerFilesHost['search'],
   replace: (text: string) => void,
 ): MenuContent {
-  const query = trigger && trigger.kind !== 'slash' ? trigger.query : null
+  const query =
+    trigger?.kind === 'mention' || trigger?.kind === 'file'
+      ? trigger.query
+      : null
   const filesOnly = trigger?.kind === 'file'
   const { providers, byName } = useMentionProviders()
   // A list that could not be read when the chat opened is asked for again.

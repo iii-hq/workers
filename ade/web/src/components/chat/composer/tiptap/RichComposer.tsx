@@ -229,6 +229,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           compact={capabilities.compact}
           commands={host.commands}
           search={files.search}
+          onNotice={state.say}
         />
         <div
           ref={cardRef}

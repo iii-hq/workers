@@ -73,11 +73,14 @@ const ORIGIN_ICON: Record<SkillOrigin['kind'], IconComponent> = {
  * ink and giving way to the ellipsis first, and where a skill comes from.
  */
 export function SlashRow({
+  sign = '/',
   name,
   detail,
   origin,
   hint = true,
 }: {
+  /** What was typed to open the menu. */
+  sign?: string
   name: string
   detail?: string
   origin?: SkillOrigin
@@ -91,7 +94,7 @@ export function SlashRow({
         aria-hidden="true"
         className="flex w-3 shrink-0 justify-center font-mono text-sm text-muted-foreground"
       >
-        /
+        {sign}
       </span>
       <span className="min-w-0 max-w-[45%] shrink-0 truncate font-inter text-sm font-medium text-foreground">
         {name}
