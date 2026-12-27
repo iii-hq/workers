@@ -10,6 +10,7 @@ import {
 } from '@/lib/composer-insert'
 import { errText } from '@/lib/errors'
 import {
+  discardAllSharedIn,
   discardSharedIn,
   dismissSharedInFailure,
   markSharedInAdded,
@@ -18,9 +19,15 @@ import {
   useSharedIn,
 } from '@/lib/shared-in'
 
+/** Longer than any row, short enough for a label that is read out. */
+const LABEL_LENGTH = 160
+
 function sharedLabel({ text, files }: SharedIn): string {
   const names = files.map(({ name }) => name).join(', ')
-  return [names, text.split('\n')[0]].filter(Boolean).join(' · ')
+  return [names, text.slice(0, LABEL_LENGTH).split('\n')[0]]
+    .filter(Boolean)
+    .join(' · ')
+    .slice(0, LABEL_LENGTH)
 }
 
 /**
@@ -83,6 +90,17 @@ export function SharedInStrip({ composerId }: { composerId?: string }) {
             ? 'Shared with iii'
             : 'Shared with iii. Open another chat to add it.'}
         </span>
+        {shares.length > 1 ? (
+          <Button
+            variant="quiet"
+            size="sm"
+            className="ml-auto shrink-0 pointer-coarse:h-control-touch"
+            disabled={busy}
+            onClick={() => void run(discardAllSharedIn)}
+          >
+            Discard all
+          </Button>
+        ) : null}
       </div>
       <ul className="flex max-h-36 flex-col overflow-y-auto overscroll-contain border-t border-edge py-1">
         {shares.map((share) => {
@@ -132,7 +150,7 @@ export function SharedInStrip({ composerId }: { composerId?: string }) {
           <span className="min-w-0 flex-1">
             {error
               ? `That did not work: ${error}`
-              : 'Something you shared could not be kept. Share it again.'}
+              : 'Something you shared could not be kept. Make room here, or share less at once, and share it again.'}
           </span>
           <IconButton
             label="Dismiss"

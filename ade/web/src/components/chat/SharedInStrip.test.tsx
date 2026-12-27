@@ -86,7 +86,11 @@ interface Fields {
 }
 
 /** Another app shares; the answer is what the phone then opens. */
-async function share({ files = [], ...words }: Fields, path = 'share') {
+async function share(
+  { files = [], ...words }: Fields,
+  path = 'share',
+  into = 'document',
+) {
   // Only what the service worker asks of a form.
   const form = {
     get: (name: string) => (words as Record<string, string>)[name] ?? null,
@@ -98,6 +102,7 @@ async function share({ files = [], ...words }: Fields, path = 'share') {
       url: `${scope}${path}`,
       method: 'POST',
       mode: 'navigate',
+      destination: into,
       formData: async () => form,
     },
     respondWith: (response: Promise<Response>) => {
@@ -245,6 +250,42 @@ describe('sharing into the console', () => {
     expect(document.body.textContent).toContain('Open another chat')
   })
 
+  it('refuses what no person shares, and keeps what waits already', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failed = `${scope}?share-failed`
+    const huge = await share({ text: 'x'.repeat(200_001) })
+    expect(huge?.headers.get('location')).toBe(failed)
+    const files = Array.from({ length: 51 }, picture)
+    expect((await share({ files }))?.headers.get('location')).toBe(failed)
+
+    for (let n = 0; n < 50; n++) await share({ text: `share ${n}` })
+    const last = await share({ text: 'one too many' })
+    expect(last?.headers.get('location')).toBe(failed)
+    const page = await openConsole()
+    expect(page.rows()).toHaveLength(50)
+    await act(async () => {
+      const all = [...document.querySelectorAll('button')]
+      all.find(({ textContent }) => textContent === 'Discard all')?.click()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(page.rows()).toEqual([])
+    expect((await openConsole()).rows()).toEqual([])
+    logged.mockRestore()
+  })
+
+  it('shows a short label for a long share, and adds all of it', async () => {
+    const text = 'word '.repeat(2000).trim()
+    await share({ text })
+    const page = await openConsole()
+    expect(page.rows()[0]?.length).toBeLessThanOrEqual(160)
+    await page.press('Add to message')
+    expect(page.words).toEqual([text])
+  })
+
+  it('is not taken into a frame on another page', async () => {
+    expect(await share({ text: 'x' }, 'share', 'iframe')).toBeUndefined()
+  })
+
   it('ignores a share of nothing but spaces', async () => {
     await share({ text: ' \n' })
     expect((await openConsole()).rows()).toEqual([])
@@ -342,7 +383,7 @@ describe('sharing into the console', () => {
     const answer = await share({ text: 'lost' })
     storage.broken = false
     const page = await openConsole(answer?.headers.get('location') ?? '')
-    expect(document.body.textContent).toContain('Share it again')
+    expect(document.body.textContent).toContain('could not be kept')
     expect(window.location.href).toBe(scope)
     await page.press('Dismiss')
     expect(document.querySelector('section')).toBeNull()

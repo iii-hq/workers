@@ -83,7 +83,7 @@ const timeOf = (id: string) => Number.parseInt(id, 10)
 
 /** What this page discarded; a read that began before must not bring it back. */
 const discarded = new Set<string>()
-/** Shares whose message went out: kept, but out of the way on this page. */
+/** Added, and a send was started since: kept, but out of the way on this page. */
 const sent = new Set<string>()
 
 /**
@@ -189,8 +189,13 @@ export async function discardSharedIn(id: string): Promise<void> {
   publish({ shares: state.shares.filter((each) => each.id !== id) })
 }
 
-/** A message went out: what was added leaves the list. The cache keeps it, in
- *  case the message comes back. */
+/** Every share in the list, one after the other. */
+export async function discardAllSharedIn(): Promise<void> {
+  for (const { id } of state.shares) await discardSharedIn(id)
+}
+
+/** A send was started on this page: what was added leaves the list. The cache
+ *  keeps it, in case the message comes back. */
 export function hideAddedSharedIn(): void {
   const added = state.shares.filter((share) => share.addedAt !== undefined)
   if (added.length === 0) return

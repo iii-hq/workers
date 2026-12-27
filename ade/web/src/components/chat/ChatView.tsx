@@ -3705,13 +3705,14 @@ export function ChatView({
     [submitWithQuote],
   )
 
-  /** The message box's own sends; what another app shared went with one. */
+  /** The message box's own sends; what was added from another app is dealt with. */
   const submitComposer = useCallback<typeof handleSubmit>(
     (payload) => {
-      hideAddedSharedIn()
+      // A side chat has no list, and what it sends isn't from there.
+      if (!side) hideAddedSharedIn()
       return handleSubmit(payload)
     },
-    [handleSubmit],
+    [handleSubmit, side],
   )
 
   // An untouched original going back to the queue is not a new ask: a side

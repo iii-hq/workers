@@ -102,6 +102,13 @@ async function cacheApplicationShell() {
   )
 }
 
+/* Any website can post here as well: nobody has to be able to fill the
+ * console with it. Past a limit the share is refused, and the page says so. */
+const MAX_SHARES = 50
+const MAX_SHARED_FILES = 50
+const MAX_SHARED_WORDS = 200_000
+const MAX_FILE_NAME = 200
+
 async function keepShare(request) {
   const form = await request.formData()
   const text = (name) => {
@@ -112,9 +119,23 @@ async function keepShare(request) {
   const share = { title: text('title'), text: text('text'), url: text('url') }
   const words = share.title + share.text + share.url
   if (files.length === 0 && words.trim() === '') return
+  if (files.length > MAX_SHARED_FILES || words.length > MAX_SHARED_WORDS) {
+    throw new Error('the share is too large')
+  }
   const cache = await caches.open(sharedCacheName)
+  const waiting = (await cache.keys()).filter(
+    ({ url }) => !url.slice(`${shellUrl}share/`.length).includes('/'),
+  )
+  if (waiting.length >= MAX_SHARES) throw new Error('too many shares wait')
   const url = `${shellUrl}share/${Date.now()}-${crypto.randomUUID()}`
-  const names = files.map(({ name, type }) => ({ name, type }))
+  // The end of a long name goes, but not its extension.
+  const names = files.map(({ name, type }) => ({
+    name:
+      name.length > MAX_FILE_NAME
+        ? `${name.slice(0, MAX_FILE_NAME - 12)}…${name.slice(-11)}`
+        : name,
+    type,
+  }))
   try {
     for (const [index, file] of files.entries()) {
       await cache.put(`${url}/${index}`, new Response(file))
@@ -155,6 +176,8 @@ self.addEventListener('fetch', (event) => {
   if (
     request.method === 'POST' &&
     request.mode === 'navigate' &&
+    // Not into a frame on somebody else's page.
+    request.destination === 'document' &&
     relativePath(new URL(request.url)) === 'share'
   ) {
     event.respondWith(
