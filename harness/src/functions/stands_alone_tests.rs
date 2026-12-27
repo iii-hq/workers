@@ -414,6 +414,8 @@ async fn an_edit_that_came_first_wins() {
         let edited = QueuedMessage {
             message: AgentMessage::user_text("Do this instead"),
             alone: None,
+            after_turn: false,
+            picks: None,
             ..row.clone()
         };
         crate::state::enqueue_message(&stack.deps.iii, &edited, 1000)
@@ -498,6 +500,8 @@ async fn what_follows_it_after_resume_gets_its_turn() {
         channel: Some(DeliveryChannel::Notification),
         written_at: None,
         alone: None,
+        after_turn: false,
+        picks: None,
         queued_at: clear.queued_at + 1,
         ..clear
     };
@@ -564,3 +568,6 @@ async fn an_answer_in_their_own_words_goes_to_the_session_that_asked() {
     assert_eq!(queue(&stack).await, ["[clear]"]);
     assert_eq!(turn(&stack).await.status, TurnStatus::Running);
 }
+
+#[path = "own_turn_tests.rs"]
+mod own_turn;

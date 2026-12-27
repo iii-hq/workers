@@ -1117,6 +1117,7 @@ async fn seed_child(
             budget_ledger: None,
             voice: None,
             hold_on_restart: false,
+            after_turn: false,
         },
     )
     .await;

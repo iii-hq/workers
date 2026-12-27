@@ -9254,6 +9254,8 @@ mod tests {
     fn queued(message: AgentMessage) -> crate::state::QueuedMessage {
         crate::state::QueuedMessage {
             alone: None,
+            after_turn: false,
+            picks: None,
             id: "q".into(),
             session_id: "s_1".into(),
             message,

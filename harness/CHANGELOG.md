@@ -4,6 +4,14 @@
 
 ### Added
 
+- **A message can wait for the running turn to end.** `harness::send` with
+  `options.after_turn` keeps a person's message out of the turn that runs: it gets
+  one of its own afterwards, on the model it was sent with. Without the option a
+  message joins the running turn, as before.
+- **One queued message can be sent at once.** `harness::send_queued { session_id,
+  entry_id }`, internal, puts it into the running turn or starts one with it, and
+  leaves the rest of the queue as it is. When the agent doesn't confirm that it took
+  the message, it is held (`held_for: "unconfirmed"`) instead of being sent twice.
 - **What a person queued doesn't start by itself after a worker's restart.** When
   the worker of another harness restarts or stays away in the middle of a turn,
   messages sent with `options.hold_on_restart` are held, as when the harness

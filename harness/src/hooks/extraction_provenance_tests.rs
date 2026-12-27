@@ -36,6 +36,7 @@ async fn delivered(stack: &Stack, session: &str, id: &str, text: &str) -> TurnRe
             budget_ledger: None,
             voice: None,
             hold_on_restart: false,
+            after_turn: false,
         },
     )
     .await
@@ -104,6 +105,7 @@ async fn failed_preassistant_on_off_bank_changes_and_restart_retain_actual_ack()
             budget_ledger: None,
             voice: None,
             hold_on_restart: false,
+            after_turn: false,
         },
     )
     .await
@@ -357,6 +359,7 @@ async fn full_digest_edit_fork_active_path_and_retention_fail_closed() {
                 budget_ledger: None,
                 voice: None,
                 hold_on_restart: false,
+                after_turn: false,
             },
         )
         .await

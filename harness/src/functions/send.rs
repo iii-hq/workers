@@ -79,6 +79,11 @@ pub struct SendOptions {
     /// `queued[].held`). Only for a person's own message, not one said aloud.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hold_on_restart: bool,
+    /// While a turn runs, wait for its end instead of joining it: the message gets a turn
+    /// of its own, and `harness::send_queued` sends it at once after all. In an idle
+    /// session it changes nothing. Only for a person's own message, not one said aloud.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_turn: bool,
     /// Explicit continuation of a user entry on this session's active path.
     /// Resolved and bounded by Harness; never inferred from message text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -577,6 +582,7 @@ async fn handle_with_delivery_lock(
     let writes = written_at.is_some() && !spoken(&req);
     if let Some(options) = req.options.as_mut() {
         options.hold_on_restart &= writes;
+        options.after_turn &= writes;
     }
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
@@ -933,6 +939,8 @@ async fn queue_clear(
             false => arrives_held.then_some(HeldFor::Stop),
         },
         alone: Some(crate::stands_alone::Alone::CLEAR),
+        after_turn: false,
+        picks: None,
         queued_at: AgentMessage::now_ms(),
     };
     {
@@ -1678,6 +1686,10 @@ async fn start_with_delivery_lock(
                     .options
                     .as_ref()
                     .is_some_and(|options| options.hold_on_restart),
+                after_turn: req
+                    .options
+                    .as_ref()
+                    .is_some_and(|options| options.after_turn),
                 inherits_prompt,
                 budget_ledger: req
                     .options
@@ -1805,6 +1817,7 @@ pub async fn inject(
             budget_ledger: None,
             voice: None,
             hold_on_restart: false,
+            after_turn: false,
         },
     )
     .await
@@ -1900,7 +1913,7 @@ pub struct UnqueueResponse {
 /// A drain can append a row and fail to delete it. Hold its guard while
 /// checking the transcript and through the edit or withdrawal. If the
 /// session worker cannot answer, leave the row and its receipt untouched.
-async fn claim_parked(
+pub(super) async fn claim_parked(
     deps: &Deps,
     session_id: &str,
     entry_id: &str,
@@ -2205,6 +2218,10 @@ async fn try_enqueue(
     record_recall_delivery(deps, session_id, &d).await?;
     let mut row = crate::state::QueuedMessage {
         alone: None,
+        after_turn: d.after_turn,
+        picks: d
+            .after_turn
+            .then(|| crate::stands_alone::Picks::of(options)),
         id,
         session_id: session_id.to_string(),
         message: d.message.clone(),
@@ -2276,6 +2293,11 @@ async fn try_enqueue(
         reasoning: None,
     };
     if arrives_held || held_late || at_limit {
+        return Ok(Some((stays(existing.turn_id), entry_id)));
+    }
+    if d.after_turn {
+        // The turn may have ended, and read the queue, before the row was there.
+        crate::stands_alone::go_on_later(deps, session_id, false);
         return Ok(Some((stays(existing.turn_id), entry_id)));
     }
     // It began to wait while the row was written: whoever announced it may
@@ -2548,6 +2570,8 @@ pub(crate) struct Delivery<'a> {
     pub keyed: bool,
     /// See [`SendOptions::hold_on_restart`].
     pub hold_on_restart: bool,
+    /// See [`SendOptions::after_turn`].
+    pub after_turn: bool,
     /// The options carry the prior turn's prompt identity (the send named no
     /// prompt field): a seed re-takes it from the record it seeds over.
     pub inherits_prompt: bool,
@@ -2688,7 +2712,7 @@ pub(crate) async fn deliver(
     // One turn can't read them all: the new one goes behind them, and the queue starts.
     let alone = !held.is_empty() && crate::stands_alone::is_among(deps, session_id).await;
     if alone && !d.caller_holds_session_lock {
-        return queue_behind_held(deps, cfg, session_id, &d, at).await;
+        return queue_behind_held(deps, cfg, session_id, &options, &d, at).await;
     }
     let held_first = (!held.is_empty()).then_some(at);
     let delivered = append_and_seed(deps, cfg, session_id, options, &d, held_first).await;
@@ -2706,11 +2730,13 @@ pub(crate) async fn deliver(
 
 /// The person's message in a chat whose queue is held and has one that stands alone
 /// ([`crate::stands_alone`]): it takes the last place, and the queue goes on as with
-/// Resume. It runs with the chat's options, as any queued message does.
+/// Resume. It runs with the chat's options, as any queued message does, unless the others
+/// get a turn each: then so does this one.
 fn queue_behind_held<'a>(
     deps: &'a Deps,
     cfg: &'a WorkerConfig,
     session_id: &'a str,
+    options: &'a TurnOptions,
     d: &'a Delivery<'a>,
     at: i64,
 ) -> BoxFuture<'a, Result<(StartOutcome, String), HarnessError>> {
@@ -2721,6 +2747,7 @@ fn queue_behind_held<'a>(
             .and_then(|last| last.stopped_at);
         crate::held_queue::drop_delivered(deps, session_id).await?;
         let released = crate::held_queue::release_before(deps, session_id, at, stopped_at).await?;
+        let after_turn = released.iter().any(|row| row.after_turn);
         let row = crate::state::QueuedMessage {
             id: entry_id.clone(),
             session_id: session_id.to_string(),
@@ -2735,6 +2762,8 @@ fn queue_behind_held<'a>(
             held: false,
             held_for: None,
             alone: None,
+            after_turn,
+            picks: after_turn.then(|| crate::stands_alone::Picks::of(options)),
             queued_at: AgentMessage::now_ms(),
         };
         let timeout = cfg.session_timeout_ms;
@@ -4956,6 +4985,8 @@ mod tests {
         fn row(id: &str, entry: &str) -> crate::state::QueuedMessage {
             crate::state::QueuedMessage {
                 alone: None,
+                after_turn: false,
+                picks: None,
                 id: id.into(),
                 session_id: "s_1".into(),
                 message: AgentMessage::user_text("hi"),
@@ -4982,6 +5013,8 @@ mod tests {
         fn row(entry: &str, at: i64) -> crate::state::QueuedMessage {
             crate::state::QueuedMessage {
                 alone: None,
+                after_turn: false,
+                picks: None,
                 id: format!("q_{entry}"),
                 session_id: "s_1".into(),
                 message: AgentMessage::user_text(entry),
@@ -5029,6 +5062,8 @@ mod tests {
         // the same `session_id:id` state key leaves it where it was in order.
         let mut row = crate::state::QueuedMessage {
             alone: None,
+            after_turn: false,
+            picks: None,
             id: "q_x".into(),
             session_id: "s_1".into(),
             message: AgentMessage::user_text("old text"),

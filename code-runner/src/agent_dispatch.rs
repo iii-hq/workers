@@ -104,6 +104,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         // Hold the person's queue, and send what is held there.
         || function_id == "harness::stop_and_hold"
         || function_id == "harness::resume_queued"
+        || function_id == "harness::send_queued"
         || function_id == "session::set-harness"
         || function_id == "kanban::question::answer"
         || [

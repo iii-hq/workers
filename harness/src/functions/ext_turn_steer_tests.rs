@@ -313,3 +313,6 @@ async fn a_send_from_the_harness_s_own_worker_is_not_steered() {
     assert_eq!(own.turn_id, first.turn_id);
     assert!(stack.calls(STEER).is_empty());
 }
+
+#[path = "ext_turn_send_queued_tests.rs"]
+mod send_queued;

@@ -25,6 +25,7 @@ pub mod on_session_deleted;
 pub mod projects;
 pub mod resume;
 pub mod send;
+pub mod send_queued;
 pub mod session_tree;
 pub mod spawn;
 pub mod status;
@@ -132,6 +133,9 @@ pub const EDIT_QUEUED_DESC: &str = "Internal control-plane: edit a still-parked 
 
 pub const MOVE_QUEUED_ID: &str = "harness::move_queued";
 pub const MOVE_QUEUED_DESC: &str = "Internal control-plane: move a still-parked queued message to another place in the queue by entry_id (the console's reorder and send next).";
+
+pub const SEND_QUEUED_ID: &str = "harness::send_queued";
+pub const SEND_QUEUED_DESC: &str = "Internal control-plane: send one still-parked queued message now by entry_id (the console's Send now): a running turn takes it in, an idle session starts a turn with it. `sent` says what became of it.";
 
 pub const STOP_AND_HOLD_ID: &str = "harness::stop_and_hold";
 pub const STOP_AND_HOLD_DESC: &str = "Internal control-plane: a person's Stop that holds the session's queued messages where they are instead of writing them to the transcript; harness::resume_queued or the person's next message sends them. Safe to repeat.";
@@ -560,6 +564,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         resume::RESUME_ID,
         resume::RESUME_DESC,
         |d, r| async move { resume::resume(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        SEND_QUEUED_ID,
+        SEND_QUEUED_DESC,
+        |d, r| async move { send_queued::handle(&d, r).await },
     );
     register_internal(
         iii,

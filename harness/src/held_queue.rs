@@ -16,7 +16,7 @@
 //! ([`crate::limit_wait`]) and goes on with it.
 //!
 //! Two things release the others: [`resume`] (`harness::resume_queued`, a client's
-//! Resume button), and the person's next message. An agent's message, a
+//! Resume button; `harness::send_queued` does it for one), and the person's next message. An agent's message, a
 //! notification or the answer to a card leaves them held, also an answer that a
 //! client sends as a message (one `Header: answer` line per question).
 //!
@@ -65,11 +65,14 @@ pub enum HeldFor {
     /// The answer before it ended at a usage limit: it goes on by itself once
     /// the session has.
     Limit,
+    /// The person sent it into a running turn, and the agent did not say whether it took
+    /// it. Only they can tell, so only their Resume sends it again.
+    Unconfirmed,
 }
 
 /// Who lets held messages go on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Release {
+pub(crate) enum Release<'a> {
     /// The person's next message, or `harness::resume` of a chat that waits for its
     /// limit. What waits for that stays: one more try does not lift it.
     Message,
@@ -77,16 +80,24 @@ pub(crate) enum Release {
     Resume,
     /// An answer got through again after a usage limit: what waited for that.
     Limit,
+    /// The person's "Send now" ([`crate::functions::send_queued`]): the message with this
+    /// entry id, also when it waits for the turn to end.
+    One(&'a str),
 }
 
-impl Release {
+impl Release<'_> {
     fn takes(self, row: &QueuedMessage) -> bool {
+        if let Self::One(entry_id) = self {
+            return row.entry_id == entry_id && (row.held || row.after_turn);
+        }
         let for_limit = row.held_for == Some(HeldFor::Limit);
+        let unconfirmed = row.held_for == Some(HeldFor::Unconfirmed);
         row.held
             && match self {
-                Self::Message => !for_limit,
+                Self::Message => !for_limit && !unconfirmed,
                 Self::Resume => true,
                 Self::Limit => for_limit,
+                Self::One(_) => false,
             }
     }
 }
@@ -113,7 +124,7 @@ pub(crate) async fn hold_session(
     asked_at: i64,
 ) -> Result<(), HarnessError> {
     hold_those(deps, session_id, HeldFor::Stop, |row| {
-        row.hold_on_restart && came_before(deps, row, asked_at)
+        (row.hold_on_restart || row.after_turn) && came_before(deps, row, asked_at)
     })
     .await
 }
@@ -347,9 +358,14 @@ pub async fn announce(deps: &Deps, rows: &[QueuedMessage]) {
 
 /// Whether `reason` leaves `row` as it is: held already, and not only for a
 /// limit, which a Stop and a restart replace. What the person stopped must not go
-/// on by itself.
+/// on by itself. That nobody knows whether the agent has it replaces them all.
 fn is_held_for(row: &QueuedMessage, reason: HeldFor) -> bool {
-    row.held && (reason == HeldFor::Limit || row.held_for != Some(HeldFor::Limit))
+    row.held
+        && match reason {
+            HeldFor::Limit => true,
+            HeldFor::Unconfirmed => row.held_for == Some(HeldFor::Unconfirmed),
+            HeldFor::Restart | HeldFor::Stop => row.held_for != Some(HeldFor::Limit),
+        }
 }
 
 /// The one place that holds messages.
@@ -408,7 +424,7 @@ pub(crate) fn going_along<'a>(
                 .await
                 .unwrap_or_default();
         }
-        let alone = rows.iter().any(|row| row.alone.is_some());
+        let alone = rows.iter().any(crate::stands_alone::has_own_turn);
         rows.retain(|row| Release::Message.takes(row));
         if !rows.is_empty()
             && (crate::ask_store::answers_open_card(deps, session_id, text).await
@@ -427,7 +443,7 @@ pub(crate) fn going_along<'a>(
 pub(crate) fn release<'a>(
     deps: &'a Deps,
     session_id: &'a str,
-    by: Release,
+    by: Release<'a>,
     at: i64,
 ) -> BoxFuture<'a, Result<Vec<QueuedMessage>, HarnessError>> {
     Box::pin(async move {
@@ -444,13 +460,14 @@ pub(crate) fn release<'a>(
                 let written_at = match by {
                     Release::Limit => row.written_at,
                     // What stands alone gives the stamp to what follows it, whoever sent it.
-                    Release::Message | Release::Resume => {
+                    Release::Message | Release::Resume | Release::One(_) => {
                         let stamped = row.written_at.is_some() || row.alone.is_some();
                         stamped.then_some(at)
                     }
                 };
                 let next = QueuedMessage {
                     held: false,
+                    after_turn: row.after_turn && !matches!(by, Release::One(_)),
                     written_at,
                     ..row.clone()
                 };
@@ -688,7 +705,7 @@ fn stopped_since(deps: &Deps, session_id: &str, at: i64) -> bool {
 /// session since, and what was `released` is held again, whatever stamp the release
 /// gave it. The Stop notes itself before it holds the queue, so one of the two sees
 /// the other.
-async fn held_by_a_stop(
+pub(crate) async fn held_by_a_stop(
     deps: &Deps,
     session_id: &str,
     at: i64,
@@ -714,7 +731,7 @@ async fn held_by_a_stop(
 async fn resume_foreign(
     deps: &Deps,
     record: ext_turn::ExtTurnRecord,
-    by: Release,
+    by: Release<'_>,
     at: i64,
 ) -> Result<usize, HarnessError> {
     let session_id = record.session_id.clone();
@@ -740,7 +757,7 @@ pub async fn resume(
 pub(crate) async fn resume_at(
     deps: &Deps,
     session_id: &str,
-    by: Release,
+    by: Release<'_>,
     asked_at: i64,
 ) -> Result<usize, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
@@ -762,7 +779,7 @@ pub(crate) async fn resume_at(
 pub(crate) async fn resume_iii(
     deps: &Deps,
     session_id: &str,
-    by: Release,
+    by: Release<'_>,
     asked_at: i64,
 ) -> Result<usize, HarnessError> {
     drop_delivered(deps, session_id).await?;
@@ -789,6 +806,11 @@ pub(crate) async fn resume_iii(
     answered
 }
 
+/// Whether a turn of iii's own loop runs in `session_id`, or is about to.
+pub(crate) async fn runs(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
+    Ok(goes_on(&last_turn(deps, session_id).await?))
+}
+
 async fn last_turn(deps: &Deps, session_id: &str) -> Result<TurnRecord, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
@@ -809,7 +831,7 @@ fn goes_on(turn: &TurnRecord) -> bool {
 async fn answer(
     deps: &Deps,
     session_id: &str,
-    by: Release,
+    by: Release<'_>,
     asked_at: i64,
     released: &mut Vec<QueuedMessage>,
 ) -> Result<usize, HarnessError> {
@@ -846,6 +868,9 @@ async fn answer(
     crate::state::put_turn(&deps.iii, &promise, timeout).await?;
     // Before anything is written: without its prompt no turn can start.
     let ready = crate::state::hydrate(&deps.iii, &mut promise, timeout).await;
+    if let Some(picks) = first.first().and_then(|row| row.picks.as_ref()) {
+        picks.apply(&mut promise.options);
+    }
     let written = match ready {
         Ok(()) => write(deps, session_id, &first).await,
         Err(error) => Err(error),

@@ -1011,6 +1011,7 @@ async fn a_task_that_meets_the_limit_is_refused() {
             budget_ledger: None,
             voice: None,
             hold_on_restart: false,
+            after_turn: false,
         },
     )
     .await;

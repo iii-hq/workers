@@ -10,15 +10,25 @@
 //! It is held like any other message, and one held message before it is enough: the
 //! queue waits for the person as a whole. When a fresh session is refused (a card is
 //! open, say), it is held with all that stands behind it, and the chat says why.
+//!
+//! A message that only waits for the turn to end ([`QueuedMessage::after_turn`]) gets a
+//! turn of its own in the same way, but nothing waits behind it: what joins the running
+//! turn passes it. It isn't due while the last turn's question is open, which it would
+//! answer.
+
+use std::collections::BTreeMap;
 
 use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::harnesses::ForeignTarget;
 use crate::state::{QueuedMessage, claim_queued, delete_queued, enqueue_message, list_queued};
+use crate::types::model::ThinkingLevel;
+use crate::types::turn::{FunctionPolicy, TurnOptions};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Alone {
@@ -38,6 +48,53 @@ impl Alone {
     };
 }
 
+/// What the send of a message that waits for the turn to end picked for its own turn.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Picks {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<ThinkingLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_options: Option<BTreeMap<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functions: Option<FunctionPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Value>,
+}
+
+impl Picks {
+    pub(crate) fn of(options: &TurnOptions) -> Self {
+        Self {
+            model: options.model.clone(),
+            provider: options.provider.clone(),
+            thinking_level: options.thinking_level,
+            provider_options: options.provider_options.clone(),
+            functions: options.functions.clone(),
+            metadata: options.metadata.clone(),
+        }
+    }
+
+    /// The turn that starts with the message takes them. What holds the session is not
+    /// theirs to undo: `seed_new` sees to that, as for any send.
+    pub(crate) fn apply(&self, options: &mut TurnOptions) {
+        let picks = self.clone();
+        options.model = picks.model;
+        options.provider = picks.provider;
+        options.thinking_level = picks.thinking_level;
+        options.provider_options = picks.provider_options;
+        options.functions = picks.functions;
+        options.metadata = picks.metadata;
+    }
+}
+
+/// Whether `row` waits for the end of the turn before it: it stands alone, or its sender
+/// asked for a turn of its own.
+pub(crate) fn has_own_turn(row: &QueuedMessage) -> bool {
+    row.alone.is_some() || row.after_turn
+}
+
 /// What of the queue `rows` goes on without the person, in order: not the held ones, and
 /// nothing from a message that stands alone on when a held one stands before it.
 pub(crate) fn due(rows: Vec<QueuedMessage>) -> Vec<QueuedMessage> {
@@ -55,31 +112,62 @@ pub(crate) fn due(rows: Vec<QueuedMessage>) -> Vec<QueuedMessage> {
     due
 }
 
-/// What one turn may read of the queue `rows`: up to the first that stands alone.
+/// What of the session's queue is [`due`] now. While the question its last turn ended on
+/// is open, nothing that waits for a turn's end is, nor what stands alone behind it.
+pub(crate) async fn list_due(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<Vec<QueuedMessage>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let rows = due(list_queued(&deps.iii, session_id, timeout).await?);
+    if !rows.iter().any(|row| row.after_turn)
+        || !crate::ask_store::holds_the_queue(deps, session_id).await
+    {
+        return Ok(rows);
+    }
+    Ok(behind_a_question(rows))
+}
+
+fn behind_a_question(rows: Vec<QueuedMessage>) -> Vec<QueuedMessage> {
+    let mut passed = false;
+    let mut due = Vec::new();
+    for row in rows {
+        if row.after_turn {
+            passed = true;
+        } else if passed && row.alone.is_some() {
+            break;
+        } else {
+            due.push(row);
+        }
+    }
+    due
+}
+
+/// What one turn may read of the queue `rows`: up to the first that stands alone, without
+/// what waits for its end.
 pub(crate) fn readable(rows: Vec<QueuedMessage>) -> Vec<QueuedMessage> {
     let mut rows = due(rows);
     let end = rows.iter().position(|row| row.alone.is_some());
     rows.truncate(end.unwrap_or(rows.len()));
+    rows.retain(|row| !row.after_turn);
     rows
 }
 
-/// Whether the next message of the session's queue stands alone.
+/// Whether the next message of the session's queue has a turn of its own.
 pub(crate) async fn is_next(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
-    let timeout = deps.cfg().await.session_timeout_ms;
-    let rows = due(list_queued(&deps.iii, session_id, timeout).await?);
-    Ok(rows.first().is_some_and(|row| row.alone.is_some()))
+    let rows = list_due(deps, session_id).await?;
+    Ok(rows.first().is_some_and(has_own_turn))
 }
 
-/// Whether a message that stands alone waits to go on by itself: what comes now waits
-/// behind it, also when no person sent it.
+/// Whether a message with a turn of its own waits to go on by itself: in an idle session
+/// what comes now waits behind it, also when no person sent it.
 pub(crate) fn waits<'a>(
     deps: &'a Deps,
     session_id: &'a str,
 ) -> BoxFuture<'a, Result<bool, HarnessError>> {
     Box::pin(async move {
-        let timeout = deps.cfg().await.session_timeout_ms;
-        let rows = due(list_queued(&deps.iii, session_id, timeout).await?);
-        Ok(rows.iter().any(|row| row.alone.is_some()))
+        let rows = list_due(deps, session_id).await?;
+        Ok(rows.iter().any(has_own_turn))
     })
 }
 
@@ -91,9 +179,14 @@ async fn first(deps: &Deps, session_id: &str) -> Option<QueuedMessage> {
     rows.into_iter().find(|row| row.alone.is_some())
 }
 
-/// Whether any message of the queue stands alone, held or not.
+/// Whether any message of the queue has a turn of its own, held or not. An unreadable
+/// queue answers no, as in [`first`].
 pub(crate) fn is_among<'a>(deps: &'a Deps, session_id: &'a str) -> BoxFuture<'a, bool> {
-    Box::pin(async move { first(deps, session_id).await.is_some() })
+    Box::pin(async move {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let rows = list_queued(&deps.iii, session_id, timeout).await;
+        rows.unwrap_or_default().iter().any(has_own_turn)
+    })
 }
 
 /// The place in the queue (`queued_at`) of the answer to a card: before the first message
@@ -129,12 +222,32 @@ pub(crate) fn go_on_later(deps: &Deps, session_id: &str, foreign: bool) {
     });
 }
 
-/// Holds the message that stands alone and is next, with all behind it: a Stop took back
-/// the turn it was to follow.
+/// After a question of `session_id` settled: goes on with a message that waited for that.
+/// An answer has started a turn by then, whose end does it.
+pub(crate) async fn go_on_behind_question(deps: &Deps, session_id: &str) {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let waits = match list_queued(&deps.iii, session_id, timeout).await {
+        Ok(rows) => rows.iter().any(|row| row.after_turn && !row.held),
+        // Looked at again under the lock.
+        Err(_) => true,
+    };
+    if !waits {
+        return;
+    }
+    match crate::functions::ext_turn::get_record(deps, session_id).await {
+        Ok(record) => go_on_later(deps, session_id, record.is_some()),
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not go on with the queue behind a question");
+        }
+    }
+}
+
+/// Holds the message that has a turn of its own and is next, with all behind it: a Stop
+/// took back the turn it was to follow.
 pub(crate) async fn hold_next(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let rows = due(list_queued(&deps.iii, session_id, timeout).await?);
-    match rows.first().filter(|row| row.alone.is_some()) {
+    match rows.first().filter(|row| has_own_turn(row)) {
         Some(row) => crate::held_queue::hold_from(deps, row).await,
         None => Ok(()),
     }
@@ -172,6 +285,7 @@ pub(crate) async fn begin(
     } else {
         let left = QueuedMessage {
             alone: None,
+            after_turn: false,
             ..row.clone()
         };
         enqueue_message(&deps.iii, &left, timeout).await?;

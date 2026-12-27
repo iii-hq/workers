@@ -440,11 +440,28 @@ child's does, or its depth is at `max_depth`) and on `/compact`; it applies to
 that send's turn only. The default prompt also treats a person's explicit
 request for sub-agents or parallel work as an instruction.
 
+`options.after_turn: true` lets a person's own message wait for the end of a
+running turn instead of joining it. It gets a turn of its own then, on the model
+and settings it was sent with, one message after the other
+(`queued[].after_turn: true`). What joins the running turn meanwhile passes it.
+While the question its turn ended on is open it waits on, since it would answer
+that. In an idle session the option changes nothing, and it is ignored where
+`hold_on_restart` is. `harness::send_queued { session_id, entry_id }` (internal,
+for a client's "Send now") sends exactly one queued message at once, paused or
+not, and leaves the others as they are. It answers `{ sent }`: `joined` (the
+running turn has it, or reads it at its next step), `started` (no turn ran, one
+starts with it), `next` (the running turn can't take it, so it goes first after
+that: its harness has no `steer` or refuses, or it is a command), `unconfirmed`
+(the harness's worker did not say whether it took it: the message is held with
+`held_for: "unconfirmed"`, and only `harness::resume_queued` or another
+`harness::send_queued` sends it again), `held` (a stop came meanwhile) or `gone`
+(it doesn't wait any more).
+
 `options.hold_on_restart: true` holds a person's own message instead of sending
 it when the harness starts again while the message still waits in the queue: it
 was written for the moment before the restart. A held message keeps its place
 (`harness::status` verbose → `queued[].held: true` with `held_for`: `restart`,
-`stop` or `limit`, and `harness::unqueue`, `harness::edit_queued` and
+`stop`, `limit` or `unconfirmed`, and `harness::unqueue`, `harness::edit_queued` and
 `harness::move_queued` still take it), and no turn
 reads it: not the one the restart cut, which goes on by itself, and not the
 next one an agent or an observer starts. `harness::resume_queued { session_id }`
@@ -2683,7 +2700,7 @@ lock and before anything is appended; when the worker answers
 `{ accepted: true }` the message is appended and the send answers
 `merged: true` with the running `turn_id`, like iii's steering. A refusal, an
 error or a timeout queues it as before. A turn being stopped, a message
-queued before this one, a send from the harness's own worker and a
+queued before this one (unless that waits for the turn's end, `after_turn`), a send from the harness's own worker and a
 notification are never steered. When the queue cannot be read as a turn ends,
 the end is still announced, as `terminal: true`, and the queued messages start
 when the session's next turn ends. Every stop of such a turn holds what waits then,

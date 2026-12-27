@@ -733,6 +733,9 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
                 announce(deps, crate::events::ON_ASK_SETTLED_FN, &closed).await;
             }
             crate::needs_you::note_ask(deps, &closed.session_id, &closed.question_id).await;
+            if !block {
+                crate::stands_alone::go_on_behind_question(deps, &closed.session_id).await;
+            }
             return Ok(closed);
         }
         let current = get(deps, &before.session_id, &before.question_id).await?;
@@ -850,6 +853,7 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
         .cancel(&format!("ask-expiry:{}", next.key()));
     announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
     crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+    crate::stands_alone::go_on_behind_question(deps, &next.session_id).await;
     Ok(next)
 }
 
@@ -1239,6 +1243,7 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     }
     // Its look may have met the lock that was held just now.
     deps.limit_waits.look_again();
+    crate::stands_alone::go_on_behind_question(deps, &next.session_id).await;
     Ok(next)
 }
 
@@ -1386,6 +1391,35 @@ pub(crate) async fn waits_for_next_message(deps: &Deps, session_id: &str) -> boo
     })
 }
 
+/// Whether what waits for the end of a turn has to wait on in `session_id`: the question
+/// its last turn ended on is open or being answered, or one is that any next message
+/// answers. Unreadable cards count as one: the message shows as waiting, and the person
+/// can send it.
+pub(crate) async fn holds_the_queue(deps: &Deps, session_id: &str) -> bool {
+    let entries = async {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let turn_id = match crate::functions::ext_turn::get_record(deps, session_id).await? {
+            Some(record) => Some(record.turn_id),
+            None => crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout)
+                .await?
+                .map(|record| record.turn_id),
+        };
+        Ok::<_, HarnessError>((turn_id, all(deps).await?))
+    }
+    .await;
+    match entries {
+        Ok((turn_id, entries)) => entries.iter().any(|entry| {
+            entry.session_id == session_id
+                && (entry.is_open() || entry.state == AskState::Answering)
+                && (turn_id.as_ref() == Some(&entry.turn_id) || answered_by_next_message(entry))
+        }),
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not look for open cards");
+            true
+        }
+    }
+}
+
 /// Whether the message with the entry id `entry_id` answers a card of `session_id`: the
 /// harness delivers a card's answer, or a `person` typed it while one waits for that.
 pub(crate) async fn is_answer(
@@ -1441,6 +1475,7 @@ async fn close_quietly(
                 .cancel(&format!("ask-expiry:{}", next.key()));
             announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
             crate::needs_you::note_ask(deps, session_id, question_id).await;
+            crate::stands_alone::go_on_behind_question(deps, session_id).await;
             return Ok(Some(next));
         }
     }

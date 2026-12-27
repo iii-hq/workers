@@ -1284,6 +1284,7 @@ async fn recall_delivery_child_lineage_stays_agent_and_legacy_has_no_authority()
             budget_ledger: None,
             voice: None,
             hold_on_restart: false,
+            after_turn: false,
         },
     )
     .await

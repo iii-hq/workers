@@ -1,10 +1,10 @@
-//! The end of a turn when the next message in the queue stands alone
+//! The end of a turn when the next message in the queue has a turn of its own
 //! ([`crate::stands_alone`]). The turn is stored with [`TurnRecord::queue_next`], so the
 //! queue goes on after a crash as well.
 
 use super::*;
 
-/// Whether the ending turn `record` is followed by a message that stands alone. An
+/// Whether the ending turn `record` is followed by a message with a turn of its own. An
 /// unreadable queue answers no: it waits for the end of the next turn.
 pub(super) async fn follows(deps: &Deps, record: &TurnRecord) -> bool {
     match crate::stands_alone::is_next(deps, &record.session_id).await {
@@ -28,8 +28,8 @@ pub(super) fn go_on<'a>(
         let session = deps.session().await;
         let mut tried: Option<crate::state::QueuedMessage> = None;
         loop {
-            let rows = crate::state::list_queued(&deps.iii, &record.session_id, timeout).await?;
-            let next = crate::stands_alone::due(rows).into_iter().next();
+            let rows = crate::stands_alone::list_due(deps, &record.session_id).await?;
+            let next = rows.into_iter().next();
             // The same row again: it can't be delivered, and stays for the next turn.
             let Some(row) = next.filter(|row| tried.as_ref() != Some(row)) else {
                 if !record.queue_next {
@@ -44,7 +44,7 @@ pub(super) fn go_on<'a>(
                 crate::state::put_turn(&deps.iii, record, timeout).await?;
                 continue;
             };
-            if row.alone.is_some() {
+            if crate::stands_alone::has_own_turn(&row) {
                 let done = crate::stands_alone::begin(deps, None, &row).await?;
                 // The fresh session changed the stored turn.
                 match crate::state::get_turn(&deps.iii, &record.session_id, timeout).await? {
@@ -67,6 +67,9 @@ pub(super) fn go_on<'a>(
                 record.continues = true;
                 record.owes_completion = false;
                 record.exchange_finished = false;
+                if let Some(picks) = &row.picks {
+                    picks.apply(&mut record.options);
+                }
                 crate::state::put_turn(&deps.iii, record, timeout).await?;
                 if drain_queued_best_effort(deps, &session, record, None).await {
                     return reseed_after_finalize_drain(deps, record).await;
@@ -94,8 +97,11 @@ pub(crate) async fn start_waiting(deps: &Deps, session_id: &str) -> Result<(), H
         return Ok(());
     };
     let over = last.status.is_terminal() && !last.continues;
-    let rows = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
-    if !over || crate::stands_alone::due(rows).is_empty() {
+    if !over
+        || crate::stands_alone::list_due(deps, session_id)
+            .await?
+            .is_empty()
+    {
         return Ok(());
     }
     last.continues = true;

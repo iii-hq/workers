@@ -1157,6 +1157,14 @@ pub struct QueuedMessage {
     /// ([`crate::stands_alone`]). Absent on an ordinary message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alone: Option<crate::stands_alone::Alone>,
+    /// It waits for the running turn to end instead of joining it, and gets a turn of
+    /// its own (`options.after_turn`). `harness::send_queued` takes the mark off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_turn: bool,
+    /// What its send picked for that turn, in iii's own loop: any other queued message
+    /// runs on the session's turn options.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picks: Option<crate::stands_alone::Picks>,
     pub queued_at: i64,
 }
 
@@ -1889,6 +1897,8 @@ mod tests {
         fn row(id: &str, at: i64) -> QueuedMessage {
             QueuedMessage {
                 alone: None,
+                after_turn: false,
+                picks: None,
                 id: id.into(),
                 session_id: "s_1".into(),
                 message: AgentMessage::user_text("hi"),

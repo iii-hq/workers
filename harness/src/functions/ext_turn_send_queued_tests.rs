@@ -1,0 +1,120 @@
+//! "Send now" ([`crate::functions::send_queued`]) and messages that wait for the end of
+//! the turn, in a session another harness runs.
+use super::*;
+use crate::functions::send_queued::{self, SendQueuedRequest, Sent};
+use crate::held_queue::{HeldFor, ResumeQueuedRequest, resume};
+
+async fn later(stack: &Stack, text: &str, key: &str) -> SendResponse {
+    let req = request(
+        json!({ "session_id": "s1", "message": text, "idempotency_key": key,
+        "options": { "hold_on_restart": true, "after_turn": true } }),
+    );
+    crate::functions::send::handle_call(&stack.deps, req)
+        .await
+        .unwrap()
+}
+
+async fn send_now(stack: &Stack, key: &str) -> Sent {
+    let req = SendQueuedRequest {
+        session_id: "s1".into(),
+        entry_id: format!("e_idem_{key}"),
+    };
+    send_queued::handle(&stack.deps, req).await.unwrap().sent
+}
+
+async fn keys(stack: &Stack) -> Vec<String> {
+    let key = |row: QueuedMessage| row.entry_id.replace("e_idem_", "");
+    queued(stack).await.into_iter().map(key).collect()
+}
+
+fn written(stack: &Stack) -> Vec<String> {
+    let id = |entry: &Value| entry["entry_id"].as_str().unwrap().replace("e_idem_", "");
+    stack.appended("s1").iter().map(id).collect()
+}
+
+/// A running turn, with two messages waiting for its end.
+async fn running() -> Stack {
+    let stack = steering_harness().await;
+    send_text(&stack, "read the files", "k0").await;
+    for key in ["k1", "k2"] {
+        assert_eq!(later(&stack, key, key).await.queued, Some(true));
+    }
+    assert!(stack.calls(STEER).is_empty());
+    stack
+}
+
+// Prevents: one waiting message making every later one wait too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_joins_passes_those_that_wait() {
+    let stack = running().await;
+
+    assert_eq!(send_text(&stack, "now", "k3").await.merged, Some(true));
+
+    assert_eq!(written(&stack), ["k0", "k3"]);
+    assert_eq!(keys(&stack).await, ["k1", "k2"]);
+}
+
+// Prevents: "Send now" that only changes the order, or sends a message twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_now_steers_exactly_that_one() {
+    let stack = running().await;
+
+    assert_eq!(send_now(&stack, "k2").await, Sent::Joined);
+    assert_eq!(send_now(&stack, "k2").await, Sent::Gone);
+
+    assert_eq!(stack.calls(STEER).len(), 1);
+    assert_eq!(stack.calls(STEER)[0]["user_entry_id"], "e_idem_k2");
+    assert_eq!(written(&stack), ["k0", "k2"]);
+    assert_eq!(keys(&stack).await, ["k1"]);
+}
+
+// Prevents: a refused message that is lost, or written into the chat unread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refused_it_goes_first_after_the_turn() {
+    let stack = running().await;
+    stack.data.lock().unwrap().steer = json!({ "accepted": false });
+
+    assert_eq!(send_now(&stack, "k2").await, Sent::Next);
+
+    assert_eq!(written(&stack), ["k0"]);
+    assert_eq!(keys(&stack).await, ["k2", "k1"]);
+    assert!(queued(&stack).await.iter().all(|row| !row.held));
+}
+
+// Prevents: a command typed into the running turn as if it were words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_goes_first_after_the_turn() {
+    let stack = running().await;
+    later(&stack, "/compact", "k3").await;
+
+    assert_eq!(send_now(&stack, "k3").await, Sent::Next);
+
+    assert!(stack.calls(STEER).is_empty());
+    assert_eq!(keys(&stack).await, ["k3", "k1", "k2"]);
+}
+
+// Prevents: a message the agent may have, sent once more by itself: by the end of the
+// turn, or with the person's next message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_an_answer_only_resume_sends_it_again() {
+    for answer in ["hang", "error"] {
+        let stack = running().await;
+        stack.data.lock().unwrap().steer = json!(answer);
+
+        assert_eq!(send_now(&stack, "k1").await, Sent::Unconfirmed, "{answer}");
+        stack.data.lock().unwrap().steer = Value::Null;
+        send_text(&stack, "go on", "k3").await;
+
+        let rows = queued(&stack).await;
+        let row = rows.iter().find(|row| row.entry_id == "e_idem_k1").unwrap();
+        assert!(row.held, "{answer}");
+        assert_eq!(row.held_for, Some(HeldFor::Unconfirmed));
+        assert_eq!(written(&stack), ["k0", "k3"]);
+
+        let session_id = "s1".into();
+        resume(&stack.deps, ResumeQueuedRequest { session_id })
+            .await
+            .unwrap();
+        assert!(queued(&stack).await.iter().all(|row| !row.held));
+    }
+}
