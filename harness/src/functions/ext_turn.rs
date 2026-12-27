@@ -446,7 +446,7 @@ fn not_started(target: &ForeignTarget, error: String) -> TurnEnd {
 
 /// The code of a message under a policy that asks, for a harness that holds
 /// nobody to one.
-const LIMITS_NOT_HELD: &str = "limits_not_held";
+pub(crate) const LIMITS_NOT_HELD: &str = "limits_not_held";
 
 /// Whether `target`, as it was described, may get a message under `limits`: it
 /// holds the conversation to them, or their sender knows that it does not.
