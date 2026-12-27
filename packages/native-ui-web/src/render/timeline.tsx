@@ -1003,7 +1003,7 @@ function drawSpan(
     const across = dense ? SMALL_FACE : 22
     return (
       <PartBlockBox
-        key={b.id ?? `at ${i}`}
+        key={`at ${i}`}
         block={b}
         box={[at, top, wide, h]}
         corner={placed.corner ?? 5}

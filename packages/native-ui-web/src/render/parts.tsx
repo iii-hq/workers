@@ -867,7 +867,8 @@ export function PartBlocks({ p, parent }: NodeProps): ReactNode {
     >
       {shown.map((b, i) => (
         <PartBlockBox
-          key={b.id ?? `at ${i}`}
+          // Its place, not its id: nothing keeps a script from giving two the same.
+          key={`at ${i}`}
           block={b}
           box={placed.boxes[i]}
           corner={corner}
@@ -887,7 +888,7 @@ export function PartBlocks({ p, parent }: NodeProps): ReactNode {
       ) : null}
       {live
         ? ids.map((i) => (
-            <Said key={shown[i].id} text={words(shown[i])} selected={shown[i].id === selected} onPick={() => send(i)} />
+            <Said key={i} text={words(shown[i])} selected={shown[i].id === selected} onPick={() => send(i)} />
           ))
         : null}
       <Readout held={held} width={room} />
