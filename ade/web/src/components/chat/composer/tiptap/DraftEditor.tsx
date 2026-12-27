@@ -18,6 +18,7 @@ import { selectionAsDoc } from '@/lib/composer-editor/to-markdown'
 import { tokenReplacements } from '@/lib/composer-editor/token-replacements'
 import { markAsClipboardEdit } from '@/lib/composer-editor/undo-grouping'
 import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
+import { compositionEnd } from './composition-end'
 import {
   attachmentIds,
   type ChipPlacement,
@@ -65,6 +66,12 @@ export interface DraftEditorHandle {
     spaced?: boolean,
   ) => void
   removeChips: (ids: ReadonlySet<string>) => void
+  /**
+   * Resolves when the word an input method is writing is done, another draft
+   * is opened or `signal` ends it; undefined when no word is open. For what
+   * comes into the draft by itself, such as a pasted picture once it is read.
+   */
+  waitForComposition: (signal: AbortSignal) => Promise<void> | undefined
   editor: () => Editor | null
 }
 
@@ -267,6 +274,7 @@ export function DraftEditor(props: DraftEditorProps) {
   const editorRef = useRef<Editor | null>(null)
   const lastKey = useRef({ key: '', ...NO_MODIFIERS })
   const composing = useRef(false)
+  const compositionWaits = useRef(new Set<() => void>())
 
   // Text alone goes on the clipboard, as the Markdown the message is.
   const copy = (state: EditorState, event: ClipboardEvent): boolean => {
@@ -289,6 +297,14 @@ export function DraftEditor(props: DraftEditorProps) {
     showEnd(editor)
   }, [editor])
 
+  useEffect(() => {
+    if (!editor) return
+    const waits = compositionWaits.current
+    return () => {
+      for (const finish of waits) finish()
+    }
+  }, [editor])
+
   useEditable(editor, disabled)
   // Also when it is asked for later: a chat that was not ready when it opened.
   useEffect(() => {
@@ -307,6 +323,7 @@ export function DraftEditor(props: DraftEditorProps) {
         editor ? sentDraft(editor.state.doc) : { text: '', chips: [] },
       load: (text, placed = []) => {
         if (!onPage(editor)) return
+        for (const finish of compositionWaits.current) finish()
         opened.current = openWithChips(editor.schema, text, placed)
         loadDraft(editor, opened.current)
         known.current = { text, ids: attachmentIds(opened.current.doc) }
@@ -345,6 +362,10 @@ export function DraftEditor(props: DraftEditorProps) {
       removeChips: (ids) => {
         if (onPage(editor)) removeChips(editor, ids)
       },
+      waitForComposition: (signal) =>
+        onPage(editor)
+          ? compositionEnd(editor.view, signal, compositionWaits.current)
+          : undefined,
       editor: () => onPage(editor),
     }),
     [editor],
