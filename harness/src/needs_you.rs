@@ -954,6 +954,9 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
         }
         deps.events.emit_needs_you(event).await;
     }
+    if events.iter().any(|event| event.op == NeedsYouOp::Clear) {
+        deps.limit_waits.look_again();
+    }
     persist_revision(deps).await;
 }
 

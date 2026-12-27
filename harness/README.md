@@ -2078,8 +2078,9 @@ says so or whose worker didn't answer in time) may have reached the provider,
 and an expired sign-in can look the same: that uses up a `step`, and after the
 last one the failure stands. The harness also looks again every minute, and
 starts nothing, while the chat is archived or a question, a permission or a
-held call is open. A chat stops waiting when it would go on with another
-account by then, picked for the chat, its project or as the default.
+held call is open; a closed card or a worker that comes back usually wakes it
+sooner. A chat stops waiting when it would go on with another account by then,
+picked for the chat, its project or as the default.
 
 The clock on the wall counts, at least once a minute, so a time that passed
 while the computer slept or the harness was down is noticed. Several chats due
