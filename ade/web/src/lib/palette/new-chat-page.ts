@@ -9,6 +9,8 @@ import { useSyncExternalStore } from 'react'
 export interface NewChatQuestion {
   /** The window was closed over it: Escape, a click beside it, ⌘K. */
   dismiss: () => void
+  /** Something else was opened in the window: nothing is answered. */
+  leave: () => void
 }
 
 let question: NewChatQuestion | null = null
@@ -38,7 +40,12 @@ export function closeNewChatPage(only: NewChatQuestion): void {
   changed()
 }
 
-/** Something else wants the window. True when there was a question in it. */
+/** Something else goes into the window; the chat stays as it is. */
+export function leaveNewChatPage(): void {
+  question?.leave()
+}
+
+/** The window closes. True when there was a question in it. */
 export function dismissNewChatPage(): boolean {
   if (!question) return false
   question.dismiss()
