@@ -22,7 +22,7 @@ pub const OVERVIEW_ID: &str = "github::repo::overview";
 pub const OVERVIEW_DESC: &str = "Read-only. One repository: its open pull requests and issues, the last updated first and 50 of each at most, with checks, reviews and what waits for the signed-in person, and its open milestones with how much of each is done. `closed` lists the closed ones, `search` the ones that match.";
 
 pub const CHOICES_ID: &str = "github::repo::choices";
-pub const CHOICES_DESC: &str = "Read-only. What an issue or a pull request of a repository can be given: its labels, the people it can be assigned to, its open milestones, and the ways it merges.";
+pub const CHOICES_DESC: &str = "Read-only. What an issue or a pull request of a repository can be given: its labels, the people it can be assigned to and its open milestones; with the `number` of a pull request, who GitHub suggests to review it.";
 
 const EACH: u64 = 50;
 /// GitHub refuses a longer search.
@@ -259,6 +259,8 @@ pub(crate) async fn overview(cfg: &Config, r: &OverviewRequest) -> Result<Overvi
 pub struct ChoicesRequest {
     /// Target repository, "owner/name".
     pub repo: repo::Repo,
+    /// A pull request of it, to know who could review that one.
+    pub number: Option<u64>,
 }
 
 /// `github::repo::choices` response.
@@ -272,6 +274,18 @@ pub struct ChoicesResponse {
     /// How many labels and people there are beyond those.
     pub more_labels: u64,
     pub more_people: u64,
+    /// Who GitHub suggests for a review of the pull request `number`.
+    pub suggested: Vec<Suggested>,
+}
+
+/// Somebody who knows what a pull request changes, by GitHub's account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Suggested {
+    pub who: Person,
+    /// They committed to what it changes.
+    pub wrote: bool,
+    /// They commented on it in other reviews.
+    pub reviewed: bool,
 }
 
 /// A label with what it is for.
@@ -283,14 +297,30 @@ pub struct LabelChoice {
     pub description: Option<String>,
 }
 
-pub(crate) const CHOICES_QUERY: &str = "query($owner: String!, $name: String!) {
-  repository(owner: $owner, name: $name) {
-    labels(first: 100, orderBy: { field: NAME, direction: ASC }) { totalCount nodes { name color description } }
-    assignableUsers(first: 100) { totalCount nodes { __typename login name } }
-    milestones(first: 30, states: OPEN, orderBy: { field: DUE_DATE, direction: ASC }) { nodes { ...Progress } }
-  }
+/// `of_pull` asks for the reviewers of a `$number` too, which takes GitHub a
+/// moment to work out.
+pub(crate) fn choices_query(of_pull: bool) -> String {
+    let (number, reviewers) = if of_pull {
+        (
+            ", $number: Int!",
+            "    pullRequest(number: $number) { suggestedReviewers { isAuthor isCommenter reviewer { __typename login name } } }\n",
+        )
+    } else {
+        ("", "")
+    };
+    format!(
+        "query($owner: String!, $name: String!{number}) {{
+  repository(owner: $owner, name: $name) {{
+{reviewers}{CHOICES}
+  }}
+}}
+fragment Progress on Milestone {{ number title dueOn openIssueCount closedIssueCount }}"
+    )
 }
-fragment Progress on Milestone { number title dueOn openIssueCount closedIssueCount }";
+
+const CHOICES: &str = "    labels(first: 100, orderBy: { field: NAME, direction: ASC }) { totalCount nodes { name color description } }
+    assignableUsers(first: 100) { totalCount nodes { __typename login name } }
+    milestones(first: 30, states: OPEN, orderBy: { field: DUE_DATE, direction: ASC }) { nodes { ...Progress } }";
 
 pub(crate) fn assess_choices(repo: &Value) -> ChoicesResponse {
     let more = |key: &str, read: usize| {
@@ -316,6 +346,17 @@ pub(crate) fn assess_choices(repo: &Value) -> ChoicesResponse {
         more_people: more("assignableUsers", people.len()),
         labels,
         people,
+        suggested: repo["pullRequest"]["suggestedReviewers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|s| s["reviewer"].is_object())
+            .map(|s| Suggested {
+                who: Person::read(&s["reviewer"]),
+                wrote: s["isAuthor"] == true,
+                reviewed: s["isCommenter"] == true,
+            })
+            .collect(),
         milestones: nodes(&repo["milestones"])
             .iter()
             .filter_map(milestone)
@@ -323,15 +364,18 @@ pub(crate) fn assess_choices(repo: &Value) -> ChoicesResponse {
     }
 }
 
-pub(crate) static CHOICES: LazyLock<Kept<ChoicesResponse>> = LazyLock::new(Kept::new);
+pub(crate) static KEPT_CHOICES: LazyLock<Kept<ChoicesResponse>> = LazyLock::new(Kept::new);
 
 pub(crate) async fn choices(cfg: &Config, r: &ChoicesRequest) -> Result<ChoicesResponse, Error> {
     let repo = Repo::from(&r.repo);
     let host = repo.host.as_deref();
-    let of = json!(repo.full());
-    let got = answered(&CHOICES, cfg, host, &of, false, || async {
-        let vars = json!({ "owner": repo.owner, "name": repo.name });
-        let answer = graphql(cfg, host, CHOICES_QUERY, vars).await?;
+    let of = json!([repo.full(), r.number]);
+    let got = answered(&KEPT_CHOICES, cfg, host, &of, false, || async {
+        let mut vars = json!({ "owner": repo.owner, "name": repo.name });
+        if let Some(number) = r.number {
+            vars["number"] = json!(number);
+        }
+        let answer = graphql(cfg, host, &choices_query(r.number.is_some()), vars).await?;
         let found = &answer.data["repository"];
         if !found.is_object() {
             let said = format!("{} is not there", repo.full());

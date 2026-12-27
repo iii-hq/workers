@@ -140,6 +140,14 @@
             "description": "True when it stands under \"Before\" in a table: how it was.",
             "type": "boolean"
           },
+          "height": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "kind": {
             "$ref": "#/definitions/MediaKind"
           },
@@ -150,6 +158,15 @@
           "url": {
             "description": "Its address, as written.",
             "type": "string"
+          },
+          "width": {
+            "description": "How wide and how tall a picture is, in pixels, when it was read before.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -207,7 +224,7 @@
         "description": "Something GitHub kept from an answer that still came.",
         "properties": {
           "code": {
-            "description": "`missing_scope`, `saml` (the organization wants the token authorized) or `forbidden`.",
+            "description": "`missing_scope`, `saml` (the organization wants the token authorized), `forbidden`, or `not_answered` for a part GitHub failed to give this time.",
             "type": "string"
           },
           "message": {
@@ -239,6 +256,10 @@
         "description": "The newest commit.",
         "type": "string"
       },
+      "host": {
+        "description": "The GitHub host that answered, where `viewer` is signed in.",
+        "type": "string"
+      },
       "late": {
         "anyOf": [
           {
@@ -254,6 +275,14 @@
         "description": "When GitHub was read (RFC 3339).",
         "type": "string"
       },
+      "viewer": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Person"
+          }
+        ],
+        "description": "Who gh is signed in as."
+      },
       "why": {
         "description": "GitHub's own words when it is not available.",
         "type": [
@@ -266,7 +295,9 @@
       "artifacts",
       "available",
       "head_sha",
-      "read_at"
+      "host",
+      "read_at",
+      "viewer"
     ],
     "title": "ArtifactsResponse",
     "type": "object"

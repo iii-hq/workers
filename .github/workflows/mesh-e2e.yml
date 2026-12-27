@@ -1,25 +1,7 @@
 name: Mesh E2E
 
+# mesh is deprecated: this suite runs by hand only.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - 'mesh/**'
-      - 'rbac-proxy/**'
-      - 'harness/**'
-      - 'fp/**'
-      - 'state/**'
-      - 'queue/**'
-      - 'session-manager/**'
-      - 'packages/**'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - '.github/workflows/mesh-e2e.yml'
-      - '.github/actions/harness-stack/**'
-      - '.github/actions/sccache/**'
-      - '.github/scripts/ci_cache.py'
-      - '.github/scripts/harness_stack*'
   workflow_dispatch:
 
 concurrency:
