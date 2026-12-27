@@ -612,7 +612,7 @@ async fn a_fork_in_another_harness_is_made_by_its_worker_or_not_at_all() {
         // The copy holds the whole chat, so Codex may copy its own session.
         [
             json!({ "session_id": forked.session_id, "from_session_id": MAIN,
-                    "last_turn_id": "t_codex" })
+                    "last_turn_id": "t_codex", "entry_id": "e_t_codex_0" })
         ]
     );
     assert_eq!(forked.meta["harness"], "acp-codex");

@@ -477,8 +477,11 @@ async fn ready(
             }
         }
         Some(Base::Foreign { target, .. }) => {
-            let whole = base.and_then(Base::last_turn).filter(|_| end.whole);
-            side_chat::fork_in_worker(deps, target, &original.session_id, copy, whole).await?;
+            let mut known = json!({ "entry_id": end.entry_id });
+            if let Some(turn_id) = base.and_then(Base::last_turn).filter(|_| end.whole) {
+                known["last_turn_id"] = json!(turn_id);
+            }
+            side_chat::fork_in_worker(deps, target, &original.session_id, copy, known).await?;
             // The agent may name it; iii would name it after its first
             // message, which is the original's.
             if provisional {

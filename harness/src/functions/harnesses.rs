@@ -244,7 +244,8 @@ pub struct HarnessCapabilities {
     /// has what the worker keeps for the original, the options picked there
     /// among it. `last_turn_id` comes with a copy of the whole chat: the
     /// original's last turn, up to which an agent that can copies its own
-    /// session. A harness that does not declare `side_chats` runs its side
+    /// session; `entry_id` is the original's entry the copy ends with, for one
+    /// that can cut its session there. A harness that does not declare `side_chats` runs its side
     /// chats in such copies.
     #[serde(default)]
     pub fork: bool,
