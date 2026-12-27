@@ -33,7 +33,7 @@ pub const LEAVE_ID: &str = "github::pr::leave-queue";
 pub const LEAVE_DESC: &str = "Take a pull request out of the merge queue it waits in. It stays open. `pull.queue_place` of github::item says where it stands.";
 
 pub const RESOLVE_ID: &str = "github::pr::resolve";
-pub const RESOLVE_DESC: &str = "Resolve a review thread on the code of a pull request, or open it again. With auto-merge on, an open thread can be the last thing it waits for: GitHub merges it when that is resolved.";
+pub const RESOLVE_DESC: &str = "Resolve a review thread on the code of a pull request, or open it again. Reply in it first (github::pr::reply), and leave a person's thread open unless they agreed. With auto-merge on, an open thread can be the last thing it waits for: GitHub merges it when that is resolved.";
 
 /// Nothing was left to do.
 pub(crate) fn unchanged(note: String) -> TextResponse {
