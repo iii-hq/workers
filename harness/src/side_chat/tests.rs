@@ -279,7 +279,9 @@ impl Data {
             "session::delete" => json!({ "deleted": self.sessions.remove(&sid).is_some() }),
             "acp-codex::harness::describe" => self.codex.clone(),
             "acp-codex::harness::fork" => self.codex_fork.clone(),
-            "acp-codex::harness::turn" => json!({ "accepted": true }),
+            "acp-codex::harness::turn" | "acp-codex::harness::steer" => {
+                json!({ "accepted": true })
+            }
             "session::create" => {
                 self.forks += 1;
                 let new_id = format!("s_new{}", self.forks);
