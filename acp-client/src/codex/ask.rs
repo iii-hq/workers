@@ -440,12 +440,16 @@ fn access(profile: &Value) -> Vec<String> {
 /// else the command as it is: what stands around the script is left out only
 /// when it is a shell of the system's and nothing else.
 pub(super) fn script_of(command: &str) -> String {
+    // What a shell takes for blank, which is less than Unicode does.
+    const BLANK: [char; 3] = [' ', '\t', '\n'];
     let script = [" -lc ", " -c "].iter().find_map(|flag| {
         let (shell, script) = command.split_once(flag)?;
-        is_shell(shell).then(|| one_word(script.trim()))?
+        is_shell(shell).then(|| one_word(script.trim_matches(BLANK)))?
     });
-    let script = script.filter(|script| !script.trim().is_empty());
-    script.map_or_else(|| command.to_string(), |script| script.trim().to_string())
+    let script = script.as_deref().map(|script| script.trim_matches(BLANK));
+    // After a `\` the blank belongs to the script.
+    let script = script.filter(|script| !script.trim().is_empty() && !script.ends_with('\\'));
+    script.unwrap_or(command).to_string()
 }
 
 /// What a shell reads `text` as when it is one word with nothing to fill in:
@@ -892,6 +896,11 @@ mod tests {
             ("/bin/bash -c $SCRIPT", "/bin/bash -c $SCRIPT"),
             ("/bin/zsh -lc 'unfinished", "/bin/zsh -lc 'unfinished"),
             ("/bin/zsh -lc ''", "/bin/zsh -lc ''"),
+            ("/bin/zsh -lc ' ls\n' ", "ls"),
+            // Not blank for a shell.
+            ("/bin/bash -lc 'ls\u{a0}'", "ls\u{a0}"),
+            ("/bin/bash -lc ls\u{a0}", "/bin/bash -lc ls\u{a0}"),
+            (r"/bin/zsh -lc 'rm a\ '", r"/bin/zsh -lc 'rm a\ '"),
             ("git commit -c x", "git commit -c x"),
             ("ls -la", "ls -la"),
         ] {
