@@ -11,7 +11,7 @@
   switch of harness does to the chat before you click, and why something can't be changed. The
   separate harness button is gone.
 - **"Manage models" is gone.** What is left of it is **Providers**: who serves iii's models, their
-  settings and adding one. It opens from the picker's +, Settings and ⌘K. A model you never use can be
+  settings. It opens from Settings and ⌘K; the picker's + adds one (below). A model you never use can be
   hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
   last model lookup stands in xAI's settings.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the

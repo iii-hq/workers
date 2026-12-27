@@ -192,8 +192,15 @@ model or an agent shows without a change here. The popup has one size on every t
 search; what a pick would do to the chat, or why nothing can be changed, stands under the list,
 so no row moves for it. A star makes a harness plus a model a favorite (`lib/pinned-models`) and
 never picks it. The search goes over all harnesses. On a phone the same rows are a page of the
-chat settings sheet, the options under them. It picks models and nothing else: iii's providers
-have a dialog of their own (`ModelLibraryDialog`, from the +, Settings and ⌘K);
+chat settings sheet, the options under them. It picks models and nothing else. Its + opens the
+one dialog for everything one can add (`AddDialog` in `components/agent-registry/`, also from
+Settings, ⌘K and the Providers dialog): what waits on this computer first, then the main agents,
+model providers and the rest of the ACP registry, under one search. An agent goes from its row to
+a page of facts (`AgentPage`), whose one button installs exactly that, then to its progress
+(`InstallView`) and to the yes to its use in chats (`UseView`); the dialog can be closed at any
+step, and its row in Settings opens it again there. The providers one has, and their settings, are
+in `ModelLibraryDialog` ("Providers", from Settings and ⌘K); while iii has none that is ready, the
++ leads there for the setup;
 the effort chord `⌘⇧/` still cycles levels from the composer. A harness's or a provider's logo comes from the one set in
 `lib/logos`, in its own colours for light and dark, through `HarnessMark`, `ModelMark` or `ProviderIcon`; the
 harness's marks a chat, a model's stands only beside the model's name. Do not pair

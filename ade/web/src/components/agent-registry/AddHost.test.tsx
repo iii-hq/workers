@@ -83,6 +83,11 @@ let root: Root
 let host: HTMLElement
 const onClose = vi.fn()
 
+/** Lets that much time pass, on a clock of the test's own. */
+const settle = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
 async function render(open = true) {
   await act(async () =>
     root.render(
@@ -91,7 +96,7 @@ async function render(open = true) {
       </TooltipProvider>,
     ),
   )
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+  await settle(20)
 }
 const groups = () =>
   [...document.querySelectorAll('[role=dialog] section[aria-labelledby]')]
@@ -118,10 +123,11 @@ async function type(words: string) {
     )?.set?.call(field, words)
     field.dispatchEvent(new Event('input', { bubbles: true }))
   })
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 400)))
+  await settle(400)
 }
 
 beforeEach(() => {
+  vi.useFakeTimers()
   engine.calls = []
   engine.installed = NONE
   engine.answers = {}
@@ -147,6 +153,7 @@ afterEach(async () => {
   document.body.innerHTML = ''
   setChatCapabilitiesForTests(null)
   setHarnessCatalogForTests(null)
+  vi.useRealTimers()
   vi.clearAllMocks()
 })
 
@@ -309,7 +316,7 @@ it.each([
     await click('Show: GEMINI')
     engine.answers.status = status
     engine.installed = installed
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 900)))
+    await settle(900)
     expect(document.body.textContent).toContain(
       'GEMINI isn’t being installed any more.',
     )
