@@ -294,6 +294,39 @@ describe('the icon in the repository', () => {
     expect(pictures()[0].classList).not.toContain('dark:hidden')
   })
 
+  it.each([
+    [
+      'a white logo a dark ground in the light theme',
+      255,
+      'dark',
+      'bg-neutral-900',
+    ],
+    [
+      'a black logo a light ground in the dark theme',
+      0,
+      'light',
+      'dark:bg-white',
+    ],
+  ])('gives %s', async (_, colour, ground, className) => {
+    setChatCapabilitiesForTests({ projectIcons: true })
+    engine.call.mockResolvedValue(FOUND)
+    // Half of it is see-through, the other half has the one colour.
+    const data = Array.from({ length: 24 * 24 }, (_, at) =>
+      at % 2 ? [0, 0, 0, 0] : [colour, colour, colour, 255],
+    ).flat()
+    const canvas = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue({
+        drawImage: () => {},
+        getImageData: () => ({ data }),
+      } as never)
+    await draw(<ProjectIcon project={project()} />)
+    await act(async () => pictures()[0].dispatchEvent(new Event('load')))
+    canvas.mockRestore()
+    expect(pictures()[0].dataset.ground).toBe(ground)
+    expect(pictures()[0].classList).toContain(className)
+  })
+
   it('is asked for once the engine has the function', async () => {
     engine.call.mockResolvedValue(FOUND)
     await draw(<ProjectIcon project={project()} />)
