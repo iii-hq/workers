@@ -35,7 +35,11 @@ pub type Shared = Arc<Mutex<Engine>>;
 pub fn engine(shared: Shared) -> EngineCall {
     Arc::new(move |function_id: String, payload: Value| {
         let shared = shared.clone();
-        Box::pin(async move { answer(&shared, &function_id, payload) })
+        Box::pin(async move {
+            // As a real engine's answer takes a while: calls made at once overlap.
+            tokio::task::yield_now().await;
+            answer(&shared, &function_id, payload)
+        })
     })
 }
 
