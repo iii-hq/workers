@@ -11,9 +11,12 @@ import type {
   CanvasPin,
   CanvasPlaying,
   CanvasView,
+  ChartCone,
   ChartLive,
+  ChartMark,
   ChartSeries,
   ChartThreshold,
+  ChartTick,
   ChartTones,
   ComparePin,
   DialMark,
@@ -24,6 +27,7 @@ import type {
   HostFile,
   IconName,
   JsonValue,
+  LaneMark,
   LineMarks,
   MarkdownImages,
   NodeRef,
@@ -31,11 +35,16 @@ import type {
   PageResize,
   PageShortcut,
   PageSize,
+  Part,
   PicturePoint,
   PictureRegion,
   Prop,
+  RingArc,
+  RoadWords,
   SentencePart,
+  SpineItem,
   StepItem,
+  TilesLayout,
   TimelineHighlight,
   TimelineTrack,
   TreemapItem,
@@ -49,6 +58,7 @@ import type {
   Axis,
   BadgeVariant,
   BarStack,
+  BlockState,
   BlocksSize,
   BoxAlign,
   ButtonKind,
@@ -514,9 +524,9 @@ export interface LanesProps extends CommonProps {
   /** The width of a column. The host shows columns side by side when at least two fit its width (they share the width when all fit), else one lane per page under a tab strip. Catalogue 8: with folded, two that aren't folded beside the strips of those that are (the only one, when there is one), each 48 dp and 12 dp apart as columns are. */
   laneWidth?: Prop<number>
   /** Catalogue 8: [{state?, hue?, icon?, tone?} | null], one per lane, what stands before its title, 8 dp from it, in a column and in a tab: with icon, that icon, 16 dp, in tone (missing = muted); else a block of 12 dp with corners of 3 in that state (a name of enums.blockState) and hue, as parts.colors says, todo as the empty track of a Meter. null, {} or a missing entry = none. It takes no touch, and a screen reader says the title alone. */
-  marks?: Prop<JsonValue>
+  marks?: Prop<readonly (LaneMark | null)[]>
   /** Catalogue 8: an array of bools, one per lane, side by side only (one lane per page ignores it, and shows all): true: a strip 48 dp wide in place of the column, a card at the top, 300 dp tall or as tall as the lanes when that is less, with its count, its mark and, under them, its title written down it, turned by 90° clockwise, cut with …. The lane's content isn't drawn and keeps its state. A tap on the strip, or a press as a button by a screen reader, is select [index]: the script unfolds it. A card dropped anywhere over the 48 dp of it is a drop on the first List of that lane with the same dragGroup, at its end; with none it doesn't take it. null, or a missing entry = not folded. A lane folds and unfolds in 220 ms. */
-  folded?: Prop<JsonValue>
+  folded?: Prop<readonly boolean[]>
   onSelect?: (index: number) => void
   lanes?: JSX.Element
   /** Slot 0 (`lanes`). */
@@ -547,7 +557,7 @@ export interface TilesProps extends CommonProps {
   /** One per child, in the order of the children, unique: what layouts call them by. At most limits.maxTiles. A child without one isn't drawn; of two alike the first counts. */
   ids?: Prop<readonly string[]>
   /** [{from?, rows}], at most limits.maxTileLayouts, from ascending: the widths in dp from which each holds. rows: [{cells: [{tiles, w?, width?, grow?}], grow?, height?} | {each, min?, grow?, height?}], from the top. cells: side by side; tiles: ids, stacked; w: its share of the width (default 1), or width: dp; grow of a cell: the id that takes what its cell has left. each: ids, as many in a line as fit with min dp (default 160). grow of a row, true: it takes part in the height the node has left. height: how tall it is at least, in dp. A child no row of the layout names isn't drawn, and keeps its state. */
-  layouts?: Prop<JsonValue>
+  layouts?: Prop<readonly TilesLayout[]>
   /** Between two cells, two tiles, two lines and two rows. */
   gap?: Prop<number>
   /** One child for each of ids. */
@@ -559,7 +569,7 @@ export interface TilesProps extends CommonProps {
 /** Spine (36). Catalogue 8: a line of time down the page: a date and a mark at the start, and beside them whatever the child is, a card with buttons in it too: what lands next on a phone, where a Timeline has no room. The order is the script's (the host knows no dates here), and the rows stand one under the other (parts.spine). It is as wide as its parent and as tall as its rows; put it in a Scroll. It takes no touch of its own. A screen reader reads each row as its label, its detail, its mark in words (due, done, waits for you, now; dot says nothing), then the child. In a widget it is cut; not in a List template (the host draws its placeholder there). */
 export interface SpineProps extends CommonProps {
   /** [{label?, detail?, mark?, tone?}], one per child, in order: label: the date, or a word (Dec 20), smallStrong, in tone (missing = the ink); detail: under it, small and muted (5 days). mark: a name of enums.spineMark, missing or unknown = due. due: the diamond, a day something should be done. done: a check. ask: it waits for the person. dot: anything else. now: the present: the label in a chip, a line across, and the child at the end over it. A child without an entry has the mark dot and no words; an entry without a child is ignored. */
-  items?: Prop<JsonValue>
+  items?: Prop<readonly SpineItem[]>
   /** The width of the column of words, at the default text size. */
   labelWidth?: Prop<number>
   /** Between two rows. */
@@ -687,15 +697,15 @@ export interface ChartProps extends CommonProps {
   /** Catalogue 6, bars only: a point of 0 is drawn, as a tick 2 dp tall in the faint tone, as wide as its bar: it was read, and there was none. null still draws nothing: it was not read. Where several series share a slot (stack opposed) one tick, only when every series read there is 0. With zeros on, a bar that isn't 0 is at least 3 dp tall, each series' own, so that one error among sixty is never drawn smaller than the tick of a zero; where an opposed stack then has too little room, its largest bar gives up the difference. The empty points that live adds as time passes draw no tick until the script sends a 0 there: nobody read them. Not for the bars of ahead, but for one that live has turned solid. */
   zeros?: Prop<boolean>
   /** Catalogue 8, line and area, with ahead: {series, low, high}: how sure the way ahead is: series an index; low and high number[], as long as ahead. A fill of that series' colour at 20 %, under every line, from the series' last point, straight from point to point, and cut at the plot's edge. Another length, or a number that isn't one = no cone. */
-  cone?: Prop<JsonValue>
+  cone?: Prop<ChartCone>
   /** Catalogue 8, line and area: [{x, series?, kind, tone?, label?}], at most limits.maxChartMarks: x: an index in series, and past its end in ahead, that may lie between two points (17.5); outside them it is skipped. series: whose line it stands on (missing = 0), straight between the two points around it. kind: a name of enums.chartMark, drawn as parts.marks says: due, the diamond; lands, the disc, here in tone (missing = the ink), since a point has no date to be late for. label: a few words, smallStrong, in that tone (due: the ink), centred 6 dp over the mark and moved in at the plot's edge; one that would touch the label of an earlier mark isn't drawn. The plot leaves room over its highest point for them. A screen reader says them after the points. */
-  marks?: Prop<JsonValue>
+  marks?: Prop<readonly ChartMark[]>
   /** Catalogue 8, line and area: words per series for where it stands now (24 done): smallStrong, in the ink, ending 10 dp before the last point of series, 6 dp over the highest its line goes above them; null, an empty or a missing one = none. One that would touch another series' label or a mark's isn't drawn. */
-  endLabels?: Prop<readonly string[]>
+  endLabels?: Prop<readonly (string | null)[]>
   /** Catalogue 8: false: axes writes no label of the y range, and the plot takes their room. */
   yLabels?: Prop<boolean>
   /** Catalogue 8: [{x, label}]: what axes writes under the plot in place of labels (Nov, Dec, Jan), each centred under the point x, counted as a mark's, and moved in at the plot's edge; one that would come nearer than 8 dp to the one before isn't drawn. labels stay the readout's titles: so the axis can name the months and the readout the day. null = labels, as before. */
-  ticks?: Prop<JsonValue>
+  ticks?: Prop<readonly ChartTick[]>
   /** Catalogue 8, bars only: the bars of the points before this index are at 45 % of their colour, those from it on in full: the week that runs beside the ones that were. null = all in full. */
   highlight?: Prop<number>
   /** Catalogue 8, bars only, with one series: each bar's value over it, 4 dp away, small and muted, as the readout writes it without the unit; all of them or, when one is wider than its slot less 2 dp, none. The plot leaves room for them over its highest bar. null has none; 0 has one. */
@@ -738,7 +748,7 @@ export interface MeterProps extends CommonProps {
   /** Catalogue 6: tone names (enums.tone) per segment: a tone wins over the segment's hue, in the bar and in its dot of the legend; null, default, a missing or an unknown name = the hue. */
   tones?: Prop<readonly (Tone | null)[]>
   /** Catalogue 8: a name of enums.blockState per segment: the segment is drawn in that state as parts.colors says, in its own hue or tone (give them the same one: a project's done, in review and in progress), todo as the empty track; its dot in the legend too, doing without lines: the 22 % and an edge of 1.5 dp in the hue. null, or a missing entry = solid, as before. The segments stay in the order given and as far apart as ever, and a screen reader says the state after the label. */
-  states?: Prop<readonly string[]>
+  states?: Prop<readonly (BlockState | null)[]>
   onSelect?: (index: number) => void
 }
 
@@ -944,11 +954,11 @@ export interface RingProps extends CommonProps {
   /** Required: what a screen reader says for all of it (Webhooks v2, 24 of 44 done, 4 days late). */
   label?: Prop<string>
   /** [{state, value}]: the whole, inside (parts.states). */
-  parts?: Prop<JsonValue>
+  parts?: Prop<readonly Part[]>
   /** What parts are out of; null, or less than their sum = their sum. */
   total?: Prop<number>
   /** [{id, label, parts?, total?, value?, tone?, n?}], at most limits.maxRingArcs, outside, clockwise from the top. label: what a screen reader and the readout say of it (Signed payloads, 2 days late). parts, total: what is done of it, as of the whole; how long it is doesn't come from them when value is given. value: how much of the outside it takes, beside the others' (a number of 0 or more; missing = its total). tone (a name of enums.tone): the whole arc in that tone, solid: a step that waits for the person. n: 1 to 999, its number, for numbers. [] = a dotted circle: there could be some, there is none yet. null = no outside: the inside then takes the room. */
-  arcs?: Prop<JsonValue>
+  arcs?: Prop<readonly RingArc[]>
   /** none = the muted tone (parts.colors). */
   hue?: Prop<Hue>
   /** In the middle: the number (55, 7). */
@@ -979,7 +989,7 @@ export interface RoadProps extends CommonProps {
   /** The line from the start to now; none = the muted tone (parts.colors). */
   hue?: Prop<Hue>
   /** {now?, due?, lands?}: small. now (Today), in the ink, centred over its mark, 3 dp over the strip; due, muted, and lands, in its tone, centred under theirs, 7 dp under it, each only when its day is given. All are kept inside the node's width. When due and lands would come nearer than 10 dp to each other they move apart evenly, as far as the edges let them; when they don't fit side by side then, due is cut with …. An empty or missing one takes no room: with now the node is 3 dp and a line taller, with due or lands 7 dp and a line. null = the strip alone. */
-  words?: Prop<JsonValue>
+  words?: Prop<RoadWords>
 }
 
 /** Page (40). */
