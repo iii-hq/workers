@@ -37,13 +37,15 @@ rules:
   # With `spend: true` it pays from the person's account, and it is they who
   # check a key.
   - '!router::provider::check'
-  # The same from Voice's page: a check that asks the service, and a voice that
-  # says its sentence, may be paid by the person.
+  # The same from Voice's page: a check that asks the service, a voice that says
+  # its sentence and a real-time talk may be paid by the person.
   - '!voice::choices::check'
   - '!voice::voices::sample'
+  - '!voice::talk::*'
   - '!router::models::reconcile'
   - '!router::chat'
   - '!router::complete'
+  - '!router::talk'
   - '!router::abort'
   - '!router::route'
   - '!router::on_config_changed'
@@ -330,6 +332,20 @@ rules:
   - '!harness::side-chat::close'
   - '!harness::side-chat::keep'
   - '!harness::side-chat::summarize'
+  # The model that consults a conversation is the person's to choose, and what
+  # is said in a voice talk is written by the voice worker alone.
+  - '!harness::side-chat::consult'
+  - '!harness::side-chat::digest'
+  - '!harness::side-chat::said'
+  - '!harness::side-chat::settle'
+  - '!harness::side-chat::take-back'
+  # What a conversation asks the person about, and what the person always
+  # allows in it (chat-harnesses Part 9): the agent it holds never reads or
+  # changes it.
+  - '!harness::limits::check'
+  - '!harness::limits::get'
+  - '!harness::limits::forget'
+  - '!harness::limits::always'
   # The accounts' week split by project reads tmux's measure of the usage
   # outside the Chat, which agents are denied (chat-projects phase 4).
   - '!harness::metrics::account-split'
@@ -515,6 +531,7 @@ rules:
   - '!slack::on-config-change'
   - '!slack::on-message-added'
   - '!slack::on-message-updated'
+  - '!slack::on-turn-started'
   - '!slack::on-turn-completed'
   - '!slack::on-pending-created'
   - '!slack::on-pending-resolved'
@@ -736,6 +753,23 @@ rules:
   - cron::schedules::fires
   - cron::schedules::preview
   - cron::runs::list
+  # home: agents look at the Home of the iii app and arrange it: every change
+  # can be undone, and says who made it. The board as the state worker keeps it
+  # is home's own, and what a device says of itself is the device's.
+  - '!home::state::*'
+  - '!home::import'
+  - '!home::here'
+  - '!home::on-engine-change'
+  - '!home::on-session-deleted'
+  # Home's own chat: which it is, who runs it and what it may do is the
+  # person's, and what it tells its apps is theirs.
+  - '!home::chat::*'
+  - home::get
+  - home::look
+  - home::widgets
+  - home::apply
+  - home::undo
+  - home::show
   # canvas: agents draw and answer; a person deletes, sends the notes and
   # chooses who draws.
   # A person decides these: what is deleted for good, the engine's settings,
@@ -905,8 +939,8 @@ rules:
   - github::search::prs
   - github::search::code
   # The reads behind its native UI; that UI's writes (issue::reopen,
-  # pr::dismiss-review, pr::disable-auto-merge, pr::revert, pr::viewed) keep
-  # needs_approval.
+  # pr::ready, pr::dismiss-review, pr::disable-auto-merge, pr::revert,
+  # pr::viewed) keep needs_approval.
   - github::pending
   - github::item
   - github::repo::recent

@@ -56,6 +56,8 @@ const NO_METHOD: i64 = -32601;
 const SIGN_IN: i64 = -32000;
 /// "Request cancelled": the worker then knows that Codex never got it.
 const CANCELLED: i64 = -32800;
+/// ACP's "Quota exceeded": the account's limit is used up.
+const LIMIT: i64 = -32003;
 
 /// A request of the worker's that failed.
 struct Refusal {
@@ -826,13 +828,17 @@ fn no(method: &str) -> Option<Value> {
 fn error(error: &Value) -> Value {
     let said = error["message"].as_str().filter(|said| !said.is_empty());
     let said = said.unwrap_or("Codex ended this turn without saying why.");
-    let message = match error["additionalDetails"].as_str() {
-        Some(more) if !more.is_empty() && more != said => format!("{said} {more}"),
-        _ => said.to_string(),
+    let code = match error["codexErrorInfo"].as_str() {
+        Some("unauthorized") => SIGN_IN,
+        Some("usageLimitExceeded") => LIMIT,
+        _ => INTERNAL,
     };
-    let code = match error["codexErrorInfo"] == "unauthorized" {
-        true => SIGN_IN,
-        false => INTERNAL,
+    let message = match error["additionalDetails"].as_str() {
+        // A limit's sentence ends with the time it resets, for who reads that.
+        Some(more) if code != LIMIT && !more.is_empty() && more != said => {
+            format!("{said} {more}")
+        }
+        _ => said.to_string(),
     };
     json!({"code": code, "message": message})
 }
@@ -1745,6 +1751,11 @@ mod tests {
                 json!({"message": "Sign in again", "codexErrorInfo": "unauthorized"}),
                 SIGN_IN,
                 "Sign in again",
+            ),
+            (
+                json!({"message": "Try again at 6:49 AM.", "additionalDetails": "x", "codexErrorInfo": "usageLimitExceeded"}),
+                LIMIT,
+                "Try again at 6:49 AM.",
             ),
             (
                 Value::Null,

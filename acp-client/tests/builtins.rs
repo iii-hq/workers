@@ -33,6 +33,7 @@ const TABLE: &[Builtin] = &[Builtin {
     moves_sessions: false,
     account_family: None,
     app_server: None,
+    asks_in: &[],
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";
@@ -824,6 +825,7 @@ fn the_default_options_detect_nothing() {
 /// The test row, running on Codex's accounts as the Codex built-in does.
 const ON_ACCOUNTS: &[Builtin] = &[Builtin {
     account_family: Some("codex"),
+    asks_in: &[],
     app_server: None,
     ..TABLE[0]
 }];

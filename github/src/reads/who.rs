@@ -2,7 +2,7 @@
 //! `gh auth switch` change without a word to the worker.
 
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
@@ -29,6 +29,28 @@ pub(crate) struct Account {
     /// everybody who is signed out.
     pub key: String,
     pub token: Option<String>,
+    /// gh named the token for the host. Else it is the configured one, which
+    /// github.com takes without asking gh.
+    named: bool,
+}
+
+impl Account {
+    /// `cfg` with gh kept to this account, whoever signs in meanwhile. Only for
+    /// calls to the host that the account was asked for.
+    pub fn alone(&self, cfg: &Config) -> Config {
+        let mut cfg = cfg.clone();
+        if let Some(token) = &self.token {
+            cfg.token = token.clone();
+            cfg.pinned = self.named;
+        }
+        cfg
+    }
+}
+
+/// Without a host it is gh's to say where it goes: `GH_HOST`, the enterprise
+/// host that is its only login, or github.com.
+fn at_github(host: Option<&str>) -> bool {
+    host == Some("github.com")
 }
 
 type Known<T> = LazyLock<tokio::sync::Mutex<HashMap<String, (T, Instant)>>>;
@@ -56,6 +78,11 @@ pub(crate) async fn account(cfg: &Config, host: Option<&str>) -> Result<Account,
     find(cfg, host, false).await
 }
 
+/// The same, as gh says it now and not as it was a moment ago.
+pub(crate) async fn account_now(cfg: &Config, host: Option<&str>) -> Result<Account, Error> {
+    find(cfg, host, true).await
+}
+
 async fn find(cfg: &Config, host: Option<&str>, now: bool) -> Result<Account, Error> {
     let configured = token::installed()
         .token(&cfg.token)
@@ -68,10 +95,11 @@ async fn find(cfg: &Config, host: Option<&str>, now: bool) -> Result<Account, Er
         Token::Ambient => "",
     };
     // On another host gh may pass this token over for the login it has there.
-    if host.is_none_or(|h| h == "github.com") && !value.is_empty() {
+    if at_github(host) && !value.is_empty() {
         return Ok(Account {
             key: of(value),
             token: Some(value.to_string()),
+            named: false,
         });
     }
     let question = digest(&["asked", &of(value)]);
@@ -90,6 +118,7 @@ async fn find(cfg: &Config, host: Option<&str>, now: bool) -> Result<Account, Er
     let account = Account {
         key: of(token.as_deref().unwrap_or_default()),
         token,
+        named: true,
     };
     remember(&mut known, question, account.clone());
     Ok(account)
@@ -119,7 +148,7 @@ pub(crate) async fn login(cfg: &Config, account: &Account) -> Result<String, Err
 }
 
 const CHANGED: &str = "account_changed";
-fn changed() -> Error {
+pub(crate) fn changed() -> Error {
     failure(
         CHANGED,
         "gh signed in as somebody else meanwhile; ask again",
@@ -140,6 +169,26 @@ where
     F: Fn() -> Fut,
     Fut: Future<Output = Result<(T, Duration), Error>>,
 {
+    answered_or(&Mutex::new(None), kept, cfg, host, of, fresh, read).await
+}
+
+/// The same for a `read` that, when it fails, leaves in `part` what it has of
+/// the answer. It is as much somebody's as the answer: what is in there at the
+/// end was read last, and with the account gh still ran as after it.
+pub(crate) async fn answered_or<T, F, Fut>(
+    part: &Mutex<Option<T>>,
+    kept: &Kept<T>,
+    cfg: &Config,
+    host: Option<&str>,
+    of: &Value,
+    fresh: bool,
+    read: F,
+) -> Result<Got<T>, Error>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<(T, Duration), Error>>,
+{
+    let leave = || *part.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let mut account = account(cfg, host).await?;
     let mut tries = 0;
     loop {
@@ -147,11 +196,11 @@ where
         let got = kept
             .get(&question, fresh, || async {
                 let answer = read().await;
-                if find(cfg, host, true).await?.key == account.key {
-                    answer
-                } else {
-                    Err(changed())
+                let same = find(cfg, host, true).await.map(|a| a.key == account.key);
+                if !matches!(same, Ok(true)) {
+                    leave();
                 }
+                if same? { answer } else { Err(changed()) }
             })
             .await;
         match got {
@@ -160,6 +209,74 @@ where
                 account = find(cfg, host, false).await?;
             }
             got => return got,
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// On an enterprise host too, where gh passes GH_TOKEN over.
+    #[tokio::test]
+    async fn a_write_is_of_who_it_began_as_on_any_host() {
+        let folder = tempfile::tempdir().unwrap();
+        let gh = folder.path().join("gh");
+        let said = r#"[ "$1" = auth ] && echo gho_ana || echo "$GH_TOKEN $GH_ENTERPRISE_TOKEN""#;
+        std::fs::write(&gh, format!("#!/bin/sh\n{said}\n")).unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for (configured, host, wants, enterprise) in [
+            ("", Some("ghe.acme.test"), "gho_ana", true),
+            ("gho_work", Some("ghe.acme.test"), "gho_ana", true),
+            // An enterprise host is gh's only login, and nobody named it.
+            ("gho_work", None, "gho_ana", true),
+            ("gho_work", Some("github.com"), "gho_work", false),
+        ] {
+            let cfg = Config {
+                gh_executable: gh.to_str().unwrap().into(),
+                token: configured.into(),
+                ..Config::default()
+            };
+            let ana = account_now(&cfg, host).await.unwrap();
+            let out = run(&ana.alone(&cfg), &args(["pr", "ready"]), None).await;
+            let said = out.unwrap().stdout;
+            let (token, other) = said.trim_end_matches('\n').split_once(' ').unwrap();
+            assert_eq!(token, wants, "{configured:?} on {host:?}");
+            // Whoever runs this may have one of their own in the environment.
+            assert_eq!(other == wants, enterprise, "{configured:?} on {host:?}");
+        }
+    }
+
+    /// Whose the answer is could not be asked: neither it nor a part of it is
+    /// anybody's.
+    #[tokio::test]
+    async fn a_part_goes_when_nobody_can_say_whose_it_is() {
+        let folder = tempfile::tempdir().unwrap();
+        let gh = folder.path().join("gh");
+        std::fs::write(&gh, "#!/bin/sh\necho gho_demo\n").unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cfg = Config {
+            gh_executable: gh.to_str().unwrap().into(),
+            token: String::new(),
+            ..Config::default()
+        };
+        let (part, kept) = (Mutex::new(None), Kept::new());
+        for (gone, wants) in [(false, "offline"), (true, "gh_not_found")] {
+            let read = || async {
+                *part.lock().unwrap() = Some(7);
+                if gone {
+                    std::fs::remove_file(&gh).unwrap();
+                }
+                Err::<(i32, Duration), _>(failure("offline", "error connecting to api.github.com"))
+            };
+            let of = Value::from(gone);
+            let got = answered_or(&part, &kept, &cfg, None, &of, false, read).await;
+            let Err(Error::Remote { code, .. }) = got else {
+                panic!("it was answered");
+            };
+            assert_eq!(code, wants);
+            assert_eq!(part.lock().unwrap().take(), (!gone).then_some(7));
         }
     }
 }
