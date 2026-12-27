@@ -56,6 +56,7 @@ mod stop_cancel_cascade;
 mod stop_held_call;
 mod stop_parent_waiting_on_child;
 mod stop_parked;
+mod stopped_child_notifies_parent;
 mod streamed_text;
 mod timer_observer;
 mod todo_after_compaction;
@@ -130,6 +131,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         stop_parked::agent_stop(),
         stop_parent_waiting_on_child::scenario(),
         stop_held_call::scenario(),
+        stopped_child_notifies_parent::scenario(),
         call_argument_contract::scenario(),
         queued_message_edit_unqueue::scenario(),
         streamed_text::scenario(),
@@ -153,7 +155,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 65);
+        assert_eq!(fixtures.len(), 66);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

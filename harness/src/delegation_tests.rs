@@ -829,7 +829,7 @@ async fn a_child_the_person_stopped_is_told_to_its_parent() {
     assert!(
         text.starts_with(&format!(
             "[notification] child ended: session s-new (turn {turn}) status=cancelled. Coder was \
-             stopped by the person and did not finish its task. Its last reply, quoted below"
+             stopped and did not finish its task. Its last reply, quoted below"
         )),
         "{text}"
     );

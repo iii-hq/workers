@@ -3858,7 +3858,7 @@ mod child_reports {
         assert!(
             text.starts_with(
                 "[notification] child ended: session c (turn t-c) status=cancelled. Reader was \
-                 stopped by the person and did not finish its task. What it had written so \
+                 stopped and did not finish its task. What it had written so \
                  far:\nHalf of it.\nIt was stopped on purpose"
             ),
             "{text}"
@@ -3968,7 +3968,7 @@ mod child_reports {
         observe_end(&stack, &stored(&stack, "c").await).await;
         let fired = fires(&stack, "p");
         assert_eq!(fired.len(), 1, "{fired:?}");
-        assert!(fired[0].1.contains("stopped by the person"));
+        assert!(fired[0].1.contains("was stopped and did not finish"));
     }
 
     const HOUR_MS: i64 = 3_600_000;

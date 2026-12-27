@@ -35,14 +35,15 @@ fn who(session_id: &str, stopped_by: Option<&Sender>) -> &'static str {
     }
 }
 
-/// Who stopped the run in `session_id`, for the chat that waits for it: that
-/// one can look the other chat up.
-pub(crate) fn who_stopped_child(session_id: &str, stopped_by: Option<&Sender>) -> String {
+/// ` by …`: who stopped the run in `session_id`, for the chat that waits for
+/// it, which can look the other chat up. Nothing when no chat is known to have:
+/// that is the person, a program, or a caller that could not be looked up.
+pub(crate) fn child_stopped_by(session_id: &str, stopped_by: Option<&Sender>) -> String {
     match stopped_by.map(Sender::session_id) {
-        None => "the person".into(),
-        Some(Some(by)) if by == session_id => "its own agent".into(),
-        Some(Some(by)) => format!("another chat (session {by})"),
-        Some(None) => "someone else".into(),
+        None => String::new(),
+        Some(Some(by)) if by == session_id => " by its own agent".into(),
+        Some(Some(by)) => format!(" by another chat (session {by})"),
+        Some(None) => " by someone else".into(),
     }
 }
 

@@ -3262,8 +3262,8 @@ error?, reply_first_line?, stop_reason? }` read from the child's final record
 "max_turns"`).
 
 A child that a person or another chat stops alone reports too, once:
-`[notification] child ended: … status=cancelled. <name> was stopped by the person
-and did not finish its task.`, with what it had written so far and the word not
+`[notification] child ended: … status=cancelled. <name> was stopped and did not
+finish its task.` (`stopped by another chat (session …)` when that is known), with what it had written so far and the word not
 to start the task again unasked. Its parent then goes on. Silent stay a child
 stopped with its parent, one the parent's own agent stopped, a deleted one (the
 deletion tells the parent itself) and one that ended as cancelled with no

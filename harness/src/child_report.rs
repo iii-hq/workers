@@ -223,7 +223,7 @@ impl ChildTurn {
     async fn ending(&self, deps: &Deps) -> Result<Ending, HarnessError> {
         let stopper = self
             .stop()
-            .map(|by| crate::turn_stopped::who_stopped_child(self.session_id(), by));
+            .map(|by| crate::turn_stopped::child_stopped_by(self.session_id(), by));
         let mut ending = match self {
             ChildTurn::Iii(r) => {
                 let mut ending = Ending::of(r);
@@ -290,7 +290,8 @@ pub struct Ending {
     error: Option<String>,
     reply: Option<String>,
     shortened: bool,
-    /// Who stopped it ([`ChildTurn::stop`]), as its parent reads it.
+    /// Set when it was stopped ([`ChildTurn::stop`]): ` by …`, as its parent
+    /// reads it, or nothing when no chat is known to have.
     stopper: Option<String>,
     /// Another harness ran it: its full reply is in its transcript, not in
     /// `harness::status`.
@@ -528,7 +529,7 @@ pub fn text(b: &Binding, child: &str, e: &Ending) -> String {
     } else if let Some(by) = &e.stopper {
         format!(
             "[notification] child ended: session {child} (turn {t}) status={s}. {name} was \
-             stopped by {by} and did not finish its task."
+             stopped{by} and did not finish its task."
         )
     } else {
         format!("[notification] child {name} finished: session {child} (turn {t}) status={s}.")
@@ -1727,18 +1728,23 @@ pub(crate) mod tests {
     fn a_stopped_child_says_who_stopped_it_and_not_to_start_it_again() {
         let mut e = Ending::of(&finished(Some(json!("Half of it.")), None, None));
         e.status = "cancelled";
-        e.stopper = Some("the person".into());
+        e.stopper = Some(String::new());
         let on_purpose = "\nIt was stopped on purpose: do not start this task again unless the \
                           person asks for it. Go on without its result.";
         assert_eq!(
             text(&all(), "s_c", &e),
             format!(
                 "[notification] child ended: session s_c (turn t_c) status=cancelled. Reader was \
-                 stopped by the person and did not finish its task. What it had written so \
+                 stopped and did not finish its task. What it had written so \
                  far:\nHalf of it.{on_purpose}"
             )
         );
         assert_eq!(origin_report_of(&all(), "s_c", &e, 1).status, "stopped");
+        e.stopper = Some(" by another chat (session s_o)".into());
+        assert!(
+            text(&all(), "s_c", &e)
+                .contains("Reader was stopped by another chat (session s_o) and did not finish")
+        );
         e.set_reply(None);
         let nothing = format!("Reader left no reply.{on_purpose}");
         assert!(text(&all(), "s_c", &e).ends_with(&nothing));
