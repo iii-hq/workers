@@ -149,7 +149,7 @@ pub(crate) async fn checkpoint(
     crate::state::put_turn(&deps.iii, record, timeout_ms).await
 }
 
-/// The worktree a spawn made, until [`Made::settle`] gives it to the child.
+/// The worktree a spawn made, until the child works in it ([`Made::started`]).
 /// Dropped before that, the spawn failed: nothing works in the worktree, and
 /// the log names it.
 pub(crate) struct Made(Option<SpawnWorktree>);
@@ -181,7 +181,7 @@ impl Made {
     /// metadata) the one it was started in. A child never goes on in its
     /// parent's folder when it was asked to have its own.
     pub(crate) fn settle(
-        mut self,
+        &self,
         req: &SpawnRequest,
         child: &str,
         stored: Option<&Map<String, Value>>,
@@ -195,7 +195,7 @@ impl Made {
                 "went away while its sub-agent was being started, and a new one has no worktree. \
                  Spawn again without session_id",
             )),
-            None => Ok(self.0.take()),
+            None => Ok(self.0.clone()),
             Some(_) if self.0.is_some() => Err(refuse(
                 "was created by something else while its worktree was being made. Spawn again \
                  without session_id",
@@ -220,6 +220,11 @@ impl Made {
                 Ok(kept)
             }
         }
+    }
+
+    /// The child has its task: the worktree is its own from here on.
+    pub(crate) fn started(mut self) {
+        self.0 = None;
     }
 }
 
@@ -285,25 +290,26 @@ async fn create(
     // checkout, where `HEAD` is another one than in a parent's own worktree.
     let git = json!({
         "command": "git",
-        "args": ["rev-parse", "--show-prefix", "HEAD^{commit}", "HEAD:./"],
+        "args": ["rev-parse", "HEAD^{commit}", "HEAD:./", "--show-prefix"],
         "cwd": folder,
         "timeout_ms": GIT_TIMEOUT_MS,
     });
     let head = call(deps, EXEC_FN, git, GIT_TIMEOUT_MS * 2)
         .await
         .map_err(|error| failed(&reason(&error)))?;
-    // Three lines, up to the first that git does not know: it says that one
-    // back as it was asked.
-    let mut lines = head["stdout"].as_str().unwrap_or_default().lines();
+    // Up to the first that git does not know: it says that one back as it was
+    // asked. The folder comes last, as its name can have line breaks.
+    let mut lines = head["stdout"].as_str().unwrap_or_default().splitn(3, '\n');
     let is_id = |line: &&str| line.len() >= 40 && line.bytes().all(|b| b.is_ascii_hexdigit());
-    // The parent's folder below its checkout's top, empty for the top.
-    let below = lines.next().unwrap_or_default();
     let Some(commit) = lines.next().filter(is_id) else {
         return Err(failed(&format!(
             "{folder} is not in a git repository, or that has no commit yet"
         )));
     };
     let in_commit = lines.next().filter(is_id).is_some();
+    // The parent's folder below its checkout's top, empty for the top.
+    let below = lines.next().unwrap_or_default();
+    let below = below.strip_suffix('\n').unwrap_or(below);
     // A new worktree's top stands in for a subfolder the commit does not have.
     // For a parent held to that subfolder it would be more than it sees itself.
     let boundary = deps.filesystem_boundary(EXEC_FN, Some(&parent.options));

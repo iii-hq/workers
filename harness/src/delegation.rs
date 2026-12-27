@@ -453,6 +453,7 @@ pub(crate) async fn spawn(
             return Err(error);
         }
     };
+    made.started();
     tracing::info!(
         parent = %link.session_id, child = %child, harness = %target.harness, reused,
         "an agent started a sub-agent in another harness"

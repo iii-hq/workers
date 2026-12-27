@@ -28,7 +28,7 @@ async fn held_parent() -> (Stack, TurnRecord) {
 /// What git says in the parent's folder, which is `below` the top. `tree`: the
 /// commit's id for that folder.
 fn git(below: &str, tree: &str) -> Value {
-    json!({ "exit_code": 0, "stdout": format!("{below}\n{COMMIT}\n{tree}\n") })
+    json!({ "exit_code": 0, "stdout": format!("{COMMIT}\n{tree}\n{below}\n") })
 }
 
 fn turn(session: &str, status: TurnStatus, root: &str) -> TurnRecord {
@@ -135,6 +135,15 @@ async fn a_held_parent_gets_no_child_that_sees_more_than_itself() {
     answer(&stack, CREATE_FN, made);
     let child = spawn(&stack, &parent, None).await;
     let held = json!({ "root": format!("{FOLDER}/notes"), "boundary": "workspace" });
+    assert_eq!(scope(&stack, &child.session_id).await, held);
+
+    // A line break in the folder's name is part of the name.
+    answer(&stack, EXEC_FN, git("two\nlines/", COMMIT));
+    let made = json!({ "path": FOLDER, "folder": format!("{FOLDER}/two\nlines"),
+        "branch": "agent-1", "created": true });
+    answer(&stack, CREATE_FN, made);
+    let child = spawn(&stack, &parent, None).await;
+    let held = json!({ "root": format!("{FOLDER}/two\nlines"), "boundary": "workspace" });
     assert_eq!(scope(&stack, &child.session_id).await, held);
 }
 

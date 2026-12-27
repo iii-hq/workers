@@ -15,7 +15,7 @@ fn isolated(extra: Value) -> Value {
 
 async fn git_stack() -> Stack {
     let stack = stack().await;
-    let head = json!({ "exit_code": 0, "stdout": format!("app/\n{COMMIT}\n{COMMIT}\n") });
+    let head = json!({ "exit_code": 0, "stdout": format!("{COMMIT}\n{COMMIT}\napp/\n") });
     let made = json!({ "path": "/work.agent-1", "folder": FOLDER, "branch": "agent-1",
         "created": true, "base": COMMIT, "commit": COMMIT, "note": "A hook failed." });
     answer(&stack, EXEC_FN, head);

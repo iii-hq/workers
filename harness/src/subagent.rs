@@ -1161,6 +1161,7 @@ async fn seed_child(
             return Err(e);
         }
     };
+    made.started();
     // A merge or queue joins the running turn, whose end reports to its own parent.
     if parent.is_none()
         && (outcome.merged || outcome.queued)
