@@ -46,11 +46,11 @@ By     { kind: "person"|"agent"|"worker", device?: {id, name}, session_id?, harn
 | Function | Input | Answers |
 |---|---|---|
 | `home::get` | `{}` | the Board |
-| `home::look` | `{view?}` | `{rev, view, text, devices}`: Home in words for a model (section 6) |
+| `home::look` | `{view?}` | `{rev, view, text, did, devices}`: Home in words for a model (section 6) |
 | `home::widgets` | `{search?, kind?, view?, limit?}` | `{widgets, more?, fits?, nearest?}`: what can go on Home (section 7) |
-| `home::apply` | `{ops, change_id?, note?, device?, strict?: true, if_rev?, session_id?}` | `{rev, prev_rev, change: {id, rev, ops}, views, order, skipped: [{index, code, message, by?}]}` |
+| `home::apply` | `{ops, change_id?, note?, device?, strict?: true, if_rev?, session_id?}` | `{rev, prev_rev, change: {id, did?, rev, ops}, views, order, skipped: [{index, code, message, by?}]}` |
 | `home::undo` | `{change_id?, device?, session_id?}` | as `apply` |
-| `home::show` | `{view?, widgets?, for_ms?, device?, clear?, session_id?}` | `{device: {id, name} \| null}` (section 5) |
+| `home::show` | `{view?, widgets?, for_ms?, device?, clear?, session_id?}` | `{device: {id, name} \| null, did}` (section 5) |
 | `home::import` | `{device: {id, name?, form?}, items, saved}` | `{rev, view, board}`: a device's layout of before (section 8) |
 | `home::here` | `{device: {id, name?, form?}, view?, visible, touched?}` | `{ok}` (section 5) |
 | `home::on-changed` | the event | itself. Private: observe it |
@@ -128,8 +128,8 @@ same JSON is the message's last line; an app shows the message as it is.
 
 ## 3. The event
 
-`home::on-changed {rev, prev_rev, change_id, by, note?, undo?, ops, views, removed, order, at}`: `views` are the changed
-ones, whole; `order` has the ids of all there are. A board at `prev_rev` puts `views` on, keeps the ones in `order` and
+`home::on-changed {rev, prev_rev, change_id, by, note?, did?, undo?, undo_of?, ops, views, removed, order, at}`: `views`
+are the changed ones, whole; `order` has the ids of all there are. A board at `prev_rev` puts `views` on, keeps the ones in `order` and
 sorts by it; any other asks `home::get`. The answer of a change follows the same rule.
 
 - **H16 The same change may be told twice.** A worker that died between the board and the event would leave the devices
@@ -140,6 +140,17 @@ sorts by it; any other asks `home::get`. The answer of a change follows the same
   in `views`, no `ops`, `by.kind` `worker`. The `change_id` of a Home made again is `home:` and the `rev`: no caller can
   give a change that one, or a device would take the event for the answer to its own.
   `home::on-show` is of the moment: what the engine isn't there for is not told later.
+- **H76 `did` is what a call did, as a sentence for the person**, without a full stop: "Made the view Release 2.4, 8
+  widgets", "Made Queue bigger", "Looked at Today, 14 widgets", "Pointed at Engine and 2 more". It is the line of an
+  agent's transcript, and only this worker can write it: it knows the size there was, and the title of what is gone.
+  Several ops of one call are one sentence for what was meant by them: what fills a new view is part of making it,
+  moves and sizes in one view are "Rearranged Today", other ops of one view "Changed Today, 9 widgets"; of things that
+  have nothing to do with each other, the first, "and 2 more changes". Titles and names are somebody's text: one line,
+  160 characters in all. It is kept with the change, so a call sent again gets the same. A change nobody can say any
+  more has none.
+- **H78 `undo_of` is the `change_id` that an undo took back.** A screen that offers to undo that one stops offering it,
+  whoever undid it and wherever. An undo reads "Undid “Made Queue bigger”", the undo of that one "Did “Made Queue bigger”
+  again", and one that left something as somebody has it since "Undid part of “…”".
 
 ## 4. Keeping it
 
@@ -307,6 +318,9 @@ Each has `kind, worker, title, blurb, icon, sizes, size, asks, words, say?`:
 - `words`: up to 16 lowercase words a person would type to find it, that its title and blurb don't have.
 - `say`: its settings as one sentence (H35).
 
+The table's rows have two more, for this worker alone (H77): `ideas`, questions a person would ask with the widget in
+sight, the first whose `{setting}` it has, and `make`, the view it makes one want.
+
 The declaration's own `asks` and `say` win; then the table's row; then a guess: the words of the blurb, and
 `Title: {key:}, label {key:}`, with the label where the value alone doesn't say what it is.
 
@@ -392,7 +406,7 @@ is asked nothing while the chat runs.
 
 | Function | Input | Answers |
 |---|---|---|
-| `home::chat::get` | `{check?}` | `Chat {rev, session_id, who, may, talk, send, always, gate?, problem?, began_at}` |
+| `home::chat::get` | `{check?, device?}` | `Chat {rev, session_id, who, may, talk, send, always, gate?, problem?, began_at, ideas}` |
 | `home::chat::set` | `{who?, may?, talk?, forget_always?, if_rev?}` | the Chat |
 | `home::chat::fresh` | `{if_session_id?}` | the Chat, with another `session_id` |
 | `home::chat::harnesses` | `{}` | `[{id, name, state, detail?, knows, knows_words, holds, words}]` (H59) |
@@ -414,6 +428,13 @@ is asked nothing while the chat runs.
   deleted. Another harness begins one, another model, effort or line doesn't. Two devices that begin at once get one
   (`if_session_id`). When session-manager tells that a conversation was deleted, and `session::get` says it is gone,
   another begins: a deleted id is never used again.
+- **H77 `ideas` is what to ask of the Home in sight**, `[{text}]`, for the empty chat: three, the last of which changes
+  Home ("Make a view for the next release"). They come from the table of the kinds (section 7), by the view that `device`
+  shows, else the one looking last: two questions, of two workers where there are two, then what to make. A question has
+  the widget's own setting in it when it has one ("Is inventory.sync behind, and why?"), and never says as a fact what
+  only the widget's data knows. A kind without a good one has none: a poor suggestion is worse. What is missing is filled
+  with "What waits for me?", "What happened since yesterday?" and "Make a view for what I'm working on". They cost
+  nothing to make: the board is held, and nobody is asked.
 - **H45** The app says `home::here` right before it sends, so an answer's temporary view goes to the device that asked.
 - **H46 One text for every harness**, `send.options.system_prompt`, under 6 KB, made of this worker's own skill, so the two
   never differ: who it is, to look first, one `apply` for one intention, a temporary view for an answer. iii gets the

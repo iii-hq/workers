@@ -17,7 +17,7 @@ use crate::bus::{Bus, Event};
 use crate::caller::{Caller, Callers};
 use crate::catalog::{Catalog, Widget};
 use crate::change::{Answer, Changed};
-use crate::chat::{self, Chats};
+use crate::chat::{self, Chat, Chats};
 use crate::keeper::{Asked, Keeper, Stored, now_ms, print};
 use crate::look;
 use crate::model::{Board, By, DeviceName, View, Who};
@@ -26,8 +26,10 @@ use crate::ops::Op;
 use crate::presence::{Device, Looking, Presence, Said};
 use crate::reduce::{find_view, unknown_widget};
 use crate::refusal::{PERSON_ONLY, Refusal, bad_op, quoted};
+use crate::said::Telling;
 use crate::titles;
 use crate::words::line;
+use crate::{deeds, ideas};
 
 pub const GET_FN: &str = "home::get";
 pub const LOOK_FN: &str = "home::look";
@@ -104,6 +106,9 @@ pub struct LookAnswer {
     /// The id of the view that `text` describes; null when Home has none.
     view: Option<String>,
     text: String,
+    /// What this call did, as a sentence for the person: "Looked at Today, 14
+    /// widgets".
+    did: String,
     /// The devices that show Home now, the one looking last first.
     devices: Vec<Looking>,
 }
@@ -198,6 +203,9 @@ pub struct ShowRequest {
 pub struct ShowAnswer {
     /// The device that shows it; null when no device shows Home.
     device: Option<DeviceName>,
+    /// What this call did, as a sentence for the person: "Pointed at Engine and
+    /// 2 more".
+    did: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -289,6 +297,7 @@ impl Home {
             rev: board.rev,
             view: view.map(|view| view.id.clone()),
             text: look::text(board, view, &devices, &self.catalog, &self.now().await),
+            did: deeds::looked(view),
             devices,
         })
     }
@@ -299,12 +308,21 @@ impl Home {
         let stored = self.keeper.stored().await?;
         let board = &stored.board;
         let devices = self.presence.looking(board, Instant::now());
-        let own = devices
-            .iter()
-            .find(|there| Some(there.id.as_str()) == device);
-        let view = open_on(board, own.or(devices.first()));
+        let view = open_at(board, &devices, device);
         let now = self.now().await;
         Ok(look::text(board, view, &devices, &self.catalog, &now))
+    }
+
+    /// `chat`, with what somebody at `device` could ask it first. While the
+    /// board cannot be read, that is what anybody could.
+    pub(crate) async fn with_ideas(&self, chat: Chat, device: Option<&str>) -> Chat {
+        let stored = self.keeper.stored().await.ok();
+        let view = stored.as_ref().and_then(|stored| {
+            let devices = self.presence.looking(&stored.board, Instant::now());
+            open_at(&stored.board, &devices, device)
+        });
+        let ideas = ideas::of(view, &self.catalog.kinds());
+        Chat { ideas, ..chat }
     }
 
     /// What the other chats do now, for whoever looks.
@@ -392,6 +410,7 @@ impl Home {
             note: request.note,
             strict,
             if_rev: request.if_rev,
+            titles: self.catalog.titles(),
         };
         self.keeper.apply(asked, &kinds).await
     }
@@ -432,14 +451,26 @@ impl Home {
             Some(named) => Some(&board.views[find_view(board, named)?]),
             None => None,
         };
-        if let (Some(widgets), Some(shown)) = (&widgets, view.or_else(|| open_on(board, target))) {
+        let there = view.or_else(|| open_on(board, target));
+        if let (Some(widgets), Some(shown)) = (&widgets, there) {
             for id in widgets {
                 shown.item(id).ok_or_else(|| unknown_widget(shown, id))?;
             }
         }
         let Some(target) = target else {
-            return Ok(ShowAnswer { device: None });
+            return Ok(ShowAnswer {
+                device: None,
+                did: deeds::NOBODY_LOOKS.to_string(),
+            });
         };
+        let by = self.callers.by(&caller, None).await;
+        let telling = Telling {
+            board,
+            changes: &[],
+            titles: &self.catalog.titles(),
+            to: &by,
+        };
+        let did = deeds::pointed(&telling, view, there, widgets.as_deref());
         let shown = Shown {
             device: target.id.clone(),
             view: view.map(|view| view.id.clone()),
@@ -449,7 +480,7 @@ impl Home {
                 .unwrap_or(FOR_MS)
                 .clamp(MIN_FOR_MS, MAX_FOR_MS),
             clear,
-            by: self.callers.by(&caller, None).await,
+            by,
         };
         self.bus.emit(Event {
             function_id: ON_SHOW_FN,
@@ -461,6 +492,7 @@ impl Home {
                 id: target.id.clone(),
                 name: target.name.clone(),
             }),
+            did,
         })
     }
 
@@ -514,6 +546,13 @@ impl Home {
             stored,
         }
     }
+}
+
+/// The view that `device` has open, else the one of `devices` that is looking.
+fn open_at<'a>(board: &'a Board, devices: &[Looking], device: Option<&str>) -> Option<&'a View> {
+    let own = |there: &&Looking| Some(there.id.as_str()) == device;
+    let own = devices.iter().find(own);
+    open_on(board, own.or(devices.first()))
 }
 
 /// The view a device has open, else the first it shows. Without a device, the

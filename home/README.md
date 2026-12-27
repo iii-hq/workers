@@ -42,6 +42,9 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
+`change.did` says it to a person: "Made the view Night shift, 2 widgets". `home::look`, `home::show` and `home::undo` answer
+a `did` too, and the event of a change has it.
+
 The ops are `add`, `remove`, `move`, `resize`, `params`, `add_view`, `set_view`, `remove_view` and `move_view`. All of a
 call are done together or not at all, and one `home::undo` takes the call back: the one whose `change.id` you give, else the
 last of your own chat or device. What somebody changed after it stays as they left it, and `skipped` says so. What a
@@ -117,6 +120,9 @@ what Claude Code and Codex call on this engine, and nothing of a harness that as
 [`approval-gate`](https://github.com/iii-hq/workers/tree/main/approval-gate) on the engine, `gate` is the call by which the
 app tells it, before the chat's first message, that these lines do the asking here.
 
+For the empty chat, `ideas` has three things to ask, as `[{ "text": "Is inventory.sync behind, and why?" }, …]`: of the view
+that `device` shows, else of the one that is looking, and the last one changes Home.
+
 `home::chat::fresh` begins a new conversation, and so does choosing another harness. When the one there is was deleted in
 Chats, another begins by itself. `home::chat::talk` has what
 [`voice`](https://github.com/iii-hq/workers/tree/main/voice) needs for a call with the chat.
@@ -141,7 +147,7 @@ and what was there is kept in `home_board` under the key `unreadable`. With a `s
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `home::on-changed` | none | After every change | `{ rev, prev_rev, change_id, by, note?, undo?, ops, views, removed, order, at }`: the views that changed, whole, and the ids of all there are, in order. Observe it with `max_in_flight: 1` to hear the changes in their order. The last one may be told again after this worker restarts |
+| `home::on-changed` | none | After every change | `{ rev, prev_rev, change_id, by, note?, did?, undo?, undo_of?, ops, views, removed, order, at }`: the views that changed, whole, and the ids of all there are, in order; `did` is a sentence for the person, `undo_of` the change an undo took back. Observe it with `max_in_flight: 1` to hear the changes in their order. The last one may be told again after this worker restarts |
 | `home::chat::on-changed` | none | Home's chat is another conversation, or a choice for it changed | `{ rev, session_id, reason }`: `reason` is `who`, `may`, `talk`, `always` or `fresh`. Ask `home::chat::get` then |
 | `home::on-show` | none | Something is pointed at | `{ device, view?, widgets?, for_ms, clear, by }`, for the one device it names |
 

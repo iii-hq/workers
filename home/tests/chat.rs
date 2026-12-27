@@ -137,8 +137,15 @@ async fn get(chats: &Chats) -> Chat {
     chats.get(GetRequest::default()).await.unwrap()
 }
 
+fn checked() -> GetRequest {
+    GetRequest {
+        check: Some(true),
+        ..GetRequest::default()
+    }
+}
+
 async fn check(chats: &Chats) -> Option<(String, String)> {
-    let chat = chats.get(GetRequest { check: Some(true) }).await.unwrap();
+    let chat = chats.get(checked()).await.unwrap();
     chat.problem.map(|it| (it.code, it.way_out))
 }
 
@@ -389,14 +396,14 @@ async fn what_stands_in_the_way_is_said_and_nothing_is_chosen_for_the_person() {
         engine.says("harness::harnesses::list", harnesses(state));
         assert_eq!(check(&chats).await, is);
     }
-    let chat = chats.get(GetRequest { check: Some(true) }).await.unwrap();
+    let chat = chats.get(checked()).await.unwrap();
     let said = chat.problem.unwrap().message;
     assert!(said.contains("Run `claude` and sign in"), "{said}");
     assert_eq!(chat.who.model.as_deref(), Some("claude-haiku-5-5"));
 
     chats.set(run_by("acp-gemini")).await.unwrap();
     assert_eq!(check(&chats).await, problem("harness_gone", "who"));
-    let chat = chats.get(GetRequest { check: Some(true) }).await.unwrap();
+    let chat = chats.get(checked()).await.unwrap();
     let said = chat.problem.unwrap().message;
     assert!(
         said.starts_with("Gemini is not on this engine now."),

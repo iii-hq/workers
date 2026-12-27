@@ -20,6 +20,7 @@ use tokio::sync::Mutex;
 
 use crate::bus::{Bus, Event, Outgoing};
 use crate::functions::{Home, event, serve};
+use crate::ideas::Idea;
 use crate::keeper::now_ms;
 use crate::records::{Records, Unavailable};
 use crate::refusal::{
@@ -222,6 +223,9 @@ pub struct GetRequest {
     /// Looks also at whether the harness and the model are there, for
     /// `problem`: when the chat opens.
     pub check: Option<bool>,
+    /// The `id` that this device says in `home::here`: `ideas` are about the
+    /// view it shows. Left out: the one looking last.
+    pub device: Option<String>,
 }
 
 /// Lines to change; the others stay.
@@ -361,6 +365,10 @@ pub struct Chat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<Problem>,
     pub began_at: u64,
+    /// For the empty chat, of the view in front of the person: up to 3, the
+    /// last of which changes Home.
+    #[serde(default)]
+    pub ideas: Vec<Idea>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -777,6 +785,8 @@ impl Chats {
             gate,
             problem,
             began_at: choice.began_at,
+            // `Home` knows the views.
+            ideas: Vec::new(),
         }
     }
 
@@ -1043,7 +1053,11 @@ pub fn register(iii: &IIIClient, home: &Arc<Home>) -> Vec<FunctionRef> {
             home,
             GET_FN,
             GET_DESCRIPTION,
-            |home, request| async move { home.chats.get(request).await },
+            |home, request: GetRequest| async move {
+                let device = request.device.clone();
+                let chat = home.chats.get(request).await?;
+                Ok(home.with_ideas(chat, device.as_deref()).await)
+            },
         ),
         serve(
             iii,
@@ -1052,7 +1066,8 @@ pub fn register(iii: &IIIClient, home: &Arc<Home>) -> Vec<FunctionRef> {
             SET_DESCRIPTION,
             |home, request| async move {
                 home.person(SET_FN, PERSONS).await?;
-                home.chats.set(request).await
+                let chat = home.chats.set(request).await?;
+                Ok(home.with_ideas(chat, None).await)
             },
         ),
         serve(
@@ -1062,7 +1077,8 @@ pub fn register(iii: &IIIClient, home: &Arc<Home>) -> Vec<FunctionRef> {
             FRESH_DESCRIPTION,
             |home, request| async move {
                 home.person(FRESH_FN, PERSONS).await?;
-                home.chats.fresh(request).await
+                let chat = home.chats.fresh(request).await?;
+                Ok(home.with_ideas(chat, None).await)
             },
         ),
         serve(

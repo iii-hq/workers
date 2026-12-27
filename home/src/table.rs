@@ -1,7 +1,7 @@
 //! `widgets.json`: what this worker knows of the widgets that exist. Of the
 //! iii app's own, everything; of a worker's, what its declaration does not say:
 //! which questions it answers, the words to find it by, and its settings as
-//! one sentence.
+//! one sentence. Of both, what somebody could ask with it in sight.
 //!
 //! `tests/declared.mjs` holds the second part against what the workers of this
 //! repository declare.
@@ -25,6 +25,10 @@ pub struct BuiltIn {
     pub sizes: Vec<String>,
     pub asks: Vec<String>,
     pub words: Vec<String>,
+    #[serde(default)]
+    pub ideas: Vec<String>,
+    #[serde(default)]
+    pub make: Option<String>,
 }
 
 /// What is known of a worker's widget besides its declaration.
@@ -35,6 +39,13 @@ pub struct Known {
     pub words: Vec<String>,
     #[serde(default)]
     pub say: Option<String>,
+    /// What a person asks with it in sight, for the empty chat: the first whose
+    /// `{setting}` it has. None is better than one nobody would ask.
+    #[serde(default)]
+    pub ideas: Vec<String>,
+    /// The view it makes one want.
+    #[serde(default)]
+    pub make: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

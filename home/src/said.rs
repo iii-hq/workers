@@ -339,7 +339,7 @@ impl Telling<'_> {
     /// The title of the widget `id` of `view`, that `op` may know the kind of.
     /// Another view can have another widget with that id, so it is looked for in
     /// its own first; it may be in none by now, or in another one.
-    fn called(&self, id: &str, view: &str, op: &Value) -> String {
+    pub(crate) fn called(&self, id: &str, view: &str, op: &Value) -> String {
         let own = [view, text(op, "to_view")];
         let kind = op["kind"].as_str();
         let kind = kind.or_else(|| self.kind(id, |view| own.contains(&view)));
@@ -383,8 +383,12 @@ impl Telling<'_> {
         }
     }
 
-    /// A view by its name, the last it had when it is gone.
     fn view(&self, id: &str) -> String {
+        self.name(id).map_or("a view".to_string(), named)
+    }
+
+    /// The name of a view, the last it had when it is gone.
+    pub(crate) fn name(&self, id: &str) -> Option<&str> {
         let changes = self.changes.iter().rev();
         let changed = changes.flat_map(|change| &change.changed.views);
         let known = self.board.views.iter().chain(changed);
@@ -394,8 +398,7 @@ impl Telling<'_> {
             let back = back.find(|op| text(op, "op") == "add_view" && text(op, "id") == id);
             back.map(|op| text(op, "name"))
         };
-        let name = names.next().or_else(taken_off);
-        name.map_or("a view".to_string(), named)
+        names.next().or_else(taken_off)
     }
 }
 
@@ -495,7 +498,7 @@ pub fn stays(reasons: &[Reason]) -> String {
     each.join(". ")
 }
 
-fn text<'a>(op: &'a Value, key: &str) -> &'a str {
+pub(crate) fn text<'a>(op: &'a Value, key: &str) -> &'a str {
     op[key].as_str().unwrap_or_default()
 }
 
