@@ -5,6 +5,12 @@
   gap: 28px;
 }
 
+/* A settings row is faint all over: what is saved has to stand out from what an
+   empty field shows. */
+[data-iii-ui='writing'] .writing-ui-form :is(input, textarea) {
+  color: var(--color-ink);
+}
+
 [data-iii-ui='writing'] .writing-ui-picker {
   display: flex;
   min-width: 0;
