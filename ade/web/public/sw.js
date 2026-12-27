@@ -18,7 +18,7 @@
  *
  * A share from another app (the manifest's `share_target`) is a POST only
  * this worker can answer: it keeps the share in a cache that outlives
- * releases and opens the console, which takes it (`src/lib/shared-in.ts`).
+ * releases and opens the console, which lists it (`src/lib/shared-in.ts`).
  */
 
 const scopeUrl = new URL(self.registration.scope)
@@ -158,8 +158,12 @@ self.addEventListener('fetch', (event) => {
   ) {
     event.respondWith(
       keepShare(request)
-        .catch((error) => console.error('[iii-pwa] a share was lost', error))
-        .then(() => Response.redirect(shellUrl, 303)),
+        .then(() => shellUrl)
+        .catch((error) => {
+          console.error('[iii-pwa] a share was lost', error)
+          return `${shellUrl}?share-failed`
+        })
+        .then((url) => Response.redirect(url, 303)),
     )
     return
   }

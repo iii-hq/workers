@@ -92,7 +92,7 @@ import {
 } from '@/lib/pane-focus'
 import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
 import { subscribePanelOpen, subscribeScreenOpen } from '@/lib/panel-context'
-import { takeSharedIn } from '@/lib/shared-in'
+import { hasSharedIn, loadSharedIn } from '@/lib/shared-in'
 import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
@@ -592,20 +592,19 @@ export function App({
     ],
   )
 
-  // What another app shared into the installed console opens as an unsent
-  // chat. The service worker loads the page anew for a share, so one look is
-  // enough, once the layout it opens in is there.
+  // What another app shared waits above the message box (`SharedInStrip`).
+  // The service worker loads the page anew for a share, so one look is enough,
+  // once the layout it opens in is there.
   useEffect(() => {
     if (layoutSource === 'pending') return
-    takeSharedIn()
-      .then((shares) => {
-        if (shares.length === 0) return
-        openWorkspaceScreen(CHAT_SCREEN)
-        requestChatDialog({ shares })
-      })
-      .catch((error: unknown) => {
-        console.error('[iii-pwa] could not open what was shared', error)
-      })
+    loadSharedIn().then(
+      () => {
+        if (hasSharedIn()) openWorkspaceScreen(CHAT_SCREEN)
+      },
+      (error: unknown) => {
+        console.error('[iii-pwa] could not read what was shared', error)
+      },
+    )
   }, [layoutSource, openWorkspaceScreen])
 
   /* Every global shortcut the console has, dispatched from the registry.

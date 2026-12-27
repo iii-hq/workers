@@ -1,5 +1,3 @@
-import type { SharedIn } from '@/lib/shared-in'
-
 /**
  * Outside requests to show one chat: a setup wizard example, a page that
  * started a turn, a `@session` pill. A chat pane on its narrow list page
@@ -27,11 +25,7 @@ export function onChatShownRequest(listener: ChatShownListener): () => void {
  * request waits for a pane when none is mounted yet, so a key pressed while
  * the chat page is still opening is not lost.
  */
-export type ChatDialog =
-  | 'new-chat'
-  | 'add-project'
-  /** Shared into the console from another app: an unsent chat for each. */
-  | { shares: SharedIn[] }
+export type ChatDialog = 'new-chat' | 'add-project'
 
 type ChatDialogListener = (dialog: ChatDialog) => void
 

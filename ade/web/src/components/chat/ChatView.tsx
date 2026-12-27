@@ -177,6 +177,7 @@ import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
+import { sharedInSent } from '@/lib/shared-in'
 import {
   expandSlashInvocations,
   loadedSkillIds,
@@ -308,6 +309,7 @@ import type { OffscreenQuestions, QuestionJumps } from './question-jump'
 import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
+import { SharedInStrip } from './SharedInStrip'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
 import {
   draftWithPulledBack,
@@ -3703,6 +3705,15 @@ export function ChatView({
     [submitWithQuote],
   )
 
+  /** The message box's own sends; what another app shared may be in one. */
+  const submitComposer = useCallback<typeof handleSubmit>(
+    (payload) => {
+      sharedInSent(conversation.id, payload)
+      return handleSubmit(payload)
+    },
+    [handleSubmit, conversation.id],
+  )
+
   // An untouched original going back to the queue is not a new ask: a side
   // chat's pending quote stays for the next deliberate send.
   const resendOriginal = useMemo(() => withScreenWakeLock(submit), [submit])
@@ -5280,6 +5291,12 @@ export function ChatView({
                   }}
                 />
               ) : null}
+              {side ? null : (
+                <SharedInStrip
+                  conversationId={conversation.id}
+                  composerId={composerId}
+                />
+              )}
               {visibleQueued.length > 0 ? (
                 /* The outermost layer of the composer's stack: tucked under the
  folder tray (or the card, with no tray), like it. The message being
@@ -5392,7 +5409,7 @@ export function ChatView({
                 showSuggestions={welcome}
                 composerControls={composerControls?.footer}
                 projectControls={composerControls?.project}
-                onSubmit={handleSubmit}
+                onSubmit={submitComposer}
                 onStop={handleStop}
                 stopping={stopping}
                 queuedForEdit={backend.removeQueued ? queuedForEdit : undefined}

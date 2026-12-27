@@ -21,8 +21,8 @@
 ### Added
 
 - **Share into iii from an Android phone.** The installed console is in the system's share sheet: a
-  picture, a link, text or files land in a new chat, unsent. It needs https; iPhones offer this to
-  native apps only.
+  picture, a link, text or files wait above the message box until you add them to a message and send
+  it, or discard them. It needs https; iPhones offer this to native apps only.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

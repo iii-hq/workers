@@ -22,10 +22,6 @@ import {
   useConversationsWithWaiting,
   useObserverWaiting,
 } from '@/hooks/use-observer-waiting'
-import {
-  attachmentsFromFiles,
-  splitOversized,
-} from '@/lib/attachments/from-files'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
   endSideChat,
@@ -58,7 +54,6 @@ import {
   getRemovalPreview,
   type RemovalPreview,
 } from '@/lib/sessions/removal-preview'
-import type { SharedIn } from '@/lib/shared-in'
 import { saveNewChatNoProject } from '@/lib/storage'
 import { cn } from '@/lib/utils'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
@@ -504,22 +499,6 @@ export function ChatPanel({
     ],
   )
 
-  // Shared from another app: each share waits unsent in a chat of its own.
-  const openShares = async (shares: SharedIn[]) => {
-    for (const { text, files } of shares) {
-      const { fit, notice } = splitOversized(files)
-      const attachments = await attachmentsFromFiles(fit)
-      const id = createNew({
-        text: [text, notice].filter(Boolean).join('\n'),
-      })
-      if (attachments.length > 0) setDraftAttachments(id, attachments)
-      showInPane(id)
-    }
-    setNarrowView('chat')
-  }
-  const openSharesRef = useRef(openShares)
-  openSharesRef.current = openShares
-
   // Add folder: a new chat scoped to the folder just added, so the first
   // message lands where the user pointed.
   const [addProjectOpen, setAddProjectOpen] = useState(false)
@@ -543,8 +522,7 @@ export function ChatPanel({
         : onChatDialogRequest((dialog) => {
             if (ownKey !== undefined && !isChatPaneLead(ownKey)) return
             if (dialog === 'new-chat') openNewChatRef.current()
-            else if (dialog === 'add-project') setAddProjectOpen(true)
-            else openSharesRef.current(dialog.shares)
+            else setAddProjectOpen(true)
           }),
     [pinned, ownKey],
   )
