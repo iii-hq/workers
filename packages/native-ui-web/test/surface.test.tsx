@@ -788,12 +788,13 @@ describe('files that go out', () => {
 })
 
 describe('what this host does not draw', () => {
-  it('is most of what catalogue 5 added, and Video', () => {
+  it('is most of what catalogue 5 added, Video, and what catalogue 8 adds so far', () => {
     const missing = [...typesByName.keys()].filter((name) => !ALL_COMPONENTS[name])
     expect(missing.sort()).toEqual(
       [
         ...['Countdown', 'DataGrid', 'Dial', 'Diff', 'Flow', 'HeatGrid', 'Sentence', 'Slider', 'TimePicker'],
         ...['Timeline', 'Treemap', 'ValueView', 'Video'],
+        ...['Ring', 'Road', 'Spine', 'Tiles'],
       ].sort(),
     )
   })
