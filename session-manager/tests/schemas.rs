@@ -66,6 +66,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::store::list-attachments",
             "session::store::delete-attachment",
             "session::store::delete-attachments",
+            "session::store::add-attachment",
             "session::store::read-attachment",
             "session::store::copy-attachment",
             "session::store::create-upload",

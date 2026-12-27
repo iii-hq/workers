@@ -1,6 +1,7 @@
 //! Attachments uploaded in parts (`session::upload-*`): an upload is opened
 //! under the name and the id its attachment will have, takes the bytes in
-//! order, and becomes the attachment when it is finished.
+//! order, and becomes the attachment when it is finished. A client that lost
+//! the answer of a start sends it again with the same `client_key`.
 //!
 //! The store stages the bytes, so a client goes on after its connection
 //! drops, and after this worker restarts, from the `received` it is told.
@@ -8,7 +9,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
-use super::{SessionService, attachment_mime};
+use super::{SessionService, attachment_mime, attachment_name};
 use crate::error::SessionError;
 use crate::functions::put_attachment::PutAttachmentResponse;
 use crate::functions::upload_abort::UploadAbortResponse;
@@ -16,7 +17,7 @@ use crate::functions::upload_chunk::{UploadChunkRequest, UploadProgress};
 use crate::functions::upload_finish::UploadFinishRequest;
 use crate::functions::upload_start::{UploadStartRequest, UploadStartResponse};
 use crate::functions::upload_status::UploadRequest;
-use crate::store::{FinishedUpload, StagedUpload};
+use crate::store::{FinishedUpload, StagedUpload, StartedUpload};
 
 /// The most bytes one `session::upload-chunk` takes: its base64 fits the
 /// 16 MiB a phone's or a browser's connection carries in one message.
@@ -25,9 +26,8 @@ pub const UPLOAD_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 /// An upload no byte reached for this long is removed.
 pub const UPLOAD_IDLE_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// The most uploads open at once in one session, and in all of them.
-const MAX_OPEN_IN_SESSION: usize = 32;
-const MAX_OPEN: usize = 128;
+/// The longest `client_key`.
+const MAX_CLIENT_KEY_BYTES: usize = 128;
 
 fn progress(upload: &StagedUpload) -> UploadProgress {
     UploadProgress {
@@ -58,41 +58,31 @@ impl SessionService {
         &self,
         req: UploadStartRequest,
     ) -> Result<UploadStartResponse, SessionError> {
+        let name = attachment_name(&req.name)?;
+        if let Some(key) = &req.client_key
+            && !(1..=MAX_CLIENT_KEY_BYTES).contains(&key.len())
+        {
+            return Err(SessionError::InvalidRequest(format!(
+                "client_key must have from 1 to {MAX_CLIENT_KEY_BYTES} bytes, not {}",
+                key.len()
+            )));
+        }
         let limit = self.config.read().await.max_upload_bytes;
         if req.size > limit {
             return Err(SessionError::AttachmentTooLarge(format!(
-                "{} is {} bytes; an upload takes at most {limit} bytes",
-                req.name.trim(),
+                "{name} is {} bytes; an upload takes at most {limit} bytes",
                 req.size
             )));
         }
 
         let _guard = self.lock_session(&req.session_id).await;
         self.meta_or_not_found(&req.session_id).await?;
-        // Two sessions starting at once must not both take the last place.
-        let _starting = self.upload_starts.lock().await;
-        let mut open = self.store.list_uploads(None).await?;
-        open.retain(|upload| !upload.finished);
-        let in_session = open
-            .iter()
-            .filter(|upload| upload.session_id == req.session_id)
-            .count();
-        for (held, most, place) in [
-            (in_session, MAX_OPEN_IN_SESSION, "this session"),
-            (open.len(), MAX_OPEN, "all sessions"),
-        ] {
-            if held >= most {
-                return Err(SessionError::TooManyUploads(format!(
-                    "{held} uploads are open in {place}, the most there may be; finish or abort \
-                     one first"
-                )));
-            }
-        }
-
-        let upload = StagedUpload {
+        let asked = StagedUpload {
             upload_id: self.ids.upload_id(),
             attachment_id: self.ids.attachment_id(),
-            name: self.free_name(&req.session_id, &req.name).await?,
+            name: name.clone(),
+            asked_name: name,
+            client_key: req.client_key,
             session_id: req.session_id,
             mime: attachment_mime(&req.mime),
             size: req.size,
@@ -100,13 +90,34 @@ impl SessionService {
             touched_at: self.clock.now_ms(),
             finished: false,
         };
-        if !self.store.create_upload(&upload).await? {
-            return Err(SessionError::UploadsUnavailable(
-                "the main session-manager this one stores in is older than uploads in parts: \
-                 update it, or send a small file with session::put-attachment"
-                    .into(),
-            ));
-        }
+        let upload = match self.store.create_upload(&asked).await? {
+            Some(StartedUpload::Open { upload }) => upload,
+            Some(StartedUpload::OtherFile { upload }) => {
+                return Err(SessionError::InvalidRequest(format!(
+                    "client_key is already that of {} ({}, {} bytes) in this session; make one \
+                     for each file",
+                    upload.asked_name, upload.mime, upload.size
+                )));
+            }
+            Some(StartedUpload::Full { open, in_session }) => {
+                let place = if in_session {
+                    "this session"
+                } else {
+                    "all sessions"
+                };
+                return Err(SessionError::TooManyUploads(format!(
+                    "{open} uploads are open in {place}, the most there may be; finish or abort \
+                     one first"
+                )));
+            }
+            None => {
+                return Err(SessionError::UploadsUnavailable(
+                    "the main session-manager this one stores in is older than uploads in parts: \
+                     update it, or send a small file with session::put-attachment"
+                        .into(),
+                ));
+            }
+        };
         let UploadProgress {
             received,
             expires_at,
@@ -244,7 +255,8 @@ mod tests {
     use crate::config::WorkerConfig;
     use crate::functions::get_attachment::GetAttachmentRequest;
     use crate::service::{Clock, UuidIds};
-    use crate::store::FsStore;
+    use crate::store::counting::CountingStore;
+    use crate::store::{FsStore, MAX_OPEN, MAX_OPEN_IN_SESSION};
 
     #[derive(Clone)]
     struct Time(Arc<AtomicI64>);
@@ -304,13 +316,14 @@ mod tests {
             size: u64,
         ) -> Result<UploadStartResponse, SessionError> {
             self.service
-                .upload_start(UploadStartRequest {
-                    session_id: session_id.into(),
-                    name: name.into(),
-                    mime: "text/plain".into(),
-                    size,
-                })
+                .upload_start(starting(session_id, name, size, None))
                 .await
+        }
+
+        /// A start of "n.txt", 4 bytes, in "s", with a key of the client's.
+        async fn start_with(&self, key: &str) -> UploadStartResponse {
+            let req = starting("s", "n.txt", 4, Some(key));
+            self.service.upload_start(req).await.unwrap()
         }
 
         async fn start(&self, name: &str, size: u64) -> String {
@@ -396,6 +409,16 @@ mod tests {
             let mut found: Vec<String> = files.map(|f| extension(&f.unwrap().path())).collect();
             found.sort();
             found
+        }
+    }
+
+    fn starting(session_id: &str, name: &str, size: u64, key: Option<&str>) -> UploadStartRequest {
+        UploadStartRequest {
+            session_id: session_id.into(),
+            name: name.into(),
+            mime: "text/plain".into(),
+            size,
+            client_key: key.map(str::to_string),
         }
     }
 
@@ -644,6 +667,246 @@ mod tests {
         let again = worker.finish(&id, None).await.unwrap();
         assert_eq!(again.attachment, done.attachment);
         assert_eq!(worker.names().await, ["n.txt"]);
+    }
+
+    #[tokio::test]
+    async fn a_start_sent_again_with_its_key_is_the_same_upload() {
+        let worker = Worker::new().await;
+        worker.put("n.txt", b"x").await;
+        let first = worker.start_with("k").await;
+        assert_eq!((first.name.as_str(), first.received), ("n-2.txt", 0));
+        let id = first.upload_id;
+        // Lost answers, more than there are places for.
+        for _ in 0..MAX_OPEN_IN_SESSION {
+            assert_eq!(worker.start_with("k").await.upload_id, id);
+        }
+        worker.chunk(&id, 0, b"01").await.unwrap();
+        // The same name, however it was written, and after a restart too.
+        let worker = worker.restarted();
+        worker.time.0.fetch_add(5, Ordering::SeqCst);
+        let again = starting("s", " n.txt\n", 4, Some("k"));
+        let again = worker.service.upload_start(again).await.unwrap();
+        assert_eq!((again.upload_id.as_str(), again.received), (&*id, 2));
+        assert_eq!(again.name, "n-2.txt");
+        assert_eq!(again.expires_at, 1_000 + UPLOAD_IDLE_MS, "no byte arrived");
+
+        // One of another file is a client's mistake, and changes nothing.
+        let mut other_mime = starting("s", "n.txt", 4, Some("k"));
+        other_mime.mime = "text/html".into();
+        for other in [
+            starting("s", "m.txt", 4, Some("k")),
+            starting("s", "n-2.txt", 4, Some("k")),
+            starting("s", "n.txt", 5, Some("k")),
+            other_mime,
+        ] {
+            let refused = worker.service.upload_start(other).await.unwrap_err();
+            assert_eq!(refused.code(), "session/invalid_request");
+            assert!(refused.to_string().contains("client_key"), "{refused}");
+        }
+        assert_eq!(worker.status(&id).await, Ok(2));
+
+        // Another key, no key, or another session: another upload.
+        assert_eq!(worker.start_with("K").await.name, "n-3.txt");
+        for name in ["n-4.txt", "n-5.txt"] {
+            assert_eq!(
+                worker.start_in("s", "n.txt", 4).await.unwrap().name,
+                name,
+                "without a key each start is a new one"
+            );
+        }
+        worker.ensure("other").await;
+        let other = starting("other", "n.txt", 4, Some("k"));
+        assert_eq!(
+            worker.service.upload_start(other).await.unwrap().name,
+            "n.txt"
+        );
+
+        // With every place taken, the one already there is still answered.
+        while worker.start_in("s", "more", 1).await.is_ok() {}
+        assert_eq!(worker.start_with("k").await.upload_id, id);
+
+        for (length, taken) in [(0, false), (1, true), (128, true), (129, false)] {
+            let worker = Worker::new().await;
+            let key = "k".repeat(length);
+            let started = starting("s", "n.txt", 4, Some(&key));
+            let started = worker.service.upload_start(started).await;
+            assert_eq!(started.map_err(|e| e.code()).is_ok(), taken, "{length}");
+        }
+    }
+
+    /// A client that lost the answer of its finish as well knows its key
+    /// only: that takes it to the attachment instead of to a second one.
+    #[tokio::test]
+    async fn a_key_leads_to_the_attachment_for_as_long_as_there_is_one() {
+        let worker = Worker::new().await;
+        let id = worker.start_with("k").await.upload_id;
+        worker.chunk(&id, 0, b"0123").await.unwrap();
+        let done = worker.finish(&id, None).await.unwrap().attachment;
+        let worker = worker.restarted();
+        let again = worker.start_with("k").await;
+        assert_eq!((again.upload_id.as_str(), again.received), (&*id, 4));
+        assert_eq!(worker.finish(&id, None).await.unwrap().attachment, done);
+        assert_eq!(worker.names().await, ["n.txt"]);
+
+        // Deleted, given up, or of other bytes: the next start is a new one.
+        let delete = json!({ "session_id": "s", "attachment_id": done.attachment_id });
+        let delete = serde_json::from_value(delete).unwrap();
+        worker.service.delete_attachment(delete).await.unwrap();
+        let second = worker.start_with("k").await;
+        assert!(second.upload_id != id && second.name == "n.txt" && second.received == 0);
+        // One key, one upload: the first is forgotten.
+        assert_eq!(code(worker.status(&id).await), "session/upload_not_found");
+        worker.abort(&second.upload_id).await;
+        let third = worker.start_with("k").await.upload_id;
+        assert_ne!(third, second.upload_id);
+        worker.chunk(&third, 0, b"0123").await.unwrap();
+        worker
+            .finish(&third, Some(&sha256(b"other")))
+            .await
+            .unwrap_err();
+        let fourth = worker.start_with("k").await.upload_id;
+        assert_ne!(fourth, third);
+        worker.chunk(&fourth, 0, b"0123").await.unwrap();
+        worker.finish(&fourth, None).await.unwrap();
+
+        // Forgotten after a day.
+        worker
+            .time
+            .0
+            .fetch_add(UPLOAD_IDLE_MS + 1, Ordering::SeqCst);
+        worker.service.sweep_uploads().await.unwrap();
+        let fifth = worker.start_with("k").await;
+        assert_eq!((fifth.name.as_str(), fifth.received), ("n-2.txt", 0));
+    }
+
+    #[tokio::test]
+    async fn an_attachment_that_does_not_read_stops_no_other_file() {
+        let worker = Worker::new().await;
+        let good = worker.put("a.txt", b"good").await.attachment.attachment_id;
+        let id = worker.start("b.txt", 3).await;
+        worker.chunk(&id, 0, b"bad").await.unwrap();
+        let bad = worker.finish(&id, None).await.unwrap().attachment;
+        // As a power cut can leave it.
+        let broken = worker.folder().join(format!("{}.json", bad.attachment_id));
+        std::fs::write(broken, "").unwrap();
+
+        assert_eq!(worker.put("a.txt", b"x").await.attachment.name, "a-2.txt");
+        let started = worker.start_in("s", "a.txt", 1).await.unwrap();
+        assert_eq!(started.name, "a-3.txt");
+        assert_eq!(worker.read(&good).await.unwrap(), b"good");
+        let found = worker.service.find_attachment_meta(&good, None).await;
+        assert_eq!(found.unwrap().unwrap().name, "a.txt");
+
+        // The one asked for says what is wrong with it.
+        for include_data in [true, false] {
+            let read = worker.service.get_attachment(GetAttachmentRequest {
+                session_id: "s".into(),
+                attachment_id: bad.attachment_id.clone(),
+                include_data: Some(include_data),
+                offset: None,
+                length: None,
+            });
+            let refused = read.await.unwrap_err();
+            assert_eq!(refused.code(), "session/storage");
+            assert!(refused.to_string().contains("malformed"), "{refused}");
+        }
+
+        // Forgetting its upload leaves its files for whoever repairs them.
+        worker.abort(&started.upload_id).await;
+        worker
+            .time
+            .0
+            .fetch_add(UPLOAD_IDLE_MS + 1, Ordering::SeqCst);
+        worker.service.sweep_uploads().await.unwrap();
+        assert_eq!(
+            worker.files(),
+            ["bin", "bin", "bin", "json", "json", "json"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_looks_at_the_one_file_it_asks_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(CountingStore::new(FsStore::new(dir.path()).unwrap()));
+        let service = SessionService::new(store.clone(), &WorkerConfig::default());
+        let ensure = json!({ "session_id": "s" });
+        let ensure = serde_json::from_value(ensure).unwrap();
+        service.ensure(ensure).await.unwrap();
+        let mut id = String::new();
+        for name in ["a", "b", "c"] {
+            let put = json!({ "session_id": "s", "name": name, "mime": "", "data": "eA==" });
+            let put = service.put_attachment(serde_json::from_value(put).unwrap());
+            id = put.await.unwrap().attachment.attachment_id;
+        }
+        store.attachment_reads();
+        for (fields, call) in [
+            (json!({}), "get-up-to"),
+            (json!({ "include_data": false }), "read"),
+            (json!({ "offset": 0, "length": 1 }), "read"),
+        ] {
+            let mut req = json!({ "session_id": "s", "attachment_id": id });
+            req.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let read = service.get_attachment(serde_json::from_value(req).unwrap());
+            assert_eq!(read.await.unwrap().unwrap().attachment.name, "c");
+            assert_eq!(store.attachment_reads(), [call], "{fields}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_upload_is_swept_a_day_after_its_last_byte() {
+        let worker = Worker::new().await;
+        let id = worker.start("n.txt", 4).await;
+        worker.chunk(&id, 0, b"01").await.unwrap();
+        for (extension, written) in [("upload", 1_000), ("part", 5_000)] {
+            let file = worker.folder().join(format!("{id}.{extension}"));
+            let file = std::fs::OpenOptions::new().write(true).open(file).unwrap();
+            if extension == "upload" {
+                file.set_len(0).unwrap();
+            }
+            let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(written);
+            file.set_modified(written).unwrap();
+        }
+        let worker = worker.restarted();
+        let now = |ms| worker.time.0.store(ms, Ordering::SeqCst);
+        now(5_000 + UPLOAD_IDLE_MS);
+        assert_eq!(worker.service.sweep_uploads().await, Ok(0), "a day exactly");
+        assert_eq!(worker.files(), ["part", "upload"]);
+        now(5_001 + UPLOAD_IDLE_MS);
+        assert_eq!(worker.service.sweep_uploads().await, Ok(1));
+        assert_eq!(worker.files(), [""; 0]);
+        assert_eq!(worker.service.sweep_uploads().await, Ok(0));
+    }
+
+    #[tokio::test]
+    async fn a_sweep_goes_on_past_a_file_it_cannot_remove() {
+        let worker = Worker::new().await;
+        let mut stuck = Vec::new();
+        for name in ["stuck", "unreadable"] {
+            let id = worker.start(name, 4).await;
+            // A folder is in the place of the bytes: removing a file fails.
+            let part = worker.folder().join(format!("{id}.part"));
+            std::fs::create_dir(&part).unwrap();
+            if name == "unreadable" {
+                std::fs::write(part.with_extension("upload"), "").unwrap();
+            }
+            stuck.push(part);
+        }
+        for n in 0..4 {
+            worker.start(&format!("{n}"), 4).await;
+        }
+        let worker = worker.restarted();
+        // Past the time those files were really written at.
+        let now = crate::service::SystemClock.now_ms() + 2 * UPLOAD_IDLE_MS;
+        worker.time.0.store(now, Ordering::SeqCst);
+        assert_eq!(worker.service.sweep_uploads().await, Ok(4));
+        assert_eq!(worker.files(), ["part", "part", "upload", "upload"]);
+        for part in stuck {
+            std::fs::remove_dir(part).unwrap();
+        }
+        assert_eq!(worker.service.sweep_uploads().await, Ok(2));
+        assert_eq!(worker.files(), [""; 0]);
     }
 
     #[tokio::test]

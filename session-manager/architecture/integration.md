@@ -358,7 +358,10 @@ No two files of a session share a name, open uploads included, so a message
 can point at a file by it. A name is stored trimmed and in Unicode NFC, and
 compared without case; a taken one is numbered before its extension
 (`report-2.pdf`, `backup-2.tar.gz`, `notes-2`), and the answer carries the
-name given. Attachments stored before this keep theirs.
+name given: use that one, never the one sent. The store chooses it, so this
+holds for files sent at once through a main and its bridges too (§8 says what
+an older version leaves possible). Attachments stored before this keep
+theirs, and one whose metadata does not read is passed over.
 
 ```typescript
 type AttachmentMeta = { attachment_id, session_id, name, mime, size, sha256, created_at };
@@ -375,7 +378,20 @@ type AttachmentMeta = { attachment_id, session_id, name, mime, size, sha256, cre
 // by default) => session/attachment_too_large; 32 uploads open in the session
 // or 128 in all => session/too_many_uploads. name is final and reserved.
 // expires_at: 24 hours after the last byte (epoch ms). No event.
-{ session_id, name, mime, size } -> { upload_id, name, chunk_bytes, received, expires_at }
+//
+// client_key — always send one: 1 to 128 bytes of the client's own, a new one
+// (a UUID) each time a file is picked, kept until the file is in a message.
+// Sent again with the same name, mime and size, in the same session, it answers
+// the upload that is there, with what it has received, after a restart too:
+//   - open: go on from received;
+//   - finished (for 24 hours): received is size, so only upload-finish is left,
+//     and it answers the attachment there is: a lost answer never makes a
+//     second copy of the file;
+//   - aborted, expired, refused by its sha256, or finished and its attachment
+//     deleted since: there is nothing to go on with, and a new upload opens.
+// With another name, mime or size => session/invalid_request.
+{ session_id, name, mime, size, client_key? }
+  -> { upload_id, name, chunk_bytes, received, expires_at }
 
 // session::upload-chunk — at most chunk_bytes (8388608) decoded, from offset =
 // the received last answered. Bytes already held are answered again without
@@ -559,7 +575,7 @@ Filters (iii's filter language; every clause must hold):
 | `session/upload_checksum_mismatch` | The bytes received are not the ones hashed. Start again. |
 | `session/too_many_uploads` | 32 uploads open in the session, or 128 in all. |
 | `session/uploads_unavailable` | A bridged instance whose main is older than uploads in parts. |
-| `session/invalid_request` | Shape violations beyond serde (e.g. both/neither of `message`/`custom`; empty `ensure` id). |
+| `session/invalid_request` | Shape violations beyond serde (e.g. both/neither of `message`/`custom`; empty `ensure` id; an `upload-start` whose `client_key` is another file's). |
 | `session/storage` | Backend failure (disk error; bridge main unreachable). Retryable. |
 
 Not errors: `get` / `get_message` return `null` for unknown ids;
@@ -664,6 +680,21 @@ What integrators must know (the API does not change):
   instances only) is deployment plumbing: never call it from app code, and
   deny it to agents — it bypasses every invariant (idempotency, counts,
   events).
+- The main names every file, in one step with the write that takes the name:
+  of files sent at once through any number of instances, no two of a session
+  get the same name. That needs this version on both sides:
+  - **An older bridge** decides the name of its files itself, without looking
+    at the others, and cannot be told another one. Its file keeps the name it
+    was sent with, so it can repeat the name of a file or of an open upload the
+    session has already. Files stored later through an updated instance are
+    numbered around it.
+  - **An older main** names nothing. An updated bridge numbers from a listing
+    it takes just before the write, so two files can still get one name when
+    another instance stores one in between; the main's own files, and those
+    of an older bridge, are not numbered at all. Uploads in parts are refused
+    (`session/uploads_unavailable`).
+
+  Update the main first, then the bridges.
 
 ## 9. Boundaries
 

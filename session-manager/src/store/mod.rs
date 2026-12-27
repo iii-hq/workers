@@ -23,10 +23,13 @@ mod uploads;
 
 pub use bridge::{BridgeStore, request_scope};
 pub use fs::{DEFAULT_INDEX_CACHE_BYTES, FsStore, decode_session_id, encode_session_id};
+#[cfg(test)]
+pub(crate) use uploads::{MAX_OPEN, MAX_OPEN_IN_SESSION};
 
 use async_trait::async_trait;
 
 use crate::error::SessionError;
+use crate::names::unique_name;
 use crate::types::{AttachmentMeta, Role, SessionEntry, SessionMeta};
 
 /// What the transcript readers need of an entry without its body: the
@@ -106,7 +109,13 @@ pub struct StagedUpload {
     pub session_id: String,
     /// The id the attachment gets when the upload is finished.
     pub attachment_id: String,
+    /// The name the attachment gets.
     pub name: String,
+    /// The name asked for at the start, before any number.
+    pub asked_name: String,
+    /// The client's own key for this upload, by which a start sent again
+    /// finds it.
+    pub client_key: Option<String>,
     pub mime: String,
     /// The whole file's size, as declared at the start.
     pub size: u64,
@@ -118,6 +127,21 @@ pub struct StagedUpload {
     /// The attachment exists; kept for a while so that a finish sent again
     /// is answered again.
     pub finished: bool,
+}
+
+/// How [`SessionStore::create_upload`] ended.
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum StartedUpload {
+    /// Opened now, under a name of its own, or the one an earlier start with
+    /// the same client key opened.
+    Open { upload: StagedUpload },
+    /// The client key is that of an upload of another file.
+    OtherFile { upload: StagedUpload },
+    /// As many uploads are open as there may be, in the session or in all.
+    Full { open: usize, in_session: bool },
 }
 
 /// What [`SessionStore::append_upload`] made of a chunk.
@@ -200,6 +224,26 @@ async fn copy_in_memory<S: SessionStore + ?Sized>(
     Ok(true)
 }
 
+/// [`SessionStore::add_attachment`] for a store that cannot do better: another
+/// caller can take the name between the listing and the write.
+async fn add_by_listing<S: SessionStore + ?Sized>(
+    store: &S,
+    meta: &AttachmentMeta,
+    bytes: &[u8],
+) -> Result<String, StoreError> {
+    let mut meta = meta.clone();
+    match store.list_attachments(&meta.session_id).await {
+        Ok(stored) => {
+            let taken = stored.iter().map(|other| other.name.as_str());
+            meta.name = unique_name(&meta.name, taken);
+        }
+        // One file that does not read must not stop the next ones.
+        Err(e) => tracing::warn!(error = %e, "storing an attachment under the name asked for"),
+    }
+    store.put_attachment(&meta, bytes).await?;
+    Ok(meta.name)
+}
+
 /// Persistence interface for sessions.
 #[async_trait]
 pub trait SessionStore: Send + Sync {
@@ -267,18 +311,44 @@ pub trait SessionStore: Send + Sync {
     async fn set_active_leaf(&self, session_id: &str, entry_id: &str) -> Result<(), StoreError>;
     async fn delete_active_leaf(&self, session_id: &str) -> Result<(), StoreError>;
 
-    /// Store one attachment (bytes + metadata) under `meta.session_id`.
-    /// Writing an `attachment_id` that already exists replaces it.
+    /// Write one attachment (bytes + metadata) under `meta.session_id` as it
+    /// is, its name included, taken or not. Writing an `attachment_id` that
+    /// already exists replaces it.
     async fn put_attachment(&self, meta: &AttachmentMeta, bytes: &[u8]) -> Result<(), StoreError>;
+    /// Store a new attachment under `meta.name` or, when an attachment or an
+    /// open upload of the session has it, its first numbered form none has;
+    /// the name it got. A store shared by several instances chooses and takes
+    /// the name in one step; the default lists, then writes.
+    async fn add_attachment(
+        &self,
+        meta: &AttachmentMeta,
+        bytes: Vec<u8>,
+    ) -> Result<String, StoreError> {
+        add_by_listing(self, meta, &bytes).await
+    }
     /// One attachment's metadata and bytes; `None` when unknown.
     async fn get_attachment(
         &self,
         session_id: &str,
         attachment_id: &str,
     ) -> Result<Option<(AttachmentMeta, Vec<u8>)>, StoreError>;
+    /// [`Self::get_attachment`] with the bytes only of a file of at most
+    /// `most` of them. The default loads a larger one too.
+    async fn get_attachment_up_to(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+        most: u64,
+    ) -> Result<Option<(AttachmentMeta, Option<Vec<u8>>)>, StoreError> {
+        let found = self.get_attachment(session_id, attachment_id).await?;
+        Ok(found.map(|(meta, bytes)| {
+            let bytes = (meta.size <= most).then_some(bytes);
+            (meta, bytes)
+        }))
+    }
     /// One attachment's metadata and its bytes `[offset, offset + length)`,
-    /// cut at the end of the file; `None` when unknown. The default loads
-    /// the whole file.
+    /// cut at the end of the file (none for a `length` of 0); `None` when
+    /// unknown. The default loads the whole file.
     async fn read_attachment(
         &self,
         session_id: &str,
@@ -313,10 +383,15 @@ pub trait SessionStore: Send + Sync {
 
     // Uploads in parts. The defaults are a store that stages none.
 
-    /// Open an upload; `false` when this store cannot stage one (a main
-    /// instance from before them).
-    async fn create_upload(&self, _upload: &StagedUpload) -> Result<bool, StoreError> {
-        Ok(false)
+    /// Open an upload under the first free form of `upload.name` (as
+    /// [`Self::add_attachment`] does, and in one step with it), or find the
+    /// one its client key opened before. `None` when this store cannot stage
+    /// one (a main instance from before them).
+    async fn create_upload(
+        &self,
+        _upload: &StagedUpload,
+    ) -> Result<Option<StartedUpload>, StoreError> {
+        Ok(None)
     }
     /// The uploads of `session_id`, or of every session, unordered and with
     /// the finished ones the store still remembers.

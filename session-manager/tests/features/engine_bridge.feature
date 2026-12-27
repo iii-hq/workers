@@ -236,3 +236,36 @@ Feature: bridge backend — storage deferral and event propagation
       { "session_id": "${S1}", "attachment_id": "${A1}", "offset": 1, "length": 3 }
       """
     Then the response field "data" is "ZWxs"
+
+  # Prevents: a bridge and its main giving one name to two files — each has
+  # locks of its own, so the main's store is where a name is chosen.
+  Scenario: a name taken on one side is numbered on the other
+    Given the iii engine is reachable
+    And a bridged instance "B1"
+    When via bridged instance "B1" I call "session::create" with:
+      """
+      { "title": "bridged names" }
+      """
+    And I alias the response field "session_id" as "S1"
+    When over the engine I call "session::put-attachment" with:
+      """
+      { "session_id": "${S1}", "name": "report.pdf", "mime": "", "data": "aGVs" }
+      """
+    Then the engine response field "attachment.name" is "report.pdf"
+    When via bridged instance "B1" I call "session::put-attachment" with:
+      """
+      { "session_id": "${S1}", "name": "report.pdf", "mime": "", "data": "aGVs" }
+      """
+    Then the call succeeds
+    And the response field "attachment.name" is "report-2.pdf"
+    And the response field "block.name" is "report-2.pdf"
+    When via bridged instance "B1" I call "session::upload-start" with:
+      """
+      { "session_id": "${S1}", "name": "report.pdf", "mime": "", "size": 5, "client_key": "k" }
+      """
+    Then the response field "name" is "report-3.pdf"
+    When over the engine I call "session::upload-start" with:
+      """
+      { "session_id": "${S1}", "name": "report.pdf", "mime": "", "size": 5, "client_key": "k" }
+      """
+    Then the engine response field "name" is "report-3.pdf"

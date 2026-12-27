@@ -284,8 +284,11 @@ without approval; the two mention functions are denied to them.
 `max_attachment_bytes`. A larger one, up to `max_upload_bytes` (209715200
 bytes, 200 MiB, by default), goes in parts:
 
-1. `session::upload-start { session_id, name, mime, size }` answers
-   `{ upload_id, name, chunk_bytes, received, expires_at }`.
+1. `session::upload-start { session_id, name, mime, size, client_key? }`
+   answers `{ upload_id, name, chunk_bytes, received, expires_at }`. Always
+   send a `client_key`, a new UUID for each file picked: a start sent again
+   with it answers the same upload, instead of a second one beside a first
+   that nobody knows of.
 2. `session::upload-chunk { session_id, upload_id, offset, data }` sends at
    most `chunk_bytes` (8 MiB) as base64 from the `received` last answered. A
    chunk sent again is answered again; one that starts anywhere else is
@@ -296,7 +299,9 @@ bytes, 200 MiB, by default), goes in parts:
 `session::upload-status` says where to go on after a dropped connection, and
 `session::upload-abort` gives an upload up. The parts wait on disk, not in
 memory, so an upload goes on after the worker restarts; one that no byte
-reaches for 24 hours is removed.
+reaches for 24 hours is removed. A client that lost everything but its
+`client_key` starts again with it, goes on from `received`, and finishes: the
+file ends up in the session once, even when the first finish had worked.
 
 No two files of a session have the same name, open uploads included: a second
 `report.pdf` is stored as `report-2.pdf` (`backup-2.tar.gz`, `notes-2`), and
@@ -409,7 +414,10 @@ Two adapters, selected by an `adapter` block (a `name` plus a nested
   the whole transcript (`session::store::list-entries`) once per request.
   Upgrade the main first to get page-sized reads. Attachments move in pieces
   of 1 MiB; to a main from before uploads in parts they go whole, as they
-  did, and `session::upload-start` is `session/uploads_unavailable`.
+  did, and `session::upload-start` is `session/uploads_unavailable`. The main
+  chooses every file's name, so that no two instances give the same one; what
+  an older version on either side leaves possible is in
+  [architecture/integration.md](architecture/integration.md) (§8).
 
 Event propagation in a bridge topology: the main is the single fan-out
 point. A bridged instance publishes each mutation's events to the main

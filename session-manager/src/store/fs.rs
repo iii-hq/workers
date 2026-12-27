@@ -51,7 +51,7 @@ use serde::{Deserialize, Serialize};
 use super::uploads::Uploads;
 use super::{
     AppendedUpload, CommitAppendResult, EntrySummary, FinishedUpload, SessionStore, StagedUpload,
-    StoreError, StoredSize,
+    StartedUpload, StoreError, StoredSize,
 };
 use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
 
@@ -1716,11 +1716,22 @@ impl SessionStore for FsStore {
         // blob (harmless, overwritten by a retry) rather than a listed
         // attachment whose bytes are missing.
         write_atomically(&bin_path, bytes)?;
-        let json = serde_json::to_vec(meta)
-            .map_err(|e| StoreError(format!("serialize attachment meta: {e}")))?;
-        write_atomically(&meta_path, &json)?;
+        write_attachment_meta(&meta_path, meta)?;
         self.index_attachment(&meta.session_id, &meta.attachment_id);
         Ok(())
+    }
+
+    async fn add_attachment(
+        &self,
+        meta: &AttachmentMeta,
+        bytes: Vec<u8>,
+    ) -> Result<String, StoreError> {
+        let added = meta.clone();
+        let name = self
+            .on_uploads(move |uploads| uploads.add_attachment(added, bytes))
+            .await?;
+        self.index_attachment(&meta.session_id, &meta.attachment_id);
+        Ok(name)
     }
 
     async fn get_attachment(
@@ -1728,20 +1739,36 @@ impl SessionStore for FsStore {
         session_id: &str,
         attachment_id: &str,
     ) -> Result<Option<(AttachmentMeta, Vec<u8>)>, StoreError> {
+        let found = self
+            .get_attachment_up_to(session_id, attachment_id, u64::MAX)
+            .await?;
+        Ok(found.map(|(meta, bytes)| (meta, bytes.unwrap_or_default())))
+    }
+
+    async fn get_attachment_up_to(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+        most: u64,
+    ) -> Result<Option<(AttachmentMeta, Option<Vec<u8>>)>, StoreError> {
         let (meta_path, bin_path) = self.attachment_paths(session_id, attachment_id);
-        let Some(meta) = read_attachment_meta(&meta_path)? else {
-            return Ok(None);
-        };
-        let bytes = match std::fs::read(&bin_path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(StoreError(format!(
-                    "attachment {attachment_id} of session {session_id} has metadata but no bytes"
-                )));
+        let of = format!("attachment {attachment_id} of session {session_id}");
+        blocking("get attachment", move || {
+            let Some(meta) = read_attachment_meta(&meta_path)? else {
+                return Ok(None);
+            };
+            if meta.size > most {
+                return Ok(Some((meta, None)));
             }
-            Err(e) => return Err(StoreError(format!("read {}: {e}", bin_path.display()))),
-        };
-        Ok(Some((meta, bytes)))
+            match std::fs::read(&bin_path) {
+                Ok(bytes) => Ok(Some((meta, Some(bytes)))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Err(StoreError(format!("{of} has metadata but no bytes")))
+                }
+                Err(e) => Err(StoreError(format!("read {}: {e}", bin_path.display()))),
+            }
+        })
+        .await
     }
 
     async fn read_attachment(
@@ -1794,9 +1821,7 @@ impl SessionStore for FsStore {
                 session_id: to,
                 ..meta
             };
-            let json = serde_json::to_vec(&copy)
-                .map_err(|e| StoreError(format!("serialize attachment meta: {e}")))?;
-            write_atomically(&to_meta, &json)?;
+            write_attachment_meta(&to_meta, &copy)?;
             Ok(true)
         })
         .await?;
@@ -1807,24 +1832,9 @@ impl SessionStore for FsStore {
     }
 
     async fn list_attachments(&self, session_id: &str) -> Result<Vec<AttachmentMeta>, StoreError> {
-        let dir = self.attachments_dir(session_id);
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(StoreError(format!("read {}: {e}", dir.display()))),
-        };
-        let mut metas = Vec::new();
-        for dent in entries {
-            let dent = dent.map_err(|e| StoreError(format!("read attachments entry: {e}")))?;
-            let path = dent.path();
-            if path.extension().and_then(|x| x.to_str()) != Some("json") {
-                continue;
-            }
-            if let Some(meta) = read_attachment_meta(&path)? {
-                metas.push(meta);
-            }
-        }
-        Ok(metas)
+        attachment_metas(&self.attachments_dir(session_id))?
+            .into_iter()
+            .collect()
     }
 
     async fn delete_attachment(
@@ -1879,11 +1889,14 @@ impl SessionStore for FsStore {
         Ok(())
     }
 
-    async fn create_upload(&self, upload: &StagedUpload) -> Result<bool, StoreError> {
+    async fn create_upload(
+        &self,
+        upload: &StagedUpload,
+    ) -> Result<Option<StartedUpload>, StoreError> {
         let upload = upload.clone();
         self.on_uploads(move |uploads| uploads.create(&upload))
-            .await?;
-        Ok(true)
+            .await
+            .map(Some)
     }
 
     async fn list_uploads(
@@ -2041,6 +2054,33 @@ pub(super) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), StoreErr
             path.display()
         ))
     })
+}
+
+pub(super) fn write_attachment_meta(path: &Path, meta: &AttachmentMeta) -> Result<(), StoreError> {
+    let json = serde_json::to_vec(meta)
+        .map_err(|e| StoreError(format!("serialize attachment meta: {e}")))?;
+    write_atomically(path, &json)
+}
+
+/// The metadata of every attachment in a session's folder, each as it read,
+/// unordered.
+pub(super) fn attachment_metas(
+    dir: &Path,
+) -> Result<Vec<Result<AttachmentMeta, StoreError>>, StoreError> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(StoreError(format!("read {}: {e}", dir.display()))),
+    };
+    let mut metas = Vec::new();
+    for dent in entries {
+        let dent = dent.map_err(|e| StoreError(format!("read attachments entry: {e}")))?;
+        let path = dent.path();
+        if path.extension().and_then(|x| x.to_str()) == Some("json") {
+            metas.extend(read_attachment_meta(&path).transpose());
+        }
+    }
+    Ok(metas)
 }
 
 /// Parse one attachment metadata file; `None` when it does not exist.

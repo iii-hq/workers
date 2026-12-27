@@ -3,6 +3,14 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "client_key": {
+        "default": null,
+        "description": "Always send one: a string of the client's own for this file, 1 to 128 bytes, a new one (a UUID) each time a file is picked. A start sent again with it, and with the same name, mime and size, answers the upload already there with what it has `received`, a finished one too; with another file it is `session/invalid_request`. Without a key, an upload whose answer was lost keeps its name taken for 24 hours.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "mime": {
         "description": "MIME type; pass `application/octet-stream` when unknown.",
         "type": "string"
@@ -49,7 +57,7 @@
         "type": "string"
       },
       "received": {
-        "description": "Bytes held so far: where the next chunk starts.",
+        "description": "Bytes held so far: where the next chunk starts. Equal to `size`, only `session::upload-finish` is left.",
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"

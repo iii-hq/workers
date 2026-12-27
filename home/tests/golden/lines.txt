@@ -714,6 +714,7 @@ session::set-harness  asks
 session::set-meta  never
 session::set-status  asks
 session::sizes  read
+session::store::add-attachment  never
 session::store::append-upload  never
 session::store::commit-append  never
 session::store::copy-attachment  never

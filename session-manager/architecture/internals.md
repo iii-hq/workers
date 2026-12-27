@@ -22,16 +22,16 @@ in-process.
 | [src/types.rs](../src/types.rs) | Wire contracts: `Role`, `ContentBlock` (5 variants), `AgentMessage` (4 roles), `SessionEntry` (message/custom envelope), `SessionMeta`, `SessionStatus`, `CustomPayload`, `ArchivedFilter`, `SessionSize`, `metadata_matches` (subset-equality helper for `session::list`). All serde + `schemars::JsonSchema`; serde tags keep the JSON byte-compatible with the spec's TypeScript. |
 | [src/archive.rs](../src/archive.rs) | Archived conversations and tree sizes, over the metas one call loaded: `archived_at` / `is_child` / `keep_archived_at` (`set-meta` keeps the stored mark), `Forest` (parents through `parent_session_id`, else `side_chat_of`; `lineage` and `archived_ids`, each walk cycle-guarded and memoised), `tree_members` (children indexed by parent once per call, walked down from the targets only) + `tree_sizes` (each target's tree and the union, from one `stored_sizes` call). Pure, unit-tested. |
 | [src/error.rs](../src/error.rs) | `SessionError` — every variant renders as `code: message` with a stable `session/*` code; `From<SessionError> for Error` puts that string on the bus. |
-| [src/store/mod.rs](../src/store/mod.rs) | `SessionStore` trait (`attachment_owners` with a scanning default, the uploads in parts with defaults that take none; `stored_sizes` stats a session's log and attachment files) + `StoredSize` + `StoreError` (maps to `session/storage`). |
+| [src/store/mod.rs](../src/store/mod.rs) | `SessionStore` trait (`attachment_owners` with a scanning default, `add_attachment` naming a new file, the uploads in parts with defaults that take none; `stored_sizes` stats a session's log and attachment files) + `StoredSize` + `StoreError` (maps to `session/storage`). |
 | [src/store/fs.rs](../src/store/fs.rs) | Filesystem backend (JSONL per session). |
-| [src/store/uploads.rs](../src/store/uploads.rs) | The uploads in parts the fs backend stages on disk. |
+| [src/store/uploads.rs](../src/store/uploads.rs) | The uploads in parts the fs backend stages on disk, and the one place a session's file gets its name. |
 | [src/store/bridge.rs](../src/store/bridge.rs) | Bridge backend (defers to a main instance's `session::store::*`). |
 | [src/service.rs](../src/service.rs) | **All domain logic.** Per-session locks, id/clock injection, cursors, active-path walks, fork copying. Returns `(response, Vec<EmittableEvent>)` — never emits itself. |
-| [src/service/uploads.rs](../src/service/uploads.rs) | The `session::upload-*` operations: limits, the name reserved at the start, and what each refusal says. |
+| [src/service/uploads.rs](../src/service/uploads.rs) | The `session::upload-*` operations: what a request may ask, and what each refusal says. |
 | [src/events.rs](../src/events.rs) | The six private event functions (`register_event_functions`), their event payloads and `WithSessionMetadata`, `Emitter` (calls a function only while it is observed), `EventDeliverer` / `IiiDeliverer`, `EventEnvelope`, `EventSink` (`Emitter` / `RemotePublisher`), the internal `session::store::on-events` feed, `attach_bridge_relay` / `BridgeRelay`. |
 | [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 37 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
 | [src/functions/<verb>.rs](../src/functions) | One file per function: request/response structs (serde + JsonSchema, doc comments become schema descriptions) and a thin `pub async fn handle(deps, req)` = service call + `sink.publish_all(events)`. |
-| [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (26 raw store functions, `stored-sizes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
+| [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (27 raw store functions, `stored-sizes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
 | [tests/](../tests) | Cucumber BDD (`tests/bdd.rs`, `harness = false`) + `tests/manifest.rs` subprocess test. See §10. |
 
 Layering rule that keeps everything testable: **handlers are thin, the service
@@ -166,7 +166,9 @@ get_entry / put_entry / list_entries / delete_entries
 get_active_leaf / set_active_leaf / delete_active_leaf
 put_attachment / get_attachment / list_attachments / delete_attachment / delete_attachments
 attachment_owners        (default: walk every session's attachments)
-read_attachment / copy_attachment                       (default: the whole file through memory)
+add_attachment           (default: list, number the name, put: not one step)
+get_attachment_up_to / read_attachment / copy_attachment
+                         (default: the whole file through memory)
 create_upload / list_uploads / append_upload / finish_upload / delete_upload / delete_idle_uploads
                          (default: a store that takes no uploads in parts)
 ```
@@ -248,8 +250,16 @@ Record per line, discriminated by `type`:
   has its bytes, and one cut between the two steps is completed by the next
   finish. The state stays, marked finished, to answer a finish sent again. A
   worker from before uploads ignores both files. `main.rs` sweeps the uploads
-  idle for over 24 hours at boot and every 15 minutes; deleting the session
-  removes its own.
+  idle for over 24 hours at boot and every 15 minutes, those whose state does
+  not read included (by when their files were written); a file that cannot be
+  removed is logged and left for the next sweep. Deleting the session removes
+  its own.
+- **Names.** `add_attachment` and `create_upload` hold one lock
+  (`Uploads::naming`) from reading the names taken, in the sidecars and the
+  open uploads, to writing the `.json` or `.upload` that takes the new one.
+  `put_attachment` writes the name it is given: a copy's, or an older bridge's.
+  `create_upload` looks for the `client_key` and counts the open uploads under
+  the same lock. A sidecar that does not read is warned about and passed over.
 
 ### 5.3 BridgeStore
 
@@ -264,12 +274,14 @@ source of truth. A transcript read asks for summaries
 (`get-entries`), never the whole session twice; against an older main that
 answers `function_not_found` for those two, it falls back to `list-entries`.
 Attachments are read, and upload chunks sent, 1 MiB a call, so none has to
-outlast `timeout_ms`; a copy is made by the main. An older main gets whole
-files, and refuses an upload when it is started.
+outlast `timeout_ms`; a copy is made by the main. A new file is one
+`add-attachment` call, named by the main. An older main gets whole
+files named from a listing of its own, answers metadata only in that listing,
+and refuses an upload when it is started.
 
 ### 5.4 The store protocol (`session::store::*`, fs mode only)
 
-Twenty-seven functions registered by `store_protocol::register_store_protocol`:
+Twenty-eight functions registered by `store_protocol::register_store_protocol`:
 the raw store trait methods 1:1 (`get_meta`, `put_meta`, `delete_meta`,
 `list_metas`, `get_entry`, `put_entry`, `commit_append`, `list_entries`,
 `list_entry_summaries`, `get_entries`, `delete_entries`, `get_active_leaf`,

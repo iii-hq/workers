@@ -31,7 +31,7 @@ use crate::functions::{
     unarchive, update_message, upload_abort, upload_chunk, upload_finish, upload_start,
     upload_status,
 };
-use crate::store::{AppendedUpload, FinishedUpload};
+use crate::store::{AppendedUpload, FinishedUpload, StartedUpload};
 use crate::types::{SessionEntry, SessionMeta};
 use mention_contract::{
     MentionGetRequest, MentionSearchRequest, MentionSearchResponse, MentionView,
@@ -102,9 +102,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<sp::SessionIdRequest, sp::ListAttachmentsResponse>(sp::LIST_ATTACHMENTS),
         spec::<sp::AttachmentIdRequest, sp::DeletedResponse>(sp::DELETE_ATTACHMENT),
         spec::<sp::SessionIdRequest, sp::OkResponse>(sp::DELETE_ATTACHMENTS),
+        spec::<sp::PutAttachmentRequest, sp::AddedResponse>(sp::ADD_ATTACHMENT),
         spec::<sp::ReadAttachmentRequest, Option<sp::StoredAttachment>>(sp::READ_ATTACHMENT),
         spec::<sp::CopyAttachmentRequest, sp::CopiedResponse>(sp::COPY_ATTACHMENT),
-        spec::<sp::CreateUploadRequest, sp::OkResponse>(sp::CREATE_UPLOAD),
+        spec::<sp::CreateUploadRequest, Option<StartedUpload>>(sp::CREATE_UPLOAD),
         spec::<sp::ListUploadsRequest, sp::ListUploadsResponse>(sp::LIST_UPLOADS),
         spec::<sp::AppendUploadRequest, Option<AppendedUpload>>(sp::APPEND_UPLOAD),
         spec::<sp::FinishUploadRequest, FinishedUpload>(sp::FINISH_UPLOAD),

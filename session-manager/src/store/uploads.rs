@@ -8,6 +8,11 @@
 //! attachment before the finish, which renames the part to
 //! `<attachment_id>.bin` and then writes `<attachment_id>.json`.
 //!
+//! The names of a session's files are chosen here too, for an upload and for
+//! an attachment stored whole: one lock is held from looking at the names
+//! taken until the file that takes the new one is on disk. Every instance
+//! that stores here, bridged ones included, goes through it.
+//!
 //! Everything an upload needs is on disk: a restart in the middle loses only
 //! the running SHA-256, which is made again from the part. Every call here
 //! blocks on files; the store runs them on the blocking pool, where a call
@@ -21,15 +26,33 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use sha2::{Digest, Sha256};
 
-use super::fs::{encode_session_id, read_attachment_meta, write_atomically};
-use super::{AppendedUpload, FinishedUpload, StagedUpload, StoreError};
+use super::fs::{
+    attachment_metas, encode_session_id, read_attachment_meta, write_atomically,
+    write_attachment_meta,
+};
+use super::{AppendedUpload, FinishedUpload, StagedUpload, StartedUpload, StoreError};
+use crate::names::unique_name;
 use crate::types::AttachmentMeta;
+
+/// The most uploads open at once in one session, and in all of them.
+pub(crate) const MAX_OPEN_IN_SESSION: usize = 32;
+pub(crate) const MAX_OPEN: usize = 128;
 
 pub(super) struct Uploads {
     /// `<data_dir>/attachments`.
     root: PathBuf,
-    /// Upload id -> upload. `None` until the first use walks the folders.
-    table: Mutex<Option<HashMap<String, Arc<Entry>>>>,
+    /// Held from choosing a name to the write that takes it. Before `table`.
+    naming: Mutex<()>,
+    /// `None` until the first use walks the folders.
+    table: Mutex<Option<Table>>,
+}
+
+#[derive(Default)]
+struct Table {
+    /// Upload id -> upload.
+    uploads: HashMap<String, Arc<Entry>>,
+    /// The state files that did not read: uploads nobody can go on with.
+    unreadable: Vec<PathBuf>,
 }
 
 struct Entry {
@@ -94,6 +117,32 @@ fn remove_file(path: &Path) -> Result<(), StoreError> {
     }
 }
 
+/// When the file was last written, in milliseconds since epoch; `None` when
+/// there is no file.
+fn written_at(path: &Path) -> Result<Option<i64>, StoreError> {
+    let modified = match std::fs::metadata(path).and_then(|stat| stat.modified()) {
+        Ok(modified) => modified,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(failed("stat", path, e)),
+    };
+    let since = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    Ok(Some(i64::try_from(since.as_millis()).unwrap_or(i64::MAX)))
+}
+
+/// Remove an upload whose state does not read, unless something of it was
+/// written since `before`; whether nothing of it is left.
+fn remove_unreadable(state: &Path, before: i64) -> Result<bool, StoreError> {
+    let part = state.with_extension("part");
+    if written_at(state)?.max(written_at(&part)?) >= Some(before) {
+        return Ok(false);
+    }
+    remove_file(&part)?;
+    remove_file(state)?;
+    Ok(true)
+}
+
 /// Whether the file has exactly `bytes` at `offset`.
 fn holds(path: &Path, offset: u64, bytes: &[u8]) -> Result<bool, StoreError> {
     if bytes.is_empty() {
@@ -131,23 +180,38 @@ impl Uploads {
     pub(super) fn new(root: PathBuf) -> Self {
         Self {
             root,
+            naming: Mutex::new(()),
             table: Mutex::new(None),
         }
     }
 
-    /// A file of the upload's session, laid out as the attachments are.
-    fn path(&self, upload: &StagedUpload, id: &str, extension: &str) -> PathBuf {
-        self.root
-            .join(encode_session_id(&upload.session_id))
+    fn folder(&self, session_id: &str) -> PathBuf {
+        self.root.join(encode_session_id(session_id))
+    }
+
+    /// The session's folder, made when it has none.
+    fn make_folder(&self, session_id: &str) -> Result<(), StoreError> {
+        let folder = self.folder(session_id);
+        std::fs::create_dir_all(&folder).map_err(|e| failed("create", &folder, e))
+    }
+
+    /// A file of the session, laid out as the attachments are.
+    fn path(&self, session_id: &str, id: &str, extension: &str) -> PathBuf {
+        self.folder(session_id)
             .join(format!("{}.{extension}", encode_session_id(id)))
     }
 
     fn part_path(&self, upload: &StagedUpload) -> PathBuf {
-        self.path(upload, &upload.upload_id, "part")
+        self.path(&upload.session_id, &upload.upload_id, "part")
     }
 
     fn state_path(&self, upload: &StagedUpload) -> PathBuf {
-        self.path(upload, &upload.upload_id, "upload")
+        self.path(&upload.session_id, &upload.upload_id, "upload")
+    }
+
+    /// Where its attachment is, the bytes (`bin`) or the metadata (`json`).
+    fn attachment_path(&self, upload: &StagedUpload, extension: &str) -> PathBuf {
+        self.path(&upload.session_id, &upload.attachment_id, extension)
     }
 
     fn save(&self, upload: &StagedUpload) -> Result<(), StoreError> {
@@ -163,7 +227,7 @@ impl Uploads {
         if let Some(length) = length_of(&part)? {
             return Ok((part, length));
         }
-        let moved = self.path(upload, &upload.attachment_id, "bin");
+        let moved = self.attachment_path(upload, "bin");
         match length_of(&moved)? {
             Some(length) => Ok((moved, length)),
             None => Ok((part, 0)),
@@ -171,7 +235,7 @@ impl Uploads {
     }
 
     fn attachment(&self, upload: &StagedUpload) -> Result<Option<AttachmentMeta>, StoreError> {
-        read_attachment_meta(&self.path(upload, &upload.attachment_id, "json"))
+        read_attachment_meta(&self.attachment_path(upload, "json"))
     }
 
     /// The upload of a state file, as far as its bytes and its attachment say
@@ -190,8 +254,8 @@ impl Uploads {
     }
 
     /// Every upload on disk, as the last run left it.
-    fn walk(&self) -> Result<HashMap<String, Arc<Entry>>, StoreError> {
-        let mut found = HashMap::new();
+    fn walk(&self) -> Result<Table, StoreError> {
+        let mut found = Table::default();
         let sessions = match std::fs::read_dir(&self.root) {
             Ok(sessions) => sessions,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(found),
@@ -211,19 +275,17 @@ impl Uploads {
                     Ok(upload) => upload,
                     Err(e) => {
                         tracing::warn!(file = %path.display(), error = %e, "skipping an unreadable upload");
+                        found.unreadable.push(path);
                         continue;
                     }
                 };
-                found.insert(upload.upload_id.clone(), Entry::new(upload));
+                found.insert(upload);
             }
         }
         Ok(found)
     }
 
-    fn with_table<T>(
-        &self,
-        f: impl FnOnce(&mut HashMap<String, Arc<Entry>>) -> T,
-    ) -> Result<T, StoreError> {
+    fn with_table<T>(&self, f: impl FnOnce(&mut Table) -> T) -> Result<T, StoreError> {
         let mut table = lock(&self.table);
         if table.is_none() {
             *table = Some(self.walk()?);
@@ -232,23 +294,98 @@ impl Uploads {
     }
 
     fn find(&self, session_id: &str, upload_id: &str) -> Result<Option<Arc<Entry>>, StoreError> {
-        let entry = self.with_table(|table| table.get(upload_id).cloned())?;
+        let entry = self.with_table(|table| table.uploads.get(upload_id).cloned())?;
         Ok(entry.filter(|entry| lock(&entry.seen).session_id == session_id))
     }
 
-    pub(super) fn create(&self, upload: &StagedUpload) -> Result<(), StoreError> {
-        let folder = self.root.join(encode_session_id(&upload.session_id));
-        std::fs::create_dir_all(&folder).map_err(|e| failed("create", &folder, e))?;
-        self.with_table(|table| {
-            self.save(upload)?;
-            table.insert(upload.upload_id.clone(), Entry::new(upload.clone()));
-            Ok(())
-        })?
+    /// `name`, or its first numbered form that no attachment and no open
+    /// upload of the session has. It is the caller's from the file written
+    /// under `self.naming`, held since before this.
+    fn free_name(&self, session_id: &str, name: &str) -> Result<String, StoreError> {
+        // The uploads first: one finished in between is then in both lists.
+        let mut taken: Vec<String> = self
+            .list(Some(session_id))?
+            .into_iter()
+            .filter(|upload| !upload.finished)
+            .map(|upload| upload.name)
+            .collect();
+        for meta in attachment_metas(&self.folder(session_id))? {
+            match meta {
+                Ok(meta) => taken.push(meta.name),
+                // Its name is not known; that must not stop the next files.
+                Err(e) => {
+                    tracing::warn!(session_id, error = %e, "a new file is named without knowing this one's name")
+                }
+            }
+        }
+        Ok(unique_name(name, taken.iter().map(String::as_str)))
+    }
+
+    /// Store an attachment under the first free form of its name; that name.
+    pub(super) fn add_attachment(
+        &self,
+        mut meta: AttachmentMeta,
+        bytes: Vec<u8>,
+    ) -> Result<String, StoreError> {
+        self.make_folder(&meta.session_id)?;
+        let path = |extension| self.path(&meta.session_id, &meta.attachment_id, extension);
+        let (bin, json) = (path("bin"), path("json"));
+        // The bytes before the name: nobody waits for a large file's write.
+        write_atomically(&bin, &bytes)?;
+        drop(bytes);
+        let _naming = lock(&self.naming);
+        meta.name = self.free_name(&meta.session_id, &meta.name)?;
+        write_attachment_meta(&json, &meta)?;
+        Ok(meta.name)
+    }
+
+    /// The key, the limits and the name are looked at under one lock: of two
+    /// starts at once, the second sees the first.
+    pub(super) fn create(&self, asked: &StagedUpload) -> Result<StartedUpload, StoreError> {
+        let _naming = lock(&self.naming);
+        let uploads = self.list(None)?;
+        let in_session = |upload: &&StagedUpload| upload.session_id == asked.session_id;
+        let known = asked.client_key.as_ref().and_then(|key| {
+            let mut of_session = uploads.iter().filter(in_session);
+            of_session.find(|upload| upload.client_key.as_ref() == Some(key))
+        });
+        if let Some(known) = known {
+            let upload = known.clone();
+            if !known.same_file(asked) {
+                return Ok(StartedUpload::OtherFile { upload });
+            }
+            // A finished one leads to its attachment, as long as there is
+            // one: deleted since, the file is sent anew.
+            if !known.finished || matches!(self.attachment(known), Ok(Some(_))) {
+                return Ok(StartedUpload::Open { upload });
+            }
+            self.remove(known)?;
+            self.with_table(|table| table.uploads.remove(&known.upload_id))?;
+        }
+
+        let open: Vec<&StagedUpload> = uploads.iter().filter(|upload| !upload.finished).collect();
+        let here = open.iter().copied().filter(in_session).count();
+        for (open, most, in_session) in [
+            (here, MAX_OPEN_IN_SESSION, true),
+            (open.len(), MAX_OPEN, false),
+        ] {
+            if open >= most {
+                return Ok(StartedUpload::Full { open, in_session });
+            }
+        }
+
+        self.make_folder(&asked.session_id)?;
+        let mut upload = asked.clone();
+        upload.name = self.free_name(&asked.session_id, &asked.name)?;
+        self.save(&upload)?;
+        self.with_table(|table| table.insert(upload.clone()))?;
+        Ok(StartedUpload::Open { upload })
     }
 
     pub(super) fn list(&self, session_id: Option<&str>) -> Result<Vec<StagedUpload>, StoreError> {
         self.with_table(|table| {
             table
+                .uploads
                 .values()
                 .map(|entry| lock(&entry.seen).clone())
                 .filter(|upload| session_id.is_none_or(|id| id == upload.session_id))
@@ -337,7 +474,7 @@ impl Uploads {
                 if differs(&actual) {
                     self.remove(&upload)?;
                     *hash = None;
-                    self.with_table(|table| table.remove(upload_id))?;
+                    self.with_table(|table| table.uploads.remove(upload_id))?;
                     return Ok(FinishedUpload::Mismatch { sha256: actual });
                 }
                 let attachment = AttachmentMeta {
@@ -349,13 +486,11 @@ impl Uploads {
                     sha256: actual,
                     created_at: now,
                 };
-                let json = serde_json::to_vec(&attachment)
-                    .map_err(|e| StoreError(format!("serialize attachment meta: {e}")))?;
-                let bin = self.path(&upload, &upload.attachment_id, "bin");
+                let bin = self.attachment_path(&upload, "bin");
                 if held_at != bin {
                     std::fs::rename(&held_at, &bin).map_err(|e| failed("rename", &held_at, e))?;
                 }
-                write_atomically(&self.path(&upload, &upload.attachment_id, "json"), &json)?;
+                write_attachment_meta(&self.attachment_path(&upload, "json"), &attachment)?;
                 attachment
             }
         };
@@ -377,8 +512,8 @@ impl Uploads {
     /// finished one is not among them.
     fn remove(&self, upload: &StagedUpload) -> Result<(), StoreError> {
         remove_file(&self.part_path(upload))?;
-        if self.attachment(upload)?.is_none() {
-            remove_file(&self.path(upload, &upload.attachment_id, "bin"))?;
+        if length_of(&self.attachment_path(upload, "json"))?.is_none() {
+            remove_file(&self.attachment_path(upload, "bin"))?;
         }
         remove_file(&self.state_path(upload))
     }
@@ -394,14 +529,28 @@ impl Uploads {
         }
         self.remove(&upload)?;
         *hash = None;
-        self.with_table(|table| table.remove(upload_id))?;
+        self.with_table(|table| table.uploads.remove(upload_id))?;
         Ok(true)
     }
 
+    /// A file that cannot be removed is left for the next time, and stops no
+    /// other.
     pub(super) fn delete_idle(&self, before: i64) -> Result<usize, StoreError> {
-        let entries: Vec<Arc<Entry>> =
-            self.with_table(|table| table.values().cloned().collect())?;
+        let (entries, unreadable) = self.with_table(|table| {
+            let entries: Vec<Arc<Entry>> = table.uploads.values().cloned().collect();
+            (entries, table.unreadable.clone())
+        })?;
         let mut removed = 0;
+        for state in unreadable {
+            match remove_unreadable(&state, before) {
+                Ok(true) => {
+                    self.with_table(|table| table.unreadable.retain(|left| *left != state))?;
+                    removed += 1;
+                }
+                Ok(false) => {}
+                Err(e) => tracing::warn!(error = %e, "could not remove an unreadable upload"),
+            }
+        }
         for entry in entries {
             let mut hash = match entry.hash.try_lock() {
                 Ok(hash) => hash,
@@ -413,9 +562,12 @@ impl Uploads {
             if hash.is_none() || upload.touched_at >= before {
                 continue;
             }
-            self.remove(&upload)?;
+            if let Err(e) = self.remove(&upload) {
+                tracing::warn!(upload_id = upload.upload_id, error = %e, "could not remove an idle upload");
+                continue;
+            }
             *hash = None;
-            self.with_table(|table| table.remove(&upload.upload_id))?;
+            self.with_table(|table| table.uploads.remove(&upload.upload_id))?;
             removed += usize::from(!upload.finished);
         }
         Ok(removed)
@@ -426,6 +578,7 @@ impl Uploads {
     pub(super) fn forget_session(&self, session_id: &str) -> Result<(), StoreError> {
         let gone: Vec<Arc<Entry>> = self.with_table(|table| {
             table
+                .uploads
                 .extract_if(|_, entry| lock(&entry.seen).session_id == session_id)
                 .map(|(_, entry)| entry)
                 .collect()
@@ -434,6 +587,20 @@ impl Uploads {
             *lock(&entry.hash) = None;
         }
         Ok(())
+    }
+}
+
+impl StagedUpload {
+    /// Whether both were started for the same file, by what a client said.
+    fn same_file(&self, other: &Self) -> bool {
+        self.asked_name == other.asked_name && self.mime == other.mime && self.size == other.size
+    }
+}
+
+impl Table {
+    fn insert(&mut self, upload: StagedUpload) {
+        self.uploads
+            .insert(upload.upload_id.clone(), Entry::new(upload));
     }
 }
 
@@ -462,6 +629,8 @@ mod tests {
                 session_id: session_id.into(),
                 attachment_id: "a_1".into(),
                 name: "n.txt".into(),
+                asked_name: "n.txt".into(),
+                client_key: None,
                 mime: "text/plain".into(),
                 size: 4,
                 received: 0,

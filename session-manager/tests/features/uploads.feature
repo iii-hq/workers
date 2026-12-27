@@ -104,6 +104,56 @@ Feature: uploads in parts — attachments too large for one message
       """
     Then the response field "attachment.sha256" is "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
 
+  # Prevents: a start whose answer was lost holding `hello.txt` for a day, and
+  # the one sent again making `hello-2.txt`.
+  Scenario: a start sent again with its client_key answers the same upload
+    Given I call "session::upload-start" with:
+      """
+      { "session_id": "s_001", "name": "hello.txt", "mime": "text/plain", "size": 5,
+        "client_key": "pick-1" }
+      """
+    And I call "session::upload-chunk" with:
+      """
+      { "session_id": "s_001", "upload_id": "u_001", "offset": 0, "data": "aGVs" }
+      """
+    When the worker restarts with the same data directory
+    And I call "session::upload-start" with:
+      """
+      { "session_id": "s_001", "name": "hello.txt", "mime": "text/plain", "size": 5,
+        "client_key": "pick-1" }
+      """
+    Then the response field "upload_id" is "u_001"
+    And the response field "name" is "hello.txt"
+    And the response field "received" is 3
+    When I call "session::upload-start" with:
+      """
+      { "session_id": "s_001", "name": "other.txt", "mime": "text/plain", "size": 5,
+        "client_key": "pick-1" }
+      """
+    Then the call fails with code "session/invalid_request"
+    When I call "session::upload-chunk" with:
+      """
+      { "session_id": "s_001", "upload_id": "u_001", "offset": 3, "data": "bG8=" }
+      """
+    And I call "session::upload-finish" with:
+      """
+      { "session_id": "s_001", "upload_id": "u_001" }
+      """
+    Then the call succeeds
+    # Its finish may have been lost too: the key still leads to the file.
+    When I call "session::upload-start" with:
+      """
+      { "session_id": "s_001", "name": "hello.txt", "mime": "text/plain", "size": 5,
+        "client_key": "pick-1" }
+      """
+    Then the response field "upload_id" is "u_001"
+    And the response field "received" is 5
+    When I call "session::list-attachments" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response field "attachments" has length 1
+
   # Prevents: a file given up staying on disk, or in the way of its name.
   Scenario: an aborted upload is gone
     Given I call "session::upload-start" with:

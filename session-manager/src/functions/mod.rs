@@ -328,7 +328,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::upload-start",
-        "Open an upload in parts for an attachment too large for one message; answers its id, the name the file will have and the most bytes a chunk takes. Event-silent.",
+        "Open an upload in parts for an attachment too large for one message; answers its id, the name the file will have and the most bytes a chunk takes. Send a client_key of your own, so that a start sent again answers the same upload. Event-silent.",
         true,
         |d, r| async move { upload_start::handle(&d, r).await },
     );

@@ -6,9 +6,20 @@
       "StagedUpload": {
         "description": "An upload in parts (`session::upload-*`) as the store keeps it.",
         "properties": {
+          "asked_name": {
+            "description": "The name asked for at the start, before any number.",
+            "type": "string"
+          },
           "attachment_id": {
             "description": "The id the attachment gets when the upload is finished.",
             "type": "string"
+          },
+          "client_key": {
+            "description": "The client's own key for this upload, by which a start sent again finds it.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "finished": {
             "description": "The attachment exists; kept for a while so that a finish sent again is answered again.",
@@ -18,6 +29,7 @@
             "type": "string"
           },
           "name": {
+            "description": "The name the attachment gets.",
             "type": "string"
           },
           "received": {
@@ -45,6 +57,7 @@
           }
         },
         "required": [
+          "asked_name",
           "attachment_id",
           "finished",
           "mime",
@@ -71,15 +84,151 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "properties": {
-      "ok": {
-        "type": "boolean"
+    "anyOf": [
+      {
+        "$ref": "#/definitions/StartedUpload"
+      },
+      {
+        "type": "null"
+      }
+    ],
+    "definitions": {
+      "StagedUpload": {
+        "description": "An upload in parts (`session::upload-*`) as the store keeps it.",
+        "properties": {
+          "asked_name": {
+            "description": "The name asked for at the start, before any number.",
+            "type": "string"
+          },
+          "attachment_id": {
+            "description": "The id the attachment gets when the upload is finished.",
+            "type": "string"
+          },
+          "client_key": {
+            "description": "The client's own key for this upload, by which a start sent again finds it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished": {
+            "description": "The attachment exists; kept for a while so that a finish sent again is answered again.",
+            "type": "boolean"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "description": "The name the attachment gets.",
+            "type": "string"
+          },
+          "received": {
+            "description": "Bytes held so far.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "size": {
+            "description": "The whole file's size, as declared at the start.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "touched_at": {
+            "description": "When the last byte arrived (the start, before any), in milliseconds since epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "asked_name",
+          "attachment_id",
+          "finished",
+          "mime",
+          "name",
+          "received",
+          "session_id",
+          "size",
+          "touched_at",
+          "upload_id"
+        ],
+        "type": "object"
+      },
+      "StartedUpload": {
+        "description": "How [`SessionStore::create_upload`] ended.",
+        "oneOf": [
+          {
+            "description": "Opened now, under a name of its own, or the one an earlier start with the same client key opened.",
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "open"
+                ],
+                "type": "string"
+              },
+              "upload": {
+                "$ref": "#/definitions/StagedUpload"
+              }
+            },
+            "required": [
+              "outcome",
+              "upload"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The client key is that of an upload of another file.",
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "other_file"
+                ],
+                "type": "string"
+              },
+              "upload": {
+                "$ref": "#/definitions/StagedUpload"
+              }
+            },
+            "required": [
+              "outcome",
+              "upload"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "As many uploads are open as there may be, in the session or in all.",
+            "properties": {
+              "in_session": {
+                "type": "boolean"
+              },
+              "open": {
+                "format": "uint",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "outcome": {
+                "enum": [
+                  "full"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "in_session",
+              "open",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
       }
     },
-    "required": [
-      "ok"
-    ],
-    "title": "OkResponse",
-    "type": "object"
+    "title": "Nullable_StartedUpload"
   }
 }

@@ -65,9 +65,20 @@
       "StagedUpload": {
         "description": "An upload in parts (`session::upload-*`) as the store keeps it.",
         "properties": {
+          "asked_name": {
+            "description": "The name asked for at the start, before any number.",
+            "type": "string"
+          },
           "attachment_id": {
             "description": "The id the attachment gets when the upload is finished.",
             "type": "string"
+          },
+          "client_key": {
+            "description": "The client's own key for this upload, by which a start sent again finds it.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "finished": {
             "description": "The attachment exists; kept for a while so that a finish sent again is answered again.",
@@ -77,6 +88,7 @@
             "type": "string"
           },
           "name": {
+            "description": "The name the attachment gets.",
             "type": "string"
           },
           "received": {
@@ -104,6 +116,7 @@
           }
         },
         "required": [
+          "asked_name",
           "attachment_id",
           "finished",
           "mime",
