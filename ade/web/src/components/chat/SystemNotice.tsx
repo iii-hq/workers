@@ -177,7 +177,6 @@ function ModelTroubleNotice({
       message={message}
       trouble={trouble}
       providerName={providerName}
-      lastFailure={lastFailure}
       card={lastFailure ? <TurnFailureCard message={lastFailure} /> : null}
       cardInSight={
         state === 'needs-you' &&
