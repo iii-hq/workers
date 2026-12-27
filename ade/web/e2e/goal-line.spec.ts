@@ -76,8 +76,11 @@ test('on a phone it stays inside the screen', async ({ page, stack }, info) => {
   await expect(
     line.getByRole('button', { name: 'Resume the goal' }),
   ).toBeVisible()
-  const end = await line.boundingBox()
-  expect(end?.x).toBeGreaterThanOrEqual(0)
-  expect((end?.x ?? 0) + (end?.width ?? 999)).toBeLessThanOrEqual(390)
+  // The buttons, not the line: it can be narrower than what is in it.
+  for (const name of ['Resume the goal', 'Clear the goal']) {
+    const box = await line.getByRole('button', { name }).boundingBox()
+    expect(box?.x).toBeGreaterThanOrEqual(0)
+    expect((box?.x ?? 0) + (box?.width ?? 999)).toBeLessThanOrEqual(390)
+  }
   await picture('3-phone')
 })

@@ -53,7 +53,11 @@ export function GoalLine({
         <PopoverTrigger
           openOnHover
           render={
-            <Button variant="quiet" size="xs" className="-mx-1 min-w-0" />
+            <Button
+              variant="quiet"
+              size="xs"
+              className="-mx-1 min-w-0 shrink"
+            />
           }
         >
           <span className="truncate">
