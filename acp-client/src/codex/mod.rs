@@ -8,8 +8,9 @@
 //! - [`server`] starts a connection and knows which Codex is on it.
 //! - [`models`] reads the models with their efforts and speeds.
 //! - [`modes`] has the permission modes, [`ask`] what Codex asks before it
-//!   acts, and [`items`] what it does in a turn, each in ACP's words;
-//!   [`picks`] is what a chat runs with.
+//!   acts, [`question`] what it or an MCP server asks the person, and
+//!   [`items`] what it does in a turn, each in ACP's words; [`picks`] is
+//!   what a chat runs with.
 //! - [`bridge`] is the chat: ACP version 2 towards the rest of the worker,
 //!   the app server's protocol towards Codex.
 //!
@@ -24,4 +25,5 @@ pub mod models;
 pub mod modes;
 pub mod peer;
 pub mod picks;
+pub mod question;
 pub mod server;

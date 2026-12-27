@@ -986,8 +986,8 @@ async fn a_failed_ask_open_cancels_the_question() {
     );
 }
 
-#[tokio::test]
-async fn a_question_while_a_card_is_open_is_cancelled() {
+/// The agent asks two questions at once.
+async fn asks_two_questions() -> (Started, Value) {
     let raw = [
         raw_question("e1", Some("fake-1")),
         raw_question("e2", Some("fake-1")),
@@ -996,21 +996,62 @@ async fn a_question_while_a_card_is_open_is_cancelled() {
     let s = boot(script, json!({}), fast_run()).await;
     ask_open_echo(&s.host);
     s.turn("s1", "t1", json!({})).await.unwrap();
-    carded(&s).await;
+    let first = opened(&s, 1).await;
+    // Longer than a cancel would take.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+    (s, first)
+}
 
-    assert_eq!(answer_to(&s, "e2").await, cancel());
-    has_entry(&s, "e_t1_unshown_2").await;
-    let opened = calls_to(&s, OPEN);
-    assert_eq!(opened.len(), 1);
-    assert_eq!(opened[0]["question_id"], "q_t1_1");
-    let postgres = pick(json!([{"header": "DB", "choice": "Postgres"}]));
+#[tokio::test]
+async fn a_question_while_a_card_is_open_gets_its_own_card_next() {
+    let (s, first) = asks_two_questions().await;
+    let choose = |id: &Value, choice: &str| json!({"question_id": id, "answers": [{"header": "DB", "choice": choice}]});
+    let postgres = choose(&first, "Postgres");
     assert_eq!(answer(&s, postgres).await, json!({"delivered": true}));
     assert_eq!(
         answer_to(&s, "e1").await,
         accept(json!({"question_0": "Postgres"}))
     );
+    let second = opened(&s, 2).await;
+    assert_ne!(first, second);
+    let redis = choose(&second, "Redis");
+    assert_eq!(answer(&s, redis).await, json!({"delivered": true}));
+    assert_eq!(
+        answer_to(&s, "e2").await,
+        accept(json!({"question_0": "Redis"}))
+    );
     cancel_turn(&s).await;
     assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn stop_cancels_the_question_that_waits_behind_a_card() {
+    let (s, _) = asks_two_questions().await;
+    cancel_turn(&s).await;
+    assert_eq!(answer_to(&s, "e1").await, cancel());
+    assert_eq!(answer_to(&s, "e2").await, cancel());
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+}
+
+#[tokio::test]
+async fn a_question_between_turns_is_cancelled_with_a_notice() {
+    let later = [raw_question("e1", Some("fake-1"))];
+    let script = json!({"prompts": [{"later_delay_ms": 50, "later": later}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(answer_to(&s, "e1").await, cancel());
+    has_entry(&s, "e_t1_after_declined_1").await;
+    let notice = entry(&s, "e_t1_after_declined_1").unwrap();
+    assert_eq!(
+        notice["custom"]["data"],
+        json!({"reason": "question_not_shown", "tone": "warn",
+               "message": "Fake asked a question while no turn ran, so the agent was told it went unanswered."})
+    );
+    assert!(calls_to(&s, OPEN).is_empty());
 }
 
 #[tokio::test]

@@ -39,6 +39,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   (default `false`) runs a chat's turns through the installed Codex itself.
   See "Codex without the adapter" in the README for what is different and
   what isn't there yet.
+- **Codex's questions and an MCP server's are cards** while Codex runs without
+  its adapter. They were told no there. `auto_allow` never answers them.
+- **An agent's question that comes while a card is open waits for its own.**
+  It was cancelled before. One that comes while no turn runs still is, and the
+  chat now says so.
 - **A Codex chat keeps its session when the adapter changes.** Another version
   of `codex-acp`, or the installed one in place of `npx`, started a new Codex
   session with the earlier messages as text. Codex finds a session by its id,

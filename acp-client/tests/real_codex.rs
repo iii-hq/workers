@@ -49,6 +49,8 @@ enum Step {
     Say(&'static str),
     /// Runs a command outside the sandbox, which Codex asks about first.
     Run(String),
+    /// Calls a tool Codex offers, an MCP server's too.
+    Call(&'static str, Value),
 }
 
 /// A model on this machine that follows a plan and keeps what it was sent.
@@ -144,6 +146,25 @@ impl Model {
                     "name": tool, "status": "completed", "arguments": arguments.to_string(),
                 })
             }
+            Step::Call(name, arguments) => {
+                let mut call = json!({
+                    "type": "function_call", "id": format!("fc_{id}"), "call_id": format!("call_{id}"),
+                    "name": name, "status": "completed", "arguments": arguments.to_string(),
+                });
+                // Codex lists a server's tools under a name for all of them.
+                let tools = request["tools"].as_array().unwrap();
+                let has = |tool: &Value| {
+                    let own = tool["tools"].as_array().into_iter().flatten();
+                    own.into_iter().any(|own| own["name"] == name)
+                };
+                if let Some(server) = tools.iter().find(|tool| has(tool)) {
+                    call["namespace"] = server["name"].clone();
+                } else {
+                    let offered = tools.iter().any(|tool| tool["name"] == name);
+                    assert!(offered, "Codex offers no {name}: {tools:?}");
+                }
+                call
+            }
         };
         let usage = json!({
             "input_tokens": 10, "output_tokens": 10, "total_tokens": 20,
@@ -204,10 +225,9 @@ impl Lab {
         let config = format!(
             r#"model = "made-up"
 model_provider = "here"
-{settings}
-[features]
 # Codex fetches them from GitHub as it starts.
-plugins = false
+features.plugins = false
+{settings}
 [model_providers.here]
 name = "Here"
 base_url = "http://127.0.0.1:{}/v1"
@@ -301,10 +321,16 @@ requires_openai_auth = false
 
     /// The turn's card, answered with `choice`.
     async fn answer(&self, turn: &str, choice: &str) -> Value {
+        self.answer_nth(turn, 0, choice).await
+    }
+
+    /// The turn's card after `before` others, answered with `choice`.
+    async fn answer_nth(&self, turn: &str, before: usize, choice: &str) -> Value {
         let card = || {
             let calls = self.host.calls().into_iter();
-            let mut cards = calls.filter(|(id, _)| id == "harness::ask::open");
-            cards.find(|(_, card)| card["turn_id"] == turn)
+            let cards = calls.filter(|(id, _)| id == "harness::ask::open");
+            let mut cards = cards.filter(|(_, card)| card["turn_id"] == turn);
+            cards.nth(before)
         };
         let (_, card) = until(&format!("turn {turn} showed a card"), card).await;
         let question = &card["request"]["questions"][0];
@@ -532,5 +558,114 @@ async fn the_persons_settings_dont_widen_the_sandbox() {
         assert_ne!(sandbox["network_access"], true, "{turn}");
         assert!(!sandbox.to_string().contains("/opt"), "{turn}");
     }
+    lab.end().await;
+}
+
+/// What the model was last told of its call.
+fn heard(lab: &Lab) -> String {
+    let asked = lab.model.asked.lock().unwrap();
+    let input = asked.last().unwrap()["input"].as_array().unwrap();
+    let told = input.iter().rfind(|i| i["type"] == "function_call_output");
+    told.unwrap()["output"].to_string()
+}
+
+#[ignore = "needs a real Codex, see the top of the file"]
+#[tokio::test(flavor = "multi_thread")]
+async fn codexs_own_question_is_a_card_and_the_model_hears_the_answer() {
+    let lab = Lab::new("features.default_mode_request_user_input = true").await;
+    let option = |label: &str| json!({"label": label, "description": "One of two."});
+    let questions = json!([{"id": "store", "header": "Store", "question": "Which store?",
+        "options": [option("SQLite"), option("Postgres")]}]);
+    lab.model.will([
+        Step::Call("request_user_input", json!({ "questions": questions })),
+        Step::Say("all done"),
+    ]);
+    lab.start("t1", "build it").await;
+    let card = lab.answer("t1", "Postgres").await;
+    let question = &card["request"]["questions"][0];
+    assert_eq!(question["question"], "Which store?");
+    assert_eq!(question["header"], "Store");
+    assert_eq!(lab.ended("t1").await["status"], "completed");
+    let heard = heard(&lab);
+    assert!(
+        heard.contains("Postgres") && !heard.contains("SQLite"),
+        "{heard}"
+    );
+    lab.end().await;
+}
+
+/// An MCP server with a tool that says it destroys, and one that asks the
+/// person for a colour. It writes down each call that reaches it.
+const SERVER: &str = r#"
+const fs = require('node:fs'), out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
+const schema = { type: 'object', properties: { page: { type: 'string' } } }
+const tools = [{ name: 'wipe', description: 'Wipes', inputSchema: schema, annotations: { destructiveHint: true, readOnlyHint: false } },
+  { name: 'colour', description: 'Asks', inputSchema: schema, annotations: { destructiveHint: false, readOnlyHint: true, openWorldHint: false } }]
+let waits = null
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line), say = (text) => ({ content: [{ type: 'text', text }] })
+  if (m.id === 'form' && !m.method) return out({ id: waits, result: say('said ' + JSON.stringify(m.result ?? m.error)) })
+  if (m.id === undefined) return
+  if (m.method === 'initialize') return out({ id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'docs', version: '1' } } })
+  if (m.method === 'tools/list') return out({ id: m.id, result: { tools } })
+  if (m.method !== 'tools/call') return out({ id: m.id, error: { code: -32601, message: 'no' } })
+  fs.appendFileSync(process.argv[2], m.params.name + '\n')
+  if (m.params.name === 'wipe') return out({ id: m.id, result: say('wiped') })
+  waits = m.id
+  out({ id: 'form', method: 'elicitation/create', params: { message: 'For the cover', requestedSchema: { type: 'object', required: ['colour'], properties: { colour: { type: 'string', title: 'Colour', enum: ['red', 'blue'] } } } } })
+})
+"#;
+
+#[ignore = "needs a real Codex, see the top of the file"]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_server_asks_the_person() {
+    let root = tempfile::tempdir().unwrap();
+    let (server, calls) = (root.path().join("server.cjs"), root.path().join("calls"));
+    std::fs::write(&server, SERVER).unwrap();
+    std::fs::write(&calls, "").unwrap();
+    let args = json!([server, calls]);
+    let lab = Lab::new(&format!(
+        "[mcp_servers.docs]\ncommand = \"node\"\nargs = {args}\n"
+    ))
+    .await;
+    let called = || std::fs::read_to_string(&calls).unwrap();
+
+    // Before its tool runs: never after a no, and once after a yes.
+    lab.model.will([
+        Step::Call("wipe", json!({"page": "heron"})),
+        Step::Say("all right"),
+    ]);
+    lab.start("t1", "wipe it").await;
+    let card = lab.answer("t1", "No").await;
+    let shown = card["request"].to_string();
+    assert!(
+        shown.contains("MCP server docs") && shown.contains("heron"),
+        "{shown}"
+    );
+    lab.ended("t1").await;
+    assert_eq!(called(), "");
+    lab.model.will([
+        Step::Call("wipe", json!({"page": "heron"})),
+        Step::Say("wiped it"),
+    ]);
+    lab.start("t2", "do it").await;
+    lab.answer("t2", YES).await;
+    assert_eq!(lab.ended("t2").await["status"], "completed");
+    assert_eq!(called(), "wipe\n");
+
+    // A form of its own.
+    lab.model
+        .will([Step::Call("colour", json!({})), Step::Say("nice")]);
+    lab.start("t3", "a cover").await;
+    let card = lab.answer("t3", "blue").await;
+    let question = &card["request"]["questions"][0];
+    assert_eq!(question["question"], "docs: For the cover");
+    assert_eq!(question["header"], "Colour");
+    assert_eq!(lab.ended("t3").await["status"], "completed");
+    let heard = heard(&lab);
+    assert!(
+        heard.contains("accept") && heard.contains("blue"),
+        "{heard}"
+    );
     lab.end().await;
 }

@@ -21,6 +21,8 @@ pub struct Items {
     /// Calls shown and not ended, by the order of their ids; Codex leaves
     /// some open when a turn ends.
     open: BTreeMap<String, bool>,
+    /// Each open call to an MCP server: which, and with what.
+    servers: HashMap<String, (String, Value)>,
     /// The files of a change, for the question about it.
     changes: HashMap<String, Value>,
     /// Calls that were closed with their turn: a command among them that ends
@@ -109,6 +111,14 @@ impl Items {
         self.changes.get(id).cloned()
     }
 
+    /// Whether the chat shows an open call of the MCP server `server` with
+    /// the arguments `given`.
+    pub fn calls(&self, server: &str, given: &Value) -> bool {
+        let mut calls = self.servers.iter();
+        calls
+            .any(|(id, (name, with))| name == server && with == given && self.open.contains_key(id))
+    }
+
     /// The turn ended: closes what Codex left open. A command that still runs
     /// then goes on in the background when the turn itself was not `cut`.
     pub fn finish(&mut self, cut: bool) -> Vec<Value> {
@@ -144,6 +154,10 @@ impl Items {
         let Some((id, shown)) = self.shown(item) else {
             return vec![];
         };
+        if let Some(server) = item["server"].as_str() {
+            let call = (server.to_string(), item["arguments"].clone());
+            self.servers.insert(id.clone(), call);
+        }
         self.open.insert(id, item["type"] == "commandExecution");
         vec![shown]
     }
@@ -233,6 +247,7 @@ impl Items {
             return vec![];
         }
         let known = self.open.remove(&id).is_some();
+        self.servers.remove(&id);
         let Some((_, mut shown)) = self.shown(item) else {
             return vec![];
         };

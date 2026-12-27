@@ -22,7 +22,9 @@ use super::models::{self, Model};
 use super::modes::Modes;
 use super::peer::{Event, Peer, PeerError};
 use super::picks::Picks;
+use super::question::{self, Question};
 use super::server::{self, OpenError};
+use crate::elicitation;
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 
 /// Codex starts a thread's tools with it, and a turn may wait for a slot.
@@ -167,8 +169,33 @@ struct Bridge {
     chat: Option<Chat>,
     /// What Codex waits for, by the id of the request to the worker: Codex's
     /// own id of its question beside it.
-    asks: HashMap<u64, (Value, Ask)>,
+    asks: HashMap<u64, (Value, Asked)>,
     next_ask: u64,
+}
+
+/// What Codex waits for the person's word on.
+enum Asked {
+    /// Whether it may do something, which `auto_allow` can answer too.
+    Approval(Ask),
+    /// Something only the person can say.
+    Question(Question),
+}
+
+impl Asked {
+    /// The request to the worker, all but its session.
+    fn request(&self) -> (&'static str, Value) {
+        match self {
+            Asked::Approval(ask) => ("session/request_permission", ask.request.clone()),
+            Asked::Question(question) => (elicitation::METHOD, question.request.clone()),
+        }
+    }
+
+    fn answer(&self, answer: Option<&Value>) -> Value {
+        match self {
+            Asked::Approval(ask) => ask.answer(answer),
+            Asked::Question(question) => question.answer(answer),
+        }
+    }
 }
 
 /// The thread this connection opened.
@@ -586,7 +613,11 @@ impl Bridge {
         let chat = self.chat.as_ref().filter(|_| own);
         let ask = chat.and_then(|chat| {
             let call = params["itemId"].as_str().and_then(|id| chat.items.call(id));
-            let ask = Ask::new(method, params, call, &chat.folder)?;
+            let ask = Ask::new(method, params, call, &chat.folder).map(Asked::Approval);
+            let ask = ask.or_else(|| {
+                let calls = |server: &str, given: &Value| chat.items.calls(server, given);
+                Question::new(method, params, calls).map(Asked::Question)
+            })?;
             Some((chat.thread.clone(), ask))
         });
         let Some((thread, ask)) = ask else {
@@ -598,24 +629,31 @@ impl Bridge {
                     let _ = self.peer.refuse(id, method);
                 }
             }
-            let who = if own {
-                "Codex"
-            } else {
-                "A sub-agent of Codex's"
+            let server = params["serverName"].as_str().filter(|_| own);
+            let who = match server {
+                Some(server) => format!("The MCP server {server}"),
+                None if own => "Codex".into(),
+                None => "A sub-agent of Codex's".into(),
             };
-            self.notice(&format!(
-                "{who} asked something this way to run it can't show yet, so it was told no."
-            ))
-            .await;
+            let what = match question::is_secret(method, params) {
+                true => "something secret, which a card would keep in the chat",
+                false => "something the chat can't show",
+            };
+            let told = match method == question::OWN {
+                true => "it got no answer",
+                false => "it was told no",
+            };
+            self.notice(&format!("{who} asked for {what}, so {told}."))
+                .await;
             return;
         };
-        let mut request = ask.request.clone();
+        let (asks, mut request) = ask.request();
         request["sessionId"] = json!(thread);
         let number = self.next_ask;
         self.next_ask += 1;
         self.asks.insert(number, (id, ask));
         self.send(json!({"jsonrpc": "2.0", "id": number,
-            "method": "session/request_permission", "params": request}))
+            "method": asks, "params": request}))
             .await;
     }
 
@@ -700,10 +738,7 @@ fn no(method: &str) -> Option<Value> {
             Some(json!({"decision": "decline"}))
         }
         "item/permissions/requestApproval" => Some(json!({"permissions": {}, "scope": "turn"})),
-        "mcpServer/elicitation/request" => {
-            Some(json!({"action": "decline", "content": null, "_meta": null}))
-        }
-        _ => None,
+        _ => question::unshown(method),
     }
 }
 
@@ -1056,6 +1091,61 @@ mod tests {
         assert!(!seen.iter().any(is_withdrawal));
     }
 
+    #[tokio::test]
+    async fn a_question_goes_to_the_person_and_the_answer_back() {
+        let (mut lab, _) = Lab::open().await;
+        let own = json!({"threadId": THREAD, "turnId": "u", "itemId": "i", "questions": [
+            {"id": "store", "header": "Store", "question": "Which one?", "isOther": true, "isSecret": false,
+             "options": [{"label": "SQLite", "description": ""}, {"label": "Postgres", "description": ""}]},
+        ]});
+        let servers = json!({"threadId": THREAD, "turnId": null, "serverName": "docs", "mode": "form",
+            "_meta": null, "message": "Go on?", "requestedSchema": {"type": "object", "properties": {}}});
+        for (method, params, content, told) in [
+            (
+                question::OWN,
+                own,
+                json!({"q0": "Postgres"}),
+                json!({"answers": {"store": {"answers": ["Postgres"]}}}),
+            ),
+            (
+                question::SERVERS,
+                servers,
+                json!({"answer": "yes"}),
+                json!({"action": "accept", "content": null, "_meta": null}),
+            ),
+        ] {
+            lab.codex
+                .send(json!({"id": 9, "method": method, "params": params}))
+                .await;
+            let Inbound::Request { id, method, params } = lab.next().await else {
+                panic!("the person is asked");
+            };
+            // Not as a permission, which `auto_allow` could answer.
+            assert_eq!(method, elicitation::METHOD);
+            assert_eq!(params["sessionId"], THREAD);
+            let answer = json!({"action": "accept", "content": content});
+            lab.rpc.respond(id, Ok(answer)).unwrap();
+            assert_eq!(lab.codex.next().await["result"], told);
+        }
+    }
+
+    #[tokio::test]
+    async fn something_secret_is_not_asked_on_a_card() {
+        let (mut lab, _) = Lab::open().await;
+        let params = json!({"threadId": THREAD, "itemId": "i", "questions": [
+            {"id": "key", "header": "Key", "question": "Your key?", "isSecret": true, "options": null},
+        ]});
+        lab.codex
+            .send(json!({"id": 9, "method": question::OWN, "params": params}))
+            .await;
+        assert_eq!(lab.codex.next().await["result"], json!({"answers": {}}));
+        let Inbound::Notification { params, .. } = lab.next().await else {
+            panic!("the chat hears of it");
+        };
+        let title = params["update"]["title"].as_str().unwrap();
+        assert!(title.contains("secret"), "{title}");
+    }
+
     fn is_withdrawal(message: &Inbound) -> bool {
         matches!(message, Inbound::Notification { method, .. } if method == "$/cancel_request")
     }
@@ -1271,7 +1361,11 @@ mod tests {
                 THREAD,
                 Some(json!({"action": "decline", "content": null, "_meta": null})),
             ),
-            ("item/tool/requestUserInput", THREAD, None),
+            (
+                "item/tool/requestUserInput",
+                THREAD,
+                Some(json!({"answers": {}})),
+            ),
             ("made/up", THREAD, None),
         ] {
             let params = json!({"threadId": thread, "itemId": "i", "command": "ls"});
