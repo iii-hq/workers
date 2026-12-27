@@ -28,6 +28,8 @@ const PAGE = 50
 /** Somebody who wrote this long ago is not writing any more. */
 const TYPING_FOR = 6_000
 const TYPING_EVERY = 3_000
+/** "Is writing" may come after the message it was about. */
+const TYPING_LATE = 1_500
 /** A connection that is back this soon was never away, for who looks. */
 const AWAY_AFTER = 1_500
 const SEND_AGAIN = 4_000
@@ -132,6 +134,8 @@ export class ChatModel {
   /** Another number for each connection: what was asked over an earlier one is not waited for. */
   #line = 0
   #sending = false
+  /** When each person's last message came, by where they wrote it. */
+  #wrote = new Map<string, number>()
   #again: ReturnType<typeof setTimeout> | undefined
   /** The person said "later" to the recovery code; the list goes on reminding them. */
   #postponed = false
@@ -356,6 +360,7 @@ export class ChatModel {
     let typing = this.#state.typing
     for (const m of event.messages) {
       const key = m.thread ?? m.conversation
+      this.#wrote.set(`${key} ${m.person.name}`, Date.now())
       if (typing[key]?.some((t) => t.person.name === m.person.name)) {
         typing = { ...typing, [key]: typing[key].filter((t) => t.person.name !== m.person.name) }
       }
@@ -365,6 +370,7 @@ export class ChatModel {
 
   #typing(key: string, person: PersonRef): void {
     const now = Date.now()
+    if (now - (this.#wrote.get(`${key} ${person.name}`) ?? 0) < TYPING_LATE) return
     const others = (this.#state.typing[key] ?? []).filter((t) => t.person.name !== person.name && t.until > now)
     this.#set({ typing: { ...this.#state.typing, [key]: [...others, { person, until: now + TYPING_FOR }] } })
     setTimeout(() => {

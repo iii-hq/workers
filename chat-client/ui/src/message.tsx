@@ -273,20 +273,29 @@ export const MessageRow = memo(function MessageRow({
 function useLongPress(open: () => void) {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const from = useRef({ x: 0, y: 0 })
+  const opened = useRef(false)
   const stop = () => clearTimeout(timer.current)
   useEffect(() => () => clearTimeout(timer.current), [])
   return {
     onPointerDown: (e: React.PointerEvent) => {
       stop()
+      opened.current = false
       if (e.pointerType !== 'touch' || !(e.target as Element).closest('.tc-message__main')) return
       from.current = { x: e.clientX, y: e.clientY }
-      timer.current = setTimeout(open, 450)
+      timer.current = setTimeout(() => {
+        opened.current = true
+        open()
+      }, 450)
     },
     onPointerMove: (e: React.PointerEvent) => {
       if (Math.hypot(e.clientX - from.current.x, e.clientY - from.current.y) > 8) stop()
     },
     onPointerUp: stop,
     onPointerCancel: stop,
+    // The finger that opened the menu is not a tap beside it, which would close it, nor one on a link under it.
+    onTouchEnd: (e: React.TouchEvent) => {
+      if (opened.current && e.cancelable) e.preventDefault()
+    },
   }
 }
 

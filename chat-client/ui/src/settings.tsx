@@ -1,13 +1,6 @@
 /** The settings of the chat-client worker, in the ADE's settings page. */
 
-import {
-  type ConfigFormProps,
-  Input,
-  type JsonValue,
-  SettingsField,
-  SettingsList,
-  SettingsSection,
-} from '@iii-dev/console-ui'
+import { type ConfigFormProps, Input, type JsonValue, SettingsField, SettingsList } from '@iii-dev/console-ui'
 import { useEffect, useRef } from 'react'
 
 type Values = Record<string, JsonValue>
@@ -50,25 +43,20 @@ export function SettingsForm({ value, onChange, errors, focusField }: ConfigForm
 
   return (
     <div ref={root}>
-      <SettingsSection
-        description="Which team's chat this machine opens, and where it keeps its copy."
-        title="Team chat"
-      >
-        <SettingsList>
-          {text(
-            'server',
-            'Team',
-            'Only for a machine that is on several teams: the address of the one to open. The chat sets it when you choose a team there.',
-            'The only one',
-          )}
-          {text(
-            'data_path',
-            'Folder',
-            "This machine's copy of the messages. Another folder is used from the next start of the worker, and does not take the messages along.",
-            'data/chat-client',
-          )}
-        </SettingsList>
-      </SettingsSection>
+      <SettingsList>
+        {text(
+          'server',
+          'Team',
+          'Only for a machine that is on several teams: the address of the one to open. The chat sets it when you choose a team there.',
+          'The only one',
+        )}
+        {text(
+          'data_path',
+          'Folder',
+          "This machine's copy of the messages. Another folder is used from the next start of the worker, and does not take the messages along.",
+          'data/chat-client',
+        )}
+      </SettingsList>
     </div>
   )
 }

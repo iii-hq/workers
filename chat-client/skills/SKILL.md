@@ -40,6 +40,7 @@ before you send.
 | `chat-client::person::list` | Who is on the team, by `name` |
 | `chat-client::conversation::list` | Channels and direct messages, with what is unread |
 | `chat-client::message::list` | The latest messages of one conversation, or older ones with `before` |
+| `chat-client::thread::list` | The threads this person is in, with what is unread |
 | `chat-client::thread::get` | A message with its replies |
 | `chat-client::message::search` | Every word has to be in the message |
 | `chat-client::message::send` | Write: `conversation` is `#channel`, `@person` or an id; `thread` answers a message |
@@ -50,7 +51,8 @@ before you send.
 - `@name` in the text notifies that person, `@channel` everybody: use the
   second only when the user asks for it.
 - A message with `sending: waiting` goes out by itself when the server can be
-  reached. Do not send it again.
+  reached. Do not send it again. When a call may have been lost, give
+  `message::send` an `id` (a UUID): the same `id` is sent once.
 - Reading here does not mark anything as read for the person.
 
 ## Observing events

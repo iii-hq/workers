@@ -239,9 +239,6 @@ const Offline = () => (
   <p className="tc-panel__faint">The team's server cannot be reached now. This goes on by itself when it can.</p>
 )
 
-/** What an invite's code has after the `#`, as the identity worker makes them today. */
-const INVITE_CODE = 68
-
 /** What can be told of an invite before anybody is asked. */
 function whatIsWrong(line: string): string | null {
   if (!/^wss?:\/\//.test(line))
@@ -251,14 +248,10 @@ function whatIsWrong(line: string): string | null {
 }
 
 /** Why the team did not take it, when the line itself says so better than the server can. */
-function whyRefused(line: string, error: unknown): unknown {
-  const code = line.split('#')[1]
-  if (code === undefined) {
-    return new Error('This is only the address of the team. Paste the whole line you got, with the part after the #.')
-  }
-  if (code.length < INVITE_CODE) return new Error('This invite was cut short. Copy it again, the whole line.')
-  return error
-}
+const whyRefused = (line: string, error: unknown): unknown =>
+  line.includes('#')
+    ? error
+    : new Error('This is only the address of the team. Paste the whole line you got, with the part after the #.')
 
 function InviteForm({ hint, model }: { hint: string; model: ChatModel }) {
   const [invite, setInvite] = useState('')

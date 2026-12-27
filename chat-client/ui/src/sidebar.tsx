@@ -105,7 +105,7 @@ export function Sidebar({
   onNewChannel: () => void
   onNewDirect: () => void
 }) {
-  const { model, status, people, conversations, openConversation, openDirect, show, act, me } = useScreen()
+  const { model, status, people, conversations, openConversation, openDirect, show, act, me, narrow } = useScreen()
   const loading = useChat(model, (s) => s.conversations === null)
   const waiting = useChat(model, (s) => s.waiting)
   const machines = useChat(model, (s) => s.machines)
@@ -308,9 +308,11 @@ export function Sidebar({
           <span className="tc-row__label">{me?.display_name ?? status.me?.display_name}</span>
           <span className="tc-row__note">{status.machine}</span>
         </button>
-        <IconButton label="Team" onClick={() => show({ is: 'team' })} size="sm">
-          <Users size={16} />
-        </IconButton>
+        {narrow ? (
+          <IconButton label="Team" onClick={() => show({ is: 'team' })} size="sm">
+            <Users size={16} />
+          </IconButton>
+        ) : null}
       </footer>
     </div>
   )

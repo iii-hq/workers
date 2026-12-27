@@ -76,7 +76,7 @@ host_can_chat: false          # let who works at this machine chat from this sam
 | | Open channels | Private channels and direct messages |
 |---|---|---|
 | Text, file names and contents | Yes | No |
-| Who talks to whom, when, and how much | Yes | Yes |
+| Who talks to whom, when, how much, and what each has read | Yes | Yes |
 | Changing a message without being noticed | No, each is signed | No |
 | Holding a message back, or not delivering it | Yes | Yes |
 

@@ -5,8 +5,8 @@ threads, reactions, files, mentions and search, as a page of the ADE and as a
 native app in the iii app. It connects to the engine that
 [`chat-server`](https://github.com/iii-hq/workers/tree/main/chat-server) runs on.
 Private channels and direct messages are encrypted on your machines, so only the
-people in them can read them, and what you write without a connection goes out
-when there is one.
+people in them can read them. What you write without a connection goes out when
+there is one.
 
 ## Install
 
@@ -45,6 +45,10 @@ shows the same code and lets it in, with your earlier private messages. You
 remove a machine in the same place, and a removed one deletes its copy the next
 time it connects.
 
+Your machines tell you when another one asks to come in, or came in elsewhere.
+If one that asks is not yours, press **Not mine**: it cannot ask again, nor start
+over in your name. If one that came in is not yours, remove it.
+
 ### Is it really them?
 
 Each two people have a number, on the person's page. When both see the same,
@@ -62,6 +66,8 @@ server: ""                    # which team to open when this machine is on sever
 - This machine's copy is not encrypted on the disk. Use your system's disk
   encryption.
 - Search in private messages looks through this machine's copy only.
+- A browser keeps a message on its own disk only while it cannot reach this
+  machine, and drops it once this worker has it.
 
 ## Event functions
 
@@ -75,6 +81,7 @@ to hear only some:
 | `reload` | Many changed at once: read the conversation again (`*`: all of them) |
 | `lists` | Conversations, unread counts, people or waiting machines changed |
 | `typing` | Somebody is writing |
+| `machine` | A machine of yours asks to come in (`waiting`), or came in from elsewhere |
 | `status` | The connection, or where this machine stands, changed |
 
 The events carry the text of private messages, so observe them only from workers

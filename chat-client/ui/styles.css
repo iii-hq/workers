@@ -4,6 +4,8 @@
  */
 
 [data-iii-ui="chat-client"] .tc-page {
+  /* The console's quiet grey is under 4.5:1 on a tinted surface, where most of the small text here stands. */
+  --color-ink-faint: color-mix(in oklab, var(--color-muted-foreground) 85%, var(--color-ink));
   color: var(--color-ink);
   font-family: var(--font-sans);
   font-size: var(--text-body);
@@ -225,6 +227,7 @@
   line-height: 1.35;
 }
 [data-iii-ui="chat-client"] .tc-hit {
+  font-weight: var(--font-weight-normal);
   display: grid;
   gap: 2px;
   width: 100%;
@@ -620,7 +623,7 @@
   }
   [data-iii-ui="chat-client"] .tc-message:hover :is(.tc-text pre, .tc-text :not(pre) > code, .tc-file),
   [data-iii-ui="chat-client"] .tc-message:hover .tc-reaction:not([aria-pressed="true"], :hover) {
-    background: var(--color-surface-hover);
+    background: var(--color-surface-selected);
   }
 }
 @media (hover: none) {

@@ -463,6 +463,7 @@ export function Machines({ onClose }: { onClose: () => void }) {
     setBusy(null)
   }
   const real = machines.filter((m) => !m.recovery)
+  useEffect(() => model.watch('machines'), [model])
   // Said once: whoever opens this list has seen them.
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set())
   const news = machines.filter((m) => m.new).map((m) => m.id)
@@ -538,7 +539,7 @@ export function Machines({ onClose }: { onClose: () => void }) {
       ))}
       {refused ? (
         <StatusPanel
-          detail="It read nothing. If you did not make an invite for a machine of yours, somebody has one in your name: tell an admin of the team."
+          detail="It cannot open your chat. If you did not make an invite for a machine of yours, somebody has one in your name: tell an admin of the team."
           headline={`${refused} was turned away`}
           variant="info"
         />

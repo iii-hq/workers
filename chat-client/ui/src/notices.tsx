@@ -138,6 +138,9 @@ export function createNotices(host: Host, model: ChatModel) {
       const gone = timers.current
       const off = model.onNews((event) => {
         if (event.type === 'arrived' && model.isWatched(event.message.thread ?? event.conversation)) return
+        // The list beside them says it already, and a card would cover what they read.
+        if (event.type === 'arrived' && document.hasFocus() && document.querySelector('.tc-page .tc-nav')) return
+        if (event.type === 'machine' && model.isWatched('machines')) return
         const n = noticeOf(event)
         if (!document.hasFocus() && notifyState() === 'on') {
           // The same `tag` from every open tab is one notification.

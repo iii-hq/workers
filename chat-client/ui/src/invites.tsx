@@ -44,6 +44,8 @@ interface Member {
   name: string
   display_name: string
   admin: boolean
+  /** False for somebody who was removed: their name is still theirs. */
+  active: boolean
   machines: unknown[]
 }
 
@@ -106,7 +108,9 @@ export function Invites({
     }
   }
   // An invite with a name of the team is not for a new person: it lets one more machine in as that one.
-  const known = members.find((m) => m.name === name.trim())
+  const known = members.find((m) => m.name.toLowerCase() === name.trim())
+  const called = known?.display_name || known?.name
+  const invited = !known && open.some((i) => i.name === name.trim())
   const invite = (e: FormEvent) => {
     e.preventDefault()
     void run(async () => {
@@ -147,8 +151,8 @@ export function Invites({
           </Field>
           {known ? (
             <StatusPanel
-              detail={`This invite adds a machine to ${known.display_name || known.name}: whoever has it asks to come in as them. For somebody else, choose another name.`}
-              headline={`${known.display_name || known.name} is on the team already`}
+              detail={`${known.active ? `This invite adds a machine to ${called}: whoever has it asks to come in as them.` : `Whoever has this invite comes back as ${called}, with their name and conversations.`} For somebody else, choose another name.`}
+              headline={known.active ? `${called} is on the team already` : `${called} was on the team before`}
               variant="warn"
             />
           ) : (
@@ -160,6 +164,13 @@ export function Invites({
               <Switch aria-label="Admin" checked={admin} onChange={(e) => setAdmin(e.target.checked)} />
             </label>
           )}
+          {invited ? (
+            <StatusPanel
+              detail="Whoever comes with either invite is the same person on the team. For somebody else, choose another name."
+              headline={`${name.trim()} is invited already`}
+              variant="warn"
+            />
+          ) : null}
           {error ? (
             <p className="tc-form__error" role="alert">
               {error}
@@ -169,7 +180,9 @@ export function Invites({
             {busy
               ? 'One moment…'
               : known
-                ? `Invite one more machine of ${known.display_name || known.name}`
+                ? known.active
+                  ? `Invite one more machine of ${called}`
+                  : `Invite ${called} back`
                 : 'Make an invite'}
           </Button>
         </form>

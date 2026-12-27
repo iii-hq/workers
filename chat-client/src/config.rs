@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const CONFIG_ID: &str = "chat-client";
-pub const CONFIG_NAME: &str = "Chat";
+pub const CONFIG_NAME: &str = "Team chat";
 pub const CONFIG_DESCRIPTION: &str =
     "Which team's chat this machine opens, and where it keeps its copy.";
 
