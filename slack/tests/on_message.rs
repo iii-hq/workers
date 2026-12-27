@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use slack::WorkerConfig;
 use slack::messages::poll::step;
 use support::pages::{cfg, matches, page, said, slack, ts, with_person};
-use support::standin::{self, StandIn};
+use support::standin::{self, Response, StandIn};
 
 type Told = Arc<Mutex<Vec<Value>>>;
 
