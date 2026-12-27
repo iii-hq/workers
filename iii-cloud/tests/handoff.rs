@@ -981,6 +981,14 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
     ] {
         assert!(text.contains(created), "{said} waits for any project");
     }
+    // The first health reading of a new environment comes after its first deployment is ready: until then the read
+    // says `down`, and the person's first "it is live" came with "it may not be answering".
+    for text in [
+        include_str!("../skills/SKILL.md"),
+        include_str!("../skills/onboarding.md"),
+    ] {
+        assert!(text.contains("\"not read yet\""));
+    }
     // A ready hand-off over a check with problems for both owners, and a secret in the .env.
     std::fs::write(ws.join(".env"), "TOKEN=hunter2hunter2\n").unwrap();
     let problem = |owner, title: &str, detail: &str| Problem {

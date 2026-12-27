@@ -277,6 +277,12 @@ not create replaces it (a push by someone else), the deployment ends with
 `outcome: "replaced"` and `replaced_by: <id>`. iii-cloud follows the
 successor: tell the person, and observe the new id.
 
+`status: "ready"` is proof that it is live: iii cloud moves the address only after the workers are up and every
+replica answered the health path, when the compose file has one. Say it is live, with the address, and what
+answered. Leave `E/health` alone at that moment: iii cloud reads it every 15 s, and until the first reading of a new
+environment it says `down` with no workers and a `checked_at` from before the deployment. That is "not read yet",
+never "it may be down".
+
 A `needs_action` event carries the id of the push's deployment, not yours, so
 that filter never sees it. Observe it for the environment instead, without the id:
 

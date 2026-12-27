@@ -139,7 +139,7 @@ screens stay on the projects they opened there.
 |---|---|---|
 | What serves it, which deploys | `E/deployments` | `current: true` serves; `status`, `status_detail` ("Replaced by #19"), `commit`, `triggered_by`; numbers are project-wide |
 | One deployment | `E/deployments/{id}` | `stages` (name, status, times), `error` |
-| Are the workers up | `E/health` | `status`, `workers[]` (`ready`, `restarts`, `crashloop`), `events[]` (restarts, engine restarts) |
+| Are the workers up | `E/health` | `status`, `workers[]` (`ready`, `restarts`, `crashloop`), `events[]` (restarts, engine restarts); a `checked_at` from before the live deployment is "not read yet", not `down`: read again 15 s later |
 | Machines | `E/machines` | `groups[]` (workers, `size`, `replicas`), `limits` |
 | Did it scale | `E/machines/scale-events` | `events[]` (`at`, `group`, `from`, `to`, `reason`), newest first |
 | Logs | `E/logs` | `query`: `level` (this and above: `debug`, `info`, `warn`, `error`), `source` (`build`, `provisioning`, `release`, `engine`, `worker`), `worker`, `deployment_id`, `since`/`until` (ISO), `q` (text), `trace_id` or `span_id` (one request's lines), `cursor`; 1,000 lines a page; what is or looks like a secret is `[redacted]` (`hidden` counts the lines) |
