@@ -3,6 +3,7 @@ import {
   groupTimelineActivities,
   observerActivityRows,
 } from '@/components/observer-activity/grouping'
+import { createModelTroubles } from '@/lib/model-trouble'
 import type {
   AssistantMessage,
   FunctionCallMessage,
@@ -400,6 +401,27 @@ describe('work that a message came into the middle of', () => {
     ])
   })
 
+  it('takes trouble it got over along, and stays open where it failed', () => {
+    const idle = { working: false, carriesOnAt: null }
+    const spells = (chat: Message[]) => createModelTroubles()(chat, idle)
+    const tried = notice('tried', { recovery: { status: 'recovering' } })
+    const at = cut.indexOf(cut[3])
+    const gotOver = [...cut.slice(0, at), tried, ...cut.slice(at)]
+    const rest = answered.slice(cut.length)
+    expect(drawn(spells([...gotOver, ...rest]))).toEqual(drawn(answered))
+    // The provider gave up, and the person wrote again.
+    const failure = notice('failure', { kind: 'turn-failure' })
+    const failed = spells([...cut.slice(0, -1), failure, ...answered.slice(6)])
+    expect(drawn(failed).slice(0, 7)).toEqual([
+      ...rowsOf(cut.slice(0, -1)).map(words),
+      'failure',
+    ])
+    expect(drawn(failed).at(-1)).toBe('answer')
+    // Such a turn is no answer to the work above it.
+    const below = spells([...answered, failure, ask('again', 20)])
+    expect(drawn(below)).toEqual(rowsOf(below).map(words))
+  })
+
   it('says "so far" once in a turn of several parts', () => {
     const chat = [
       ask('ask'),
@@ -559,6 +581,32 @@ describe('a turn that did not go well', () => {
     const messages = [ask('ask'), call('c1'), say('answer', 9), failure]
     expect(drawn(messages)).toEqual(['ask', 'c1', 'answer', 'x'])
     expect(drawn([...messages, ask('next')])).toContain('c1')
+  })
+
+  it('takes a spell of trouble it got over behind the line, as a step', () => {
+    const attempt = notice('r', { recovery: { status: 'recovering' } })
+    const turn = [ask('ask'), attempt, call('c1'), say('answer', 9)]
+    const idle = { working: false, carriesOnAt: null }
+    expect(drawn(createModelTroubles()(turn, idle))).toEqual([
+      'ask',
+      '[Worked for 9s]',
+      'answer',
+    ])
+    // It still tries, or gave up: that stays in sight, and so do the steps.
+    const [holding] = createModelTroubles()([attempt], {
+      ...idle,
+      working: true,
+    })
+    const steps = [ask('ask'), call('c1'), say('answer', 9)]
+    for (const last of [holding, ...createModelTroubles()([failure], idle)]) {
+      expect(drawn([...steps, last])).toEqual(['ask', 'c1', 'answer', last.id])
+    }
+    // A turn failed on it before the next try got through.
+    const [failed] = createModelTroubles()([failure, attempt, turn[3]], idle)
+    expect(drawn([...steps.slice(0, 2), failed, turn[3]])).toContain('c1')
+    // The person wrote again: the failed turn did not become a finished one.
+    const later = createModelTroubles()([...steps, failure, ask('again')], idle)
+    expect(drawn(later)).toEqual(['ask', 'c1', 'answer', 'x', 'again'])
   })
 
   it('stays open when it was stopped and is the last', () => {

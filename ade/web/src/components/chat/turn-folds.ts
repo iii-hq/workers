@@ -1,4 +1,5 @@
 import { parseMarkdownFileLink } from '@/lib/markdown-file-link'
+import { isTroubleOver, turnFailedOn } from '@/lib/model-trouble'
 import {
   formatTurnDuration,
   harnessTurnOf,
@@ -332,7 +333,7 @@ function readTurn(turn: Turn, chatTellsSteps: boolean): TurnFacts {
       answer?.stopReason === 'error' ||
       messages.some(
         (m) =>
-          (m.role === 'system' && m.kind === 'turn-failure') ||
+          turnFailedOn(m) ||
           ((m.role === 'assistant' || m.role === 'thought') && m.streaming),
       ),
     kept,
@@ -355,6 +356,8 @@ function isStep(message: Message): boolean {
         message.kind === 'model-note' ||
         (message.kind === 'working-dir' && message.scope?.cause === 'moved') ||
         message.id.endsWith(':checklist') ||
+        // The provider was away for a moment, and the turn went on.
+        isTroubleOver(message) ||
         isStopNotice(message)
       )
     default:
