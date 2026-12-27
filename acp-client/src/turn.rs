@@ -479,6 +479,14 @@ impl Turn {
         let model = live.values.model().and_then(|m| m.current);
         self.writer.set_model(model.as_deref().unwrap_or_default());
         live.set_model(model.as_deref().unwrap_or_default());
+        // A start takes a while, and the chat's mode can have changed in it.
+        if !live.asks_from_start && self.asks_from_start().await {
+            self.stop_live(slot).await;
+            return Err(Failure::Other(format!(
+                "This chat's permission mode changed while {0} was starting, so it didn't get the message. Send it again: {0} then starts in a way that fits the chat.",
+                self.entry.name
+            )));
+        }
         self.prompt(slot, events).await
     }
 
