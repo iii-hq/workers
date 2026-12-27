@@ -280,6 +280,26 @@ async fn an_agent_under_a_shared_name_shows_once_it_answered_and_stays() {
     let _ = lab.manager.probe("found").await;
     assert_eq!(lab.row("found").await["state"], "soon");
     assert!(!lab.found_ids().is_empty());
+    // Not after a restart of the worker either.
+    let path = path_of(&[dir.path()]);
+    let again = Manager::new(lab.host.clone(), shared_name(path));
+    let none = RawConfig::from_value(&json!({"agents": {}}));
+    again.apply_config(none).await;
+    let list = serde_json::to_value(again.list().await).unwrap();
+    assert_eq!(list["agents"][0]["agent"], "found", "{list}");
+}
+
+/// Its file is there and its interpreter is not: nothing answered.
+#[tokio::test]
+async fn a_program_that_cannot_start_is_no_agent_under_a_shared_name() {
+    let (_agent, dir) = installed(says_ok());
+    let file = dir.path().join("fake-cli");
+    std::fs::write(&file, "#!/nowhere/python2\n").unwrap();
+    let lab = Lab::new(shared_name(path_of(&[dir.path()])), json!({"agents": {}})).await;
+    lab.probed().await;
+    assert!(lab.found_ids().is_empty(), "{:?}", lab.found_ids());
+    let list = serde_json::to_value(lab.manager.list().await).unwrap();
+    assert_eq!(list["agents"], json!([]));
 }
 
 #[tokio::test]

@@ -1,7 +1,7 @@
 //! The agents the worker runs: the configuration as loaded, each agent's
 //! cached probe, the probes themselves, and the per-agent functions.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -113,10 +113,6 @@ struct Inner {
     /// file changed, so a program that only shares a row's name is not
     /// started on every recheck.
     failed_files: HashMap<String, FileStamp>,
-    /// The agents that answered a probe as one, by key: what shows a built-in
-    /// whose command's name other programs have too. It stays shown when a
-    /// later probe fails.
-    answered: HashSet<String>,
     /// How many whole results each agent's cache took: a probe's, or what a
     /// turn's `initialize` and `session/new` found. A probe started before
     /// the latest one is older than it.
@@ -193,7 +189,6 @@ impl Manager {
                 shell: ShellRead::default(),
                 found_files: HashMap::new(),
                 failed_files: HashMap::new(),
-                answered: HashSet::new(),
                 outcomes: HashMap::new(),
             }),
             applying: tokio::sync::Mutex::default(),
@@ -326,7 +321,6 @@ impl Manager {
                 .chain(fresh.iter().map(|e| &e.key))
             {
                 inner.caches.remove(key);
-                inner.answered.remove(key);
             }
             inner.settings = new;
             let Inner {
@@ -508,12 +502,8 @@ impl Manager {
         match serde_json::from_value::<AgentCache>(stored) {
             Ok(mut cache) if cache.fingerprint == entry.fingerprint() => {
                 cache.drop_thinking_level_modes();
-                let mut inner = self.lock();
-                if cache.status != ProbeStatus::Failed {
-                    inner.answered.insert(entry.key.clone());
-                }
                 // The runtime may have filled it meanwhile, and that is newer.
-                inner.caches.entry(entry.key.clone()).or_insert(cache);
+                self.lock().caches.entry(entry.key.clone()).or_insert(cache);
             }
             Ok(_) => {}
             Err(error) => {
@@ -526,7 +516,8 @@ impl Manager {
     /// command's name, as it has not answered as an agent yet: it is not
     /// listed and is no harness.
     fn hides(&self, inner: &Inner, entry: &AgentEntry) -> bool {
-        shares_name(self.options.builtins, entry) && !inner.answered.contains(&entry.key)
+        let answered = inner.caches.get(&entry.key).is_some_and(|c| c.answered);
+        shares_name(self.options.builtins, entry) && !answered
     }
 
     fn is_hidden(&self, entry: &AgentEntry) -> bool {
@@ -629,9 +620,10 @@ impl Manager {
                     .filter(|old| old.fingerprint == cache.fingerprint)
                     .and_then(|old| old.available_commands.clone());
             }
-            if cache.status != ProbeStatus::Failed {
-                inner.answered.insert(key.to_string());
-            }
+            // Not `Install`: a script whose interpreter is gone is that too.
+            cache.answered = matches!(cache.status, ProbeStatus::Ready | ProbeStatus::SignIn)
+                || (inner.caches.get(key))
+                    .is_some_and(|old| old.answered && old.fingerprint == cache.fingerprint);
             inner.caches.insert(key.to_string(), cache.clone());
             match file.filter(|_| entry.builtin && cache.status == ProbeStatus::Failed) {
                 Some(file) => inner.failed_files.insert(key.to_string(), file),
