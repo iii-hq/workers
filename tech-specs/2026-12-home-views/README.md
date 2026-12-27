@@ -334,7 +334,9 @@ The declaration's own `asks` and `say` win; then the table's row; then a guess: 
   healthy?"). When nothing is found, `widgets` is empty and `nearest` has the five whose words are spelt most like the
   search's: a slip of the hand, or another language. They may have nothing to do with it, and the field says so.
 - **H27** With `kind`, the answer has `params`, and for a `from` the options its worker gives now (50 at most, 3 s). An
-  agent's mark goes along with that call, so a worker that keeps names from agents keeps them here too.
+  agent's mark goes along with that call, so a worker that keeps names from agents keeps them here too. Only a function
+  of the widget's own worker, or a list of the engine's, is called for them; for any other the field has `no_options`, a
+  sentence that says so: a declaration would otherwise have this worker call whatever it names.
 - **H28** `fits`, with `view`: up to 8 kinds that are not in the view and go with it, three at most of one worker. First
   the same workers, then the same `asks`, then what waits for the person.
 
@@ -489,7 +491,8 @@ side chat since this change (`conversation`).
   asking to the card, not to ask aloud for a yes that wouldn't count.
 - **H65** It hangs up after 60, 180 or 600 seconds with nobody speaking and nothing being done; there is no "never", as
   silence is billed. It ends at the setting `talk.limit_minutes` of voice (1 to 55, 30 by default), and a tap gives as
-  long again. One call at a time on an engine.
+  long again. One call at a time on an engine. When Home's chat becomes another during a call (another harness, a new
+  conversation, a deleted one), the app hangs up and says so: the voice would go on in the old one.
 - **H66** Home moves meanwhile by its own events. Nothing of the call is needed for that.
 
 ### What was tried
