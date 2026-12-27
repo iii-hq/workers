@@ -165,7 +165,7 @@ The agent CLIs the worker knows:
 | `stakpak` | Stakpak | `stakpak acp` | ACP registry |
 | `vibe` | Mistral Vibe | `vibe-acp` | ACP registry |
 
-The `pi` built-in also needs the `pi` CLI on the agent PATH, and pi runs its tools without asking: see [pi](#pi). A signed-out `omp` still shows as `ready`, and omp asks before only some of what it does: see [omp](#omp). Muse Code calls its own ACP mode experimental: sign in with `muse login` in a terminal first.
+The `pi` built-in also needs the `pi` CLI on the agent PATH, and pi runs its tools without asking: see [pi](#pi). A signed-out `omp` still shows as `ready`, and omp asks before only some of what it does: see [omp](#omp). fx from 0.0.14 on goes by its own mode in every chat, which starts as `auto` (see [Permission requests](#permission-requests)). Muse Code calls its own ACP mode experimental: sign in with `muse login` in a terminal first.
 
 ## Conversations
 

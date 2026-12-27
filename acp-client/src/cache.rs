@@ -123,6 +123,11 @@ pub struct AgentCache {
     /// they are the agent's last list's (`take_option`).
     #[serde(skip)]
     pub lent: BTreeSet<String>,
+    /// The program has answered as an agent, in this probe or an earlier one:
+    /// what shows a built-in whose command's name other programs have too. A
+    /// cache stored before this reads false.
+    #[serde(default)]
+    pub answered: bool,
 }
 
 /// An agent's slash command as the menu can show and send it: a name that
@@ -353,6 +358,7 @@ impl AgentCache {
             model_lists: BTreeMap::new(),
             lists_of: None,
             lent: BTreeSet::new(),
+            answered: false,
         }
     }
 
