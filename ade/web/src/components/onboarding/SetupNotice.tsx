@@ -90,6 +90,7 @@ export function SetupNotice({
     <section aria-label="Setup" className={cn('w-full', className)}>
       <StatusPanel
         quiet
+        floating
         variant={phase === 'done' ? 'success' : busy ? 'info' : 'warn'}
         icon={
           busy ? (
@@ -135,7 +136,6 @@ export function SetupNotice({
             <X className="size-4" aria-hidden />
           </IconButton>
         }
-        className="bg-popover p-4 shadow-floating ring-popover-edge"
       >
         {phase === 'running' && activity.length > 0 ? (
           <ol

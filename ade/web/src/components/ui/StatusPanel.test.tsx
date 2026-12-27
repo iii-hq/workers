@@ -47,3 +47,13 @@ it('draws what belongs to it under the words, and only when there is some', () =
   expect(tall.firstElementChild?.textContent).toBe('ReadyOpen setup')
   expect(tall.lastElementChild?.className).toContain('self-start')
 })
+
+// Prevents: a corner card that each caller lifts off the page in its own way.
+it('is lifted off the page when it floats', () => {
+  expect(
+    draw(<StatusPanel variant="alert" floating headline="Failed" />).className,
+  ).toMatch(/bg-alert-muted.*shadow-floating/)
+  const card = draw(<StatusPanel quiet floating headline="Setup" />).className
+  expect(card).toContain('bg-popover')
+  expect(card).not.toContain('bg-card ')
+})

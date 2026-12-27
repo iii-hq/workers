@@ -41,6 +41,8 @@ interface StatusPanelProps extends React.HTMLAttributes<HTMLDivElement> {
    * choose in, where a tint would make every limit look like an outage.
    */
   quiet?: boolean
+  /** Lies over the page, in a corner: lifted off it, and roomier when it is quiet. */
+  floating?: boolean
   /** Under the words, in line with them: choices, a list, more facts. */
   children?: React.ReactNode
 }
@@ -50,8 +52,8 @@ interface StatusPanelProps extends React.HTMLAttributes<HTMLDivElement> {
  * radius and 10% ink ring; the card fill for `info`, a tint for the other
  * tones), headline in the status colour, detail in faint ink, an optional
  * action at the end, and what belongs to it underneath. `role` passes through —
- * `alert` for an error the user must see now, `status` for the rest. What floats
- * over the page is a `FloatingNotice`.
+ * `alert` for an error the user must see now, `status` for the rest. `floating`
+ * is a card in a corner; the one line under the menu bar is a `FloatingNotice`.
  */
 export function StatusPanel({
   variant = 'info',
@@ -60,6 +62,7 @@ export function StatusPanel({
   detail,
   action,
   quiet = false,
+  floating = false,
   className,
   children,
   ...props
@@ -73,6 +76,8 @@ export function StatusPanel({
       className={cn(
         'flex items-start gap-x-3 rounded-lg px-3.5 py-3 font-inter text-sm ring-1 ring-card-edge',
         words.fill,
+        floating && 'shadow-floating',
+        floating && quiet && 'bg-popover p-4 ring-popover-edge',
         className,
       )}
       {...props}

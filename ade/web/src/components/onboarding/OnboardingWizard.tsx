@@ -917,7 +917,7 @@ function FailedKitsNotice({
           variant="alert"
           headline={`The ${install.kit} kit could not be installed`}
           detail={install.message}
-          className="shadow-floating"
+          floating
           action={
             <>
               <SharedButton
