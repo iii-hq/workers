@@ -1,0 +1,52 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { expect, it } from 'vitest'
+import { autoFixMessage, autoFixNews } from './auto-fix'
+import { fixChecksTask } from './pull-request-task'
+
+/** The eval of these messages with real models: `ade/evals/auto-fix`. */
+const read = (name: string) =>
+  JSON.parse(
+    readFileSync(
+      path.resolve(import.meta.dirname, '../../../evals/auto-fix', name),
+      'utf8',
+    ),
+  )
+interface Case {
+  id: string
+  failing: string[]
+  reviews?: number
+  log?: string[]
+  /** The task a button writes; Auto-fix's own message without it. */
+  button?: 'fix'
+}
+
+const url = 'https://github.com/o/r/pull/9'
+const pr = {
+  repo: 'o/r',
+  number: 9,
+  title: 'Add up the till',
+  url,
+  headRefName: 'fix/till',
+  merge: { mergeable: '', status: '', review: '', base: 'main', head: '' },
+}
+const seen = { url, failing: [], reviews: 0, conflict: false, reports: 0 }
+
+function messageOf({ failing, reviews = 0, log = [], button }: Case): string {
+  if (button === 'fix')
+    return fixChecksTask(
+      pr,
+      failing.map((name) => ({ name, log: { lines: log, cut: false } })),
+    )
+  const now = { open: true, failing, reviews, conflict: false }
+  return autoFixMessage(url, autoFixNews(seen, now))
+}
+
+it('are asked of a model as the console writes them', () => {
+  const cases: Case[] = read('cases.json')
+  const prompts = Object.fromEntries(
+    cases.map((one) => [one.id, messageOf(one)]),
+  )
+  // After a change of a message: put this into ade/evals/auto-fix/prompts.json.
+  expect(read('prompts.json')).toEqual(prompts)
+})
