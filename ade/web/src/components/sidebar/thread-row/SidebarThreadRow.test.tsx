@@ -117,6 +117,21 @@ describe('a status and a title', () => {
     expect(top.indexOf('data-model-name')).toBeLessThan(top.indexOf('Pinned'))
   })
 
+  it('has a name there for a chat without a model too', () => {
+    const none = { modelLabel: null }
+    draw({ ...loose, ...none, layout: own(none) })
+    expect(line('top')).toBe('iii5m')
+  })
+
+  it('has a sign of its own for a used-up limit', () => {
+    const icon = (error: 'usage_limit' | null) => {
+      const failure = { ...runtime('failed'), lastErrorClass: error }
+      draw({ variant: 'folder', thread: sample({ runtime: failure }) })
+      return host.querySelector('[data-status] svg')?.innerHTML
+    }
+    expect(icon('usage_limit')).not.toBe(icon(null))
+  })
+
   it('leaves the title of a one-line row the room, with the sign alone', () => {
     draw({ variant: 'folder', thread: failed })
     const status = host.querySelector('[data-status="failed"]')
@@ -179,12 +194,12 @@ describe('without a pointer that hovers', () => {
 
 describe('the other variants', () => {
   it('does not name the project under its header', () => {
-    draw({
-      underProject: true,
-      thread: sample({ runningSubagentCount: 12 }),
-    })
+    const thread = sample({ runningSubagentCount: 12 })
+    const all = { ...base, underProject: true, thread }
+    const layout = cardLayout(all.layout, sidebarRowContent(all))
+    draw({ underProject: true, thread, layout })
     expect(host.textContent).not.toContain('acme-web')
-    expect(line('top')).toBe('5m')
+    expect(line('top')).toBe('codex5m')
     expect(line('middle')).toBe('Port the parser')
     expect(line('bottom')).toBe('12')
   })
