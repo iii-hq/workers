@@ -84,6 +84,9 @@ pub struct Worker {
     /// Held while an answer keeps what lets later messages through, or the
     /// person turns it on or off: the later of the two stands.
     pub(crate) grants: tokio::sync::Mutex<()>,
+    /// What `claude --version` last said, where the binary's name doesn't
+    /// (`needs.rs`).
+    pub(crate) version_said: Mutex<Option<String>>,
     /// The last self-check of Claude Code: (its resolved binary, what is missing).
     check: Mutex<Option<(String, Option<String>)>>,
     checking: AtomicBool,
@@ -91,6 +94,9 @@ pub struct Worker {
     /// since 1970): above every earlier worker's, so a `rev` never goes back
     /// for the same item across a restart (H26).
     pub(crate) bg_base: u64,
+    /// The mode each conversation's transcript last named, for
+    /// `claude-code::permissions::check`.
+    pub(crate) modes_seen: Mutex<HashMap<String, crate::cli::check::Seen>>,
     /// Tests: the engine calls made, each answered `{}` instead of sent
     /// (None: sent, to an engine that is not there).
     #[cfg(test)]
@@ -194,6 +200,9 @@ impl Worker {
             s.deleted_children = saved.deleted_children;
             s.left = saved.left;
             s.delegated = saved.delegated;
+            s.limited = saved.limited;
+            s.instructions = saved.instructions;
+            s.said = saved.said;
             s.steers = saved
                 .steers
                 .into_iter()
@@ -407,6 +416,9 @@ impl Worker {
                 deleted_children: s.deleted_children.clone(),
                 left: s.left.clone(),
                 delegated: s.delegated,
+                limited: s.limited,
+                instructions: s.instructions.clone(),
+                said: s.said.clone(),
                 steers: s.steers.clone(),
                 background: s.background.stored(),
                 in_use: s.in_use.clone(),
@@ -479,6 +491,8 @@ impl Worker {
                 // A message sent while a turn runs is typed into Claude Code
                 // at once (`claude-code::harness::steer`, `steer.rs`).
                 steer: true,
+                // Its prompt hook gives it to Claude Code beside the message.
+                said: self.hooks_on.load(Ordering::SeqCst),
                 // The background shells and monitors, from the transcript
                 // and the task files (`claude-code::background::*`, H26).
                 background: true,
@@ -488,6 +502,13 @@ impl Worker {
                 // never bypass, its own settings, cards only the person
                 // answers (`delegated.rs`, H32).
                 delegation: true,
+                // An iii side chat of the conversation may do what it may:
+                // `claude-code::permissions::check` (`check.rs`, H38).
+                side_chats: true,
+                // Given in its system prompt, after the iii note.
+                instructions: !crate::cli::turns::has_prompt_file(&self.config.claude_args),
+                // Its gate asks `harness::limits::check` (`limited.rs`).
+                limits: self.hooks_on.load(Ordering::SeqCst),
             },
         };
         serde_json::to_value(description).unwrap_or_default()
@@ -678,10 +699,12 @@ impl Worker {
             stream_on: AtomicBool::new(false),
             resumed,
             boot_error: std::sync::OnceLock::new(),
+            modes_seen: Mutex::default(),
             settings: std::sync::OnceLock::new(),
             save_pending: AtomicBool::new(false),
             saving: Mutex::new(()),
             grants: Default::default(),
+            version_said: Mutex::new(None),
             check: Mutex::new(None),
             checking: AtomicBool::new(false),
             bg_base: now_ms(),
@@ -1082,6 +1105,22 @@ fn register_permissions(worker: &Arc<Worker>) {
                 }
             }),
             surface::PERMISSIONS_LIST_ID,
+        )
+        .metadata(internal()),
+    );
+    let w = worker.clone();
+    iii.register_function(
+        surface::PERMISSIONS_CHECK_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::PermissionsCheckRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a check request: {e}")))?;
+                    crate::cli::check::answer(w, request).await
+                }
+            }),
+            surface::PERMISSIONS_CHECK_ID,
         )
         .metadata(internal()),
     );
@@ -1818,6 +1857,7 @@ mod tests {
                 mode_reset: false,
                 waits_ms: None,
                 own_settings: true,
+                limited: false,
             });
         });
         w.save_state();
