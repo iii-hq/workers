@@ -744,8 +744,9 @@ export interface SelectionActionProps {
   /** The entry's id in the session's transcript: `entry_id` of
    *  `session::messages-tail`, the same after a reload. */
   messageId: string
-  /** Tells an entry's texts apart, when it has more than one. Only for as long
-   *  as the page is: a reload can number them anew. */
+  /** Tells an entry's texts apart, when it has more than one. It can
+   *  change when the chat is read again: find a text again by `messageId` and
+   *  `text`. */
   textId: string
   /** What the agent wrote, in Markdown: all of it, not only what is marked. */
   text: string

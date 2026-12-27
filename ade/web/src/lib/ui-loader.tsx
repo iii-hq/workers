@@ -508,6 +508,8 @@ function makeHost(
         return track(
           registerExtSelectionAction({
             ...action,
+            // A script without types may leave it out; the chat sorts by it.
+            id: String(action.id),
             scope,
             path,
             icon: (
