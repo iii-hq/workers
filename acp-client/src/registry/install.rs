@@ -17,12 +17,11 @@ use tokio::time::timeout;
 use super::bring::{Arrived, Unfinished, bring};
 use super::page::{Page, Program};
 use super::record::{Version, Versions, folder_of, key};
-use super::seal::Seal;
+use super::seal::{Look, Seal};
 use super::shelf::ShowRequest;
 use super::unpack;
 use crate::builtin::iii_cli_env;
 use crate::cache::ProbeStatus;
-use crate::checked::Checked;
 use crate::manager::Manager;
 use crate::probe::probe;
 use crate::writer::now_ms;
@@ -165,6 +164,8 @@ pub(crate) struct Installs {
     /// Held while old folders go, and while an install begins: none loses its
     /// folder to the other.
     folders: tokio::sync::Mutex<()>,
+    /// The last look at each folder that starts.
+    looks: Mutex<HashMap<PathBuf, Look>>,
 }
 
 struct Run {
@@ -512,11 +513,7 @@ impl Manager {
         persons(&req.session_id)?;
         let meant =
             |v: &Option<Version>| v.as_ref().is_some_and(|v| v.fingerprint == req.fingerprint);
-        let all = self.installed.all(self.host().as_ref()).await?;
-        let damaged = match all.get(&req.id) {
-            Some(versions) => self.damaged(&req.id, versions).await,
-            None => None,
-        };
+        let damaged = self.damaged_now(&req.id).await?;
         self.change_installed(&req.id, |versions| {
             if meant(&versions.new) {
                 versions.take_over(damaged.as_deref());
@@ -528,17 +525,40 @@ impl Manager {
         .await
     }
 
+    /// `damaged`, by what the state has now.
+    async fn damaged_now(&self, id: &str) -> Result<Option<String>, String> {
+        let all = self.installed.all(self.host().as_ref()).await?;
+        match all.get(id) {
+            Some(versions) => Ok(self.damaged(id, versions).await),
+            None => Ok(None),
+        }
+    }
+
     /// The folder of the version that starts, when its files aren't the ones
     /// that were installed any more.
     async fn damaged(&self, id: &str, versions: &Versions) -> Option<String> {
         let now = versions.now.as_ref()?;
-        let holds = Checked::of(&now.entry(id, &self.agents())).await;
-        holds.is_err().then(|| now.folder.clone())
+        let folder = self.agents().join(id).join(&now.folder);
+        let last = lock(&self.installs.looks).get(&folder).cloned();
+        let (seal, at) = (now.seal.clone(), folder.clone());
+        let look = tokio::task::spawn_blocking(move || seal.look(&at, last)).await;
+        let holds = match look.map_err(io::Error::other).flatten() {
+            Ok(look) => {
+                let holds = look.holds;
+                lock(&self.installs.looks).insert(folder, look);
+                holds
+            }
+            // Files that can't be read right now may be as they were: only
+            // those that are gone count.
+            Err(error) => error.kind() != io::ErrorKind::NotFound,
+        };
+        (!holds).then(|| now.folder.clone())
     }
 
     /// Back to this version, the one before, which was started once already.
     pub async fn registry_back(self: &Arc<Self>, req: VersionRequest) -> Result<(), String> {
         persons(&req.session_id)?;
+        let damaged = self.damaged_now(&req.id).await?;
         self.change_installed(&req.id, |versions| {
             let before = versions
                 .before
@@ -547,7 +567,8 @@ impl Manager {
             if before.fingerprint != req.fingerprint {
                 return Err(ANOTHER.into());
             }
-            versions.before = versions.now.replace(before);
+            let old = versions.now.replace(before);
+            versions.before = old.filter(|old| Some(&old.folder) != damaged.as_ref());
             Ok(())
         })
         .await

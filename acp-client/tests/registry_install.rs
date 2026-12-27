@@ -526,6 +526,48 @@ async fn an_update_of_a_damaged_agent_keeps_the_version_before_it() {
     );
 }
 
+/// Going back from it doesn't either, but from one that is only not to be read
+/// just now it does.
+#[tokio::test]
+async fn going_back_from_a_damaged_agent_leaves_nothing_to_go_back_to() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    update(&desk, &worker, "2.0.0").await;
+    see(&worker).await;
+    let program = PathBuf::from(worker.entry("reg-made-up").await.unwrap().command);
+    let folder = program.parent().unwrap().to_path_buf();
+    let may = |path: &PathBuf, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+
+    // Root reads it all the same, and then there is nothing to try.
+    let usual = std::fs::metadata(&folder).unwrap().permissions().mode();
+    may(&folder, 0o000);
+    if std::fs::read_dir(&folder).is_err() {
+        assert!(!worker.registry_installed().await.unwrap().agents[0].changed);
+        go_back(&worker).await;
+        assert_eq!(
+            versions(&worker).await,
+            [some("1.0.0"), some("2.0.0"), None]
+        );
+        go_back(&worker).await;
+    }
+    may(&folder, usual);
+
+    may(&program, 0o700);
+    std::fs::write(&program, "#!/bin/sh\necho made up\n").unwrap();
+    // The same answer from the look that is remembered.
+    for _ in 0..2 {
+        assert!(worker.registry_installed().await.unwrap().agents[0].changed);
+    }
+    go_back(&worker).await;
+    assert_eq!(versions(&worker).await, [some("1.0.0"), None, None]);
+    assert!(!worker.registry_installed().await.unwrap().agents[0].changed);
+}
+
 /// A write the state worker took and then could not keep.
 #[tokio::test]
 async fn a_record_that_cannot_be_stored_is_what_it_was_after_a_restart() {

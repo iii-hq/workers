@@ -34,6 +34,24 @@ impl Seal {
         let untouched = cfg!(unix) && sum(root, false)? == self.quick;
         Ok(untouched || sum(root, true)? == self.whole)
     }
+
+    /// `holds` for telling a person, before no start: with the `last` look at
+    /// `root` the files are read again only when one was touched since.
+    pub(crate) fn look(&self, root: &Path, last: Option<Look>) -> io::Result<Look> {
+        let quick = sum(root, false)?;
+        if let Some(last) = last.filter(|last| last.quick == quick) {
+            return Ok(last);
+        }
+        let holds = self.holds(root)?;
+        Ok(Look { quick, holds })
+    }
+}
+
+/// What a look at a folder found.
+#[derive(Debug, Clone)]
+pub(crate) struct Look {
+    quick: String,
+    pub(crate) holds: bool,
 }
 
 /// One checksum over all of `root`: over what the files hold with `content`,
