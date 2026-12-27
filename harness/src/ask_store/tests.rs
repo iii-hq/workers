@@ -1346,6 +1346,49 @@ async fn a_message_stays_the_answer_of_the_card_it_closed() {
     server.abort();
 }
 
+// Prevents: the same question asked twice, and the second answer lost when the
+// harness stops before it closes the card. Where a message closed the first one,
+// it may be that message, edited in the queue, that stands behind the second.
+#[tokio::test]
+async fn an_earlier_card_that_no_message_closed_holds_no_later_answer_back() {
+    for (closed_by, healed) in [("its card", 1), ("the asker", 1), ("a message", 0)] {
+        let (deps, db, server) = fixture().await;
+        let working = request(json!({"keep_working": true}));
+        let pause = || tokio::time::sleep(std::time::Duration::from_millis(5));
+        accept(&deps, "s", "t", "one", &working).await.unwrap();
+        pause().await;
+        match closed_by {
+            "its card" => {
+                answer(&deps, response("s", "one")).await.unwrap();
+            }
+            "the asker" => {
+                let req = json!({"session_id": "s", "question_id": "one"});
+                withdraw(&deps, serde_json::from_value(req).unwrap())
+                    .await
+                    .unwrap();
+            }
+            _ => {
+                let at = AgentMessage::now_ms();
+                let settle = settle_by_message(&deps, "s", at, "Builds: Isolate");
+                assert_eq!(settle.await.unwrap().len(), 1);
+            }
+        }
+        assert_ne!(state_of(&db, "s", "one"), "open", "{closed_by}");
+        pause().await;
+        accept(&deps, "s", "t", "two", &working).await.unwrap();
+        pause().await;
+        let entry = sent_with_key(&db, "k", "s", true);
+        let said = user_row(&entry, "Builds: Isolate", AgentMessage::now_ms(), None);
+        let rows = vec![card_result("t", "one"), card_result("t", "two"), said];
+        db.lock().unwrap().transcripts.insert("s".into(), rows);
+        let pass = heal_answered(&deps, None).await.unwrap();
+        assert_eq!(pass.settled, healed, "{closed_by}");
+        let state = if healed == 1 { "answered" } else { "open" };
+        assert_eq!(state_of(&db, "s", "two"), state, "{closed_by}");
+        server.abort();
+    }
+}
+
 // Prevents: a message that fitted two cards alike closing one of them after all
 // once the other is dismissed and the harness starts again.
 #[tokio::test]
@@ -1674,6 +1717,48 @@ async fn a_pictures_bytes_stay_out_of_listings_and_of_a_deleted_chats_entry() {
     server.abort();
 }
 
+// Prevents: answers with pictures that can't be delivered adding up to a listing
+// the engine doesn't take, which every chat and the next start need.
+#[tokio::test]
+async fn pictures_on_their_way_leave_room_for_the_listing() {
+    let (deps, db, server) = fixture().await;
+    let picture =
+        |bytes: usize| json!([{"type":"image","mime":"image/png","data":"a".repeat(bytes)}]);
+    let send = |question: &str, bytes: usize| AnswerRequest {
+        question_id: question.into(),
+        ..with_files(picture(bytes)).unwrap()
+    };
+    for question in ["one", "two", "three"] {
+        accept(&deps, "s", "t", question, &request(json!({})))
+            .await
+            .unwrap();
+    }
+    // Two answers whose delivery hangs.
+    for (question, bytes) in [
+        ("one", MAX_ANSWER_IMAGE_BYTES),
+        ("two", MAX_WAITING_IMAGE_BYTES - MAX_ANSWER_IMAGE_BYTES),
+    ] {
+        let before = get(&deps, "s", question).await.unwrap();
+        let next = reserve(&before, send(question, bytes)).unwrap();
+        let room = room_for_images(&deps, &next).await.unwrap();
+        assert!(room.is_some(), "{question}");
+        assert!(cas(&deps, Some(&before), &next).await.unwrap());
+    }
+    let refused = answer(&deps, send("three", 1)).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("send them as files"),
+        "{refused}"
+    );
+    assert_eq!(state_of(&db, "s", "three"), "open");
+    // Once they have arrived there is room again.
+    recover(&deps).await.unwrap();
+    settles_to(&db, "s", "one", "answered").await;
+    answer(&deps, send("three", MAX_ANSWER_IMAGE_BYTES))
+        .await
+        .unwrap();
+    server.abort();
+}
+
 // Prevents: a refused file closing the card, so the answer is lost.
 #[tokio::test]
 async fn a_worker_card_that_takes_no_files_stays_open() {
@@ -1770,6 +1855,7 @@ async fn an_agent_cannot_forge_the_withdrawal_session() {
         allow: vec!["*".into()],
         deny: vec![],
         expose: Default::default(),
+        ..Default::default()
     }));
     let result = crate::functions::observe::invoke(
         &deps,
@@ -2988,10 +3074,14 @@ async fn a_failed_relay_names_the_agent_when_known() {
         retry: false,
         compact: false,
         steer: false,
+        said: false,
         effort: false,
         permissions: false,
         delegation: false,
         side_chats: false,
+        instructions: false,
+        limits: false,
+        limits_detail: None,
     };
     deps.routes.remember(
         &deps.functions().await,
