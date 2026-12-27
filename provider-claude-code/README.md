@@ -1391,8 +1391,7 @@ gate asks `harness::hook::report`, and the harness asks the observers of
   itself): every call but the question to the person, also those the hook's
   `functions` leave out. Every other conversation goes on, as does one the harness has not
   answered for yet.
-- Not covered: what Claude Code never gives to PreToolUse (files named with `@`
-  in a prompt, the shell commands of a skill's own text) and `AskUserQuestion`,
+- Not covered: what Claude Code never gives to PreToolUse and `AskUserQuestion`,
   the question to the person. A session that was already running when the worker
   was updated keeps the short gate until it starts again: a hook that takes
   longer than about two seconds there counts as one that failed.
