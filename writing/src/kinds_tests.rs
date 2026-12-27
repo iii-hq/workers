@@ -1,5 +1,5 @@
 use super::*;
-use crate::ask::automatic_model;
+use crate::ask::named_models;
 use crate::fake_router::Fake;
 use crate::router::{FUNCTIONS_ID, MODELS_ID, PROVIDERS_ID};
 
@@ -180,8 +180,13 @@ fn a_running_kind_is_listed_with_what_its_worker_says() {
         "kinds": { "commit": { "instructions": "In Latin" } },
     }))
     .unwrap();
-    let listed = list(listed, &config, Some("a::tiny".into()));
+    let models = Named {
+        automatic: Some("a::tiny".into()),
+        chosen: Some("a::own".into()),
+    };
+    let listed = list(listed, &config, models);
     assert_eq!(listed.automatic_model.as_deref(), Some("a::tiny"));
+    assert_eq!(listed.chosen_model.as_deref(), Some("a::own"));
     assert_eq!(
         serde_json::to_value(&listed.kinds[1]).unwrap(),
         json!({ "id": "commit", "label": "Commit message", "worker": "a", "running": true,
@@ -195,15 +200,38 @@ fn a_running_kind_is_listed_with_what_its_worker_says() {
 
 #[tokio::test]
 async fn the_automatic_model_is_the_first_one_the_router_has() {
+    let automatic = async |router: &Fake, order: Value| {
+        let config = WritingConfig::from_json(&json!({ "fallback_models": order })).unwrap();
+        named_models(router, &config).await.automatic
+    };
     let mut router = Fake::new([]);
-    let order = ["claude-haiku-5-5", "gpt-6-luna"].map(String::from);
-    let model = automatic_model(&router, &order).await;
+    let order = json!(["claude-haiku-5-5", "gpt-6-luna"]);
+    let model = automatic(&router, order.clone()).await;
     assert_eq!(model.as_deref(), Some("claude::claude-haiku-5-5"));
-    assert_eq!(automatic_model(&router, &["none".into()]).await, None);
+    assert_eq!(automatic(&router, json!(["none"])).await, None);
     // As when it writes: a provider's default needs no list of models.
     router.down = vec![MODELS_ID];
-    let model = automatic_model(&router, &["default".into()]).await;
+    let model = automatic(&router, json!(["default"])).await;
     assert_eq!(model.as_deref(), Some("claude::claude-haiku-5-5"));
     router.down = vec![PROVIDERS_ID, MODELS_ID];
-    assert_eq!(automatic_model(&router, &order).await, None);
+    assert_eq!(automatic(&router, order).await, None);
+}
+
+/// Prevents: another worker that follows the person's choice asking a model
+/// nobody chose, or none because a shorter name was saved.
+#[tokio::test]
+async fn the_chosen_model_is_written_out() {
+    for (saved, chosen) in [
+        (json!(null), None),
+        (json!("claude-haiku-5-5"), Some("claude::claude-haiku-5-5")),
+        (json!("claude::default"), Some("claude::claude-haiku-5-5")),
+        // Named with its provider, it is asked even when the lists lack it.
+        (json!("local::tiny"), Some("local::tiny")),
+        (json!("none"), None),
+    ] {
+        let config = WritingConfig::from_json(&json!({ "model": saved })).unwrap();
+        let named = named_models(&Fake::new([]), &config).await;
+        assert_eq!(named.chosen.as_deref(), chosen, "{saved}");
+        assert!(named.automatic.is_some(), "{saved}");
+    }
 }

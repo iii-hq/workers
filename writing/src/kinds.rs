@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
+use crate::ask::Named;
 use crate::config::{KindSettings, WritingConfig};
 use crate::router::{FUNCTIONS_ID, Router, reason};
 use crate::title_prompt;
@@ -214,6 +215,10 @@ pub struct KindsResponse {
     /// The model that writes now while none is chosen, as `provider::model`.
     /// `null` when no provider can write, or when the router doesn't answer.
     pub automatic_model: Option<String>,
+    /// The model the person chose for all texts, as `provider::model`, also when
+    /// they saved a shorter name. `null` when none is chosen, or when the router
+    /// has no model by that name.
+    pub chosen_model: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -242,11 +247,7 @@ pub struct KindDefaults {
 }
 
 /// The running kinds and those that only have saved settings.
-pub fn list(
-    listed: Listed,
-    config: &WritingConfig,
-    automatic_model: Option<String>,
-) -> KindsResponse {
+pub fn list(listed: Listed, config: &WritingConfig, models: Named) -> KindsResponse {
     let mut running = listed.kinds;
     let scoped = config.scopes.values().flat_map(|scope| scope.kinds.keys());
     let ids: BTreeSet<String> = running
@@ -284,7 +285,8 @@ pub fn list(
         kinds: ids.into_iter().map(row).collect(),
         refused: listed.refused,
         complete: listed.complete,
-        automatic_model,
+        automatic_model: models.automatic,
+        chosen_model: models.chosen,
     }
 }
 

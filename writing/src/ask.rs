@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::config::{Rules, Thinking};
+use crate::config::{Rules, Thinking, WritingConfig};
 use crate::error::WritingError;
 use crate::models::{Candidate, candidates};
 use crate::router::{ABORT_ID, COMPLETE_ID, MODELS_ID, PROVIDERS_ID, Router, reason};
@@ -97,14 +97,28 @@ pub async fn write(
     }))
 }
 
-/// The model asked first while none is chosen, as `provider::model`. `None`
-/// when no provider can write, or when the router doesn't answer.
-pub async fn automatic_model(router: &impl Router, fallback_models: &[String]) -> Option<String> {
+/// The models `writing::kinds` names, each as `provider::model`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Named {
+    /// The one asked first while none is chosen. `None` when no provider can
+    /// write, or when the router doesn't answer.
+    pub automatic: Option<String>,
+    /// The one chosen for all texts, written out. `None` when none is, or when
+    /// the router has nothing by a name without its provider.
+    pub chosen: Option<String>,
+}
+
+pub async fn named_models(router: &impl Router, config: &WritingConfig) -> Named {
     let (providers, models) = lists(router).await;
     let (providers, models) = (providers.unwrap_or_default(), models.unwrap_or_default());
-    candidates(None, fallback_models, &providers, &models)
-        .first()
-        .map(ToString::to_string)
+    let first = |chosen: Option<&str>, order: &[String]| {
+        let found = candidates(chosen, order, &providers, &models);
+        found.first().map(ToString::to_string)
+    };
+    Named {
+        automatic: first(None, &config.fallback_models),
+        chosen: first(config.model.as_deref(), &[]),
+    }
 }
 
 enum Failed {
