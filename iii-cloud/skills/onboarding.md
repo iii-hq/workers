@@ -155,7 +155,10 @@ Then move the session:
 ade::working-directory::propose {path: "<project.workspace.path>"}
 ```
 
-Work in that directory from now on. A worktree from an earlier run is reused: it is reset when its commits were merged, and otherwise picks a new branch name.
+It moves nothing: the person presses "Use for chat" on its card. Say so in one sentence and end your turn there. A
+call in that folder before it asks them for the folder again, one call at a time.
+
+Work in that directory from then on. A worktree from an earlier run is reused: it is reset when its commits were merged, and otherwise picks a new branch name.
 
 ## 4. Check, and fix
 

@@ -503,6 +503,11 @@ rules:
   # local base URL), the engine URL it proxies and its version: read-only, so
   # agents build ADE URLs from it instead of assuming port 3113.
   - ade::status
+  # What an agent shows the person: a page beside the chat, and the card that asks whether the chat
+  # moves to another folder. The card is the question ("Use for chat"); an OK before it asks it twice.
+  - ade::workspace::list
+  - ade::workspace::open
+  - ade::working-directory::propose
   # browser::chromium::status only reports which Chromium the worker would
   # launch (path, version, where it searched) and the latest install job:
   # read-only, never starts a browser. browser::chromium::install downloads

@@ -40,6 +40,21 @@ fn allowed(rules: &[String], id: &str) -> bool {
     rule.is_some_and(|r| !r.starts_with('!'))
 }
 
+/// The guide has the agent open the page beside the chat and offer its copy as the chat's folder. Both only show the
+/// person something, and the second has a card of its own that asks them.
+#[test]
+fn showing_the_person_a_page_or_the_folder_card_asks_for_no_ok_first() {
+    let policy: Value = serde_yaml_ng::from_str(&text("../iii-permissions.yaml")).unwrap();
+    let rules: Vec<String> = (policy["rules"].as_array().unwrap().iter())
+        .filter_map(|r| r.as_str().map(str::to_owned))
+        .collect();
+    let guide = text("skills/onboarding.md");
+    for id in ["ade::workspace::open", "ade::working-directory::propose"] {
+        assert!(guide.contains(id), "{id} left the guide");
+        assert!(allowed(&rules, id), "{id} asks for an OK");
+    }
+}
+
 /// Every id the worker's source registers, the ones `catalog` leaves out too.
 fn registered() -> Vec<String> {
     let mut ids: Vec<String> = catalog().iter().map(|s| s.function_id.into()).collect();
