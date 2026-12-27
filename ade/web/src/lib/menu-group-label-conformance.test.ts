@@ -48,7 +48,10 @@ export function isGroupLabelName(name: string): boolean {
 
 /** `Menu.Group`, `DropdownMenuGroup`, `ShadcnDropdownMenuRadioGroup`, `SelectGroup`, … */
 export function isGroupName(name: string): boolean {
-  return /(^|\.)(Radio)?Group$/.test(name) || /(Menu|Select)(Radio)?Group$/.test(name)
+  return (
+    /(^|\.)(Radio)?Group$/.test(name) ||
+    /(Menu|Select)(Radio)?Group$/.test(name)
+  )
 }
 
 function tagName(node: ts.JsxOpeningLikeElement): string {
@@ -63,19 +66,26 @@ function importAliases(file: ts.SourceFile): Map<string, string> {
     const bindings = statement.importClause?.namedBindings
     if (!bindings || !ts.isNamedImports(bindings)) continue
     for (const element of bindings.elements) {
-      if (element.propertyName) aliases.set(element.name.text, element.propertyName.getText(file))
+      if (element.propertyName)
+        aliases.set(element.name.text, element.propertyName.getText(file))
     }
   }
   return aliases
 }
 
 function functionName(node: ts.Node): string | undefined {
-  if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) return node.name?.text
+  if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node))
+    return node.name?.text
   if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
     const parent = node.parent
-    if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) return parent.name.text
+    if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name))
+      return parent.name.text
     // forwardRef((…) => <Label/>) assigned to a variable.
-    if (ts.isCallExpression(parent) && ts.isVariableDeclaration(parent.parent) && ts.isIdentifier(parent.parent.name)) {
+    if (
+      ts.isCallExpression(parent) &&
+      ts.isVariableDeclaration(parent.parent) &&
+      ts.isIdentifier(parent.parent.name)
+    ) {
       return parent.parent.name.text
     }
   }
@@ -84,7 +94,13 @@ function functionName(node: ts.Node): string | undefined {
 
 /** Labels in `source` with no group element around them. */
 export function ungroupedLabels(source: string, path = 'file.tsx'): string[] {
-  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  const file = ts.createSourceFile(
+    path,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  )
   const aliases = importAliases(file)
   const resolve = (name: string) => aliases.get(name) ?? name
   const offenders: string[] = []
@@ -103,11 +119,20 @@ export function ungroupedLabels(source: string, path = 'file.tsx'): string[] {
   return offenders
 }
 
-function insideGroup(label: ts.Node, resolve: (name: string) => string): boolean {
+function insideGroup(
+  label: ts.Node,
+  resolve: (name: string) => string,
+): boolean {
   // Start above the label's own element.
-  let node: ts.Node | undefined = ts.isJsxOpeningElement(label) ? label.parent.parent : label.parent
+  let node: ts.Node | undefined = ts.isJsxOpeningElement(label)
+    ? label.parent.parent
+    : label.parent
   while (node) {
-    if (ts.isJsxElement(node) && isGroupName(resolve(tagName(node.openingElement)))) return true
+    if (
+      ts.isJsxElement(node) &&
+      isGroupName(resolve(tagName(node.openingElement)))
+    )
+      return true
     if (ts.isFunctionLike(node)) {
       // A label component's own definition (`function DropdownMenuLabel() { return <Menu.GroupLabel/> }`)
       // passes the group requirement on to its callers, which this scan checks.
@@ -164,13 +189,19 @@ describe('menu group label contract', () => {
   })
 
   it('ignores the plain list group label', () => {
-    expect(ungroupedLabels(`const a = <List><ListGroupLabel>Recent</ListGroupLabel></List>`)).toEqual([])
+    expect(
+      ungroupedLabels(
+        `const a = <List><ListGroupLabel>Recent</ListGroupLabel></List>`,
+      ),
+    ).toEqual([])
   })
 
   it('keeps every menu and select label in the console and worker UIs inside a group', () => {
-    const offenders = sourceRoots.flatMap(sourceFiles).flatMap((path) =>
-      ungroupedLabels(readFileSync(path, 'utf8'), relative(repoRoot, path)),
-    )
+    const offenders = sourceRoots
+      .flatMap(sourceFiles)
+      .flatMap((path) =>
+        ungroupedLabels(readFileSync(path, 'utf8'), relative(repoRoot, path)),
+      )
     expect(offenders).toEqual([])
     // Reads every console and worker UI source file; on a loaded CI runner
     // that can outlast the 5s default.

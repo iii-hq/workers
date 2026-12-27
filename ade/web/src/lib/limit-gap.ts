@@ -1,6 +1,6 @@
 /**
  * Chats that just stopped at their usage limit, while the harness has not said
- * yet whether they carry on by themselves (`harness::limits::list`): for that
+ * yet whether they carry on by themselves (`harness::usage-limits::list`): for that
  * moment they count as waiting, so none jumps to "Limited" and back, or out of
  * Snoozed. The record comes right after the failure; without one in time the
  * failure stands.

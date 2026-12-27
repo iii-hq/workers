@@ -10,8 +10,12 @@ describe('composerModelFor', () => {
   })
 
   it('answers the model a new chat starts on when nothing was picked in this browser', () => {
-    expect(composerModelFor([{ id: 'a', model: null }], 'a', sonnet)).toBe(sonnet)
-    expect(composerModelFor([{ id: 'a', model: '  ' }], 'a', sonnet)).toBe(sonnet)
+    expect(composerModelFor([{ id: 'a', model: null }], 'a', sonnet)).toBe(
+      sonnet,
+    )
+    expect(composerModelFor([{ id: 'a', model: '  ' }], 'a', sonnet)).toBe(
+      sonnet,
+    )
   })
 
   it('answers the starting model for a session it has not loaded and with no chat open', () => {

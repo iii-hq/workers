@@ -1,15 +1,15 @@
 /**
- * Chats that stand at their provider's usage limit (`harness::limits::*`).
+ * Chats that stand at their provider's usage limit (`harness::usage-limits::*`).
  * The harness waits, starts and gives up; a client shows its record and
  * presses for the person. Only on an engine whose catalogue lists
- * `harness::limits::list` (`ChatCapabilities.limits`).
+ * `harness::usage-limits::list` (`ChatCapabilities.limits`).
  */
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 
-export const LIMITS_LIST_FUNCTION_ID = 'harness::limits::list'
-export const LIMITS_CARRY_ON_FUNCTION_ID = 'harness::limits::carry-on'
-export const LIMITS_DONT_WAIT_FUNCTION_ID = 'harness::limits::dont-wait'
-export const LIMITS_CHANGED_FUNCTION_ID = 'harness::limits::on-changed'
+export const LIMITS_LIST_FUNCTION_ID = 'harness::usage-limits::list'
+export const LIMITS_CARRY_ON_FUNCTION_ID = 'harness::usage-limits::carry-on'
+export const LIMITS_DONT_WAIT_FUNCTION_ID = 'harness::usage-limits::dont-wait'
+export const LIMITS_CHANGED_FUNCTION_ID = 'harness::usage-limits::on-changed'
 
 /** What a chat at a limit does: see `WaitState` in the harness. */
 export type LimitWaitState = 'waiting' | 'off' | 'gave_up' | 'late'
