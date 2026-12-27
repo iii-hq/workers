@@ -277,7 +277,12 @@ impl Inner {
     }
 
     fn person_create(&mut self, me: &str, create: PersonCreate) -> Outcome {
-        let chain = Chain::read(me, std::slice::from_ref(&create.link))?;
+        let chain = Chain::read(me, &create.links)?;
+        if chain.len != 2 || !chain.machines.iter().any(|m| m.confirmed) {
+            return Err(ChatError::invalid(
+                "a chain begins with a confirmed recovery code",
+            ));
+        }
         let before = self.chains.get(me).map_or(0, Vec::len);
         if before > 0 && !create.start_over {
             return Err(ChatError::new(
@@ -294,7 +299,9 @@ impl Inner {
         }
         Self::check_boxes(&chain, &create.boxes, |_| false)?;
         self.store.atomic(|store| {
-            store.add_link(me, before, 0, &create.link)?;
+            for (seq, link) in create.links.iter().enumerate() {
+                store.add_link(me, before, seq, link)?;
+            }
             for sealed in &create.boxes {
                 store.add_box(me, before, sealed)?;
             }
@@ -555,7 +562,11 @@ impl Inner {
                             "an open channel takes no encrypted text",
                         ));
                     }
-                    Body::Delete { target, files } => {
+                    Body::Delete {
+                        target,
+                        edits,
+                        files,
+                    } => {
                         let (seq, _, person, is_op) =
                             self.store.entry(&conversation.id, target)?.ok_or_else(|| {
                                 ChatError::new("NOT_FOUND", "There is no such message.")
@@ -566,7 +577,14 @@ impl Inner {
                                 "Only who wrote a message deletes it.",
                             ));
                         }
-                        erased = Some((seq, files.clone()));
+                        let mut gone = vec![seq];
+                        for edit in edits {
+                            match self.store.entry(&conversation.id, edit)? {
+                                Some((seq, _, person, false)) if person == me => gone.push(seq),
+                                _ => {}
+                            }
+                        }
+                        erased = Some((gone, files.clone()));
                     }
                     Body::Op { .. } => unreachable!("handled above"),
                 }
@@ -593,12 +611,15 @@ impl Inner {
             for (batch, signed) in batches.iter().zip(&append.keys) {
                 store.add_batch(batch, signed)?;
             }
-            if let Some((seq, _)) = &erased {
+            for seq in erased.iter().flat_map(|(gone, _)| gone) {
                 store.erase(&talk.id, *seq)?;
             }
             // Who writes has read what is above.
             store.mark_read(me, &talk.id, head, false).map(drop)
         })?;
+        if erased.is_some() {
+            self.store.scrub()?;
+        }
         for id in erased.iter().flat_map(|(_, files)| files) {
             let of_this = self
                 .store

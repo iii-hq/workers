@@ -66,7 +66,7 @@ impl World {
         for name in ["ana", "bia", "caio"] {
             let keys = MachineKeys::generate();
             let recovery = codes::recovery_keys(&codes::recovery()).unwrap();
-            let (link, chain, secret, boxes) =
+            let (links, chain, secret, boxes) =
                 create(name, &keys, "Laptop", &recovery, NOW).unwrap();
             let person = Person {
                 name,
@@ -80,7 +80,7 @@ impl World {
                     name,
                     None,
                     api::PERSON_CREATE,
-                    json!({ "link": link, "boxes": boxes }),
+                    json!({ "links": links, "boxes": boxes }),
                 )
                 .unwrap();
         }
@@ -480,6 +480,7 @@ fn sending_twice_keeps_one_and_deleting_erases() {
 
     let delete = |name: &str| {
         let body = Body::Delete {
+            edits: vec![],
             target: message.clone(),
             files: vec![file.clone()],
         };
@@ -635,8 +636,8 @@ fn starting_over_is_asked_for_and_keeps_the_old_machines_readable() {
     let world = World::new();
     let keys = MachineKeys::generate();
     let recovery = codes::recovery_keys(&codes::recovery()).unwrap();
-    let (link, _, _, boxes) = create("ana", &keys, "New", &recovery, NOW).unwrap();
-    let mut body = json!({ "link": link, "boxes": boxes });
+    let (links, _, _, boxes) = create("ana", &keys, "New", &recovery, NOW).unwrap();
+    let mut body = json!({ "links": links, "boxes": boxes });
     assert_eq!(
         world
             .from("ana", None, api::PERSON_CREATE, body.clone())

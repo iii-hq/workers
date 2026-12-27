@@ -196,7 +196,8 @@ pub struct PersonGetAnswer {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PersonCreate {
-    pub link: Signed,
+    /// The first link and the recovery code's confirmation.
+    pub links: Vec<Signed>,
     pub boxes: Vec<PersonBox>,
     /// Replace the chain in use. Everybody is told that the person's key changed.
     #[serde(default)]

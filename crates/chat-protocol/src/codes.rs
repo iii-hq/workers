@@ -38,12 +38,13 @@ fn grouped(text: &str, size: usize) -> String {
         .join("-")
 }
 
-/// What a new machine shows and an older one shows too, before it is let in: `K7QM-2XHD`.
-pub fn pairing(person: &str, machine: &Machine) -> String {
+/// What a new machine shows and an older one shows too, before it is let in: `K7QM-2XHD`. The same only when both see
+/// the same chain (`genesis`) and the same new machine.
+pub fn pairing(genesis: &str, machine: &Machine) -> String {
     let bytes = slow(
         "chat/pairing/v1",
         &[
-            person.as_bytes(),
+            genesis.as_bytes(),
             machine.sign_key.as_bytes(),
             machine.seal_key.as_bytes(),
         ],

@@ -18,12 +18,12 @@ struct Person {
 fn person(name: &str) -> Person {
     let keys = MachineKeys::generate();
     let recovery = codes::recovery_keys(&codes::recovery()).unwrap();
-    let (link, chain, secret, _) = create(name, &keys, "Laptop", &recovery, 1).unwrap();
+    let (links, chain, secret, _) = create(name, &keys, "Laptop", &recovery, 1).unwrap();
     Person {
         keys,
         recovery,
         chain,
-        links: vec![link],
+        links,
         secret,
     }
 }
@@ -179,6 +179,27 @@ fn the_recovery_code_lets_a_new_machine_in() {
     );
     assert!(ana.chain.active(&new.id()).is_some());
     assert_eq!(secret.public(), ana.chain.key().public);
+}
+
+#[test]
+fn a_made_up_chain_has_no_confirmation_of_the_recovery_code() {
+    let ana = person("ana");
+    let confirmed = |chain: &Chain| {
+        let id = ana.recovery.id();
+        chain.machine(&id).is_some_and(|m| m.confirmed)
+    };
+    assert!(confirmed(&ana.chain));
+    // The server knows the public half of the code and makes a chain with it, on a machine of its own.
+    let server = MachineKeys::generate();
+    let (links, _, _, _) = create("ana", &server, "Laptop", &ana.recovery, 1).unwrap();
+    let mut made_up = Chain::read("ana", &links[..1]).unwrap();
+    assert!(!confirmed(&made_up));
+    let confirm = made_up.link(&server, 2, LinkBody::Confirm {}).unwrap();
+    assert!(made_up.push(&confirm).is_err());
+    assert!(
+        made_up.push(&ana.links[1]).is_err(),
+        "the real one is of another chain"
+    );
 }
 
 #[test]

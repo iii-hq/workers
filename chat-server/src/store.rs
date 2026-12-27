@@ -266,6 +266,13 @@ impl Store {
         .map(drop)
     }
 
+    /// What was erased leaves the write-ahead log as well.
+    pub fn scrub(&self) -> Res<()> {
+        self.db
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .map_err(broken)
+    }
+
     pub fn entries(&self, conversation: &str, after: u64, limit: u32) -> Res<Vec<Stored>> {
         Ok(rows!(
             self.db,

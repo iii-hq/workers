@@ -1,0 +1,766 @@
+//! What this machine keeps: the messages it could open, how far it read, what
+//! waits to be sent, and the keys it trusts for each person.
+//!
+//! Messages are kept as text, so that the chat opens and searches without the
+//! server. The folder is readable by this user alone. Keys are not here: this
+//! machine's is in the vault, and the others come sealed to it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use iii_chat_protocol::api::Stored;
+use iii_chat_protocol::conversation::{Conversation, Op};
+use iii_chat_protocol::entry::{Content, FileRef};
+use iii_chat_protocol::{ChatError, Res};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS pins (
+  person TEXT PRIMARY KEY, genesis TEXT NOT NULL, len INTEGER NOT NULL, head TEXT NOT NULL,
+  verified INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS conversations (
+  id TEXT PRIMARY KEY, state TEXT, cursor INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0,
+  told INTEGER NOT NULL DEFAULT 1, muted INTEGER NOT NULL DEFAULT 0, gone INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS messages (
+  n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, conversation TEXT NOT NULL, seq INTEGER NOT NULL,
+  person TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL, thread TEXT, files TEXT NOT NULL,
+  mentions TEXT NOT NULL, agent INTEGER NOT NULL, edited INTEGER, deleted INTEGER NOT NULL DEFAULT 0,
+  change TEXT, doubt TEXT, edits TEXT NOT NULL DEFAULT '[]');
+CREATE INDEX IF NOT EXISTS message_order ON messages (conversation, seq);
+CREATE INDEX IF NOT EXISTS message_threads ON messages (thread, seq) WHERE thread IS NOT NULL;
+CREATE TABLE IF NOT EXISTS reactions (
+  target TEXT NOT NULL, emoji TEXT NOT NULL, person TEXT NOT NULL, seq INTEGER NOT NULL,
+  PRIMARY KEY (target, emoji, person)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS waiting (
+  conversation TEXT NOT NULL, seq INTEGER NOT NULL, stored TEXT NOT NULL,
+  PRIMARY KEY (conversation, seq)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS outbox (
+  n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, conversation TEXT NOT NULL, item TEXT NOT NULL,
+  at INTEGER NOT NULL, error TEXT);
+CREATE TABLE IF NOT EXISTS uploads (
+  id TEXT PRIMARY KEY, conversation TEXT NOT NULL, file TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5 (
+  text, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2');
+";
+
+pub struct Store {
+    db: Connection,
+    folder: PathBuf,
+}
+
+/// Which chain of a person this machine knows, and how much of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    pub genesis: String,
+    pub len: u32,
+    pub head: String,
+    /// The two people compared their safety numbers.
+    pub verified: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Talk {
+    pub id: String,
+    /// None until its first entry was read.
+    pub conversation: Option<Conversation>,
+    pub cursor: u64,
+    /// The last number the person has read.
+    pub seen: u64,
+    pub muted: bool,
+    /// Not readable any more: this person left or was taken out.
+    pub gone: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub id: String,
+    pub conversation: String,
+    pub seq: u64,
+    pub person: String,
+    pub at: i64,
+    pub text: String,
+    pub thread: Option<String>,
+    pub files: Vec<FileRef>,
+    pub mentions: Vec<String>,
+    pub agent: bool,
+    pub edited: Option<i64>,
+    pub deleted: bool,
+    /// Set when this is not a message but a change of the conversation.
+    pub change: Option<Op>,
+    /// Why this may not be from whom it says.
+    pub doubt: Option<String>,
+    /// The entries that edited it, which go with it when it is deleted.
+    pub edits: Vec<String>,
+}
+
+/// What waits to be sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case")]
+pub enum Item {
+    Content {
+        content: Content,
+    },
+    Delete {
+        target: String,
+        #[serde(default)]
+        edits: Vec<String>,
+        files: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outgoing {
+    pub id: String,
+    pub conversation: String,
+    pub item: Item,
+    pub at: i64,
+    pub error: Option<String>,
+}
+
+/// `(messages, mentions of me)` a person has not read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Unread {
+    pub messages: u64,
+    pub mentions: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Replies {
+    pub count: u64,
+    pub last_at: i64,
+    pub people: Vec<String>,
+    pub unread: u64,
+}
+
+pub fn broken(error: impl std::fmt::Display) -> ChatError {
+    tracing::error!(%error, "the chat's local data failed");
+    ChatError::new(
+        "STORAGE",
+        "The chat could not read or write its data on this machine.",
+    )
+}
+
+fn to_json(value: &impl Serialize) -> Res<String> {
+    serde_json::to_string(value).map_err(broken)
+}
+
+fn json<T: DeserializeOwned>(row: &Row<'_>, at: usize) -> rusqlite::Result<T> {
+    let text: String = row.get(at)?;
+    serde_json::from_str(&text).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(at, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+fn maybe<T: DeserializeOwned>(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<T>> {
+    match row.get_ref(at)? {
+        rusqlite::types::ValueRef::Null => Ok(None),
+        _ => json(row, at).map(Some),
+    }
+}
+
+const MESSAGE: &str = "id, conversation, seq, person, at, text, thread, files, mentions, agent, edited, deleted, change, doubt, edits";
+
+fn message(row: &Row<'_>) -> rusqlite::Result<Message> {
+    Ok(Message {
+        id: row.get(0)?,
+        conversation: row.get(1)?,
+        seq: row.get(2)?,
+        person: row.get(3)?,
+        at: row.get(4)?,
+        text: row.get(5)?,
+        thread: row.get(6)?,
+        files: json(row, 7)?,
+        mentions: json(row, 8)?,
+        agent: row.get(9)?,
+        edited: row.get(10)?,
+        deleted: row.get(11)?,
+        change: maybe(row, 12)?,
+        doubt: row.get(13)?,
+        edits: json(row, 14)?,
+    })
+}
+
+/// What a message shown in the main list is: not a reply, and not an empty place nobody answered.
+const LISTED: &str = "thread IS NULL AND (NOT deleted OR EXISTS (SELECT 1 FROM messages r WHERE r.thread = m.id AND NOT r.deleted))";
+/// A reply counts as unread for who is in the thread: its author, who answered, who is named.
+const MY_THREAD: &str = "(m.thread IS NULL OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = ?2)
+  OR EXISTS (SELECT 1 FROM messages t WHERE (t.id = m.thread OR t.thread = m.thread) AND t.person = ?2))";
+
+impl Store {
+    pub fn open(folder: &Path) -> anyhow::Result<Self> {
+        std::fs::create_dir_all(folder.join("files"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
+        }
+        let db = Connection::open(folder.join("chat.db"))?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "synchronous", "NORMAL")?;
+        db.pragma_update(None, "secure_delete", "ON")?;
+        db.execute_batch(SCHEMA)?;
+        Ok(Self {
+            db,
+            folder: folder.to_owned(),
+        })
+    }
+
+    fn run(&self, sql: &str, params: impl rusqlite::Params) -> Res<usize> {
+        self.db
+            .prepare_cached(sql)
+            .and_then(|mut s| s.execute(params))
+            .map_err(broken)
+    }
+
+    fn rows<T>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        row: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Res<Vec<T>> {
+        self.db
+            .prepare_cached(sql)
+            .and_then(|mut s| s.query_map(params, row)?.collect())
+            .map_err(broken)
+    }
+
+    fn row<T>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        row: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Res<Option<T>> {
+        self.db
+            .prepare_cached(sql)
+            .and_then(|mut s| s.query_row(params, row).optional())
+            .map_err(broken)
+    }
+
+    /// Runs `write` as one: all of it is kept, or nothing.
+    pub fn atomic<T>(&self, write: impl FnOnce() -> Res<T>) -> Res<T> {
+        self.db.execute_batch("BEGIN IMMEDIATE").map_err(broken)?;
+        let result = write();
+        let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
+        self.db.execute_batch(end).map_err(broken)?;
+        result
+    }
+
+    /// Everything of the chat leaves this machine: it was removed.
+    pub fn wipe(&self) -> Res<()> {
+        self.atomic(|| {
+            for table in [
+                "meta",
+                "pins",
+                "conversations",
+                "messages",
+                "reactions",
+                "waiting",
+                "outbox",
+                "uploads",
+            ] {
+                self.run(&format!("DELETE FROM {table}"), [])?;
+            }
+            self.run("INSERT INTO words (words) VALUES ('delete-all')", [])?;
+            Ok(())
+        })?;
+        for file in std::fs::read_dir(self.folder.join("files"))
+            .map_err(broken)?
+            .flatten()
+        {
+            std::fs::remove_file(file.path()).map_err(broken)?;
+        }
+        self.db
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM")
+            .map_err(broken)
+    }
+
+    pub fn get(&self, key: &str) -> Res<Option<String>> {
+        self.row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+    }
+
+    pub fn set(&self, key: &str, value: &str) -> Res<()> {
+        self.run(
+            "INSERT INTO meta VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
+            [key, value],
+        )
+        .map(drop)
+    }
+
+    /* people */
+
+    pub fn pins(&self) -> Res<BTreeMap<String, Pin>> {
+        Ok(self
+            .rows(
+                "SELECT person, genesis, len, head, verified FROM pins",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        Pin {
+                            genesis: r.get(1)?,
+                            len: r.get(2)?,
+                            head: r.get(3)?,
+                            verified: r.get(4)?,
+                        },
+                    ))
+                },
+            )?
+            .into_iter()
+            .collect())
+    }
+
+    pub fn pin(&self, person: &str, pin: &Pin) -> Res<()> {
+        self.run(
+            "INSERT OR REPLACE INTO pins VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![person, pin.genesis, pin.len, pin.head, pin.verified],
+        )
+        .map(drop)
+    }
+
+    /* conversations */
+
+    pub fn talks(&self) -> Res<Vec<Talk>> {
+        self.rows(
+            "SELECT id, state, cursor, seen, muted, gone FROM conversations",
+            [],
+            talk,
+        )
+    }
+
+    pub fn talk(&self, id: &str) -> Res<Option<Talk>> {
+        self.row(
+            "SELECT id, state, cursor, seen, muted, gone FROM conversations WHERE id = ?1",
+            [id],
+            talk,
+        )
+    }
+
+    pub fn add_talk(&self, id: &str) -> Res<()> {
+        self.run("INSERT OR IGNORE INTO conversations (id) VALUES (?1)", [id])
+            .map(drop)
+    }
+
+    pub fn save_talk(&self, id: &str, conversation: Option<&Conversation>, cursor: u64) -> Res<()> {
+        let state = conversation.map(to_json).transpose()?;
+        self.run(
+            "UPDATE conversations SET state = coalesce(?2, state), cursor = ?3 WHERE id = ?1",
+            params![id, state, cursor],
+        )
+        .map(drop)
+    }
+
+    /// Which conversations can still be read, and which are muted. True when something changed.
+    pub fn set_flags(&self, readable: &BTreeSet<&str>, muted: &BTreeSet<&str>) -> Res<bool> {
+        let mut changed = false;
+        for talk in self.talks()? {
+            let (gone, mute) = (
+                !readable.contains(talk.id.as_str()),
+                muted.contains(talk.id.as_str()),
+            );
+            if (gone, mute) != (talk.gone, talk.muted) {
+                changed = true;
+                self.run(
+                    "UPDATE conversations SET gone = ?2, muted = ?3 WHERE id = ?1",
+                    params![talk.id, gone, mute],
+                )?;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Moves the read mark as the server says it, unless one of this machine still has to be told.
+    pub fn read_there(&self, id: &str, seq: u64) -> Res<bool> {
+        self.run(
+            "UPDATE conversations SET seen = ?2 WHERE id = ?1 AND told AND seen <> ?2",
+            params![id, seq],
+        )
+        .map(|n| n > 0)
+    }
+
+    /// Moves the read mark here. The server is told next.
+    pub fn read_here(&self, id: &str, seq: u64) -> Res<bool> {
+        self.run(
+            "UPDATE conversations SET seen = ?2, told = 0 WHERE id = ?1 AND seen <> ?2",
+            params![id, seq],
+        )
+        .map(|n| n > 0)
+    }
+
+    /// Who writes has read what is above, here and on the server.
+    pub fn wrote(&self, id: &str, seq: u64) -> Res<()> {
+        self.run(
+            "UPDATE conversations SET seen = max(seen, ?2), told = 1 WHERE id = ?1",
+            params![id, seq],
+        )
+        .map(drop)
+    }
+
+    pub fn untold(&self) -> Res<Vec<(String, u64)>> {
+        self.rows(
+            "SELECT id, seen FROM conversations WHERE NOT told AND NOT gone",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    }
+
+    pub fn told(&self, id: &str, seq: u64) -> Res<()> {
+        self.run(
+            "UPDATE conversations SET told = 1 WHERE id = ?1 AND seen = ?2",
+            params![id, seq],
+        )
+        .map(drop)
+    }
+
+    pub fn unread(&self, conversation: &str, me: &str) -> Res<Unread> {
+        let sql = format!(
+            "SELECT count(*), coalesce(sum(EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value IN (?2, '*'))), 0)
+             FROM messages m JOIN conversations c ON c.id = m.conversation
+             WHERE m.conversation = ?1 AND m.seq > c.seen AND m.person <> ?2 AND m.change IS NULL
+               AND NOT m.deleted AND {MY_THREAD}"
+        );
+        Ok(self
+            .row(&sql, [conversation, me], |r| {
+                Ok(Unread {
+                    messages: r.get(0)?,
+                    mentions: r.get(1)?,
+                })
+            })?
+            .unwrap_or_default())
+    }
+
+    /// The last thing somebody said in it.
+    pub fn last(&self, conversation: &str) -> Res<Option<Message>> {
+        let sql = format!(
+            "SELECT {MESSAGE} FROM messages WHERE conversation = ?1 AND change IS NULL AND NOT deleted
+             ORDER BY seq DESC LIMIT 1"
+        );
+        self.row(&sql, [conversation], message)
+    }
+
+    /* messages */
+
+    /// Adds a message once; its words can be searched from then on.
+    pub fn add_message(&self, m: &Message) -> Res<()> {
+        let added = self.run(
+            "INSERT OR IGNORE INTO messages
+               (id, conversation, seq, person, at, text, thread, files, mentions, agent, edited, deleted, change, doubt)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                m.id,
+                m.conversation,
+                m.seq,
+                m.person,
+                m.at,
+                m.text,
+                m.thread,
+                to_json(&m.files)?,
+                to_json(&m.mentions)?,
+                m.agent,
+                m.edited,
+                m.deleted,
+                m.change.as_ref().map(to_json).transpose()?,
+                m.doubt,
+            ],
+        )?;
+        if added > 0 && m.change.is_none() && !m.deleted {
+            self.index(&m.id, &m.text, &m.files)?;
+        }
+        Ok(())
+    }
+
+    fn index(&self, id: &str, text: &str, files: &[FileRef]) -> Res<()> {
+        let mut words = text.to_owned();
+        for file in files {
+            words.push(' ');
+            words.push_str(&file.name);
+        }
+        self.run(
+            "INSERT OR REPLACE INTO words (rowid, text) SELECT n, ?2 FROM messages WHERE id = ?1",
+            [id, &words],
+        )
+        .map(drop)
+    }
+
+    pub fn message(&self, id: &str) -> Res<Option<Message>> {
+        let sql = format!("SELECT {MESSAGE} FROM messages WHERE id = ?1");
+        self.row(&sql, [id], message)
+    }
+
+    pub fn edit(
+        &self,
+        target: &Message,
+        by: &str,
+        text: &str,
+        mentions: &[String],
+        at: i64,
+    ) -> Res<()> {
+        self.run(
+            "UPDATE messages SET text = ?2, mentions = ?3, edited = ?4, edits = json_insert(edits, '$[#]', ?5) WHERE id = ?1",
+            params![target.id, text, to_json(&mentions)?, at, by],
+        )?;
+        self.index(&target.id, text, &target.files)
+    }
+
+    pub fn delete(&self, target: &Message, person: &str) -> Res<()> {
+        self.run(
+            "DELETE FROM words WHERE rowid = (SELECT n FROM messages WHERE id = ?1)",
+            [&target.id],
+        )?;
+        self.run("DELETE FROM reactions WHERE target = ?1", [&target.id])?;
+        self.run(
+            "UPDATE messages SET person = ?2, text = '', files = '[]', mentions = '[]', deleted = 1 WHERE id = ?1",
+            [&target.id, person],
+        )?;
+        for file in &target.files {
+            let _ = std::fs::remove_file(self.file_path(&file.id));
+        }
+        Ok(())
+    }
+
+    pub fn react(&self, target: &str, emoji: &str, person: &str, on: bool, seq: u64) -> Res<()> {
+        if on {
+            self.run(
+                "INSERT OR IGNORE INTO reactions VALUES (?1, ?2, ?3, ?4)",
+                params![target, emoji, person, seq],
+            )
+        } else {
+            self.run(
+                "DELETE FROM reactions WHERE target = ?1 AND emoji = ?2 AND person = ?3",
+                [target, emoji, person],
+            )
+        }
+        .map(drop)
+    }
+
+    /// Each emoji with who gave it, in the order it first came.
+    pub fn reactions(&self, target: &str) -> Res<Vec<(String, Vec<String>)>> {
+        let mut found: Vec<(String, Vec<String>)> = Vec::new();
+        for (emoji, person) in self.rows(
+            "SELECT emoji, person FROM reactions WHERE target = ?1 ORDER BY seq",
+            [target],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )? {
+            match found.iter_mut().find(|(e, _)| *e == emoji) {
+                Some((_, people)) => people.push(person),
+                None => found.push((emoji, vec![person])),
+            }
+        }
+        Ok(found)
+    }
+
+    /// The last `limit` messages, or the last ones before `before` (the main list), oldest first.
+    pub fn page(&self, conversation: &str, before: Option<u64>, limit: u32) -> Res<Vec<Message>> {
+        let sql = format!(
+            "SELECT {MESSAGE} FROM messages m WHERE conversation = ?1 AND (?2 IS NULL OR seq < ?2) AND {LISTED}
+             ORDER BY seq DESC LIMIT ?3"
+        );
+        let mut found = self.rows(&sql, params![conversation, before, limit], message)?;
+        found.reverse();
+        Ok(found)
+    }
+
+    /// The first `limit` messages after `after` (the main list).
+    pub fn page_after(&self, conversation: &str, after: u64, limit: u32) -> Res<Vec<Message>> {
+        let sql = format!(
+            "SELECT {MESSAGE} FROM messages m WHERE conversation = ?1 AND seq > ?2 AND {LISTED}
+             ORDER BY seq LIMIT ?3"
+        );
+        self.rows(&sql, params![conversation, after, limit], message)
+    }
+
+    /// The replies of a thread, oldest first.
+    pub fn thread(&self, root: &str) -> Res<Vec<Message>> {
+        let sql = format!(
+            "SELECT {MESSAGE} FROM messages WHERE thread = ?1 AND NOT deleted ORDER BY seq"
+        );
+        self.rows(&sql, [root], message)
+    }
+
+    pub fn replies(&self, root: &str, seen: u64, me: &str) -> Res<Option<Replies>> {
+        let all = self.rows(
+            "SELECT person, at, seq > ?2 AND person <> ?3 FROM messages WHERE thread = ?1 AND NOT deleted ORDER BY seq",
+            params![root, seen, me],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, bool>(2)?)),
+        )?;
+        let Some((_, last_at, _)) = all.last() else {
+            return Ok(None);
+        };
+        let mut replies = Replies {
+            count: all.len() as u64,
+            last_at: *last_at,
+            unread: all.iter().filter(|(_, _, new)| *new).count() as u64,
+            people: Vec::new(),
+        };
+        for (person, _, _) in all {
+            if !replies.people.contains(&person) {
+                replies.people.push(person);
+            }
+        }
+        Ok(Some(replies))
+    }
+
+    /// Who has a part in a thread: who began it and who answered.
+    pub fn thread_people(&self, root: &str) -> Res<BTreeSet<String>> {
+        Ok(self
+            .rows(
+                "SELECT DISTINCT person FROM messages WHERE id = ?1 OR thread = ?1",
+                [root],
+                |r| r.get(0),
+            )?
+            .into_iter()
+            .collect())
+    }
+
+    /// The newest messages with every word, the last one also when it is only begun.
+    pub fn search(
+        &self,
+        query: &str,
+        conversation: Option<&str>,
+        person: Option<&str>,
+        limit: u32,
+    ) -> Res<Vec<Message>> {
+        let words: Vec<String> = query
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(|word| format!("\"{word}\"*"))
+            .collect();
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let columns = MESSAGE
+            .split(", ")
+            .map(|column| format!("m.{column}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT {columns} FROM words w JOIN messages m ON m.n = w.rowid
+             JOIN conversations c ON c.id = m.conversation
+             WHERE words MATCH ?1 AND NOT m.deleted AND NOT c.gone
+               AND (?2 IS NULL OR m.conversation = ?2) AND (?3 IS NULL OR m.person = ?3)
+             ORDER BY m.at DESC LIMIT ?4"
+        );
+        self.rows(
+            &sql,
+            params![words.join(" "), conversation, person, limit],
+            message,
+        )
+    }
+
+    /* what can not be opened yet */
+
+    pub fn wait(&self, stored: &Stored) -> Res<()> {
+        self.run(
+            "INSERT OR REPLACE INTO waiting VALUES (?1, ?2, ?3)",
+            params![stored.conversation, stored.seq, to_json(stored)?],
+        )
+        .map(drop)
+    }
+
+    pub fn waiting(&self) -> Res<Vec<Stored>> {
+        self.rows(
+            "SELECT stored FROM waiting ORDER BY conversation, seq",
+            [],
+            |r| json(r, 0),
+        )
+    }
+
+    pub fn waited(&self, stored: &Stored) -> Res<()> {
+        self.run(
+            "DELETE FROM waiting WHERE conversation = ?1 AND seq = ?2",
+            params![stored.conversation, stored.seq],
+        )
+        .map(drop)
+    }
+
+    /// How many entries of a conversation this machine has no key for.
+    pub fn locked(&self, conversation: &str) -> Res<u64> {
+        Ok(self
+            .row(
+                "SELECT count(*) FROM waiting WHERE conversation = ?1",
+                [conversation],
+                |r| r.get(0),
+            )?
+            .unwrap_or(0))
+    }
+
+    /* what waits to be sent */
+
+    pub fn queue(&self, out: &Outgoing) -> Res<()> {
+        self.run(
+            "INSERT OR IGNORE INTO outbox (id, conversation, item, at, error) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![out.id, out.conversation, to_json(&out.item)?, out.at, out.error],
+        )
+        .map(drop)
+    }
+
+    pub fn outbox(&self) -> Res<Vec<Outgoing>> {
+        self.rows(
+            "SELECT id, conversation, item, at, error FROM outbox ORDER BY n",
+            [],
+            |r| {
+                Ok(Outgoing {
+                    id: r.get(0)?,
+                    conversation: r.get(1)?,
+                    item: json(r, 2)?,
+                    at: r.get(3)?,
+                    error: r.get(4)?,
+                })
+            },
+        )
+    }
+
+    pub fn sent(&self, id: &str) -> Res<bool> {
+        self.run("DELETE FROM outbox WHERE id = ?1", [id])
+            .map(|n| n > 0)
+    }
+
+    pub fn set_error(&self, id: &str, error: Option<&str>) -> Res<bool> {
+        self.run(
+            "UPDATE outbox SET error = ?2 WHERE id = ?1",
+            params![id, error],
+        )
+        .map(|n| n > 0)
+    }
+
+    /* files */
+
+    pub fn file_path(&self, id: &str) -> PathBuf {
+        self.folder.join("files").join(id)
+    }
+
+    pub fn add_upload(&self, conversation: &str, file: &FileRef, at: i64) -> Res<()> {
+        self.run(
+            "INSERT OR REPLACE INTO uploads VALUES (?1, ?2, ?3, ?4)",
+            params![file.id, conversation, to_json(file)?, at],
+        )
+        .map(drop)
+    }
+
+    pub fn upload(&self, id: &str, conversation: &str) -> Res<Option<FileRef>> {
+        self.row(
+            "SELECT file FROM uploads WHERE id = ?1 AND conversation = ?2",
+            [id, conversation],
+            |r| json(r, 0),
+        )
+    }
+
+    pub fn drop_upload(&self, id: &str) -> Res<()> {
+        self.run("DELETE FROM uploads WHERE id = ?1", [id])
+            .map(drop)
+    }
+}
+
+fn talk(r: &Row<'_>) -> rusqlite::Result<Talk> {
+    Ok(Talk {
+        id: r.get(0)?,
+        conversation: maybe(r, 1)?,
+        cursor: r.get(2)?,
+        seen: r.get(3)?,
+        muted: r.get(4)?,
+        gone: r.get(5)?,
+    })
+}

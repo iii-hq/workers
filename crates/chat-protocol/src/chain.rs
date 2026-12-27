@@ -37,6 +37,8 @@ pub enum LinkBody {
         machine_id: String,
         person_key: PersonKey,
     },
+    /// Signed by a recovery code: this is the chain it is of.
+    Confirm {},
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -66,6 +68,12 @@ pub struct MachineState {
     pub machine: Machine,
     pub added_at: i64,
     pub removed_at: Option<i64>,
+    /// It signed a [`LinkBody::Confirm`].
+    pub confirmed: bool,
+}
+
+pub fn link_hash(link: &Signed) -> String {
+    hash(&[link.payload.as_bytes()])
 }
 
 /// A chain whose every signature was checked.
@@ -119,11 +127,12 @@ impl Chain {
         }
         unb64_32(&person_key.public)?;
         signed.check(LINK_DOMAIN, &machine.sign_key)?;
-        let genesis = hash(&[signed.payload.as_bytes()]);
+        let genesis = link_hash(signed);
         let state = |machine| MachineState {
             machine,
             added_at: link.at,
             removed_at: None,
+            confirmed: false,
         };
         Ok(Self {
             person: person.to_owned(),
@@ -166,6 +175,7 @@ impl Chain {
                     machine,
                     added_at: link.at,
                     removed_at: None,
+                    confirmed: false,
                 });
             }
             LinkBody::Remove {
@@ -187,8 +197,16 @@ impl Chain {
                 state.removed_at = Some(link.at);
                 self.keys.push(person_key);
             }
+            LinkBody::Confirm {} => {
+                let state = self
+                    .machines
+                    .iter_mut()
+                    .find(|m| m.machine.id == link.by && m.machine.kind == MachineKind::Recovery)
+                    .ok_or_else(|| ChatError::untrusted("only a recovery code confirms"))?;
+                state.confirmed = true;
+            }
         }
-        self.head = hash(&[signed.payload.as_bytes()]);
+        self.head = link_hash(signed);
         self.len += 1;
         Ok(())
     }
@@ -271,14 +289,14 @@ impl Chain {
     }
 }
 
-/// A new chain: its first link, the chain it makes, and the boxes of the first shared secret.
+/// A new chain: its links, what they make, and the boxes of the first shared secret.
 pub fn create(
     person: &str,
     keys: &MachineKeys,
     name: &str,
     recovery: &MachineKeys,
     at: i64,
-) -> Res<(Signed, Chain, SealKeys, Vec<PersonBox>)> {
+) -> Res<(Vec<Signed>, Chain, SealKeys, Vec<PersonBox>)> {
     let secret = SealKeys::generate();
     let link = Link {
         v: PROTOCOL,
@@ -297,10 +315,12 @@ pub fn create(
         },
     };
     let signed = Signed::make(keys, LINK_DOMAIN, &link)?;
-    let chain = Chain::read(person, std::slice::from_ref(&signed))?;
+    let mut chain = Chain::read(person, std::slice::from_ref(&signed))?;
+    let confirm = chain.link(recovery, at, LinkBody::Confirm {})?;
+    chain.push(&confirm)?;
     let boxes = chain
         .actives()
         .map(|machine| chain.box_for(1, &secret, machine))
         .collect::<Res<Vec<_>>>()?;
-    Ok((signed, chain, secret, boxes))
+    Ok((vec![signed, confirm], chain, secret, boxes))
 }

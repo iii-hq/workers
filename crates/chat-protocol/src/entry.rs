@@ -118,9 +118,11 @@ pub enum Body {
         nonce: String,
         data: String,
     },
-    /// Takes back a message of the same person: the server erases its content and these files.
+    /// Takes back a message of the same person: the server erases its content, that of its edits, and these files.
     Delete {
         target: String,
+        #[serde(default)]
+        edits: Vec<String>,
         #[serde(default)]
         files: Vec<String>,
     },
