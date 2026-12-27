@@ -127,7 +127,7 @@ export function QueuedStrip({
 
   return (
     <section
-      className="chat-queue flex flex-col gap-2 font-inter"
+      className="flex flex-col gap-2 font-inter"
       aria-label="queued messages"
     >
       <span className="sr-only" aria-live="polite">
