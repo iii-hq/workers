@@ -92,6 +92,8 @@ fn told(db: &Db) -> Option<String> {
 async fn a_request_opens_one_card_that_no_other_client_can_answer() {
     let (deps, db, server) = with_shell().await;
     let entry = asks(&deps, "q", json!({"timeout_min": 5})).await.unwrap();
+    // Its answer is a value that no message carries, so it takes no files.
+    assert!(!get(&deps, "s", "q").await.unwrap().takes_files);
     let id = request_id(&entry);
     assert!(id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()));
     let due = entry.asked_at + 5 * 60_000;

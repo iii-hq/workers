@@ -500,10 +500,8 @@ pub(crate) async fn handle_ask(
         ));
     }
     // Boxed, as in `send_and_settle`: an ask's delivery wraps this future in four more.
-    boxed(|| {
-        handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, true, written_at)
-    })
-    .await
+    boxed(|| handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, true, written_at))
+        .await
 }
 
 /// Trusted in-process entry from the invocation chokepoint. Lock ownership is

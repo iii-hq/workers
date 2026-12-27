@@ -7,6 +7,7 @@ mod agent_identity;
 mod agent_preloaded_functions;
 mod agent_preloaded_skills;
 mod agent_shared_prompt_prefix;
+mod ask_answer_files;
 mod ask_bypasses_approval_hook;
 mod ask_ends_turn;
 mod ask_keep_working;
@@ -88,6 +89,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         agent_preloaded_functions::scenario(),
         agent_preloaded_skills::scenario(),
         agent_shared_prompt_prefix::scenario(),
+        ask_answer_files::scenario(),
         ask_bypasses_approval_hook::scenario(),
         ask_ends_turn::scenario(),
         ask_keep_working::scenario(),
