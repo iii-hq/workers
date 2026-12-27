@@ -448,6 +448,14 @@ A child agent that should only read takes allow `mcp::linear::*` with deny globs
 
 By default an agent reaches every function through the harness's one `agent_call` tool, so a server's functions cost no tool tokens however many there are: every Linear tool included. Do not combine `expose: native` with allow `*`: every allowed function, each MCP tool of each server among them, then goes to the model as a tool with its schema.
 
+## Tests on an engine
+
+`tests/engine.rs` runs a call that waits for a person across a real engine. It connects to the engine `III_ENGINE_WS_URL` names and is skipped without one; `III_E2E_REQUIRE=1` makes it fail instead. Give it an engine of its own: it registers stand-ins for `secrets` and `harness`, and refuses one that runs them.
+
+```bash
+cd mcp-client && III_ENGINE_WS_URL=ws://127.0.0.1:<port> III_E2E_REQUIRE=1 cargo test --all-features --test engine
+```
+
 ## Live tests
 
 `tests/live_linear.rs` runs against Linear's real MCP server. The tests are `#[ignore]` and read four variables from the environment:

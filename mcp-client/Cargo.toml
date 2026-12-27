@@ -55,6 +55,8 @@ clap = { version = "4", features = ["derive", "env"] }
 libc = "0.2"
 
 [dev-dependencies]
+# `futures`: a test's call carries baggage across its awaits.
+opentelemetry = { version = "0.32", default-features = false, features = ["futures"] }
 wiremock = "0.6"
 tempfile = "3"
 # `start_paused` for the timing tests.
