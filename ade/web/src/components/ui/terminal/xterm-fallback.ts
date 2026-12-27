@@ -18,6 +18,8 @@ export interface XtermFallbackOptions {
   onResize: (cols: number, rows: number) => void
   /** The viewport moved from the user's own scrolling. */
   onScroll: () => void
+  /** A key the page keeps for itself: it goes there, not into the program. */
+  isPageShortcut: (event: KeyboardEvent) => boolean
   /** Whether this text is a link the terminal may open (http/https only). */
   canOpenLink: (text: string) => boolean
   /** Open the link; called only on a click of a link `canOpenLink` passed. */
@@ -72,7 +74,16 @@ export function createXtermFallback(
   host: HTMLElement,
   options: XtermFallbackOptions,
 ): TerminalBackend {
+  // One rule for a bare address and for an OSC 8 link, whose text can say
+  // anything: the main button only (xterm reports every one), and only what may
+  // open. Without a handler of ours xterm asks with the browser's own dialog.
+  const activate = (event: MouseEvent, uri: string) => {
+    if (event.button === 0 && options.canOpenLink(uri)) options.openLink(uri)
+  }
   const terminal = new Terminal({
+    cursorBlink: true,
+    lineHeight: 1.2,
+    linkHandler: { activate },
     fontFamily: options.font?.family,
     fontSize: options.font?.size,
     theme: xtermTheme(options.theme),
@@ -80,12 +91,9 @@ export function createXtermFallback(
   })
   const fit = new FitAddon()
   terminal.loadAddon(fit)
-  // WebLinksAddon matches only http(s); the gate is checked again so the rule
-  // lives in one place, and it fires on a click, never on output or hover.
-  terminal.loadAddon(
-    new WebLinksAddon((_event, uri) => {
-      if (options.canOpenLink(uri)) options.openLink(uri)
-    }),
+  terminal.loadAddon(new WebLinksAddon(activate))
+  terminal.attachCustomKeyEventHandler(
+    (event) => !options.isPageShortcut(event),
   )
   terminal.open(host)
 

@@ -1,5 +1,6 @@
 import {
   components,
+  type PageShortcut,
   type SharedTerminalHandle,
   type SharedTerminalProps,
 } from '@iii-dev/console-ui'
@@ -33,6 +34,13 @@ export function sharedTerminalComponent(): SharedTerminalComponent | null {
   return SharedTerminal ?? null
 }
 
+/** Hides the terminal from inside it: ⌘J like VS Code, and Ctrl+`. */
+export const TOGGLE_TERMINAL_SHORTCUT: PageShortcut = {
+  mac: ['Mod+J', 'Ctrl+`'],
+  other: ['Ctrl+`'],
+}
+const PAGE_SHORTCUTS = [TOGGLE_TERMINAL_SHORTCUT]
+
 interface SharedViewOptions {
   Shared: SharedTerminalComponent
   container: HTMLDivElement
@@ -43,7 +51,7 @@ interface SharedViewOptions {
   /** The terminal takes output from now on; it keeps it until it can draw. */
   onReady: (view: TerminalView) => void
   /** It could not be drawn at all, neither on its engine nor on its fallback. */
-  onFailed: (error: unknown) => void
+  onFailed: () => void
 }
 
 /**
@@ -58,7 +66,9 @@ export function createSharedView(options: SharedViewOptions): {
   options.container.appendChild(element)
   const root = createRoot(element, {
     onUncaughtError: (error) => {
-      if (!disposed) options.onFailed(error)
+      if (disposed) return
+      console.error('[shell-ui] the shared terminal could not be drawn', error)
+      options.onFailed()
     },
   })
   let handle: SharedTerminalHandle | null = null
@@ -73,9 +83,13 @@ export function createSharedView(options: SharedViewOptions): {
       write: (data) => {
         const following = next.isAtBottom()
         next.write(data)
-        if (following) next.scrollToBottom()
+        // Only when the output left it behind: scrolling redraws every row.
+        if (following && !next.isAtBottom()) next.scrollToBottom()
       },
-      reset: () => next.reset(),
+      reset: () => {
+        next.reset()
+        options.onAtBottom(true)
+      },
       focus: () => next.focus(),
       scrollToBottom: () => next.scrollToBottom(),
       setFontSize: render,
@@ -92,6 +106,7 @@ export function createSharedView(options: SharedViewOptions): {
           ref: attach,
           fontSize,
           onResize: options.onResize,
+          pageShortcuts: PAGE_SHORTCUTS,
         }),
       ),
     )

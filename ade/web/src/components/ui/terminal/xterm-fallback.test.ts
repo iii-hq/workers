@@ -26,6 +26,7 @@ const options = () =>
     onBinary: vi.fn(),
     onResize: vi.fn(),
     onScroll: vi.fn(),
+    isPageShortcut: vi.fn(() => false),
     canOpenLink: vi.fn(() => false),
     openLink: vi.fn(),
   }) satisfies XtermFallbackOptions
@@ -90,14 +91,22 @@ describe('createXtermFallback', () => {
     backend.dispose()
   })
 
-  it('scrolls to the bottom and reports being there', () => {
-    const opts = options()
+  it('leaves the page its own keys and gives the program every other', () => {
+    const opts = {
+      ...options(),
+      isPageShortcut: (event: KeyboardEvent) => event.key === 'j',
+    }
     const backend = createXtermFallback(host, opts)
-    expect(backend.isAtBottom()).toBe(true)
-    backend.scrollToBottom()
-    expect(backend.isAtBottom()).toBe(true)
-    backend.reset()
-    expect(backend.isAtBottom()).toBe(true)
+    const press = (key: string, keyCode: number) =>
+      host
+        .querySelector('textarea')
+        ?.dispatchEvent(
+          new KeyboardEvent('keydown', { key, keyCode, ctrlKey: true }),
+        )
+    press('j', 74)
+    expect(opts.onData).not.toHaveBeenCalled()
+    press('k', 75)
+    expect(opts.onData).toHaveBeenCalledExactlyOnceWith('\u000b')
     backend.dispose()
   })
 
@@ -105,8 +114,8 @@ describe('createXtermFallback', () => {
     const opts = options()
     const backend = createXtermFallback(host, opts)
     backend.dispose()
-    expect(() => {
-      backend.write('ignored')
-    }).not.toThrow()
+    backend.write('ignored')
+    backend.setGrid({ cols: 100, rows: 30 })
+    expect(opts.onResize).not.toHaveBeenCalled()
   })
 })

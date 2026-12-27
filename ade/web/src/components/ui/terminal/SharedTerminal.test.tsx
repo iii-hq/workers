@@ -239,6 +239,81 @@ describe('SharedTerminal', () => {
     expect(fallback.backend.write).toHaveBeenLastCalledWith('after')
   })
 
+  it('starts the fallback in an empty element, not below the canvas', async () => {
+    vi.mocked(GhosttyTerminalSurface.create).mockRestore()
+    // jsdom has no canvas either: the real engine stops there, its elements drawn.
+    fallback.create.mockImplementation((host) => {
+      expect(host.childElementCount).toBe(0)
+    })
+    mount()
+    await settle()
+    await settle()
+    expect(onError).toHaveBeenCalledOnce()
+    expect(fallback.create).toHaveBeenCalledOnce()
+  })
+
+  it('hands the fallback what the engine choked on', async () => {
+    const terminal = mount()
+    terminal.write('kept')
+    surfaces[0].write.mockImplementation(() => {
+      throw new WebAssembly.RuntimeError('unreachable')
+    })
+    await surfaces[0].ready()
+    await settle()
+    expect(surfaces[0].dispose).toHaveBeenCalledOnce()
+    expect(fallback.backend.write).toHaveBeenCalledExactlyOnceWith('kept')
+  })
+
+  it('throws when the engine breaks later, so that the page can replay', async () => {
+    const uncaught = vi.fn()
+    act(() => root.unmount())
+    root = createRoot(container, { onUncaughtError: uncaught })
+    const terminal = mount()
+    await surfaces[0].ready()
+    const trap = new WebAssembly.RuntimeError('unreachable')
+    surfaces[0].write.mockImplementation(() => {
+      throw trap
+    })
+    act(() => terminal.write('x'))
+    expect(uncaught.mock.calls[0]?.[0]).toBe(trap)
+  })
+
+  it('does not take the focus back from where the user has put it', async () => {
+    const composer = document.createElement('textarea')
+    document.body.append(composer)
+    const terminal = mount()
+    terminal.focus()
+    composer.focus()
+    await surfaces[0].ready()
+    expect(surfaces[0].focus).not.toHaveBeenCalled()
+    composer.remove()
+  })
+
+  it('shows what is typed, and does not move for an answer to a program', async () => {
+    mount()
+    await surfaces[0].ready()
+    surfaces[0].isAtBottom.mockReturnValue(false)
+    surfaces[0].options.onReply('\u001b[1;1R')
+    expect(surfaces[0].scrollToBottom).not.toHaveBeenCalled()
+    surfaces[0].options.onData('l')
+    expect(surfaces[0].scrollToBottom).toHaveBeenCalledOnce()
+  })
+
+  it("leaves the page's shortcuts to the page", () => {
+    act(() =>
+      root.render(
+        <SharedTerminal
+          pageShortcuts={[{ mac: ['Mod+J', 'Ctrl+`'], other: ['Ctrl+`'] }]}
+        />,
+      ),
+    )
+    const { beforeKey } = surfaces[0].options
+    const press = (key: string) =>
+      beforeKey(new KeyboardEvent('keydown', { key, ctrlKey: true }))
+    expect(press('`')).toBe(false)
+    expect(press('c')).toBe(true)
+  })
+
   it('throws for the error boundary when xterm does not start either', async () => {
     const uncaught = vi.fn()
     act(() => root.unmount())

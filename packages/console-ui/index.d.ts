@@ -2025,8 +2025,8 @@ export interface SharedTerminalHandle {
   /** Bytes for the PTY (typed input and the terminal's own query answers);
       returns the unsubscribe function. */
   onData(listener: (data: Uint8Array) => void): () => void
-  /** The viewport moved from the user's own scrolling; returns the
-      unsubscribe function. */
+  /** The viewport may have moved: the user scrolled, or `scrollToBottom` ran.
+      Returns the unsubscribe function. */
   onScroll(listener: () => void): () => void
 }
 export interface SharedTerminalProps {
@@ -2036,11 +2036,16 @@ export interface SharedTerminalProps {
   /** The engine did not start; the terminal falls back to xterm on its own, so
       this is a note, not a reason to hide it. */
   onError?: (error: unknown) => void
+  /** The page's own shortcuts that work from inside the terminal, such as the
+      one that hides it. The terminal leaves these keys to the page; every
+      other key goes to the program. */
+  pageShortcuts?: readonly PageShortcut[]
   fontSize?: number
   className?: string
 }
 /** The console's full terminal on the Ghostty engine, with an xterm fallback:
-    a real PTY terminal driven through its ref handle. It carries the engine, so
+    a real PTY terminal driven through its ref handle. Where neither can start
+    it throws while rendering, for an error boundary. It carries the engine, so
     it is published lazily — reach it through `components.SharedTerminal`
     (undefined on an older console) rather than a static named import. */
 export declare const SharedTerminal: React.ComponentType<SharedTerminalProps>

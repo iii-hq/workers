@@ -684,14 +684,6 @@ describe("GhosttyTerminalSurface visibility", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(readText).not.toHaveBeenCalled();
     expect(harness.onData).not.toHaveBeenCalledWith("clipboard text");
-    key(surface, "v", "KeyV", { metaKey: true });
-    await vi.advanceTimersByTimeAsync(0);
-    key(surface, "V", "KeyV", { metaKey: true, shiftKey: true });
-    await vi.advanceTimersByTimeAsync(0);
-    key(surface, "\u25ca", "KeyV", { metaKey: true, altKey: true, shiftKey: true });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(readText).toHaveBeenCalledTimes(3);
-    expect(harness.onData.mock.calls.filter(([data]) => data === "clipboard text")).toHaveLength(3);
   });
 
   it("leaves Ctrl+Alt+V on Windows and Ctrl+V on Linux to the terminal program", async () => {

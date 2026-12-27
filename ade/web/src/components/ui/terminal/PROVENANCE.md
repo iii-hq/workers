@@ -33,7 +33,9 @@ here. What differs:
 - `surface.ts` doesn't read the clipboard on the paste shortcut.
 - `surface.ts` has an `onScroll` option, called when the viewport moves by its own
   scrolling, so that a page can show "jump to latest" without polling.
-- ES2023's `toReversed` and ES2024's `Promise.withResolvers` are written out.
+- `surface.ts` starts a terminal that has no size yet at 80 by 24.
+- ES2023's `toReversed` is written out, and ES2024's `Promise.withResolvers` in the
+  tests. T3's tests that need its app or a real browser are skipped or marked `todo`.
 
 ## The font
 

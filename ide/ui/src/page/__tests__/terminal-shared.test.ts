@@ -1,8 +1,9 @@
 import type { Host } from '@iii-dev/console-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+const font = vi.hoisted(() => ({ size: 13 }))
 vi.mock('@iii-workers/terminal-font', () => ({
-  useTerminalFontSize: () => [13, () => undefined],
+  useTerminalFontSize: () => [font.size, () => undefined],
 }))
 
 /* This console publishes the shared terminal, so the pane draws with it and
@@ -79,9 +80,10 @@ let useTerminalSession: typeof import('../terminal-session').useTerminalSession
 let createTerminalOutputRouter: typeof import('../terminal-output-router').createTerminalOutputRouter
 let createTerminalConnectionCoordinator: typeof import('../terminal-session-state').createTerminalConnectionCoordinator
 
+const paneSize = { width: 800, height: 400 }
 const container = {
   appendChild: () => undefined,
-  getBoundingClientRect: () => ({ width: 800, height: 400 }),
+  getBoundingClientRect: () => paneSize,
 } as never
 
 beforeEach(async () => {
@@ -90,6 +92,8 @@ beforeEach(async () => {
   roots.rendered = []
   roots.unmounts = 0
   roots.fail = null
+  font.size = 13
+  paneSize.width = 800
   vi.doMock('react', async (original) => {
     const { hooks } = await import('./bare-hooks')
     return {
@@ -156,7 +160,7 @@ function mountPane() {
   } as unknown as Host
   const coordinator = createTerminalConnectionCoordinator(() => 'request-1')
   coordinator.closing = true
-  const pane = mount(useTerminalSession, {
+  const props = {
     paneId: 'pane-1',
     root: '/repo',
     visible: true,
@@ -164,10 +168,66 @@ function mountPane() {
     leaseStore: null,
     storageKey: 'shared',
     connectionCoordinator: coordinator,
+  }
+  const pane = mount(useTerminalSession, props)
+  pane.result.setContainer(container)
+  return { pane, props, importModule }
+}
+
+/** A pane whose shell runs: `emit` is output the worker sends. */
+async function mountShell() {
+  const calls: string[] = []
+  let output: (event: unknown) => void = () => undefined
+  const connection = {
+    session_id: 'session-1',
+    access_key: 'access-1',
+    reconnect_token: 'reconnect-1',
+    cwd: '/repo',
+  }
+  const host = {
+    iii: {
+      browserId: 'console-test',
+      on: (_id: string, handler: (event: unknown) => void) => {
+        output = handler
+        return () => undefined
+      },
+      addConnectionStateListener: () => () => undefined,
+      call: async (id: string) => {
+        calls.push(id)
+        if (id !== 'shell::pty::attach') return connection
+        const frames = [{ sequence: 1, data: btoa('replayed') }]
+        return { ...connection, status: 'attached', frames, truncated: false, next_sequence: 2 }
+      },
+    },
+    // The pane's own xterm, still loading.
+    importModule: () => new Promise(() => undefined),
+  } as unknown as Host
+  const pane = mount(useTerminalSession, {
+    paneId: 'pane-1',
+    root: '/repo',
+    visible: true,
+    router: createTerminalOutputRouter(host),
+    leaseStore: null,
+    storageKey: 'shared-shell',
+    connectionCoordinator: createTerminalConnectionCoordinator(() => 'request-1'),
   })
   pane.result.setContainer(container)
-  return { pane, importModule }
+  await vi.advanceTimersByTimeAsync(0)
+  const emit = (sequence: number, text: string) =>
+    output({
+      session_id: 'session-1',
+      sequence,
+      data: btoa(text),
+      eof: false,
+      exit_code: null,
+      signal: null,
+      error: null,
+    })
+  return { pane, calls, emit }
 }
+
+const written = (handle: SharedHandle) =>
+  handle.write.mock.calls.map(([data]) => new TextDecoder().decode(data as Uint8Array))
 
 describe('a console that publishes the shared terminal', () => {
   it('draws with it and loads no xterm', () => {
@@ -184,13 +244,40 @@ describe('a console that publishes the shared terminal', () => {
     expect(typeof props.ref).toBe('function')
   })
 
-  it('follows the bottom on output once its handle arrives', () => {
-    mountPane()
+  it('draws what the shell sent before it was ready, and follows from the bottom only', async () => {
+    const { emit } = await mountShell()
     const handle = fakeHandle(true)
+    emit(1, 'early')
     capturedRef()(handle)
-    // Ready: it subscribes to the terminal's own input and scrolling.
-    expect(handle.onData).toHaveBeenCalledOnce()
-    expect(handle.onScroll).toHaveBeenCalledOnce()
+    expect(written(handle)).toEqual(['early'])
+    expect(handle.scrollToBottom).not.toHaveBeenCalled()
+
+    // The output left the viewport behind.
+    handle.isAtBottom.mockReturnValueOnce(true).mockReturnValueOnce(false)
+    emit(2, 'more')
+    expect(handle.scrollToBottom).toHaveBeenCalledOnce()
+
+    // The user has scrolled up: it stays there.
+    handle.isAtBottom.mockReturnValue(false)
+    emit(3, 'and more')
+    expect(handle.scrollToBottom).toHaveBeenCalledOnce()
+    expect(written(handle)).toEqual(['early', 'more', 'and more'])
+  })
+
+  it('tells the shell its size, but not that of a sliver', async () => {
+    const { calls } = await mountShell()
+    const element = roots.rendered[0] as {
+      props: { children: { props: { onResize: (cols: number, rows: number) => void } } }
+    }
+    const { onResize } = element.props.children.props
+    paneSize.width = 12
+    onResize(2, 20)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(calls).not.toContain('shell::pty::resize')
+    paneSize.width = 800
+    onResize(90, 20)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(calls).toContain('shell::pty::resize')
   })
 
   it('reports scrolling up through the pane state', () => {
@@ -204,15 +291,25 @@ describe('a console that publishes the shared terminal', () => {
   })
 
   it('changes the type without mounting another terminal', () => {
-    mountPane()
-    const handle = fakeHandle(true)
-    capturedRef()(handle)
-    // The size it was mounted with may be old by the time it is ready.
+    const { pane, props } = mountPane()
+    capturedRef()(fakeHandle(true))
+    font.size = 16
+    pane.rerender(props)
     const element = roots.rendered.at(-1) as {
       props: { children: { props: { fontSize: number } } }
     }
-    expect(element.props.children.props.fontSize).toBe(13)
+    expect(element.props.children.props.fontSize).toBe(16)
     expect(roots.unmounts).toBe(0)
+  })
+
+  it('has the shell replayed when the shared terminal breaks with output on it', async () => {
+    const { calls, emit } = await mountShell()
+    capturedRef()(fakeHandle(true))
+    emit(1, 'on screen')
+    expect(calls).not.toContain('shell::pty::attach')
+    roots.fail?.(new Error('unreachable'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls).toContain('shell::pty::attach')
   })
 
   it('draws with its own xterm once the shared terminal cannot be drawn', async () => {

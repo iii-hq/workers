@@ -6,7 +6,10 @@ import {
   useRef,
   useState,
 } from 'react'
+import { bindingMatchesEvent, shortcutPlatform } from '@/lib/keybindings/bindings'
+import { resolveBindings } from '@/lib/keybindings/registry'
 import { cn } from '@/lib/utils'
+import type { PageShortcut } from '@/types/injectable-ui'
 import type { TerminalBackend } from './backend'
 import { isTerminalUrl } from './src/links'
 import type { GhosttyAssetLoader } from './src/runtime'
@@ -89,9 +92,9 @@ export interface SharedTerminalHandle {
    */
   onData(listener: (data: Uint8Array) => void): () => void
   /**
-   * The viewport moved from the user's own scrolling (wheel, touch, keyboard,
-   * scrollbar). The listener reads `isAtBottom()`; nothing is polled. Returns
-   * the unsubscribe function.
+   * The viewport may have moved: the user scrolled, or `scrollToBottom` ran.
+   * The listener reads `isAtBottom()`; nothing is polled. Returns the
+   * unsubscribe function.
    */
   onScroll(listener: () => void): () => void
 }
@@ -104,6 +107,12 @@ interface SharedTerminalProps {
       the caller. The terminal falls back to xterm on its own, so this is not a
       reason to hide it. */
   onError?: (error: unknown) => void
+  /**
+   * The page's own shortcuts that work from inside the terminal, such as the one
+   * that hides it. The terminal leaves these keys to the page; every other key
+   * goes to the program.
+   */
+  pageShortcuts?: readonly PageShortcut[]
   fontSize?: number
   /** Layout, or another background and text colour: the terminal paints with
       this element's own. */
@@ -139,6 +148,7 @@ export function SharedTerminal({
   ref,
   onResize,
   onError,
+  pageShortcuts,
   fontSize,
   className,
 }: SharedTerminalProps) {
@@ -154,14 +164,21 @@ export function SharedTerminal({
   const pendingRef = useRef({
     output: [] as string[],
     grid: null as { cols: number; rows: number } | null,
-    focus: false,
+    // Where the focus was when it was asked for; undefined for not asked.
+    focusFrom: undefined as Element | null | undefined,
   })
+  const giveUpRef = useRef<((error: unknown) => void) | null>(null)
   // A character can be split over two writes.
   const decoderRef = useRef<TextDecoder | null>(null)
 
-  const latestRef = useRef({ onResize, onError, fontSize })
+  const latestRef = useRef({
+    onResize,
+    onError,
+    pageShortcuts,
+    fontSize,
+  })
   useEffect(() => {
-    latestRef.current = { onResize, onError, fontSize }
+    latestRef.current = { onResize, onError, pageShortcuts, fontSize }
   })
 
   useImperativeHandle(
@@ -174,8 +191,16 @@ export function SharedTerminal({
           typeof data === 'string'
             ? data
             : decoderRef.current.decode(data, { stream: true })
-        if (backendRef.current) backendRef.current.write(text)
-        else pendingRef.current.output.push(text)
+        const backend = backendRef.current
+        if (!backend) {
+          pendingRef.current.output.push(text)
+          return
+        }
+        try {
+          backend.write(text)
+        } catch (error) {
+          giveUpRef.current?.(error)
+        }
       },
       resize(cols, rows) {
         pendingRef.current.grid = { cols, rows }
@@ -183,7 +208,7 @@ export function SharedTerminal({
       },
       focus() {
         if (backendRef.current) backendRef.current.focus()
-        else pendingRef.current.focus = true
+        else pendingRef.current.focusFrom = document.activeElement
       },
       reset() {
         // No backend yet: nothing is on screen, so drop what was kept for it.
@@ -243,14 +268,25 @@ export function SharedTerminal({
     }
     teardownRef.current = teardown
 
-    // Hand a backend the output, size and focus kept before it existed.
+    // Hand a backend the output, size and focus kept before it existed. What
+    // was kept stays until all of it is drawn: the fallback may need it.
     const adopt = (next: TerminalBackend) => {
-      backendRef.current = next
       const pending = pendingRef.current
       next.setGrid(pending.grid)
-      for (const text of pending.output.splice(0)) next.write(text)
-      if (pending.focus) next.focus()
-      pending.focus = false
+      for (const text of pending.output) next.write(text)
+      pending.output = []
+      backendRef.current = next
+      // Starting can take seconds: a focus the user has put elsewhere since
+      // (the chat's composer) stays there.
+      const { activeElement, body } = document
+      if (
+        pending.focusFrom !== undefined &&
+        (!activeElement ||
+          activeElement === body ||
+          activeElement === pending.focusFrom)
+      )
+        next.focus()
+      pending.focusFrom = undefined
       setBackend(next)
     }
 
@@ -260,6 +296,24 @@ export function SharedTerminal({
       disposedRef.current = true
       pendingRef.current.output = []
       setFailure({ error })
+    }
+    giveUpRef.current = giveUp
+
+    // Typing or pasting shows what was typed, as in xterm. The terminal's own
+    // answers to a program (`onReply`) move nothing.
+    const sendInput = (data: string) => {
+      const backend = backendRef.current
+      if (backend && !backend.isAtBottom()) backend.scrollToBottom()
+      sendText(data)
+    }
+    const isPageShortcut = (event: KeyboardEvent) => {
+      const platform = shortcutPlatform()
+      return (latestRef.current.pageShortcuts ?? []).some((shortcut) =>
+        (typeof shortcut === 'string'
+          ? [shortcut]
+          : resolveBindings(shortcut, platform)
+        ).some((binding) => bindingMatchesEvent(binding, event, platform)),
+      )
     }
 
     const openLink = (text: string) => {
@@ -274,7 +328,7 @@ export function SharedTerminal({
         family: getComputedStyle(mount).fontFamily,
         size: latestRef.current.fontSize,
       },
-      onData: sendText,
+      onData: sendInput,
       onReply: sendText,
       onBinary: sendBinary,
       onResize: (cols, rows) => {
@@ -282,22 +336,29 @@ export function SharedTerminal({
       },
       onScroll: fireScroll,
       onSelectionChange: () => {},
-      beforeKey: () => true,
+      beforeKey: (event) => !isPageShortcut(event),
       // The surface calls `onLinkActivate` only when a click or tap ends on the
       // link it began on; hovering and output never do. Both are checked, so
       // that a link that may not open does not look like one either.
       canActivateLink: (text) => openableLink(text) !== null,
       onLinkActivate: (text) => openLink(text),
-    }).then(
-      (created) => {
+    })
+      .then((created) => {
         if (ended) {
           created.dispose()
           return
         }
-        adopt(ghosttyBackend(created))
-      },
-      (error: unknown) => {
+        try {
+          adopt(ghosttyBackend(created))
+        } catch (error) {
+          created.dispose()
+          throw error
+        }
+      })
+      .catch((error: unknown) => {
         if (ended) return
+        // The engine's canvas fills the element; xterm would open below it.
+        host.replaceChildren()
         latestRef.current.onError?.(error)
         // A separate chunk, so xterm never rides along when the engine works.
         void import('./xterm-fallback').then(({ createXtermFallback }) => {
@@ -305,6 +366,7 @@ export function SharedTerminal({
           let fallback: TerminalBackend
           try {
             fallback = createXtermFallback(host, {
+              isPageShortcut,
               theme: readTerminalTheme(mount),
               font: {
                 family: getComputedStyle(mount).fontFamily,
@@ -325,8 +387,7 @@ export function SharedTerminal({
           }
           adopt(fallback)
         }, giveUp)
-      },
-    )
+      })
     return teardown
   }, [])
 
@@ -358,6 +419,7 @@ export function SharedTerminal({
   return (
     <div
       ref={mountRef}
+      data-terminal=""
       style={SCROLLBAR}
       className={cn(
         // The page's own background and text, so the terminal follows the app

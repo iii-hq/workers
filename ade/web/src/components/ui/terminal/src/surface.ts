@@ -931,12 +931,12 @@ export class GhosttyTerminalSurface {
         fontSize,
       );
       const metrics = measureGhosttyCell(context, fontSize, fontFamily);
-      const grid = terminalGridSize(
-        mount.clientWidth,
-        mount.clientHeight,
-        metrics,
-        CONTENT_PADDING,
-      );
+      // iii addition: a terminal that starts hidden (a tab behind another) takes its output at the
+      // usual 80 by 24 until it is measured, not in a single cell.
+      const grid =
+        mount.clientWidth > 0 && mount.clientHeight > 0
+          ? terminalGridSize(mount.clientWidth, mount.clientHeight, metrics, CONTENT_PADDING)
+          : { cols: 80, rows: 24 };
       const core = await GhosttyTerminalCore.create(
         grid.cols,
         grid.rows,

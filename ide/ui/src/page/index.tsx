@@ -159,6 +159,7 @@ import { createTerminalWorkspace, normalizeTerminalWorkspace, reduceTerminalWork
 import type { TerminalOutputRouter } from './terminal-output-router'
 import type { TerminalConnectionCoordinator } from './terminal-session-state'
 import { queueTerminalStartupCommand } from './terminal-startup'
+import { TOGGLE_TERMINAL_SHORTCUT } from './terminal-view'
 import { TerminalPanel } from './TerminalPanel'
 import { TimelineTab } from './TimelineTab'
 import { TurnReviewBridge } from './TurnReviewBridge'
@@ -2197,7 +2198,7 @@ export function ShellExplorerPage({
           keywords: ['pty', 'console', 'command line'],
           // ⌘J like VS Code (Ctrl+` too). Fires from the editor and from the
           // terminal itself, so one key opens it and hides it again.
-          shortcut: { mac: ['Mod+J', 'Ctrl+`'], other: ['Ctrl+`'] },
+          shortcut: TOGGLE_TERMINAL_SHORTCUT,
           firesWhileTyping: true,
           run: () => verbsRef.current.toggleTerminal(),
         },

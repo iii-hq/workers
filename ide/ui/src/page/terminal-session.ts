@@ -543,7 +543,10 @@ export function useTerminalSession(
         container,
         fontSize: fontSizeRef.current,
         onInput: sendInput,
-        onResize: sendResize,
+        onResize: (cols, rows) => {
+          // Not from a sliver: see `fitTerminal` below.
+          if (terminalPaneMeasurable(container)) sendResize(cols, rows)
+        },
         onAtBottom: setAtBottom,
         onReady: (view) => {
           viewRef.current = view
