@@ -33,6 +33,7 @@ export function MergeButton({
   provider,
   also,
   queues,
+  message,
   why,
   busy,
   sending,
@@ -44,6 +45,8 @@ export function MergeButton({
   name: string
   /** What it does besides, such as deleting the branch. */
   also?: string
+  /** What it writes: another one has to be asked for anew. */
+  message?: string
   /** Why it can't be done now. */
   why?: string | null
   /** Something is on its way; `sending`: this button's own. */
@@ -54,7 +57,7 @@ export function MergeButton({
   onConfirm: () => void
 }) {
   const second = useSecondClick(
-    [name, commit, base, method, does, also, queues].join(' '),
+    [name, commit, base, method, does, also, queues, message].join(' '),
   )
   const isArmed = !why && second.isArmed(does)
   const full =

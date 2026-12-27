@@ -5,7 +5,8 @@
 ### Added
 
 - **What a merge starts with, for all projects and for one.** The Chat setting
-  `repositories {merge_method: "merge" | "squash" | "rebase" | null}`
+  `repositories {remove_agent_credits: true | false, merge_method: "merge" |
+  "squash" | "rebase" | null}`
   (`harness::chat-settings::get|set`) and the same object on a project
   (`harness::projects::create|update`), where a field that is missing follows
   the Chat setting. The harness only keeps them: the console merges.

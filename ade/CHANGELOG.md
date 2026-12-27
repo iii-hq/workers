@@ -54,6 +54,9 @@
 - **A default merge method** in Settings, under "Repositories": merge, squash, rebase, or the one you
   selected last on this device. A project can have its own, in its dialog; the row names the projects
   that differ. A method the repository doesn't allow is never offered.
+- **Agent credits are removed when merging.** "Co-authored-by: Claude" and "Generated with …" no longer
+  end up in merge and squash messages; people stay as co-authors. The page of a pull request shows the
+  message before you merge. On by default, in Settings under "Repositories", or per project.
 - **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
   side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
   hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
