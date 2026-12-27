@@ -57,9 +57,10 @@ app; `env`, `theme`, `windowClass`, `calls` and `observers` go to the running on
   `eval` and every function constructor, `importScripts` the bundle, then removes what a VM lacks (`fetch`,
   `XMLHttpRequest`, `WebSocket`, `URL`, `TextEncoder`, `atob`, `Intl`, …). A ping that goes unanswered for 4 s
   stops it (the watchdog), unless the tab is hidden.
-- **The host** (`WebHost`, `src/host/host.ts`) waits for `ready`, sends `init` (`HOST_CATALOG`, catalogue 7, its
+- **The host** (`WebHost`, `src/host/host.ts`) waits for `ready`, sends `init` (`HOST_CATALOG`, catalogue 8, its
   features, `host: "web 0.1.0"`, the env) and mounts the first page. A bundle that declares a newer catalogue fails
-  to load with "Needs a newer iii app", as on an older iii app. Of catalogues 5 and 6 it draws HtmlView, an Image's
+  to load with "Needs a newer iii app", as on an older iii app. Of catalogues 5 and 6 it draws HtmlView, Timeline,
+  HeatGrid, Sentence, a Meter's `tones` and `selected`, a Chart's `tones` and `zeros`, an Image's
   `file`, `aspect` and `anchor`, a Text's `size`, a Scroll's `snap` and `at`, a Button's `keys` and a held button
   (`onHold`), and nothing else: another of their types is a box with its name ("Slider: only in the iii app"), and
   what else they added to an older type (a ListRow's `time`, an Image's `region`) is logged once and not drawn. Look
@@ -106,6 +107,13 @@ in its box (`test/sealed.test.ts`, which runs where there is a Chrome). It is le
 opens a bare connection to where such a navigation would go before it refuses it, as `<link rel="preconnect">` does,
 with nothing in it but the host's name, and a page has no means to stop that. It was measured in Chromium alone. Show
 here only pages you wrote.
+
+### What is made of parts (catalogue 8)
+
+All of it is drawn: Ring, Road, Tiles, Spine, and what Blocks, Meter, Timeline, Chart, HeatGrid, Sentence, Lanes and
+Pin got. Where each thing stands is worked out with `@iii-dev/native-ui/parts`, the arithmetic of `vectors/parts.json`,
+so a page looks here as in the iii app. What is simpler here: the order a screen reader walks a Tiles in follows the
+layout only in a browser that has `reading-flow`.
 
 Three pieces are exported on their own, for a page that shows code or Markdown the way the host does (the docs
 site renders its pages with them on the server):

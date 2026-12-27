@@ -23,9 +23,9 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { Json } from '../host/catalog'
+import { type Json, propByName, typeTag } from '../host/catalog'
 import type { WebHost } from '../host/host'
-import type { JsonObjectItem } from '../host/tree'
+import type { HostNode, JsonObjectItem } from '../host/tree'
 import { itemPath } from '../host/tree'
 import {
   common,
@@ -46,6 +46,7 @@ import {
 } from './core'
 import { RefreshRow, usePullToRefresh } from './layout'
 import { Children, type NodeComponent, type NodeProps, NodeView } from './node'
+import { hueOf, PartBlockBox, toneOf } from './parts'
 
 // ── List ─────────────────────────────────────────────────────────────────────
 
@@ -479,6 +480,15 @@ export function arrangeLanes(width: number, laneWidth: number, count: number): L
     : { kind: 'columns', width: lane, scrolls: true }
 }
 
+/** The same beside folded lanes: the columns that aren't have `width` for them, two at least (the only one, of one). */
+function arrangeBeside(width: number, laneWidth: number, open: number): LanesArrangement {
+  const lane = Math.max(MIN_LANE, laneWidth)
+  if (width < Math.min(2, open) * lane) return { kind: 'pager' }
+  return open * lane <= width
+    ? { kind: 'columns', width: open ? width / open : width, scrolls: false }
+    : { kind: 'columns', width: lane, scrolls: true }
+}
+
 function useWidth(el: HTMLElement | null): number {
   const [width, setWidth] = useState(0)
   useLayoutEffect(() => {
@@ -492,14 +502,95 @@ function useWidth(el: HTMLElement | null): number {
   return width
 }
 
-function LaneTitle({ title, count }: { title: string; count: string | null }): ReactNode {
+interface LaneMark {
+  state?: string
+  hue?: string
+  icon?: string
+  tone?: string
+}
+
+/** What stands before a lane's title (catalogue 8): an icon, or a block in a state. */
+function LaneSign({ mark }: { mark: LaneMark | null }): ReactNode {
+  if (mark?.icon)
+    return (
+      <span className="nui-lane-mark" aria-hidden="true">
+        <Icon name={mark.icon} size={16} color={toneOf(mark.tone) ?? 'var(--nui-muted)'} />
+      </span>
+    )
+  if (!mark?.state && !mark?.hue) return null
+  return (
+    <span className="nui-lane-mark nui-lane-block" aria-hidden="true">
+      <PartBlockBox block={{ state: mark.state ?? 'todo' }} box={[0, 0, 12, 12]} corner={3} color={hueOf(mark.hue)} />
+    </span>
+  )
+}
+
+function LaneTitle({
+  title,
+  count,
+  mark = null,
+}: {
+  title: string
+  count: string | null
+  mark?: LaneMark | null
+}): ReactNode {
   return (
     <>
+      <LaneSign mark={mark} />
       <span className="nui-t-smallStrong nui-lane-title nui-one-line">{title}</span>
       {count ? <span className="nui-t-small nui-lane-count">{count}</span> : null}
     </>
   )
 }
+
+/** A folded lane: a strip with its count, its mark and its title written down it; a tap asks the script to unfold it. */
+function LaneStrip({
+  title,
+  count,
+  mark,
+  onPick,
+}: {
+  title: string
+  count: string | null
+  mark: LaneMark | null
+  onPick: () => void
+}): ReactNode {
+  return (
+    <button
+      type="button"
+      className="nui-lane-folded"
+      aria-label={count ? `${title}, ${count}` : title}
+      onClick={(e) => {
+        e.stopPropagation()
+        onPick()
+      }}
+    >
+      <span className="nui-lane-strip">
+        {count ? <span className="nui-t-small nui-lane-count">{count}</span> : null}
+        <LaneSign mark={mark} />
+        <span className="nui-t-smallStrong nui-lane-down">{title}</span>
+      </span>
+    </button>
+  )
+}
+
+/** The first List under `id`, in the tree's order, that takes what is dragged now. */
+function takerOf(host: WebHost, id: number): HostNode | null {
+  const node = host.tree.nodes.get(id)
+  if (!node || !dragging || dragging.host !== host) return null
+  if (node.type === listType && node.props.get(groupTag) === dragging.group) return node
+  for (const child of [...node.slots.values()].flat()) {
+    const found = takerOf(host, child)
+    if (found) return found
+  }
+  return null
+}
+const listType = typeTag('List')
+const groupTag = propByName(listType, 'dragGroup')?.tag as number
+
+/** A folded lane's strip, and what stands between two columns beside it. */
+const STRIP = 48
+const APART = 12
 
 function Lanes({ p, parent }: NodeProps): ReactNode {
   const host = useHost()
@@ -513,7 +604,19 @@ function Lanes({ p, parent }: NodeProps): ReactNode {
   const [el, setEl] = useState<HTMLDivElement | null>(null)
   const [pager, setPager] = useState<HTMLDivElement | null>(null)
   const width = useWidth(el)
-  const arrangement = width ? arrangeLanes(width, p.num('laneWidth') ?? 300, lanes.length) : { kind: 'pager' as const }
+  const marks = p.raw('marks')
+  const markOf = (i: number) => (Array.isArray(marks) ? (marks[i] as unknown as LaneMark | null) : null) ?? null
+  const rawFolded = p.raw('folded')
+  const folds = Array.isArray(rawFolded)
+  const folded = (i: number) => folds && rawFolded[i] === true
+  const open = lanes.filter((_, i) => !folded(i)).length
+  // Beside strips, the columns have what those leave, 12 apart.
+  const left = folds ? width - (lanes.length - open) * STRIP - (lanes.length - 1) * APART : width
+  const arrangement: LanesArrangement = !width
+    ? { kind: 'pager' }
+    : folds
+      ? arrangeBeside(left, p.num('laneWidth') ?? 300, open)
+      : arrangeLanes(width, p.num('laneWidth') ?? 300, lanes.length)
   const selectedRef = useRef(selected)
   selectedRef.current = selected
   const choose = useCallback(
@@ -559,18 +662,55 @@ function Lanes({ p, parent }: NodeProps): ReactNode {
   if (arrangement.kind === 'columns') {
     return (
       <div {...attrs} ref={setEl} data-mode="columns">
-        <div className="nui-lane-columns" ref={columns} data-scrolls={arrangement.scrolls || undefined}>
+        <div
+          className="nui-lane-columns"
+          ref={columns}
+          data-scrolls={arrangement.scrolls || undefined}
+          data-folds={folds || undefined}
+        >
           {lanes.map((laneId, i) => (
             <section
               key={laneId}
               className="nui-lane-column"
-              style={{ width: arrangement.width }}
+              style={{ width: folded(i) ? STRIP : arrangement.width }}
               aria-label={titles[i]}
+              data-folded={folded(i) || undefined}
+              // A card let go anywhere over a strip goes to the end of the lane's first List of its group.
+              onDragOver={
+                folded(i)
+                  ? (e) => {
+                      if (!takerOf(host, laneId)) return
+                      e.preventDefault()
+                      e.dataTransfer.dropEffect = 'move'
+                    }
+                  : undefined
+              }
+              onDrop={
+                folded(i)
+                  ? (e) => {
+                      const list = takerOf(host, laneId)
+                      const d = dragging
+                      if (!list || !d) return
+                      e.preventDefault()
+                      const end = (list.items?.length ?? 0) - (d.list === list.id ? 1 : 0)
+                      host.emit(list.id, 'drop', [d.key, end, d.list])
+                    }
+                  : undefined
+              }
             >
-              <header className="nui-lane-header">
-                <LaneTitle title={titles[i] ?? ''} count={counts?.[i] ?? null} />
-              </header>
-              <div className="nui-lane-body nui-stretch">
+              {folded(i) ? (
+                <LaneStrip
+                  title={titles[i] ?? ''}
+                  count={counts?.[i] ?? null}
+                  mark={markOf(i)}
+                  onPick={() => fire(node, 'select', [i])}
+                />
+              ) : (
+                <header className="nui-lane-header">
+                  <LaneTitle title={titles[i] ?? ''} count={counts?.[i] ?? null} mark={markOf(i)} />
+                </header>
+              )}
+              <div className="nui-lane-body nui-stretch" hidden={folded(i)}>
                 <ParentContext.Provider value="column">
                   <NodeView id={laneId} />
                 </ParentContext.Provider>
@@ -597,7 +737,7 @@ function Lanes({ p, parent }: NodeProps): ReactNode {
               if (i !== selected) choose(i)
             }}
           >
-            <LaneTitle title={titles[i] ?? ''} count={counts?.[i] ?? null} />
+            <LaneTitle title={titles[i] ?? ''} count={counts?.[i] ?? null} mark={markOf(i)} />
           </button>
         ))}
       </div>

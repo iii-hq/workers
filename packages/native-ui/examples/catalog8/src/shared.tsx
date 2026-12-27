@@ -155,6 +155,7 @@ export function Question(props: { waiting: Waiting }) {
             <Button
               testTag={`answer-${option.split(' ')[0]}`}
               weight={1}
+              small
               kind={i() === 1 ? 'primary' : 'soft'}
               onPress={() => send(option)}
             >

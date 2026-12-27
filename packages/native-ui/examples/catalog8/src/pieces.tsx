@@ -905,7 +905,7 @@ export function TilesPage() {
       }
     >
       <Scroll weight={1} axis="horizontal">
-        <Column padding={16}>
+        <Column padding={16} alignSelf="start">
           <Tiles testTag="tiles" width={width()} height={tall() ? 460 : undefined} ids={ids()} layouts={LAYOUTS}>
             <For each={names()}>
               {(name, i) => (

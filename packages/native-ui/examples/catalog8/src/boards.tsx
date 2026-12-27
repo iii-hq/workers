@@ -217,6 +217,7 @@ function ProjectTile(props: { project: Project }) {
           a11yLabel="Done each day, two weeks"
           series={p().days}
           hues={[p().hue]}
+          tones={p().hue === 'none' ? p().days.map(() => 'muted') : null}
           highlight={7}
           zeros
         />
@@ -250,7 +251,7 @@ function WorkRow(props: { work: Work; trace?: boolean }) {
           <Show when={props.trace}>
             <Square hue={w().project.hue} label={w().project.name} size={8} />
           </Show>
-          <Text role="micro" tone="muted" maxLines={1}>
+          <Text role="small" tone="muted" maxLines={1}>
             {props.trace ? w().project.name : w().detail}
           </Text>
         </Row>
@@ -261,7 +262,7 @@ function WorkRow(props: { work: Work; trace?: boolean }) {
           width={108}
           height={18}
           series={trace()}
-          tones={trace().map((_, i) => (i === 23 ? 'default' : 'faint'))}
+          tones={trace().map((_, i) => (i === 23 ? 'secondary' : 'faint'))}
           hues={['none']}
         />
       </Show>
@@ -516,7 +517,7 @@ export function ProjectPage() {
                   <Text role="small" tone="default" maxLines={1}>
                     {n.title}
                   </Text>
-                  <Text role="micro" tone="muted" maxLines={1}>
+                  <Text role="small" tone="muted" maxLines={1}>
                     {n.what}
                   </Text>
                 </Column>
@@ -545,10 +546,11 @@ export function TimelinePage() {
           </Text>
           <Timeline
             testTag="timeline"
-            from={dayOf(now, -39)}
+            from={dayOf(now, -37)}
             to={dayOf(now, 54)}
             zone="Etc/UTC"
             now
+            nowLabel="Today"
             months
             tracks={projectTracks(now)}
             selected={picked()[0]}
@@ -568,7 +570,7 @@ export function TimelinePage() {
                     </Row>
                     <Text role="smallStrong">{m.name}</Text>
                     <Bar project={p} counted={m} />
-                    <Text role="micro" tone={m.lands > m.due ? 'attention' : 'success'}>
+                    <Text role="small" tone={m.lands > m.due ? 'attention' : 'success'}>
                       {lateOf(m.lands - m.due)}
                     </Text>
                   </Card>
@@ -643,10 +645,11 @@ export function ProjectTimePage() {
           </Tiles>
           <Timeline
             testTag="milestones"
-            from={dayOf(now, -39)}
+            from={dayOf(now, -37)}
             to={dayOf(now, 32)}
             zone="Etc/UTC"
             now
+            nowLabel="Today"
             months
             tracks={milestoneTracks(now, p)}
             selected={picked()}
@@ -761,7 +764,7 @@ function TicketCard(props: { ticket: Ticket }) {
         <Text role="idSmall" tone="muted">
           {t().key}
         </Text>
-        <Text role="micro" tone={t().ask ? 'attention' : 'muted'} weight={1} maxLines={1}>
+        <Text role="small" tone={t().ask ? 'attention' : 'muted'} weight={1} maxLines={1}>
           {t().now}
         </Text>
         <Show when={t().who}>{(who) => <Person who={who()} size={22} />}</Show>
@@ -863,32 +866,34 @@ export function BoardPage() {
         </Row>
       }
     >
-      <Lanes
-        testTag="board"
-        weight={1}
-        titles={LANES.map(([, title]) => title)}
-        counts={LANES.map(([state]) => String(inLane(state).length))}
-        marks={LANES.map(([state]) =>
-          state === 'done' ? { icon: 'circle-check', tone: 'success' } : { state, hue: WEBHOOKS.hue },
-        )}
-        folded={folded()}
-        laneWidth={280}
-        selected={lane()}
-        onSelect={(i) => {
-          setLane(i)
-          fold(i, false)
-        }}
-      >
-        <For each={LANES}>
-          {([state]) => (
-            <Scroll weight={1}>
-              <Column gap={9} padding={[0, 0, 16, 0]}>
-                <For each={inLane(state)}>{(t) => <TicketCard ticket={t} />}</For>
-              </Column>
-            </Scroll>
+      <Column weight={1} padding={[0, 16]}>
+        <Lanes
+          testTag="board"
+          weight={1}
+          titles={LANES.map(([, title]) => title)}
+          counts={LANES.map(([state]) => String(inLane(state).length))}
+          marks={LANES.map(([state]) =>
+            state === 'done' ? { icon: 'circle-check', tone: 'success' } : { state, hue: WEBHOOKS.hue },
           )}
-        </For>
-      </Lanes>
+          folded={folded()}
+          laneWidth={280}
+          selected={lane()}
+          onSelect={(i) => {
+            setLane(i)
+            fold(i, false)
+          }}
+        >
+          <For each={LANES}>
+            {([state]) => (
+              <Scroll weight={1}>
+                <Column gap={9} padding={[0, 0, 16, 0]}>
+                  <For each={inLane(state)}>{(t) => <TicketCard ticket={t} />}</For>
+                </Column>
+              </Scroll>
+            )}
+          </For>
+        </Lanes>
+      </Column>
     </Page>
   )
 }
