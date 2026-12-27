@@ -85,7 +85,7 @@ async fn refused_it_goes_first_after_the_turn() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_command_goes_first_after_the_turn() {
     let stack = running().await;
-    later(&stack, "/compact", "k3").await;
+    later(&stack, "/review", "k3").await;
 
     assert_eq!(send_now(&stack, "k3").await, Sent::Next);
 
