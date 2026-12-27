@@ -1,6 +1,12 @@
 import type { Host } from '@iii-dev/console-ui'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { inMainCheckout, projectAt, repositoryOf, writingScope } from '../writing-scope'
+
+// The real one is supplied by the Console import map, not Node.
+vi.mock('@iii-dev/console-ui/format', () => ({
+  errorCode: (error: { code?: string }) => error.code,
+  errorMessage: (error: { message: string }) => error.message,
+}))
 
 const PROJECTS = [
   { id: 'prj_all', folders: ['/code'] },
@@ -55,34 +61,58 @@ describe('the main checkout of a worktree', () => {
   })
 })
 
-/** An engine with these answers; whatever has none fails. */
-function engine(answers: { projects?: unknown; paths?: string; remote?: string }): Host {
+const PATHS = '/trees/fix\n/code/app/.git/worktrees/fix\n/code/app/.git\n'
+const REMOTE = 'git@github.com:ada/app.git\n'
+const missing = Object.assign(new Error('Function not found'), { code: 'function_not_found' })
+const failed = Object.assign(new Error('the engine is restarting'), { code: 'timeout' })
+
+type Git = { exit_code: number | null; stdout?: string; timed_out?: boolean }
+
+/** An engine with these answers; an error is thrown. */
+function engine({
+  projects = { version: 2, projects: PROJECTS } as unknown,
+  paths = { exit_code: 0, stdout: PATHS } as Git | Error,
+  remote = { exit_code: 0, stdout: REMOTE } as Git | Error,
+}) {
+  const ran: string[] = []
   const call = async (id: string, payload: { args?: string[] }) => {
-    if (id === 'harness::projects::list' && answers.projects !== undefined) return answers.projects
-    const stdout = payload.args?.includes('rev-parse') ? answers.paths : answers.remote
-    if (id !== 'shell::exec' || stdout === undefined) throw new Error(`no ${id}`)
-    return { exit_code: 0, stdout, stderr: '' }
+    const [flag, command] = payload.args ?? []
+    if (id === 'shell::exec') {
+      expect(flag).toBe('--no-optional-locks')
+      ran.push(command)
+    }
+    const answer = id === 'harness::projects::list' ? projects : command === 'rev-parse' ? paths : remote
+    if (answer instanceof Error) throw answer
+    return answer
   }
-  return { iii: { call } } as unknown as Host
+  return { host: { iii: { call } } as unknown as Host, ran }
 }
 
 describe('the scope of a text', () => {
-  const paths = '/trees/fix\n/code/app/.git/worktrees/fix\n/code/app/.git\n'
-  const projects = { version: 2, projects: PROJECTS }
-  const remote = 'git@github.com:ada/app.git\n'
+  const scope = (answers: Parameters<typeof engine>[0], root = '/trees/fix') => writingScope(engine(answers).host, root)
 
   it('goes from the project to the repository, in a worktree too', async () => {
-    expect(await writingScope(engine({ projects, paths, remote }), '/trees/fix')).toEqual(['project:prj_app', 'repo:ada/app'])
+    expect(await scope({})).toEqual(['project:prj_app', 'repo:ada/app'])
   })
 
   it('prefers a project of the worktree itself', async () => {
     const own = { version: 2, projects: [...PROJECTS, { id: 'prj_fix', folders: ['/trees/fix'] }] }
-    expect(await writingScope(engine({ projects: own, paths }), '/trees/fix')).toEqual(['project:prj_fix'])
+    const { host, ran } = engine({ projects: own })
+    expect(await writingScope(host, '/trees/fix')).toEqual(['project:prj_fix', 'repo:ada/app'])
+    expect(ran).toEqual(['config'])
   })
 
-  it('leaves out what cannot be read', async () => {
-    expect(await writingScope(engine({ paths, remote }), '/trees/fix')).toEqual(['repo:ada/app'])
-    expect(await writingScope(engine({ projects: { projects: [{ path: '/code' }] }, paths }), '/code')).toEqual([])
-    expect(await writingScope(engine({}), '/code')).toEqual([])
+  it('leaves out what is not there: a harness, projects, a remote', async () => {
+    expect(await scope({ projects: missing })).toEqual(['repo:ada/app'])
+    expect(await scope({ projects: { projects: [{ path: '/code' }] } }, '/code')).toEqual(['repo:ada/app'])
+    expect(await scope({ remote: { exit_code: 1, stdout: '' } })).toEqual(['project:prj_app'])
+    expect(await scope({ projects: missing, remote: { exit_code: 0, stdout: '/srv/app.git\n' } })).toEqual([])
+  })
+
+  it('fails with the reason when something that may be there cannot be read', async () => {
+    await expect(scope({ projects: failed })).rejects.toThrow(/project can't be read.*the engine is restarting/)
+    await expect(scope({ paths: { exit_code: 128 } })).rejects.toThrow(/project can't be read.*git ended with 128/)
+    await expect(scope({ remote: failed })).rejects.toThrow(/repository can't be read.*the engine is restarting/)
+    await expect(scope({ remote: { exit_code: null, timed_out: true } })).rejects.toThrow(/repository.*took too long/)
   })
 })

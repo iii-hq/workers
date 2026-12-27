@@ -33,7 +33,8 @@ vi.mock('../git-log', () => ({
   gitHeadMessage: async () => null,
   gitRecentMessages: async () => [],
 }))
-vi.mock('../writing-scope', () => ({ writingScope: async () => ['repo:ada/app'] }))
+const scope = vi.hoisted(() => vi.fn())
+vi.mock('../writing-scope', () => ({ writingScope: scope }))
 vi.stubGlobal('navigator', { platform: 'MacIntel' })
 
 type Props = Record<string, unknown> & { children?: ReactNode }
@@ -57,6 +58,8 @@ const textOf = (node: ReactNode): string =>
 
 /** The calls to the worker; `answer` settles the last one. */
 let calls: Record<string, unknown>[]
+/** The model set for commit messages. */
+let model: string | null
 let answer: { resolve(value: unknown): void; reject(error: unknown): void }
 const focus = vi.fn()
 
@@ -65,7 +68,7 @@ const host = {
   iii: {
     call: (id: string, payload: Record<string, unknown>) => {
       if (id === 'shell::scm::commit-message-config') {
-        return Promise.resolve({ model: null, thinking: 'low', instructions: '' })
+        return Promise.resolve({ model, thinking: 'low', instructions: '' })
       }
       calls.push(payload)
       return new Promise((resolve, reject) => {
@@ -115,10 +118,30 @@ const settled = () => new Promise((resolve) => setTimeout(resolve))
 
 beforeEach(() => {
   calls = []
+  model = null
+  scope.mockReset().mockResolvedValue(['repo:ada/app'])
   focus.mockClear()
 })
 
 describe('a written commit message', () => {
+  it('is not asked for when the settings that may count cannot be read', async () => {
+    scope.mockRejectedValue(new Error("this folder's project can't be read"))
+    const box = open()
+    await box.press('Generate')
+    expect(calls).toEqual([])
+    expect(box.message()).toBe('')
+    expect(box.button('Retry')).toBeDefined()
+  })
+
+  it('needs no scope when a model is set for it', async () => {
+    model = 'own::model'
+    const box = open()
+    await settled()
+    await box.press('Generate')
+    expect(scope).not.toHaveBeenCalled()
+    expect(calls[0].scope).toBeUndefined()
+  })
+
   it('offers Shorter and Try again, which send it back with the wish', async () => {
     const box = open()
     expect(box.links()).toEqual([])
