@@ -408,7 +408,7 @@ function PendingSecretRequestForm(props: {
   // the command on the card stays theirs.
   const hidden = inputs.filter((input) => input.secret)
   const names = hidden.map((input) => input.key)
-  /** What the chat gave before: a field the person emptied since stays empty. */
+  /** What the chat gave before: a field the person changed or emptied since stays as it is. */
   const given = useRef(new Map<string, string>())
   const askChat = useEffectEvent(() =>
     tellChat(formRef.current, {
@@ -418,12 +418,14 @@ function PendingSecretRequestForm(props: {
       fill: (kept) => {
         const fills = names.filter((name) => {
           const value = secretRequestValue(kept, name)
-          return value !== '' && value !== given.current.get(name) && secretRequestValue(values, name) === ''
+          const before = given.current.get(name)
+          const now = secretRequestValue(values, name)
+          return value !== '' && value !== before && (now === '' || now === before)
         })
         if (fills.length === 0 || inFlight.current) return
         for (const name of fills) given.current.set(name, secretRequestValue(kept, name))
         change({ ...values, ...Object.fromEntries(fills.map((name) => [name, secretRequestValue(kept, name)])) })
-        setFilledIn([...filledIn, ...fills])
+        setFilledIn([...new Set([...filledIn, ...fills])])
         // "What you typed" is only what the person typed here.
         props.onTyped(Object.entries(values).some(([name, value]) => value !== '' && !filledIn.includes(name)))
       },

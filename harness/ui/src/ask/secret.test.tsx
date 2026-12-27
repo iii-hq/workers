@@ -1150,7 +1150,7 @@ describe('a key the person kept out of the message', () => {
     expect(heard[0].names).toEqual(['SHOP_PASSWORD', 'SHOP_CODE'])
     expect(card.field('User name').value).toBe('')
     expect(card.field('Password').value).toBe(MARKER)
-    expect(card.text()).toContain('Password: filled in with the key')
+    expect(card.text()).toContain('Password: filled in with what you kept')
   })
 
   it('takes a key that is kept while it is already open', async () => {
@@ -1173,6 +1173,21 @@ describe('a key the person kept out of the message', () => {
     await at.announce()
     await wait(0)
     expect(card.text()).toBe('Shop login · not answered in time')
+  })
+
+  it('takes a corrected value for what it was given, not for what the person typed', async () => {
+    const kept: Record<string, string> = { NPM_TOKEN: 'mistyped' }
+    const { card } = await openLate(world(), kept)
+    const corrected = async (value: string) => {
+      kept.NPM_TOKEN = value
+      await act(async () => void card.section.dispatchEvent(new CustomEvent(KEPT_KEYS_EVENT)))
+    }
+    await corrected(MARKER)
+    expect(card.field().value).toBe(MARKER)
+    expect(card.text()).toContain('Filled in with what you kept')
+    await card.type('mine')
+    await corrected(KEY)
+    expect(card.field().value).toBe('mine')
   })
 
   it('leaves a field empty that the person emptied', async () => {
