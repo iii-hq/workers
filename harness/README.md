@@ -1442,12 +1442,14 @@ branch. A name alone proves nothing, so a pull request is linked, with
 - its newest commit (`head`) is the one in the session's folder: one that was
   pushed, and not somebody else's branch of that name or an earlier one;
 - no other chat works in that checkout, archived ones aside: whose work it is
-  can't be told then. A git worktree is a checkout of its own. Sub-agents of
-  another chat that work there are not noticed.
+  can't be told then, nor with more than 20,000 open chats. A git worktree is a
+  checkout of its own. Sub-agents of another chat that work there are not
+  noticed.
 
 [linked-items-find.json](tests/golden/linked-items-find.json) has the requests
 and the cases of an answer, those that link nothing too: the harness's own tests
-run them, and a worker's can.
+run them, and a worker's can. What is not as agreed is left out, and the log says
+so as it does of a reader's answer.
 
 A sub-agent's branch is its own, and what is found for it is linked to the root
 of its tree.

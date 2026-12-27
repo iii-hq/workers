@@ -352,6 +352,8 @@ struct Readers {
     meanwhile: Option<Meanwhile>,
     /// The turn on record of each session.
     turns: Sessions,
+    /// So many sessions a page of `session::list` has; 0 is all of them.
+    page: usize,
     /// How often a turn was read.
     turns_read: usize,
     /// What the approval gate was asked. Its answer is one of `replies`.
@@ -451,7 +453,13 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                         )
                     }
                     "session::list" => {
-                        json!({ "sessions": store.values().collect::<Vec<_>>() })
+                        let page = asked.lock().unwrap().page;
+                        let from = data["cursor"].as_str().map_or(0, |at| at.parse().unwrap());
+                        let most = if page == 0 { store.len() } else { page };
+                        let sessions: Vec<_> = store.values().skip(from).take(most).collect();
+                        let next = from + most;
+                        let next = (next < store.len()).then(|| next.to_string());
+                        json!({ "sessions": sessions, "next_cursor": next })
                     }
                     "session::patch-meta" => {
                         written.lock().unwrap().push(data.clone());

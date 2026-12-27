@@ -41,6 +41,10 @@ pub struct ItemState {
 }
 
 impl ItemState {
+    pub(super) fn is_finished(&self) -> bool {
+        matches!(self.category, StateCategory::Merged | StateCategory::Closed)
+    }
+
     /// This state with its name as an item keeps it: one short line.
     pub(super) fn trimmed(&self) -> Self {
         Self {

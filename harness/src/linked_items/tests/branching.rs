@@ -1,10 +1,11 @@
 //! Which branch a chat works on, and the pull requests of it that are linked.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::chat_git::{ChatGit, GIT_KEY, renew};
-use crate::linked_items::branch::{AFTER_TURN, find};
+use crate::clients::session::OPEN_PAGES;
+use crate::linked_items::branch::{AFTER_TURN, find, taken, told};
 
 const HEAD: &str = "shell::exec symbolic-ref";
 const BRANCH: &str = "shell::exec for-each-ref";
@@ -133,6 +134,19 @@ async fn a_worker_is_asked_and_answers_as_the_shared_cases_say() {
         let metadata = fixture.metadata("s");
         let linked = metadata.get(LINKED_ITEMS_KEY).and_then(Value::as_array);
         let linked = linked.cloned().unwrap_or_default();
+        let mut faults = Vec::new();
+        taken(
+            case.get("response").unwrap_or(&json!({ "items": [] })),
+            "github",
+            head,
+            &mut faults,
+        );
+        let log = case["log"].as_array().cloned().unwrap_or_default();
+        let said = log.iter().map(|part| part.as_str().unwrap());
+        assert_eq!(faults.len(), log.len(), "{name}: {faults:?}");
+        for (fault, part) in faults.iter().zip(said) {
+            assert!(fault.contains(part), "{name}: {fault}");
+        }
         let wanted = case["linked"].as_array().unwrap();
         assert_eq!(linked.len(), wanted.len(), "{name}: {linked:?}");
         for (item, wanted) in linked.iter().zip(wanted) {
@@ -256,6 +270,81 @@ async fn nothing_is_linked_where_another_chat_works_too() {
         fixture.turn_ends("s").await;
         assert_eq!(!fixture.linked().is_empty(), linked, "{other}");
     }
+}
+
+/// The other chat is found on whatever page it is, and with too many of them
+/// nobody can tell.
+#[tokio::test]
+async fn every_open_chat_is_looked_at_for_the_checkout() {
+    // `other` is the last of them.
+    let among = |chats: usize, other: Value| async move {
+        let fixture = chat(vec![found(1, "open", COMMIT)]).await;
+        fixture.has_another(other);
+        let mut sessions = fixture.sessions.lock().unwrap().clone();
+        let before = chats - sessions.len();
+        for at in 0..before {
+            let id = format!("a{at:03}");
+            let one =
+                json!({ "session_id": id, "message_count": 2, "metadata": at_work_elsewhere() });
+            sessions.insert(id, one);
+        }
+        let last = sessions.remove("other").unwrap();
+        sessions.insert("z".into(), last);
+        *fixture.sessions.lock().unwrap() = sessions;
+        fixture.readers.lock().unwrap().page = 1;
+        fixture.turn_ends("s").await;
+        !fixture.linked().is_empty()
+    };
+    assert!(!among(OPEN_PAGES, at("/work/shop")).await);
+    assert!(among(OPEN_PAGES, at_work_elsewhere()).await);
+    assert!(!among(OPEN_PAGES + 1, at_work_elsewhere()).await);
+}
+
+fn at_work_elsewhere() -> Value {
+    at("/work/other")
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_as_agreed_is_told_once_an_hour() {
+    let fixture = chat(Vec::new()).await;
+    let readings = &fixture.deps.linked_readings;
+    let key = told("s", "github");
+    let later = |minutes: u64| Instant::now() + Duration::from_secs(60 * minutes);
+    fixture.turn_ends("s").await;
+    assert!(!readings.tells(&key, later(0)), "nothing was wrong");
+    fixture.says([(GITHUB, Reply::Answer(json!({})))]);
+    // Another commit is asked for by itself, and the hour is the chat's.
+    for commit in ["0ddba11", "5ca1ab1e"] {
+        let listed = format!("fix/till\n{commit}\n\npush\t\ntracks\t\n");
+        fixture.says([(BRANCH, printed(&listed))]);
+        fixture.turn_ends("s").await;
+        assert!(!readings.tells(&key, later(1)), "this one did");
+    }
+    assert_eq!(fixture.calls_of(GITHUB).len(), 3);
+    assert!(readings.tells(&key, later(61)), "an hour later");
+}
+
+#[test]
+fn what_is_wrong_in_an_answer_is_told_without_what_it_was() {
+    let secret = "https://mira:token@host/a/b";
+    let with = |field: &str| {
+        let mut item = found(1, "open", COMMIT);
+        item[field] = json!(secret);
+        item
+    };
+    let answers = [
+        json!({ "items": secret }),
+        json!({ "items": [secret, with("url"), with("state"), with("checks"), with("stack")] }),
+    ];
+    let mut faults = Vec::new();
+    for answer in &answers {
+        taken(answer, "github", COMMIT, &mut faults);
+    }
+    assert_eq!(faults.len(), 6, "{faults:?}");
+    assert!(
+        !faults.iter().any(|fault| fault.contains("token")),
+        "{faults:?}"
+    );
 }
 
 #[tokio::test]

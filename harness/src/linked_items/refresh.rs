@@ -17,7 +17,7 @@ use iii_sdk::protocol::CallRequest;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
-use super::item::{self, ItemChecks, ItemStack, ItemState, LinkedItem, StateCategory};
+use super::item::{self, ItemChecks, ItemStack, ItemState, LinkedItem};
 use super::{Links, MAX_PER_CALL, change, holder};
 use crate::deps::Deps;
 use crate::description::one_line;
@@ -35,7 +35,7 @@ pub(super) const READ_TIMEOUT_MS: u64 = 25_000;
 /// The log says once in this long that a worker's answers about a chat are not
 /// as agreed: a chat is read after each turn.
 const TOLD_FOR: Duration = Duration::from_secs(3_600);
-const NOT_AS_AGREED: &str =
+pub(super) const NOT_AS_AGREED: &str =
     "what a worker says about linked items is not as agreed, and that part is not taken";
 const WITHHELD: &str = "a worker's login may not see all of the linked items";
 
@@ -129,13 +129,8 @@ impl Readings {
     }
 }
 
-pub(super) fn is_finished(item: &LinkedItem) -> bool {
-    item.state.as_ref().is_some_and(|state| {
-        matches!(
-            state.category,
-            StateCategory::Merged | StateCategory::Closed
-        )
-    })
+fn is_finished(item: &LinkedItem) -> bool {
+    item.state.as_ref().is_some_and(ItemState::is_finished)
 }
 
 /// Read what the chat of `session_id` links to, in the background: items were
@@ -330,7 +325,7 @@ impl Answer {
 
 /// Why something is not as agreed, without what it was: an address in it can
 /// hold a sign-in, and this goes to the log.
-fn why(error: serde_json::Error) -> String {
+pub(super) fn why(error: serde_json::Error) -> String {
     let error = error.to_string();
     match error.rsplit_once(", expected ") {
         Some((_, wanted)) => format!("expected {wanted}"),
@@ -338,7 +333,7 @@ fn why(error: serde_json::Error) -> String {
     }
 }
 
-fn checks(said: &Value) -> Result<ItemChecks, String> {
+pub(super) fn checks(said: &Value) -> Result<ItemChecks, String> {
     let checks = ItemChecks::deserialize(said).map_err(why)?;
     if !checks.adds_up() {
         return Err("`total` is not the sum of the other three".into());
@@ -346,7 +341,7 @@ fn checks(said: &Value) -> Result<ItemChecks, String> {
     Ok(checks)
 }
 
-fn stack(said: &Value) -> Result<ItemStack, String> {
+pub(super) fn stack(said: &Value) -> Result<ItemStack, String> {
     let stack = ItemStack::deserialize(said).map_err(why)?;
     stack.checked().map_err(|error| error.to_string())
 }

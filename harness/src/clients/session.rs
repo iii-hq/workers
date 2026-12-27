@@ -178,6 +178,8 @@ pub struct SessionSummary {
 /// The root sessions [`SessionClient::root_summaries`] reads: session-manager's
 /// largest page.
 pub const ROOT_PAGE: u64 = 500;
+/// So many pages [`SessionClient::any_open_chat`] reads at most: 20,000 chats.
+pub const OPEN_PAGES: usize = 40;
 
 /// Stores a session's harness ([`SessionClient::set_harness`]).
 pub const SET_HARNESS_FN: &str = "session::set-harness";
@@ -433,27 +435,47 @@ impl SessionClient {
         wanted: &BTreeSet<String>,
     ) -> Result<BTreeMap<String, SessionSummary>, HarnessError> {
         let newest = json!({ "limit": ROOT_PAGE, "order": "updated_desc", "roots": true });
-        let roots = self.list_page(newest).await?.into_iter();
+        let roots = self.list_page(newest).await?.sessions.into_iter();
         Ok(roots
             .filter(|summary| wanted.contains(&summary.session_id))
             .map(|summary| (summary.session_id.clone(), summary))
             .collect())
     }
 
-    /// The newest [`ROOT_PAGE`] chats that aren't archived, by one call. A
-    /// session-manager that predates one of the filters lists others too.
-    pub async fn open_chats(&self) -> Result<Vec<SessionSummary>, HarnessError> {
-        let open = json!({ "limit": ROOT_PAGE, "order": "updated_desc", "roots": true,
-                           "side_chats": false, "archived": "exclude" });
-        self.list_page(open).await
+    /// Whether one of the chats that aren't archived is what `is` looks for,
+    /// the newest first and no further than needed. `None` when it is on none
+    /// of the first [`OPEN_PAGES`] pages and there are more. A session-manager
+    /// that predates one of the filters lists others too.
+    pub async fn any_open_chat(
+        &self,
+        is: impl Fn(&SessionSummary) -> bool,
+    ) -> Result<Option<bool>, HarnessError> {
+        let mut cursor: Option<String> = None;
+        for _ in 0..OPEN_PAGES {
+            // By when they were made: a chat that is written in meanwhile keeps
+            // its place.
+            let mut open = json!({ "limit": ROOT_PAGE, "order": "created_desc", "roots": true,
+                                   "side_chats": false, "archived": "exclude" });
+            if let Some(cursor) = &cursor {
+                open["cursor"] = json!(cursor);
+            }
+            let page = self.list_page(open).await?;
+            if page.sessions.iter().any(&is) {
+                return Ok(Some(true));
+            }
+            cursor = page.next_cursor.filter(|next| !next.is_empty());
+            if cursor.is_none() {
+                return Ok(Some(false));
+            }
+        }
+        Ok(None)
     }
 
-    async fn list_page(&self, payload: Value) -> Result<Vec<SessionSummary>, HarnessError> {
+    async fn list_page(&self, payload: Value) -> Result<SummaryPage, HarnessError> {
         let response = self.call("session::list", payload).await?;
-        let page: SummaryPage = serde_json::from_value(response).map_err(|error| {
+        serde_json::from_value(response).map_err(|error| {
             HarnessError::Dependency(format!("session::list returned a malformed page: {error}"))
-        })?;
-        Ok(page.sessions)
+        })
     }
 
     /// Merge `patch` into the session's metadata on the server

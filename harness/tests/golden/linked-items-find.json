@@ -1,5 +1,5 @@
 {
-  "about": "What <provider>::linked-items::find gets and answers, and what the harness makes of it. `asked` has the request for a branch that is pushed to `remote`; null is no call. `cases` are answers to the first of these requests, for a folder at the commit `head`: `response` is what the worker answers, or `error` how its call ends, and `linked` what the chat has then, which had nothing before; null is a field that isn't there. The harness runs all of them; a worker that finds pull requests can check its own requests and answers against them.",
+  "about": "What <provider>::linked-items::find gets and answers, and what the harness makes of it. `asked` has the request for a branch that is pushed to `remote`; null is no call. `cases` are answers to the first of these requests, for a folder at the commit `head`: `response` is what the worker answers, or `error` how its call ends, and `linked` what the chat has then, which had nothing before; null is a field that isn't there. `log` is what the harness's log says is not as agreed, a part of each line; without it, nothing. The harness runs all of them; a worker that finds pull requests can check its own requests and answers against them.",
   "head": "6f1f1c0b8a4d5e2f7c3b9a0d1e2f3a4b5c6d7e8f",
   "asked": [
     {
@@ -269,7 +269,10 @@
           }
         ]
       },
-      "linked": []
+      "linked": [],
+      "log": [
+        "item 1: missing field `head`"
+      ]
     },
     {
       "name": "an issue is no pull request",
@@ -285,7 +288,10 @@
           }
         ]
       },
-      "linked": []
+      "linked": [],
+      "log": [
+        "item 1: its `url` names no pull request of github"
+      ]
     },
     {
       "name": "of another service",
@@ -301,7 +307,10 @@
           }
         ]
       },
-      "linked": []
+      "linked": [],
+      "log": [
+        "item 1: its `url` names no pull request of github"
+      ]
     },
     {
       "name": "an address that names no item",
@@ -317,7 +326,10 @@
           }
         ]
       },
-      "linked": []
+      "linked": [],
+      "log": [
+        "item 1: its `url` names no pull request of github"
+      ]
     },
     {
       "name": "a state that isn't one of the four",
@@ -333,7 +345,10 @@
           }
         ]
       },
-      "linked": []
+      "linked": [],
+      "log": [
+        "item 1: expected one of `open`, `draft`, `merged`"
+      ]
     },
     {
       "name": "without a title",
@@ -348,7 +363,10 @@
           }
         ]
       },
-      "linked": []
+      "linked": [],
+      "log": [
+        "item 1: missing field `title`"
+      ]
     },
     {
       "name": "checks that don't add up are not taken, the rest is",
@@ -391,6 +409,9 @@
           },
           "source": "branch"
         }
+      ],
+      "log": [
+        "item 1: `checks`: `total` is not the sum"
       ]
     },
     {
@@ -435,6 +456,9 @@
           "stack": null,
           "source": "branch"
         }
+      ],
+      "log": [
+        "item 1: `stack`: "
       ]
     },
     {
@@ -464,12 +488,18 @@
           "stack": null,
           "source": "branch"
         }
+      ],
+      "log": [
+        "item 1: it is no object"
       ]
     },
     {
       "name": "an answer without `items`",
       "response": {},
-      "linked": []
+      "linked": [],
+      "log": [
+        "the answer has no `items`"
+      ]
     },
     {
       "name": "the call is refused, or fails",

@@ -19,11 +19,13 @@ use iii_sdk::protocol::CallRequest;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::item::{ItemChecks, ItemStack, ItemState, LinkItemInput, LinkSource, LinkedItem};
-use super::refresh::{self, READ_TIMEOUT_MS};
+use super::item::{ItemState, LinkItemInput, LinkSource, LinkedItem};
+use super::refresh::{self, NOT_AS_AGREED, READ_TIMEOUT_MS};
 use super::{Links, PULL_REQUEST, change, holder, item};
 use crate::chat_git::{ChatGit, folder_of};
+use crate::clients::session::SessionSummary;
 use crate::deps::Deps;
+use crate::description::one_line;
 use crate::error::HarnessError;
 use crate::side_chat::SIDE_CHAT_OF;
 use crate::types::message::AgentMessage;
@@ -113,17 +115,19 @@ async fn find_with(
         .call(request)
         .await
         .map_err(|error| HarnessError::Dependency(error.to_string()))?;
-    let items: Vec<LinkedItem> = answer["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(MOST)
-        .filter_map(|found| {
-            Found::deserialize(found)
-                .ok()?
-                .into_item(provider, &git.head)
-        })
-        .collect();
+    let mut faults = Vec::new();
+    let items = taken(&answer, provider, &git.head, &mut faults);
+    // As of a reading: nothing else tells the worker's author.
+    if let Some(first) = faults.first() {
+        let (key, now) = (told(chat, provider), Instant::now());
+        deps.linked_readings.begin(&key, now, Duration::ZERO);
+        let (count, first) = (faults.len(), one_line(first, 300));
+        if deps.linked_readings.tells(&key, now) {
+            tracing::warn!(session_id = %chat, %provider, count, %first, "{NOT_AS_AGREED}");
+        } else {
+            tracing::debug!(session_id = %chat, %provider, count, %first, "{NOT_AS_AGREED}");
+        }
+    }
     if items.is_empty() {
         return Ok(());
     }
@@ -149,17 +153,24 @@ async fn find_with(
     Ok(())
 }
 
-/// Whether another chat that isn't archived works in this checkout.
+/// Where the readings remember what was told of a finder's answers.
+pub(super) fn told(chat: &str, provider: &str) -> String {
+    format!("linked-items-find:{provider}:{chat}")
+}
+
+/// Whether another chat that isn't archived works in this checkout, or there
+/// are too many to tell.
 async fn shared(deps: &Deps, chat: &str, git: &ChatGit) -> Result<bool, HarnessError> {
-    let chats = deps.session().await.open_chats().await?;
-    Ok(chats.iter().any(|other| {
+    let works_here = |other: &SessionSummary| {
         other.session_id != chat
             && other.message_count > 0
             && other.metadata.as_ref().is_some_and(|metadata| {
                 !NOT_AT_WORK.iter().any(|key| metadata.contains_key(*key))
                     && works_in(metadata, git)
             })
-    }))
+    };
+    let found = deps.session().await.any_open_chat(works_here).await?;
+    Ok(found.unwrap_or(true))
 }
 
 /// Whether a session with this metadata works in the checkout of `git`. Of one
@@ -173,6 +184,33 @@ fn works_in(metadata: &Map<String, Value>, git: &ChatGit) -> bool {
     folder
         .strip_prefix(git.root.as_str())
         .is_some_and(|below| below.is_empty() || below.starts_with('/'))
+}
+
+/// The pull requests of a finder's answer that are the ones of this commit. What
+/// is not as agreed goes to `faults`, by its place and without what it was.
+pub(super) fn taken(
+    answer: &Value,
+    provider: &str,
+    head: &str,
+    faults: &mut Vec<String>,
+) -> Vec<LinkedItem> {
+    let Some(items) = answer["items"].as_array() else {
+        faults.push("the answer has no `items`".into());
+        return Vec::new();
+    };
+    let mut taken = Vec::new();
+    for (found, place) in items.iter().take(MOST).zip(1..) {
+        let mut fault = |why: String| faults.push(format!("item {place}: {why}"));
+        if !found.is_object() {
+            fault("it is no object".into());
+            continue;
+        }
+        match Found::deserialize(found) {
+            Ok(found) => taken.extend(found.into_item(provider, head, fault)),
+            Err(error) => fault(refresh::why(error)),
+        }
+    }
+    taken
 }
 
 /// One item of a finder's answer: outside text.
@@ -190,27 +228,37 @@ struct Found {
 }
 
 impl Found {
-    /// The pull request as a chat links it, when it is of this commit.
-    fn into_item(self, provider: &str, head: &str) -> Option<LinkedItem> {
-        if !self.head.eq_ignore_ascii_case(head) {
+    /// The pull request as a chat links it, when it is of this commit and open:
+    /// one that ended may be from before this chat.
+    fn into_item(
+        self,
+        provider: &str,
+        head: &str,
+        mut fault: impl FnMut(String),
+    ) -> Option<LinkedItem> {
+        if !self.head.eq_ignore_ascii_case(head) || self.state.is_finished() {
             return None;
         }
-        let checks = ItemChecks::deserialize(&self.checks).ok();
-        let stack = ItemStack::deserialize(&self.stack).ok();
+        let mut agreed = |field: &str, why: String| fault(format!("`{field}`: {why}"));
+        let checks = (!self.checks.is_null()).then(|| refresh::checks(&self.checks));
+        let checks = checks.and_then(|said| said.map_err(|why| agreed("checks", why)).ok());
+        let stack = (!self.stack.is_null()).then(|| refresh::stack(&self.stack));
+        let stack = stack.and_then(|said| said.map_err(|why| agreed("stack", why)).ok());
         let input = LinkItemInput {
             url: Some(self.url),
             provider: Some(provider.to_string()),
             title: Some(self.title),
             state: Some(self.state),
-            checks: checks.filter(ItemChecks::adds_up),
-            stack: stack.filter(|stack| stack.checked().is_ok()),
+            checks,
+            stack,
             ..LinkItemInput::default()
         };
-        let item = input
-            .into_item(LinkSource::Branch, AgentMessage::now_ms())
-            .ok()?;
-        // One that ended may be from before this chat.
-        (item.kind == PULL_REQUEST && item.provider == provider && !refresh::is_finished(&item))
-            .then_some(item)
+        let item = input.into_item(LinkSource::Branch, AgentMessage::now_ms());
+        let item = item.ok();
+        let item = item.filter(|item| item.kind == PULL_REQUEST && item.provider == provider);
+        if item.is_none() {
+            fault(format!("its `url` names no pull request of {provider}"));
+        }
+        item
     }
 }
