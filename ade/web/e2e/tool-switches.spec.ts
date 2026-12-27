@@ -80,7 +80,7 @@ test('lists every name once, and switches one off by keyboard', async ({
   await expect(item(page, 'servers:files')).toContainText('Turned off')
 
   const linear = page.getByRole('switch', {
-    name: 'linear-work: on in every project',
+    name: 'linear-work, MCP server: on in every project',
   })
   await linear.focus()
   await page.keyboard.press('Space')
@@ -91,7 +91,7 @@ test('lists every name once, and switches one off by keyboard', async ({
   await picture(page, info, 'table')
 
   await item(page, 'skills:old-notes')
-    .getByRole('button', { name: 'Remove the switch of old-notes' })
+    .getByRole('button', { name: 'Remove the switch of the skill old-notes' })
     .click()
   await expect(item(page, 'skills:old-notes')).toHaveCount(0)
 

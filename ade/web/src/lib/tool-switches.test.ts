@@ -130,6 +130,14 @@ describe('toolRows', () => {
     expect(unread.map((row) => row.installed)).toEqual([null, null])
   })
 
+  it('keeps a name switched on again only while its list is unread', () => {
+    const switched = parseToolSwitches({ skills: { b: false } })
+    const names = (listed: SkillEntry[] | null) =>
+      toolRows('skills', listed, switched, ['c', 'B', 'a']).map((r) => r.name)
+    expect(names(null)).toEqual(['a', 'b', 'c'])
+    expect(names([])).toEqual(['b'])
+  })
+
   it('shows a server with its address, and one turned off for all of iii', () => {
     const [row] = toolRows(
       'servers',

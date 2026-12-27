@@ -15,6 +15,7 @@ import { parseProjectError } from '@/lib/backend/projects'
 import { errText } from '@/lib/errors'
 import {
   EVERYWHERE_LABEL,
+  KIND_WORDS,
   switchOf,
   TOOLS_TITLE,
   type ToolRow,
@@ -22,6 +23,8 @@ import {
 } from '@/lib/tool-switches'
 import { SettingsRow } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+
+const NONE_KEPT = { skills: [] as string[], servers: [] as string[] }
 
 /**
  * Settings › Chat › "Skills and servers": which skills and MCP servers are on
@@ -35,11 +38,17 @@ export function ToolSwitchesRow() {
   /** What a row was switched to, until the harness has answered. */
   const [pending, setPending] = useState<Record<string, boolean>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
+  /** Switched while the dialog is open. Without its list, a name that is on has no other source. */
+  const [kept, setKept] = useState(NONE_KEPT)
   if (toolSwitches.length === 0 || !settings.available) return null
 
   const flip = async (row: ToolRow, on: boolean) => {
     setPending((current) => ({ ...current, [row.key]: on }))
     setErrors((current) => without(current, row.key))
+    setKept((current) => ({
+      ...current,
+      [row.kind]: [...current[row.kind], row.name],
+    }))
     try {
       // On is what a name without a switch is.
       await settings.setTools({ [row.kind]: { [row.name]: on ? null : false } })
@@ -76,6 +85,7 @@ export function ToolSwitchesRow() {
             onOpenChange={(next) => {
               setOpen(next)
               setErrors({})
+              setKept(NONE_KEPT)
             }}
           >
             <PanelDialogContent
@@ -88,40 +98,61 @@ export function ToolSwitchesRow() {
               <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-5">
                 <p className="text-body text-ink-faint">
                   What is off here is off in every project, unless a project
-                  switches it on in its own settings. A chat goes by a change
-                  from its next message on.
+                  switches it on in its own settings. A change counts from a
+                  chat's next answer on.
                 </p>
-                <ToolSwitchList
-                  kinds={toolSwitches}
-                  switched={settings.tools}
-                  controlLabel={EVERYWHERE_LABEL}
-                  error={(row) => errors[row.key]}
-                  control={(row) =>
-                    row.installed === false ? (
+                {settings.loaded ? (
+                  <ToolSwitchList
+                    kinds={toolSwitches}
+                    switched={settings.tools}
+                    kept={kept}
+                    controlLabel={EVERYWHERE_LABEL}
+                    error={(row) => errors[row.key]}
+                    control={(row) =>
+                      row.installed === false ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          aria-label={`Remove the switch of the ${KIND_WORDS[row.kind]} ${row.name}`}
+                          disabled={row.key in pending}
+                          onClick={() => void flip(row, true)}
+                        >
+                          Remove
+                        </Button>
+                      ) : (
+                        <Switch
+                          aria-label={`${row.name}, ${KIND_WORDS[row.kind]}: ${EVERYWHERE_LABEL.toLowerCase()}`}
+                          checked={
+                            pending[row.key] ??
+                            switchOf(settings.tools, row.kind, row.name) !==
+                              false
+                          }
+                          readOnly={row.key in pending}
+                          onCheckedChange={(on) => void flip(row, on)}
+                        />
+                      )
+                    }
+                  />
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-ink-faint">
+                    <p role="status">
+                      {settings.failed
+                        ? 'The switches could not be read.'
+                        : 'Reading the switches…'}
+                    </p>
+                    {settings.failed ? (
                       <Button
                         type="button"
-                        size="sm"
+                        size="xs"
                         variant="outline"
-                        aria-label={`Remove the switch of ${row.name}`}
-                        disabled={row.key in pending}
-                        onClick={() => void flip(row, true)}
+                        onClick={settings.retry}
                       >
-                        Remove
+                        Try again
                       </Button>
-                    ) : (
-                      <Switch
-                        aria-label={`${row.name}: ${EVERYWHERE_LABEL.toLowerCase()}`}
-                        checked={
-                          pending[row.key] ??
-                          switchOf(settings.tools, row.kind, row.name) !== false
-                        }
-                        disabled={!settings.loaded}
-                        readOnly={row.key in pending}
-                        onCheckedChange={(on) => void flip(row, on)}
-                      />
-                    )
-                  }
-                />
+                    ) : null}
+                  </div>
+                )}
               </div>
             </PanelDialogContent>
           </Dialog>
