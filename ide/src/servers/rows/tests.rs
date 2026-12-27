@@ -611,5 +611,19 @@ fn a_name_is_the_program_or_its_script_and_never_an_argument() {
     assert_eq!(name_of("app -p hunter2", &["app -p hunter2"]), "app");
     assert_eq!(name_of("app TOKEN=hunte", &["app"]), "app TOKEN");
     assert_eq!(name_of("(sd)", &["(sd)"]), "unknown program");
+    // Linux keeps 15 letters. The path has the rest, unless it's such a title.
+    let path = "/opt/bin/harness-integration";
+    assert_eq!(
+        name_of("harness-integra", &[path, "wait-for"]),
+        "harness-integration"
+    );
+    for title in [
+        "app-with-a-long-name hunter2",
+        "app-with-a-long\thunter2",
+        "app-with-a-long:hunter2",
+        "another-program",
+    ] {
+        assert_eq!(name_of("app-with-a-long", &[title]), "app-with-a-long");
+    }
     assert_eq!(name_of(&"x".repeat(90), &["x"]).len(), MAX_NAME_CHARS);
 }
