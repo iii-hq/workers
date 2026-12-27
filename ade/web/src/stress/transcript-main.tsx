@@ -116,7 +116,10 @@ const question = (index: number) =>
   asks && index % 10 === 0
     ? [
         `Question ${index}`,
-        ...Array.from({ length: asks }, (_, line) => `Line ${line} of ${index}`),
+        ...Array.from(
+          { length: asks },
+          (_, line) => `Line ${line} of ${index}`,
+        ),
         `Endline of ${index}.`,
       ].join('\n\n')
     : `Question ${index}`
