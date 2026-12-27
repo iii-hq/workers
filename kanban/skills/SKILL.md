@@ -134,7 +134,7 @@ of every pull request for that card so the control plane can link it.
 - `kanban::member::list` — who works on a board (`board: "team"` or `"local"`): the `id` to use as `assignee`, name, and whether they are connected. `team: false` means only the person of this machine.
 - `kanban::inbox::list` — what waits for the person of this machine on either board: assignments, questions, mentions, replies, comments. What they have read is theirs to say (`kanban::inbox::read`).
 - `kanban::backup::list` — the copies of this machine's board. Making and restoring one are human actions.
-- `kanban::team::setup` / `kanban::team::join` / `kanban::team::leave` / `kanban::team::share`, `kanban::member::invite` / `kanban::member::remove`, `kanban::board::rekey` — sharing a board and moving work to it; human actions.
+- `kanban::team::setup` / `kanban::team::join` / `kanban::team::leave` / `kanban::team::share`, `kanban::member::invite` / `kanban::member::remove`, `kanban::board::rekey` — sharing a board and moving work to it; human actions, refused with `PERSON_ONLY` in your turn, like making and restoring a backup. Ask the person; do not look for another way.
 - `kanban::project::list` — projects with status, totals, `open_questions` and per-column counts; `include_archived` adds the archived ones.
 - `kanban::release::list` — releases with derived status (planned, active, released), totals, `open_questions`, counts and a per-project breakdown.
 - `kanban::project::create` / `kanban::project::update` / `kanban::project::archive` / `kanban::project::restore` — manage projects, including optional `owner/name` repositories; human actions.

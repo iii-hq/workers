@@ -32,6 +32,18 @@ pub fn caller() -> Option<Caller> {
     parse_baggage(&baggage)
 }
 
+/// Whether an agent's turn is behind this call, through another worker too: the baggage goes along from call to
+/// call, and the harness marks the calls it makes itself. A command that an agent runs in a shell has neither.
+pub fn by_agent() -> bool {
+    iii_sdk::current_invocation()
+        .is_some_and(|call| marked(call.baggage.as_deref(), call.metadata.as_ref()))
+}
+
+fn marked(baggage: Option<&str>, metadata: Option<&serde_json::Value>) -> bool {
+    baggage.and_then(parse_baggage).is_some()
+        || metadata.is_some_and(|all| !all["__harness_session"].is_null())
+}
+
 /// `iii.session.id` / `iii.message.id` from a W3C baggage header
 /// (`key=value;prop=x,key2=value2`, values percent-encoded). An empty or missing session id is no caller.
 pub fn parse_baggage(header: &str) -> Option<Caller> {
@@ -197,6 +209,18 @@ pub fn links(board: &Board, filter: &LinksFilter) -> Vec<SessionLink> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agents_turn_is_known_by_its_baggage_or_the_harness_mark() {
+        let mark = serde_json::json!({ "__harness_session": "s-1" });
+        assert!(marked(Some("a=b,iii.session.id=s-1"), None));
+        assert!(marked(None, Some(&mark)));
+        assert!(!marked(None, None));
+        assert!(!marked(
+            Some("iii.session.id=,x=iii.session.id"),
+            Some(&serde_json::json!({ "other": 1 }))
+        ));
+    }
 
     #[test]
     fn reads_the_session_and_turn_from_w3c_baggage() {

@@ -21,7 +21,7 @@ use iii_kanban::board::{ALREADY_CLAIMED, EDIT_CONFLICT};
 use iii_kanban::config::KanbanConfig;
 use iii_kanban::configuration;
 use iii_kanban::events::{self, ON_CHANGE_FN, ON_COMMENT_FN, ON_NOTICE_FN};
-use iii_kanban::functions::{self, Ctx};
+use iii_kanban::functions::{self, Ctx, PERSON_ONLY};
 use iii_kanban::members::NO_IDENTITY;
 use iii_kanban::questions::{self, ASKED_ELSEWHERE};
 use iii_kanban::remote::UNAVAILABLE;
@@ -1239,6 +1239,31 @@ async fn the_board_knows_whose_agent_wrote() {
     assert_eq!(links["count"], 1, "{links}");
     assert_eq!(links["links"][0]["actor"], "tech-lead");
     assert_eq!(links["links"][0]["turn_id"], "t-1");
+
+    // Who shares, invites, moves and restores is a person, whatever the chat allows.
+    run_with_baggage(&[(SESSION_KEY, "s-1")], async {
+        for (function, payload) in [
+            ("kanban::team::setup", json!({})),
+            ("kanban::team::join", json!({ "server": "team.test" })),
+            ("kanban::team::leave", json!({})),
+            ("kanban::team::share", json!({ "tickets": ["KAN-1"] })),
+            ("kanban::member::invite", json!({ "name": "eva" })),
+            ("kanban::member::remove", json!({ "who": "bruno" })),
+            ("kanban::board::rekey", json!({ "prefix": "WEB" })),
+            ("kanban::backup::create", json!({})),
+            ("kanban::backup::restore", json!({ "name": "x" })),
+            ("kanban::inbox::read", json!({ "ids": [] })),
+        ] {
+            let refused = server.refused(function, payload).await;
+            assert_eq!(code(&refused), PERSON_ONLY, "{function}");
+        }
+        // It still reads who there is, and works on the team's board.
+        ana.call("kanban::member::list", json!({ "board": "team" }))
+            .await;
+        ana.call("kanban::ticket::get", json!({ "id": "TEAM-1" }))
+            .await;
+    })
+    .await;
 
     for machine in [ana, bruno, server] {
         machine.stop().await;

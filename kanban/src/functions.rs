@@ -90,6 +90,24 @@ pub const FUNCTION_IDS: [&str; 50] = [
     events::ON_NOTICE_FN,
 ];
 
+/// What only the person of this machine does. The permission files are advice
+/// to a gate, and a chat with full access has none, so an agent's turn is
+/// refused here ([`crate::session_links::by_agent`]).
+const PERSONS: [&str; 10] = [
+    "kanban::board::rekey",
+    "kanban::inbox::read",
+    "kanban::member::invite",
+    "kanban::member::remove",
+    "kanban::team::setup",
+    "kanban::team::join",
+    "kanban::team::leave",
+    "kanban::team::share",
+    "kanban::backup::create",
+    "kanban::backup::restore",
+];
+/// The code of one of [`PERSONS`] in an agent's turn, as `identity` has it.
+pub const PERSON_ONLY: &str = "PERSON_ONLY";
+
 type Handler = Box<
     dyn Fn(Arc<Ctx>, Value) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send>>
         + Send
@@ -1931,9 +1949,20 @@ fn register_here<I, O, F, Fut>(
     Fut: Future<Output = Result<O, Error>> + Send + 'static,
 {
     let captured = ctx.clone();
-    let mut function =
-        RegisterFunction::new_async(move |input: I| handler(captured.clone(), input))
-            .description(description);
+    let mut function = RegisterFunction::new_async(move |input: I| {
+        let refused = PERSONS.contains(&id) && crate::session_links::by_agent();
+        let answer = (!refused).then(|| handler(captured.clone(), input));
+        async move {
+            match answer {
+                Some(answer) => answer.await,
+                None => Err(team::coded(
+                    PERSON_ONLY,
+                    format!("{id} is for a person to do, in the kanban pages: ask them"),
+                )),
+            }
+        }
+    })
+    .description(description);
     if let Some(metadata) = metadata {
         function = function.metadata(metadata);
     }
@@ -2232,7 +2261,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register_here(
         ctx,
         "kanban::backup::create",
-        "Copy the board file now. This copy is never removed on its own.",
+        "Copy the board file now. This copy is never removed on its own. People only.",
         None,
         backup::create,
     );

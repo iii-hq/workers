@@ -331,6 +331,12 @@ finds its ticket.
 - **Assign to people**, not only to agents. **Assigned to me** in the board's
   tabs lists yours.
 
+An agent cannot share a board, join or close one, invite, remove, move work to
+the team, re-key, copy or restore a board, or mark the inbox read: kanban
+refuses that in an agent's turn with `PERSON_ONLY`, whatever its chat allows. A
+command the agent runs in a shell carries no such mark, so an agent with a shell
+is not stopped by it.
+
 ### Which board a call is about
 
 | Call | Board |
@@ -364,6 +370,7 @@ admin, connected, error, code }`, `null` without a team board.
 | `BOARD_NOT_SHARED` | You are on the team; its board is not open yet |
 | `NOT_A_MEMBER` | You were removed. A new invite brings you back |
 | `NOT_ALLOWED` | Only an admin may, or it is not a function of the team board |
+| `PERSON_ONLY` | An agent asked for what only a person does |
 | `KEY_PREFIX_TAKEN` | Both boards number alike: `kanban::board::rekey` |
 
 Two versions that do not speak the same contract say so instead of connecting.
