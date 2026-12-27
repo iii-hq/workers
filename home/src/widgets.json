@@ -80,7 +80,7 @@
     "system/health": {"asks": ["machine", "ok"], "words": ["status", "problem", "overloaded", "slow", "alert", "monitor", "computer", "server"]},
     "system/host": {"asks": ["machine"], "words": ["computer", "hostname", "server", "version", "system", "info", "hardware", "linux", "mac"]},
     "system/load": {"asks": ["machine", "ok"], "words": ["busy", "average", "uptime", "overloaded", "queue", "performance"]},
-    "system/machine": {"asks": ["machine", "ok"], "words": ["ram", "usage", "performance", "slow", "hot", "server", "computer", "monitor", "hardware"], "say": "Show {metrics:} over the last {window}[, the space of {volume:|the main volume}][, the GPU being {gpu:|the one with the most memory}][, in the {layout:} layout], chart: {chart:|behind the numbers}."},
+    "system/machine": {"asks": ["machine", "ok"], "words": ["ram", "usage", "performance", "slow", "hot", "server", "computer", "monitor", "hardware"], "say": "Show {metrics:|the main readings of this machine} over the last {window}[, the space of {volume:|the main volume}][, the GPU being {gpu:|the one with the most memory}][, in the {layout:} layout], chart: {chart:|behind the numbers}."},
     "system/power": {"asks": ["machine"], "words": ["energy", "consumption", "electricity", "watt", "usage"]},
     "system/pressure": {"asks": ["machine", "ok"], "words": ["stall", "contention", "slow", "overloaded", "bottleneck", "swap"]},
     "system/processes": {"asks": ["machine", "run"], "words": ["top", "programs", "apps", "ram", "busy", "htop", "slow", "tasks"], "say": "Show the processes using the most {sort:}."},
