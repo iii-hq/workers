@@ -219,6 +219,7 @@ impl Worker {
             s.stop_owed = saved.stop_owed;
             s.due = saved.due;
             s.away = saved.away;
+            s.copies = saved.copies;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -430,6 +431,7 @@ impl Worker {
                 stop_owed: s.stop_owed.clone(),
                 due: s.due.clone(),
                 away: s.away.clone(),
+                copies: s.copies.clone(),
             });
         }
         SavedState {

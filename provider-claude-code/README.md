@@ -300,7 +300,46 @@ What the Chat gets:
   from the Chat; a command that only opens a screen (such as `/status`) comes
   back as that screen's text.
 - **Attachments** are saved where Claude Code reads them without asking (the
-  session's scratchpad) and named in the prompt.
+  session's scratchpad) and listed in the prompt. A stored one is fetched once a
+  message, 8 MiB at a time, straight to the disk, and checked against
+  session-manager's size and SHA-256. One that could not be saved is named in
+  the prompt and in a notice in the Chat, with the reason when the disk is full.
+  The files of a message are given up once session-manager is silent for a
+  minute, and after 15 minutes in all (a file of 200 MiB at the slowest its
+  pieces may come takes 12.5). A Stop ends the download too: the message does not
+  go to Claude Code.
+- **A file's name in the sentence.** Where the message's text has a file
+  (`@attachment(id="…")`, which the apps show as its name), Claude Code reads the
+  name, and the list below says which path each name is
+  (`- report.pdf: /tmp/…/1798…-report.pdf`). A file from earlier in the
+  conversation is fetched and listed too, and a picture that the message has in
+  two blocks is listed once. A name that is more than letters, digits, `.`, `_`
+  and `-` is in quotes, written as JSON writes it, with an escape for what Claude
+  Code would act on (`<`, `` ` ``, `@`, `/`) or nobody would see. Two files with
+  one name have their ids behind it. A token inside code, or of a file the
+  conversation doesn't have, stays as written. A message without tokens has the
+  list of paths alone.
+- **Files in a message that Claude Code runs** (`!…`, `/name …`) are paths, never
+  names, and there is no list: the shell would run its lines, and a command would
+  take its words for arguments. A file the text mentions has its path in that
+  place. The others come behind it: in a comment line after a `!`
+  (`# /tmp/…/1798…-a.png (sent from the Chat: open with Read)`), and as the last
+  arguments of a command (`/review src /tmp/…/1798…-a.png`), so `$ARGUMENTS` has
+  them and `$1`, `$2` count each as one. Of a file that could not be saved, the
+  message says only that one is missing, a token of it becomes
+  `@attachment(id="not-delivered")`, and the notice in the Chat has the name. A
+  command with files is typed in two pastes, its name and its arguments: Claude
+  Code takes one paste of four lines or more, or of more than some 800
+  characters, for text, a `/name` in it too.
+- **Old copies of attachments** are removed when a message with attachments
+  comes: those of more than 7 days, then the oldest past 1 GiB in all, never one
+  of the last 24 hours. A copy goes only as it was saved, by the worker's own
+  record: one that was changed stays, and so does what a tool wrote beside it.
+  The record is the conversation's, so the copies in the scratchpad it had
+  before it went on under another Claude session go too. A conversation whose
+  turn runs, or that waits for the person, keeps all of its copies. Copies saved
+  before there was a record, and those of a deleted conversation, are left; in
+  `/tmp` they stay until the system clears it.
 - **Restarts.** The harness keeps its conversations in its folder; background
   sessions keep running while the worker restarts, and an open card is picked
   up again.
