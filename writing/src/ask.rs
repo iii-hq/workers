@@ -165,8 +165,10 @@ async fn complete(
     };
     if error.code() == Some("TIMEOUT") {
         let ended = json!({ "request_id": request_id });
-        if let Err(error) = router.call(ABORT_ID, ended, ABORT_TIMEOUT_MS).await {
-            let why = reason(&error);
+        let answer = router.call(ABORT_ID, ended, ABORT_TIMEOUT_MS).await;
+        if !matches!(&answer, Ok(answer) if answer["aborted"] == true) {
+            // The router doesn't know it: it has just ended, or is still to begin.
+            let why = answer.map_or_else(|error| reason(&error), |_| "unknown request".into());
             tracing::warn!(%why, "can't end a completion that took too long");
             return Err(Failed::Running(format!(
                 "took too long and couldn't be ended ({why})"

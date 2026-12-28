@@ -13,6 +13,8 @@ pub struct Fake {
     pub asked: Mutex<Vec<Value>>,
     /// Each with the number of completions asked before it.
     pub aborted: Mutex<Vec<(usize, Value)>>,
+    /// Whether it knows the completion it is to end.
+    pub ends: bool,
     /// What it doesn't answer, by function id.
     pub down: Vec<&'static str>,
     /// The engine's functions.
@@ -25,6 +27,7 @@ impl Fake {
             answers: Mutex::new(answers.into_iter().collect()),
             asked: Mutex::default(),
             aborted: Mutex::default(),
+            ends: true,
             down: Vec::new(),
             functions: json!([]),
         }
@@ -53,7 +56,7 @@ impl Router for Fake {
             return Err(remote("function_not_found"));
         }
         if id == ABORT_ID {
-            return Ok(json!({ "aborted": true }));
+            return Ok(json!({ "aborted": self.ends }));
         }
         if id == FUNCTIONS_ID {
             return Ok(json!({ "functions": self.functions }));

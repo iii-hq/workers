@@ -249,6 +249,20 @@ describe('a written commit message', () => {
     expect(again.message()).toBe('my words')
   })
 
+  // Prevents: a late answer takes the place of what was typed since, or comes back
+  // for changes that are committed by now.
+  it.each(['typed since', ''])('is dropped when the box was opened again before it came: %j', async (since) => {
+    const box = open(`again ${since}`)
+    box.type('my words')
+    await box.press('Generate')
+    box.unmount()
+    const again = open(`again ${since}`)
+    again.type(since)
+    await box.write('one')
+    again.unmount()
+    expect(open(`again ${since}`).message()).toBe(since)
+  })
+
   it('is dropped when the branch changes while it is written', async () => {
     const state = { ...scm }
     const box = open(undefined, state)

@@ -21,6 +21,10 @@ fn a_title_is_read_from_the_answer_and_cleaned() {
             "Sorry, I can't come Friday",
         ),
         (
+            r#"{"title": "I can't help falling in love"}"#,
+            "I can't help falling in love",
+        ),
+        (
             r#"{"title": "I'm unable to attend Friday"}"#,
             "I'm unable to attend Friday",
         ),
@@ -42,6 +46,8 @@ fn a_title_is_read_from_the_answer_and_cleaned() {
         r#"{"title": "title"}"#,
         r#"{"title": 3}"#,
         r#"{"title": "I can’t help with that."}"#,
+        r#"{"title": "I can't help you"}"#,
+        r#"{"title": "I cannot assist."}"#,
         r#"{"title": "Sorry, I cannot help with that"}"#,
         r#"{"title": "I'm sorry, but I can't assist with this"}"#,
         r#"{"title": "As an AI, I have no title"}"#,

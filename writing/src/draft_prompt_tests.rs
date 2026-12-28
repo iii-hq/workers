@@ -50,15 +50,28 @@ fn the_material_is_cut_at_the_limit_of_its_kind() {
     let message = draft_message(&whole, None, 1_000);
     assert!(message.contains("[Content truncated]"));
     assert!(message.chars().count() < 1_050);
+    // Shorter than the mark of the cut: still the text, not the mark alone.
+    assert!(draft_message("Call the dentist", None, 8).contains("<<<\nCall the\n>>>"));
 }
 
 #[test]
 fn only_a_whole_draft_is_read() {
-    let read = |answer| read_draft(answer, None);
+    let read = |answer: &str| read_draft(answer, None);
     assert_eq!(
         read("Sure:\n<draft>\nFix \"login\"\n\n- why\n</draft>").as_deref(),
         Some("Fix \"login\"\n\n- why")
     );
+    // About the tags themselves, as a commit of this worker can be.
+    for text in [
+        "Fix parsing of `<draft>` tags",
+        "Read up to the last `</draft>`",
+        "Drafts stand in <draft>…</draft>",
+    ] {
+        assert_eq!(
+            read(&format!("<draft>{text}</draft>\n")).as_deref(),
+            Some(text)
+        );
+    }
     for answer in [
         "",
         "I can't help with that.",
