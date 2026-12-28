@@ -143,6 +143,7 @@ export function ProjectToolsSection({
                 row={row}
                 choice={choiceOf(row, stored, draft)}
                 general={onInGeneral(row)}
+                disabled={saving}
                 onChoose={(choice) => onChoose(row, choice)}
               />
             )}
@@ -157,12 +158,14 @@ function ChoiceSelect({
   row,
   choice,
   general,
+  disabled,
   onChoose,
 }: {
   row: ToolRow
   choice: ToolChoice
   /** On in general; undefined while that isn't read. */
   general: boolean | undefined
+  disabled: boolean
   onChoose: (choice: ToolChoice) => void
 }) {
   const choices: ToolChoice[] = ['inherit', 'on', 'off']
@@ -179,7 +182,7 @@ function ChoiceSelect({
       value={choice}
       onValueChange={(value) => onChoose(value as ToolChoice)}
       items={items}
-      disabled={row.turnedOff}
+      disabled={disabled || row.turnedOff}
     >
       <FormSelectTrigger
         aria-label={`${row.name}, ${KIND_WORDS[row.kind]}: in this project`}

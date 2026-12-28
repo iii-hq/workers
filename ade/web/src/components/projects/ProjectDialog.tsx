@@ -241,6 +241,15 @@ export function ProjectDialog({
   const [bring, setBring] = useState(true)
   const [errors, setErrors] = useState<Errors>({})
   const [saving, setSaving] = useState(false)
+  // The project is saved and "off everywhere else" on its way: closing now
+  // would hide that it failed.
+  const [finishing, setFinishing] = useState(false)
+  /** What "Try again" still has to do, for the form as it was saved. */
+  const owed = useRef<{
+    form: string
+    project: ChatProject
+    stillOn: string
+  } | null>(null)
   const nameRef = useRef<HTMLInputElement>(null)
   const ids = useId()
 
@@ -277,6 +286,8 @@ export function ProjectDialog({
     setSkipMode(parseProjectSkipPermissions(given?.skip_permissions).mode)
     setErrors({})
     setSaving(false)
+    setFinishing(false)
+    owed.current = null
   }, [open])
 
   // Opened on the auto-compact section: bring it into view.
@@ -384,8 +395,7 @@ export function ProjectDialog({
     setSaving(true)
     try {
       const trimmed = name.trim()
-      const result = await save({
-        id: project?.id,
+      const fields = {
         name: trimmed,
         color,
         folders,
@@ -394,43 +404,52 @@ export function ProjectDialog({
         ...(autocompact ? { autocompact } : {}),
         ...(withSkipPermissions ? { skipPermissions: { mode: skipMode } } : {}),
         ...(tools.project ? { tools: tools.project } : {}),
-        changed: project
-          ? {
-              name: trimmed !== project.name,
-              color: color !== project.color,
-              folders:
-                folders.join('\n') !==
-                project.folders.map(normalizeFolder).join('\n'),
-              ...(withAccounts
-                ? {
-                    account:
-                      JSON.stringify(account) !==
-                      JSON.stringify(parseProjectAccount(project.account)),
-                  }
-                : {}),
-              ...(autocompact
-                ? {
-                    autocompact: !sameSetting(
-                      autocompact,
-                      parseAutocompactSetting(project.autocompact),
-                    ),
-                  }
-                : {}),
-              ...(withSkipPermissions
-                ? {
-                    skipPermissions:
-                      skipMode !==
-                      parseProjectSkipPermissions(project.skip_permissions)
-                        .mode,
-                  }
-                : {}),
-            }
-          : undefined,
-      })
-      onSaved?.(result.project, result.moved)
+      }
+      const form = JSON.stringify({ ...fields, bringExisting: bring })
+      const done = owed.current?.form === form ? owed.current.project : null
+      const result = done
+        ? { project: done, moved: 0 }
+        : await save({
+            id: project?.id,
+            ...fields,
+            changed: project
+              ? {
+                  name: trimmed !== project.name,
+                  color: color !== project.color,
+                  folders:
+                    folders.join('\n') !==
+                    project.folders.map(normalizeFolder).join('\n'),
+                  ...(withAccounts
+                    ? {
+                        account:
+                          JSON.stringify(account) !==
+                          JSON.stringify(parseProjectAccount(project.account)),
+                      }
+                    : {}),
+                  ...(autocompact
+                    ? {
+                        autocompact: !sameSetting(
+                          autocompact,
+                          parseAutocompactSetting(project.autocompact),
+                        ),
+                      }
+                    : {}),
+                  ...(withSkipPermissions
+                    ? {
+                        skipPermissions:
+                          skipMode !==
+                          parseProjectSkipPermissions(project.skip_permissions)
+                            .mode,
+                      }
+                    : {}),
+                }
+              : undefined,
+          })
+      if (!done) onSaved?.(result.project, result.moved)
       // After the project: a name that is off everywhere and not yet on here
       // would be off here too.
       if (tools.general) {
+        if (stillHere()) setFinishing(true)
         try {
           await chatSettings.setTools(tools.general)
         } catch (err) {
@@ -438,8 +457,10 @@ export function ProjectDialog({
           const why = isCallTimeout(err)
             ? null
             : (parseProjectError(err)?.message ?? errText(err))
+          const stillOn = stillOnText(tools.general, why)
+          owed.current = { form, project: result.project, stillOn }
           setSaved(result.project)
-          setErrors({ stillOn: stillOnText(tools.general, why) })
+          setErrors({ stillOn })
           return
         }
       }
@@ -447,16 +468,25 @@ export function ProjectDialog({
     } catch (err) {
       if (!stillHere()) return
       const shown = describeProjectError(err, { name, folders: added })
-      setErrors({ [shown.field]: shown.message })
+      setErrors({
+        stillOn: owed.current?.stillOn,
+        [shown.field]: shown.message,
+      })
       if (shown.field === 'name') nameRef.current?.focus()
       if (shown.field === 'autocompact') autocompactFieldRef.current?.focus()
     } finally {
-      if (stillHere()) setSaving(false)
+      if (stillHere()) {
+        setSaving(false)
+        setFinishing(false)
+      }
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => finishing || onOpenChange(next)}
+    >
       <FormDialogContent
         className="w-[min(32rem,calc(100vw-2rem))] [--dialog-max-width:32rem]"
         initialFocus={
@@ -703,6 +733,7 @@ export function ProjectDialog({
                   ...current,
                   [row.key]: { kind: row.kind, name: row.name, choice },
                 }))
+                owed.current = null
                 setErrors((c) => ({
                   ...c,
                   tools: undefined,
@@ -729,6 +760,7 @@ export function ProjectDialog({
               size="lg"
               type="button"
               variant="secondary"
+              disabled={finishing}
               onClick={() => onOpenChange(false)}
             >
               Cancel
