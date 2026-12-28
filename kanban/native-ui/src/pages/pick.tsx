@@ -23,6 +23,7 @@ import {
   onCleanup,
   onMount,
   Page,
+  Row,
   Show,
   Spinner,
   Text,
@@ -393,18 +394,20 @@ export function PickPage(props: { params: JsonObject }) {
             <Text testTag="pick-refused" role="small" tone="danger" visible={!!refused()}>
               {refused()}
             </Text>
-            <Text testTag="pick-chosen" role="small" tone="muted" maxLines={2} visible={!!tickets()}>
-              {words()}
-            </Text>
-            <Button
-              testTag="pick-save"
-              kind="primary"
-              loading={saving()}
-              enabled={online() && !!tickets() && !same()}
-              onPress={() => void save()}
-            >
-              Save
-            </Button>
+            <Row gap={12}>
+              <Text testTag="pick-chosen" role="small" tone="muted" weight={1} maxLines={2}>
+                {tickets() ? words() : ''}
+              </Text>
+              <Button
+                testTag="pick-save"
+                kind="primary"
+                loading={saving()}
+                enabled={online() && !!tickets() && !same()}
+                onPress={() => void save()}
+              >
+                Save
+              </Button>
+            </Row>
           </Column>
         </Show>
       }

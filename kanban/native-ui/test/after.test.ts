@@ -471,6 +471,18 @@ describe('the picker', () => {
     expect(host.prop(onTop(host, 'pick-save'), 'enabled')).toBe(false)
   })
 
+  it('one that is deleted is not seen, and what the person saves leaves it where it was', async () => {
+    const fake = programme()
+    fake.answer('kanban::ticket::delete', { id: 'KAN-70' })
+    await pick('KAN-73', fake)
+    expect(text('pick-chosen')).toBe('After KAN-72')
+    await touch(71)
+    await save()
+    expect(updates()).toEqual([{ id: 'ticket-73', after: ['ticket-72', 'ticket-71'] }])
+    await fake.elsewhere('ticket::restore', { id: 'KAN-70' })
+    expect(ties().map((i) => i.heading)).toEqual(['After KAN-70', 'After KAN-72', 'After KAN-71'])
+  })
+
   it('a refusal through others, for a deleted one and for too many is the worker’s own sentence', async () => {
     const fake = programme()
     after(fake, 71, 67)

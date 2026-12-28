@@ -215,6 +215,7 @@ export class FakeKanban {
     }
     const ids: string[] = []
     for (const ref of p.after as string[]) {
+      if (!ref.trim()) return fail('a ticket without a key')
       const t = this.get(ref)
       if (!t) return fail(`${ref}: there is no such ticket`)
       if (ids.includes(t.id)) continue
@@ -228,8 +229,9 @@ export class FakeKanban {
       ids.push(t.id)
       if (ids.length > 10) return fail('more than 10 tickets')
     }
-    if (!ids.length) return ids
-    return [...had.filter((id) => this.get(id)?.deleted_at && !ids.includes(id)), ...ids]
+    const unseen = had.filter((id) => this.get(id)?.deleted_at && !ids.includes(id))
+    if (!ids.length || had.filter((id) => !unseen.includes(id)).join() === ids.join()) return ids.length ? had : ids
+    return [...unseen, ...ids]
   }
 
   summary(t: FakeTicket): Payload {
