@@ -94,6 +94,17 @@ When agents call the worker and it has a console page, word their calls too:
 `rowSummary` says what happened, in the right tense, and links the thing it
 happened to (`ade/skills/injectable-ui.md` › Say what happened).
 
+## Events and watches
+
+A worker whose data can change announces it: a private
+`<worker>::on-<what>` function that it calls after every change and anyone
+observes. A worker that reads something a person follows also has `watch`,
+`unwatch` and `watch-status`, so that a chat can be told when that one thing
+needs it. [`events-and-watches.md`](events-and-watches.md) has the names, the
+fields, and the rules for when a watch notifies and when it ends.
+
+## Startup defaults and screenshots
+
 If registration needs safe startup defaults, add `config.collect.yaml` beside
 `iii.worker.yaml`. The compiler records its SHA-256 in the immutable descriptor;
 release prepare reads those exact bytes from the selected source SHA and passes
