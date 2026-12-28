@@ -3776,7 +3776,8 @@ pub(crate) fn drain_these<'a>(
                     continue 'rows;
                 };
                 tries += 1;
-                if tries == DRAIN_TRIES {
+                // Edited into one that stands alone: no turn reads past it.
+                if now.alone.is_some() || tries == DRAIN_TRIES {
                     return Ok(());
                 }
                 row = now;

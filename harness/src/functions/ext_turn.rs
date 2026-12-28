@@ -2290,9 +2290,9 @@ pub(crate) async fn finalize_locked(
     Ok(true)
 }
 
-/// [`start_queued`]. When it fails, what the person wrote, or what stands alone, is held,
-/// so that it has a Resume. A notice is told again, or goes on after the session's next
-/// turn. When nothing of it started a turn, `last` is told as the last one.
+/// [`start_queued`]. When nothing followed `last` though its end said so, that end is told
+/// again. When the start fails, what the person wrote, or what stands alone, is held, so
+/// that it has a Resume. A notice is told again, or goes on after the session's next turn.
 async fn start_or_hold(
     deps: &Deps,
     last: &ExtTurnRecord,

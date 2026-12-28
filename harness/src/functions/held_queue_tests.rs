@@ -359,6 +359,43 @@ async fn one_edited_while_the_queue_is_written_keeps_its_place() {
     assert!(first.to_string().contains("edited"), "{first}");
 }
 
+// Prevents: a message edited into `/clear` while the queue is written into the chat
+// landing there as words, and what waits behind it read in the old session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_edited_into_a_clear_meanwhile_ends_what_the_turn_reads() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    write(&stack, "first", "k1").await;
+    write(&stack, "second", "k2").await;
+    let read_before = rows(&stack).await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        let first = (data.state.iter_mut())
+            .find(|((scope, _), row)| {
+                scope == crate::state::QUEUE_SCOPE && row["entry_id"] == "e_idem_k1"
+            })
+            .unwrap();
+        first.1["alone"] = json!(crate::stands_alone::Alone::CLEAR);
+    }
+    let session = stack.deps.session().await;
+    let mut delivered = Vec::new();
+
+    crate::turn_loop::drain_these(
+        &stack.deps,
+        &session,
+        "s",
+        "t-s",
+        None,
+        read_before,
+        &mut delivered,
+    )
+    .await
+    .unwrap();
+
+    assert!(transcript(&stack).is_empty());
+    assert_eq!(rows(&stack).await.len(), 2);
+}
+
 // Prevents: the second message before the first in the chat, when two Resumes overlap or
 // the person writes during one: the first had released it and was not done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

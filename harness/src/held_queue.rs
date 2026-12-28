@@ -972,8 +972,8 @@ async fn answer(
     // first of them just now, and these must not go before it. One turn reads up to what
     // stands alone; its end goes on with the rest.
     let rows = list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
-    let first = crate::stands_alone::readable(rows);
-    let (promise, written) = write_promised(deps, &last, at, &first).await;
+    let rows = crate::stands_alone::readable(rows);
+    let (promise, written) = write_promised(deps, &last, at, &rows).await;
     let Some(promise) = promise else {
         let taken = written?;
         hold_again(deps, released.clone()).await;
