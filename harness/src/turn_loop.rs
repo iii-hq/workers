@@ -5804,10 +5804,12 @@ async fn pre_turn(
     let entries = crate::context_path::read(session, &record.session_id, &view)
         .await?
         .entries;
+    let anchor = compaction_anchor(&record.session_id, &entries);
     let window = crate::window::build(
         &record.session_id,
         &entries,
-        compaction_anchor(&record.session_id, &entries).window_start,
+        anchor.window_start,
+        &anchor.files,
         record.watermark_entry_id.as_deref(),
         None,
     );
