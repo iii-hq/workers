@@ -439,7 +439,9 @@ export function useTerminalSession(
           return
         }
         for (const frame of frames) applyFrame(frame)
-        outputGap.arrived(liveFramesRef.current.size > 0)
+        outputGap.arrived(
+          liveFramesRef.current.size > 0 ? active.lastSequence + 1 : null,
+        )
       }
       if (event.eof) {
         applyExit({
@@ -816,7 +818,9 @@ export function useTerminalSession(
               )
               for (const pendingFrame of contiguous) applyFrame(pendingFrame)
             }
-            outputGap.arrived(liveFramesRef.current.size > 0)
+            outputGap.arrived(
+              liveFramesRef.current.size > 0 ? active.lastSequence + 1 : null,
+            )
           }
           for (const event of activated.events) applyOutputEvent(event)
 

@@ -11,22 +11,22 @@ describe('createOutputGap', () => {
     vi.useRealTimers()
   })
 
-  it('waits as long as output keeps coming', () => {
+  it('waits while other output keeps coming, and forgets a gap that closed', () => {
     const gap = createOutputGap(lost)
-    for (let n = 0; n < 6; n += 1) {
-      gap.arrived(true)
-      vi.advanceTimersByTime(1_500)
+    for (let n = 0; n < 3; n += 1) {
+      gap.arrived(5)
+      vi.advanceTimersByTime(3_000)
     }
     expect(lost).not.toHaveBeenCalled()
-    gap.arrived(false)
+    gap.arrived(null)
     vi.advanceTimersByTime(60_000)
     expect(lost).not.toHaveBeenCalled()
   })
 
   it('gives a piece up once nothing comes any more', () => {
     const gap = createOutputGap(lost)
-    gap.arrived(true)
-    vi.advanceTimersByTime(1_999)
+    gap.arrived(5)
+    vi.advanceTimersByTime(4_999)
     expect(lost).not.toHaveBeenCalled()
     vi.advanceTimersByTime(1)
     expect(lost).toHaveBeenCalledTimes(1)
@@ -35,26 +35,24 @@ describe('createOutputGap', () => {
   it('gives a piece up after ten seconds, whatever else comes', () => {
     const gap = createOutputGap(lost)
     for (let n = 0; n < 20; n += 1) {
-      gap.arrived(true)
+      gap.arrived(5)
       vi.advanceTimersByTime(500)
     }
     expect(lost).toHaveBeenCalledTimes(1)
   })
 
-  it('counts each gap for itself', () => {
+  it('counts each piece for itself, also when the next is missing already', () => {
     const gap = createOutputGap(lost)
-    for (let n = 0; n < 20; n += 1) {
-      gap.arrived(true)
+    for (let piece = 0; piece < 40; piece += 1) {
+      gap.arrived(piece)
       vi.advanceTimersByTime(900)
-      gap.arrived(false)
     }
-    vi.advanceTimersByTime(60_000)
     expect(lost).not.toHaveBeenCalled()
   })
 
   it('forgets a gap when the terminal goes', () => {
     const gap = createOutputGap(lost)
-    gap.arrived(true)
+    gap.arrived(5)
     gap.clear()
     vi.advanceTimersByTime(60_000)
     expect(lost).not.toHaveBeenCalled()

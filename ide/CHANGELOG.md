@@ -291,7 +291,8 @@
 - **A terminal on a slow line no longer starts over again and again.** When a
   piece of output came later than the one after it, the page asked for all of
   it again after a quarter of a second, over the same slow line, and what was
-  typed meanwhile was lost. Now it waits as long as output keeps coming.
+  typed meanwhile was lost. Now it waits: 5 seconds when nothing comes any
+  more, 10 at most.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine

@@ -2102,7 +2102,7 @@ mod tests {
         harness
             .write(
                 opened,
-                b"head -c 120000 /dev/zero | tr '\\0' x; : > printed\r",
+                b"head -c 400000 /dev/zero | tr '\\0' x; : > printed\r",
             )
             .await;
         let printed = Path::new(&harness.cwd).join("printed");
@@ -2131,7 +2131,7 @@ mod tests {
             loop {
                 let kept = session.output.lock().unwrap().frames_after(0).frames;
                 let printed: String = kept.iter().map(decode_frame).collect();
-                if printed.matches('x').count() >= 120_000 {
+                if printed.matches('x').count() >= 400_000 {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;

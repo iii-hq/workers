@@ -1,11 +1,12 @@
-/** Nothing came for this long: the missing output is not on its way any more. */
-const QUIET_MS = 2_000
-/** The longest a gap may last while other output keeps coming. */
+/** Nothing came for this long: the missing output is not on its way any more.
+ *  On a slow line something else may be ahead of it for a few seconds. */
+const QUIET_MS = 5_000
+/** The longest one piece may be missing while other output keeps coming. */
 const LONGEST_MS = 10_000
 
 export interface OutputGap {
-  /** Output arrived; `open` while a piece before it is still missing. */
-  arrived(open: boolean): void
+  /** Output arrived. `missing`: the piece that what came is waiting for. */
+  arrived(missing: number | null): void
   clear(): void
 }
 
@@ -16,21 +17,23 @@ export interface OutputGap {
  * with the next gap in it.
  */
 export function createOutputGap(lost: () => void): OutputGap {
-  let since: number | null = null
+  let waitsFor: { piece: number; since: number } | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
-  const clear = () => {
+  const stop = () => {
     if (timer !== null) clearTimeout(timer)
     timer = null
-    since = null
+  }
+  const clear = () => {
+    stop()
+    waitsFor = null
   }
   return {
-    arrived(open) {
+    arrived(missing) {
+      if (missing === null) return clear()
+      stop()
       const now = Date.now()
-      const began = since ?? now
-      clear()
-      if (!open) return
-      since = began
-      const wait = Math.min(QUIET_MS, began + LONGEST_MS - now)
+      if (waitsFor?.piece !== missing) waitsFor = { piece: missing, since: now }
+      const wait = Math.min(QUIET_MS, waitsFor.since + LONGEST_MS - now)
       timer = setTimeout(
         () => {
           clear()
