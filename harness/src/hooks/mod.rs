@@ -155,7 +155,7 @@ pub(crate) fn opening_prompt(
             Some(AgentMessage::User(user)) => {
                 prompt.push(PromptMessage {
                     entry_id: entry.entry_id.clone(),
-                    text: crate::types::content::ContentBlock::join_text(&user.content),
+                    text: crate::types::attachment_names::words(&user.content),
                     attachments: prompt_attachments(&user.content),
                     origin: entry.origin.clone(),
                 });
@@ -1401,7 +1401,8 @@ mod tests {
         window_start: usize,
         turn_id: &str,
     ) -> Value {
-        let window = crate::window::build("s", entries, window_start, None, None);
+        let window =
+            crate::window::build("s", entries, window_start, &Default::default(), None, None);
         serde_json::to_value(opening_prompt(entries, &window, turn_id)).unwrap()
     }
 
@@ -1514,7 +1515,7 @@ mod tests {
     fn a_prompt_names_its_files_and_pictures_once_each() {
         let entry = json!({ "entry_id": "e_1", "message": {
             "role": "user", "timestamp": 1, "content": [
-                { "type": "text", "text": "Summarise this" },
+                { "type": "text", "text": "Summarise @attachment(id=\"a_1\")" },
                 { "type": "file", "attachment_id": "a_1", "name": "report.pdf",
                   "mime": "application/pdf", "size": 9 },
                 { "type": "file", "attachment_id": "a_2", "name": "gate.png",
@@ -1525,7 +1526,7 @@ mod tests {
         let entries = [serde_json::from_value(entry).unwrap()];
         assert_eq!(
             opens_with(&entries, 0, "t_1"),
-            json!([{ "entry_id": "e_1", "text": "Summarise this", "attachments": [
+            json!([{ "entry_id": "e_1", "text": "Summarise report.pdf", "attachments": [
                 { "id": "a_1", "name": "report.pdf", "mime": "application/pdf" },
                 { "id": "a_2", "name": "gate.png", "mime": "image/png" },
                 { "mime": "image/jpeg" },
