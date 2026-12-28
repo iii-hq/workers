@@ -114,6 +114,14 @@ impl Ahead {
         matches!(self.get(session_id), Some(Slot::Ready(_)))
     }
 
+    /// One is being written or waits, so that no other one is started.
+    pub fn is_taken(&self, session_id: &str) -> bool {
+        matches!(
+            self.get(session_id),
+            Some(Slot::Writing { .. } | Slot::Ready(_))
+        )
+    }
+
     /// Drop what is kept for a conversation; one still being written is
     /// thrown away when it ends.
     pub fn forget(&self, session_id: &str) {
