@@ -725,6 +725,39 @@ async fn an_edit_through_an_old_link_is_said_not_undone() {
     }
 }
 
+/// The turn made the link again as it was: that says nothing of the file behind it, which
+/// it wrote too. Once an undo has brought a link back, there is nothing more to say.
+#[tokio::test]
+async fn a_link_that_the_turn_made_again_is_the_old_one() {
+    let work = Work::new().await;
+    fs::write(work.outside("theirs.txt"), "old\n").unwrap();
+    symlink(work.outside("theirs.txt"), work.at("link")).unwrap();
+    symlink("nowhere", work.at("led")).unwrap();
+    work.begin("t").await;
+    let link = work.at("link");
+    let edit = || {
+        fs::remove_file(&link).unwrap();
+        symlink(work.outside("theirs.txt"), &link).unwrap();
+        fs::write(&link, "new\n").unwrap();
+        relink("elsewhere", &work.at("led"));
+    };
+    work.call("s", &work.root(), "coder::update-file", &link, edit)
+        .await;
+    work.saw(&[("led", "modified")]).await;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    // It was stopped, so there is no snapshot from after it.
+    work.log.on_turn_completed("s", "t").await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+    for _ in 0..2 {
+        let out = work.undo(None).await;
+        assert_eq!((out.reverted, out.failed), (1, 1), "{:?}", out.results);
+        let left = out.results.iter().find(|result| !result.success).unwrap();
+        assert_eq!(left.path, link.to_string_lossy());
+        assert_eq!(leads_to(&work.at("led")), "nowhere");
+    }
+}
+
 #[tokio::test]
 async fn a_link_comes_back_where_a_folder_is_now() {
     let work = Work::new().await;

@@ -2458,6 +2458,7 @@ const LINK: u32 = 0o120000;
 #[derive(Default)]
 struct Before {
     started_at: u64,
+    ended_at: Option<u64>,
     root: String,
     /// The git mode each file had, by path.
     modes: HashMap<String, u32>,
@@ -2500,16 +2501,19 @@ impl Before {
 
     /// Whether `path` is the link that it was before the turn, whose undo is `step`: git
     /// holds it as the same, it leads where it led, or no tree has it, as an ignored one,
-    /// and it is older than the turn.
+    /// and it is older than the turn. One that leads where it led since the turn ended was
+    /// brought back, by an undo before this one: it says nothing of what it leads to.
     async fn is_old_link(&self, path: &str, step: &RevertStep) -> bool {
+        let made_before = async |at: u64| {
+            let made = disk::link_made_at(Path::new(path)).await;
+            made.is_some_and(|made| made < at)
+        };
         match (self.modes.get(path), step) {
-            (None, _) => {
-                let made = disk::link_made_at(Path::new(path)).await;
-                made.is_some_and(|made| made < self.started_at)
-            }
+            (None, _) => made_before(self.started_at).await,
             (Some(&LINK), _) if self.same.contains_key(path) => true,
             (Some(&LINK), RevertStep::Restore { revision }) => {
                 disk::held(path).await == Some((true, revision.clone()))
+                    && made_before(self.ended_at.unwrap_or(self.started_at)).await
             }
             _ => false,
         }
@@ -2756,6 +2760,7 @@ impl TurnLog {
     async fn seed_before_from_tree(&self, mut turn: TurnRecord) -> (TurnRecord, Before) {
         let mut before = Before {
             started_at: turn.started_at,
+            ended_at: turn.ended_at,
             ..Before::default()
         };
         let Some((snapshot, tree)) = turn
