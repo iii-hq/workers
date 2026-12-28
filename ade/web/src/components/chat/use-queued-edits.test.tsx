@@ -209,6 +209,46 @@ describe('useQueuedEdits', () => {
     )
   })
 
+  it('a message paused while its release is out is not sent by that release', async () => {
+    const reservation = deferred<boolean>()
+    let paused = false
+    const { hook, send } = setup({
+      removeQueued: () => reservation.promise,
+      isPaused: () => paused,
+    })
+    act(() => void hook.result.current.edits.reserve('q1'))
+    act(() => hook.result.current.edits.release('q1'))
+    // The harness restarted.
+    paused = true
+    act(() => void hook.result.current.edits.reserve('q1'))
+    reservation.resolve(true)
+    await flush()
+    expect(send).not.toHaveBeenCalled()
+    expect(hook.result.current.edits.held.has('q1')).toBe(true)
+  })
+
+  it('a message that could not be taken out can be edited once it is paused', async () => {
+    let paused = false
+    const { hook } = setup({
+      removeQueued: async () => {
+        throw new Error('connection lost')
+      },
+      listQueued: async () => [{ id: 'q1' }],
+      isPaused: () => paused,
+    })
+    let browsed: boolean | undefined
+    const browse = () =>
+      act(async () => {
+        browsed = await hook.result.current.edits.reserve('q1')
+      })
+    await browse()
+    expect(browsed).toBe(false)
+    paused = true
+    await browse()
+    expect(browsed).toBe(true)
+    expect(hook.result.current.edits.held.has('q1')).toBe(true)
+  })
+
   it('browsing back in before the reservation answers keeps the message', async () => {
     // ↑, ↓, ↑ faster than the harness answers: one request, nothing sent,
     // and the message is still the composer's to edit.
