@@ -15,11 +15,12 @@
   model's window was taken for 8,192 tokens: a healthy conversation was cut
   and summarised for good, or refused as `context/overflow`. The limits the
   router gave for that model since this worker started now stand in until it
-  answers again. `context::assemble` marks them with `limits_remembered: true`,
-  and `model_resolved` stays `"fallback"`, so a caller that refuses such a model
-  goes on refusing it. One case is left: a plain model id sent without its provider still
-  gets the guess when the router answers that it has no such model, so those
-  conversations can still be shortened while a provider restarts.
+  answers again. `context::assemble` marks them with `limits_remembered:
+  true`, and `model_resolved` stays `"fallback"`, so a caller that refuses
+  such a model goes on refusing it. One case is left: a plain model id sent
+  without its provider still gets the guess when the router answers that it
+  has no such model, so those conversations can still be shortened while a
+  provider restarts.
 
 ## 1.4.0
 

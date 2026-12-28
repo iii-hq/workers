@@ -388,7 +388,7 @@ pub struct AssembleResponse {
     /// Present and `true` when the router has no limits for the model now and
     /// the ones it gave before stand in; `model_resolved` is `"fallback"` then,
     /// since the model may also be gone from the catalog.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limits_remembered: bool,
     pub applied: Applied,
     pub breakdown: AssembleBreakdown,
