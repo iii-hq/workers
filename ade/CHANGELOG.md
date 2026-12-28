@@ -4,12 +4,8 @@
 
 ### Changed
 
-- **Broadcast mode, for a stream or a shared screen.** It paints over the emails, phone numbers, IP addresses, keys,
-  passwords and amounts of money it finds in chats, code, tool output and worker pages, and over your
-  own words, and blanks pictures, terminals and embedded pages. Pointing at a detail doesn't show it.
-  Turn it on in Settings › General › Privacy, from the command palette or with `⌃⌘H` (`Alt+Shift+H`);
-  a badge shows that it is on. Copied and sent text stays as it is. It looks for
-  patterns, so it misses some.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **Personal details are covered until you point at them.** The email, username, organization and
   account ID of a sign-in, IP addresses, and the address of an engine on another machine show made-up
   text under a blur; the real text is not in the page. Point at one to read it; a click or a tap
@@ -23,6 +19,12 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **Broadcast mode, for a stream or a shared screen.** It paints over the emails, phone numbers, IP addresses, keys,
+  passwords and amounts of money it finds in chats, code, tool output and worker pages, and over your
+  own words, and blanks pictures, terminals and embedded pages. Pointing at a detail doesn't show it.
+  Turn it on in Settings › General › Privacy, from the command palette or with `⌃⌘H` (`Alt+Shift+H`);
+  a badge shows that it is on. Copied and sent text stays as it is. It looks for
+  patterns, so it misses some.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before

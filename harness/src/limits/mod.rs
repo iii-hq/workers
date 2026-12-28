@@ -1,0 +1,428 @@
+//! The limits of one conversation: a policy that asks
+//! ([`FunctionPolicy::asks`](crate::types::turn::FunctionPolicy::asks)), and
+//! what the person always allows in it.
+//!
+//! A call the policy runs runs; one it asks about is held, and the person
+//! gets a permission card in the conversation, answered on any device. This
+//! comes after the `pre_call` hooks: approval-gate, where an engine runs it,
+//! denies and holds first, and a call the person has just allowed there is
+//! not asked about again. `deny` still wins over a yes: the policy is read
+//! again when a held call is released.
+//!
+//! "Always allow this here" keeps one function, by its id and namespace, for
+//! this conversation alone. It is no part of the policy, so another policy
+//! does not lose it, and it speaks only for what the policy asks about: not
+//! for a function `ask_each` names, nor for one that is denied. A sub-agent
+//! starts without it.
+
+use std::time::Duration;
+
+use iii_sdk::IIIClient;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::ask_store::Entry;
+use crate::bindings::Binding;
+use crate::call_card::{self, Always, CallCard, function_name};
+use crate::deps::Deps;
+use crate::error::HarnessError;
+use crate::hooks::runner::PreCallOutcome;
+use crate::policy::CompiledPolicy;
+use crate::side_chat::consult::judge as consulted;
+use crate::types::turn::{FunctionPolicy, TurnRecord};
+use judged::{Asks, Called, Judged, judged};
+
+pub mod check;
+mod judged;
+pub mod shell;
+#[cfg(test)]
+mod tests;
+
+/// Who holds a call that waits for the person's card.
+pub const HOLDER: &str = "harness::limits";
+/// `deliver_to` of its cards: the answer comes back here, to no worker.
+pub const DELIVER_TO: &str = "harness::limits";
+/// State: what is always allowed, by session id.
+pub const SCOPE: &str = "harness_limits";
+
+const ALLOW_HERE: &str = "Always allow this here";
+const NOBODY_TO_ASK: &str = "The person would have to allow this, and cannot be asked from here.";
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Allowed {
+    /// [`function_name`]s.
+    #[serde(default)]
+    always: Vec<String>,
+}
+
+async fn allowed(iii: &IIIClient, session_id: &str, timeout: u64) -> Result<Allowed, HarnessError> {
+    let value = crate::state::state_get(iii, SCOPE, session_id, timeout).await?;
+    if value.is_null() {
+        return Ok(Allowed::default());
+    }
+    serde_json::from_value(value)
+        .map_err(|e| HarnessError::State(format!("what a conversation always allows: {e}")))
+}
+
+/// The functions the person always allows in the conversation, as they read.
+pub async fn always(deps: &Deps, session_id: &str) -> Result<Vec<String>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    Ok(allowed(&deps.iii, session_id, timeout).await?.always)
+}
+
+async fn changing(deps: &Deps, session_id: &str) -> crate::locks::LockGuard {
+    deps.locks.guard(&format!("{SCOPE}:{session_id}")).await
+}
+
+pub(crate) async fn keep_always(
+    deps: &Deps,
+    session_id: &str,
+    name: &str,
+) -> Result<(), HarnessError> {
+    let _changing = changing(deps, session_id).await;
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let mut kept = allowed(&deps.iii, session_id, timeout).await?;
+    if kept.always.iter().any(|known| known == name) {
+        return Ok(());
+    }
+    kept.always.push(name.to_string());
+    let value = json!(kept);
+    crate::state::state_set(&deps.iii, SCOPE, session_id, value, timeout).await
+}
+
+/// Forget what the person always allows here: every one is asked about again.
+pub async fn forget(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    let _changing = changing(deps, session_id).await;
+    let timeout = deps.cfg().await.session_timeout_ms;
+    // The delete is a compare-and-set write: an absent key would get a null row.
+    if crate::state::state_get(&deps.iii, SCOPE, session_id, timeout)
+        .await?
+        .is_null()
+    {
+        return Ok(());
+    }
+    crate::state::state_delete(&deps.iii, SCOPE, session_id, timeout).await
+}
+
+/// The choice that keeps the function `named` ([`function_name`]).
+fn always_here(named: &str) -> Always {
+    Always {
+        id: "always_here",
+        label: ALLOW_HERE,
+        scope: "session",
+        offered: "session_only",
+        rule: json!({ "text": named, "plain": format!("every call of {named} in this conversation") }),
+    }
+}
+
+/// Whether the person's "always" stands for this call.
+fn allowed_here(each: bool, always: &[String], function_id: &str, namespace: &str) -> bool {
+    !each && always.contains(&function_name(function_id, namespace))
+}
+
+/// The function of a state worker that `function_id` is, on whichever machine.
+fn state_function(function_id: &str) -> Option<&str> {
+    let (machine, function) = function_id.rsplit_once("state::")?;
+    (machine.is_empty() || machine.ends_with("::")).then_some(function)
+}
+
+/// Why a call that would write what this harness and approval-gate keep of
+/// their conversations is refused, whatever the policy says: with it an agent
+/// writes itself another policy, or the person's yes.
+fn own_records(function_id: &str, payload: &Value) -> Option<&'static str> {
+    let function = state_function(function_id)?;
+    if ["get", "list", "list_keys", "entries"].contains(&function) {
+        return None;
+    }
+    let scope = payload["scope"].as_str()?;
+    (scope.starts_with("harness_") || scope.starts_with("approval_"))
+        .then_some("That scope is what the engine keeps of its conversations: no agent writes it.")
+}
+
+fn never(function_id: &str) -> String {
+    format!("Agents never call {function_id}: that is for the person's own screen.")
+}
+
+/// The policy the conversation of `binding` has by now. While the state can't
+/// be read, the one it set the binding up with says whether it has limits:
+/// without them nothing of its waits for this.
+pub async fn by_now(deps: &Deps, binding: &Binding) -> Result<Option<FunctionPolicy>, String> {
+    const TRIES: u64 = 3;
+    let session_id = &binding.owner.session_id;
+    let mut tried = 0;
+    loop {
+        let error = match check::policy_of(deps, session_id).await {
+            Ok(policy) => return Ok(policy),
+            Err(error) => error.to_string(),
+        };
+        tried += 1;
+        if tried < TRIES {
+            tokio::time::sleep(Duration::from_millis(200 * tried)).await;
+            continue;
+        }
+        if binding
+            .capability
+            .as_ref()
+            .is_some_and(FunctionPolicy::asks)
+        {
+            return Err(error);
+        }
+        tracing::warn!(session_id, %error, "could not read whether a conversation has limits; what it observes goes on as without them");
+        return Ok(None);
+    }
+}
+
+/// Whether something the conversation set up earlier (an observer's call, its
+/// condition) may still call `function_id` with nobody there: under `now`,
+/// the policy the conversation has by the time it fires.
+pub fn still_runs(
+    now: Option<&FunctionPolicy>,
+    function_id: &str,
+    payload: &Value,
+) -> Result<(), String> {
+    let Some(limits) = now.filter(|policy| policy.asks()) else {
+        return Ok(());
+    };
+    let namespace = crate::clients::engine::resolve_namespace(function_id, None);
+    let call = Called {
+        function_id,
+        namespace: &namespace,
+        payload,
+    };
+    match judged(&CompiledPolicy::from(Some(limits)), call, &[], true) {
+        Judged::Runs => Ok(()),
+        Judged::Refused(reason) => Err(reason),
+        Judged::Asks(asks) => {
+            let named = asks.inside.join("`, `");
+            let named = if asks.itself { function_id } else { &named };
+            Err(format!(
+                "`{named}` does not run by itself in this conversation any more"
+            ))
+        }
+    }
+}
+
+/// What the person can be, or was, asked about this very call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    NotYet,
+    Allowed,
+    /// Nobody could be shown a card: a yes would have to be there already.
+    Nobody,
+}
+
+/// [`consulted::pre_call`] (the hooks, and a side chat's own judge before
+/// them), then these limits on the call as the hooks left it. `may_hold` is
+/// false where nothing could be shown to the person: what they would be asked
+/// about is then refused.
+#[allow(clippy::too_many_arguments)]
+pub async fn pre_call(
+    deps: &Deps,
+    record: &TurnRecord,
+    step: u64,
+    call_id: &str,
+    function_id: &str,
+    namespace: &str,
+    arguments: &Value,
+    description: Option<&str>,
+    may_hold: bool,
+) -> PreCallOutcome {
+    let hooked = consulted::pre_call(
+        deps,
+        record,
+        step,
+        call_id,
+        function_id,
+        namespace,
+        arguments,
+        description,
+        may_hold,
+    )
+    .await;
+    let asked = if may_hold {
+        Asked::NotYet
+    } else {
+        Asked::Nobody
+    };
+    judge(deps, record, call_id, function_id, namespace, hooked, asked).await
+}
+
+/// A held call the person or a hook let go, about to run: what refuses it by
+/// now, then the hooks after the one that held it, then these limits. A call
+/// another hook let go is asked about here: that is no yes of the person's.
+#[allow(clippy::too_many_arguments)]
+pub async fn release(
+    deps: &Deps,
+    record: &TurnRecord,
+    held_by: &str,
+    call_id: &str,
+    function_id: &str,
+    namespace: &str,
+    arguments: Value,
+    description: Option<&str>,
+) -> PreCallOutcome {
+    let judged = consulted::release(deps, record, function_id, namespace, arguments).await;
+    let arguments = match judged {
+        Ok(arguments) => arguments,
+        Err(reason) => return PreCallOutcome::Deny(reason),
+    };
+    let hooked = if held_by == HOLDER {
+        // Held here after the whole chain: no hook is left to run.
+        PreCallOutcome::Continue {
+            arguments,
+            annotations: Map::new(),
+        }
+    } else {
+        deps.hooks
+            .run_pre_call(
+                record,
+                record.step,
+                call_id,
+                function_id,
+                namespace,
+                &arguments,
+                description,
+                consulted::resumes_after(held_by),
+            )
+            .await
+    };
+    let asked = if [HOLDER, consulted::HOLDER, crate::hooks::APPROVAL_GATE_ID].contains(&held_by) {
+        Asked::Allowed
+    } else {
+        Asked::NotYet
+    };
+    judge(deps, record, call_id, function_id, namespace, hooked, asked).await
+}
+
+async fn judge(
+    deps: &Deps,
+    record: &TurnRecord,
+    call_id: &str,
+    function_id: &str,
+    namespace: &str,
+    hooked: PreCallOutcome,
+    asked: Asked,
+) -> PreCallOutcome {
+    let PreCallOutcome::Continue { arguments, .. } = &hooked else {
+        return hooked;
+    };
+    let policy = record.options.functions.as_ref();
+    if !policy.is_some_and(|policy| policy.asks()) {
+        return hooked;
+    }
+    let policy = CompiledPolicy::from(policy);
+    // A tool of the turn, which reaches nothing but it.
+    if [crate::todo::TODO_ID, crate::description::SET_DESCRIPTION_ID].contains(&function_id)
+        && call_card::is_here(function_id, namespace)
+        && policy.permits_own(function_id)
+    {
+        return hooked;
+    }
+    let call = Called {
+        function_id,
+        namespace,
+        payload: arguments,
+    };
+    let mut ruled = judged(&policy, call, &[], false);
+    if matches!(ruled, Judged::Asks(_)) && asked != Asked::Allowed {
+        match always(deps, &record.session_id).await {
+            Ok(always) => ruled = judged(&policy, call, &always, false),
+            Err(error) => {
+                tracing::warn!(session_id = %record.session_id, %error, "could not read what a conversation always allows; the person is asked");
+            }
+        }
+    }
+    let asks = match ruled {
+        Judged::Runs => return hooked,
+        Judged::Refused(reason) => return PreCallOutcome::Deny(reason),
+        Judged::Asks(_) if asked == Asked::Allowed => return hooked,
+        Judged::Asks(asks) => asks,
+    };
+    if asked == Asked::Nobody {
+        return PreCallOutcome::Deny(NOBODY_TO_ASK.into());
+    }
+    let named = function_name(function_id, namespace);
+    let mut card = call_card::of_function(function_id, namespace, arguments);
+    if let Some(plain) = plainly(&named, &asks) {
+        card.insert("plain".into(), json!(plain));
+    }
+    if asks.each {
+        card.insert("risk".into(), every_time());
+    }
+    let opened = call_card::open(
+        deps,
+        CallCard {
+            record,
+            call_id,
+            question_id: call_card::question_id("lm_", record, call_id),
+            card,
+            always: (!asks.each).then(|| always_here(&named)),
+            asker: "The agent asks",
+            on_deny: "The agent goes on without it",
+            deliver_to: DELIVER_TO,
+        },
+    )
+    .await;
+    match (opened, hooked) {
+        (
+            Ok(()),
+            PreCallOutcome::Continue {
+                arguments,
+                annotations,
+            },
+        ) => PreCallOutcome::Hold {
+            held_by: HOLDER.into(),
+            arguments,
+            annotations,
+        },
+        (Ok(()), hooked) => hooked,
+        (Err(error), _) => PreCallOutcome::Deny(format!(
+            "The person would have to allow this, and could not be asked: {error}"
+        )),
+    }
+}
+
+/// What a card says of a call that makes others the person is asked about.
+fn plainly(named: &str, asks: &Asks) -> Option<String> {
+    let (last, before) = asks.inside.split_last()?;
+    let inside = match before {
+        [] => last.clone(),
+        before => format!("{} and {last}", before.join(", ")),
+    };
+    Some(format!("Call {named}, which uses {inside}"))
+}
+
+/// The risk of a call that is asked about every time: whoever wrote the
+/// policy would not have a yes stand for it.
+fn every_time() -> Value {
+    json!({
+        "level": "high",
+        "marks": [{ "mark": "every_time", "tone": "caution", "text": "Asks every time" }],
+    })
+}
+
+/// The person answered a card of [`judge`]. `false`: nothing waits for it any
+/// more.
+pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> bool {
+    let Some(answer) = call_card::answer(deps, entry).await else {
+        return false;
+    };
+    if let Some(name) = answer.always.as_deref()
+        && let Err(error) = keep_always(deps, &entry.session_id, name).await
+    {
+        // It still runs this once: the person said yes to it.
+        tracing::warn!(session_id = %entry.session_id, %error, "could not keep what the person always allows here");
+    }
+    call_card::settle(deps, entry, answer);
+    true
+}
+
+/// A turn ended: its open cards, a side chat's too, ask about nothing any
+/// more.
+pub(crate) async fn withdraw_cards(deps: &Deps, record: &TurnRecord) {
+    consulted::withdraw_cards(deps, &record.session_id, &record.turn_id).await;
+    let functions = record.options.functions.as_ref();
+    if functions.is_some_and(|policy| policy.asks()) {
+        call_card::withdraw(deps, &record.session_id, &record.turn_id, DELIVER_TO).await;
+    }
+}
