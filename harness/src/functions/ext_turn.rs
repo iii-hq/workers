@@ -1761,7 +1761,10 @@ async fn launch(
         // The write may have landed, and only its answer was lost.
         Err(error) => match get_record(deps, session_id).await {
             Ok(Some(stored)) if stored.turn_id == turn_id => true,
-            _ => return Err(error),
+            _ => {
+                end_unstarted_later(deps, target, session_id, &turn_id);
+                return Err(error);
+            }
         },
     };
     if !started {
@@ -1777,8 +1780,11 @@ async fn launch(
             && !in_transcript(deps, session_id, &row.entry_id).await.unwrap_or(false)
         {
             // Nobody but the wait for a limit heard of this turn yet.
-            swap_record(deps, Some(&record), previous.as_ref()).await?;
-            Box::pin(crate::limit_wait::never_started(deps, session_id)).await;
+            match swap_record(deps, Some(&record), previous.as_ref()).await {
+                Ok(_) => Box::pin(crate::limit_wait::never_started(deps, session_id)).await,
+                // Its end tells the wait, or that it never was there.
+                Err(_) => end_unstarted_later(deps, target, session_id, &turn_id),
+            }
             return Err(error);
         }
         let timeout = deps.cfg().await.session_timeout_ms;
@@ -1860,6 +1866,80 @@ async fn launch(
         crate::said::told(deps, session_id).await;
     }
     Ok((turn_id, failed))
+}
+
+/// The first wait before [`end_unstarted_later`] looks; each next one doubles, up to
+/// [`UNSTARTED_MAX`].
+#[cfg(not(test))]
+const UNSTARTED_FIRST: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const UNSTARTED_FIRST: Duration = Duration::from_millis(100);
+const UNSTARTED_MAX: Duration = Duration::from_secs(10);
+/// So often it looks for a record that is not there: a write can land late.
+const UNSTARTED_LOOKS: usize = 3;
+
+/// The launch of `turn_id` failed, and nobody could tell whether its record is stored:
+/// the write or its undoing can have landed with only the answer lost. No worker has that
+/// turn, so nothing would ever end it. It ends as one that did not start once the store
+/// answers, and what was queued behind it goes on.
+// ponytail: in-process. After a harness that died here too, a Stop ends the turn.
+fn end_unstarted_later(deps: &Deps, target: &ForeignTarget, session_id: &str, turn_id: &str) {
+    let (deps, target) = (deps.clone(), target.clone());
+    let (session_id, turn_id) = (session_id.to_string(), turn_id.to_string());
+    tokio::spawn(async move {
+        let mut wait = UNSTARTED_FIRST;
+        let mut looks = 0;
+        while looks < UNSTARTED_LOOKS {
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(UNSTARTED_MAX);
+            match end_unstarted(&deps, &target, &session_id, &turn_id).await {
+                Ok(true) => return,
+                Ok(false) => looks += 1,
+                Err(error) => {
+                    tracing::warn!(%session_id, %turn_id, %error, "could not end a turn that no worker has; trying again");
+                }
+            }
+        }
+        // It was never stored, or taken back: nothing tries a usage limit by it.
+        let _guard = deps.locks.guard(&session_id).await;
+        let last = get_record(&deps, &session_id).await;
+        if last.is_ok_and(|last| last.is_none_or(|last| last.status != TurnStatus::Running)) {
+            Box::pin(crate::limit_wait::never_started(&deps, &session_id)).await;
+        }
+    });
+}
+
+/// One look of [`end_unstarted_later`]: `false` when the turn is not the session's
+/// running one.
+async fn end_unstarted(
+    deps: &Deps,
+    target: &ForeignTarget,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<bool, HarnessError> {
+    let _guard = deps.locks.guard(session_id).await;
+    let stored = get_record(deps, session_id).await?;
+    if let Some(stored) = stored.filter(|stored| stored.turn_id == turn_id) {
+        // The Stop's deadline ends it, and says what becomes of the queue.
+        if stored.stopping || holds_queue(&stored) {
+            return Ok(true);
+        }
+        // An earlier look ended it, and only the answer was lost: the queue still waits.
+        if stored.status == TurnStatus::Failed {
+            // Nor did a wait for a limit hear of it, which the queue waits along with.
+            Box::pin(crate::limit_wait::foreign_turn_ended(deps, &stored)).await;
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let queued = waiting(deps, session_id, timeout).await?;
+            if queued.is_empty() {
+                say_over(deps, &stored).await;
+            } else {
+                start_or_hold(deps, &stored, queued, false).await?;
+            }
+            return Ok(true);
+        }
+    }
+    let end = not_started(target, "it could not be saved".into());
+    finalize_locked(deps, session_id, turn_id, end, false).await
 }
 
 /// An error, a timeout or an answer without `accepted: true` means the
@@ -2305,20 +2385,31 @@ pub(crate) async fn finalize_locked(
     let Some((finished, queued)) = settle(deps, session_id, turn_id, end).await? else {
         return Ok(false);
     };
+    start_or_hold(deps, &finished, queued, in_report).await?;
+    Ok(true)
+}
+
+/// [`start_queued`]. When nothing followed `last` though its end said so, that end is told
+/// again. When the start fails, what the person wrote, or what stands alone, is held, so
+/// that it has a Resume. A notice is told again, or goes on after the session's next turn.
+async fn start_or_hold(
+    deps: &Deps,
+    last: &ExtTurnRecord,
+    queued: Vec<QueuedMessage>,
+    in_report: bool,
+) -> Result<(), HarnessError> {
     let promised = !queued.is_empty();
-    // What the person wrote, or what stands alone, has a Resume then. A notice is told
-    // again, or goes on after the session's next turn.
     let mut written = queued.clone();
     written.retain(|row| row.written_at.is_some() || row.alone.is_some());
-    match start_queued(deps, &finished, queued, in_report, None).await {
-        Ok(false) if promised => say_over(deps, &finished).await,
+    match start_queued(deps, last, queued, in_report, None).await {
+        Ok(false) if promised => say_over(deps, last).await,
         Ok(_) => {}
         Err(error) => {
             crate::held_queue::hold_again(deps, written).await;
             return Err(error);
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 /// The queue goes on with a message that stands alone behind the ended turn `turn_id`,
@@ -2449,7 +2540,11 @@ async fn start_queued(
     let session_id = last.session_id.as_str();
     let target = last.target();
     let timeout = deps.cfg().await.session_timeout_ms;
-    let mut launched = last.user_entry_id.clone();
+    // Not one that `last` never handed over.
+    let mut launched = last
+        .user_entry_id
+        .clone()
+        .filter(|_| last.undelivered_entry_id.is_none());
     // A loop, not a recursion through `start_turn_locked`: a start that
     // fails settles here and the next message goes on.
     let mut started = false;
@@ -3038,21 +3133,18 @@ pub(crate) async fn stop_within(
     note();
     // It may be a try of a usage limit. The wait ends with it, as in iii's loop:
     // what the person writes from now on is not held for that limit.
-    // Should that fail, the turn is stopped all the same: its end ends the wait too.
+    // First, so that it ends also when the turn can't be stopped now. Should this
+    // fail, the turn is stopped all the same: its end ends the wait too.
     if let Err(error) = Box::pin(crate::limit_wait::stopped(deps, session_id, None)).await {
         tracing::warn!(session_id, %error, "could not end the wait for the usage limit of a stopped foreign turn");
     }
-    // Before the turn hears of it. The person wants it to stop, whatever becomes of
-    // the queue: its end tries again.
-    let held = crate::held_queue::hold_all(deps, session_id, asked_at).await;
-    if let Err(error) = &held {
-        tracing::warn!(session_id, %error, "could not hold the queue of a stopped foreign turn");
-    }
-    let unheld_since = held.is_err().then_some(asked_at);
+    // The agent hears of it before the queue is touched, however long that takes. Until
+    // the queue is held the record says so, and the turn's end, which waits for this
+    // lock, holds it before it starts anything.
     let timer = stop_timer_id(session_id);
     let next = ExtTurnRecord {
         stopping: true,
-        unheld_since,
+        unheld_since: Some(asked_at),
         ..record.clone()
     };
     if next != record && !swap_record(deps, Some(&record), Some(&next)).await? {
@@ -3060,16 +3152,29 @@ pub(crate) async fn stop_within(
             "the turn record of session {session_id} changed while it was being stopped"
         )));
     }
-    if record.stopping {
-        // A deadline lost with a restarted process is scheduled again; a pending
-        // one is never moved.
-        if !deps.ext_turns.stop_timers.is_armed(&timer) {
-            arm_stop_deadline(deps, &record, deadline_ms);
-        }
-        return answer(true);
+    if !record.stopping {
+        spawn_cancel(deps, &record);
     }
-    spawn_cancel(deps, &record);
-    arm_stop_deadline(deps, &record, deadline_ms);
+    // A deadline lost with a restarted process is scheduled again; a pending one is
+    // never moved.
+    if !record.stopping || !deps.ext_turns.stop_timers.is_armed(&timer) {
+        arm_stop_deadline(deps, &record, deadline_ms);
+    }
+    match crate::held_queue::hold_all(deps, session_id, asked_at).await {
+        Ok(()) => {
+            let held = ExtTurnRecord {
+                unheld_since: None,
+                ..next.clone()
+            };
+            // Left as it is, the turn's end holds the queue once more.
+            if let Err(error) = swap_record(deps, Some(&next), Some(&held)).await {
+                tracing::warn!(session_id, %error, "could not note that the queue is held");
+            }
+        }
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not hold the queue of a stopped foreign turn");
+        }
+    }
     answer(true)
 }
 

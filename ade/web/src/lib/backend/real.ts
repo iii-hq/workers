@@ -693,13 +693,13 @@ async function realConnected(): Promise<void> {
 }
 
 /**
- * The queue first, then the transcript: a message only ever moves that way,
- * so one that moves in between is still found.
+ * Where a message is. The queue first, then the transcript: it only ever moves
+ * that way, so one that moves in between is still found.
  */
-async function realHasMessage(
+async function whereIsMessage(
   sessionId: string,
   entryId: string,
-): Promise<boolean | undefined> {
+): Promise<'queue' | 'chat' | 'nowhere' | undefined> {
   const timeoutMs = 5_000
   try {
     const client = await getIiiClient()
@@ -708,20 +708,28 @@ async function realHasMessage(
       { session_id: sessionId, verbose: true },
       { timeoutMs },
     )
-    if (status?.queued?.some((row) => row.entry_id === entryId)) return true
+    if (status?.queued?.some((row) => row.entry_id === entryId)) return 'queue'
     await fetchTranscriptRange(
       sessionId,
       { entryIds: [entryId] },
       { timeoutMs },
     )
-    return true
+    return 'chat'
   } catch (err) {
     const reason = errText(err)
     // Nobody wrote it; on another branch, somebody did.
-    if (reason.includes('session/entry_not_found')) return false
-    if (reason.includes('session/invalid_cursor')) return true
+    if (reason.includes('session/entry_not_found')) return 'nowhere'
+    if (reason.includes('session/invalid_cursor')) return 'chat'
     return undefined
   }
+}
+
+async function realHasMessage(
+  sessionId: string,
+  entryId: string,
+): Promise<boolean | undefined> {
+  const where = await whereIsMessage(sessionId, entryId)
+  return where && where !== 'nowhere'
 }
 
 /**
@@ -808,7 +816,8 @@ const UNQUEUE_TRIES = 2
  * The harness can take it out and only the answer be lost. A call that fails
  * therefore says nothing: the harness is asked where the message is. In
  * neither the queue nor the transcript, this call took it out; still in the
- * queue, the call is made again. Rejects when nobody can tell.
+ * queue, the call is made again. So is one answered with a no while the message
+ * still waits: it was moved or edited in that moment. Rejects when nobody can tell.
  */
 async function realRemoveQueued(
   sessionId: string,
@@ -821,26 +830,23 @@ async function realRemoveQueued(
     // A call made while the connection is down could go out much later, when
     // nobody waits for its answer any more.
     await realConnected()
-    let parked: boolean | undefined
     try {
       const res = await client.call<{ removed?: boolean } | null>(
         'harness::unqueue',
         { session_id: sessionId, entry_id: entryId },
         { timeoutMs: UNQUEUE_TIMEOUT_MS },
       )
-      parked = res?.removed !== false
-      if (parked) return true
-      // Not parked, and no earlier call that could have been the reason.
-      if (failure === undefined) return false
+      if (res?.removed !== false) return true
     } catch (err) {
       failure = err
     }
     await realConnected()
-    const there = await realHasMessage(sessionId, entryId)
-    if (there === false) return true
-    if (there && parked === false) return false
+    const where = await whereIsMessage(sessionId, entryId)
+    if (where === 'chat') return false
+    // Gone: by a call of ours whose answer was lost, or by somebody else.
+    if (where === 'nowhere') return failure !== undefined
   }
-  throw failure
+  throw failure ?? new Error('the queued message kept changing')
 }
 
 /** `harness::move_queued` — reorder a still-parked message (before another
@@ -1292,6 +1298,8 @@ async function realPreviewModelSwitch(
   })
   if (
     preview.model_resolved === 'fallback' ||
+    // The router has no such model now: it may be gone from the catalog.
+    preview.model_resolved === 'remembered' ||
     !Number.isFinite(preview.token_count) ||
     !Number.isFinite(preview.usable)
   ) {
