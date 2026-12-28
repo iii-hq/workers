@@ -198,6 +198,12 @@ describe('what is asked of the worker', () => {
       })
   })
 
+  it('leaves a profile behind when somebody else moved it to another harness', () => {
+    const before = filled()
+    const now = { ...before, harness: 'claude-code', runsAs: 'model:opus' }
+    expect(rebased({ ...before, runsAs: 'profile:ops', quiet: true }, before, now)).toEqual({ ...now, quiet: true })
+  })
+
   it('leaves out how a chat of its own is made when a chat is chosen', () => {
     const { change } = open({}, { prompt: 'Do it', model: 'm', each_run: 'new_chat' })
     expect(change({ chat: 'main' })?.target).toEqual({ agent: { prompt: 'Do it', session_id: 'main' } })
