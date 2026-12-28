@@ -297,6 +297,30 @@ it('stays on the command somebody looked at when its name changes', async () => 
   expect(words()).toBe('/kanban:review ')
 })
 
+// Prevents: an unsent message that changes when somebody comes back to send it.
+it('opens nothing on a draft the box opened with, until it is edited', async () => {
+  answers = { [SKILLS]: () => skills('review') }
+  await render(undefined, undefined, { initialText: 'look at /rev' })
+  await act(async () => editor().commands.focus('end'))
+  await settle()
+  expect(rows()).toEqual([])
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('look at /rev')
+  await type('and /rev')
+  expect(rows()).toEqual(['review'])
+})
+
+it('takes the first row with Tab, also one that is only close', async () => {
+  answers = {
+    [SKILLS]: () => skills(),
+    [COMMANDS]: () => commands('template-picker'),
+  }
+  await open('/tmp', 'acp-rich-tab')
+  expect(highlighted()).toBeUndefined()
+  await press('Tab')
+  expect(words()).toBe('/template-picker ')
+})
+
 // Prevents: a command that acts at once and takes the draft with it.
 it('runs a command of the page, and only its letters go', async () => {
   const run = vi.fn()
@@ -457,6 +481,21 @@ it.each(['great :D', ':-p', 'about 5 $'])('sends %j as it is', async (text) => {
   expect(document.querySelector('[data-composer-menu]')).not.toBeNull()
   await press('Enter')
   expect(onSubmit.mock.lastCall?.[0].text).toBe(text)
+})
+
+// Prevents: a text that never comes because somebody looked at another window.
+it('puts the text of a skill in while the box has no caret', async () => {
+  const { answer, land } = late({ id: 'review', body: 'Read the diff' })
+  answers = { [SKILLS]: () => skills('review'), [SKILL]: answer }
+  await open('Now :rev')
+  await press('Enter')
+  await act(async () => editor().view.dom.blur())
+  await settle()
+  await land()
+  await settle()
+  expect(words()).toContain('Now Read the diff')
+  expect(words()).not.toContain(':rev')
+  expect(editor().isFocused).toBe(false)
 })
 
 it('puts the text of a skill behind : where its name was', async () => {
@@ -797,6 +836,21 @@ it('takes Enter for the whole number only', async () => {
   expect(onSubmit.mock.lastCall?.[0].text).toBe('fixes #12')
   await type('see #120')
   expect(highlighted()).toBe('#120')
+})
+
+// Prevents: `fixes #120`, left unsent, that goes out as the address.
+it('leaves a number in an unsent draft as it is', async () => {
+  const search = pulls(pull(120, 'Fix the login'))
+  await render(undefined, undefined, {
+    searchPullRequests: search,
+    initialText: 'fixes #120',
+  })
+  await act(async () => editor().commands.focus('end'))
+  await settle()
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('fixes #120')
+  await type('see #120')
+  expect(rows()).toEqual(['#120'])
 })
 
 it('looks up a number that is not among the open ones', async () => {

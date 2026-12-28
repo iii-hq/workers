@@ -99,13 +99,15 @@ export function ComposerMenu({
   })
 
   const replace = (text: string) => {
-    if (!editor || !trigger) return
-    editor.view.dispatch(editor.state.tr.delete(trigger.from, trigger.to))
+    // A skill's text can come while the person is in another window.
+    const typed = trigger ?? now()
+    if (!editor || !typed) return
+    editor.view.dispatch(editor.state.tr.delete(typed.from, typed.to))
     // Behind `，` a sign can open a menu, but a skill's token needs a space.
     const before = editor.state.selection.$from.nodeBefore?.text ?? ' '
     const glued = text.startsWith(SKILL_PREFIX) && !/[\s(]$/.test(before)
     insertDraftText(editor, glued ? ` ${text}` : text)
-    editor.view.focus()
+    if (trigger) editor.view.focus()
   }
   const slash = useSlashItems({
     trigger,
@@ -130,7 +132,8 @@ export function ComposerMenu({
   const hash = useHashItems(trigger, files)
   const place = placeOf(trigger)
   const skillText = useSkillText({
-    place,
+    // Without the caret the menu is hidden, but nothing about it has changed.
+    place: editor?.isFocused === false ? placeOf(now()) : place,
     placeNow: () => placeOf(now()),
     // The line below is where the person goes on.
     insert: (text) => replace(`${text}\n`),
@@ -184,7 +187,8 @@ export function ComposerMenu({
         return true
       }
       if (event.key !== 'Enter' && event.key !== 'Tab') return false
-      const chosen = items[active]
+      // Enter can be the message's; Tab would only leave the box.
+      const chosen = items[event.key === 'Tab' ? Math.max(active, 0) : active]
       if (chosen) pick(chosen)
       return chosen !== undefined
     },

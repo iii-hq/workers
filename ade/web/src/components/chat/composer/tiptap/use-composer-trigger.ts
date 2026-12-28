@@ -1,6 +1,8 @@
 import type { Editor } from '@tiptap/core'
+import type { EditorState, Transaction } from '@tiptap/pm/state'
 import { useEffect, useRef, useState } from 'react'
 import { type AtMatch, useAtTrigger } from '@/lib/mentions/at-trigger'
+import { isDraftLoad } from './draft'
 import { atCaret, type ComposerTrigger, findTrigger } from './trigger'
 
 /**
@@ -30,17 +32,28 @@ export function useComposerTrigger(
   const trigger = caught?.kind === 'mention' && !at.trigger ? null : caught
   /** Where the signs stand that Escape was pressed on. */
   const dismissed = useRef<number[]>([])
+  // A draft that was put in whole asks for nothing until it is edited.
+  const untouched = useRef<EditorState['doc'] | null>(null)
+  // Also the one the editor opened with, such as an unsent message.
+  useEffect(() => {
+    untouched.current = editor?.state.doc ?? null
+  }, [editor])
   useEffect(() => {
     if (!editor) return
     // The `@` search in which an input method's open word began.
     let began: { start: number; at: number; text: string } | null = null
     let composed = false
-    const follow = () => {
+    const follow = ({ transaction }: { transaction?: Transaction } = {}) => {
       if (editor.isDestroyed) return
-      let next = findTrigger(editor.state, { ownCommands, hasFiles, hasPulls })
+      const { doc } = editor.state
+      if (transaction && isDraftLoad(transaction)) untouched.current = doc
+      const asks = doc !== untouched.current
+      let next = asks
+        ? findTrigger(editor.state, { ownCommands, hasFiles, hasPulls })
+        : null
       /** Where the `@` search began, also while another sign is on show. */
       let searched: number | null = null
-      const caret = atCaret(editor.state)
+      const caret = asks ? atCaret(editor.state) : null
       if (caret) {
         // `@` alone goes on past a space, while a name fits, and behind
         // another sign: a name can have one.
@@ -99,7 +112,7 @@ export function useComposerTrigger(
     }
     // ProseMirror's own listener comes first and has queued its last read of
     // the page by then; it says nothing when the word was there before.
-    const afterWord = () => queueMicrotask(follow)
+    const afterWord = () => queueMicrotask(() => follow())
     const { dom } = editor.view
     dom.addEventListener('compositionend', afterWord)
     editor.on('transaction', follow)
@@ -120,6 +133,7 @@ export function useComposerTrigger(
     },
     now: () => {
       if (!editor || editor.isDestroyed) return null
+      if (editor.state.doc === untouched.current) return null
       const found = findTrigger(editor.state, {
         ownCommands,
         hasFiles,
