@@ -1413,6 +1413,59 @@ mod tests {
         );
     }
 
+    // Prevents: a file of an answer that never gets to Claude Code, or a path
+    // to it with nothing there.
+    #[tokio::test]
+    async fn the_files_of_an_answer_are_saved_and_named() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        tests_support::reply(&w, "session::get-attachment", |p| {
+            // "plan" and "shot"
+            let data = if p["attachment_id"] == "a1" {
+                "cGxhbg=="
+            } else {
+                "c2hvdA=="
+            };
+            json!({ "data": data, "attachment": {} })
+        });
+        let options = json!([{ "label": "Yes" }, { "label": "No" }]);
+        let event = json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "AskUserQuestion",
+            "tool_use_id": "toolu_1",
+            "session_id": "u1",
+            "cwd": w.with("c1", |s| s.cwd.clone()).unwrap(),
+            "tool_input": { "questions": [
+                { "question": "Is this it?", "header": "Plan", "options": options },
+                { "question": "How does it look?", "header": "Look", "options": options },
+            ] },
+        });
+        let hook = asked(&w, event).await;
+        let answer = w
+            .on_answer(json!({
+                "session_id": "c1", "question_id": "cc_q_toolu_1",
+                "answers": [
+                    { "header": "Plan", "choice": "Yes", "attachments": [
+                        { "type": "file", "attachment_id": "a1", "name": "plan.md", "mime": "text/markdown" }] },
+                    { "header": "Look", "attachments": [
+                        { "type": "image", "attachment_id": "a2", "mime": "image/png" }] },
+                ],
+            }))
+            .await;
+        assert_eq!(answer, json!({ "delivered": true }));
+        let output = hook.await.unwrap().unwrap();
+        let answers = &output["hookSpecificOutput"]["updatedInput"]["answers"];
+        let plan = answers["Is this it?"].as_str().unwrap();
+        assert!(plan.starts_with("Yes\n\n"), "{plan}");
+        for (said, bytes) in [
+            (plan, "plan"),
+            (answers["How does it look?"].as_str().unwrap(), "shot"),
+        ] {
+            let path = said.trim_end().rsplit("\n- ").next().unwrap();
+            assert_eq!(std::fs::read_to_string(path).unwrap(), bytes, "{said}");
+        }
+    }
+
     // Prevents: a deny's note lost, or Stop while the card waits letting
     // Claude Code go on (contract §4: deny with interrupt).
     #[tokio::test]
