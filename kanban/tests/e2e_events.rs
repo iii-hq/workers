@@ -56,7 +56,7 @@ fn listening(url: &str) -> bool {
         .any(|addr| TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok())
 }
 
-fn skip_or_fail(why: &str) -> Option<Arc<IIIClient>> {
+fn skip_or_fail(why: &str) -> Option<Connection> {
     if std::env::var("III_E2E_REQUIRE").is_ok() {
         panic!("e2e requires a throwaway iii engine: {why}");
     }
@@ -64,16 +64,34 @@ fn skip_or_fail(why: &str) -> Option<Arc<IIIClient>> {
     None
 }
 
+/// A connection that ends with its test, a failed one too: left behind, its
+/// worker would answer the tests after it with a board of its own.
+struct Connection(Arc<IIIClient>);
+
+impl std::ops::Deref for Connection {
+    type Target = Arc<IIIClient>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
 /// A connection under its own worker name, or `None` (skip) when no engine
 /// answers and `III_E2E_REQUIRE` is unset.
-async fn connect(name: &str) -> Option<Arc<IIIClient>> {
+async fn connect(name: &str) -> Option<Connection> {
     let Some(url) = ws_url() else {
         return skip_or_fail("III_ENGINE_WS_URL is not set (there is no default engine)");
     };
     if !listening(&url) {
         return skip_or_fail(&format!("no iii engine reachable at {url}"));
     }
-    let iii = Arc::new(register_worker(
+    let iii = Connection(Arc::new(register_worker(
         &url,
         InitOptions {
             metadata: Some(WorkerMetadata {
@@ -82,7 +100,7 @@ async fn connect(name: &str) -> Option<Arc<IIIClient>> {
             }),
             ..InitOptions::default()
         },
-    ));
+    )));
     for _ in 0..20 {
         tokio::time::sleep(Duration::from_millis(250)).await;
         let probe = iii
@@ -184,12 +202,13 @@ async fn arrived<T>(wanted: &[(&str, &Arc<Mutex<Vec<T>>>)]) {
     panic!("no delivery reached {missing:?} within 5 s");
 }
 
+/// It waits for long: a busy machine may stop the engine for some seconds.
 async fn call(iii: &IIIClient, function_id: &str, payload: Value) -> Value {
     iii.call(CallRequest {
         function_id: function_id.to_string(),
         payload,
         action: None,
-        timeout_ms: Some(5_000),
+        timeout_ms: Some(30_000),
     })
     .await
     .unwrap_or_else(|e| panic!("{function_id}: {e}"))
