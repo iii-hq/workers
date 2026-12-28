@@ -39,6 +39,35 @@ fn module_compiles_and_second_load_hits_cwasm_cache() {
     let _m2 = artifact::load_module(&engine, &root).expect("warm load");
 }
 
+/// A new wasmtime changes the cwasm key, so a cache directory filled ahead of
+/// time and then made read-only must still boot, without its cache.
+#[cfg(unix)]
+#[test]
+fn module_loads_when_the_cache_directory_is_read_only() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let extracted = artifact::ensure_extracted().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    fs::copy(
+        extracted.join("python.wasm"),
+        root.path().join("python.wasm"),
+    )
+    .unwrap();
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    // The superuser writes there anyway, and then there is nothing to test.
+    let read_only = tempfile::tempfile_in(root.path()).is_err();
+
+    let engine = artifact::sandbox_engine().unwrap();
+    let loaded = artifact::load_module(&engine, root.path());
+
+    // Restored so the tempdir can remove itself.
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    if read_only {
+        loaded.expect("an unwritable cache must not fail the load");
+    }
+}
+
 /// wasmtime compares only its major when it loads a cwasm, so this constant
 /// is what keeps a module an older patch release compiled from being reused.
 #[test]
