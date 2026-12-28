@@ -10,6 +10,7 @@ import {
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import type { Message } from '@/types/chat'
 import type { FileMentionRef } from './file-mention-token'
+import { findChatFile } from './find-chat-file'
 import { requestPanelOpen } from './panel-context'
 import { getExtPage } from './ui-slots'
 
@@ -231,7 +232,13 @@ export function ChatFileNavigation({
             'The IDE disconnected. Reconnect its worker and try again.',
           )
       }
-      openChatFile(ref, directory.path)
+      if (ref.path.startsWith('/') || !directory.path) {
+        openChatFile(ref, directory.path)
+        return
+      }
+      const found = await findChatFile(ref.path, directory.path)
+      if (sequence !== requestSeq.current || intent !== latestFileIntent) return
+      openChatFile({ ...ref, path: found }, directory.path)
     },
     [workingDir, enabled, directories, messages, confirm],
   )

@@ -10,6 +10,11 @@ import { Markdown } from './markdown'
 import { resetPanelContextForTests, subscribePanelOpen } from './panel-context'
 import { registerExtPage } from './ui-slots'
 
+const { findChatFile } = vi.hoisted(() => ({
+  findChatFile: vi.fn<(path: string, folder: string) => Promise<string>>(),
+}))
+vi.mock('./find-chat-file', () => ({ findChatFile }))
+
 let container: HTMLDivElement
 let root: Root
 const opened = vi.fn()
@@ -19,6 +24,9 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   resetPanelContextForTests()
   opened.mockReset()
+  findChatFile
+    .mockReset()
+    .mockImplementation(async (path, folder) => `${folder}/${path}`)
   removePage = registerExtPage({
     id: 'ide',
     title: 'IDE',
@@ -414,5 +422,31 @@ describe('chat file navigation', () => {
     })
     expectFile('/new/b.ts')
     expect(opened).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens the file a short path means, with its line', async () => {
+    findChatFile.mockResolvedValue('/repo/packages/api/src/gate.ts')
+    await render(
+      <ChatFileNavigation workingDir="/repo" enabled>
+        <Markdown>{'See [the gate](gate.ts:12)'}</Markdown>
+      </ChatFileNavigation>,
+    )
+    await click()
+    expect(findChatFile).toHaveBeenCalledWith('gate.ts', '/repo')
+    expectFile('/repo/packages/api/src/gate.ts', 12, 12)
+  })
+
+  it('says beside the link which files fit', async () => {
+    findChatFile.mockRejectedValue(new Error('Several files fit: a/x.ts.'))
+    await render(
+      <ChatFileNavigation workingDir="/repo" enabled>
+        <Markdown>{'See `x.ts`'}</Markdown>
+      </ChatFileNavigation>,
+    )
+    await click()
+    expect(opened).not.toHaveBeenCalled()
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Several files fit',
+    )
   })
 })
