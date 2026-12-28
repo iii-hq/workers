@@ -127,7 +127,7 @@ async fn the_next_turns_window_holds_the_text_before_the_new_message() {
         .into_iter()
         .map(|entry| serde_json::from_value(entry).unwrap())
         .collect();
-    let window = window::build("main", &entries, 0, None, None);
+    let window = window::build("main", &entries, 0, &Default::default(), None, None);
 
     assert_eq!(window.candidate.len(), 4);
     let AgentMessage::User(notice) = &window.candidate[2].1 else {
