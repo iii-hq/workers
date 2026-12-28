@@ -215,6 +215,12 @@ function readCommands(agent: string | null): Promise<unknown> {
   return Promise.all([refresh(WORKERS, readWorkers), agent && readAgent(agent)])
 }
 
+/** Reads what a chat of `harness` has as commands, when that is missing or old:
+ *  a draft can lead with one before any menu has opened. */
+export function readCommandsOf(harness: string | undefined): void {
+  void readCommands(agentOf(harness))
+}
+
 /** Waits for `reads`, but not for ever. */
 async function inTime(reads: Promise<unknown>): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined

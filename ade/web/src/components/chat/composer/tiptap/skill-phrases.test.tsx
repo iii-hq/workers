@@ -997,6 +997,8 @@ describe('a draft that starts with a slash', () => {
   const draft = async (text: string) => {
     await act(async () => void editor().commands.clearContent())
     await type(text)
+    // Typed at once, no menu opens; the lists are read as the box is entered.
+    await act(async () => void (await new Promise((r) => setTimeout(r, 0))))
     return lit()
   }
   const standup = {
