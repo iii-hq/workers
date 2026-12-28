@@ -7728,7 +7728,8 @@ mod tests {
         };
         let cut = |path: &[LoadedEntry]| {
             let anchor = compaction_anchor("s", path);
-            let window = crate::window::build("s", path, anchor.window_start, None, None);
+            let window =
+                crate::window::build("s", path, anchor.window_start, &anchor.files, None, None);
             skills_off_notice_cut(&anchor, path, &window)
         };
         assert!(!cut(&[notice(), user("u1")]));
