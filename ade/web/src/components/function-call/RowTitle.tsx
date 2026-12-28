@@ -52,13 +52,13 @@ export function RowTitle({
   title,
   link,
   onOpen,
-  onError,
+  onOpening,
 }: {
   title: string
   link: NonNullable<FunctionCallRowSummary['link']>
   onOpen: (() => void | Promise<void>) | null
-  /** Why the thing could not be opened; null when a new try begins. */
-  onError: (message: string | null) => void
+  /** A try begins. What it gives back is told why that try failed. */
+  onOpening: () => (failure: string) => void
 }): ReactNode {
   // The thing comes last in most sentences, and its name can hold the verb.
   const at = title.lastIndexOf(link.text)
@@ -77,11 +77,11 @@ export function RowTitle({
         className="chat-tool-row__link"
         data-message-action="open-target"
         onClick={async () => {
-          onError(null)
+          const failed = onOpening()
           try {
             await onOpen()
           } catch (cause) {
-            onError(
+            failed(
               cause instanceof Error
                 ? cause.message
                 : 'Could not open this. Try again.',
