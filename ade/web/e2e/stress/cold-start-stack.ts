@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { registerWorker } from 'iii-browser-sdk'
+import { registerWorker as registerProcess } from 'iii-sdk'
 import { coldStartAssets } from './cold-start-fixture'
 
 /**
@@ -293,13 +294,23 @@ export async function startColdStartStack(options: {
         created_at: now - n * 60_000,
         updated_at: now - n * 60_000,
       }))
-      const manager = registerWorker(engineUrl, {
+      // As a process: the engine lists no worker without a pid, and the
+      // console asks for chats only where it finds this one in the list.
+      const manager = registerProcess(engineUrl, {
         workerName: 'session-manager',
       })
       closers.push(() => manager.shutdown())
       manager.registerFunction('session::list', async () => ({ sessions }))
-      // The console asks for the list only where this worker is listed.
-      await manager.call({ function_id: 'session::list', payload: {} })
+      await until('the made-up session-manager to be listed', async () => {
+        const listed = await manager.call<
+          unknown,
+          { workers: { name: string }[] }
+        >({
+          function_id: 'engine::workers::list',
+          payload: {},
+        })
+        return listed.workers.some(({ name }) => name === 'session-manager')
+      })
     }
     let count = 0
     await until('every worker page file to be served', async () => {
