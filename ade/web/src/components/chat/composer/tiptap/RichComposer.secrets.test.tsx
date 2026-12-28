@@ -254,7 +254,7 @@ it('lists the saved secrets by name and place, asked for only at the $', async (
     'Add a secret…',
   ])
   const menu = document.querySelector('[data-composer-menu]')?.textContent
-  expect(menu).toContain("Encrypted in iii. You'll be asked to type it in.")
+  expect(menu).toContain('You type it in · Encrypted in iii')
   await type('acme')
   await press('Enter')
   expect(pills()).toEqual(['ACME_TOKEN'])

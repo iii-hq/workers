@@ -68,8 +68,6 @@
   what you typed in it. Once its time is up it no longer counts.
 - **A chat whose agent goes on beside its question reads as working.** A card with
   `keep_working` no longer makes it say "waiting for your answer" while the agent works.
-- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
-  words stay as its title only until then (`title_by: "client"`).
 - **`#` finds pull requests in the rich text composer,** by number or by words of the title, and
   writes the address of the one you pick into the text. They are those of the folder's repository on
   GitHub, in a fork those of `upstream`. That needs the `github` worker; without it `#` lists files

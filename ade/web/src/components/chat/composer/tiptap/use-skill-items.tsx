@@ -161,7 +161,8 @@ function secretItem(
     detail:
       from === null
         ? 'Kept for this chat. The agent reads only this name.'
-        : `${from}. You'll be asked to type it in.`,
+        : // First what to do: a phone has no room for more.
+          `You type it in · ${from}`,
   }
   return {
     key: `secret:${name}`,
