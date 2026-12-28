@@ -224,6 +224,16 @@ fn reason(error: &str) -> NoPicture {
     }
 }
 
+/// Whether the browser worker's `render-html` knows `app` and `sandboxed`. One
+/// from before them would leave both out without a word, and draw a stranger's
+/// page wherever its Chromium has no sandbox.
+fn draws_apps(registered: &Value) -> bool {
+    let takes = crate::clients::engine::parameters_of(registered);
+    ["app", "sandboxed"]
+        .iter()
+        .all(|field| takes.is_some_and(|schema| schema["properties"][field].is_object()))
+}
+
 /// What `browser::render-html` is asked for.
 fn asked(html: &str, given: &Handover, dark: bool) -> Value {
     let mut app = json!({ "result": given.result });
@@ -373,6 +383,18 @@ async fn draw(
     *left_out = wants(&page);
     if !left_out.is_empty() {
         return Err(NoPicture::NeedsInternet);
+    }
+
+    let browser = call(
+        deps,
+        "engine::functions::info",
+        json!({ "function_id": "browser::render-html" }),
+        READ_MS,
+    )
+    .await
+    .unwrap_or_default();
+    if !draws_apps(&browser) {
+        return Err(NoPicture::NoBrowser);
     }
 
     let drawn = call(
@@ -529,6 +551,23 @@ mod tests {
             ("crashed: the page's process ended", NoPicture::Failed),
         ] {
             assert_eq!(reason(error), why, "{error}");
+        }
+    }
+
+    #[test]
+    fn an_older_browser_worker_never_gets_an_app() {
+        let takes = |properties: Value| json!({ "request_format": { "properties": properties } });
+        assert!(draws_apps(&takes(json!({
+            "html": { "type": "string" }, "app": { "anyOf": [] },
+            "sandboxed": { "type": ["boolean", "null"] },
+        }))));
+        for older in [
+            takes(json!({ "html": { "type": "string" } })),
+            takes(json!({ "html": {}, "app": {} })),
+            json!({ "request_format": null }),
+            Value::Null,
+        ] {
+            assert!(!draws_apps(&older), "{older}");
         }
     }
 
