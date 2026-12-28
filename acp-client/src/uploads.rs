@@ -22,7 +22,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
-use iii_attachment_download::{GET_ATTACHMENT, Limit, NotSaved, Saved, TIMEOUT_MS, download, save};
+use iii_attachment_download::{
+    GET_ATTACHMENT, Limit, NotSaved, Saved, TIMEOUT_MS, download, original_or_copy,
+};
 use iii_attachment_names::{self as names, Names, Reader};
 use serde_json::{Value, json};
 
@@ -474,8 +476,9 @@ impl Folder {
     }
 
     /// Writes `bytes` as `name` made safe; the file's absolute path.
-    pub async fn write(&mut self, name: &str, bytes: Vec<u8>) -> Result<PathBuf, NotSaved> {
-        let saved = save(self.temp()?, bytes).await?;
+    #[cfg(test)]
+    async fn write(&mut self, name: &str, bytes: Vec<u8>) -> Result<PathBuf, NotSaved> {
+        let saved = iii_attachment_download::save(self.temp()?, bytes).await?;
         self.keep(name, &saved)
     }
 
@@ -574,7 +577,7 @@ impl Prompt<'_> {
         // The apps send a picture as a `file` block and an `image` twin
         // with the same `attachment_id`: written and listed once, from the
         // stored original. The twin's bytes, which may be of a smaller copy,
-        // are for when that can't be had.
+        // are for when that can't be had, or no agent opens it (a HEIC).
         let twins: HashMap<&str, &str> = files
             .iter()
             .filter(|b| b["type"] == "image")
@@ -687,8 +690,8 @@ impl Prompt<'_> {
     }
 
     /// Writes one `file` or `image` block's file: `stored`, the attachment
-    /// session-manager has, else the bytes of its `image` `twin` (`named`: the
-    /// prompt has its name).
+    /// session-manager has, or the bytes of its `image` `twin`, as
+    /// [`original_or_copy`] picks (`named`: the prompt has its name).
     async fn block(
         &mut self,
         block: &Value,
@@ -726,14 +729,13 @@ impl Prompt<'_> {
             true => &names::for_path(&name),
             false => &name,
         };
-        let kept = match stored {
-            Some(saved) => saved.and_then(|saved| self.folder.keep(file, &saved)),
-            None => Err(NotSaved::Failed("the message has no bytes of it".into())),
-        };
-        let written = match (kept, inline.map(decode)) {
-            (Err(_), Some(Some(bytes))) => self.folder.write(file, bytes).await,
-            (kept, _) => kept,
-        };
+        let mut saved = stored
+            .unwrap_or_else(|| Err(NotSaved::Failed("the message has no bytes of it".into())));
+        if let Some(copy) = inline {
+            let (name, mime) = (block["name"].as_str(), block["mime"].as_str());
+            saved = original_or_copy(saved, name, mime, copy, || self.folder.temp()).await;
+        }
+        let written = saved.and_then(|saved| self.folder.keep(&saved.name_for(file), &saved));
         if let Err(error) = &written {
             tracing::warn!(session_id = %self.session_id, %error, "could not save an attached file for the agent");
         }
@@ -816,12 +818,6 @@ fn picture(path: &Path) -> Option<String> {
     let size = std::fs::metadata(path).ok()?.len();
     let bytes = (size <= MAX_PICTURE).then(|| std::fs::read(path).ok())??;
     Some(base64::engine::general_purpose::STANDARD.encode(bytes))
-}
-
-fn decode(data: &str) -> Option<Vec<u8>> {
-    base64::engine::general_purpose::STANDARD
-        .decode(data.as_bytes())
-        .ok()
 }
 
 /// The message carries a file: a block that is not text, or an

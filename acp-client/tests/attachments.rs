@@ -364,6 +364,86 @@ async fn a_picture_is_saved_from_the_original_else_from_the_messages_copy() {
     }
 }
 
+// Prevents: a picture that no agent opens (a phone's HEIC) given to one as its
+// only file, when the message has it converted; or the converted one in the
+// place of a picture that agents open.
+#[tokio::test]
+async fn a_picture_that_no_agent_opens_is_saved_from_the_converted_copy() {
+    const HEIC: &[u8] = b"\0\0\0\x18ftypheic\0\0\0\0";
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nthe original";
+    const JPEG: &[u8] = b"\xff\xd8\xff\xe0the copy";
+    for (original, name, mime, copy, saved, saved_as) in [
+        (HEIC, "IMG_1.HEIC", "image/heic", true, JPEG, "IMG_1.jpg"),
+        // The type a browser that doesn't know it gives, the wrong one, none.
+        (
+            HEIC,
+            "IMG_1.HEIC",
+            "application/octet-stream",
+            true,
+            JPEG,
+            "IMG_1.jpg",
+        ),
+        (HEIC, "IMG_1.HEIC", "image/png", true, JPEG, "IMG_1.jpg"),
+        (HEIC, "IMG_1.HEIC", "", true, JPEG, "IMG_1.jpg"),
+        (HEIC, "IMG_1.HEIC", "image/heic", false, HEIC, "IMG_1.HEIC"),
+        (PNG, "shot.png", "image/png", true, PNG, "shot.png"),
+        (PNG, "shot.png", "image/heic", true, PNG, "shot.png"),
+        // Only the type says that it is a picture.
+        (HEIC, "v1.2", "image/heic", true, JPEG, "v1.2.jpg"),
+        // Too large to fetch.
+        (b"", "IMG_1.HEIC", "image/heic", true, JPEG, "IMG_1.jpg"),
+        (b"", "shot.png", "image/png", true, JPEG, "shot.jpg"),
+        (
+            b"%PDF-1.7",
+            "a.pdf",
+            "application/pdf",
+            true,
+            b"%PDF-1.7",
+            "a.pdf",
+        ),
+    ] {
+        for token in [false, true] {
+            let s = boot(json!({}), json!({}), fast_run()).await;
+            s.host
+                .answer_with("session::get-attachment", move |payload| {
+                    if original.is_empty() && payload["include_data"] != false {
+                        return Err("the answer is too large".to_string());
+                    }
+                    let attachment = json!({"name": name, "size": original.len()});
+                    Ok(json!({"attachment": attachment, "data": STANDARD.encode(original)}))
+                });
+            let mut content = vec![
+                json!({"type": "text", "text": "why?"}),
+                json!({"type": "file", "attachment_id": "a1", "name": name, "mime": mime}),
+            ];
+            if token {
+                content[0]["text"] = json!("why @attachment(id=\"a1\")?");
+            }
+            if copy {
+                content.push(picture("a1", &STANDARD.encode(JPEG)));
+            }
+            s.turn("s1", "t1", message(json!(content))).await.unwrap();
+            s.completed("s1", "t1").await;
+            let prompt = prompt(&s);
+            let line = text(&prompt[1]).lines().nth(1).unwrap();
+            let path = match token {
+                // The name is the file's own, whichever is saved.
+                true => {
+                    assert_eq!(text(&prompt[0]), format!("why {name}?"));
+                    line.strip_prefix(&format!("{name}: ")).unwrap()
+                }
+                false => line,
+            };
+            assert!(
+                path.ends_with(&format!("/{saved_as}")),
+                "{name} {mime}: {path}"
+            );
+            assert_eq!(std::fs::read(path).unwrap(), saved, "{name} {mime}");
+            assert_eq!(text(&prompt[1]).lines().count(), 2, "listed once");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_twin_without_bytes_goes_to_the_agent_with_the_fetched_ones() {
     let png = "iVBORw0KGgo=";
