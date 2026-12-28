@@ -87,7 +87,8 @@ pub const USAGE_LIMIT_CODE: &str = "llm.usage_limit";
 pub const UNKNOWN_ACCOUNT_CODE: &str = "harness.unknown_account";
 pub const ACCOUNT_UNAVAILABLE_CODE: &str = "harness.accounts_unavailable";
 pub const API_ERROR_CODE: &str = "llm.generation_failed";
-/// The provider is down or cut the answer off: the same may work later.
+/// The provider is down, overloaded or cut the answer off, or nobody could say where
+/// the account is signed in: the same may work later.
 pub const PROVIDER_DOWN_CODE: &str = "llm.transient";
 pub const RATE_LIMITED_CODE: &str = "llm.rate_limited";
 /// Somebody has to sign in.
@@ -100,7 +101,8 @@ pub fn api_error_code(kind: Option<&str>, message: &str) -> &'static str {
     match kind {
         _ if sign_in_error(message).is_some() => SIGN_IN_CODE,
         Some("authentication_failed") => SIGN_IN_CODE,
-        Some("server_error") => PROVIDER_DOWN_CODE,
+        Some("server_error" | "overloaded") => PROVIDER_DOWN_CODE,
+        // Also a plan's limit the proxy didn't see ([`Failure::Limit`]), which lasts longer.
         Some("rate_limit") => RATE_LIMITED_CODE,
         _ => API_ERROR_CODE,
     }
@@ -630,8 +632,11 @@ pub(crate) enum SignInEnd {
         moved: bool,
         home: Option<PathBuf>,
     },
-    /// It cannot: the turn fails with these words.
+    /// It cannot before somebody signs in: the turn fails with these words.
     Fail(String),
+    /// Nobody could say whether it can (tmux is away, or the account busy): it fails
+    /// with these words, and a later try may find out.
+    Unchecked(String),
     /// tmux no longer lists the conversation's account: the turn fails as
     /// one on any account that is gone (`harness.unknown_account`), which
     /// says to choose another; there is nothing to sign in.
@@ -652,6 +657,10 @@ impl SignInEnd {
             SignInEnd::Fail(message) => Failure::Written {
                 message,
                 code: SIGN_IN_CODE,
+            },
+            SignInEnd::Unchecked(message) => Failure::Written {
+                message,
+                code: PROVIDER_DOWN_CODE,
             },
             SignInEnd::NoSuchAccount(account) => Failure::Account {
                 message: AccountError::UnknownAccount(account.clone()).message(),
@@ -678,7 +687,11 @@ pub(crate) fn sign_in_read(
             }));
         }
         Err(error) => {
-            return Err(SignInEnd::Fail(accounts_unchecked(&unchecked_why(&error))));
+            let words = accounts_unchecked(&unchecked_why(&error));
+            return Err(match error {
+                AccountError::Busy(_) | AccountError::Unavailable(_) => SignInEnd::Unchecked(words),
+                _ => SignInEnd::Fail(words),
+            });
         }
         Ok(place) => place,
     };
@@ -771,7 +784,7 @@ impl Worker {
                     tracing::info!(account = ?pinned, "tmux did not answer in time about the sign-in: asked once more");
                 }
                 Err(_) => {
-                    return Err(SignInEnd::Fail(accounts_unchecked(&format!(
+                    return Err(SignInEnd::Unchecked(accounts_unchecked(&format!(
                         "tmux did not answer within {} s",
                         SIGNED_IN_CHECK.as_secs()
                     ))));
@@ -1093,11 +1106,8 @@ mod tests {
     #[test]
     fn an_api_error_says_which_kind_it_is() {
         for (kind, message, code) in [
-            (
-                Some("server_error"),
-                "API Error: 529 Overloaded",
-                "llm.transient",
-            ),
+            (Some("server_error"), "API Error: 500", "llm.transient"),
+            (Some("overloaded"), "API Error: 529 Overloaded", "llm.transient"),
             (
                 Some("rate_limit"),
                 "API Error: Request rejected (429)",
@@ -1576,7 +1586,7 @@ mod tests {
         // tmux away: words that say the accounts could not be checked.
         let (w, _) = sign_in_worker(root.path(), Arc::new(std::sync::Mutex::new(None)));
         running(&w, personal, folder("personal"));
-        let SignInEnd::Fail(words) = w.sign_in_end("c1", false).await else {
+        let SignInEnd::Unchecked(words) = w.sign_in_end("c1", false).await else {
             panic!("tmux away runs nothing again");
         };
         assert!(
@@ -1689,6 +1699,27 @@ mod tests {
         assert!(crate::cli::worker::tests_support::notices(&w).is_empty());
         assert!(!sends_into_a_session(&everything_written(&w)));
         assert_eq!(engine.count(crate::accounts::ACCOUNTS_LIST_FN), 1);
+    }
+
+    // Prevents: a kind read from a field Claude Code doesn't write.
+    #[tokio::test]
+    async fn a_failed_turn_reports_the_kind_its_transcript_names() {
+        let root = tempfile::tempdir().unwrap();
+        let (w, _) = sign_in_worker(root.path(), listing_of(Some("work"), &["work"]));
+        running(&w, ("work", "global"), None);
+        record_calls(&w);
+        // As Claude Code 2.1.358 writes it.
+        let mut entry = api_error("API Error: Server error mid-response.");
+        entry["error"] = json!("server_error");
+        w.on_assistant("c1", &entry).await;
+        w.end_turn("c1", "completed", json!({}), false).await;
+        let calls = calls(&w);
+        let report = calls.iter().find(|(f, _)| f == "harness::turn::report");
+        let failure = json!({ "code": PROVIDER_DOWN_CODE, "retryable": true });
+        assert_eq!(report.unwrap().1["failure"], failure);
+        let is_row = |p: &Value| p["custom"]["custom_type"] == "error";
+        let row = calls.iter().find(|(_, p)| is_row(p)).unwrap();
+        assert_eq!(row.1["custom"]["data"]["code"], PROVIDER_DOWN_CODE);
     }
 
     // Prevents: a turn that cannot run again (signed out everywhere, tmux

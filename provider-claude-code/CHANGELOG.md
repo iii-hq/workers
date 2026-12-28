@@ -26,7 +26,7 @@
   the command with what a file could make it run turned off: that one runs. The
   harness's description declares `side_chats`.
 - **A failed turn says which kind of API error it met.** The turn's failure code is
-  `llm.transient` when Anthropic is down or cut the answer off, `llm.rate_limited`, or
+  `llm.transient` when Anthropic is down, overloaded or cut the answer off, `llm.rate_limited`, or
   `llm.auth_expired` when somebody has to sign in, by what Claude Code calls the error.
   Anything else stays `llm.generation_failed`, as all of them were.
 - **Files in a reply open on a click.** The note sessions get about iii asks
@@ -594,7 +594,7 @@
   it never got), and the turn ends once. The Chat shows one notice ("The Claude
   Code account Work's sign-in is in another folder now: Claude Code restarts
   there, and the turn goes on."), and an agent's sub-agent gets the same. Once per turn: a second sign-in error, or an account
-  with no sign-in, fails the turn (`llm.generation_failed`, retryable) with
+  with no sign-in, fails the turn (`llm.auth_expired`, retryable) with
   words that say where to sign it in ("The Claude Code account Work is
   signed out. Sign it in from Claude Code accounts in the iii app or the
   ADE, then retry this conversation.", the global account's own words, or,
