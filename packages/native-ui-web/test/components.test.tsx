@@ -373,3 +373,76 @@ describe('requests and chrome', () => {
     act(() => {})
   })
 })
+
+describe('a ListRow and an Icon, as they are given', () => {
+  it('draws an icon in its tone or its hue, the glyphs that fill themselves too', async () => {
+    r = await renderApp(`
+      import { Column, Icon, defineApp } from '@iii-dev/native-ui'
+      defineApp({ pages: { root: () => (
+        <Column>
+          <Icon testTag="hand" name="hand" tone="attention" />
+          <Icon testTag="alert" name="triangle-alert" tone="danger" />
+          <Icon testTag="hue" name="hand" tone="danger" hue="teal" />
+        </Column>
+      ) } })
+    `)
+    const glyph = (tag: string) => r?.byTag(tag).querySelector('svg') as SVGElement
+    expect(glyph('hand').style.color).toBe('var(--nui-attention)')
+    expect(glyph('alert').style.color).toBe('var(--nui-destructive-text)')
+    expect(glyph('hue').style.color).toBe('var(--nui-hue-teal)')
+  })
+
+  it('wraps a title to its lines and colours the reason under it', async () => {
+    r = await renderApp(`
+      import { Column, ListRow, defineApp } from '@iii-dev/native-ui'
+      defineApp({ catalog: 6, pages: { root: () => (
+        <Column>
+          <ListRow testTag="two" title="A long one" titleLines={2} subtitle="1 check failed" subtitleTone="danger" />
+          <ListRow testTag="nine" title="A long one" titleLines={9} />
+          <ListRow testTag="plain" title="A long one" subtitle="a sentence that is cut at its end" />
+          <ListRow testTag="mono" title="A long one" subtitle="src/render/collections.tsx" subtitleMono />
+        </Column>
+      ) } })
+    `)
+    const title = (tag: string) => r?.byTag(tag).querySelector<HTMLElement>('.nui-t-strong') as HTMLElement
+    expect(title('two').style.webkitLineClamp).toBe('2')
+    expect(r.byTag('two').querySelector<HTMLElement>('.nui-t-small')?.style.color).toBe('var(--nui-destructive-text)')
+    expect(title('nine').style.webkitLineClamp).toBe('3')
+    expect(title('plain').className).toContain('nui-one-line')
+    expect(r.byTag('plain').querySelector('.nui-middle')).toBeNull()
+    expect(r.byTag('plain').querySelector<HTMLElement>('.nui-t-small')?.style.color).toBe('')
+    expect(r.byTag('mono').querySelector('.nui-middle-end')?.textContent).toBe('llections.tsx'.slice(-12))
+    expect(r.host.logs.filter((l) => l.text.includes('is not drawn'))).toEqual([])
+  })
+
+  it('has a column for the time, a stroke in its hue, a level and a chevron that turns', async () => {
+    r = await renderApp(
+      `
+      import { Column, ListRow, defineApp } from '@iii-dev/native-ui'
+      const at = Date.UTC(2026, 11, 15, 9, 5)
+      defineApp({ catalog: 5, pages: { root: () => (
+        <Column>
+          <ListRow testTag="nine" title="Nine" time={at} zone="Etc/UTC" timeTone="warning" hue="rose" expandable />
+          <ListRow testTag="none" title="No colour" time={at} zone="America/Sao_Paulo" />
+          <ListRow testTag="open" title="Open" depth={2} expandable expanded onPress={() => {}} />
+          <ListRow testTag="shut" title="Shut" depth={20} expandable />
+        </Column>
+      ) } })
+    `,
+      { env: { locale: 'en-US' } },
+    )
+    const part = (tag: string, name: string) => r?.byTag(tag).querySelector<HTMLElement>(`.nui-list-row-${name}`)
+    expect(part('nine', 'time')?.querySelector('time')?.textContent).toMatch(/^9:05\sAM$/)
+    expect(part('nine', 'time')?.style.color).toBe('var(--nui-warning)')
+    expect(part('nine', 'stroke')?.style.background).toBe('var(--nui-hue-rose)')
+    // A schedule is no tree.
+    expect(part('nine', 'opens')).toBeNull()
+    expect(part('none', 'time')?.querySelector('time')?.textContent).toMatch(/^6:05\sAM$/)
+    expect(part('none', 'stroke')?.style.background).toBe('')
+    expect(part('open', 'opens')?.dataset.open).toBe('true')
+    expect(r.byTag('open').getAttribute('aria-expanded')).toBe('true')
+    expect(r.byTag('open').textContent).toContain('level 3')
+    expect(part('shut', 'opens')?.dataset.open).toBeUndefined()
+    expect(r.byTag('shut').textContent).toContain('level 9')
+  })
+})
