@@ -49,15 +49,18 @@ export function PickerHarnessNotices({
       className="flex max-h-44 shrink-0 flex-col gap-2 overflow-y-auto border-t border-border/70 px-3 py-2 text-xs text-ink-faint"
     >
       {told.map((harness) => (
-        <p
+        <div
           key={harness.id}
           data-harness-notice={harness.id}
           className="[overflow-wrap:anywhere]"
         >
-          {harness.notice ? <NoticeText notice={harness.notice} /> : null}
-          {harness.notice && harness.full_only ? ' ' : null}
-          {harness.full_only ? fullOnly(harness) : null}
-        </p>
+          {harness.notice ? (
+            <p>
+              <NoticeText notice={harness.notice} />
+            </p>
+          ) : null}
+          {harness.full_only ? <p>{fullOnly(harness)}</p> : null}
+        </div>
       ))}
     </div>
   )

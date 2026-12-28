@@ -124,7 +124,7 @@ it('is read out as it comes', async () => {
   expect(status?.textContent).toBe(`${TEXT} ${FULL_ONLY}`)
 })
 
-it('has one paragraph per harness in the picker, and none for the others', async () => {
+it('has a line for each sentence in the picker, and none for the other harnesses', async () => {
   const bare = { ...grok, id: 'acp-b', name: 'B', notice: undefined }
   await act(async () =>
     root.render(<PickerHarnessNotices harnesses={[BUILT_IN_HARNESS]} />),
@@ -136,7 +136,8 @@ it('has one paragraph per harness in the picker, and none for the others', async
     ),
   )
   expect([...host.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
-    `${TEXT} More at cursor.com ${FULL_ONLY}`,
+    `${TEXT} More at cursor.com`,
+    FULL_ONLY,
     'B runs on Full only.',
   ])
 })
