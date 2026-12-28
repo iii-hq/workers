@@ -6,7 +6,9 @@
 //! `<bash-stdout>` and `<bash-stderr>` with what it printed (2.1.339 to
 //! 2.1.358). A command that worked has both streams in the first, one that
 //! failed has both in the second, and no entry has the exit code. One stopped
-//! before it was over has neither.
+//! before it was over has neither: Claude Code puts it back in its prompt,
+//! still for the shell, where the next message would be typed behind it and run
+//! with it ([`Worker::erase_stopped_command`]).
 //!
 //! The Chat gets what was printed as it gets a `/command`'s: a block of text.
 //! It is no tool call there: the person ran it, not Claude.
@@ -110,6 +112,24 @@ impl Worker {
             self.block(id, format!("cc_o_{uuid}"), &printed).await;
         }
         true
+    }
+
+    /// Takes a command that was stopped before it was over out of Claude
+    /// Code's prompt. Where the prompt is empty (the command was over after
+    /// all), the keys do nothing.
+    pub(crate) fn erase_stopped_command(&self, id: &str) {
+        // With no terminal, the next message's erases it.
+        let Some(pane) = self.pane(id) else {
+            return;
+        };
+        let Some(command) = self.with(id, |s| s.shell.take()).flatten() else {
+            return;
+        };
+        pane.leave(command);
+        // Under a dialog it stays, and goes with that (`stop_owed`).
+        if crate::cli::pane::open_dialog(&pane.screen()).is_none() {
+            let _ = pane.erase_left();
+        }
     }
 }
 
@@ -307,6 +327,48 @@ esac
         w.end_turn("c1", "completed", json!({}), false).await;
         send(&w, &root, "t2", "and now?").await;
         assert_eq!(shell(&w), None);
+    }
+
+    // Prevents: the message after a stopped `!` run by the shell, behind the
+    // command that Claude Code put back in its prompt.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_command_is_not_left_in_the_prompt() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = typing(&root);
+        let stop = async |turn: &str| {
+            let payload = json!({ "session_id": "c1", "turn_id": turn });
+            assert_eq!(w.on_cancel(payload).await["cancelling"], true);
+            while w.with("c1", |s| s.turn.is_some()).unwrap() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        let erased = "\u{7f}".repeat("!sleep 30".len());
+        let command = "\u{1b}[200~!sleep 30\u{1b}[201~\r";
+        assert_eq!(send(&w, &root, "t1", "!sleep 30").await, command);
+        stop("t1").await;
+        let typed = eventually(&root, |typed| typed.ends_with('\u{7f}')).await;
+        assert_eq!(typed, format!("{command}\u{1b}{erased}"));
+        let next = "\u{1b}[200~and now?\u{1b}[201~\r";
+        assert_eq!(send(&w, &root, "t2", "and now?").await, next);
+        w.end_turn("c1", "completed", json!({}), false).await;
+
+        // Its turn over before the Stop's wait: the next message erases it.
+        send(&w, &root, "t3", "!sleep 30").await;
+        w.end_turn("c1", "cancelled", json!({}), false).await;
+        let typed = send(&w, &root, "t4", "and now?").await;
+        assert_eq!(typed, format!("{erased}{next}"));
+        w.end_turn("c1", "completed", json!({}), false).await;
+
+        // Over before the Stop, and a message that is words: nothing to erase.
+        send(&w, &root, "t5", "!sleep 30").await;
+        let over = "<bash-input>sleep 30</bash-input>";
+        w.on_user("c1", &user("u1", over)).await;
+        stop("t5").await;
+        send(&w, &root, "t6", "and now?").await;
+        stop("t6").await;
+        let typed = std::fs::read_to_string(root.join("typed")).unwrap();
+        assert_eq!(typed, format!("{next}\u{1b}"));
     }
 
     #[test]

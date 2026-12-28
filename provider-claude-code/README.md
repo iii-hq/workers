@@ -288,7 +288,9 @@ What the Chat gets:
   their way are saved with the conversation, so a restart of the worker does
   not show them twice; one that cannot reach Claude Code any more (it started
   again, the worker stopped before typing it) is said in the Chat.
-- **Stop** presses Escape. Slash commands Claude Code runs from a prompt work
+- **Stop** presses Escape. A `!` command it stops is put back in the prompt by
+  Claude Code, still for the shell: the worker erases it there, so the next
+  message is not run behind it. Slash commands Claude Code runs from a prompt work
   from the Chat; a command that only opens a screen (such as `/status`) comes
   back as that screen's text.
 - **A message that starts with `!`** runs in the shell, with no question asked,

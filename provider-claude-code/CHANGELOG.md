@@ -159,6 +159,10 @@
   printed nothing." A very long output is its start and the path of the whole.
   It is not a tool call: the person ran the command, not Claude. A command run in
   the terminal's shell mode is named above its output.
+- **The message after a stopped `!` command is not run in the shell.** Claude
+  Code puts a command that was stopped back in its prompt, still for the shell,
+  and the next message was typed behind it and ran with it. The worker now
+  erases the command there.
 - **A `!` command sent with a file.** The shell runs every line of such a message,
   and the list of its files was among them: the command ended with an error that
   was not its own, and the shell read the names of the files that could not be
