@@ -167,8 +167,7 @@ export function useFileLinkMenu(
         {/* A file that came in one piece has nothing to say. */}
         {saving?.percent !== undefined ? (
           <span role="status" className="ml-2 text-xs text-ink-faint">
-            Downloading,{' '}
-            <span className="tabular-nums">{saving.percent}%</span>
+            Downloading, <span className="tabular-nums">{saving.percent}%</span>
           </span>
         ) : null}
         {error ? (
