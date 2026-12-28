@@ -2434,7 +2434,7 @@ export function ChatView({
           // nothing, so a folder known to be gone stays gone.
           if (
             result.status === 'recovered'
-              ? keepMissingWorkingDir
+              ? keepMissingWorkingDir || result.path === null
               : result.status === 'unavailable' &&
                 (result.missing || missingDirRef.current === dir)
           ) {
@@ -2462,7 +2462,7 @@ export function ChatView({
               makeWorkingDirNotice({
                 path: next,
                 previousPath: dir,
-                cause: next === null ? 'unavailable' : 'recovered',
+                cause: 'recovered',
               }),
             )
           }
@@ -4316,14 +4316,22 @@ export function ChatView({
   const leavingProjectRef = useRef(false)
   const leaveProject = useCallback(async () => {
     const gone = conversation.workingDir
+    const choice = folderChoiceRef.current
     const next = await fetchDefaultWorkingDir()
     // With no folder at all, the harness would go on in the missing one.
     if (!next) {
       folderStays('there is no default folder to go on in; choose one.')
       return
     }
-    // Another folder was picked meanwhile.
-    if (workingDirRef.current !== gone) return
+    // What no longer needs the default folder: another one was picked, or the
+    // same one again, or it is back.
+    const settled = () =>
+      workingDirRef.current !== gone || folderChoiceRef.current !== choice
+        ? 'works in the folder that was chosen meanwhile'
+        : missingDirRef.current !== gone
+          ? 'keeps its folder: it is there again'
+          : null
+    if (settled()) return
     // The project first: when that fails, nothing has changed.
     if (
       chatCaps.projects &&
@@ -4339,14 +4347,16 @@ export function ChatView({
       } finally {
         setLeavingProject(false)
       }
-      const other = workingDirRef.current !== gone
-      if (other || turnRunningRef.current) {
+      const stays =
+        settled() ??
+        (turnRunningRef.current
+          ? 'keeps its folder: a turn is running there'
+          : null)
+      if (stays) {
         onAppendMessage(
           conversation.id,
           makeSystemNotice(
-            other
-              ? 'the chat has left its project, and works in the folder that was chosen meanwhile.'
-              : 'the chat has left its project, but keeps its folder: a turn is running there.',
+            `the chat has left its project, and ${stays}.`,
             'warn',
           ),
         )
