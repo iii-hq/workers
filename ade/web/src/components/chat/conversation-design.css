@@ -163,12 +163,12 @@
   right: 0;
   z-index: 1;
   display: flex;
-  gap: 2px;
+  gap: calc(var(--spacing) * 0.5);
 }
 
 /* As high as the space between two messages of a narrow pane. */
 .chat-message .chat-user-actions .chat-message-action {
-  height: 24px;
+  height: var(--spacing-control-xs);
 }
 
 /* It says why it can't be used now. */
@@ -177,7 +177,7 @@
 }
 
 .chat-user-row:not(:last-child) {
-  margin-bottom: 16px;
+  margin-bottom: calc(var(--spacing) * 4);
 }
 
 /* A message without a bubble has its copy above its first block. */
