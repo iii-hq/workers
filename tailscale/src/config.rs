@@ -32,7 +32,7 @@ pub struct WorkerConfig {
     /// A map of `ports`, a list of HTTPS port numbers, and `allow`, a list of `reset`, `funnel`,
     /// `exit-node`, `shields`, `prefs`, `logout`, `login`, `down`, `account-switch`, `update`,
     /// `this-device`, `cert`, `file-send`, `file-receive`, `drive`, `bugreport`. Any other value
-    /// is stored too, and then the worker refuses every change.
+    /// is stored too, and then the worker refuses every change to this node.
     #[serde(deserialize_with = "crate::guard::read_guard")]
     // Open on purpose: the engine refuses what the schema does not accept and keeps the value
     // from before, which may be no guard at all. A mistake has to reach `read_guard`.
