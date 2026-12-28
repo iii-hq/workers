@@ -455,6 +455,14 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// Somewhat later than `ms` from now where that is close to a whole minute,
+/// which a reset time is taken for.
+fn resets_in(ms: u64) -> u64 {
+    let at = now_ms() + ms;
+    let near = (at + 3_000) % 60_000 < 6_000;
+    if near { at + 6_000 } else { at }
+}
+
 fn write_json(path: &Path, value: &serde_json::Value) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, value.to_string()).unwrap();
@@ -1856,7 +1864,7 @@ async fn rules_suggest_switch_and_switch_back() {
     }
     let w = world("rules");
     // Room for a slow machine to get through the steps before the reset.
-    let reset_at = now_ms() + 12_000;
+    let reset_at = resets_in(12_000);
     sign_in_with_usage(
         &w.paths.claude_home,
         &w.paths.default_json,
@@ -2022,7 +2030,7 @@ async fn a_person_switching_calls_off_the_switch_back() {
         return;
     }
     let w = world("back");
-    let reset_at = now_ms() + 8_000;
+    let reset_at = resets_in(8_000);
     sign_in_with_usage(
         &w.paths.claude_home,
         &w.paths.default_json,
