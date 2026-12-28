@@ -35,6 +35,8 @@ function NoticeText({ notice }: { notice: HarnessNotice }) {
   )
 }
 
+// viewport: phone chrome — the max-sm utility here is the console's
+// phone/desktop line, where the picker's list and effort stand one below the other.
 /** Under the picker's rows, for the harnesses those rows belong to. */
 export function PickerHarnessNotices({
   harnesses,
@@ -46,7 +48,9 @@ export function PickerHarnessNotices({
   return (
     <div
       role="note"
-      className="flex max-h-44 shrink-0 flex-col gap-2 overflow-y-auto border-t border-border/70 px-3 py-2 text-xs text-ink-faint"
+      // A phone keeps the room for the models: half a line shows there is more,
+      // and the whole notice stands above the composer.
+      className="flex max-h-44 shrink-0 flex-col gap-2 overflow-y-auto border-t border-border/70 px-3 py-2 text-xs text-ink-faint max-sm:max-h-20"
     >
       {told.map((harness) => (
         <div
@@ -54,12 +58,12 @@ export function PickerHarnessNotices({
           data-harness-notice={harness.id}
           className="[overflow-wrap:anywhere]"
         >
+          {harness.full_only ? <p>{fullOnly(harness)}</p> : null}
           {harness.notice ? (
             <p>
               <NoticeText notice={harness.notice} />
             </p>
           ) : null}
-          {harness.full_only ? <p>{fullOnly(harness)}</p> : null}
         </div>
       ))}
     </div>

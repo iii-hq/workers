@@ -136,8 +136,8 @@ it('has a line for each sentence in the picker, and none for the other harnesses
     ),
   )
   expect([...host.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
-    `${TEXT} More at cursor.com`,
     FULL_ONLY,
+    `${TEXT} More at cursor.com`,
     'B runs on Full only.',
   ])
 })
