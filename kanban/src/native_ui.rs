@@ -4,11 +4,12 @@
 //!
 //! Registers `kanban::native-ui`: internal, with the `native_ui` descriptor in
 //! its metadata (title, icon, blurb, the bundle's path, sha256 and size, and
-//! catalogue 2), and serving `{path: "kanban/native.js"}` → `{content, hash,
+//! catalogue 7), and serving `{path: "kanban/native.js"}` → `{content, hash,
 //! size}`. The iii app finds it on its probe, fetches the bundle, checks the
-//! hash and runs it in a QuickJS VM: the board as lanes (one per page on a
-//! phone, side by side on a wide screen), a ticket with its conversation,
-//! new tickets, filters, and the releases and projects to read.
+//! hash and runs it in a QuickJS VM: the board (one column per page on a
+//! phone, side by side on a wide screen) and the list, the questions agents
+//! ask answered in place, a ticket with its conversation, new tickets,
+//! filters, and the releases and projects to read.
 //!
 //! The bundle is compiled from `native-ui/` by `buildNativeUi` (TSX over the
 //! `@iii-dev/native-ui` SDK) and embedded at compile time, like the console
@@ -23,10 +24,11 @@ use iii_sdk::IIIClient;
 
 pub const BUNDLE_PATH: &str = "kanban/native.js";
 
-/// The catalogue the bundle needs: Markdown, Lanes, named hues, List drag and
-/// drop and `ListDetail.listFill` are catalogue 2. An older iii app shows
-/// "Needs a newer iii app" instead of running it.
-pub const CATALOG: u32 = 2;
+/// The catalogue the bundle needs: the sentences whose words open a choice,
+/// the marks over the list's columns, the keys and the page at its own width
+/// came between catalogues 3 and 7. An older iii app shows "Needs a newer iii
+/// app" instead of running it.
+pub const CATALOG: u32 = 7;
 
 /// Built by `build.rs` (`buildNativeUi` over `native-ui/`).
 const BUNDLE: &str = include_str!(concat!(
@@ -39,7 +41,7 @@ pub fn native_ui() -> NativeUi {
         .app(
             "Kanban",
             "columns-2",
-            "The board on your phone: follow the agents' tickets, answer them, move and assign.",
+            "What waits for you, the board and the list: follow the agents' tickets, answer them, move and assign.",
         )
         .bundle(BUNDLE_PATH, BUNDLE)
         .catalog(CATALOG)
@@ -76,13 +78,19 @@ mod tests {
             "native.js is above the app's 1 MiB limit"
         );
         // The app's own calls and the function it observes are compiled in.
-        for needle in ["kanban::on-change", "board::get", "ticket::move"] {
+        for needle in [
+            "kanban::on-change",
+            "board::get",
+            "ticket::move",
+            "question::list",
+            "question::answer",
+        ] {
             assert!(BUNDLE.contains(needle), "native.js must mention {needle}");
         }
     }
 
     #[test]
-    fn descriptor_carries_the_app_the_bundle_hash_and_catalogue_2() {
+    fn descriptor_carries_the_app_the_bundle_hash_and_catalogue_7() {
         let meta = native_ui().metadata();
         assert_eq!(meta["internal"], true);
         let d = &meta["native_ui"];
@@ -93,7 +101,7 @@ mod tests {
         assert_eq!(d["bundle"]["path"], BUNDLE_PATH);
         assert_eq!(d["bundle"]["hash"], iii_native_ui::sha256_hex(BUNDLE));
         assert_eq!(d["bundle"]["size"], BUNDLE.len());
-        assert_eq!(d["catalog"], 2);
+        assert_eq!(d["catalog"], 7);
         assert_eq!(d["dev"], false);
     }
 }

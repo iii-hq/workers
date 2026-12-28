@@ -10,6 +10,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::stages::{Stage, Stages};
+
 pub const CONFIG_ID: &str = "kanban";
 pub const CONFIG_NAME: &str = "Kanban";
 pub const CONFIG_DESCRIPTION: &str = "Board file, ticket keys and columns.";
@@ -22,6 +24,11 @@ pub struct Column {
     pub id: String,
     /// Name shown on the board.
     pub label: String,
+    /// What the column means: todo, doing, review, done or canceled. In the
+    /// configuration it is absent on a column whose place says it
+    /// ([`Stages::of_columns`]); every answer fills it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<Stage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -66,6 +73,7 @@ pub fn default_columns() -> Vec<Column> {
     .map(|(id, label)| Column {
         id: id.to_string(),
         label: label.to_string(),
+        stage: None,
     })
     .collect()
 }
@@ -103,12 +111,37 @@ impl KanbanConfig {
         self.data_path_resolved().join("board.json")
     }
 
+    /// The tickets' plans, beside the board file ([`crate::store`]).
+    pub fn plans_file(&self) -> PathBuf {
+        self.data_path_resolved().join("plans.json")
+    }
+
     pub fn agents_path_resolved(&self) -> PathBuf {
         iii_worker_paths::resolve_path(&self.agents_path)
     }
 
     pub fn has_column(&self, id: &str) -> bool {
         self.columns.iter().any(|column| column.id == id)
+    }
+
+    pub fn stages(&self) -> Stages {
+        Stages::of_columns(
+            &self.columns,
+            &self.done_status,
+            self.canceled_status.as_deref(),
+        )
+    }
+
+    /// The columns with the stage each one has, its own or worked out.
+    pub fn staged_columns(&self) -> Vec<Column> {
+        let stages = self.stages();
+        self.columns
+            .iter()
+            .map(|column| Column {
+                stage: Some(stages.of(&column.id)),
+                ..column.clone()
+            })
+            .collect()
     }
 }
 
@@ -162,7 +195,12 @@ pub fn schema() -> Value {
                     "required": ["id", "label"],
                     "properties": {
                         "id": { "type": "string", "minLength": 1, "description": "Stable column id stored on tickets." },
-                        "label": { "type": "string", "minLength": 1, "description": "Name shown on the board." }
+                        "label": { "type": "string", "minLength": 1, "description": "Name shown on the board." },
+                        "stage": {
+                            "type": "string",
+                            "enum": Stage::ALL.map(Stage::name),
+                            "description": "What the column means. Leave it out to have it worked out: the done and the canceled column are what done_status and canceled_status say, the first column and one named To do are todo, the last one before Done is review, the rest is doing."
+                        }
                     }
                 }
             },
@@ -217,6 +255,7 @@ pub fn normalize(raw: &Value) -> KanbanConfig {
             columns.push(Column {
                 label: if label.is_empty() { id.clone() } else { label },
                 id,
+                stage: Stage::parse(&clean_string(entry.get("stage"))),
             });
         }
     }
@@ -329,11 +368,13 @@ mod tests {
             vec![
                 Column {
                     id: "open".into(),
-                    label: "Open".into()
+                    label: "Open".into(),
+                    stage: None,
                 },
                 Column {
                     id: "closed".into(),
-                    label: "closed".into()
+                    label: "closed".into(),
+                    stage: None,
                 },
             ]
         );
@@ -401,6 +442,37 @@ mod tests {
             "a stored board without the column keeps none"
         );
         assert_eq!(legacy.done_status, "done");
+    }
+
+    #[test]
+    fn a_column_keeps_the_stage_it_says_and_answers_carry_all_of_them() {
+        let config = normalize(&json!({ "columns": [
+            { "id": "todo", "label": "To do", "stage": " TODO " },
+            { "id": "build", "stage": "building" },
+            { "id": "done" },
+            { "id": "shipped", "stage": "done" },
+        ], "done_status": "done" }));
+        let stored: Vec<_> = config.columns.iter().map(|column| column.stage).collect();
+        assert_eq!(
+            stored,
+            [Some(Stage::Todo), None, None, Some(Stage::Done)],
+            "a stage that is none of the five is dropped"
+        );
+        assert_eq!(
+            normalize(&config.to_json()),
+            config,
+            "a worked-out stage is never written into the configuration"
+        );
+        assert_eq!(
+            config.to_json()["columns"][1],
+            json!({ "id": "build", "label": "build" })
+        );
+        let told: Vec<_> = config
+            .staged_columns()
+            .iter()
+            .map(|column| column.stage.unwrap().name())
+            .collect();
+        assert_eq!(told, ["todo", "doing", "done", "done"]);
     }
 
     #[test]

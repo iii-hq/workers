@@ -44,7 +44,7 @@ use crate::runtime::{
 };
 use crate::subagents::Subagents;
 use crate::transcript::{
-    End, Mapper, StopReason, Write, early_stop_notice, stop_reason, stopped_notice,
+    End, Mapper, StopReason, Write, declined_notice, early_stop_notice, stop_reason, stopped_notice,
 };
 use crate::uploads::{self, Folder, Prompt};
 use crate::wire::{self, TurnTracker, Wire};
@@ -242,6 +242,9 @@ struct Turn {
     /// Why the agent ended the turn early, from its stop reason: written
     /// after the turn's output.
     early_stop: Option<Value>,
+    /// The person's last word was a no on a permission card, and the agent
+    /// began nothing new since (`permission::goes_on`): what it was to.
+    declined: Option<permission::Asker>,
     /// `Mapper::said` as the prompt went out: what came before it was not
     /// an answer to it.
     said_before_prompt: usize,
@@ -325,6 +328,7 @@ pub(crate) async fn run(
         cancelling: false,
         held_notice: None,
         early_stop: None,
+        declined: None,
         said_before_prompt: 0,
         placed: Default::default(),
         fallback_notice: None,
@@ -347,8 +351,11 @@ pub(crate) async fn run(
     // Nothing reads them from here: a steer or a card answer is turned down
     // at once, not once the report is out.
     tokio::spawn(async move { while events.recv().await.is_some() {} });
+    let at_no = turn.ended_at_no();
     if let Some(live) = live.as_mut() {
         let end = match &result {
+            // What it still had open goes no further.
+            Ok(_) if at_no => TurnEnd::Stopped,
             Ok(StopReason::Aborted) => TurnEnd::Stopped,
             Ok(StopReason::Error) | Err(_) => TurnEnd::Failed,
             Ok(_) => TurnEnd::Finished,
@@ -364,7 +371,8 @@ pub(crate) async fn run(
     let report = turn.end(result).await;
     // Written before the report: once the harness has it, the next turn may
     // abort this one.
-    turn.manager.settle_task(&report, turn.mapper.reply()).await;
+    let reply = turn.mapper.reply();
+    turn.manager.settle_task(&report, reply, at_no).await;
     // Back before the report goes out, so the next turn finds it.
     if live.is_some() {
         between::park(&turn.manager, &conv, &mut live, &mut turn.mapper).await;
@@ -2189,6 +2197,7 @@ impl Turn {
                         };
                         // Answered first (the harness waits under its lock); the row before the agent has it, so no reply lands above it.
                         if reply.send(refusal.map_or(Ok(()), Err)).is_ok() && refusal.is_none() {
+                            self.declined = None;
                             self.write(vec![row]).await;
                             let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
                             let (id, answer) = rpc.send_fenced("session/prompt", params);
@@ -2415,8 +2424,19 @@ impl Turn {
             return Err(Failure::Other(words));
         }
         let acp = answer.get("stopReason").and_then(Value::as_str);
+        // Some agents end their turn at a no, as OpenCode 2 does.
+        if self.declined.is_some() && acp == Some("cancelled") {
+            self.early_stop = Some(declined_notice());
+            return Ok(StopReason::End);
+        }
         self.early_stop = early_stop_notice(acp);
         Ok(stop_reason(acp))
+    }
+
+    /// The agent ended the turn because its request was declined.
+    fn ended_at_no(&self) -> bool {
+        let early = self.early_stop.as_ref();
+        early.is_some_and(|data| data["reason"] == "declined")
     }
 
     /// A stop before the prompt went out: the agent never gets it. The
@@ -2487,6 +2507,9 @@ impl Turn {
     /// of the turn's own that carries pictures is handed back, for them to
     /// be parked first (`Pictures::prepare`).
     async fn dispatch(&mut self, live: &mut Live, message: Inbound) -> Option<Value> {
+        let own = live.acp_session_id.as_str();
+        self.declined
+            .take_if(|no| permission::goes_on(&message, own, no));
         let (session, update) = match message {
             // Not `params["update"]`: that panics on an array or a scalar.
             Inbound::Notification { method, mut params } if method == "session/update" => (
@@ -2706,6 +2729,7 @@ impl Turn {
         let allow = allow::answer(level, &params, folder, named);
         named.note(params["sessionId"].as_str(), &params["toolCall"]);
         if let Some(allow) = allow {
+            self.declined = None;
             let _ = rpc.respond(id, Ok(permission::selected(&allow)));
             return;
         }
@@ -2713,6 +2737,7 @@ impl Turn {
         let name = &self.entry.name;
         let once = permission::allow_once_option(&params);
         if let (Some(Said::Allow), Some(once)) = (&said, once) {
+            self.declined = None;
             let _ = rpc.respond(id, Ok(permission::selected(&once)));
             return;
         }
@@ -2962,6 +2987,7 @@ impl Turn {
         let Some(q) = self.question.take_if(|q| q.question_id == req.question_id) else {
             return false;
         };
+        self.declined = None;
         let outcome = match &q.asked {
             Asked::Permission { card, reject } => {
                 // Before the agent has its answer, so its next command finds it.
@@ -2969,7 +2995,9 @@ impl Turn {
                     let host = self.manager.host().as_ref();
                     limits::allow_here(host, &self.req.session_id, keep).await;
                 }
-                permission::outcome_for(card, reject.as_deref(), req)
+                let outcome = permission::outcome_for(card, reject.as_deref(), req);
+                self.declined = card.declined(&outcome);
+                outcome
             }
             Asked::Form(form) => match elicitation::mistyped(form, req) {
                 None => elicitation::outcome(form, req),
@@ -3089,6 +3117,7 @@ impl Turn {
         // A notice the agent sent after the prompt went out said something;
         // `/compact` asked for nothing more than the compaction.
         let empty = matches!(result, Ok(StopReason::End))
+            && self.early_stop.is_none()
             && self.mapper.wrote_nothing()
             && self.mapper.said() == self.said_before_prompt
             && !is_compact(&prompt_blocks(&self.req.message, false));
@@ -3132,8 +3161,7 @@ impl Turn {
         };
         let writes = self.mapper.finish(end);
         self.writer.apply(writes).await;
-        // Set only when the agent ended its prompt with no stop sent to it,
-        // and never with `empty`: an early stop is not `StopReason::End`.
+        // Set only when the agent ended its prompt with no stop sent to it.
         let early_stop = self.early_stop.take();
         if status == Cancelled {
             // A turn the agent stopped itself was not stopped by the person.
