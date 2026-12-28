@@ -116,10 +116,30 @@ export function changeDrafts(
   store.write({ [key]: change(readDrafts(key)) })
 }
 
+/** Moves the comment being written to those that wait for the review. */
+export function keepComment(key: string): void {
+  changeDrafts(key, ({ writing, ...drafts }) => {
+    const body = writing?.body.trim()
+    if (!writing || !body) return drafts
+    const comment = { ...writing, id: crypto.randomUUID(), body }
+    return { ...drafts, comments: [...drafts.comments, comment] }
+  })
+}
+
 export function dropComments(key: string, ids: readonly string[]): void {
   changeDrafts(key, (drafts) => ({
     ...drafts,
     comments: drafts.comments.filter(({ id }) => !ids.includes(id)),
+  }))
+}
+
+/** Puts one on the diff that is on the screen now. */
+export function moveComment(key: string, id: string, on: OnLines): void {
+  changeDrafts(key, (drafts) => ({
+    ...drafts,
+    comments: drafts.comments.map((one) =>
+      one.id === id ? { ...one, on } : one,
+    ),
   }))
 }
 

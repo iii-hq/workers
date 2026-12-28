@@ -5,6 +5,7 @@ import type {
   DiffLineAnnotation,
   FileDiffLoadedFiles,
   FileDiffMetadata,
+  SelectedLineRange,
 } from '@pierre/diffs'
 import {
   CodeView,
@@ -19,6 +20,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
@@ -30,6 +32,7 @@ import { FileMeta, FoldButton } from './FileHead'
 import { isLong } from './folds'
 import { LineNotes } from './LineNotes'
 import type { Notes } from './threads'
+import { useLineChoice } from './use-line-choice'
 
 /** As in FileDiff.tsx: two halves need about 40 characters each. */
 const SPLIT_MIN_WIDTH = 640
@@ -43,6 +46,7 @@ const MAX_COLOURED = 10_000
 
 export interface DiffViewHandle {
   goTo: (path: string) => void
+  choose: (path: string) => void
 }
 
 const asOurs = (item: CodeViewItem<Notes>) => item as CodeItem
@@ -90,12 +94,17 @@ export function DiffView({
   ref,
   items,
   wrap,
+  canComment,
+  onComment,
   onInView,
   loadLines,
 }: {
   ref: Ref<DiffViewHandle>
   items: CodeItem[]
   wrap: boolean
+  /** Lines can be chosen now. */
+  canComment: boolean
+  onComment: (path: string, range: SelectedLineRange) => void
   onInView: (path: string) => void
   /** Both sides whole, to open the lines around a change; `null` where
    * they can't be read. */
@@ -105,11 +114,22 @@ export function DiffView({
   const [prefs] = useDiffPrefs()
   const [widthRef, narrow] = useContainerNarrow(SPLIT_MIN_WIDTH)
   const viewer = useRef<CodeViewHandle<Notes>>(null)
+  const scroller = useRef<HTMLDivElement>(null)
+  const [dragged, setDragged] = useState<{
+    id: string
+    range: SelectedLineRange
+  } | null>(null)
+  const { choice, begin, end, onKeyDown } = useLineChoice({
+    onMove: ({ id, range }) =>
+      viewer.current?.scrollTo({ type: 'range', id, range, align: 'nearest' }),
+    onDone: ({ id, range }) => onComment(id, range),
+  })
+
   // The viewer draws everything again when an option is another one, so its
-  // callback stays the same and looks up the newest here.
-  const latest = useRef(loadLines)
+  // callbacks stay the same and look up the newest here.
+  const latest = useRef({ onComment, loadLines })
   useLayoutEffect(() => {
-    latest.current = loadLines
+    latest.current = { onComment, loadLines }
   })
   // One opened file with thousands of changes would stand still for seconds.
   const marksWords = !items.some((item) => !item.collapsed && isLong(item.file))
@@ -138,32 +158,61 @@ export function DiffView({
       layout: { paddingTop: 0, paddingBottom: 0, gap: 0 },
       loadDiffFiles: canLoad
         ? (diff) =>
-            latest.current?.(diff) ??
+            latest.current.loadLines?.(diff) ??
             Promise.reject(new Error('Another commit is shown now'))
         : undefined,
+      enableGutterUtility: canComment,
+      enableLineSelection: canComment,
+      // The plus drags only when somebody listens; the end of the selection
+      // comes with it.
+      onGutterUtilityClick: () => {},
+      onLineSelectionEnd: (
+        range: SelectedLineRange | null,
+        context: { item: CodeViewItem<Notes> },
+      ) => {
+        setDragged(null)
+        if (range) latest.current.onComment(context.item.id, range)
+      },
       onPostRender: (container: HTMLElement) => reachExpanders(container),
     }),
-    [split, wrap, marksWords, theme, canLoad],
+    [split, wrap, marksWords, theme, canComment, canLoad],
   )
 
   useImperativeHandle(ref, () => ({
     goTo: (id) =>
       viewer.current?.scrollTo({ type: 'item', id, align: 'start' }),
+    choose: (id) => {
+      const item = items.find((one) => one.id === id)
+      if (!item) return
+      begin(item)
+      scroller.current?.focus({ preventScroll: true })
+    },
   }))
 
-  // The item's header folds as this one scrolls (`use-folding-header.ts`).
-  const markScroller = useCallback((node: HTMLDivElement | null) => {
+  const keepScroller = useCallback((node: HTMLDivElement | null) => {
+    scroller.current = node
+    // The item's header folds as this one scrolls (`use-folding-header.ts`).
     node?.setAttribute('data-item-scroll', '')
   }, [])
 
   return (
-    <div ref={widthRef} className="relative min-h-0 min-w-0 flex-1">
+    // biome-ignore lint/a11y/noStaticElementInteractions: the keys are for the lines inside
+    <div
+      ref={widthRef}
+      className="relative min-h-0 min-w-0 flex-1"
+      onKeyDown={(event) => {
+        if (event.target === scroller.current) onKeyDown(event)
+      }}
+      onPointerDown={end}
+    >
       <CodeView<Notes>
         ref={viewer}
-        containerRef={markScroller}
+        containerRef={keepScroller}
         className="@container h-full overflow-auto outline-none [--diffs-font-family:var(--font-code)] [scrollbar-gutter:stable]"
         items={items}
         options={options}
+        selectedLines={choice ?? dragged}
+        onSelectedLinesChange={setDragged}
         onScroll={(top, view) => {
           // The last file that begins above the first line in sight.
           const there = view
@@ -182,6 +231,11 @@ export function DiffView({
         }
         renderCodeViewFooter={renderFooter}
       />
+      <p role="status" className="sr-only">
+        {choice
+          ? `${choice.words}. Arrows move, Shift takes more lines, Enter writes a comment, Escape ends it.`
+          : ''}
+      </p>
     </div>
   )
 }

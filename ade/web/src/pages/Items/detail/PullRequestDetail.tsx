@@ -12,6 +12,7 @@ import { Crumbs } from './Crumbs'
 import { Description } from './Description'
 import { useEarlierTalk } from './earlier-talk'
 import { Facts, Ties } from './Facts'
+import { useDrafts } from './files/review-drafts'
 import { HeaderActions } from './HeaderActions'
 import { HeaderFacts } from './HeaderFacts'
 import { useItemActions } from './item-actions'
@@ -49,7 +50,8 @@ export function PullRequestDetail({
   onLoad,
   onClose,
 }: DetailProps) {
-  const { worker, answer } = useItemActions()
+  const { worker, answer, drafts } = useItemActions()
+  const { comments } = useDrafts(drafts)
   const { item, checks } = answer
   const [tab, setTab] = useState<Tab>('summary')
   // A tab that was open keeps its place.
@@ -195,7 +197,10 @@ export function PullRequestDetail({
             </ErrorBoundary>
           </TabsContent>
         </div>
-        <Composer mode={composer} onChange={setComposer} />
+        {/* The code has a bar of its own there for comments that wait. */}
+        {tab === 'code' && comments.length > 0 ? null : (
+          <Composer mode={composer} onChange={setComposer} />
+        )}
       </div>
     </Tabs>
   )
