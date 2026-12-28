@@ -519,9 +519,20 @@ pub struct DoorInput {
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
-struct Whoami {
+pub struct Whoami {
     person: Person,
     host: Option<String>,
+}
+
+/// What the function that was asked for answers.
+#[derive(Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum DoorAnswer {
+    Whoami(Whoami),
+    Team(Roster),
+    Invited(Invited),
+    Removed(Removed),
+    Left { left: bool },
 }
 
 fn take<T: DeserializeOwned>(mut payload: Value) -> Result<T, Error> {
@@ -533,27 +544,29 @@ fn take<T: DeserializeOwned>(mut payload: Value) -> Result<T, Error> {
     serde_json::from_value(payload).map_err(|error| Error::Serde(error.to_string()))
 }
 
-fn answer(value: impl Serialize) -> Result<Value, Error> {
-    serde_json::to_value(value).map_err(|error| Error::Serde(error.to_string()))
-}
-
 /// What a member's machine asks about the team, as the person its token says.
-pub async fn door(ctx: Arc<Ctx>, input: DoorInput) -> Result<Value, Error> {
+pub async fn door(ctx: Arc<Ctx>, input: DoorInput) -> Result<DoorAnswer, Error> {
     let person = whose(&ctx, &input.token).await?;
     match input.function_id.as_str() {
         WHOAMI => {
             let host = ctx.team.read().await.map_err(not_kept)?.host;
-            answer(Whoami { person, host })
+            Ok(DoorAnswer::Whoami(Whoami { person, host }))
         }
         TEAM_FN => {
             let mut roster = team_get(ctx, TeamInput::default()).await?;
             if !person.admin {
                 roster.invites.clear();
             }
-            answer(roster)
+            Ok(DoorAnswer::Team(roster))
         }
-        INVITE_FN => answer(invite_by(&ctx, take(input.payload)?, Some(person)).await?),
-        REMOVE_FN => answer(remove_by(&ctx, take(input.payload)?, Some(person)).await?),
+        INVITE_FN => {
+            let invited = invite_by(&ctx, take(input.payload)?, Some(person)).await?;
+            Ok(DoorAnswer::Invited(invited))
+        }
+        REMOVE_FN => {
+            let removed = remove_by(&ctx, take(input.payload)?, Some(person)).await?;
+            Ok(DoorAnswer::Removed(removed))
+        }
         LEAVE => {
             let Ok(()) = ctx
                 .team
@@ -564,7 +577,7 @@ pub async fn door(ctx: Arc<Ctx>, input: DoorInput) -> Result<Value, Error> {
                 .await
                 .map_err(not_kept)?;
             announce(&ctx, Event::Left, Some(&person.name), None).await;
-            Ok(json!({ "left": true }))
+            Ok(DoorAnswer::Left { left: true })
         }
         other => Err(coded(
             NOT_ALLOWED,
