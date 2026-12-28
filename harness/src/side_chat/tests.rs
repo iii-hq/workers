@@ -2353,17 +2353,23 @@ async fn usage_ledger_counts_a_conversation_its_subagent_and_side_chat() {
         crate::usage_daily::UsageRequestV1 {
             from_ms: Some(day_start),
             to_ms: None,
+            by_day: true,
         },
     )
     .await
     .unwrap();
     assert!(answer.complete);
+    let days = answer.days.unwrap();
+    assert_eq!(days.len(), 1);
+    let cost: f64 = days[0].models.iter().map(|m| m.counters.cost_usd).sum();
+    assert!((cost - answer.totals.cost_usd).abs() < 1e-9);
     // Before it, nothing in the window.
     let answer = crate::usage_daily::usage(
         &fake.deps,
         crate::usage_daily::UsageRequestV1 {
             from_ms: Some(day_start - 10 * 86_400_000),
             to_ms: Some(day_start - 5 * 86_400_000),
+            ..Default::default()
         },
     )
     .await

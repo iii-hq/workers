@@ -1291,6 +1291,7 @@ async fn a_foreign_turn_that_reports_no_usage_counts_as_not_reported() {
     let window = crate::usage_daily::UsageRequestV1 {
         from_ms: Some(today),
         to_ms: None,
+        ..Default::default()
     };
     let answer = crate::usage_daily::usage(&stack.deps, window)
         .await

@@ -441,6 +441,7 @@ async fn usage_window_capped() {
     let request = |from_ms: i64, to_ms: i64| UsageRequestV1 {
         from_ms: Some(from_ms),
         to_ms: Some(to_ms),
+        ..Default::default()
     };
     assert_eq!(
         window(&request(0, MAX_WINDOW_DAYS * DAY_MS), 0).unwrap(),
@@ -458,6 +459,7 @@ async fn usage_window_capped() {
         UsageRequestV1 {
             from_ms: Some(0),
             to_ms: None,
+            ..Default::default()
         },
     ] {
         assert!(
@@ -493,4 +495,53 @@ fn the_root_cache_is_bounded_and_keeps_the_recent() {
     assert_eq!(cache.get("s_child_0").as_deref(), Some("s_root"));
     assert_eq!(cache.get("s_new").as_deref(), Some("s_other"));
     assert_eq!(cache.get("s_child_1"), None, "the least recently used went");
+}
+
+/// Prevents: a day nobody could read, or whose cost nobody named, looking like
+/// one with little or no use.
+#[test]
+fn days_have_every_model_and_say_what_is_missing() {
+    let used = |cost: Option<f64>| Usage {
+        input: Some(5),
+        output: Some(1),
+        cost_usd: cost,
+        ..Usage::default()
+    };
+    let row = |models: &[(&str, Option<f64>)]| {
+        let mut row = DailyRow::default();
+        for (model, cost) in models {
+            row.add_generation(model, Some(&used(*cost)), None);
+        }
+        row
+    };
+    let mut side = row(&[("a::x", Some(1.0))]);
+    side.side_chat = true;
+    let rows = vec![
+        (
+            20_000,
+            "s_a".to_string(),
+            row(&[("a::x", Some(1.0)), ("b::y", Some(4.0))]),
+        ),
+        (20_000, "s_b".to_string(), side),
+        (20_002, "s_a".to_string(), row(&[("a::x", None)])),
+    ];
+    let days = by_day::days(20_000, 20_003, &rows, &BTreeSet::from([20_003]));
+    let said: Vec<_> = days
+        .iter()
+        .map(|day| {
+            let models = day.models.iter();
+            let models = models.map(|m| (m.model.as_str(), m.counters.cost_usd));
+            (day.day.as_str(), day.complete, models.collect::<Vec<_>>())
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("2024-10-04", true, vec![("b::y", 4.0), ("a::x", 2.0)]),
+            ("2024-10-05", true, vec![]),
+            ("2024-10-06", false, vec![("a::x", 0.0)]),
+            ("2024-10-07", false, vec![]),
+        ]
+    );
+    assert_eq!(days[0].models[1].counters.input_tokens, 10);
 }

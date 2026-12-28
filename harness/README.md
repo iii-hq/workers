@@ -2439,7 +2439,7 @@ fields; its plain sentences come as `failed`.
 
 ## Usage over a window
 
-`harness::metrics::usage { from_ms?, to_ms? }` (internal, agents are denied
+`harness::metrics::usage { from_ms?, to_ms?, by_day? }` (internal, agents are denied
 it) answers the tokens and cost spent in a window, by default the 30 days
 before now, counted in whole UTC days. A window is at most 366 days; a longer
 one is refused with `invalid_request`.
@@ -2479,6 +2479,10 @@ one is refused with `invalid_request`.
   (counted 0), or a ledger row could not be read. It says nothing of what another
   harness's agent used after a conversation's last turn, nor of the turns other
   harnesses ran before the harness version that counts them.
+- With `by_day: true` the answer also has `days`, one entry per UTC day of the
+  window from the ledger's first day on: `{ day: "2026-12-28", complete, models }`,
+  side chats included. A day with no `models` had no usage; a day before the
+  ledger's first is not listed. Today's entry is what it has so far.
 - Titles are read with one `session::list` of the newest root sessions (up to
   500); a conversation not among them, deleted or older, has `title: null`.
 

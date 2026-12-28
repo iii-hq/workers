@@ -9,6 +9,10 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **The usage over a window also by day.** `harness::metrics::usage` with
+  `by_day: true` answers `days`: every UTC day of the window with the tokens and
+  the cost of each model, and whether something of that day was not reported or
+  not read. Without it the answer is as before.
 - **Turns of other harnesses are in the usage over a window.**
   `harness::metrics::usage` left out every conversation that runs in another
   harness, and could still answer `complete: true`. A turn there is now added to

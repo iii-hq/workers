@@ -56,13 +56,17 @@ use crate::types::event::Usage;
 use crate::types::message::{AgentMessage, AssistantMessage};
 use crate::types::turn::TurnRecord;
 
+mod by_day;
+pub use by_day::DayUsageV1;
+
 pub const USAGE_ID: &str = "harness::metrics::usage";
-pub const USAGE_DESC: &str = "Internal control-plane: tokens and cost over a window, { from_ms?, to_ms? } \
+pub const USAGE_DESC: &str = "Internal control-plane: tokens and cost over a window, { from_ms?, to_ms?, by_day? } \
      (default: the 30 days before now), counted in whole UTC days: { from_ms, to_ms, complete, totals, \
      providers: [{ provider, ..., models: [{ model: \"<provider>::<id>\", ... }] }], conversations (root \
      conversations, highest cost first, at most 50, sub-agents included and given apart as subagents { \
      count, cost_usd }), conversations_truncated, side_chats { count, cost_usd }, projects: [{ project_id \
-     (null: no project), name, conversations, cost_usd }] }. Every counter row is { turns (root turns), \
+     (null: no project), name, conversations, cost_usd }], days (with by_day: true, every day since the \
+     ledger's first: [{ day, complete, models }]) }. Every counter row is { turns (root turns), \
      input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd }. `complete` is false \
      when the window starts before the ledger's first day or a provider or another harness left a cost or tokens unreported (counted 0). \
      A window over 366 days is refused (invalid_request).";
@@ -593,6 +597,9 @@ pub struct UsageRequestV1 {
     /// Window end, ms since epoch. Default: now.
     #[serde(default)]
     pub to_ms: Option<i64>,
+    /// Also answer `days`.
+    #[serde(default)]
+    pub by_day: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -619,6 +626,10 @@ pub struct UsageResponseV1 {
     /// first; the conversations in no project last (`project_id: null`,
     /// `name: "No project"`).
     pub projects: Vec<ProjectUsageV1>,
+    /// With `by_day`: every UTC day of the window from the ledger's first day
+    /// on, in order. A day before that is not listed: nobody counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<Vec<DayUsageV1>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -732,18 +743,18 @@ pub async fn usage(deps: &Deps, req: UsageRequestV1) -> Result<UsageResponseV1, 
         .buffered(READ_CONCURRENCY)
         .collect()
         .await;
-    let mut unread = false;
+    let mut unread = BTreeSet::new();
     let mut rows = Vec::with_capacity(wanted.len());
     for ((day, root, key), value) in wanted.into_iter().zip(values) {
         match value.map(serde_json::from_value::<DailyRow>) {
             Ok(Ok(row)) => rows.push((day, root, row)),
             Ok(Err(error)) => {
                 tracing::warn!(%error, key, "unreadable daily usage row skipped");
-                unread = true;
+                unread.insert(day);
             }
             Err(error) => {
                 tracing::warn!(%error, key, "daily usage row not read");
-                unread = true;
+                unread.insert(day);
             }
         }
     }
@@ -774,14 +785,21 @@ pub async fn usage(deps: &Deps, req: UsageRequestV1) -> Result<UsageResponseV1, 
         })
         .unwrap_or_default();
     let started = ledger_started(first_day, from_ms);
-    Ok(aggregate(
-        from_ms,
-        to_ms,
-        rows,
-        &sessions,
-        &project_names,
-        started && !unread,
-    ))
+    let first = first_day.map(|day| day.max(first));
+    let days = req
+        .by_day
+        .then(|| first.map_or_else(Vec::new, |first| by_day::days(first, last, &rows, &unread)));
+    Ok(UsageResponseV1 {
+        days,
+        ..aggregate(
+            from_ms,
+            to_ms,
+            rows,
+            &sessions,
+            &project_names,
+            started && unread.is_empty(),
+        )
+    })
 }
 
 /// Whether the ledger, whose first day is `first_day`, covers a window
@@ -944,6 +962,7 @@ fn aggregate(
         conversations_truncated,
         side_chats,
         projects,
+        days: None,
     }
 }
 
