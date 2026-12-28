@@ -209,3 +209,21 @@ async fn words_said_aloud_are_never_handed_over_as_typed_ones() {
     assert!(said.voice.is_some());
     assert!(!said.after_turn && !said.held);
 }
+
+// Prevents: a chat that was made read-only taking a message all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_only_chat_sends_none_of_what_waits() {
+    let stack = running().await;
+    later(&stack, "third", "k3").await;
+    let before = keys(&stack).await;
+    stack.data.lock().unwrap().metadata = json!({ "read_only": true });
+
+    let req = SendQueuedRequest {
+        session_id: "s1".into(),
+        entry_id: "e_idem_k3".into(),
+    };
+    let refused = send_queued::handle(&stack.deps, req).await;
+
+    assert!(refused.unwrap_err().to_string().contains("read-only"));
+    assert_eq!(keys(&stack).await, before);
+}
