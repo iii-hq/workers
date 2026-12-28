@@ -48,7 +48,7 @@ use crate::fx::{BoundListeners, ConfigurationEnsure, ConfigurationGet, Configura
 use tokio::sync::RwLock;
 
 use crate::config::RestApiConfig;
-use crate::server::{self, HotRouter, ServerControlCell};
+use crate::server::{self, HotRouter, ServerControlCell, WebhookServer};
 
 /// Shared, swappable config snapshot. The handler reads it per-request so
 /// `middleware`/`default_timeout` changes take effect without a restart.
@@ -133,29 +133,25 @@ pub struct WebhookListenerStatus {
 pub fn register_listener_status(
     iii: &Arc<IIIClient>,
     cell: ConfigCell,
-    hot_router: HotRouter,
+    webhook: Arc<WebhookServer>,
     apply_lock: ApplyLock,
 ) {
     iii.register_function(
         "http::webhook-listener::status",
         RegisterFunction::new_async(move |_request: ConfigurationIdentityRequest| {
-            let (cell, hot_router, apply_lock) =
-                (cell.clone(), hot_router.clone(), apply_lock.clone());
+            let (cell, webhook, apply_lock) = (cell.clone(), webhook.clone(), apply_lock.clone());
             async move {
                 // Waits for an in-flight reload, then reports its outcome.
                 let reload = apply_lock.lock().await;
                 // The port actually bound (differs from the configured one for
                 // an ephemeral port 0); the host is the applied configuration's.
-                let bound = match &hot_router.webhook {
-                    Some(webhook) => webhook
-                        .control
-                        .lock()
-                        .await
-                        .fx::<Read<BoundListeners>>()
-                        .as_ref()
-                        .map(|c| c.local_addr),
-                    None => None,
-                };
+                let bound = webhook
+                    .control
+                    .lock()
+                    .await
+                    .fx::<Read<BoundListeners>>()
+                    .as_ref()
+                    .map(|c| c.local_addr);
                 let applied = match (bound, cell.read().await.webhook_listener.clone()) {
                     (Some(addr), Some(configured)) => Some(crate::config::WebhookListenerConfig {
                         host: configured.host,
