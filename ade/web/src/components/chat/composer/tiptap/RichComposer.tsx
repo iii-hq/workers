@@ -18,6 +18,7 @@ import {
 } from '@/lib/attachments/from-files'
 import { markComposerUsed } from '@/lib/composer-insert'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
+import { keptReference } from '@/lib/pasted-keys/store'
 import { useSendKey } from '@/lib/send-key'
 import { cn } from '@/lib/utils'
 import { AttachmentButton } from '../../AttachmentButton'
@@ -113,7 +114,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const slash = useSecretCommand(host.commands.slash, pastedKeys.addSecret)
   const secrets = pastedKeys.addSecret && {
     names: pastedKeys.names,
-    refer: pastedKeys.referTo,
+    refer: (name: string) =>
+      pastedKeys.names.includes(name)
+        ? pastedKeys.referTo(name)
+        : insertReference(editorRef.current, keptReference(name)),
     add: pastedKeys.addSecret,
   }
 

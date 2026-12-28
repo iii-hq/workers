@@ -49,6 +49,19 @@ class FakeClipboardEvent extends Event {
   }
 }
 
+/** iii with one skill and this list of saved secrets. */
+const savesSecrets = (list: () => Promise<unknown>) =>
+  call.mockImplementation(async (fn: string) => {
+    if (fn === 'secrets::list') return list()
+    // The page asks first whether it's there at all.
+    if (fn === 'engine::functions::list') {
+      return { functions: [{ function_id: 'secrets::list' }] }
+    }
+    return fn === 'directory::skills::list'
+      ? { skills: [{ id: 'npm-release', title: 'Release', description: '' }] }
+      : {}
+  })
+
 let root: Root
 const onSubmit = vi.fn()
 const onTextChange = vi.fn()
@@ -82,11 +95,7 @@ beforeEach(() => {
   onSubmit.mockReset()
   onTextChange.mockReset()
   call.mockReset()
-  call.mockImplementation(async (fn: string) =>
-    fn === 'directory::skills::list'
-      ? { skills: [{ id: 'npm-release', title: 'Release', description: '' }] }
-      : {},
-  )
+  savesSecrets(async () => ({ secrets: [] }))
   root = createRoot(document.body.appendChild(document.createElement('div')))
 })
 afterEach(async () => {
@@ -211,6 +220,101 @@ it.each([false, null])(
     expect(rows()).toEqual([])
   },
 )
+
+/** What `secrets::list` answers, with all it knows beside the name. */
+const saved = (name: string, more: object = {}) => ({
+  name,
+  ref: `secret://${name}`,
+  store: 'vault',
+  hint: 'made-up…hint',
+  fingerprint: 'made-up-fingerprint',
+  location: '/made-up/path/.env',
+  consumers: ['made-up-worker'],
+  ...more,
+})
+const GIVEN_AWAY =
+  /made-up…hint|made-up-fingerprint|made-up\/path|made-up-worker/
+const listed = () => call.mock.calls.filter(([fn]) => fn === 'secrets::list')
+
+it('lists the saved secrets by name and place, asked for only at the $', async () => {
+  savesSecrets(async () => ({
+    secrets: [saved('ACME_TOKEN'), saved('NPM_TOKEN'), saved('acme.key')],
+  }))
+  keepSecret(CHAT, 'NPM_TOKEN', VALUE)
+  await render()
+  await type('Use ')
+  expect(listed()).toEqual([])
+  await type('$')
+  // One that is kept as well is one row, and the kept one.
+  expect(rows()).toEqual([
+    'npm-release',
+    'NPM_TOKEN',
+    'ACME_TOKEN',
+    'Add a secret…',
+  ])
+  const menu = document.querySelector('[data-composer-menu]')?.textContent
+  expect(menu).toContain("Encrypted in iii. You'll be asked to type it in.")
+  await type('acme')
+  await press('Enter')
+  expect(pills()).toEqual(['ACME_TOKEN'])
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe(
+    `Use ${keptReference('ACME_TOKEN')}`,
+  )
+  // Asked once while the menu was open, and again the next time.
+  expect(listed()).toHaveLength(1)
+  await type('$')
+  expect(listed()).toHaveLength(2)
+  const everything = [
+    document.documentElement.outerHTML,
+    JSON.stringify([onSubmit.mock.calls, onTextChange.mock.calls]),
+    JSON.stringify([{ ...localStorage }, { ...sessionStorage }]),
+  ].join()
+  expect(everything).not.toMatch(GIVEN_AWAY)
+})
+
+it('has the other rows while the saved ones are late, and when they fail', async () => {
+  let answer = (_: unknown) => {}
+  savesSecrets(() => new Promise((done) => (answer = done)))
+  await render()
+  await type('$')
+  expect(listed()).toHaveLength(1)
+  expect(rows()).toEqual(['npm-release', 'Add a secret…'])
+  // Closed meanwhile: what comes late is not kept for the next time.
+  await press('Escape')
+  await act(async () => answer({ secrets: [saved('ACME_TOKEN')] }))
+  await settle()
+  savesSecrets(() => new Promise(() => {}))
+  await type(' $')
+  expect(rows()).toEqual(['npm-release', 'Add a secret…'])
+  await press('Escape')
+  savesSecrets(async () => {
+    throw new Error('made-up…hint')
+  })
+  await type(' $')
+  expect(listed()).toHaveLength(3)
+  expect(rows()).toEqual(['npm-release', 'Add a secret…'])
+  expect(document.documentElement.outerHTML).not.toMatch(GIVEN_AWAY)
+})
+
+it('forgets the saved ones when the menu closes', async () => {
+  savesSecrets(async () => ({ secrets: [saved('ACME_TOKEN')] }))
+  await render()
+  await type('$')
+  expect(rows()).toContain('ACME_TOKEN')
+  await press('Escape')
+  savesSecrets(() => new Promise(() => {}))
+  await type(' $')
+  expect(rows()).toEqual(['npm-release', 'Add a secret…'])
+})
+
+it('asks for no list where the agent cannot ask for a secret', async () => {
+  savesSecrets(async () => ({ secrets: [saved('ACME_TOKEN')] }))
+  await render(false)
+  await type('$')
+  expect(rows()).toEqual(['npm-release'])
+  expect(listed()).toEqual([])
+})
 
 // Prevents: `$PATH` in a sentence that turns into a secret on Enter.
 it('leaves Enter to the message when no name is what was typed', async () => {

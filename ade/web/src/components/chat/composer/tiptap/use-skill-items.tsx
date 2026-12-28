@@ -11,11 +11,13 @@ import type { MenuSection } from '../../lexical/FlipMenu'
 import { SecretRow, SlashRow } from '../../lexical/MentionRow'
 import type { MenuContent, MenuItem } from './menu-content'
 import type { ComposerTrigger } from './trigger'
+import { useSavedSecrets } from './use-saved-secrets'
 
-/** The secrets a chat keeps on this page. The menu gets their names and nothing else. */
+/** Where an agent can ask for a secret. The menu gets names and nothing else. */
 export interface SecretChoices {
+  /** The secrets this chat keeps on this page. */
   names: readonly string[]
-  /** Writes the reference to one of them at the caret. */
+  /** Writes the reference to a kept or saved secret at the caret. */
   refer: (name: string) => void
   /** Opens "Add a secret". */
   add: () => void
@@ -35,7 +37,7 @@ const TOO_SHORT = /^[_-]?.?$/u
 /**
  * What `$` and `:` list: the skills, the best match first. `$` puts the
  * skill's name into the message, as `/skill:` does; `:` the text it has. Behind
- * `$` the secrets this chat keeps follow, by name.
+ * `$` the secrets follow by name: those this chat keeps, then the saved ones.
  */
 export function useSkillItems({
   trigger,
@@ -65,6 +67,7 @@ export function useSkillItems({
   useEffect(() => {
     if (open) refresh()
   }, [open, refresh])
+  const saved = useSavedSecrets(kind === 'skill' && secrets !== undefined)
   const found = useMemo(
     () => (query === null ? [] : fuzzyFilterSlash(query, entries)),
     [query, entries],
@@ -93,16 +96,25 @@ export function useSkillItems({
     namesIt(typed, first)
   const skillFits = named(found[0], query)
   if (kind === 'skill' && secrets) {
-    const kept = searchSlash(
+    const places = new Map<string, string | null>()
+    for (const name of secrets.names) places.set(name, null)
+    for (const { name, from } of saved) {
+      if (!places.has(name)) places.set(name, from)
+    }
+    const matches = searchSlash(
       trigger.query,
-      secrets.names.map((name) => ({ command: `/${name}`, description: '' })),
+      [...places.keys()].map((name) => ({
+        command: `/${name}`,
+        description: '',
+      })),
     )
-    const secretFits = named(kept[0], trigger.query)
+    const secretFits = named(matches[0], trigger.query)
     const fit = skillFits || secretFits ? 'name' : 'close'
     const skillRows = items.map((item) => ({ ...item, section: SKILLS }))
-    const secretRows = kept.map(({ command }) =>
-      secretItem(command.slice(1), secrets, run),
-    )
+    const secretRows = matches.map(({ command }) => {
+      const name = command.slice(1)
+      return secretItem(name, places.get(name) ?? null, secrets, run)
+    })
     // What was typed comes first: Enter takes the first row.
     const rows =
       secretFits && !skillFits
@@ -115,7 +127,7 @@ export function useSkillItems({
         note ??
         (fit === 'name'
           ? undefined
-          : found.length + kept.length === 0
+          : found.length + matches.length === 0
             ? 'No skill or secret of this name. It goes out as text.'
             : 'It goes out as text unless you pick one.'),
     }
@@ -139,10 +151,18 @@ export function useSkillItems({
 
 function secretItem(
   name: string,
+  /** Where a saved one is kept; `null` for one this chat keeps. */
+  from: string | null,
   secrets: SecretChoices,
   run: (act: () => void) => void,
 ): MenuItem {
-  const text = { name, detail: 'The agent reads only this name.' }
+  const text = {
+    name,
+    detail:
+      from === null
+        ? 'Kept for this chat. The agent reads only this name.'
+        : `${from}. You'll be asked to type it in.`,
+  }
   return {
     key: `secret:${name}`,
     section: SECRETS,
