@@ -36,7 +36,7 @@ The request has these top-level keys: `idempotency_key`, `title`, `max_concurren
 
 Lead deny list DL:
 ```json
-["kanban::comment::create","kanban::ticket::create","kanban::ticket::update","kanban::ticket::move","kanban::ticket::delete","kanban::ticket::restore","kanban::project::*","kanban::release::*","kanban::label::*","state::set","state::update","state::delete","state::compare-and-set","harness::ask","harness::link-card","kanban::question::record","harness::spawn","harness::send","harness::stop","harness::unobserve","engine::observers::*","code-runner::*","sandbox-code-runner::*","workflow::*","configuration::*","compose::*","approval::*","harness::hook::*"]
+["kanban::comment::create","kanban::ticket::create","kanban::ticket::update","kanban::ticket::move","kanban::ticket::plan","kanban::ticket::criterion","kanban::ticket::delete","kanban::ticket::restore","kanban::project::*","kanban::milestone::*","kanban::release::*","kanban::label::*","state::set","state::update","state::delete","state::compare-and-set","harness::ask","harness::link-card","kanban::question::record","harness::spawn","harness::send","harness::stop","harness::unobserve","engine::observers::*","code-runner::*","sandbox-code-runner::*","workflow::*","configuration::*","compose::*","approval::*","harness::hook::*"]
 ```
 
 Result schemas, passed as `schema` exactly:

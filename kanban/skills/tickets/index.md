@@ -14,12 +14,13 @@ decision made in one profile's session reaches the next profile through the
 ticket and nothing else.
 
 - `kanban-tickets` — address tickets by key or uuid, pass `actor` and
-  `author`, observe `kanban::on-comment` with `exclude_author`, read the board
-  cheaply, file subtasks and set a project or release, finish by moving to
-  `in_review` or `done`, never delete.
+  `author`, write the plan and mark the criteria, observe `kanban::on-comment`
+  with `exclude_author`, read the board cheaply, file subtasks and set a
+  project, milestones or release, finish by moving to `in_review` or `done`,
+  never delete.
 - `feature-planning` — the Product Manager turns a conversation into tickets
-  whose descriptions carry observable acceptance criteria, groups outcomes
-  under a parent ticket, and edits the ticket in the same turn the plan changes.
+  with observable acceptance criteria, files them in milestones with a date,
+  groups outcomes under a parent ticket, and edits the ticket in the same turn the plan changes.
 - `acceptance-review` — the gate: one verdict per criterion backed by
   something observed; any caveat sends the ticket back to `in_progress`, and a
   parent is accepted only when its subtasks are done or explicitly cut.
@@ -28,7 +29,8 @@ ticket and nothing else.
   with `harness::spawn` and a full allow list, and stays reachable on one
   parent-level observer.
 - `ticket-worker` — the dispatched engineer's loop: check the parent, claim,
-  observe comments and create the done-watch before reporting, report on your own ticket,
+  observe comments and create the done-watch before reporting, write the plan,
+  mark each criterion with its proof, report on your own ticket,
   reap on `done`.
 
 Fetch one with `directory::skills::get { "id": "kanban/tickets/<name>" }`.
