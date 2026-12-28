@@ -281,20 +281,9 @@
   passed on as well; their messages name the container and, for the second,
   the reserved name. A file that names an `env_file` gets no notice for a
   reserved name: the validator reads that file on the daemon's disk.
-- **Undoing a turn no longer deletes a file that was there before.** What the
-  snapshot from before a turn lacked, `shell::turns::revert` took for new and
-  removed. But a snapshot has nothing of files in a repository inside the folder
-  (also a submodule or a worktree), of ignored ones and of those over the size cap,
-  a file a command moved is there under its old name only, and with less than 2 GiB
-  free there is no snapshot. Undo now removes a file only when a file function saw
-  that there was none, or when it was seen to be created, wasn't in the snapshot,
-  nothing had left it out there, and it is no older than the turn. It puts back the
-  text a file function had kept, and leaves the rest as it is and names it. A file
-  that a command only renamed goes back to its old name, and what it moved here from
-  elsewhere stays. So can a file the turn did make, for example one that a command
-  wrote under another name first, or any that only a command made where the system
-  doesn't tell when a file was made (the musl builds). In a turn that an older
-  version recorded, texts go back and nothing is removed.
+- **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
+  console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
+  invisible, the others pale.
 - **A turn's snapshot holds what is in a file**, not what a git filter makes of it.
   With Git LFS set up, undoing a turn could write a pointer into the file.
 - **A folder that is slow to open no longer takes the worker down.**
@@ -451,6 +440,20 @@
   that seeds a pane now retries on any failure — the worker still coming
   up (`function_not_found`) included — and a failed save is retried on the
   next change instead of switching persistence off for the page.
+- **Undoing a turn no longer deletes a file that was there before.** What the
+  snapshot from before a turn lacked, `shell::turns::revert` took for new and
+  removed. But a snapshot has nothing of files in a repository inside the folder
+  (also a submodule or a worktree), of ignored ones and of those over the size cap,
+  a file a command moved is there under its old name only, and with less than 2 GiB
+  free there is no snapshot. Undo now removes a file only when a file function saw
+  that there was none, or when it was seen to be created, wasn't in the snapshot,
+  nothing had left it out there, and it is no older than the turn. It puts back the
+  text a file function had kept, and leaves the rest as it is and names it. A file
+  that a command only renamed goes back to its old name, and what it moved here from
+  elsewhere stays. So can a file the turn did make, for example one that a command
+  wrote under another name first, or any that only a command made where the system
+  doesn't tell when a file was made (the musl builds). In a turn that an older
+  version recorded, texts go back and nothing is removed.
 - **The explorer forgot everything on a worker restart.** The worker
   registered its `shell-ui` configuration entry with an `initial_value` of
   `{}` on every boot, and `configuration::register` replaces the stored
