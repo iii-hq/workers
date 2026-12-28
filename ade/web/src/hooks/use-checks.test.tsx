@@ -1,0 +1,114 @@
+// @vitest-environment jsdom
+import { act, useRef } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ChecksMark, checksWords } from '@/components/chat/ChecksMark'
+import type { GhRunner, PullRequestRef } from '@/lib/chat-aside'
+import { KNOWN_FOR_MS, resetKnownChecksForTests } from '@/lib/known-checks'
+import { FOLLOWED_AT_MOST, useChecks, useFollowChecks } from './use-checks'
+import { LIVE_CHECKS_MS } from './use-live-checks'
+
+const pr = (number: number): PullRequestRef => ({
+  repo: 'o/r',
+  number,
+  url: `https://github.com/o/r/pull/${number}`,
+})
+let running = 2
+const gh = vi.fn<GhRunner>(async () => ({
+  exitCode: 8,
+  stdout: JSON.stringify(
+    Array.from({ length: 3 }, (_, i) => ({
+      bucket: i < running ? 'pending' : 'pass',
+    })),
+  ),
+  stderr: '',
+}))
+
+function Badge({ addresses }: { addresses: string[] }) {
+  const checks = useChecks(addresses)
+  return checks ? (
+    <b title={checksWords(checks)}>
+      <ChecksMark counts={checks.counts} />
+    </b>
+  ) : null
+}
+function Chat({ open, hidden }: { open: PullRequestRef[]; hidden?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useFollowChecks({
+    open,
+    gh: async () => gh,
+    since: '',
+    shown: () => ref.current,
+  })
+  return (
+    <div ref={ref} style={{ visibility: hidden ? 'hidden' : 'visible' }} />
+  )
+}
+
+let root: Root
+let box: HTMLElement
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers()
+  running = 2
+  gh.mockClear()
+  box = document.createElement('div')
+  document.body.append(box)
+  root = createRoot(box)
+})
+afterEach(async () => {
+  await act(() => root.unmount())
+  box.remove()
+  resetKnownChecksForTests()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+const pass = (ms: number) =>
+  act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+
+describe('checks, the same everywhere', () => {
+  it('shows elsewhere what the open chat reads, as it changes', async () => {
+    const ui = (
+      <>
+        <Chat open={[pr(1)]} />
+        <Badge addresses={[pr(1).url]} />
+        <Badge addresses={[pr(1).url, pr(2).url]} />
+      </>
+    )
+    await act(async () => root.render(ui))
+    await pass(0)
+    const badges = [...box.querySelectorAll('b')]
+    expect(badges.map((badge) => badge.textContent)).toEqual(['2/3', '2/3'])
+    expect(badges.map((badge) => badge.title)).toEqual([
+      'checks: 2 of 3 running',
+      'checks: 2 of 3 running, in 1 of 2 pull requests',
+    ])
+    running = 1
+    await pass(LIVE_CHECKS_MS)
+    expect(badges[0].textContent).toBe('1/3')
+    expect(gh).toHaveBeenCalledTimes(2)
+  })
+
+  it('says nothing any more once the chat is gone for a while', async () => {
+    const badge = <Badge key="badge" addresses={[pr(1).url]} />
+    await act(async () =>
+      root.render([<Chat key="chat" open={[pr(1)]} />, badge]),
+    )
+    await pass(0)
+    expect(box.querySelector('b')).not.toBeNull()
+    await act(async () => root.render([badge]))
+    await pass(KNOWN_FOR_MS)
+    expect(box.querySelector('b')).toBeNull()
+  })
+
+  it('reads the newest few of many, and none out of sight', async () => {
+    const many = Array.from({ length: 8 }, (_, i) => pr(i + 1))
+    await act(async () => root.render(<Chat open={many} hidden />))
+    await pass(0)
+    expect(gh).not.toHaveBeenCalled()
+    await act(async () => root.render(<Chat key="shown" open={many} />))
+    await pass(0)
+    expect(gh).toHaveBeenCalledTimes(FOLLOWED_AT_MOST)
+    expect(gh.mock.calls.flat(2)).toContain('8')
+  })
+})

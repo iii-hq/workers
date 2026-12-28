@@ -129,6 +129,7 @@ import {
   type TicketRow,
   ticketRows,
   withCounts,
+  withEngineChecks,
 } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { copyTextToClipboard } from '@/lib/clipboard'
@@ -142,6 +143,7 @@ import {
 } from '@/lib/context-groups'
 import { openChatFile } from '@/lib/file-navigation'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import { noteChecks, readSharedChecks } from '@/lib/known-checks'
 import {
   githubPullRequest,
   githubPullRequestId,
@@ -178,6 +180,7 @@ import {
   resolveSubagentAppearance,
   type SubagentVisualStatus,
 } from './active-subagents'
+import { ChecksDot } from './ChecksMark'
 import { ContextTrackingBody, useContextTracking } from './ContextTracking'
 import { ChecklistGroups } from './checklist/ChecklistDock'
 import {
@@ -686,8 +689,12 @@ export function ChatContextPanel({
       const sameBranch = readTarget.current === target
       readTarget.current = target
       // Without any answer (`gh` out of reach) the rows stay as they are.
-      if (read) setPullRequests((shown) => keepUnread(read, shown, sameBranch))
-      else if (!sameBranch) setPullRequests([])
+      if (read) {
+        for (const row of read.rows) {
+          if (row.checksRead !== false) noteChecks(row, row.counts)
+        }
+        setPullRequests((shown) => keepUnread(read, shown, sameBranch))
+      } else if (!sameBranch) setPullRequests([])
       // Only a read that answered for the branch says it has no PR.
       setPrsReadFor(read?.branchListed ? `${repo}@${branch}` : null)
     })()
@@ -713,7 +720,8 @@ export function ChatContextPanel({
   )
   // The engine's own reading of each PR (its state and checks come from the
   // github worker, cached 120 s): listed where this tab's gh read has no row
-  // for it (no gh, or gh in the folder failed or is signed out).
+  // for it (no gh, or gh in the folder failed or is signed out), and its
+  // checks where that read got the row but no answer for them.
   const engineRows = useMemo<PullRequestRow[]>(
     () =>
       !items
@@ -753,10 +761,11 @@ export function ChatContextPanel({
     since: `${repo}@${branch} ${conversation.status} ${focusTick}`,
     read:
       active && ghVia
-        ? async (pr) => {
-            const gh = await withGh()
-            return gh && ghSource(gh).checks(pr.repo, pr.number)
-          }
+        ? (pr) =>
+            readSharedChecks(pr, async () => {
+              const gh = await withGh()
+              return gh && ghSource(gh).checks(pr.repo, pr.number)
+            })
         : null,
     onCounts: (counts) => setPullRequests((rows) => withCounts(rows, counts)),
     onSettled: () => setPrTick((tick) => tick + 1),
@@ -778,7 +787,7 @@ export function ChatContextPanel({
     linked.filter((item) => item.state).map((item) => item.id),
   )
   const listedPrs = [
-    ...pullRequests,
+    ...withEngineChecks(pullRequests, engineRows),
     ...engineRows.filter(
       (pr) =>
         !readKeys.has(pullRequestKey(pr)) &&
@@ -1101,7 +1110,9 @@ export function ChatContextPanel({
   )
   const ticketsWorked = tickets.filter((row) => row.action || row.by).length
   const failingPrs = listedPrs.filter((pr) => pr.checks === 'fail').length
-  const runningPrs = listedPrs.filter((pr) => pr.checks === 'pending')
+  const runningPrs = listedPrs.filter(
+    (pr) => pr.checks === 'pending' && !pr.checksOld,
+  )
 
   const tracking = useContextTracking({
     sessionId: conversation.id,
@@ -2395,13 +2406,15 @@ function ticketTouchText(row: TicketRow): string {
 }
 
 /** The counts, or one word where only the state is known. */
-function checksText({ counts, checks }: PullRequestRow): string {
-  if (counts) return checksLabel(counts)
-  return checks === 'fail'
-    ? 'checks failing'
-    : checks === 'pending'
-      ? 'checks running'
-      : 'checks passed'
+function checksText({ counts, checks, checksOld }: PullRequestRow): string {
+  const text = counts
+    ? checksLabel(counts)
+    : checks === 'fail'
+      ? 'checks failing'
+      : checks === 'pending'
+        ? 'checks running'
+        : 'checks passed'
+  return checksOld ? `last known: ${text}` : text
 }
 
 function PullRequestFacts({
@@ -2416,15 +2429,10 @@ function PullRequestFacts({
       {/* First: the line is cut at its end, and this is what changes. */}
       {pr.checks ? (
         <>
-          <StatusDot
-            tone={
-              pr.checks === 'fail'
-                ? 'alert'
-                : pr.checks === 'pending'
-                  ? 'accent'
-                  : 'ok'
-            }
-            pulse={pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0}
+          <ChecksDot
+            state={pr.checks}
+            running={pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0}
+            old={pr.checksOld}
           />
           <span className="text-ink tabular-nums">{checksText(pr)}</span>
         </>
