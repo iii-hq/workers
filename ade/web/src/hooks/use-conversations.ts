@@ -5085,6 +5085,7 @@ export function useConversations(
             }
             const patched = draftAttachmentsRef.current.patch(id, chip.id, {
               attachmentId: uploaded.attachmentId,
+              name: uploaded.name,
             })
             if (!patched) {
               // Removed from the composer while its bytes were in flight:

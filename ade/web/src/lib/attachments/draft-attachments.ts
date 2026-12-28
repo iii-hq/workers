@@ -54,7 +54,9 @@ export interface DraftAttachmentStore {
   patch(
     id: string,
     chipId: string,
-    patch: Partial<Pick<Attachment, 'attachmentId' | 'file' | 'dataUrl'>>,
+    patch: Partial<
+      Pick<Attachment, 'attachmentId' | 'name' | 'file' | 'dataUrl'>
+    >,
   ): Attachment[] | undefined
   delete(id: string): void
 }
@@ -212,6 +214,7 @@ export function mergeSyncedAttachments(
     const patch: Partial<Attachment> = {}
     if (known.attachmentId && !a.attachmentId) {
       patch.attachmentId = known.attachmentId
+      patch.name = known.name
     }
     if (known.file && !a.file) patch.file = known.file
     if (known.dataUrl && !a.dataUrl) patch.dataUrl = known.dataUrl

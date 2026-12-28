@@ -125,7 +125,8 @@ beforeEach(() => {
   vi.mocked(subscribeSessionDirectory).mockImplementation(() => () => {})
   vi.mocked(listSessions).mockResolvedValue([])
   vi.mocked(putAttachment).mockImplementation(
-    async ({ name }) => ({ block: { attachment_id: `at-${name}` } }) as never,
+    async ({ name }) =>
+      ({ block: { attachment_id: `at-${name}`, name } }) as never,
   )
   vi.mocked(fetchTranscriptTail).mockResolvedValue({
     items: [],
@@ -768,6 +769,60 @@ describe('unsent chats', () => {
     expect([text, ids]).toEqual(['my words!', ['at-1', 'at-not-yet.txt']])
     expect(record(id)).toBeNull()
     expect(files.has(id)).toBe(false)
+  })
+
+  it('knows the stored copies of two files picked under one name', async () => {
+    const shot = { name: 'image.png', size: 1, type: 'x' }
+    const id = await listed(
+      {
+        files: [
+          { id: 'first', ...shot },
+          { id: 'second', ...shot },
+        ],
+      },
+      {
+        draft_attachments: [
+          { attachment_id: 'at-2', name: 'image-2.png', size: 1, mime: 'x' },
+          { attachment_id: 'at-1', name: 'image.png', size: 1, mime: 'x' },
+        ],
+      },
+    )
+    const both = [
+      { id: 'first', attachmentId: 'at-1', name: 'image.png' },
+      { id: 'second', attachmentId: 'at-2', name: 'image-2.png' },
+    ]
+    expect(api.getDraftAttachments(id)).toMatchObject(both)
+    await settle()
+    expect(api.getDraftAttachments(id)).toMatchObject(both)
+    expect(putAttachment).not.toHaveBeenCalled()
+  })
+
+  it("leaves a file's stored copy to it when another one was picked under its name", async () => {
+    const { file, ...shot } = { ...chipOf('new'), name: 'image.png' }
+    files.set('console-listed', new Map([['new', file]]))
+    const stored = { size: shot.size, name: 'image-2.png' }
+    const id = await listed(
+      {
+        files: [
+          shot,
+          { ...stored, id: 'old', type: 'x', attachmentId: 'at-2' },
+        ],
+      },
+      { draft_attachments: [{ ...stored, attachment_id: 'at-2', mime: 'x' }] },
+    )
+    // The store has both names by now.
+    vi.mocked(putAttachment).mockResolvedValue({
+      block: { attachment_id: 'at-3', name: 'image-3.png' },
+    } as never)
+    await settle()
+    expect(api.getDraftAttachments(id)).toMatchObject([
+      { id: 'new', attachmentId: 'at-3', name: 'image-3.png' },
+      { id: 'old', attachmentId: 'at-2', name: 'image-2.png' },
+    ])
+    expect(vi.mocked(setSessionDraft).mock.lastCall?.[2]).toEqual([
+      'at-3',
+      'at-2',
+    ])
   })
 
   it("shows the open composer a file that only the session's draft has", async () => {

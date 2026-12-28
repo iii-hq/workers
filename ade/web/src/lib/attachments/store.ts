@@ -76,8 +76,11 @@ export interface UploadedAttachments {
    * chip's place in the words when it has one (see `placement.ts`).
    */
   blocks: PlacedFileBlock[]
-  /** Chip id → server id, so the local message's chips can be patched. */
-  uploaded: Array<{ id: string; attachmentId: string }>
+  /**
+   * Chip id → server id and the name the store keeps the file under, so the
+   * local message's chips can be patched.
+   */
+  uploaded: Array<{ id: string; attachmentId: string; name: string }>
   /** Everything that could not be stored, for the notices above the composer. */
   failures: AttachmentFailure[]
 }
@@ -116,8 +119,8 @@ export function fileBlockFromAttachment(
 }
 
 /**
- * The chips with the ids the store just gave them, for the expansion that
- * follows an upload. `expandAttachments` stamps a picture's inline image
+ * The chips with the ids and names the store just gave them, for the expansion
+ * that follows an upload. `expandAttachments` stamps a picture's inline image
  * block with `attachment.attachmentId`, and a chip fresh from the composer
  * has none until `uploadAttachments` answers — so the two run in that order
  * and this joins them. A chip the store refused keeps no id, and its image
@@ -128,11 +131,11 @@ export function linkStoredAttachments(
   uploaded: UploadedAttachments['uploaded'],
 ): Attachment[] {
   if (uploaded.length === 0) return attachments
-  const byId = new Map(uploaded.map((u) => [u.id, u.attachmentId]))
+  const byId = new Map(uploaded.map((u) => [u.id, u]))
   return attachments.map((a) => {
-    const attachmentId = byId.get(a.id)
-    return attachmentId && a.attachmentId !== attachmentId
-      ? { ...a, attachmentId }
+    const stored = byId.get(a.id)
+    return stored && a.attachmentId !== stored.attachmentId
+      ? { ...a, attachmentId: stored.attachmentId, name: stored.name }
       : a
   })
 }
@@ -178,7 +181,7 @@ export async function uploadAttachments(
     isOffset(attachment.offset)
       ? { ...block, offset: attachment.offset }
       : block
-  const uploaded: Array<{ id: string; attachmentId: string }> = []
+  const uploaded: UploadedAttachments['uploaded'] = []
   const failures: AttachmentFailure[] = []
 
   for (const attachment of storable) {
@@ -194,6 +197,7 @@ export async function uploadAttachments(
       uploaded.push({
         id: attachment.id,
         attachmentId: attachment.attachmentId,
+        name: attachment.name,
       })
       continue
     }
@@ -222,6 +226,7 @@ export async function uploadAttachments(
       uploaded.push({
         id: attachment.id,
         attachmentId: response.block.attachment_id,
+        name: response.block.name,
       })
     } catch (err) {
       failures.push({

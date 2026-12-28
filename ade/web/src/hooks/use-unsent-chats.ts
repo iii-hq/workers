@@ -14,6 +14,7 @@ import {
   useState,
 } from 'react'
 import type { DraftAttachmentStore } from '@/lib/attachments/draft-attachments'
+import { nameKept } from '@/lib/attachments/stored-name'
 import {
   restoreChatDraftSeed,
   retireChatDraftSeed,
@@ -54,21 +55,39 @@ const SETTLE_MS = 1_500
 /** A draft the session would not take is offered to it again after this. */
 const HAND_AGAIN_MS = 30_000
 
+type IsCopy = (chip: Attachment, stored: Attachment) => boolean
+
+/** What tells a chip's stored copy, the surest first. It goes by another id,
+ *  and a chip that was never told of it has only its name and size to go by. */
+const COPIES: IsCopy[] = [
+  (chip, a) =>
+    a.id === chip.id ||
+    (!!chip.attachmentId && a.attachmentId === chip.attachmentId),
+  ...(['same', 'numbered'] as const).map(
+    (kept): IsCopy =>
+      (chip, a) =>
+        !chip.attachmentId &&
+        a.size === chip.size &&
+        nameKept(chip.name, a.name) === kept,
+  ),
+]
+
 /** The chips of this tab with the copies the session has of them, after what
- *  only the session has. A stored copy goes by another id. */
+ *  only the session has. */
 function withStored(chips: Attachment[], stored: readonly Attachment[]) {
   const left = [...stored]
+  const copies = new Map<Attachment, Attachment>()
+  // A sure copy is taken before another chip can claim it by its name.
+  for (const isCopy of COPIES)
+    for (const chip of chips) {
+      if (copies.has(chip)) continue
+      const at = left.findIndex((a) => isCopy(chip, a))
+      if (at >= 0) copies.set(chip, left.splice(at, 1)[0])
+    }
   const known = chips.map((chip) => {
-    const at = left.findIndex(
-      (a) =>
-        a.id === chip.id ||
-        (chip.attachmentId
-          ? a.attachmentId === chip.attachmentId
-          : a.name === chip.name && a.size === chip.size),
-    )
-    if (at < 0) return chip
-    const [{ attachmentId }] = left.splice(at, 1)
-    return { ...chip, attachmentId }
+    const copy = copies.get(chip)
+    if (!copy) return chip
+    return { ...chip, attachmentId: copy.attachmentId, name: copy.name }
   })
   return [...left, ...known]
 }

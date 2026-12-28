@@ -199,12 +199,16 @@ describe('mergeSyncedAttachments', () => {
     const current = [picked('shot'), chip('a_2', { attachmentId: 'a_2' })]
     const file = new File(['x'], 'a_2.png', { type: 'image/png' })
     const next = mergeSyncedAttachments(current, [
-      chip('shot', { attachmentId: 'a_1' }),
+      chip('shot', { attachmentId: 'a_1', name: 'shot-2.png' }),
       chip('a_2', { attachmentId: 'a_2', file, dataUrl: 'data:thumb' }),
       picked('never-attached'),
     ])
     expect(next).toHaveLength(2)
-    expect(next[0]).toMatchObject({ id: 'shot', attachmentId: 'a_1' })
+    expect(next[0]).toMatchObject({
+      id: 'shot',
+      attachmentId: 'a_1',
+      name: 'shot-2.png',
+    })
     expect(next[0].file).toBe(current[0].file)
     expect(next[1]).toMatchObject({ id: 'a_2', file, dataUrl: 'data:thumb' })
   })
