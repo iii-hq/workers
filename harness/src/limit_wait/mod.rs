@@ -38,7 +38,9 @@ pub(crate) use control::{EndNoted, end_noted, setting_changed, stopped, waiting,
 pub use run::run;
 pub use store::SCOPE;
 pub use turns::recover;
-pub(crate) use turns::{foreign_turn_ended, forget, holds_report, starting, turn_ended};
+pub(crate) use turns::{
+    foreign_turn_ended, forget, holds_report, never_started, starting, turn_ended,
+};
 
 pub const LIST_ID: &str = "harness::usage-limits::list";
 pub const LIST_DESC: &str = "Internal control-plane: the chats that stand at their provider's usage limit, \

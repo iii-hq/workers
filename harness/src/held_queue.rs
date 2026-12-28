@@ -41,11 +41,15 @@ use serde::{Deserialize, Serialize};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn;
-use crate::functions::send::{Opening, TurnLineage, seed_new};
+use crate::functions::send::{DeliveryChannel, Opening, TurnLineage, seed_new};
 use crate::side_chat::voice;
 use crate::state::{QueuedMessage, list_all_queued, list_queued, swap_queued};
 use crate::types::message::AgentMessage;
 use crate::types::turn::{TurnRecord, TurnStatus};
+
+/// How often the queue is read again for a message that was edited or moved while it was
+/// held or released.
+const TRIES: usize = 3;
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ResumeQueuedRequest {
@@ -54,7 +58,8 @@ pub struct ResumeQueuedRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ResumeQueuedResponse {
-    /// How many held messages were released; 0 when none was held.
+    /// How many held messages were released; 0 when none was held, or when a Stop came
+    /// after the request.
     pub resumed: usize,
 }
 
@@ -135,8 +140,8 @@ pub(crate) async fn hold_session(
     session_id: &str,
     asked_at: i64,
 ) -> Result<(), HarnessError> {
-    hold_those(deps, session_id, HeldFor::Stop, |row| {
-        row.hold_on_restart && came_before(deps, row, asked_at)
+    hold_those(deps, session_id, HeldFor::Stop, |row, now| {
+        row.hold_on_restart && came_before(row, asked_at, now)
     })
     .await
 }
@@ -150,8 +155,8 @@ pub(crate) async fn hold_all(
     session_id: &str,
     asked_at: i64,
 ) -> Result<(), HarnessError> {
-    hold_those(deps, session_id, HeldFor::Stop, |row| {
-        !ext_turn::is_own_workers(row) && came_before(deps, row, asked_at)
+    hold_those(deps, session_id, HeldFor::Stop, |row, now| {
+        !ext_turn::is_own_workers(row) && came_before(row, asked_at, now)
     })
     .await
 }
@@ -166,26 +171,27 @@ pub(crate) async fn hold_alone(
 ) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let rows = list_queued(&deps.iii, session_id, timeout).await?;
-    let alone = |row: &&QueuedMessage| row.alone.is_some() && came_before(deps, row, asked_at);
+    let now = deps.cancels.tick(None);
+    let alone = |row: &&QueuedMessage| row.alone.is_some() && came_before(row, asked_at, now);
     let Some(first) = rows.iter().find(alone) else {
         return Ok(());
     };
     // The person wrote since: that goes on, and the rest along with it, in its order.
     let since = |row: &QueuedMessage| {
-        !row.held && row.written_at.is_some() && !came_before(deps, row, asked_at)
+        !row.held && row.written_at.is_some() && !came_before(row, asked_at, now)
     };
     if rows.iter().any(since) {
         return Ok(());
     }
-    hold_those(deps, session_id, HeldFor::Stop, |row| {
-        is_from(row, first) && came_before(deps, row, asked_at)
+    hold_those(deps, session_id, HeldFor::Stop, |row, now| {
+        is_from(row, first) && came_before(row, asked_at, now)
     })
     .await
 }
 
 /// Hold `first` and all that waits behind it.
 pub(crate) async fn hold_from(deps: &Deps, first: &QueuedMessage) -> Result<(), HarnessError> {
-    hold_those(deps, &first.session_id, HeldFor::Stop, |row| {
+    hold_those(deps, &first.session_id, HeldFor::Stop, |row, _| {
         is_from(row, first)
     })
     .await
@@ -218,7 +224,7 @@ pub(crate) fn hold_at_end<'a>(deps: &'a Deps, record: &'a TurnRecord) -> BoxFutu
 /// it. Not what its own worker sent (as in [`hold_all`]), what no model reads, nor words
 /// said aloud: those want their answer now or never. Takes no session lock.
 pub(crate) async fn hold_for_limit(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
-    hold_those(deps, session_id, HeldFor::Limit, |row| {
+    hold_those(deps, session_id, HeldFor::Limit, |row, _| {
         !ext_turn::is_own_workers(row)
             && row.voice.is_none()
             && !matches!(row.message, AgentMessage::Custom(_))
@@ -244,7 +250,7 @@ pub(crate) async fn let_go(
 ) -> Result<bool, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     // Again for one that was edited or moved in between.
-    for _ in 0..3 {
+    for _ in 0..TRIES {
         let rows = list_queued(&deps.iii, session_id, timeout).await?;
         let own = rows.into_iter().find(|row| row.entry_id == entry_id);
         let Some(row) = own.filter(|row| row.held) else {
@@ -274,7 +280,7 @@ pub(crate) fn take_back<'a>(
     Box::pin(async move {
         let timeout = deps.cfg().await.session_timeout_ms;
         // Again for one that was held or moved in between.
-        for _ in 0..3 {
+        for _ in 0..TRIES {
             let rows = list_queued(&deps.iii, session_id, timeout).await?;
             let Some(row) = rows.into_iter().find(|row| row.entry_id == entry_id) else {
                 return Ok(false);
@@ -314,7 +320,7 @@ pub(crate) fn ahead_of_the_limit<'a>(
 /// what was held for it stays held as after a Stop, so nothing starts by itself. Takes
 /// no session lock, so the caller can hold it.
 pub async fn keep_after_limit(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
-    hold_those(deps, session_id, HeldFor::Stop, |row| {
+    hold_those(deps, session_id, HeldFor::Stop, |row, _| {
         row.held && row.held_for == Some(HeldFor::Limit)
     })
     .await
@@ -330,32 +336,28 @@ pub(crate) async fn keep_after_wait(deps: &Deps, session_id: &str) -> Result<(),
 }
 
 /// Nothing says when a notification came: it counts as before. So does a message with
-/// a stamp from before a restart that set the clock back.
-fn came_before(deps: &Deps, row: &QueuedMessage, asked_at: i64) -> bool {
-    let asked_at = deps.cancels.later_than(asked_at, row.written_at);
-    row.written_at.is_none_or(|at| at < asked_at)
+/// a stamp that the clock has not reached `now`, after the queue was read: it is from
+/// before a restart that set the clock back.
+fn came_before(row: &QueuedMessage, asked_at: i64, now: i64) -> bool {
+    row.written_at.is_none_or(|at| at < asked_at || at >= now)
 }
 
 async fn hold_those(
     deps: &Deps,
     session_id: &str,
     reason: HeldFor,
-    which: impl Fn(&QueuedMessage) -> bool,
+    which: impl Fn(&QueuedMessage, i64) -> bool,
 ) -> Result<(), HarnessError> {
-    let timeout = deps.cfg().await.session_timeout_ms;
-    let missing = |row: &QueuedMessage| which(row) && !is_held_for(row, reason);
     // Again for one that was edited or moved in between.
-    for _ in 0..3 {
-        let mut rows = list_queued(&deps.iii, session_id, timeout).await?;
-        rows.retain(missing);
+    for _ in 0..TRIES {
+        let rows = to_hold(deps, session_id, reason, &which).await?;
         if rows.is_empty() {
             return Ok(());
         }
         let held = hold(deps, rows, reason).await?;
         announce(deps, &held).await;
     }
-    let mut rows = list_queued(&deps.iii, session_id, timeout).await?;
-    rows.retain(missing);
+    let rows = to_hold(deps, session_id, reason, &which).await?;
     if rows.is_empty() {
         return Ok(());
     }
@@ -363,6 +365,20 @@ async fn hold_those(
         "{} queued messages of session {session_id} kept changing and are not held",
         rows.len()
     )))
+}
+
+async fn to_hold(
+    deps: &Deps,
+    session_id: &str,
+    reason: HeldFor,
+    which: &impl Fn(&QueuedMessage, i64) -> bool,
+) -> Result<Vec<QueuedMessage>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let mut rows = list_queued(&deps.iii, session_id, timeout).await?;
+    // One clock for all of them, or the first one read would move it for the next.
+    let now = deps.cancels.tick(None);
+    rows.retain(|row| which(row, now) && !is_held_for(row, reason));
+    Ok(rows)
 }
 
 /// Tell clients to read the queue of each session again.
@@ -488,16 +504,23 @@ pub(crate) fn release<'a>(
 ) -> BoxFuture<'a, Result<Vec<QueuedMessage>, HarnessError>> {
     Box::pin(async move {
         let timeout = deps.cfg().await.session_timeout_ms;
-        let mut released = Vec::new();
-        let mut rows = list_queued(&deps.iii, session_id, timeout).await?;
-        rows.retain(|row| by.takes(row));
-        // Again for one that was edited or moved in between, not for one a Stop holds now.
-        for _ in 0..3 {
-            let mut missed = Vec::new();
+        let mut released: Vec<QueuedMessage> = Vec::new();
+        for _ in 0..TRIES {
+            let rows = match list_queued(&deps.iii, session_id, timeout).await {
+                Ok(rows) => rows,
+                Err(error) => {
+                    hold_again(deps, released).await;
+                    return Err(error);
+                }
+            };
+            let mut changed = false;
             for row in rows {
-                // The person said nothing new when a limit is over: a stop since they
-                // wrote it is still about it.
+                if !by.takes(&row) {
+                    continue;
+                }
                 let written_at = match by {
+                    // The person said nothing new when a limit is over: a stop since they
+                    // wrote it is still about it.
                     Release::Limit => row.written_at,
                     // What stands alone gives the stamp to what follows it, whoever sent it.
                     Release::Message | Release::Resume | Release::One(_) | Release::Edited(_) => {
@@ -513,8 +536,17 @@ pub(crate) fn release<'a>(
                     ..row.clone()
                 };
                 match swap_queued(&deps.iii, &row, Some(&next), timeout).await {
-                    Ok(true) => released.push(next),
-                    Ok(false) => missed.push((row.entry_id, row.held_for)),
+                    Ok(true) => {
+                        // Again, when a Stop held it in between.
+                        released.retain(|row| row.id != next.id);
+                        released.push(next);
+                    }
+                    // Edited, moved or taken out since. Those behind it wait until it
+                    // is read again, or they would go before it.
+                    Ok(false) => {
+                        changed = true;
+                        break;
+                    }
                     Err(error) => {
                         // The write may have landed, and only its answer was lost.
                         released.push(next);
@@ -523,20 +555,16 @@ pub(crate) fn release<'a>(
                     }
                 }
             }
-            if missed.is_empty() {
-                break;
+            if !changed {
+                released.sort_by(|a, b| (a.queued_at, &a.id).cmp(&(b.queued_at, &b.id)));
+                announce(deps, &released).await;
+                return Ok(released);
             }
-            // Unreadable, they stay held, and show as that.
-            rows = list_queued(&deps.iii, session_id, timeout)
-                .await
-                .unwrap_or_default();
-            rows.retain(|row| {
-                by.takes(row) && missed.contains(&(row.entry_id.clone(), row.held_for))
-            });
         }
-        released.sort_by(|a, b| (a.queued_at, &a.id).cmp(&(b.queued_at, &b.id)));
-        announce(deps, &released).await;
-        Ok(released)
+        hold_again(deps, released).await;
+        Err(HarnessError::State(format!(
+            "the queued messages of session {session_id} kept changing and stay held"
+        )))
     })
 }
 
@@ -583,7 +611,13 @@ pub(crate) fn hold_again<'a>(deps: &'a Deps, released: Vec<QueuedMessage>) -> Bo
                 continue;
             }
             // Fresh ones are held late, for a Stop that came meanwhile.
-            let reason = row.held_for.unwrap_or(HeldFor::Stop);
+            let mut reason = row.held_for.unwrap_or(HeldFor::Stop);
+            // Nothing releases what is held for a limit that is over.
+            if reason == HeldFor::Limit
+                && !crate::limit_wait::queue::still_waits(deps, &row.session_id).await
+            {
+                reason = HeldFor::Stop;
+            }
             match hold(deps, vec![row], reason).await {
                 Ok(rows) => announce(deps, &rows).await,
                 Err(error) => tracing::warn!(%error, "could not hold a released message again"),
@@ -625,7 +659,7 @@ pub(crate) async fn drop_taken(deps: &Deps, session_id: &str) -> Result<(), Harn
 
 /// The person wrote into an idle session: write its held messages to the
 /// transcript, ahead of the new one, so one turn answers them all and the
-/// newest has the last word.
+/// newest has the last word. The caller holds the session lock and seeds that turn.
 pub(crate) fn deliver_first<'a>(
     deps: &'a Deps,
     session_id: &'a str,
@@ -635,15 +669,72 @@ pub(crate) fn deliver_first<'a>(
         drop_delivered(deps, session_id).await?;
         let released = release(deps, session_id, Release::Message, at).await?;
         // The new message is the one that Stop was for.
-        if held_by_a_stop(deps, session_id, at, &released).await? {
+        if held_by_a_stop(deps, session_id, at, &released).await? || released.is_empty() {
             return Ok(());
         }
-        let written = write(deps, session_id, &released).await;
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let last = match crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await {
+            Ok(last) => last,
+            Err(error) => {
+                hold_again(deps, released).await;
+                return Err(error);
+            }
+        };
+        let written = match last.filter(|last| !goes_on(last)) {
+            Some(last) => write_promised(deps, &last, at, &released).await.1,
+            // The turn that goes on reads them, and a chat without one has none to promise.
+            None => write(deps, session_id, &released).await,
+        };
         if written.is_err() {
             hold_again(deps, released).await;
         }
         written.map(|_| ())
     })
+}
+
+/// [`write`] `rows` for the turn that follows `last`, which is promised before anything
+/// is written, as a turn that ends does: should the harness die before the new turn is
+/// there, the orphan pass seeds it. Answers the promise, `None` when nothing was
+/// written and it was taken back. The caller holds the session lock.
+async fn write_promised(
+    deps: &Deps,
+    last: &TurnRecord,
+    at: i64,
+    rows: &[QueuedMessage],
+) -> (Option<TurnRecord>, Result<usize, HarnessError>) {
+    let session_id = last.session_id.as_str();
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let mut promise = TurnRecord {
+        continues: true,
+        exchange_finished: false,
+        written_at: Some(at),
+        updated_at: AgentMessage::now_ms(),
+        // A stopped turn answers none of its sends, and this does not make it.
+        sends: last.taken().to_vec(),
+        ..last.clone()
+    };
+    crate::inflight::suspect_unenqueued(session_id, &last.turn_id, last.step);
+    if let Err(error) = crate::state::put_turn(&deps.iii, &promise, timeout).await {
+        // It may have landed.
+        let _ = crate::state::put_turn(&deps.iii, last, timeout).await;
+        return (None, Err(error));
+    }
+    // Before anything is written: without its prompt no turn can start.
+    let ready = crate::state::hydrate(&deps.iii, &mut promise, timeout).await;
+    let written = match ready {
+        Ok(()) => write(deps, session_id, rows).await,
+        Err(error) => Err(error),
+    };
+    let to_answer = match &written {
+        Ok(count) => *count > 0,
+        // An append can land and only its answer be lost.
+        Err(_) => any_written(deps, session_id, rows).await,
+    };
+    if !to_answer {
+        let taken_back = crate::state::put_turn(&deps.iii, last, timeout).await;
+        return (None, taken_back.and(written));
+    }
+    (Some(promise), written)
 }
 
 /// The message that took `rows` along ([`deliver_first`]) did not get its turn.
@@ -663,8 +754,10 @@ pub(crate) fn answer_without<'a>(
         let answered = async {
             crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
             let mut last = last_turn(deps, session_id).await?;
-            // One that goes on reads the transcript.
-            if goes_on(&last) {
+            // One that goes on reads the transcript. What [`deliver_first`] promised is
+            // this one.
+            let promised = last.status.is_terminal() && last.written_at == Some(at);
+            if goes_on(&last) && !promised {
                 return Ok(());
             }
             let cfg = deps.cfg().await;
@@ -738,10 +831,6 @@ pub(crate) fn follow<'a>(
             return Ok(());
         }
         let _guard = deps.locks.guard(session_id).await;
-        // The person stopped after they wrote it: the held ones stay.
-        if stopped_since(deps, session_id, at) {
-            return Ok(());
-        }
         match ext_turn::get_record(deps, session_id).await? {
             Some(record) if record.status != TurnStatus::Failed => {
                 resume_foreign(deps, record, Release::Message, at)
@@ -785,7 +874,7 @@ pub(crate) async fn held_by_a_stop(
     Ok(stopped.is_some())
 }
 
-/// [`ext_turn::resume_locked`], unless a Stop comes meanwhile.
+/// [`ext_turn::resume_locked`], unless a Stop came since `at`, or comes meanwhile.
 async fn resume_foreign(
     deps: &Deps,
     record: ext_turn::ExtTurnRecord,
@@ -793,6 +882,9 @@ async fn resume_foreign(
     at: i64,
 ) -> Result<usize, HarnessError> {
     let session_id = record.session_id.clone();
+    if stopped_since(deps, &session_id, at) {
+        return Ok(0);
+    }
     let resumed = ext_turn::resume_locked(deps, record, by, at).await?;
     held_by_a_stop(deps, &session_id, at, &[]).await?;
     Ok(resumed)
@@ -824,6 +916,9 @@ pub(crate) async fn resume_at(
         return Ok(0);
     }
     crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
+    if let Some(stored) = deps.session().await.stored(session_id).await? {
+        crate::functions::send::ensure_writable(&stored.metadata, session_id)?;
+    }
     if let Some(record) = ext_turn::get_record(deps, session_id).await? {
         let _guard = deps.locks.guard(session_id).await;
         let record = ext_turn::get_record(deps, session_id)
@@ -831,6 +926,17 @@ pub(crate) async fn resume_at(
             .unwrap_or(record);
         drop_taken(deps, session_id).await?;
         return resume_foreign(deps, record, by, asked_at).await;
+    }
+    // A chat that just came from another harness has no turn yet whose model and options
+    // a new one could take over. What came along are notices, and they go with the
+    // person's next message.
+    let is_notice = |row: &QueuedMessage| row.channel == Some(DeliveryChannel::Notification);
+    if rows.iter().filter(|row| by.takes(row)).all(is_notice)
+        && crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout)
+            .await?
+            .is_none()
+    {
+        return Ok(0);
     }
     resume_iii(deps, session_id, by, asked_at).await
 }
@@ -895,7 +1001,6 @@ async fn answer(
     released: &mut Vec<QueuedMessage>,
 ) -> Result<usize, HarnessError> {
     let cfg = deps.cfg().await;
-    let timeout = cfg.session_timeout_ms;
     let last = last_turn(deps, session_id).await?;
     let at = deps.cancels.later_than(asked_at, last.stopped_at);
     released.extend(release(deps, session_id, by, at).await?);
@@ -914,36 +1019,14 @@ async fn answer(
     }
     // One turn reads up to what stands alone; its end goes on with the rest.
     let first = crate::stands_alone::readable(released.clone());
-    // Promised before anything is written, as a turn that ends does: should
-    // the harness die before the new turn is there, the orphan pass seeds it.
-    let mut promise = TurnRecord {
-        continues: true,
-        exchange_finished: false,
-        written_at: Some(at),
-        updated_at: AgentMessage::now_ms(),
-        ..last.clone()
-    };
-    crate::inflight::suspect_unenqueued(session_id, &last.turn_id, last.step);
-    crate::state::put_turn(&deps.iii, &promise, timeout).await?;
-    // Before anything is written: without its prompt no turn can start.
-    let ready = crate::state::hydrate(&deps.iii, &mut promise, timeout).await;
-    if let Some(picks) = first.first().and_then(|row| row.picks.as_ref()) {
-        picks.apply(&mut promise.options);
-    }
-    let written = match ready {
-        Ok(()) => write(deps, session_id, &first).await,
-        Err(error) => Err(error),
-    };
-    let to_answer = match &written {
-        Ok(count) => *count > 0,
-        // An append can land and only its answer be lost.
-        Err(_) => any_written(deps, session_id, &first).await,
-    };
-    if !to_answer {
-        crate::state::put_turn(&deps.iii, &last, timeout).await?;
+    let (promise, written) = write_promised(deps, &last, at, &first).await;
+    let Some(mut promise) = promise else {
         let taken = written?;
         hold_again(deps, released.clone()).await;
         return Ok(taken);
+    };
+    if let Some(picks) = first.first().and_then(|row| row.picks.as_ref()) {
+        picks.apply(&mut promise.options);
     }
     // One that could not be written still waits: the turn's first step reads
     // the queue.

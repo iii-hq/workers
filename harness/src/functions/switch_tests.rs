@@ -399,6 +399,15 @@ async fn a_notification_a_stop_held_does_not_refuse_it() {
         .unwrap();
 
     handle(&stack.deps, req("acp-two")).await.unwrap();
+
+    // Resume finds no turn to go on from yet, and leaves it to the person's next message.
+    let request = crate::held_queue::ResumeQueuedRequest {
+        session_id: "s1".into(),
+    };
+    let answer = crate::held_queue::resume(&stack.deps, request).await;
+    assert_eq!(answer.unwrap().resumed, 0);
+    let held = crate::state::is_queued_held(&stack.deps.iii, "s1", "e_fire_sub_1", 1000).await;
+    assert!(held.unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1212,6 +1212,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             inherits_prompt,
             budget_ledger: None,
             voice: None,
+            spoken: false,
             hold_on_restart: false,
             after_turn: false,
         };
@@ -1255,6 +1256,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         inherits_prompt: true,
         budget_ledger: None,
         voice: None,
+        spoken: false,
         hold_on_restart: false,
         after_turn: false,
     };
@@ -3361,6 +3363,7 @@ async fn deliver_on_ledger(
             inherits_prompt: false,
             budget_ledger: Some(id),
             voice: None,
+            spoken: false,
             hold_on_restart: false,
             after_turn: false,
         },
@@ -5788,6 +5791,7 @@ mod sent_again_after_a_crash {
                 inherits_prompt: true,
                 budget_ledger: None,
                 voice: None,
+                spoken: false,
                 hold_on_restart: false,
                 after_turn: false,
             };
