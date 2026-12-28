@@ -51,7 +51,19 @@ pub(crate) fn told(error: &RpcError) -> Option<(String, Option<Failure>)> {
         }),
     });
     let words = message.trim();
-    Some((format!("{words}{}", reset.unwrap_or_default()), failure))
+    let words = match reset {
+        Some(reset) => format!("{}{reset}", sentence(words)),
+        None => words.to_string(),
+    };
+    Some((words, failure))
+}
+
+/// `words` with an end, so that another sentence can follow.
+pub(crate) fn sentence(words: &str) -> String {
+    match words.ends_with(['.', '!', '?', '…']) {
+        true => words.to_string(),
+        false => format!("{words}."),
+    }
 }
 
 /// The first full minute that isn't before `ms`: `2026-11-09 at 01:05 UTC`.
@@ -137,7 +149,7 @@ mod tests {
     fn a_limit_an_adapter_tells_of_keeps_its_words() {
         let error = |data: serde_json::Value| RpcError::Remote {
             code: -32603,
-            message: "Usage limit exceeded.".into(),
+            message: "Usage limit exceeded".into(),
             data: Some(data),
         };
         let used = json!({"usage_limit": true, "resets_at_ms": 1_794_186_300_000_u64});
@@ -157,7 +169,7 @@ mod tests {
         );
         // Busy for now: no used-up limit, and no JSON in the words.
         let busy = told(&error(json!({"usage_limit": false}))).unwrap();
-        assert_eq!(busy, ("Usage limit exceeded.".to_string(), None));
+        assert_eq!(busy, ("Usage limit exceeded".to_string(), None));
         assert_eq!(told(&error(json!({"details": "x"}))), None);
     }
 

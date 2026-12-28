@@ -2,10 +2,8 @@ import type { SessionConfigOption } from '@agentclientprotocol/sdk'
 import { refused } from './errors.ts'
 import type { ModelListItem, ModelSelection } from './sdk.ts'
 
-/** What runs while Cursor's list isn't known: Cursor picks. */
+/** Cursor picks. A chat starts there, and runs there while Cursor's list isn't known. */
 const AUTO = 'auto'
-/** Where a chat starts, the first the account has. `auto-smart` is Cursor's own router. */
-const START = [AUTO, 'auto-smart']
 /** The names Cursor gives the effort; a model has one of them. */
 const EFFORT = ['effort', 'reasoning', 'reasoning_effort']
 const FAST = 'fast'
@@ -70,11 +68,17 @@ export class Selection {
   private model: Model | undefined
   private values = new Map<string, string>()
 
-  /** Takes the account's list, and starts where a new chat does. */
+  /**
+   * Takes the account's list, and starts where a new chat does. Cursor takes
+   * `auto` also from an account whose list doesn't name it, so it is offered
+   * always: a chat never starts on a model of its own price nobody picked.
+   */
   learn(models: Model[]): void {
-    this.models = models
-    const named = (name: string) => models.find(({ id, aliases }) => id === name || aliases.includes(name))
-    this.enter(START.map(named).find((model) => model !== undefined) ?? models[0])
+    if (!models.length) return
+    const listed = models.find(({ id, aliases }) => id === AUTO || aliases.includes(AUTO))
+    const auto = listed ?? { id: AUTO, aliases: [], name: 'Auto', parameters: [] }
+    this.models = listed ? models : [auto, ...models]
+    this.enter(auto)
   }
 
   /** Every parameter is in it: Cursor takes the first value of one that is missing, which can be the dear one. */
@@ -130,9 +134,9 @@ export class Selection {
     this.values.set(id, isSwitch(parameter) ? String(value === 'on') : value)
   }
 
-  private enter(model: Model | undefined): void {
+  private enter(model: Model): void {
     this.model = model
-    this.values = new Map(model?.parameters.map(({ id, start }) => [id, start]))
+    this.values = new Map(model.parameters.map(({ id, start }) => [id, start]))
   }
 }
 

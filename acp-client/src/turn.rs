@@ -225,6 +225,9 @@ struct Turn {
     /// Permission requests that needed a card while one was open, in order:
     /// each is judged again and shown once no card is open.
     waiting: VecDeque<Waiting>,
+    /// The process can't put right what the turn failed of: the next one
+    /// starts another.
+    start_anew: bool,
     /// What gave the agent its mode, where the chat's permission mode may.
     mode_rule: Option<ModeRule>,
     /// The turn was stopped, or its agent exited: a permission request is
@@ -320,6 +323,7 @@ pub(crate) async fn run(
         unshown_questions: 0,
         question: None,
         waiting: VecDeque::new(),
+        start_anew: false,
         mode_rule: None,
         cancelling: false,
         held_notice: None,
@@ -486,6 +490,9 @@ impl Turn {
                 self.lose(live).await;
                 let live = slot.take().expect("the turn's process is up");
                 return Err(self.exited(live.process).await);
+            }
+            if self.start_anew {
+                self.stop_live(slot).await;
             }
             return Err(failure);
         }
@@ -1398,9 +1405,11 @@ impl Turn {
             // which is another one, on the person's bill.
             let own = Habits::asks_by(&self.entry) == Some(AsksBy::Nothing);
             let picked = value.filter(|value| own && kind == OptionKind::Model && value != "auto");
+            // It asks for the list once in a process.
+            self.start_anew = picked.is_some();
             return match picked {
                 Some(value) => Err(Failure::Other(format!(
-                    "{} couldn't list its models just now, so “{value}” can't be set and it didn't get the message. Send it again.",
+                    "{} couldn't list its models just now, so “{value}” can't be set and it didn't get the message. Send it again, or pick Auto.",
                     self.entry.name
                 ))),
                 None => Ok(()),
