@@ -38,6 +38,7 @@ import {
 import { getDefaultBackend } from '@/lib/backend'
 import {
   autoAllowSeedFromRules,
+  LOOK_AGAIN_MS,
   loadStoredDefaults,
   reasonOf,
   saveApprovalGateDefaults,
@@ -239,6 +240,8 @@ export function ConsoleSettingsTab({
   // last save's answer sets the page.
   const unsaved = useRef<{ mode: PermissionMode; list: string[] } | null>(null)
   const saving = useRef(false)
+  const lookAgain = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(lookAgain.current), [])
   const persistDefaults = useCallback(
     async (mode: PermissionMode, list: string[]) => {
       unsaved.current = { mode, list }
@@ -249,6 +252,13 @@ export function ConsoleSettingsTab({
         unsaved.current = null
         const result = await saveApprovalGateDefaults(now.mode, now.list)
         noteSave(result, 'the default mode and allowlist')
+        if (!result.known) {
+          clearTimeout(lookAgain.current)
+          lookAgain.current = setTimeout(
+            () => void loadDefaults(),
+            LOOK_AGAIN_MS,
+          )
+        }
         if (unsaved.current) continue
         if (result.view) {
           setDefaultMode(result.view.default_mode)
@@ -260,7 +270,7 @@ export function ConsoleSettingsTab({
       }
       saving.current = false
     },
-    [],
+    [loadDefaults],
   )
 
   const commitMode = useCallback(

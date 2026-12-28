@@ -220,6 +220,29 @@ describe('saving', () => {
     })
   })
 
+  it('that got no answer is not called refused: it may arrive after the look', async () => {
+    let arrives = () => {}
+    worker.beforeWrite = () => {
+      worker.beforeWrite = null
+      arrives = () => {
+        worker.stored = { ...ENTRY, always_ask: ['bank::pay'] }
+      }
+      throw { code: 'TIMEOUT', message: 'no answer' }
+    }
+    expect(await add('bank::pay')).toMatchObject({
+      notSaved: 'TIMEOUT: no answer',
+      known: false,
+      lists: { always_ask: ENTRY.always_ask },
+    })
+    arrives()
+    expect((await loadGateLists()).lists.always_ask).toEqual(['bank::pay'])
+  })
+
+  it('that was refused is known not to be saved', async () => {
+    worker.refuse = { code: 'SCHEMA_INVALID', message: 'always_ask' }
+    expect(await add('bank::pay')).toMatchObject({ known: true })
+  })
+
   it('asks for the entries it was about, not for the same entry to the letter', async () => {
     worker.beforeWrite = () => {
       worker.beforeWrite = null

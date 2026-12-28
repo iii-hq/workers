@@ -172,7 +172,8 @@ export interface SaveResult {
   stored: GateEntry | null
   /** Why what was wanted isn't in it. */
   notSaved: string | null
-  /** False when `notSaved` is only a fear: nobody could look. */
+  /** False when `notSaved` is only a fear: nobody could look, or the write may
+   *  arrive yet. */
   known: boolean
   /** What the person has to know, also of a save that worked. */
   notice: string | null
@@ -188,6 +189,9 @@ export interface SaveOptions {
    *  no difference to it. */
   holds?: (entry: GateEntry) => boolean
 }
+
+/** How long after a save without an answer a page reads again. */
+export const LOOK_AGAIN_MS = 5_000
 
 let lastTurn: Promise<unknown> = Promise.resolve()
 
@@ -276,7 +280,9 @@ async function save(
     // As it was before, a write that failed replaced nothing.
     if (unheard && !jsonEqual(stored, before)) notice ??= ANSWER_LOST
     const notSaved = has(stored, holds) ? null : (reason ?? CROSSED)
-    return { stored, notSaved, known: true, notice, base }
+    // Without an answer, it may still arrive after this look.
+    const known = !unheard || notSaved === null
+    return { stored, notSaved, known, notice, base }
   } catch (error) {
     const known = !unheard && !notice
     if (unheard) notice ??= ANSWER_LOST

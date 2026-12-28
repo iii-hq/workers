@@ -175,6 +175,31 @@ describe('a change', () => {
     expect(host.textContent).toContain(said)
     expect(dialog()).toBeNull()
   })
+
+  it('that got no answer is looked for again: it may arrive later', async () => {
+    vi.useFakeTimers()
+    try {
+      gate.load.mockResolvedValue(gateWith({ always_ask: ['mail::*'] }))
+      gate.save.mockResolvedValue({
+        ...savedAs({ always_ask: ['mail::*'] }),
+        known: false,
+        notSaved: 'timed out',
+        missing: [{ list: 'always_ask', entry: 'bank::pay', listed: true }],
+      })
+      await render()
+      await manage(GENERAL_ANCHOR.alwaysAsk)
+      await click(labelled('toggle bank::pay'))
+      expect(ticked('toggle bank::pay')).toBe('false')
+      expect(host.textContent).toContain('Not known to be saved: bank::pay')
+      gate.load.mockResolvedValue(
+        gateWith({ always_ask: ['mail::*', 'bank::pay'] }),
+      )
+      await act(async () => vi.advanceTimersByTimeAsync(5_000))
+      expect(ticked('toggle bank::pay')).toBe('true')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('the rows', () => {

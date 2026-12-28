@@ -337,6 +337,27 @@ describe('Settings › Permissions', () => {
     expect(alert?.textContent).toContain('Crossed.')
   })
 
+  it('looks again after a save without an answer, which may arrive later', async () => {
+    vi.useFakeTimers()
+    try {
+      gate.save.mockResolvedValue(
+        savedAs(['engine::echo'], { notSaved: 'timed out', known: false }),
+      )
+      await manage()
+      await click(box('context::compact'))
+      expect(ticked('context::compact')).toBe('false')
+      expect(host?.textContent).toContain('Not known to be saved')
+      gate.load.mockResolvedValue({
+        defaultMode: 'auto',
+        allowlist: ['engine::echo', 'context::compact'],
+      })
+      await act(async () => vi.advanceTimersByTimeAsync(5_000))
+      expect(ticked('context::compact')).toBe('true')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('offers nothing to change when nobody knows what is stored', async () => {
     gate.save.mockResolvedValue({
       ...savedAs([]),

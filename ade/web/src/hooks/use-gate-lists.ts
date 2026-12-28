@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { reasonOf } from '@/lib/backend/approval-gate-config'
+import { LOOK_AGAIN_MS, reasonOf } from '@/lib/backend/approval-gate-config'
 import {
   GATE_LIST_LABEL,
   type GateListChange,
@@ -42,6 +42,8 @@ export function useGateLists(): GateListsState {
   const [unsaved, setUnsaved] = useState<readonly GateListChange[]>([])
   const waiting = useRef<GateListChange[]>([])
   const running = useRef(false)
+  const lookAgain = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(lookAgain.current), [])
 
   const reload = useCallback(async () => {
     setLoadError(null)
@@ -76,6 +78,10 @@ export function useGateLists(): GateListsState {
         setLoadError(result.notSaved ?? "The lists can't be read")
       }
       noteSave(result, named(lists ? missing : batch))
+      if (!result.known) {
+        clearTimeout(lookAgain.current)
+        lookAgain.current = setTimeout(() => void reload(), LOOK_AGAIN_MS)
+      }
       setUnsaved((changes) => changes.filter((item) => !batch.includes(item)))
     }
     running.current = false
