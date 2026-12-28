@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A compaction keeps the last question when a notice came after it.** A
+  caller that adds user messages of its own (a notice, a reminder) lists them
+  in `options.notice_indices`, on `context::assemble` and `context::compact`.
+  No turn begins at one of them, so the tail starts at the question, and they
+  don't use up `tail_turns`. A last turn too large to keep whole is still cut
+  as before. Without the option nothing changes.
+
 ### Added
 
 - **A summary that reads the conversation from the provider's cache.**
