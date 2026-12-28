@@ -1,0 +1,36 @@
+{
+  "name": "@iii-workers/draw",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Drawing on a picture: pins, boxes, arrows, freehand lines and short texts, as plain JSON, painted onto the picture at its full size. Source-only — each UI bundles it.",
+  "type": "module",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./styles.css": "./src/styles.css"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run src",
+    "test:browser": "playwright test"
+  },
+  "peerDependencies": {
+    "react": ">=19"
+  },
+  "dependencies": {
+    "@iii-dev/console-ui": "workspace:*",
+    "@iii-workers/icons": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.61.1",
+    "@types/node": "^25.8.0",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "esbuild": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
