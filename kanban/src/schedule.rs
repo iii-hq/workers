@@ -36,7 +36,7 @@ pub struct Dates {
     pub start: i64,
     /// The end of the day it is due, epoch ms; null without a date.
     pub due: Option<i64>,
-    /// The end of the day its last open ticket is done at the project's pace, epoch ms; with every ticket done, of the day the last one was. Null for open tickets with no pace or in a project nothing moves in, for one without tickets, and for a completed one.
+    /// The end of the day its last open ticket is done at the project's pace with the agents there are now, epoch ms; with every ticket done, of the day the last one was. Null for open tickets with no pace or in a project nothing moves in, for one without tickets, and for a completed one.
     pub lands: Option<i64>,
     /// Days between due and landing: above 0 it is late, below 0 early. Of a completed one, the day it was completed counts.
     pub off_days: Option<i64>,
