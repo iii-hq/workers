@@ -2,7 +2,7 @@
 
 use serde_json::json;
 
-use super::{Trier, Wait, store};
+use super::{AskedBy, Trier, Wait, store};
 use crate::accounts::{
     AccountSource, Resolved, TurnAccount, TurnResolution, resolve_foreign, resolve_turn,
 };
@@ -74,6 +74,9 @@ fn compare(wait: &Wait, account: Option<&TurnAccount>) -> TryAccount {
         TryAccount::Same
     } else if account.is_none_or(|account| account.source == AccountSource::Fallback) {
         TryAccount::Gone
+    } else if wait.shown.by == AskedBy::Send {
+        // The person picked it for what the chat does without them, too.
+        TryAccount::Same
     } else {
         TryAccount::Another
     }

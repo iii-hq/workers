@@ -209,8 +209,34 @@ async fn a_chat_at_its_limit_is_not_ready_until_it_is_back() {
 
     // Also when the person said not to wait: the limit is still there.
     let session_id = "s1".to_string();
-    dont_wait(&stack.deps, DontWaitRequest { session_id })
-        .await
-        .unwrap();
+    dont_wait(
+        &stack.deps,
+        DontWaitRequest {
+            session_id,
+            by: None,
+        },
+    )
+    .await
+    .unwrap();
     assert!(!check(&stack.deps, of_s1()).await.unwrap().ready);
+}
+
+// Prevents: every schedule waiting for the others, so that nobody finds out that the
+// provider is back.
+#[test]
+fn a_provider_that_is_away_holds_only_the_chat_that_waits_for_it() {
+    let away = wait(
+        json!({ "state": "waiting", "by": "send", "reason": "provider_away",
+        "resets_at_ms": null, "due_at_ms": NOW + 60, "step": 0, "met_at_ms": 40 }),
+    );
+    let own = answer(&[away.clone()], asked(json!({ "session_id": "s1" })), NOW);
+    assert_eq!(
+        (own.ready, own.reason, own.until_ms, own.provider_named),
+        (false, Some(NotReady::ProviderAway), Some(NOW + 60), false)
+    );
+    let other = answer(&[away], asked(json!({ "session_id": "s2" })), NOW);
+    assert_eq!(
+        (other.ready, other.reason, other.met_at_ms),
+        (true, None, Some(40))
+    );
 }

@@ -3763,6 +3763,9 @@ async fn drain_rows(
 fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
     note_written(record, rows)
         | crate::side_chat::voice::mark_delivered(&mut record.options, rows)
+        | record
+            .options
+            .carry_on_with(rows.iter().any(|row| row.carry_on))
         | rows.iter().fold(false, |new, row| {
             crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref()) | new
         })
@@ -3799,6 +3802,9 @@ async fn drain_queued_best_effort(
         &mut rows,
     )
     .await;
+    // What the turn answered already asked nothing of the one these start.
+    let unanswered = failure.is_some() || record.continues;
+    record.options.carry_on &= rows.is_empty() || unanswered;
     note_delivered(record, &rows);
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
@@ -3908,7 +3914,7 @@ async fn settle_unreseeded(
     }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     let error = record.result_error.as_deref().filter(|_| failed);
-    let waiting_for_limit =
+    let waits =
         crate::limit_wait::waiting_after(deps, &record.session_id, &record.turn_id, record.status)
             .await;
     deps.events
@@ -3925,7 +3931,7 @@ async fn settle_unreseeded(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
-            waiting_for_limit.as_ref(),
+            waits,
         )
         .await;
     crate::child_report::on_completed(deps, record, terminal, status);
@@ -4647,7 +4653,7 @@ async fn finalize_failed(
     crate::session_status::project(session, record).await;
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "failed");
-    let waiting_for_limit =
+    let waits =
         crate::limit_wait::waiting_after(deps, &record.session_id, &record.turn_id, record.status)
             .await;
     deps.events
@@ -4664,7 +4670,7 @@ async fn finalize_failed(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
-            waiting_for_limit.as_ref(),
+            waits,
         )
         .await;
     crate::usage_report::report(deps, record, "failed", Some(failure_class(failure))).await;
@@ -5249,7 +5255,7 @@ pub(crate) async fn end_stopped_exchange(
         _ => "cancelled",
     };
     // A sub-agent was stopped, not this one: it may still carry on after its limit.
-    let waiting_for_limit =
+    let waits =
         crate::limit_wait::waiting_after(deps, &record.session_id, &record.turn_id, record.status)
             .await;
     deps.events
@@ -5266,7 +5272,7 @@ pub(crate) async fn end_stopped_exchange(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
-            waiting_for_limit.as_ref(),
+            waits,
         )
         .await;
     crate::child_report::on_completed(deps, record, true, status);
@@ -9200,6 +9206,7 @@ mod tests {
             written_at: None,
             turn_opts: None,
             voice: None,
+            carry_on: false,
             queued_at: 0,
         }
     }

@@ -63,7 +63,9 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
     let stopped =
         record.abort || record.stopped_at.is_some() || deps.cancels.is_fired(&record.turn_id);
     let how = how(record.status, stopped, record.failure.as_ref(), false);
-    let concerns = matches!(how, How::Limit(_)) || deps.limit_waits.has(&record.session_id);
+    let asked = record.options.carry_on;
+    let concerns =
+        asked || matches!(how, How::Limit(_)) || deps.limit_waits.has(&record.session_id);
     settle(
         deps,
         Ended {
@@ -74,6 +76,7 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
             model: Some(record.options.model.clone()),
             account: record.account.as_ref().map(|account| account.id.clone()),
             can_carry_on: concerns && !consults(deps, &record.session_id).await,
+            asked_by_send: asked,
             worked: false,
             how,
         },
@@ -84,8 +87,8 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
     // A stop that came while the turn was ending found neither a turn to
     // cancel nor, before the write above, a wait to end.
     let since = record.written_at.max(Some(record.created_at));
-    let asked = deps.cancels.stopped_since(&record.session_id, since);
-    if asked.is_some()
+    let stop = deps.cancels.stopped_since(&record.session_id, since);
+    if stop.is_some()
         && let Err(error) = control::stopped(deps, &record.session_id, None).await
     {
         // Nobody is left to tell: that Stop has its answer already.
@@ -125,7 +128,7 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord) {
         };
     }
     let known = deps.limit_waits.has(session_id);
-    if !known && !matches!(how, How::Limit(_)) {
+    if !known && !record.carry_on && !matches!(how, How::Limit(_)) {
         return;
     }
     if record.status == TurnStatus::Failed
@@ -152,6 +155,7 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord) {
             model: record.model.clone(),
             account: record.account.as_ref().map(|account| account.id.clone()),
             can_carry_on: record.retry,
+            asked_by_send: record.carry_on,
             worked: false,
             how,
         },
@@ -160,6 +164,9 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord) {
     )
     .await;
 }
+
+/// The provider, or an agent, wants a new sign-in.
+const SIGN_IN_CODES: [&str; 2] = ["llm.auth_expired", "router/provider_auth_expired"];
 
 fn how(status: TurnStatus, stopped: bool, failure: Option<&TurnFailure>, not_started: bool) -> How {
     if status != TurnStatus::Failed || stopped {
@@ -185,6 +192,7 @@ fn how(status: TurnStatus, stopped: bool, failure: Option<&TurnFailure>, not_sta
         {
             How::Unreached
         }
+        Some(failure) if SIGN_IN_CODES.contains(&failure.code.as_str()) => How::SignedOut,
         // A provider that is busy or answered too late may have been asked,
         // and paid.
         Some(failure) if failure.retryable => How::Unclear,
@@ -248,12 +256,12 @@ async fn wrote(deps: &Deps, ended: &Ended, since: i64) -> Option<bool> {
 /// for one that ended as the harness went down.
 async fn settle(deps: &Deps, mut ended: Ended, since: i64, until: i64) {
     let session_id = ended.session_id.clone();
-    if !matches!(ended.how, How::Limit(_)) && !deps.limit_waits.has(&session_id) {
+    let known = deps.limit_waits.has(&session_id);
+    if !matches!(ended.how, How::Limit(_)) && !ended.asked_by_send && !known {
         return;
     }
     let now = AgentMessage::now_ms();
-    let passing = matches!(ended.how, How::Unreached | How::Unclear);
-    let known = deps.limit_waits.has(&session_id);
+    let passing = matches!(ended.how, How::Unreached | How::Unclear | How::SignedOut);
     let long = known && until - since >= decide::WORKED_MS;
     let met_again = matches!(ended.how, How::Limit(_)) && long;
     // Unknown counts against going on: a passing failure is the end then, and a

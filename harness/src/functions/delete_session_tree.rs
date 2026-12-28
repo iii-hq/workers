@@ -925,6 +925,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         written_at: None,
         turn_opts: None,
         voice: None,
+        carry_on: false,
         queued_at: AgentMessage::now_ms(),
     };
     state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;

@@ -781,3 +781,72 @@ async fn it_looks_at_the_clock_on_the_wall_at_least_once_a_minute() {
     sleep_until(&changed, Some(HOUR), || 0).await;
     assert!(began.elapsed().is_zero());
 }
+
+/// The report of `s1`'s last turn.
+async fn report(stack: &Stack) -> crate::functions::status::StatusReport {
+    let request = crate::functions::status::StatusRequest {
+        session_id: "s1".into(),
+        verbose: false,
+    };
+    let report = crate::functions::status::handle(&stack.deps, request).await;
+    report.unwrap().unwrap()
+}
+
+// Prevents: a schedule whose provider was away for a minute ends as failed, tries
+// what a person stopped, or takes the person's next message along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_carries_on_after_a_provider_that_was_away() {
+    let stack = agent().await;
+    let away = json!({ "status": "failed", "reason": "it is down",
+        "failure": { "code": "llm.transient", "retryable": true } });
+    let sent = json!({ "session_id": "s1", "message": "every morning",
+        "options": { "carry_on": true } });
+    let sent = crate::functions::ext_turn::handle(&stack.deps, request(sent)).await;
+    let turn = sent.unwrap().turn_id;
+    let told = stack.calls(crate::limit_wait::ON_CHANGED_FN).len();
+    end(&stack, "s1", &turn, away.clone()).await;
+    let waits = report(&stack).await;
+    let provider = waits.waiting_for_provider.expect("it waits");
+    assert_eq!(provider.reason, crate::limit_wait::NotReady::ProviderAway);
+    assert_eq!(provider.tries, 0);
+    assert!(waits.waiting_for_limit.is_none() && waits.observing);
+    let event = stack.calls(crate::events::ON_TURN_COMPLETED_FN).pop();
+    let event = event.unwrap();
+    assert!(event["waiting_for_provider"].is_object() && event["terminal"] == false);
+    // It stands at no limit, so nobody hears that it does.
+    let heard = &stack.calls(crate::limit_wait::ON_CHANGED_FN)[told..];
+    assert!(heard.iter().all(|event| event["wait"].is_null()));
+
+    came(&stack, "s1", 0).await;
+    round(&stack).await;
+    let turns = stack.calls(TURN);
+    assert_eq!((turns.len(), &turns[1]["retry"]), (2, &json!(true)));
+    assert!(turns.iter().all(|turn| turn.get("carry_on").is_none()));
+    let turn = stack.record("s1").await.turn_id;
+    let signed_out = json!({ "status": "failed", "reason": "sign in",
+        "error_kind": "auth_required" });
+    end(&stack, "s1", &turn, signed_out).await;
+    let provider = report(&stack).await.waiting_for_provider.unwrap();
+    assert_eq!(provider.reason, crate::limit_wait::NotReady::SignedOut);
+    assert_eq!(provider.tries, 1);
+
+    // Only a wait of the kind that is named ends.
+    let stop = async |by| {
+        let request = crate::limit_wait::DontWaitRequest {
+            session_id: "s1".into(),
+            by: Some(by),
+        };
+        let wait = crate::limit_wait::dont_wait(&stack.deps, request).await;
+        wait.unwrap().unwrap().state
+    };
+    assert_eq!(stop(AskedBy::Person).await, WaitState::Waiting);
+    assert_eq!(stop(AskedBy::Send).await, WaitState::Off);
+    let over = report(&stack).await;
+    assert!(over.waiting_for_provider.is_none() && !over.observing);
+    assert_eq!(over.failure.unwrap().code, "llm.auth_expired");
+
+    // The person's next message has asked for nothing.
+    let turn = crate::functions::ext_turn::tests::start(&stack, "and now?").await;
+    end(&stack, "s1", &turn, away).await;
+    assert!(report(&stack).await.waiting_for_provider.is_none());
+}

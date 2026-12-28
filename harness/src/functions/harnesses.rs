@@ -977,6 +977,7 @@ pub async fn on_router_changed(
     delivered: Delivered<RouterChange>,
 ) -> Result<RouterChangeAck, HarnessError> {
     let provider = delivered_event(delivered).and_then(|change| change.provider);
+    crate::limit_wait::sign_in_changed(deps, provider.as_deref()).await;
     let event = ModelsChangedEvent {
         harness: III.into(),
         provider,

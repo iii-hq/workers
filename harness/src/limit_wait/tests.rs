@@ -191,9 +191,15 @@ async fn whoever_asks_as_the_turn_fails_hears_that_the_chat_goes_on() {
     assert!(report.waiting_for_limit.is_some() && report.observing);
 
     let session_id = "s1".to_string();
-    dont_wait(&stack.deps, DontWaitRequest { session_id })
-        .await
-        .unwrap();
+    dont_wait(
+        &stack.deps,
+        DontWaitRequest {
+            session_id,
+            by: None,
+        },
+    )
+    .await
+    .unwrap();
     let request = crate::functions::status::StatusRequest {
         session_id: "s1".into(),
         verbose: false,
@@ -229,9 +235,15 @@ async fn a_run_that_waits_is_over_once_the_wait_is() {
         let before = ends(&stack).len();
         let said = stack.calls("session::set-status").len();
         let session_id = "s1".to_string();
-        dont_wait(&stack.deps, DontWaitRequest { session_id })
-            .await
-            .unwrap();
+        dont_wait(
+            &stack.deps,
+            DontWaitRequest {
+                session_id,
+                by: None,
+            },
+        )
+        .await
+        .unwrap();
         let told = async {
             while ends(&stack).len() == before {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -383,7 +395,13 @@ async fn the_functions_answer_what_the_chat_does() {
     let stack = agent().await;
     let dont = || {
         let session_id = "s1".to_string();
-        dont_wait(&stack.deps, DontWaitRequest { session_id })
+        dont_wait(
+            &stack.deps,
+            DontWaitRequest {
+                session_id,
+                by: None,
+            },
+        )
     };
     let carry = |turn_id: &str| {
         let (session_id, turn_id) = ("s1".to_string(), turn_id.to_string());
@@ -583,9 +601,15 @@ async fn the_chat_above_hears_once_when_the_sub_agent_no_longer_waits() {
     // The wait is over only once: a failed read then must not lose the report.
     fails(Some(crate::state::TURN_SCOPE));
     let session_id = "c1".to_string();
-    dont_wait(&stack.deps, DontWaitRequest { session_id })
-        .await
-        .unwrap();
+    dont_wait(
+        &stack.deps,
+        DontWaitRequest {
+            session_id,
+            by: None,
+        },
+    )
+    .await
+    .unwrap();
     told(&stack, 0).await;
     fails(None);
     told(&stack, 1).await;

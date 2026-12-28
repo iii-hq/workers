@@ -1,13 +1,19 @@
 //! What a chat does at its usage limit. No clock and no store: everything it
 //! depends on is handed in, so every rule is tested as it stands.
 
-use super::{AskedBy, Ended, How, Limit, LimitWait, Trier, Wait, WaitState};
+use super::{AskedBy, Ended, How, Limit, LimitWait, NotReady, Trier, Wait, WaitState};
 
 const MINUTE_MS: i64 = 60_000;
 
 /// Without a time from the provider, the limit is tried again after these,
 /// one after the other; refused after the last, the chat gives up.
 const STEPS_MS: [i64; 3] = [2 * MINUTE_MS, 5 * MINUTE_MS, 15 * MINUTE_MS];
+/// The same where a send asked for it: nobody is there to start the chat, so it
+/// goes on every hour after the last, for [`SEND_WAITS_MS`].
+const SEND_STEPS_MS: [i64; 4] = [2 * MINUTE_MS, 5 * MINUTE_MS, 15 * MINUTE_MS, 30 * MINUTE_MS];
+const SEND_EVERY_MS: i64 = 60 * MINUTE_MS;
+/// How long after the first failure such a chat still tries.
+const SEND_WAITS_MS: i64 = 24 * 60 * MINUTE_MS;
 /// A time the provider names counts only from this far ahead: one that is
 /// past, or as good as past, would send the chat round in circles.
 const MIN_AHEAD_MS: i64 = 2 * MINUTE_MS;
@@ -25,13 +31,22 @@ pub(super) const WORKED_MS: i64 = STEPS_MS[2];
 pub(super) const LOOK_AGAIN_MS: i64 = MINUTE_MS;
 
 /// The chat's record after a turn of it `ended`: `None` when it stands at no
-/// limit. `carry_on` is the Chat setting.
+/// limit, and waits for nothing else. `carry_on` is the Chat setting.
 pub(super) fn next(
     previous: Option<&Wait>,
     ended: &Ended,
     carry_on: bool,
     now: i64,
 ) -> Option<Wait> {
+    let waits_for_send =
+        |wait: &&Wait| wait.shown.state == WaitState::Waiting && wait.shown.by == AskedBy::Send;
+    // What the chat did about an earlier message is not what this one's send asked for.
+    let previous = previous.filter(|wait| !ended.asked_by_send || waits_for_send(wait));
+    if let Some(reason) = away(&ended.how)
+        && (ended.asked_by_send || previous.is_some_and(|wait| waits_for_send(&wait)))
+    {
+        return without_provider(previous, ended, reason, now);
+    }
     match &ended.how {
         How::Limit(limit) => Some(match previous {
             Some(wait) if !ended.worked || wait.person_said_no || wait.asked_meanwhile => {
@@ -47,12 +62,54 @@ pub(super) fn next(
             wait.shown.trying = None;
             Some(wait)
         }
-        How::Over => None,
+        How::SignedOut | How::Over => None,
     }
 }
 
-fn first_hit(ended: &Ended, limit: &Limit, carry_on: bool, now: i64) -> Wait {
-    let mut wait = Wait {
+/// Why a turn that ended so got no answer, when that may pass.
+fn away(how: &How) -> Option<NotReady> {
+    match how {
+        How::Unreached | How::Unclear => Some(NotReady::ProviderAway),
+        How::SignedOut => Some(NotReady::SignedOut),
+        How::Limit(_) | How::Compact | How::Over => None,
+    }
+}
+
+/// The provider gave no answer to a message whose send asked to be carried on.
+/// `None` once it gives up: the turn's failure is then what came of it.
+fn without_provider(
+    previous: Option<&Wait>,
+    ended: &Ended,
+    reason: NotReady,
+    now: i64,
+) -> Option<Wait> {
+    if !ended.can_carry_on {
+        return None;
+    }
+    let mut wait = previous.cloned().unwrap_or_else(|| new_wait(ended, now));
+    let by_harness = wait.shown.trying == Some(Trier::Harness);
+    let step = wait.shown.step.map(usize::from);
+    describe(&mut wait, ended, &Limit::default(), now);
+    (wait.shown.window, wait.shown.resets_at_ms) = (None, None);
+    wait.shown.reason = reason;
+    wait.shown.by = AskedBy::Send;
+    if previous.is_none() {
+        wait_step(&mut wait, 0, now);
+        return Some(wait);
+    }
+    wait.shown.last_tried_at_ms = Some(now);
+    if by_harness {
+        wait.shown.tries = wait.shown.tries.saturating_add(1);
+        wait_step(&mut wait, step.map_or(0, |step| step + 1), now);
+    } else if wait.shown.due_at_ms.is_none_or(|due| due <= now) {
+        // A person's try uses up none of the chat's own.
+        wait_step(&mut wait, step.unwrap_or(0), now);
+    }
+    (wait.shown.state == WaitState::Waiting).then_some(wait)
+}
+
+fn new_wait(ended: &Ended, now: i64) -> Wait {
+    Wait {
         shown: LimitWait {
             session_id: ended.session_id.clone(),
             turn_id: String::new(),
@@ -60,6 +117,7 @@ fn first_hit(ended: &Ended, limit: &Limit, carry_on: bool, now: i64) -> Wait {
             provider: None,
             model: None,
             account: None,
+            reason: NotReady::Limit,
             window: None,
             since_ms: now,
             resets_at_ms: None,
@@ -68,6 +126,7 @@ fn first_hit(ended: &Ended, limit: &Limit, carry_on: bool, now: i64) -> Wait {
             due_at_ms: None,
             step: None,
             trying: None,
+            tries: 0,
             last_tried_at_ms: None,
             can_carry_on: false,
         },
@@ -76,9 +135,16 @@ fn first_hit(ended: &Ended, limit: &Limit, carry_on: bool, now: i64) -> Wait {
         asked_meanwhile: false,
         picked: None,
         met_at_ms: None,
-    };
+    }
+}
+
+fn first_hit(ended: &Ended, limit: &Limit, carry_on: bool, now: i64) -> Wait {
+    let mut wait = new_wait(ended, now);
     describe(&mut wait, ended, limit, now);
-    if carry_on && ended.can_carry_on {
+    if ended.asked_by_send {
+        wait.shown.by = AskedBy::Send;
+    }
+    if (carry_on || ended.asked_by_send) && ended.can_carry_on {
         match named(limit, now) {
             Some(at) => wait_until(&mut wait, at, None),
             None => wait_step(&mut wait, 0, now),
@@ -93,12 +159,17 @@ fn refused(mut wait: Wait, ended: &Ended, limit: &Limit, now: i64) -> Wait {
     describe(&mut wait, ended, limit, now);
     wait.shown.last_tried_at_ms = Some(now);
     wait.refused = wait.refused.saturating_add(1);
+    if by_harness {
+        wait.shown.tries = wait.shown.tries.saturating_add(1);
+    }
     if wait.shown.state != WaitState::Waiting || !ended.can_carry_on {
         // A person's own try starts no waiting they have not asked for.
         end_wait(&mut wait, WaitState::Off);
         return wait;
     }
-    if by_harness && wait.refused >= MAX_REFUSED {
+    // Without a time, a send's tries end by the clock.
+    let by_clock = wait.shown.by == AskedBy::Send && named(limit, now).is_none();
+    if by_harness && !by_clock && wait.refused >= MAX_REFUSED {
         end_wait(&mut wait, WaitState::GaveUp);
         return wait;
     }
@@ -165,6 +236,7 @@ fn describe(wait: &mut Wait, ended: &Ended, limit: &Limit, now: i64) {
     shown.model = ended.model.clone();
     shown.account = ended.account.clone();
     shown.can_carry_on = ended.can_carry_on;
+    shown.reason = NotReady::Limit;
     shown.trying = None;
     if limit.window.is_some() {
         shown.window = limit.window.clone();
@@ -191,9 +263,21 @@ fn wait_until(wait: &mut Wait, at: i64, step: Option<u8>) {
 
 /// Wait `step` (from 0) out, or give up when there is no such step.
 fn wait_step(wait: &mut Wait, step: usize, now: i64) {
-    match (STEPS_MS.get(step), u8::try_from(step)) {
-        (Some(pause), Ok(step)) => wait_until(wait, now + pause, Some(step)),
+    let at = match wait.shown.by {
+        AskedBy::Send => Some(now + SEND_STEPS_MS.get(step).copied().unwrap_or(SEND_EVERY_MS))
+            .filter(|at| at - wait.shown.since_ms <= SEND_WAITS_MS),
+        AskedBy::Setting | AskedBy::Person => STEPS_MS.get(step).map(|pause| now + pause),
+    };
+    match (at, u8::try_from(step)) {
+        (Some(at), Ok(step)) => wait_until(wait, at, Some(step)),
         _ => end_wait(wait, WaitState::GaveUp),
+    }
+}
+
+/// Somebody signed in: a chat that waits for that looks again now.
+pub(super) fn signed_in(wait: &mut Wait, now: i64) {
+    if wait.shown.state == WaitState::Waiting && wait.shown.reason == NotReady::SignedOut {
+        wait.shown.due_at_ms = wait.shown.due_at_ms.map(|due| due.min(now));
     }
 }
 

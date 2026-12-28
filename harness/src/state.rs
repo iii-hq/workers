@@ -1149,6 +1149,10 @@ pub struct QueuedMessage {
     /// The person said it aloud, in a side chat: what its send said of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<crate::side_chat::voice::SpokenMessage>,
+    /// `options.carry_on` of its send, in iii's own loop; another harness's is
+    /// in `turn_opts`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carry_on: bool,
     pub queued_at: i64,
 }
 
@@ -1871,6 +1875,7 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                carry_on: false,
                 queued_at: at,
             }
         }

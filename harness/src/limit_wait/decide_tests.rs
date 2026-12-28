@@ -21,6 +21,7 @@ fn ended(how: How) -> Ended {
         model: Some("m".into()),
         account: Some("work".into()),
         can_carry_on: true,
+        asked_by_send: false,
         worked: false,
         how,
     }
@@ -328,4 +329,87 @@ fn the_stored_record_reads_back_and_the_shown_one_keeps_its_own_counsel() {
     for internal in ["refused", "person_said_no", "asked_meanwhile", "picked"] {
         assert!(shown.get(internal).is_none(), "{internal}");
     }
+}
+
+/// `how`, for a message whose send asked to be carried on.
+fn sent(how: How) -> Ended {
+    Ended {
+        asked_by_send: true,
+        ..ended(how)
+    }
+}
+
+// Prevents: a night's worth of failed runs because a provider was away for hours,
+// and a chat that tries for ever.
+#[test]
+fn what_a_send_asked_for_is_tried_for_a_day() {
+    let mut wait = next(None, &sent(How::Unclear), false, NOW).unwrap();
+    assert_eq!(wait.shown.reason, NotReady::ProviderAway);
+    assert_eq!((wait.shown.by, wait.shown.tries), (AskedBy::Send, 0));
+    let mut gaps = Vec::new();
+    let mut now = NOW;
+    let last = loop {
+        let due = wait.shown.due_at_ms.unwrap();
+        gaps.push((due - now) / MINUTE_MS);
+        now = due;
+        let tried = tried_by(wait.clone(), Trier::Harness);
+        match next(Some(&tried), &sent(How::Unclear), false, now) {
+            Some(next) => wait = next,
+            None => break now,
+        }
+        assert_eq!(wait.shown.since_ms, NOW);
+        assert_eq!(wait.shown.tries as usize, gaps.len());
+    };
+    assert_eq!(gaps[..6], [2, 5, 15, 30, 60, 60]);
+    assert!(last - NOW <= 24 * HOUR && last - NOW > 23 * HOUR);
+    // A limit without a time goes by the same clock, not by a number of tries.
+    let mut limited = next(None, &sent(at_limit(None)), false, NOW).unwrap();
+    limited.refused = MAX_REFUSED;
+    let tried = tried_by(limited, Trier::Harness);
+    let limited = next(Some(&tried), &sent(at_limit(None)), false, NOW + HOUR).unwrap();
+    assert_eq!(limited.shown.state, WaitState::Waiting);
+}
+
+#[test]
+fn a_wait_a_send_asked_for_takes_what_comes() {
+    let away = next(None, &sent(How::Unreached), false, NOW).unwrap();
+    let tried = tried_by(away.clone(), Trier::Harness);
+    // The provider is back, and at its limit; then it wants a sign-in.
+    let back = NOW + 9 * HOUR;
+    let limited = next(Some(&tried), &sent(at_limit(Some(back))), false, NOW + HOUR).unwrap();
+    assert_eq!(limited.shown.reason, NotReady::Limit);
+    assert_eq!(stands(&limited), (WaitState::Waiting, Some(back), None));
+    assert_eq!((limited.shown.since_ms, limited.shown.tries), (NOW, 1));
+    let tried = tried_by(limited, Trier::Harness);
+    let mut out = next(Some(&tried), &sent(How::SignedOut), false, back).unwrap();
+    assert_eq!(out.shown.reason, NotReady::SignedOut);
+    assert_eq!((out.shown.resets_at_ms, out.shown.step), (None, Some(0)));
+    signed_in(&mut out, back + 1);
+    assert_eq!(out.shown.due_at_ms, Some(back + 1));
+
+    // A person's own try changes no time, and its failure ends no wait.
+    let person = tried_by(away.clone(), Trier::Person);
+    let after = next(Some(&person), &ended(How::Unclear), false, NOW + 1).unwrap();
+    assert_eq!(stands(&after), stands(&away));
+    assert_eq!(after.shown.tries, 0);
+    assert_eq!(next(Some(&person), &ended(How::Over), false, NOW), None);
+}
+
+// Prevents: a chat a person sits in front of that starts by itself for more than a
+// limit, and one that goes on although it can't.
+#[test]
+fn only_a_send_can_ask_for_more_than_a_limit() {
+    for how in [How::Unreached, How::Unclear, How::SignedOut] {
+        assert_eq!(next(None, &ended(how.clone()), true, NOW), None);
+        let mut cannot = sent(how);
+        cannot.can_carry_on = false;
+        assert_eq!(next(None, &cannot, true, NOW), None);
+    }
+    // What the person said about an earlier message is not about this one.
+    let mut no = waiting(Some(NOW + HOUR));
+    end_wait(&mut no, WaitState::Off);
+    no.person_said_no = true;
+    let wait = next(Some(&no), &sent(How::Unclear), false, NOW).unwrap();
+    assert_eq!(wait.shown.state, WaitState::Waiting);
+    assert!(!wait.person_said_no);
 }
