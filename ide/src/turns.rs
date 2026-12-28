@@ -175,6 +175,10 @@ pub struct TurnRecord {
     pub title: Option<String>,
     #[serde(default)]
     pub files: Vec<FileRecord>,
+    /// Whether "there was no file" was only noted where somebody had looked. An older
+    /// version noted it of files that just seemed new, and its records lack this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub knows_before: bool,
     /// Trees of the root around the turn (see `turn_snapshot`): where
     /// `shell::turns::get` reads the sides of every file from, hooked or not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -656,13 +660,6 @@ async fn read_revision(path: &str) -> Option<String> {
 pub fn record_file(turn: &mut TurnRecord, change: FileRecord) {
     if let Some(existing) = turn.files.iter_mut().find(|f| f.path == change.path) {
         existing.last_seen = change.last_seen;
-        // Older records say of an adopted file that there was none. The cause goes now,
-        // and with it that nobody had looked.
-        if existing.cause == ADOPTED
-            && let Some(before) = existing.before.as_mut().filter(|before| before.missing)
-        {
-            *before = UNKNOWN;
-        }
         // What is known of a file says more than how it looks when its folder is adopted.
         let adopted = change.cause == ADOPTED;
         if !adopted {
@@ -701,8 +698,7 @@ fn is_pointer(body: &[u8]) -> bool {
     body.starts_with(b"version https://git-lfs.github.com/spec/")
 }
 
-/// The cause of a file of an adopted project. Nobody looked before it, though older
-/// records say that there was none.
+/// The cause of a file of an adopted project. Nobody looked before it.
 const ADOPTED: &str = "ade::working-directory::propose";
 
 /// The one function that says it made a file without a look before.
@@ -814,6 +810,7 @@ fn turn_mut<'a>(record: &'a mut SessionRecord, turn_id: &str, at: u64) -> &'a mu
         ended_at: None,
         title: None,
         snapshot: None,
+        knows_before: true,
         files: Vec::new(),
     });
     record.turns.last_mut().expect("just pushed")
@@ -2321,8 +2318,7 @@ pub fn revert_step(file: &FileRecord) -> RevertStep {
         .as_ref()
         .filter(|before| before.stored)
         .and_then(|before| before.revision.clone());
-    let missing_before =
-        file.cause != ADOPTED && file.before.as_ref().is_some_and(|before| before.missing);
+    let missing_before = file.before.as_ref().is_some_and(|before| before.missing);
     if let Some(from) = &file.from {
         return RevertStep::MoveBack {
             from: from.clone(),
@@ -2383,6 +2379,7 @@ impl TurnLog {
             .ok_or_else(|| Error::Handler("turn is not present in session history".into()))?;
         let (turn, new_names) = self.seed_before_from_tree(turn).await;
         let since = turn.since();
+        let knows_before = turn.knows_before;
         let wanted: Option<std::collections::HashSet<&str>> =
             only.map(|paths| paths.iter().map(String::as_str).collect());
         // Later changes are undone first so a file moved and then edited
@@ -2406,6 +2403,12 @@ impl TurnLog {
                 continue;
             }
             let mut step = revert_step(&file);
+            if step == RevertStep::Remove && !knows_before {
+                step = RevertStep::Unavailable(
+                    "the turn was recorded by an older version, which took files for new \
+                     that may have been there already, so it stays",
+                );
+            }
             if is_moved(&file) {
                 let on_disk = read_revision(&file.path).await;
                 let is_safe = on_disk.is_some_and(|now| {
@@ -2709,6 +2712,7 @@ mod tests {
             ended_at: None,
             title: None,
             snapshot: None,
+            knows_before: true,
             files: vec![FileRecord {
                 path: "/w/a.txt".into(),
                 root: Some("/w".into()),
@@ -2747,6 +2751,7 @@ mod tests {
             ended_at: None,
             title: None,
             snapshot: None,
+            knows_before: true,
             files: Vec::new(),
         };
         record_observed(&mut turn, "/w/gen.txt".into(), "/w", "created", 5, None);
@@ -2843,6 +2848,7 @@ mod tests {
             ended_at: None,
             title: None,
             snapshot: None,
+            knows_before: true,
             files: Vec::new(),
         };
         let before = PreImage {
@@ -2888,6 +2894,7 @@ mod tests {
                 ended_at: None,
                 title: None,
                 snapshot: None,
+                knows_before: true,
                 files: Vec::new(),
             });
         }
@@ -3604,6 +3611,7 @@ mod tests {
                     ended_at: Some(9),
                     title: None,
                     snapshot: None,
+                    knows_before: true,
                     files: vec![
                         record(&p("a.txt"), "modified", Some(stored(&ra)), None, 2),
                         record(&p("b.txt"), "created", Some(missing.clone()), None, 3),
@@ -3825,6 +3833,7 @@ mod tests {
                     ended_at: Some(2),
                     title: Some("first".into()),
                     snapshot: None,
+                    knows_before: true,
                     files: vec![record("/w/a.txt", "modified", Some(stored(&r1)), None, 1)],
                 },
                 TurnRecord {
@@ -3833,6 +3842,7 @@ mod tests {
                     ended_at: Some(4),
                     title: None,
                     snapshot: None,
+                    knows_before: true,
                     files: vec![record("/w/a.txt", "modified", Some(stored(&r2)), None, 3)],
                 },
             ],

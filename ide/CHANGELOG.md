@@ -284,7 +284,8 @@
   that a command only renamed goes back to its old name, and what it moved here from
   elsewhere stays. So can a file the turn did make, for example one that a command
   wrote under another name first, or any that only a command made where the system
-  doesn't tell when a file was made (the musl builds).
+  doesn't tell when a file was made (the musl builds). In a turn that an older
+  version recorded, texts go back and nothing is removed.
 - **A turn's snapshot holds what is in a file**, not what a git filter makes of it.
   With Git LFS set up, undoing a turn could write a pointer into the file.
 - **A folder that is slow to open no longer takes the worker down.**

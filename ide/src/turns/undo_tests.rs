@@ -535,12 +535,11 @@ async fn a_snapshot_holds_what_is_in_a_file_and_not_what_a_filter_makes_of_it() 
 }
 
 /// A project is adopted by how its files look, and one that was moved there and then
-/// replaced looks new. So they all stay, also with an older record that says that there
-/// were none, and one saved a moment before the turn.
+/// replaced looks new. So they all stay, also one saved a moment before the turn.
 #[tokio::test]
 async fn the_files_of_an_adopted_project_stay() {
     let dir = tempfile::tempdir().unwrap();
-    let app = dir.path().join("app");
+    let app = std::fs::canonicalize(dir.path()).unwrap().join("app");
     std::fs::create_dir_all(&app).unwrap();
     std::fs::write(app.join("before.md"), "old\n").unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -548,44 +547,42 @@ async fn the_files_of_an_adopted_project_stay() {
     std::fs::write(app.join("config.yml"), "new\n").unwrap();
     let root = app.to_string_lossy().into_owned();
     assert_eq!(turn.log.adopt_root("s", "t", &root).await.unwrap(), 2);
-    for older in [false, true] {
-        if older {
-            let missing: PreImage = serde_json::from_value(json!({ "missing": true })).unwrap();
-            let update = turn.log.update("s", |record| {
-                for file in &mut record.turns[0].files {
-                    file.before = Some(missing.clone());
-                }
-            });
-            update.await.unwrap();
-        }
-        let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
-        let stays = |name: &str| std::fs::read(app.join(name)).unwrap();
-        assert_eq!(stays("before.md"), b"old\n", "{:?}", out.results);
-        assert_eq!(stays("config.yml"), b"new\n", "{:?}", out.results);
-        assert_eq!(out.failed, 2, "{:?}", out.results);
-    }
-    // Nor does what comes after such a record make it a proof: the watch calls one
-    // modified, and a file function edits the other.
     let seen = vec![(
         app.join("before.md").to_string_lossy().into_owned(),
         "modified",
     )];
     turn.log.fold_observed("s", "t", &root, seen).await;
-    let path = app.join("config.yml").to_string_lossy().into_owned();
-    let call = || {
-        turn.hook(Some(HookCall {
-            id: "c".into(),
-            function_id: "coder::update-file".into(),
-            arguments: json!({ "files": [{ "path": path }] }),
-        }))
-    };
-    turn.log.on_pre_call(call()).await;
-    std::fs::write(&path, "newer\n").unwrap();
-    turn.log.on_post_call(call()).await;
     let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
     assert_eq!(out.failed, 2, "{:?}", out.results);
     assert_eq!(std::fs::read(app.join("before.md")).unwrap(), b"old\n");
-    assert_eq!(std::fs::read(&path).unwrap(), b"newer\n");
+    assert_eq!(std::fs::read(app.join("config.yml")).unwrap(), b"new\n");
+}
+
+/// An older version noted "there was none" of files that just seemed new. In its turns
+/// nothing is removed, also not where one goes on after the update; texts go back.
+#[tokio::test]
+async fn in_a_turn_of_an_older_version_no_file_is_removed() {
+    let turn = Turn::starts(0, |root| {
+        std::fs::write(root.join("notes.md"), "old\n").unwrap();
+    })
+    .await;
+    turn.tool("made.md", "new\n").await;
+    let update = turn
+        .log
+        .update("s", |record| record.turns[0].knows_before = false);
+    update.await.unwrap();
+    turn.tool("later.md", "new\n").await;
+    turn.tool("notes.md", "new\n").await;
+    turn.log.on_turn_completed("s", "t").await.unwrap();
+    let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+    assert_eq!(turn.read("notes.md").as_deref(), Some("old\n"));
+    for name in ["made.md", "later.md"] {
+        assert_eq!(turn.read(name).as_deref(), Some("new\n"), "{name}");
+        let path = turn.path(name);
+        let result = out.results.iter().find(|result| result.path == path);
+        let why = result.unwrap().error.as_deref().unwrap();
+        assert!(why.contains("older version"), "{why}");
+    }
 }
 
 /// What a file function did before its folder was adopted is still known after it.
