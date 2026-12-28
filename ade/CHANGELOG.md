@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **The copy button of your own message stands under the bubble.** It lay over the upper edge of
   the bubble, and on a message of one line it covered the last words. It still shows on hover.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
@@ -22,16 +24,16 @@
 
 ### Added
 
-- **Agents know which device you write on.** Each message says whether it comes from a
-  computer, a phone or a tablet, its system and the browser, so "the downloads folder here"
-  means the one in front of you. Settings › General › Chat names this device, and
-  turns it off for new messages from all your devices. Point at a message to see where it was written.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **Agents know which device you write on.** Each message says whether it comes from a
+  computer, a phone or a tablet, its system and the browser, so "the downloads folder here"
+  means the one in front of you. Settings › General › Chat names this device, and
+  turns it off for new messages from all your devices. Point at a message to see where it was written.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
