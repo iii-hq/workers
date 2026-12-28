@@ -1810,12 +1810,17 @@ impl Worker {
                     Ok(false)
                 } else {
                     // Known before the Enter: a short command is over at once.
-                    self.with(id, |s| s.typed = Some(Typed::new(&prompt)));
+                    let message = Typed::new(&prompt);
+                    let paste = message.id.clone();
+                    self.with(id, |s| s.typed = Some(message));
                     self.save_state();
                     let entered = pane.paste_command_and_enter(&prompt, stopped).await;
-                    if !matches!(entered, Ok(true)) {
-                        self.with(id, |s| s.typed = None);
-                    }
+                    self.with(id, |s| {
+                        pane.note_paste(&prompt, &mut s.pasted);
+                        if !matches!(entered, Ok(true)) {
+                            s.typed.take_if(|typed| typed.id == paste);
+                        }
+                    });
                     entered.map_err(|e| e.to_string())
                 }
             }

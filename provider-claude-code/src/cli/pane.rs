@@ -35,6 +35,11 @@ pub struct Pane {
     /// What stands in the prompt, to erase before anything is typed
     /// ([`Self::leave`]).
     left: Mutex<Option<String>>,
+    /// One paste at a time, from its first key to its Enter: what erases it
+    /// when it was stopped would go to the next one.
+    typing: tokio::sync::Mutex<()>,
+    /// The number Claude Code gave the last paste ([`Self::note_paste`]).
+    pasted: Mutex<Option<u32>>,
 }
 
 impl Pane {
@@ -112,6 +117,8 @@ impl Pane {
             killer: Mutex::new(killer),
             _master: Mutex::new(pair.master),
             left: Mutex::new(None),
+            typing: tokio::sync::Mutex::new(()),
+            pasted: Mutex::new(None),
         }))
     }
 
@@ -184,6 +191,7 @@ impl Pane {
         stopped: impl Fn() -> bool,
     ) -> Result<bool> {
         let text = pastes.concat();
+        let _typing = self.typing.lock().await;
         if !self.held_message_gone(&stopped).await? {
             return Ok(false);
         }
@@ -200,17 +208,33 @@ impl Pane {
             self.leave(text);
             return Ok(false);
         }
+        let draft = self.draft();
+        self.set_pasted(draft.as_ref().and_then(|draft| draft.number_of(&text)));
         if stopped() {
             // The Stop's single Escape leaves a draft in place, and the next
             // prompt would be typed after it.
             // One Backspace takes a long paste, and what the person wrote before
             // it stays.
-            let keys = self.draft().map(|draft| draft.keys_behind(&text));
+            let keys = draft.map(|draft| draft.keys_behind(&text));
             self.write(&vec![0x7f; keys.unwrap_or_else(|| backspaces(&text))])?;
             return Ok(false);
         }
         self.write(b"\r")?;
         Ok(true)
+    }
+
+    fn set_pasted(&self, number: Option<u32>) {
+        if let Ok(mut pasted) = self.pasted.lock() {
+            *pasted = number;
+        }
+    }
+
+    /// Keeps in `pasted` the number of `text`, which was just typed, when it is
+    /// one that has a number: None when the terminal had not drawn it.
+    pub(crate) fn note_paste(&self, text: &str, pasted: &mut Option<u32>) {
+        if crate::cli::put_back::long(text) {
+            *pasted = self.pasted.lock().ok().and_then(|number| *number);
+        }
     }
 
     /// Waits while Claude Code asks about a held message (`held.rs`): it
@@ -244,14 +268,18 @@ impl Pane {
     pub fn erase_left(&self) -> Result<()> {
         self.erase_with(|left| {
             let text = left.take_if(|_| self.draft().is_some())?;
-            self.keys(&[text])
+            self.find(&[text], None).map(|found| found.keys)
         })?;
         Ok(())
     }
 
     /// Presses Backspace as often as `keys` says, if it does. What is pasted
-    /// next comes after them. True when they were pressed.
+    /// next comes after them. True when they were pressed: not into a paste
+    /// on its way to its Enter, which goes or erases itself.
     pub(crate) fn erase(&self, keys: impl FnOnce() -> Option<usize>) -> Result<bool> {
+        let Ok(_typing) = self.typing.try_lock() else {
+            return Ok(false);
+        };
         self.erase_with(|_| keys())
     }
 
@@ -275,6 +303,12 @@ impl Pane {
         }
         self.write(b"\x1b")?;
         Ok(true)
+    }
+
+    /// Nothing written reaches the terminal any more.
+    #[cfg(test)]
+    pub(crate) fn break_writer(&self) {
+        *self.writer.lock().unwrap() = Box::new(std::io::Cursor::new([0u8; 0]));
     }
 
     /// Leaves the session running and closes this client.

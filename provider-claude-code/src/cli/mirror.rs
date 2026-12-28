@@ -885,6 +885,7 @@ mod tests {
             entry_id: "e1".into(),
             turn_id: "t1".into(),
             text: Some(text.into()),
+            typed: None,
             held: false,
         });
         s

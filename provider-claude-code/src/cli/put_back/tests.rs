@@ -23,11 +23,15 @@ fn shown(name: &str) -> vt100::Parser {
     parser
 }
 
-/// Whether `texts` are all that stands in the prompt `name`.
-fn only(name: &str, texts: &[&str]) -> bool {
+fn find(name: &str, texts: &[&str], pasted: Option<u32>) -> Option<Found> {
     let texts: Vec<String> = texts.iter().map(|text| text.to_string()).collect();
     let draft = Draft::read(shown(name).screen()).expect(name);
-    draft.keys(&texts).is_some()
+    draft.find(&texts, pasted)
+}
+
+/// Whether `texts` are all that stands in the prompt `name`.
+fn only(name: &str, texts: &[&str]) -> bool {
+    find(name, texts, None).is_some()
 }
 
 fn tall() -> String {
@@ -53,7 +57,7 @@ fn what_was_put_back_is_known() {
         ("long", &["HANG one\ntwo\nthree\nfour\nfive\nsix"]),
         ("long line", &[&words]),
         ("wrapped", &[&wrapped]),
-        ("others", &["HANG a\tb 👩‍🚀 é e\u{301} ção 日本 ✅ ok 👍 end"]),
+        ("others", &["HANG a\tb 👩‍🚀 é e\u{301} ção 日本 ✅ ok 👍🏽 end"]),
         ("shell", &["!sleep 30\necho 2\necho 3\necho 4\necho 5"]),
         ("command", &["/plain HANG 1\n2\n3\n4\n5"]),
         ("name alone", &["/hinted\n"]),
@@ -64,23 +68,62 @@ fn what_was_put_back_is_known() {
     }
 }
 
-// Prevents: a message with an emoji made of several, of which the terminal
-// keeps a part, left there; or one the person added taken for the message's.
+// Prevents: the person's own paste erased for the Chat's, which had as many
+// lines. Each was typed as the paste one number before.
 #[test]
-fn an_emoji_may_show_in_part() {
-    let drawn = |text: &str| {
+fn a_paste_is_known_by_its_number() {
+    let six = "HANG one\ntwo\nthree\nfour\nfive\nsix";
+    let steers = ["a steer\na b\nc\nd\ne", "one more"];
+    for (name, texts, last) in [("long", &[six][..], 3), ("steers", &steers, 10)] {
+        let sure = |pasted| find(name, texts, pasted).map(|found| found.sure);
+        assert_eq!(sure(Some(last)), Some(true), "{name}");
+        assert_eq!(sure(Some(last - 1)), None, "{name}");
+        assert_eq!(sure(Some(last + 1)), None, "{name}");
+        assert_eq!(sure(None), Some(false), "{name}");
+    }
+    // Of a tall one only the end shows.
+    let sure = |name, text: &str| find(name, &[text], None).map(|found| found.sure);
+    assert_eq!(sure("tall", &tall()), Some(false));
+    assert_eq!(sure("command", "/plain HANG 1\n2\n3\n4\n5"), Some(true));
+}
+
+// Prevents: a message with an emoji made of several, of which the terminal
+// keeps the first, left there; or one the person added taken for its rest.
+// As 2.1.339 and 2.1.358 drew them.
+#[test]
+fn an_emoji_made_of_several_shows_its_first() {
+    let known = |shown: &str, text: &str| {
         let rule = "─".repeat(200);
         let mut parser = vt100::Parser::new(50, 200, 0);
-        parser.process(format!("{rule}\r\n❯ {text}\r\n{rule}\r\n").as_bytes());
-        Draft::read(parser.screen()).unwrap()
+        parser.process(format!("{rule}\r\n❯ {shown}\r\n{rule}\r\n").as_bytes());
+        let draft = Draft::read(parser.screen()).unwrap();
+        draft.find(&[text.to_string()], None).is_some()
     };
-    let known = |shown: &str, text: &str| drawn(shown).keys(&[text.to_string()]).is_some();
-    let sent = "see 👩‍🚀 and 👍🏽 at 9 🏳️‍🌈 end";
-    assert!(known("see 👩 and 👍 at 9 🏳 end", sent));
-    assert!(known("👍", "👍"));
-    assert!(!known("see 👩 and 👍 at 8 🏳 end", sent));
-    assert!(!known("see it 👍", "see it"));
-    assert!(!known("👍", "👩‍🚀"));
+    for (shown, text) in [
+        ("see 👩 end", "see 👩‍🚀 end"),
+        ("👩", "👩‍🚀"),
+        ("👍 a", "👍🏽 a"),
+        ("🏳 b", "🏳️‍🌈 b"),
+        ("👨 c", "👨‍👩‍👧‍👦 c"),
+        ("👩 d", "👩‍❤️‍👩 d"),
+        ("🇧🇷 e", "🇧🇷 e"),
+        ("1\u{20e3} f", "1️⃣ f"),
+        ("❤ ☺h ✅", "❤ ☺️h ✅"),
+        ("🧑🧑 i", "🧑🏽‍💻🧑🏽‍💻 i"),
+        ("👩🚀 j", "👩‍🚀🚀 j"),
+        ("क्ष k", "क्‍ष k"),
+    ] {
+        assert!(known(shown, text), "{text}");
+    }
+    for (shown, text) in [
+        ("ok 👍🚀", "ok 👍"),
+        ("see 👩🚀", "see 👩‍🚀"),
+        ("see it 👍", "see it"),
+        ("👍", "👩‍🚀"),
+        ("see end", "see 👩‍🚀 end"),
+    ] {
+        assert!(!known(shown, text), "{shown}");
+    }
 }
 
 // Prevents: words of the person's erased, for the Chat's message beside them.
@@ -149,11 +192,12 @@ fn line(kind: &str, text: &str) -> Value {
 fn after(typed: Option<&str>, entries: &[Value]) -> Option<Typed> {
     let mut s = Sess::new("s1", "/work");
     s.typed = typed.map(Typed::new);
-    for text in ["one", "two\n2\n3\n4"] {
+    for text in ["one", "two\n2\n3\n4", "one", "<pasted_content>"] {
         s.steers.push(Steer {
             entry_id: text.into(),
             turn_id: "t1".into(),
             text: Some(text.replace('\n', " ")),
+            typed: Some(text.into()),
             held: false,
         });
     }
@@ -237,6 +281,12 @@ async fn what_ran_after_a_stop_is_followed_too() {
     );
     let ran = [one.clone(), line("assistant", "ok"), two];
     assert_eq!(after(None, &ran).unwrap().texts, ["two\n2\n3\n4"]);
+    // The same words twice are two of them.
+    let ran = [one.clone(), one.clone()];
+    assert_eq!(after(None, &ran).unwrap().texts, ["one", "one"]);
+    // Claude Code writes the person's own tags in another form.
+    let tag = after(None, &[line("user", "<\\pasted_content>")]).unwrap();
+    assert_eq!(tag.texts, ["<pasted_content>"]);
     // With a line typed in the terminal among them.
     assert_eq!(after(None, &[line("user", "one\nand mine")]), None);
     assert_eq!(after(None, &[one, interrupted]), None);
@@ -255,10 +305,10 @@ case "$1" in
 --bg) echo 'backgrounded · ab12cd34' ;;
 agents) echo '[{{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle"}}]' ;;
 attach)
-  stty raw -echo min 0 time 1 2>/dev/null
-  key() {{ k=$(dd bs=1 count=1 2>/dev/null; echo "$?."); case "$k" in *0.) k=${{k%0.}};; *) exit 0;; esac; }}
+  stty raw -echo 2>/dev/null; exec < <(exec cat)
+  key() {{ k=; IFS= read -r -N1 -t 0.1 k; [ $? != 1 ] || exit 0; }}
   rule=────────────────────────────────────────
-  box=$(cat box 2>/dev/null); last=
+  box=$(cat box 2>/dev/null); last=; n=0
   draw() {{
     mark='❯'; text=$box; foot='? for shortcuts'
     case "$text" in '!'*) mark='!'; text=${{text#!}}; foot='! for shell mode' ;; esac
@@ -272,7 +322,7 @@ attach)
     case "$k" in
     '') [ -e type ] && {{ box=$box$(cat type); rm type; draw; }}; continue ;;
     $'\177') case "$box" in *' lines]') box=${{box%\[*}} ;; *) box=${{box%?}} ;; esac ;;
-    $'\r') printf '%s\n' "${{box//$'\n'/ / }}" >> sent; last=$box; box= ;;
+    $'\r') last=$box; box=; draw; printf '%s\n' "${{last//$'\n'/ / }}" >> sent ;;
     $'\033')
       key
       if [ "$k" = '[' ]; then
@@ -280,10 +330,11 @@ attach)
         paste=; until IFS= read -r -d $'\033' part; do paste=$paste$part; done
         paste=$paste$part; key
         ends=${{paste//[!$'\n']/}}
-        [ ${{#ends}} -ge 3 ] && paste="[Pasted text #1 +${{#ends}} lines]"
+        [ ${{#ends}} -ge 3 ] && n=$((n+1)) && paste="[Pasted text #$n +${{#ends}} lines]"
         box=$box$paste
         while [ "$k" != '~' ]; do key; done
       elif [ -z "$box" ] && [ ! -e keeps ]; then
+        case "$last" in '[Pasted'*) n=$((n+1)); last="[Pasted text #$n +${{last#*+}}" ;; esac
         sleep 0.4; box=$last$(cat more 2>/dev/null); last=
       fi ;;
     *) box=$box$k ;;
@@ -297,6 +348,11 @@ esac
     let w = fake_worker_with(root, &script);
     w.with("c1", |s| s.cwd = root.display().to_string());
     w
+}
+
+/// Five lines, whose Enter leaves the time to draw them.
+fn long() -> String {
+    format!("one\ntwo\nthree\nfour\n{}", "five ".repeat(2_000))
 }
 
 struct Rig {
@@ -449,14 +505,19 @@ async fn a_message_right_after_the_stop_waits_for_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_long_message_goes_as_the_paste_it_is() {
     let mut rig = Rig::new();
-    let long = "one\ntwo\nthree\nfour\nfive";
+    let long = &long();
     rig.send(long).await;
     rig.stop().await;
     rig.stopped().await;
     rig.until("left there", |rig| rig.read("box").is_empty())
         .await;
+    // Nobody had the time to change it, also where its number is not known.
+    rig.send(long).await;
+    rig.w.with("c1", |s| s.pasted = None);
+    rig.stop().await;
     rig.send("second").await;
-    assert_eq!(rig.sent(), ["[Pasted text #1 +4 lines]", "second"]);
+    let pasted = ["[Pasted text #1 +4 lines]", "[Pasted text #3 +4 lines]"];
+    assert_eq!(rig.sent(), [pasted[0], pasted[1], "second"]);
     rig.w.end_turn("c1", "completed", json!({}), false).await;
 
     std::fs::write(rig.root.join("type"), "mine: ").unwrap();
@@ -464,11 +525,113 @@ async fn a_long_message_goes_as_the_paste_it_is() {
         .await;
     let pane = rig.w.pane("c1").unwrap();
     assert!(!pane.paste_and_enter(long, || true).await.unwrap());
+    // Its number is taken all the same.
+    let mut number = None;
+    pane.note_paste(long, &mut number);
+    assert_eq!(number, Some(5));
     rig.until("not erased", |rig| !rig.read("box").ends_with("lines]"))
         .await;
     sleep_ms(300).await;
     assert_eq!(rig.read("box"), "mine: ");
+    assert_eq!(rig.sent().len(), 3);
+}
+
+// Prevents: a long paste of the person's, in the place of the Chat's message,
+// erased for having as many lines.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paste_of_the_persons_stays() {
+    let mut rig = Rig::new();
+    let long = &long();
+    for (theirs, known, left) in [
+        (false, true, ""),
+        (true, true, "[Pasted text #5 +4 lines]"),
+        // Whose it is cannot be told.
+        (false, false, "[Pasted text #7 +4 lines]"),
+    ] {
+        rig.send(long).await;
+        rig.w.with("c1", |s| s.pasted = s.pasted.filter(|_| known));
+        let pane = rig.w.pane("c1").unwrap();
+        pane.write(b"\x1b").unwrap();
+        rig.until("not back", |rig| rig.read("box").ends_with("lines]"))
+            .await;
+        if theirs {
+            pane.write(b"\x7f\x1b[200~1\n2\n3\n4\n5\x1b[201~").unwrap();
+            rig.until("not pasted", |rig| rig.read("box") == left).await;
+        }
+        rig.w.end_turn("c1", "completed", json!({}), false).await;
+        rig.send("next").await;
+        assert_eq!(rig.sent().last().unwrap(), &format!("{left}next"));
+        rig.w.end_turn("c1", "completed", json!({}), false).await;
+    }
+}
+
+// Prevents: what erases a message stopped before its Enter going to the next
+// one, or the next one not known when it is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_stopped_before_its_enter_leaves_the_next_alone() {
+    let mut rig = Rig::new();
+    rig.send("first").await;
+    rig.w.end_turn("c1", "completed", json!({}), false).await;
+    // Its Enter is more than a second away.
+    let long = "a line of it\n".repeat(1700);
+    rig.start(&long).await;
+    rig.until("not pasted", |rig| rig.read("box").ends_with("lines]"))
+        .await;
+    let pane = rig.w.pane("c1").unwrap();
+    assert!(!pane.erase(|| Some(1)).unwrap());
+    rig.stop().await;
+    rig.send("second").await;
+    sleep_ms(1_500).await;
+    assert_eq!(rig.sent(), ["first", "second"]);
+    let typed = |rig: &Rig| rig.w.with("c1", |s| s.typed.clone()).flatten();
+    assert_eq!(typed(&rig).unwrap().texts, ["second"]);
+    rig.w.end_turn("c1", "completed", json!({}), false).await;
+
+    // Nor does the next one wait for it to be back.
+    rig.start(&long).await;
+    rig.until("not pasted", |rig| rig.read("box").ends_with("lines]"))
+        .await;
+    rig.stop().await;
+    rig.until("waited for", |rig| {
+        typed(rig).is_none() && rig.read("box").is_empty()
+    })
+    .await;
     assert_eq!(rig.sent().len(), 2);
+
+    // Nor is the next one, when it is known already, forgotten with it.
+    rig.start(&long).await;
+    rig.until("not pasted", |rig| rig.read("box").ends_with("lines]"))
+        .await;
+    rig.w.with("c1", |s| s.typed = Some(Typed::new("third")));
+    rig.stop().await;
+    rig.until("not erased", |rig| rig.read("box").is_empty())
+        .await;
+    sleep_ms(300).await;
+    assert_eq!(typed(&rig).unwrap().texts, ["third"]);
+}
+
+// Prevents: a message typed while an older one was looked for erased in its
+// place, with the same words; or one forgotten that was not erased.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_message_looked_for_is_erased() {
+    let mut rig = Rig::new();
+    rig.send("first").await;
+    let pane = rig.w.pane("c1").unwrap();
+    pane.write(b"\x1b").unwrap();
+    rig.until("not back", |rig| rig.read("box") == "first")
+        .await;
+    let again = async {
+        sleep_ms(LINE_MS / 2).await;
+        rig.w.with("c1", |s| s.typed = Some(Typed::new("first")));
+    };
+    let (erased, ()) = tokio::join!(rig.w.take_back("c1", &pane, false), again);
+    assert!(!erased);
+    assert_eq!(rig.read("box"), "first");
+
+    let typed = rig.w.with("c1", |s| s.typed.clone()).flatten();
+    pane.break_writer();
+    assert!(!rig.w.take_back("c1", &pane, false).await);
+    assert_eq!(rig.w.with("c1", |s| s.typed.clone()).flatten(), typed);
 }
 
 // Prevents: a Stop that waited for a held message's dialog to go leaving the
@@ -544,7 +707,8 @@ async fn an_escape_in_the_terminal_leaves_it_until_the_next_message() {
     rig.send("second").await;
     assert_eq!(rig.sent(), ["first", "second"]);
 
-    // For the Chat the turn still runs: its next message goes into it.
+    // For the Chat the turn still runs: its next message goes into it, and is
+    // known by its number when it is back.
     pane.write(b"\x1b").unwrap();
     rig.until("not back", |rig| rig.read("box") == "second")
         .await;
@@ -553,11 +717,15 @@ async fn an_escape_in_the_terminal_leaves_it_until_the_next_message() {
         .with("c1", |s| s.turn.as_mut().unwrap().prompt_seen = true);
     let sent = json!({
         "session_id": "c1", "turn_id": "t2", "user_entry_id": "e3",
-        "message": { "role": "user", "content": "third" },
+        "message": { "role": "user", "content": long() },
     });
     assert_eq!(rig.w.on_steer(sent).await["accepted"], true);
     rig.until("not sent", |rig| rig.sent().len() == 3).await;
-    assert_eq!(rig.sent()[2], "third");
+    assert_eq!(rig.sent()[2], "[Pasted text #1 +4 lines]");
+    rig.until("no number", |rig| {
+        rig.w.with("c1", |s| s.pasted) == Some(Some(1))
+    })
+    .await;
 }
 
 // Prevents: a worker that started again between the Stop and the next message
@@ -566,15 +734,16 @@ async fn an_escape_in_the_terminal_leaves_it_until_the_next_message() {
 async fn a_worker_that_started_again_knows_it() {
     let mut rig = Rig::new();
     rig.send("first").await;
+    rig.w.with("c1", |s| s.pasted = Some(7));
     rig.w.save_now().await.unwrap();
     // It went away right after the Stop.
     std::fs::write(rig.root.join("box"), "first").unwrap();
     let again = worker(&rig.root);
     again.load_state().await;
-    assert_eq!(
-        again.with("c1", |s| s.typed.clone()).flatten(),
-        Some(Typed::new("first"))
-    );
+    let typed = |w: &Worker| w.with("c1", |s| s.typed.clone()).flatten();
+    assert!(typed(&again).is_some());
+    assert_eq!(typed(&again), typed(&rig.w));
+    assert_eq!(again.with("c1", |s| s.pasted), Some(Some(7)));
     rig.w.pane("c1").unwrap().close();
     rig.w = again;
     rig.send("second").await;
@@ -582,11 +751,52 @@ async fn a_worker_that_started_again_knows_it() {
     rig.w.save_now().await.unwrap();
 
     // Answered while the worker was away.
-    for (entry, left) in [("third", Some("second")), ("second", None)] {
-        rig.transcript(&[line("user", entry), line("assistant", "ok")]);
+    let after = |lines: &[Value]| {
+        rig.transcript(lines);
         let again = worker(&rig.root);
-        again.load_state().await;
-        let typed = again.with("c1", |s| s.typed.clone()).flatten();
-        assert_eq!(typed.map(|t| t.texts.concat()).as_deref(), left, "{entry}");
-    }
+        async move {
+            again.load_state().await;
+            let typed = again.with("c1", |s| s.typed.clone()).flatten();
+            typed.map(|typed| typed.texts.concat())
+        }
+    };
+    let reply = line("assistant", "ok");
+    let left = after(&[line("user", "third"), reply.clone()]).await;
+    assert_eq!(left.as_deref(), Some("second"));
+    let second = line("user", "second");
+    assert_eq!(after(&[second.clone(), reply.clone()]).await, None);
+    // So was one sent into the turn, before the person typed the same.
+    rig.w.with("c1", |s| {
+        s.steers.push(Steer {
+            entry_id: "e3".into(),
+            turn_id: "t2".into(),
+            text: Some("one".into()),
+            typed: Some("one".into()),
+            held: false,
+        })
+    });
+    rig.w.save_now().await.unwrap();
+    let taken = json!({ "type": "attachment",
+        "attachment": { "type": "queued_command", "prompt": "one" } });
+    let lines = [second, taken, reply, line("user", "one")];
+    assert_eq!(after(&lines).await, None);
+}
+
+// Prevents: the `!` command that an older worker left in the prompt run with
+// the next message.
+#[tokio::test]
+async fn a_command_from_an_older_worker_is_known() {
+    let mut rig = Rig::new();
+    rig.start("first").await;
+    rig.w.with("c1", |s| s.typed = None);
+    rig.w.save_now().await.unwrap();
+    let file = rig.w.config.state_file();
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let saved = state["sessions"].as_array_mut().unwrap();
+    saved[0]["shell"] = json!("!sleep 30");
+    std::fs::write(&file, state.to_string()).unwrap();
+    let again = worker(&rig.root);
+    again.load_state().await;
+    let typed = again.with("c1", |s| s.typed.clone()).flatten();
+    assert_eq!(typed.unwrap().command(), Some("!sleep 30"));
 }

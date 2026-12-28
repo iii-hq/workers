@@ -19,11 +19,14 @@
 //!   together, a line each.
 //!
 //! One paste of four lines or more, or of 800 characters, is back as
-//! `[Pasted text #2 +5 lines]`. A `/name` whose arguments were a paste of their
-//! own, and a `!` command, are back written out.
+//! `[Pasted text #2 +5 lines]`, with the number after the last one's. A `/name`
+//! whose arguments were a paste of their own, and a `!` command, are back
+//! written out; one taller than the prompt shows its end.
 //!
 //! So what goes is decided by what the prompt shows: only the Chat's message,
-//! whole and nothing else. The person's words, also beside it, stay.
+//! whole and nothing else. The person's words, also beside it, stay. Where the
+//! prompt doesn't show enough to tell, it goes only right after a Stop in the
+//! Chat, before anybody could change it.
 
 use std::sync::{Arc, LazyLock};
 
@@ -47,6 +50,8 @@ const BACK_MS: u64 = 5_000;
 /// on from it, and won't put it back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Typed {
+    /// Another for each time it is typed, also of the same text.
+    pub id: String,
     /// One, or the messages sent into a turn that Claude Code ran after it.
     pub texts: Vec<String>,
     /// The transcript has it: what is written next there is about it.
@@ -60,10 +65,18 @@ pub struct Typed {
 impl Typed {
     pub fn new(text: &str) -> Self {
         Typed {
+            id: uuid::Uuid::new_v4().to_string(),
             texts: vec![text.to_string()],
             read: false,
             stopped: None,
         }
+    }
+
+    /// A Stop in the Chat was a moment ago: it may not be back yet, and nobody
+    /// had the time to change it.
+    fn just_stopped(&self) -> bool {
+        self.stopped
+            .is_some_and(|at| now_ms().saturating_sub(at) < BACK_MS)
     }
 
     /// It, when the shell runs it.
@@ -114,7 +127,10 @@ fn follow_prompt(s: &mut Sess, entry: &Value, read: bool) {
         }
         return;
     }
-    let ours = s.typed.as_ref().is_some_and(|typed| {
+    let sent = crate::cli::steer::sent_into_the_turn(&s.steers, text);
+    // The same words again are the next message, once the first was read.
+    let next = read && sent.is_some();
+    let ours = s.typed.as_ref().filter(|_| !next).is_some_and(|typed| {
         if text.starts_with("<bash-input>") {
             return typed
                 .command()
@@ -129,14 +145,14 @@ fn follow_prompt(s: &mut Sess, entry: &Value, read: bool) {
         if let Some(typed) = &mut s.typed {
             typed.read = true;
         }
-    } else if let Some(text) = crate::cli::steer::sent_into_the_turn(&s.steers, text) {
+    } else if let Some(sent) = sent {
         // Several run one after the other, with nothing between them.
         let mut texts = s.typed.take().filter(|_| read).map_or(vec![], |t| t.texts);
-        texts.push(text);
+        texts.extend(sent);
         s.typed = Some(Typed {
             texts,
             read: true,
-            stopped: None,
+            ..Typed::new("")
         });
     } else if read || s.typed.as_ref().is_some_and(|t| t.stopped.is_some()) {
         // The person's: they sent what stood in the prompt, or wrote over it.
@@ -171,17 +187,46 @@ fn solid(text: &str) -> String {
         .collect()
 }
 
+/// `text`, typed, as the terminal here shows it: an emoji made of several
+/// (👩‍🚀, 👍🏽) takes the room of one in Claude Code, which draws over the others.
+fn drawn(text: &str) -> String {
+    static OVER: LazyLock<Regex> = LazyLock::new(|| {
+        let joined = r"\u{200d}\p{Extended_Pictographic}\p{Emoji_Modifier}?";
+        let tone = r"(\p{Emoji_Modifier_Base})\p{Emoji_Modifier}";
+        Regex::new(&format!("{joined}|{tone}")).unwrap()
+    });
+    solid(&OVER.replace_all(text, "$1"))
+}
+
 /// The end of `shown` as Claude Code draws a long `text` it took in one paste:
-/// what is before it.
-fn before_paste<'a>(shown: &'a str, text: &str) -> Option<&'a str> {
+/// what is before it, and the number Claude Code gave the paste.
+fn before_paste<'a>(shown: &'a str, text: &str) -> Option<(&'a str, u32)> {
     static PASTE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\[Pastedtext#\d+(?:\+(\d+)lines?)?\]$").unwrap());
+        LazyLock::new(|| Regex::new(r"\[Pastedtext#(\d+)(?:\+(\d+)lines?)?\]$").unwrap());
     let paste = PASTE.captures(shown)?;
-    let more: usize = paste.get(1).map_or(Some(0), |n| n.as_str().parse().ok())?;
+    let more: usize = paste.get(2).map_or(Some(0), |n| n.as_str().parse().ok())?;
     let ends = |text: &str| text.matches('\n').count();
-    let long = more >= 3 || text.encode_utf16().count() >= 800;
-    (long && (more == ends(text) || more == ends(text.trim())))
-        .then(|| &shown[..paste.get(0).unwrap().start()])
+    if !long(text) || more != ends(text) && more != ends(text.trim()) {
+        return None;
+    }
+    let before = &shown[..paste.get(0)?.start()];
+    Some((before, paste[1].parse().ok()?))
+}
+
+/// Whether Claude Code draws `text`, one paste, as `[Pasted text …]`.
+pub(crate) fn long(text: &str) -> bool {
+    text.matches('\n').count() >= 3 || text.encode_utf16().count() >= 800
+}
+
+/// The Chat's messages where they are all that stands in the prompt.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Found {
+    /// The Backspaces that erase them. More than it takes, never fewer: on an
+    /// empty prompt they do nothing.
+    pub(crate) keys: usize,
+    /// The prompt shows that they are the Chat's. Else it doesn't show all of
+    /// them, or a paste whose number says nothing here.
+    pub(crate) sure: bool,
 }
 
 impl Draft {
@@ -222,36 +267,28 @@ impl Draft {
         })
     }
 
-    /// The Backspaces that erase it, when `texts`, one behind the other, are
-    /// all of it. More than it takes, never fewer: on an empty prompt they do
-    /// nothing.
-    fn keys(&self, texts: &[String]) -> Option<usize> {
-        // An emoji made of several is drawn over, and may show in part.
-        static EMOJI: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"[\p{Emoji}\p{Emoji_Component}&&[^0-9#*]]").unwrap());
-        let whole = |text: &str| text.to_string();
-        let without = |text: &str| EMOJI.replace_all(text, "").into_owned();
-        self.keys_as(texts, whole).or_else(|| {
-            let any = texts.iter().any(|text| EMOJI.is_match(text));
-            any.then(|| self.keys_as(texts, without)).flatten()
-        })
-    }
-
-    /// [`Self::keys`], the characters compared as `read` has them.
-    fn keys_as(&self, texts: &[String], read: impl Fn(&str) -> String) -> Option<usize> {
-        let shown = read(&self.text);
-        if self.moved || shown.is_empty() {
+    /// `texts`, one behind the other, when they are all of it. `pasted`: the
+    /// number of the last long one as it was typed, and the numbers go on from
+    /// there when it is back; another is a paste of the person's.
+    fn find(&self, texts: &[String], pasted: Option<u32>) -> Option<Found> {
+        if self.moved || self.text.is_empty() {
             return None;
         }
-        let mut left = shown.as_str();
-        let mut keys = 0;
+        let mut left = self.text.as_str();
+        let (mut keys, mut sure) = (0, true);
+        let mut pastes = texts.iter().filter(|text| long(text)).count() as u32;
         for text in texts.iter().rev() {
-            let typed = read(&solid(text));
-            if let Some(before) = before_paste(left, text) {
+            if let Some((before, number)) = before_paste(left, text) {
+                if pasted.is_some_and(|last| number != last + pastes) {
+                    return None;
+                }
+                sure &= pasted.is_some();
+                pastes -= 1;
                 left = before;
                 keys += 2;
                 continue;
             }
+            let typed = drawn(text);
             left = match left.strip_suffix(typed.as_str()) {
                 Some(before) => before,
                 None if self.cut && typed.ends_with(left) => "",
@@ -259,7 +296,8 @@ impl Draft {
             };
             keys += 1 + backspaces(text);
         }
-        left.is_empty().then_some(keys)
+        sure &= !self.cut;
+        left.is_empty().then_some(Found { keys, sure })
     }
 
     /// The Backspaces that erase `text`, just pasted at its end.
@@ -268,6 +306,11 @@ impl Draft {
             Some(_) => 1,
             None => backspaces(text),
         }
+    }
+
+    /// The number Claude Code gave `text`, just pasted at its end.
+    pub(crate) fn number_of(&self, text: &str) -> Option<u32> {
+        before_paste(&self.text, text).map(|(_, number)| number)
     }
 }
 
@@ -329,10 +372,10 @@ impl Pane {
         self.with_screen(Draft::read).flatten()
     }
 
-    /// The Backspaces that erase `texts`, typed here, where they are all that
-    /// stands in the prompt.
-    pub(crate) fn keys(&self, texts: &[String]) -> Option<usize> {
-        self.draft()?.keys(texts)
+    /// `texts`, typed here, where they are all that stands in the prompt
+    /// ([`Draft::find`]).
+    pub(crate) fn find(&self, texts: &[String], pasted: Option<u32>) -> Option<Found> {
+        self.draft()?.find(texts, pasted)
     }
 }
 
@@ -345,19 +388,27 @@ impl Worker {
         let back = |s: &Sess| {
             let typed = s.typed.as_ref();
             let due = typed.filter(|typed| typed.stopped.is_some() || !stopped)?;
-            pane.keys(&due.texts)
+            let found = pane.find(&due.texts, s.pasted)?;
+            (found.sure || due.just_stopped()).then(|| (due.id.clone(), found.keys))
         };
-        if self.with(id, |s| back(s)).flatten().is_none() {
+        let Some((message, _)) = self.with(id, |s| back(s)).flatten() else {
             return false;
-        }
+        };
         // Kept after all: what stands there only reads like it.
         sleep_ms(LINE_MS).await;
         self.catch_up(id).await;
+        let mut taken = None;
         let erased = pane.erase(|| {
-            let keys = self.with(id, |s| back(s).inspect(|_| s.typed = None));
-            keys.flatten()
+            self.with(id, |s| {
+                let (_, keys) = back(s).filter(|(now, _)| *now == message)?;
+                taken = s.typed.take();
+                Some(keys)
+            })
+            .flatten()
         });
         if !matches!(erased, Ok(true)) {
+            // The terminal closed: it is still there in the next one.
+            self.with(id, |s| s.typed = s.typed.take().or(taken));
             return false;
         }
         tracing::info!(session = %id, "erased a stopped message that Claude Code put back in its prompt");
@@ -379,40 +430,13 @@ impl Worker {
             return;
         }
         while !self.take_back(id, pane, false).await {
-            let settles = self.with(id, |s| {
-                let stopped = s.typed.as_ref().and_then(|typed| typed.stopped);
-                stopped.is_some_and(|at| now_ms().saturating_sub(at) < BACK_MS)
-            });
+            let settles = self.with(id, |s| s.typed.as_ref().is_some_and(Typed::just_stopped));
             if settles != Some(true) || given_up() {
                 return;
             }
             sleep_ms(100).await;
             self.catch_up(id).await;
         }
-    }
-
-    /// At the start, before the transcript is skipped to its end: what it says
-    /// of the message typed last, from while the worker was away.
-    pub(crate) fn typed_while_away(&self, id: &str, end: u64) {
-        let waits = self.with(id, |s| {
-            (s.typed.is_some() || !s.steers.is_empty()).then_some(s.offset)
-        });
-        let Some(offset) = waits.flatten().filter(|offset| end > *offset) else {
-            return;
-        };
-        let Some(file) = self.jsonl_path(id) else {
-            return;
-        };
-        let Ok(lines) = crate::cli::mirror::read_at(&file, offset, end - offset) else {
-            return;
-        };
-        self.with(id, |s| {
-            for line in String::from_utf8_lossy(&lines).lines() {
-                if let Ok(entry) = serde_json::from_str(line) {
-                    follow(s, &entry);
-                }
-            }
-        });
     }
 }
 

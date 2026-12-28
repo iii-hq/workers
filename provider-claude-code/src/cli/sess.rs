@@ -193,8 +193,11 @@ pub struct Steer {
     /// The turn that took it.
     pub turn_id: String,
     /// What was typed; None while its attachments are saved (nothing is
-    /// typed yet).
+    /// typed yet). In the form it is compared in.
     pub text: Option<String>,
+    /// The same, as it was typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed: Option<String>,
     /// Claude Code's turn ended (a `turn_duration`, an interruption) since
     /// it was typed: Claude Code runs it right away, or never.
     #[serde(default)]
@@ -543,6 +546,8 @@ pub struct Sess {
     /// What the Chat typed last, while Claude Code may put it back in its
     /// prompt (`put_back.rs`).
     pub typed: Option<crate::cli::put_back::Typed>,
+    /// The number Claude Code gave the last long paste from the Chat.
+    pub pasted: Option<u32>,
     /// A Stop came while a held message's dialog was up, where Escape would
     /// decline the message: Claude stops at its next tool call, or once the
     /// dialog went. Only in the turn of its own it ran then.
@@ -717,6 +722,7 @@ impl Sess {
             away: Vec::new(),
             prompt: None,
             typed: None,
+            pasted: None,
             stop_owed: None,
             term_by_hand: None,
             none_beside: false,
@@ -846,6 +852,11 @@ pub struct SavedSession {
     pub prompt: Option<(String, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typed: Option<crate::cli::put_back::Typed>,
+    /// Where a worker before `typed` kept a `!` command.
+    #[serde(default, skip_serializing)]
+    pub shell: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pasted: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_owed: Option<crate::cli::message::Owed>,
     /// [`Sess::away`]: `offset` is past them.
