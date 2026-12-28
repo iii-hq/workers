@@ -1,0 +1,29 @@
+iii: v1
+name: atlassian
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: atlassian
+tags: [atlassian, jira, issues, tickets, sprints, project-management]
+description: Jira for iii. Agents find, read, write and move issues as the person whose API token it has; whatever others see asks first.
+
+runtime:
+  kind: rust
+
+# How a supervisor starts this worker from a source checkout.
+scripts:
+  install: cargo build
+  start: cargo run --bin atlassian
+
+config:
+  # Each site by a name of your own: address, email and token (secret://NAME).
+  sites: {}
+  # The site a call uses when it names none.
+  default_site: ""
+
+dependencies:
+  configuration: "latest"
+  # Keeps the API tokens.
+  secrets: "latest"

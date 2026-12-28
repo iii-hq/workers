@@ -1,0 +1,8 @@
+# Agent permissions for the atlassian worker.
+version: 1
+
+rules:
+  # Which sites are set up and whether their tokens work. No token, no email address.
+  - atlassian::status
+  # The configuration reload sink is engine plumbing.
+  - '!atlassian::on-config-change'
