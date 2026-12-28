@@ -72,7 +72,7 @@
   `workflow` or `worker`, `worker` the engine's name for the caller, `name` and
   `id` its own words for what started it. An observer's send, or an
   agent's the harness cannot place, leaves none, and one such a request carries is
-  dropped. A `started_by` that is no object is refused.
+  dropped. A `started_by` that is neither an object nor `null` is refused.
 - **A message remembers which chat sent it.** When a chat's agent calls
   `harness::send`, the message carries `sender { kind: "session", session_id,
   title }`: in the transcript entry, on `harness::status` as
