@@ -15,7 +15,7 @@ import {
   Switch,
 } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Field, TextArea } from '../components'
 import { readSchedules, viewerTimezone } from '../lib/schedules'
 import type { Editing } from '.'
@@ -83,6 +83,8 @@ export function ScheduleEditor({
   const [untouched, setUntouched] = useState(draft)
   // Of this opening: pressed twice, or again after a lost answer, it makes one schedule.
   const [createId] = useState(newId)
+  /** What was first sent to make it: only what differs from it was typed since. */
+  const tried = useRef<Draft>(undefined)
   const [saving, setSaving] = useState(false)
   const [discarding, setDiscarding] = useState(false)
   const [problem, setProblem] = useState<string>()
@@ -135,15 +137,28 @@ export function ScheduleEditor({
     const request = updateRequest(next, since)
     if (request) await host.iii.call('cron::schedules::update', request)
   }
+  /** Shows the schedule as it is `now`, with what was typed here, and says so. */
+  const settle = (now: Before, mine: Draft): string => {
+    setBefore(now)
+    setDraft(mine)
+    setUntouched(now.draft)
+    return 'It was changed somewhere else meanwhile. This is how it is now, with what you changed. Save again to keep that.'
+  }
   /** Saves the draft, or answers what has to be decided first. */
   const send = async (next: Draft): Promise<string | undefined> => {
     if (!before) {
+      const first = tried.current ?? next
+      tried.current = first
       try {
         await host.iii.call('cron::schedules::create', createRequest(next, createId))
       } catch (error) {
-        // A save whose answer was lost made it, and the draft has changed since.
         if (errorCode(error) !== 'ALREADY_EXISTS') throw error
-        await update(next, await readBefore(host, createId))
+        // A save whose answer was lost made it. Only what was typed since is
+        // new: the rest may have been changed by somebody else.
+        const now = await readBefore(host, createId)
+        const mine = rebased(next, first, now.draft)
+        if (updateRequest(first, now) && updateRequest(mine, now)) return settle(now, mine)
+        await update(mine, now)
       }
       return undefined
     }
@@ -155,10 +170,7 @@ export function ScheduleEditor({
       const mine = rebased(next, before.draft, now.draft)
       // Changed by this very draft, when only the answer was lost.
       if (!updateRequest(mine, now)) return undefined
-      setBefore(now)
-      setDraft(mine)
-      setUntouched(now.draft)
-      return 'It was changed somewhere else meanwhile. This is how it is now, with what you changed. Save again to keep that.'
+      return settle(now, mine)
     }
     return undefined
   }

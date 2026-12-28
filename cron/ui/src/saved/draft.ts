@@ -197,6 +197,12 @@ function agentFor(draft: Draft, before: Json = {}): Json {
 const FOR_ONCE = { missed: 'run_once', overlap: 'queue' }
 const FOR_MANY = { missed: 'skip', overlap: 'skip' }
 
+/** `0 0 9 30 12 * 2026`: one time, written as an expression. */
+const ONE_TIME = /^\d+ \d+ \d+ \d+ (\d+|[a-z]{3}) [*?] \d{4}$/i
+const isOnce = (draft: Draft): boolean =>
+  draft.mode === 'once' ||
+  (draft.mode === 'expression' && ONE_TIME.test(draft.expression.trim().split(/\s+/).join(' ')))
+
 /** The payload of `cron::schedules::create`. */
 export function createRequest(draft: Draft, id: string): Json {
   return {
@@ -205,7 +211,7 @@ export function createRequest(draft: Draft, id: string): Json {
     ...timesFor(draft),
     enabled: draft.enabled,
     target: { agent: agentFor(draft) },
-    ...(draft.mode === 'once' ? FOR_ONCE : {}),
+    ...(isOnce(draft) ? FOR_ONCE : {}),
   }
 }
 
@@ -229,8 +235,9 @@ export function updateRequest(draft: Draft, { schedule, revision, agent, draft: 
   // Against what is saved, which the fields may say in other words.
   if (touched && (times.expression !== schedule.expression || times.timezone !== schedule.timezone)) {
     Object.assign(changed, times)
-    if (draft.mode !== before.mode && (draft.mode === 'once' || before.mode === 'once'))
-      Object.assign(changed, draft.mode === 'once' ? FOR_ONCE : FOR_MANY)
+    // What it has fits as long as it stays the one or the other, however it is written.
+    const once = isOnce(draft)
+    if (once !== (schedule.cadence.kind === 'once')) Object.assign(changed, once ? FOR_ONCE : FOR_MANY)
   }
   // A chosen chat keeps its own model.
   if (agent && (draft.chat !== before.chat || (!draft.chat && draft.runsAs !== before.runsAs))) {
