@@ -14,6 +14,7 @@ use super::stop::{StopRequest, handle_at as stop};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
+use crate::types::turn::TurnStatus;
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct StopAndHoldRequest {
@@ -36,8 +37,8 @@ pub struct StopAndHoldResponse {
 }
 
 /// Safe to repeat. Holds only what was sent with `options.hold_on_restart`,
-/// the client's word that it shows held messages. When the turn cannot be stopped it
-/// goes on, and what was held stays held until the person resumes it.
+/// the client's word that it shows held messages. A call that fails may have stopped the
+/// turn all the same, and what was held stays held until the person resumes it.
 pub async fn handle(
     deps: &Deps,
     req: StopAndHoldRequest,
@@ -50,16 +51,35 @@ pub async fn handle(
     // ends. The person wants it to stop, whatever becomes of the queue.
     // Noted first, for a send that is about to release what is held.
     deps.cancels.note_stop(&req.session_id, asked_at);
-    let held = crate::held_queue::hold_session(deps, &req.session_id, asked_at).await;
-    if let Err(error) = &held {
-        tracing::warn!(session_id = %req.session_id, %error, "could not hold the queue of a stopped session");
-    }
+    let hold = async || {
+        let held = crate::held_queue::hold_session(deps, &req.session_id, asked_at).await;
+        if let Err(error) = &held {
+            tracing::warn!(session_id = %req.session_id, %error, "could not hold the queue of a stopped session");
+        }
+        held.is_ok()
+    };
+    // Another harness's agent hears of the stop first, however long the queue takes: the
+    // stop itself holds that one before its turn can end.
+    let runs_elsewhere = matches!(
+        super::ext_turn::get_record(deps, &req.session_id).await,
+        Ok(Some(record)) if record.status == TurnStatus::Running
+    );
+    let held_first = if runs_elsewhere {
+        None
+    } else {
+        Some(hold().await)
+    };
     let request = StopRequest {
         session_id: req.session_id.clone(),
         turn_id: None,
         quiet_deadlines: true,
     };
     let stopped = Box::pin(stop(deps, request, asked_at)).await?;
+    // Again for one whose turn was over by then.
+    let held = match held_first {
+        Some(held) => held,
+        None => hold().await,
+    };
     // In a chat another harness runs, the stop itself holds the rest.
     let rest_held = match super::ext_turn::get_record(deps, &req.session_id).await {
         Ok(record) => record.is_none_or(|record| record.unheld_since.is_none()),
@@ -67,7 +87,7 @@ pub async fn handle(
     };
     Ok(StopAndHoldResponse {
         stopping: stopped.stopping,
-        held: held.is_ok() && rest_held,
+        held: held && rest_held,
     })
 }
 

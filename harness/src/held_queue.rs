@@ -341,10 +341,19 @@ pub(crate) fn deliver_first<'a>(
                 return Err(error);
             }
         };
+        // As in [`answer`]: a Resume can be releasing the first of them just now.
+        let rows = match list_queued(&deps.iii, session_id, timeout).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                hold_again(deps, released).await;
+                return Err(error);
+            }
+        };
+        let rows: Vec<_> = rows.into_iter().filter(|row| !row.held).collect();
         let written = match last.filter(|last| !goes_on(last)) {
-            Some(last) => write_promised(deps, &last, at, &released).await.1,
+            Some(last) => write_promised(deps, &last, at, &rows).await.1,
             // The turn that goes on reads them, and a chat without one has none to promise.
-            None => write(deps, session_id, &released).await,
+            None => write(deps, session_id, &rows).await,
         };
         if written.is_err() {
             hold_again(deps, released).await;
@@ -593,7 +602,7 @@ async fn resume_iii(deps: &Deps, session_id: &str, asked_at: i64) -> Result<usiz
         let at = deps.cancels.later_than(asked_at, turn.stopped_at);
         released = release(deps, session_id, at).await?;
         if held_by_a_stop(deps, session_id, asked_at, &released).await? {
-            return Ok(released.len());
+            return Ok(0);
         }
         if matches!(last_turn(deps, session_id).await, Ok(turn) if goes_on(&turn)) {
             return Ok(released.len());
@@ -633,13 +642,17 @@ async fn answer(
     let last = last_turn(deps, session_id).await?;
     let at = deps.cancels.later_than(asked_at, last.stopped_at);
     released.extend(release(deps, session_id, at).await?);
-    if held_by_a_stop(deps, session_id, asked_at, released).await?
-        || released.is_empty()
-        || goes_on(&last)
-    {
+    if held_by_a_stop(deps, session_id, asked_at, released).await? {
+        return Ok(0);
+    }
+    if released.is_empty() || goes_on(&last) {
         return Ok(released.len());
     }
-    let (promise, written) = write_promised(deps, &last, at, released).await;
+    // All that waits, in the order of the queue: another Resume can be releasing the
+    // first of them just now, and these must not go before it.
+    let mut rows = list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    rows.retain(|row| !row.held);
+    let (promise, written) = write_promised(deps, &last, at, &rows).await;
     let Some(promise) = promise else {
         let taken = written?;
         hold_again(deps, released.clone()).await;
@@ -664,6 +677,26 @@ async fn answer(
     )
     .await?;
     Ok(released.len())
+}
+
+/// Those of `rows` the chat does not have yet. A row can outlive its message's way into
+/// the chat ([`drop_delivered`]), and then that message has its turn. Unreadable counts
+/// as not there.
+pub(crate) fn not_in_chat<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    rows: Vec<QueuedMessage>,
+) -> BoxFuture<'a, Vec<QueuedMessage>> {
+    Box::pin(async move {
+        let session = deps.session().await;
+        let mut fresh = Vec::new();
+        for row in rows {
+            if !matches!(session.entry(session_id, &row.entry_id).await, Ok(Some(_))) {
+                fresh.push(row);
+            }
+        }
+        fresh
+    })
 }
 
 /// Whether the transcript has any of `rows`. Unreadable counts as yes, since

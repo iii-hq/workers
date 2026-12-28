@@ -464,9 +464,10 @@ are held when they arrive (for ten minutes). A message that had already reached
 the harness needs no naming when it was sent to a running turn: a Stop from
 another tab or device holds it too. It answers `{ stopping, held }`; `held` is
 false when not all of the queue could be held. What was held still waits then,
-and the rest may stand in the transcript without an answer, so read both. When the
-call fails the turn goes on, and what it had held by then stays held until
-`harness::resume_queued` or the person's next message. A plain `harness::stop`
+and the rest may stand in the transcript without an answer, so read both. A call that
+fails can have done part of it: the turn may be stopping, and what it had held by then
+stays held until `harness::resume_queued` or the person's next message. So read
+`harness::status` and the transcript then. A plain `harness::stop`
 is unchanged in iii's own chats; in a chat [another harness runs](#harnesses) it
 holds all that waits, with or without the option, except what that harness's own
 worker queued. Send the option only from a client that shows held messages and
