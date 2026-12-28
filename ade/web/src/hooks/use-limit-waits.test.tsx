@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useMemo } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -8,6 +8,8 @@ import {
 } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
 import type { LimitWait } from '@/lib/limit-waits'
+import type { Conversation } from '@/types/chat'
+import { useConversationsWithLimitWaits } from './use-conversations-with-limit-waits'
 import {
   resetLimitWaitsForTests,
   useLimitWait,
@@ -180,6 +182,64 @@ describe('useLimitWaits', () => {
     )
     expect([...(maps.at(-1)?.keys() ?? [])]).toEqual(['b'])
     expect(maps.at(-1)?.get('b')).toBe(listed?.get('b'))
+  })
+})
+
+describe('useConversationsWithLimitWaits', () => {
+  const chat = (id: string, status: Conversation['status']): Conversation => ({
+    id,
+    title: id,
+    model: null,
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1,
+    status,
+    statusFailure: status === 'error' ? { code: 'llm.usage_limit' } : undefined,
+  })
+  const drawnAs: string[] = []
+  function Row({ of }: { of: Conversation }) {
+    const waits = useLimitWaits()
+    const all = useMemo(() => [of], [of])
+    const [row] = useConversationsWithLimitWaits(all, waits, true)
+    drawnAs.push(row.carriesOn ? 'waiting' : (row.status ?? ''))
+    return null
+  }
+  const draw = (of: Conversation) =>
+    act(async () => root.render(<Row of={of} />))
+  beforeEach(() => {
+    drawnAs.length = 0
+  })
+
+  it.each([
+    ['off', [{ ...raw('off', 1), state: 'off', due_at_ms: null }]],
+    ['no-record', []],
+  ])(
+    'a reload shows a limited chat as such once the list is read: %s',
+    async (id, waits) => {
+      let arrive = (_: unknown) => {}
+      answer = () =>
+        new Promise((resolve) => {
+          arrive = resolve
+        })
+      await draw(chat(id, 'error'))
+      expect(drawnAs.at(-1)).toBe('waiting')
+      await act(async () => arrive({ waits }))
+      expect(drawnAs.at(-1)).toBe('error')
+    },
+  )
+
+  it('a try that meets the limit again shows no failure before the harness says so', async () => {
+    const wait = raw('again', 1)
+    const trying = { ...wait, trying: 'harness' }
+    answer = async () => ({ waits: [wait] })
+    await draw(chat('again', 'error'))
+    await act(async () => event({ session_id: 'again', wait: trying }))
+    await draw(chat('again', 'working'))
+    drawnAs.length = 0
+    await draw(chat('again', 'error'))
+    expect(drawnAs.at(-1)).toBe('waiting')
+    await act(async () => event({ session_id: 'again', wait: raw('again', 9) }))
+    expect(drawnAs.at(-1)).toBe('waiting')
   })
 })
 

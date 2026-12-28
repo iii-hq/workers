@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react'
-import type { CarriesOn } from '@/hooks/use-limit-waits'
+import { type CarriesOn, useLimitsSaid } from '@/hooks/use-limit-waits'
 import { joinedCopies } from '@/lib/joined-copies'
 import { limitGap } from '@/lib/limit-gap'
 import { isLimited } from '@/lib/status-failure'
@@ -42,13 +42,14 @@ export function useConversationsWithLimitWaits(
   waits: ReadonlyMap<string, CarriesOn>,
   carryOn: boolean,
 ): Conversation[] {
+  const said = useLimitsSaid()
   // Before the paint: "Limited" would show for a frame.
   useLayoutEffect(() => {
     limitGap.observe(
-      conversations.filter(isLimited).map((c) => c.id),
-      waits,
+      conversations.map((c) => ({ id: c.id, limited: isLimited(c) })),
+      said,
     )
-  }, [conversations, waits])
+  }, [conversations, said])
   const gap = useSyncExternalStore(
     limitGap.subscribe,
     limitGap.getSnapshot,

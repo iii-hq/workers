@@ -7,6 +7,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+import type { LimitsSaid } from '@/lib/limit-gap'
 import { nextWordsChange } from '@/lib/limit-wait-words'
 import {
   LIMITS_CHANGED_FUNCTION_ID,
@@ -19,6 +20,9 @@ const WATCH_FN = 'ade::limits-watch'
 let waits: ReadonlyMap<string, LimitWait> = new Map()
 /** See {@link useLimitWaits}. */
 let carryingOn: ReadonlyMap<string, CarriesOn> = new Map()
+const NOTHING_SAID: LimitsSaid = { chats: new Set(), listed: false }
+/** See {@link useLimitsSaid}. */
+let said = NOTHING_SAID
 let active = false
 let off: (() => void)[] = []
 /** The chats an event told of since the list that is on its way was asked for. */
@@ -49,9 +53,27 @@ function thoseThatCarryOn(
   return same && next.size === before.size ? before : next
 }
 
-function set(next: ReadonlyMap<string, LimitWait>): void {
+/** `before` itself, when nothing in it changed. While a turn tries the limit
+ *  again, the record is from before that try. */
+function saidBy(
+  all: ReadonlyMap<string, LimitWait>,
+  listed: boolean,
+  before: LimitsSaid,
+): LimitsSaid {
+  const chats = new Set<string>()
+  for (const { sessionId, trying } of all.values())
+    if (!trying) chats.add(sessionId)
+  const same =
+    listed === before.listed &&
+    chats.size === before.chats.size &&
+    [...chats].every((id) => before.chats.has(id))
+  return same ? before : { chats, listed }
+}
+
+function set(next: ReadonlyMap<string, LimitWait>, listed = said.listed): void {
   waits = next
   carryingOn = thoseThatCarryOn(next, carryingOn)
+  said = saidBy(next, listed, said)
   for (const listener of listeners) listener()
 }
 
@@ -74,7 +96,7 @@ async function list(client: IiiClient, pause = AGAIN_MS): Promise<void> {
       if (wait) next.set(id, wait)
       else next.delete(id)
     }
-    set(next)
+    set(next, true)
   } catch {
     // Keep the last answer, and ask again: nothing else would before the next
     // connection.
@@ -133,7 +155,7 @@ function stop(): void {
   clearTimeout(again)
   for (const dispose of off) dispose()
   off = []
-  set(new Map())
+  set(new Map(), false)
 }
 
 function subscribe(listener: () => void): () => void {
@@ -162,6 +184,13 @@ const getCarryingOn = () => carryingOn
 export function useLimitWaits(enabled = true): ReadonlyMap<string, CarriesOn> {
   useStore(enabled)
   return useSyncExternalStore(subscribe, getCarryingOn, getCarryingOn)
+}
+
+const getSaid = () => said
+
+/** What the harness has said of the chats at a limit, beside {@link useLimitWaits}. */
+export function useLimitsSaid(): LimitsSaid {
+  return useSyncExternalStore(subscribe, getSaid, getSaid)
 }
 
 /** The chat's record, null when it stands at no limit. A change of another chat's draws nothing here. */
@@ -201,11 +230,11 @@ export function useWordsNow(wait: LimitWait | null): number {
 
 /** Tests and stories. */
 export function seedLimitWaitsForTests(seed: readonly LimitWait[]): void {
-  set(new Map(seed.map((wait) => [wait.sessionId, wait])))
+  set(new Map(seed.map((wait) => [wait.sessionId, wait])), true)
 }
 
 /** Tests: stop observing and forget everything. */
 export function resetLimitWaitsForTests(): void {
   stop()
-  set(new Map())
+  set(new Map(), false)
 }

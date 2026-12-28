@@ -305,6 +305,7 @@ it('shows a chat at its limit as waiting before its time is known', async () => 
     await act(async () => seedLimitWaitsForTests([]))
     expect(at('b')?.carriesOn).toBeUndefined()
     // Without a record the failure stands after a moment.
+    await render([chat('a'), chat('c')], 'a')
     await render([chat('a'), limited('c')], 'a')
     expect(at('c')?.carriesOn).toEqual({})
     await act(async () => void (await vi.advanceTimersByTimeAsync(5_000)))
