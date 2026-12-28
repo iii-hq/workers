@@ -16,6 +16,7 @@ import { PageHeader, PageShell } from '@/components/ui/PageChrome'
 import { usePanelContext } from '@/lib/panel-context'
 import { useExtPages } from '@/lib/ui-slots'
 import type {
+  JsonValue,
   PageCommandsApi,
   PanelContextEvent,
   PanelSide,
@@ -64,6 +65,7 @@ interface ExtPageProps {
   panelContext?: PanelContextEvent
   /** This `paneId` never comes back: the page stores nothing under it. */
   transient?: boolean
+  reportShown?: (context: JsonValue) => void
 }
 
 export function ExtPage({
@@ -79,6 +81,7 @@ export function ExtPage({
   commands,
   panelContext: ownContext,
   transient,
+  reportShown,
 }: ExtPageProps) {
   const sharedContext = usePanelContext(pageId)
   const pages = useExtPages()
@@ -117,6 +120,7 @@ export function ExtPage({
         setDirty={setDirty}
         commands={commands}
         transient={transient}
+        reportShown={reportShown}
       />
     </div>
   )

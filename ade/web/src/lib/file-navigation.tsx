@@ -200,6 +200,8 @@ export function ChatFileNavigation({
           title: 'Confirm the folder for this reference',
           description: `This message has no recorded working folder. Open ${path} using the conversation's current folder? The file is the current disk version, not a historical snapshot.`,
           confirmLabel: 'Open file',
+          // The window takes the focus; the closing question must not take it back.
+          returnFocus: opensInWindow() ? 'cancel' : 'always',
         })
         if (
           !accepted ||

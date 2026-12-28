@@ -5,6 +5,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { MOBILE_LAYOUT_QUERY } from '@/hooks/use-media-query'
+import {
+  onComposerFocusRequest,
+  requestComposerFocus,
+} from '@/lib/composer-insert'
 import { saveFileLinkTarget } from '@/lib/file-link-target'
 import { ChatFileNavigation, openChatFile } from '@/lib/file-navigation'
 import { closeFileWindow } from '@/lib/file-window'
@@ -26,6 +30,7 @@ function IdePage({
   panelContext,
   setDirty,
   transient,
+  reportShown,
 }: PageRenderProps) {
   const file = panelContext?.context as { path: string; line?: number } | null
   return (
@@ -33,6 +38,20 @@ function IdePage({
       <output>{file ? `${file.path}:${file.line ?? ''}` : 'nothing'}</output>
       <button type="button" data-edit="" onClick={() => setDirty?.('a.ts')}>
         Edit
+      </button>
+      <button
+        type="button"
+        data-other=""
+        onClick={() => reportShown?.({ type: 'file', path: '/repo/other.ts' })}
+      >
+        Other file
+      </button>
+      <button
+        type="button"
+        data-linked=""
+        onClick={() => reportShown?.({ type: 'file', path: '/repo/src/a.ts' })}
+      >
+        Linked file
       </button>
     </div>
   )
@@ -172,6 +191,36 @@ describe('a file link in a chat', () => {
     expect(page()?.dataset.ide).not.toBe(first)
   })
 
+  it('keeps the focus after the question about the folder', async () => {
+    saveFileLinkTarget('window')
+    // A message without a recorded folder: a relative link asks first.
+    await act(async () =>
+      root.render(
+        <TooltipProvider>
+          <ChatFileNavigation
+            chatId="old"
+            workingDir="/repo"
+            enabled
+            messages={[]}
+          >
+            <Markdown>{'[one](src/a.ts)'}</Markdown>
+          </ChatFileNavigation>
+          <FileWindowHost />
+        </TooltipProvider>,
+      ),
+    )
+    await click(link('one'))
+    const refocused = vi.spyOn(link('one'), 'focus')
+    await click(button(question(), 'Open file'))
+    expect(inWindow()).toBe('/repo/src/a.ts:')
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(question()).toBeNull()
+    expect(refocused).not.toHaveBeenCalled()
+    expect(fileWindow()?.contains(document.activeElement)).toBe(true)
+  })
+
   it('keeps the panel on a phone', async () => {
     phone = true
     saveFileLinkTarget('window')
@@ -208,6 +257,28 @@ describe('the window over the chat', () => {
     expect(openedBeside).toHaveBeenCalledTimes(1)
   })
 
+  it('moves the file on screen, and is named after it', async () => {
+    const press = (mark: string) =>
+      click(fileWindow()?.querySelector<HTMLElement>(`[${mark}]`))
+    const name = () => fileWindow()?.querySelector('h2')?.textContent
+    expect(name()).toBe('/repo/src/a.ts')
+    await press('data-other')
+    expect(name()).toBe('/repo/other.ts')
+    // Back on the linked file, its line counts again.
+    await press('data-linked')
+    expect(name()).toBe('/repo/src/a.ts')
+    await press('data-other')
+    await click(button(fileWindow(), 'Open in panel'))
+    expect(beside()).toBe('/repo/other.ts:')
+  })
+
+  it('forgets what was on screen when another link comes', async () => {
+    await click(fileWindow()?.querySelector<HTMLElement>('[data-other]'))
+    await click(link('two'))
+    await click(button(fileWindow(), 'Open in panel'))
+    expect(beside()).toBe('/repo/src/b.ts:')
+  })
+
   it('shows the file of a second link in the same page', async () => {
     const page = fileWindow()?.querySelector('[data-ide]')
     await click(link('two'))
@@ -219,6 +290,59 @@ describe('the window over the chat', () => {
     await pressEscape()
     expect(fileWindow()).toBeNull()
     await vi.waitFor(() => expect(document.activeElement).toBe(link('one')))
+  })
+
+  it('ignores the second click of a double click, then closes on one outside', async () => {
+    const pressOutside = () =>
+      act(async () => {
+        document
+          .querySelector<HTMLElement>('[data-slot="dialog-overlay"]')
+          ?.click()
+      })
+    await pressOutside()
+    expect(fileWindow()).not.toBeNull()
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 600))
+    })
+    await pressOutside()
+    expect(fileWindow()).toBeNull()
+  })
+
+  describe('when its page adds to the composer behind it', () => {
+    let composer: HTMLTextAreaElement
+    let offComposer: () => void
+    beforeEach(() => {
+      composer = document.createElement('textarea')
+      container.append(composer)
+      offComposer = onComposerFocusRequest(() => composer.focus())
+    })
+    afterEach(() => {
+      offComposer()
+      composer.remove()
+    })
+    const addToChat = () =>
+      act(async () => {
+        requestComposerFocus()
+        // The window answers in the next frame.
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      })
+
+    it('gives way to it', async () => {
+      await addToChat()
+      expect(fileWindow()).toBeNull()
+      expect(document.activeElement).toBe(composer)
+    })
+
+    it('asks first with unsaved work, and keeps the focus if it stays', async () => {
+      await edit()
+      await addToChat()
+      expect(question()).not.toBeNull()
+      expect(document.activeElement).not.toBe(composer)
+      await click(button(question(), 'Keep working'))
+      await vi.waitFor(() =>
+        expect(fileWindow()?.contains(document.activeElement)).toBe(true),
+      )
+    })
   })
 
   it('asks before unsaved work is lost', async () => {

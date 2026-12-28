@@ -6,7 +6,11 @@
  */
 
 import { useSyncExternalStore } from 'react'
-import type { PanelContextEvent, PanelOpenRequest } from '@/types/injectable-ui'
+import type {
+  JsonValue,
+  PanelContextEvent,
+  PanelOpenRequest,
+} from '@/types/injectable-ui'
 
 /** The chat a file link was clicked in. */
 export interface FileLinkOrigin {
@@ -20,6 +24,8 @@ export interface FileWindow extends FileLinkOrigin {
   /** Stands in for a pane's id; every window gets a new one. */
   paneId: string
   file: PanelContextEvent
+  /** What the page last said it shows; null = it hasn't since the link. */
+  shows: JsonValue | null
   /** The chat is no longer on screen: the window should close. */
   chatLeft: boolean
 }
@@ -44,8 +50,14 @@ export function openFileWindow(
     opener: current?.opener ?? origin.opener,
     paneId: current?.paneId ?? `window:${crypto.randomUUID()}`,
     file: { id: nextEventId++, pageId, context: context ?? null },
+    shows: null,
     chatLeft: false,
   })
+}
+
+/** The page in the window says what it shows now. */
+export function reportFileWindow(shows: JsonValue): void {
+  if (current !== null) set({ ...current, shows })
 }
 
 export function closeFileWindow(): void {

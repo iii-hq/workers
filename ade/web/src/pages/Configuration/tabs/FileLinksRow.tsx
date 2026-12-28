@@ -25,7 +25,7 @@ export function FileLinksRow() {
     <SettingsRow
       id={GENERAL_ANCHOR.fileLinks}
       label="Open file links in"
-      description="Where a click on a file in a chat opens it. The window leaves the panel as it is. A phone always uses the panel."
+      description="Where a file link in a message or in the message box opens."
       control={
         <Select<FileLinkTarget>
           items={OPTIONS}

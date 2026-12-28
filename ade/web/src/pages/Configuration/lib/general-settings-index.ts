@@ -131,7 +131,7 @@ const BASE_FIELDS: SettingsSearchField[] = [
     key: 'file-links',
     label: 'Open file links in',
     trail: ['Chat'],
-    description: 'A panel beside the chat, or a window over it.',
+    description: 'Where a file link in a message or in the message box opens.',
     keywords: ['file', 'link', 'panel', 'window', 'dialog', 'IDE', 'click'],
     anchor: A.fileLinks,
   },

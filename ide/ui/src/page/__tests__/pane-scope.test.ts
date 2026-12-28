@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { paneScopeToken, paneStateKey } from '../pane-scope'
+import { paneScopeToken, paneStateKey, paneStoreKey } from '../pane-scope'
 
 describe('pane-scope', () => {
   it('keys state by the pane when the console names one', () => {
@@ -11,6 +11,12 @@ describe('pane-scope', () => {
     expect(paneStateKey('tab-1', undefined)).toBe('tab-1')
     expect(paneStateKey('tab-1', '')).toBe('tab-1')
     expect(paneStateKey('', '')).toBe('')
+  })
+
+  it('saves under the pane, and nowhere for a transient page', () => {
+    expect(paneStoreKey('pane-abc', undefined)).toBe('pane-abc')
+    expect(paneStoreKey('pane-abc', false)).toBe('pane-abc')
+    expect(paneStoreKey('window:abc', true)).toBe('')
   })
 
   it('turns a key into one function-id segment', () => {
