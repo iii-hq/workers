@@ -251,11 +251,34 @@ impl Link {
         }
     }
 
-    /// Wait a moment for a connection that is being made.
+    /// Wait a moment for a connection that is being made, or has to be: a
+    /// proxy ends each one after a while.
     async fn settled(&self, at_most: Duration) {
+        let works = || self.client().is_some_and(|client| is_connected(&client));
         let mut state = self.state.subscribe();
-        let settled = state.wait_for(|state| *state != State::Connecting);
+        if *state.borrow() == State::Ready && !works() {
+            self.doubt.notify_one();
+        }
+        let settled = state.wait_for(|state| match state {
+            State::Connecting => false,
+            State::Ready => works(),
+            State::Down(_) => true,
+        });
         let _ = tokio::time::timeout(at_most, settled).await;
+    }
+
+    /// Returns when `client` is not the connection any more, with what a call
+    /// that was under way on it gets.
+    async fn lost(&self, client: &Arc<IIIClient>) -> Error {
+        let mut state = self.state.subscribe();
+        let lost = state.wait_for(|state| {
+            let same = self.client().is_some_and(|now| Arc::ptr_eq(&now, client));
+            *state != State::Ready || !same
+        });
+        match lost.await.as_deref() {
+            Ok(State::Down(why)) if why.code.is_some() => self.down(why),
+            _ => Error::NotConnected,
+        }
     }
 
     fn server(&self) -> Option<Hello> {
@@ -337,7 +360,7 @@ impl Link {
         // The SDK queues what is sent while it is disconnected and sends it
         // later, after the caller was told that it failed.
         self.client()
-            .filter(|client| client.get_connection_state() == IIIConnectionState::Connected)
+            .filter(|client| is_connected(client))
             .ok_or_else(|| self.unavailable(&format!("lost the connection to {}", self.host())))
     }
 
@@ -439,19 +462,26 @@ impl Link {
 
     async fn send(
         &self,
-        client: &IIIClient,
+        client: &Arc<IIIClient>,
         function_id: &str,
         payload: Value,
     ) -> Result<Value, Error> {
-        client
-            .call(CallRequest {
-                function_id: function_id.to_string(),
-                payload,
-                action: None,
-                timeout_ms: Some(CALL_TIMEOUT_MS),
-            })
-            .await
+        let answer = client.call(CallRequest {
+            function_id: function_id.to_string(),
+            payload,
+            action: None,
+            timeout_ms: Some(CALL_TIMEOUT_MS),
+        });
+        tokio::select! {
+            biased;
+            answer = answer => answer,
+            lost = self.lost(client) => Err(lost),
+        }
     }
+}
+
+fn is_connected(client: &IIIClient) -> bool {
+    client.get_connection_state() == IIIConnectionState::Connected
 }
 
 fn has_code(error: &Error, wanted: &str) -> bool {
@@ -506,7 +536,7 @@ impl Session {
                 () = tokio::time::sleep(WATCH_EVERY) => false,
                 () = link.doubt.notified() => true,
             };
-            if self.client.get_connection_state() != IIIConnectionState::Connected {
+            if !is_connected(&self.client) {
                 return None;
             }
             if doubted || heard.elapsed() >= HELLO_EVERY {

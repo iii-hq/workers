@@ -396,11 +396,13 @@ of it, behind TLS; its whole configuration for this is
 ```yaml
 rbac:
   auth_function_id: identity::authenticate
+  session_max_age_ms: 3600000   # ask again who is there every hour
 ```
 
 A member's machine then reaches two functions, `kanban::team::hello` and
-`kanban::team::call`, which run the board functions for it and nothing else. Its
-token is checked when it connects and its membership on every call, so
+`kanban::team::call`, which run the board functions for it and nothing else.
+Nobody can observe them, so no member reads what another sends. Its token is
+checked when it connects and its membership on every call, so
 `kanban::member::remove who=ana` works at once.
 
 Every kanban starts numbering at `KAN-1`, and a key has to say which board it is

@@ -1081,6 +1081,57 @@ async fn both_boards_are_open_and_a_call_goes_where_its_ticket_is() {
     server.stop().await;
 }
 
+/// As an rbac-proxy ends every session now and then (`session_max_age_ms`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_ends_is_made_again_at_once() {
+    let Some(engine) = engine() else { return };
+    let _slot = ENGINE_SLOT.lock().await;
+    let proxy = Proxy::start(&engine).await;
+    let server = Machine::server(&engine, &proxy.url()).await;
+    let ana = Machine::member(&engine, "ana", &server).await;
+    let ends = || {
+        proxy.cut();
+        proxy.restore();
+    };
+    ana.call(
+        "kanban::ticket::create",
+        json!({ "title": "Ours", "board": "team" }),
+    )
+    .await;
+
+    // Whoever calls right after that waits for the new connection.
+    for _ in 0..3 {
+        ends();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(ana.ticket("TEAM-1").await["title"], "Ours");
+    }
+
+    // A write that was under way may have been saved, and that is said at once.
+    let slow = server.ctx.store.exclusive().await;
+    let asked = Instant::now();
+    let (error, ()) = tokio::join!(
+        ana.refused(
+            "kanban::ticket::update",
+            json!({ "id": "TEAM-1", "title": "Saved" }),
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            ends();
+        }
+    );
+    assert_eq!(code(&error), UNAVAILABLE);
+    assert!(error.to_string().contains("may have been saved"), "{error}");
+    assert!(asked.elapsed() < Duration::from_secs(5));
+    drop(slow);
+    ana.until("it was", async || {
+        ana.ticket("TEAM-1").await["title"] == "Saved"
+    })
+    .await;
+
+    ana.stop().await;
+    server.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_whose_kanban_restarts_is_found_again() {
     let Some(engine) = engine() else { return };
@@ -1914,6 +1965,16 @@ async fn through_rbac_proxy_a_token_opens_the_door_and_nothing_else() {
     let door = json!({ "function_id": "kanban::board::get", "payload": {} });
     let refused = call_on(&direct, team::CALL_FN, door).await.unwrap_err();
     assert_eq!(code(&refused), HELLO_FIRST, "each connection for itself");
+
+    // Who may call a function may observe it, and an observer of these would
+    // read the token of everybody who says hello, and all that they do.
+    direct.register_function("watch", RegisterFunction::new(Ok::<Value, Error>));
+    for function_id in [team::HELLO_FN, team::CALL_FN] {
+        let watching = direct.observe(Source::function(function_id), "watch");
+        let answer = tokio::time::timeout(Duration::from_secs(10), watching.ready()).await;
+        let refused = answer.unwrap().expect_err(function_id);
+        assert_eq!(code(&refused), "NOT_OBSERVABLE", "{function_id}");
+    }
 
     // What it registers takes the place of nothing on the server, and it
     // cannot wait there for a worker that is not up yet either.

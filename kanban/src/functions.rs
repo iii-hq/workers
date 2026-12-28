@@ -119,6 +119,16 @@ pub const FUNCTION_IDS: [&str; 64] = [
     "kanban::backup::restore",
 ];
 
+/// What carries a token or an invite, and all that the team reads and writes.
+/// Who may call a function through rbac-proxy may observe it too, so every
+/// member would read what the others send here.
+const UNOBSERVABLE: [&str; 4] = [
+    team::HELLO_FN,
+    team::CALL_FN,
+    "kanban::team::join",
+    "kanban::member::invite",
+];
+
 /// What only the person of this machine does. The permission files are advice
 /// to a gate, and a chat with full access has none, so an agent's turn is
 /// refused here ([`crate::session_links::by_agent`]).
@@ -2300,7 +2310,8 @@ fn register_here<I, O, F, Fut>(
             }
         }
     })
-    .description(description);
+    .description(description)
+    .observable(!UNOBSERVABLE.contains(&id));
     if let Some(metadata) = metadata {
         function = function.metadata(metadata);
     }
