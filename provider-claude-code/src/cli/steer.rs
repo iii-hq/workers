@@ -153,7 +153,20 @@ impl Worker {
         message: &Value,
         free: fn(&str) -> bool,
     ) {
-        let text = pane::typed_text(&self.prompt_for(id, message).await);
+        // One with files is not on its way before they are saved: until then
+        // a Stop drops it, as one that waits for a question (`behind.rs`).
+        let files = crate::cli::attachments::attaches(message);
+        let before = self.with(id, |s| s.stopped_ms).unwrap_or(0);
+        let given_up = || {
+            let on_its_way = |s: &mut Sess| s.steers.iter().any(|p| p.entry_id == entry_id);
+            self.with(id, on_its_way) != Some(true) || files && self.stopped_since(id, before)
+        };
+        let said = crate::cli::turns::unless(given_up, self.prompt_for(id, message)).await;
+        let Some(said) = said else {
+            self.drop_stopped(id, entry_id).await;
+            return;
+        };
+        let text = pane::typed_text(&said);
         let ready = self.with(id, |s| {
             match s.steers.iter_mut().find(|p| p.entry_id == entry_id) {
                 Some(p) => {
@@ -208,6 +221,21 @@ impl Worker {
         self.notice(id, LOST).await;
         if end {
             self.end_turn(id, "completed", json!({}), false).await;
+        }
+    }
+
+    /// Drops the message `entry_id`, whose files were still coming when its
+    /// turn was stopped, and says so. One given up before is said already.
+    async fn drop_stopped(self: &Arc<Self>, id: &str, entry_id: &str) {
+        let dropped = self.with(id, |s| {
+            let before = s.steers.len();
+            s.steers.retain(|p| p.entry_id != entry_id);
+            s.steers.len() < before
+        });
+        if dropped == Some(true) {
+            tracing::info!(session = %id, entry = %entry_id, "stopped before the files of a message sent into the turn were saved");
+            self.save_state();
+            self.notice(id, crate::cli::behind::STOPPED).await;
         }
     }
 
