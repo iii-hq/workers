@@ -1711,7 +1711,7 @@ async fn launch(
             // Nobody but the wait for a limit heard of this turn yet.
             match swap_record(deps, Some(&record), previous.as_ref()).await {
                 Ok(_) => Box::pin(crate::limit_wait::never_started(deps, session_id)).await,
-                // Its end tells the wait.
+                // Its end tells the wait, or that it never was there.
                 Err(_) => end_unstarted_later(deps, target, session_id, &turn_id),
             }
             return Err(error);
@@ -1829,6 +1829,12 @@ fn end_unstarted_later(deps: &Deps, target: &ForeignTarget, session_id: &str, tu
                 }
             }
         }
+        // It was never stored, or taken back: nothing tries a usage limit by it.
+        let _guard = deps.locks.guard(&session_id).await;
+        let last = get_record(&deps, &session_id).await;
+        if last.is_ok_and(|last| last.is_none_or(|last| last.status != TurnStatus::Running)) {
+            Box::pin(crate::limit_wait::never_started(&deps, &session_id)).await;
+        }
     });
 }
 
@@ -1849,9 +1855,15 @@ async fn end_unstarted(
         }
         // An earlier look ended it, and only the answer was lost: the queue still waits.
         if stored.status == TurnStatus::Failed {
+            // Nor did a wait for a limit hear of it, which the queue waits along with.
+            Box::pin(crate::limit_wait::foreign_turn_ended(deps, &stored)).await;
             let timeout = deps.cfg().await.session_timeout_ms;
             let queued = waiting(deps, session_id, timeout).await?;
-            start_or_hold(deps, &stored, queued, false).await?;
+            if queued.is_empty() {
+                say_over(deps, &stored).await;
+            } else {
+                start_or_hold(deps, &stored, queued, false).await?;
+            }
             return Ok(true);
         }
     }
@@ -3042,6 +3054,13 @@ pub(crate) async fn stop_within(
     };
     // Again: the turn may only have started during the wait.
     note();
+    // It may be a try of a usage limit. The wait ends with it, as in iii's loop:
+    // what the person writes from now on is not held for that limit.
+    // First, so that it ends also when the turn can't be stopped now. Should this
+    // fail, the turn is stopped all the same: its end ends the wait too.
+    if let Err(error) = Box::pin(crate::limit_wait::stopped(deps, session_id, None)).await {
+        tracing::warn!(session_id, %error, "could not end the wait for the usage limit of a stopped foreign turn");
+    }
     // The agent hears of it before the queue is touched, however long that takes. Until
     // the queue is held the record says so, and the turn's end, which waits for this
     // lock, holds it before it starts anything.
@@ -3063,12 +3082,6 @@ pub(crate) async fn stop_within(
     // never moved.
     if !record.stopping || !deps.ext_turns.stop_timers.is_armed(&timer) {
         arm_stop_deadline(deps, &record, deadline_ms);
-    }
-    // It may be a try of a usage limit. The wait ends with it, as in iii's loop:
-    // what the person writes from now on is not held for that limit.
-    // Should that fail, the turn is stopped all the same: its end ends the wait too.
-    if let Err(error) = Box::pin(crate::limit_wait::stopped(deps, session_id, None)).await {
-        tracing::warn!(session_id, %error, "could not end the wait for the usage limit of a stopped foreign turn");
     }
     match crate::held_queue::hold_all(deps, session_id, asked_at).await {
         Ok(()) => {

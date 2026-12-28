@@ -629,12 +629,15 @@ pub(crate) fn deliver_first<'a>(
             }
         };
         let rows = crate::stands_alone::readable(rows);
-        let written = match last.filter(|last| !goes_on(last)) {
+        let last = last.filter(|last| !goes_on(last));
+        let is_idle = last.is_some();
+        let written = match last {
             Some(last) => write_promised(deps, &last, at, &rows).await.1,
             // The turn that goes on reads them, and a chat without one has none to promise.
             None => write(deps, session_id, &rows).await,
         };
-        if written.is_err() {
+        // None written: what stands alone came first after all, and no turn goes on to it.
+        if written.is_err() || (is_idle && matches!(written, Ok(0))) {
             hold_again(deps, released).await;
         }
         written.map(|_| ())

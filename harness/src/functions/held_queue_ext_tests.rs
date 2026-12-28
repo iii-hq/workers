@@ -1006,7 +1006,8 @@ async fn the_queue_goes_on_when_that_end_loses_its_answer_too() {
     assert!(pressed.is_err());
     // As a second press does while the turn looks like a running one.
     let at = stack.deps.cancels.tick(None);
-    let released = crate::held_queue::release(&stack.deps, "s1", at).await;
+    let released =
+        crate::held_queue::release(&stack.deps, "s1", crate::held_queue::Release::Resume, at).await;
     assert_eq!(released.unwrap().len(), 2);
 
     stack.data.lock().unwrap().record_lost = false;
