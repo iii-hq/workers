@@ -179,7 +179,7 @@ it('holds an Enter while the folder is looked at, instead of dropping it', async
   await open(conversation())
   // Nothing can go out yet, and what is sent now waits (`holdSubmit`).
   expect(mocks.composerHolds).toEqual([true, true])
-  await act(async () => found({ status: 'active', path: WORKTREE }))
+  await act(async () => found({ status: 'valid', path: WORKTREE }))
   expect(mocks.composerHolds).toEqual([false, false])
 })
 
