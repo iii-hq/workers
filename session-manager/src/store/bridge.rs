@@ -898,7 +898,7 @@ mod tests {
         for legacy in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let main = Arc::new(FakeMain {
-                store: crate::store::FsStore::new(dir.path()).unwrap(),
+                store: crate::store::FsStore::new(dir.path()).unwrap().into(),
                 legacy,
                 calls: Default::default(),
             });
