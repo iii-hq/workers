@@ -94,17 +94,22 @@ export function useHeldQueue({
     [],
   )
 
-  /** `removeQueued`, and out of `rows` too: taking a message out rings
-   *  nobody, and an idle chat would show it until the next turn. */
+  /** A message is out of the queue. Taking one out rings nobody, and a read
+   *  from before it would bring it back: the queue is read again. */
+  const drop = useCallback((id: string) => {
+    setRows((shown) => shown.filter((row) => row.id !== id))
+    setReading((count) => count + 1)
+  }, [])
+  /** `removeQueued`, and out of `rows` too. */
   const takeOut = useMemo(
     () =>
       removeQueued &&
       (async (from: string, id: string) => {
         const removed = await removeQueued(from, id)
-        if (removed) setRows((shown) => shown.filter((row) => row.id !== id))
+        if (removed) drop(id)
         return removed
       }),
-    [removeQueued],
+    [removeQueued, drop],
   )
 
   /** Runs `release`, which may let the held messages go, and reads the queue
@@ -141,6 +146,7 @@ export function useHeldQueue({
   return {
     rows,
     setRows,
+    drop,
     held,
     isHeld: useCallback((id: string) => heldRef.current.has(id), []),
     order,

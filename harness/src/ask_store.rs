@@ -1312,10 +1312,16 @@ fn is_formatted_answer(entry: &Entry, text: &str) -> bool {
     !entry.questions.is_empty()
         && lines.len() == entry.questions.len()
         && entry.questions.iter().zip(lines).all(|(question, line)| {
-            line.strip_prefix(question.header.as_str())
-                .and_then(|rest| rest.strip_prefix(": "))
-                .is_some_and(|answer| picks_options(question, answer))
+            answer_to(question, line).is_some_and(|answer| picks_options(question, answer))
         })
+}
+
+/// What `line` answers to `question`, as `Header: answer`. A header can begin with a
+/// space, which the ends of the message lose.
+fn answer_to<'a>(question: &AskQuestion, line: &'a str) -> Option<&'a str> {
+    let line = line.trim_start();
+    let rest = line.strip_prefix(question.header.trim_start())?;
+    rest.strip_prefix(": ")
 }
 
 /// Whether `answer` names options of `question` as its card sends them.
@@ -1346,10 +1352,7 @@ fn joins_in_order(labels: &[&str], answer: &str) -> bool {
 /// [`is_formatted_answer`] it takes any answer: a skipped question, or an
 /// Other text over several lines.
 fn has_answer_form(entry: &Entry, text: &str) -> bool {
-    let answers = |line: &str, question: &AskQuestion| {
-        line.strip_prefix(question.header.as_str())
-            .is_some_and(|rest| rest.starts_with(": "))
-    };
+    let answers = |line: &str, question: &AskQuestion| answer_to(question, line).is_some();
     let text = text.trim();
     let mut lines = text.lines();
     let first = (entry.questions.first()).zip(text.lines().next());
