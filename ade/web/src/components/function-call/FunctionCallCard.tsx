@@ -439,7 +439,7 @@ interface FunctionCallRowTextProps {
   onOpenLink?: (() => void | Promise<void>) | null
   /** The link could not be opened, and `line` says why. */
   linkFailed: boolean
-  onLinkError: (message: string | null) => void
+  onOpening: () => (failure: string) => void
   /** Names the row's toggle where the text is not inside it. */
   textId?: string
   unresolvedTarget: boolean
@@ -463,7 +463,7 @@ function FunctionCallRowText({
   link,
   onOpenLink = null,
   linkFailed,
-  onLinkError,
+  onOpening,
   textId,
   unresolvedTarget,
 }: FunctionCallRowTextProps) {
@@ -500,7 +500,7 @@ function FunctionCallRowText({
               title={summaryTitle}
               link={link}
               onOpen={onOpenLink}
-              onError={onLinkError}
+              onOpening={onOpening}
             />
           ) : summaryTitle ? (
             summaryTitle
@@ -869,19 +869,19 @@ export function FunctionCallCard({
       : undefined
   // The second line lives here, not in the row's text: the toggle that covers
   // a linked row shows the whole of it on hover.
-  // A failure is about the thing that was clicked; the row may name another by
-  // the time it comes, or the same one as plain text. No click clears it there,
-  // so it gives way to what the call itself has to say.
+  // The last click on the thing the row names. Once the row names another, or
+  // the thing was clicked again, a failure that comes late is nobody's. The
+  // name may become plain text while its failure stands: no click clears it
+  // there, so it gives way to what the call itself has to say.
   const target = summary?.link && JSON.stringify(summary.link.to)
-  const [linkFailure, setLinkFailure] = useState<{
+  const [opening, setOpening] = useState<{
     target: string | undefined
-    message: string
+    failure: string | null
   } | null>(null)
+  if (opening && opening.target !== target) setOpening(null)
   const linkError =
-    target !== undefined &&
-    linkFailure?.target === target &&
-    (link || subtitle === null)
-      ? linkFailure.message
+    opening?.target === target && (link || subtitle === null)
+      ? (opening?.failure ?? null)
       : null
   // Under a worker's words the agent's description is the second line.
   const intent =
@@ -920,15 +920,12 @@ export function FunctionCallCard({
       link={link}
       onOpenLink={openLink}
       linkFailed={linkError !== null}
-      onLinkError={(message) =>
-        setLinkFailure((shown) =>
-          message !== null
-            ? { target, message }
-            : shown?.target === target
-              ? null
-              : shown,
-        )
-      }
+      onOpening={() => {
+        const started = { target, failure: null }
+        setOpening(started)
+        return (failure) =>
+          setOpening((now) => (now === started ? { target, failure } : now))
+      }}
       textId={link ? textId : undefined}
       unresolvedTarget={!!message.unresolvedTarget}
     />
