@@ -72,7 +72,8 @@ async fn main() -> Result<()> {
     }
 }
 
-/// Ctrl+C, or SIGTERM: Compose stops a worker with that.
+/// Ctrl+C, or what Compose stops a worker with: SIGTERM, and Ctrl+Break on
+/// Windows.
 async fn stopped() -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -83,8 +84,12 @@ async fn stopped() -> std::io::Result<()> {
             _ = terminate.recv() => Ok(()),
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        tokio::signal::ctrl_c().await
+        let mut ctrl_break = tokio::signal::windows::ctrl_break()?;
+        tokio::select! {
+            interrupted = tokio::signal::ctrl_c() => interrupted,
+            _ = ctrl_break.recv() => Ok(()),
+        }
     }
 }

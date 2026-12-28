@@ -11,7 +11,7 @@ use tokio::sync::Mutex;
 
 use crate::days::{DAY_MS, day_of};
 use crate::engine::Engine;
-use crate::ledger::{Counts, Day, GAP_MS, Open, Reading};
+use crate::ledger::{Counts, Day, Open, Reading};
 use crate::names::counted;
 use crate::records::{Records, read};
 
@@ -103,15 +103,22 @@ impl Keeper {
         self.reading(now).await.map(drop)
     }
 
-    /// The days of `from` to `to` that were counted.
+    /// The days of `from` to `to` that were counted, up to now.
     pub async fn rows(&self, from: i64, to: i64, now: i64) -> Result<BTreeMap<i64, Day>, Error> {
         let _turn = self.turn.lock().await;
         let mut rows = BTreeMap::new();
-        let Some(mut open) = self.records.open().await?.0 else {
-            return Ok(rows);
+        let open = match self.reading(now).await {
+            Ok(open) => open,
+            Err(error) => {
+                tracing::warn!(%error, "the engine's counts are not read");
+                let Some(mut open) = self.records.open().await?.0 else {
+                    return Ok(rows);
+                };
+                // It may have had more since the last reading.
+                open.so_far.complete = false;
+                open
+            }
         };
-        // A day that wasn't read until now, or to its end, may have had more.
-        open.so_far.complete &= open.day == day_of(now) && now - open.at <= GAP_MS;
         for day in within(&open.closed, from, to) {
             if let Some(row) = self.records.closed(day).await? {
                 rows.insert(day, row);

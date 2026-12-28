@@ -20,7 +20,7 @@ pub type Counts = BTreeMap<String, u64>;
 
 /// Two readings further apart than this, one before midnight and one after,
 /// leave open which day a call was made on.
-pub const GAP_MS: i64 = 10 * 60_000;
+const GAP_MS: i64 = 10 * 60_000;
 /// Functions a day names; the calls of the rest are under [`OTHER`].
 pub const MAX_FUNCTIONS: usize = 2_000;
 pub const OTHER: &str = "other";
@@ -44,6 +44,8 @@ pub struct Open {
     pub at: i64,
     /// The counts then.
     pub seen: Counts,
+    /// When the engine they are of started, as it says itself.
+    pub started: i64,
     /// The days before it that are kept, in order.
     pub closed: Vec<i64>,
 }
@@ -53,7 +55,7 @@ pub struct Open {
 pub struct Reading {
     pub counts: Counts,
     pub at: i64,
-    /// When the engine started.
+    /// When the engine started, as it says itself.
     pub started: i64,
 }
 
@@ -66,6 +68,7 @@ impl Open {
             so_far: Day::default(),
             at: first.at,
             seen: first.counts,
+            started: first.started,
             closed: Vec::new(),
         }
     }
@@ -74,27 +77,29 @@ impl Open {
     /// over comes back too. `there` is what is kept of the new day already,
     /// when the clock was changed.
     pub fn read(mut self, now: Reading, there: Option<Day>) -> (Self, Option<(i64, Day)>) {
-        // Counts only grow while an engine runs. One that has started since may
-        // have come past the counts of the one before: what they grew by is too
-        // little then, never too much.
+        // Counts only grow while an engine runs. A new one that has come past
+        // the counts of the one before looks as if they grew: that is too
+        // little then, never too much. Counts that shrank in the same engine
+        // are another version's names: nobody knows by how much they grew.
         let of = |counts: &Counts, name: &str| counts.get(name).copied().unwrap_or(0);
         let shrank = self.seen.iter().any(|(name, n)| of(&now.counts, name) < *n);
-        let base = if shrank {
-            Counts::new()
-        } else {
-            std::mem::take(&mut self.seen)
+        let another = now.started != self.started;
+        let base = match (shrank, another) {
+            (true, true) => Counts::new(),
+            (true, false) => now.counts.clone(),
+            (false, _) => std::mem::take(&mut self.seen),
         };
         let grown = now
             .counts
             .iter()
             .map(|(name, n)| (name, n - of(&base, name)));
-        let restarted = shrank || now.started > self.at;
+        let broken = shrank || another;
 
         let today = day_of(now.at);
         if today == self.day {
             grown.for_each(|(name, calls)| self.so_far.add(name, calls));
-            self.so_far.complete &= !restarted;
-            (self.at, self.seen) = (now.at, now.counts);
+            self.so_far.complete &= !broken;
+            (self.at, self.seen, self.started) = (now.at, now.counts, now.started);
             return (self, None);
         }
         let known = (0..=GAP_MS).contains(&(now.at - self.at));
@@ -108,14 +113,14 @@ impl Open {
             let day = if before { &mut self.so_far } else { &mut next };
             grown.for_each(|(name, calls)| day.add(name, calls));
         }
-        self.so_far.complete &= known && !restarted;
-        next.complete &= known && !restarted;
+        self.so_far.complete &= known && !broken;
+        next.complete &= known && !broken;
         let over = std::mem::replace(&mut self.so_far, next);
         let over = (std::mem::replace(&mut self.day, today), over);
         if let Err(place) = self.closed.binary_search(&over.0) {
             self.closed.insert(place, over.0);
         }
-        (self.at, self.seen) = (now.at, now.counts);
+        (self.at, self.seen, self.started) = (now.at, now.counts, now.started);
         (self, Some(over))
     }
 }
@@ -171,7 +176,7 @@ mod tests {
     #[test]
     fn a_new_engine_takes_nothing_away_and_is_said() {
         // Its counts are smaller, or past those of the one before.
-        for (now, started, calls) in [(3, 0, 3), (60, NIGHT + MIN, 10)] {
+        for (now, started, calls) in [(3, 7, 3), (60, 7, 10)] {
             let before = open(&[("a", 50)], NIGHT);
             let now = Reading {
                 started,
@@ -181,6 +186,17 @@ mod tests {
             assert_eq!(next.so_far.calls, counts(&[("a", calls)]));
             assert!(!next.so_far.complete);
         }
+    }
+
+    /// Prevents: every call since the engine started counted once more, when a
+    /// new version of this worker names functions in another way.
+    #[test]
+    fn counts_under_other_names_add_nothing() {
+        let before = open(&[("a::x9", 50), ("a::b", 1)], NIGHT);
+        let (next, _) = before.read(reading(&[("a::*", 60), ("a::b", 1)], NIGHT + MIN), None);
+        assert!(next.so_far.calls.is_empty() && !next.so_far.complete);
+        let (next, _) = next.read(reading(&[("a::*", 62), ("a::b", 1)], NIGHT + 2 * MIN), None);
+        assert_eq!(next.so_far.calls, counts(&[("a::*", 2)]));
     }
 
     #[test]

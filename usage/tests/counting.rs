@@ -266,7 +266,7 @@ async fn a_day_that_is_not_read_says_at_least() {
     usage.read(NIGHT - MIN).await;
     usage.read(NIGHT + MIN).await;
     usage.world(|world| world.no_metrics = true);
-    assert_eq!(usage.days(NIGHT + 5 * MIN).await, ["12-28 0+", "12-29 0"]);
+    assert_eq!(usage.days(NIGHT + 5 * MIN).await, ["12-28 0+", "12-29 0+"]);
     assert_eq!(usage.days(NIGHT + 30 * MIN).await, ["12-28 0+", "12-29 0+"]);
     let tomorrow = NIGHT + DAY_MS + MIN;
     assert_eq!(usage.days(tomorrow).await, ["12-28 0+", "12-29 0+"]);
@@ -276,10 +276,10 @@ async fn a_day_that_is_not_read_says_at_least() {
 async fn what_is_of_one_tab_is_not_kept() {
     let usage = Usage::new();
     usage.read(NOON).await;
-    usage.called("ui::on::console-3f2a9c1e-77b0-4c55-9a51-0f6a2b1c9d10", 1);
+    usage.called("ui::on::qwertyui::console-mjq2vxab-asdfghjk", 1);
     usage.called("ui::on::console-77b03f2a-9c1e-4c55-9a51-0f6a2b1c9d10", 2);
     let said = usage.report(NOON + MIN).await;
-    let both = json!([{ "function": "ui::on::*", "calls": 3 }]);
+    let both = json!([{ "function": "ui::*", "calls": 3 }]);
     assert_eq!(json!(said.calls.functions), both);
     let rows = format!("{:?}", usage.world.lock().unwrap().rows);
     assert!(!rows.contains("console"), "{rows}");

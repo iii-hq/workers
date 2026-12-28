@@ -53,8 +53,8 @@ pub struct Calls {
     pub groups: Vec<GroupCalls>,
     /// How many more there are.
     pub groups_left_out: usize,
-    /// The 50 functions with the most calls. `*` stands for the part of an id
-    /// that is of one tab, connection or process.
+    /// The 50 functions with the most calls. `ade::*` stands for all
+    /// of a group that were there for one tab, connection or process only.
     pub functions: Vec<FunctionCalls>,
     /// How many more were called.
     pub functions_left_out: usize,
@@ -172,13 +172,6 @@ pub async fn report(
 ) -> Result<Report, Error> {
     let today = day_of(now);
     let (from, to) = window(asked, today)?;
-    // Without a fresh reading the last minutes are missing. Of more than that
-    // the day says itself.
-    if to == today
-        && let Err(error) = keeper.read(now).await
-    {
-        tracing::warn!(%error, "the engine's counts are not read");
-    }
     let (rows, models) = tokio::join!(keeper.rows(from, to, now), models(engine, from, to, now));
     let rows = rows?;
 

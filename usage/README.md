@@ -53,7 +53,8 @@ call.
   so a crash loses up to five minutes. When it was away over midnight, the calls of that time are on no day, because
   nobody knows on which they belong. The day on which you install it is never complete.
 - **Days are UTC,** as in the harness. A call within minutes of midnight may be on the day beside it.
-- **Every call counts,** also those workers make among themselves, and this worker's own.
+- **Every call counts,** also those workers make among themselves, and this worker's own. A call that a worker answers
+  itself, without the engine, is told to the engine every ten seconds, so the last few are missing when a worker stops.
 - **A group is the part of a function's id before the first `::`,** mostly a worker. A day names 2,000 functions; the
   calls of any more are together under `other`.
 - **The cost is at the price of the provider's API.** With a subscription nobody paid it.
@@ -63,14 +64,15 @@ call.
 ## What is kept, and how it goes away
 
 The names of the functions that were called and how often, for the last 400 days that were counted. No arguments, no
-answers, and not who called. They are in scopes of State that only this worker reads.
+answers, and not who called. They are in private scopes of State, and iii's rules for agents deny them those.
 
-A part of a name that is of one tab, connection or process is kept as `*` (`ui::on-changed::*`). The rest stays as it is.
-So a name you gave yourself is in it, such as that of a function you wrote or of an MCP server you added.
+Functions that are there for one tab, connection or process only are counted together, under their group (`ade::*`). The
+other names stay as they are. So a name you gave yourself is in it, such as that of a function you wrote or of an MCP
+server you added.
 
 `usage::forget from=2026-12-01 to=2026-12-07` throws those days away, and `usage::forget all=true` all of them. It can't
-be undone, and agents may not call it. How far the engine's own counts were read stays until the engine starts again, so
-that nothing thrown away is counted anew. The tokens and the cost are the harness's and stay there.
+be undone, and iii's rules for agents deny it to them. How far the engine's own counts were read stays until the engine
+starts again, so that nothing thrown away is counted anew. The tokens and the cost are the harness's and stay there.
 
 ## Configuration
 
