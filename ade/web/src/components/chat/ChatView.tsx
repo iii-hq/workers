@@ -3981,6 +3981,11 @@ export function ChatView({
       setStopping(false)
       setStopRequested(false)
     }
+    const notHeld = () =>
+      onAppendMessage(
+        conversation.id,
+        makeSystemNotice(QUEUE_NOT_HELD, 'warn'),
+      )
     // A message sent before the harness has the stop would be stopped with the rest.
     const stopServer = async () => {
       const stopped = stopAndHold
@@ -3989,18 +3994,13 @@ export function ChatView({
       if (stopped) {
         // A reload before the harness has it would let the reply run on.
         holdReload(stopped)
-        const answer = await Promise.race([
+        void stopped.then((held) => {
+          if (held === false) notHeld()
+        })
+        await Promise.race([
           stopped,
-          new Promise<undefined>((resolve) =>
-            setTimeout(resolve, STOP_ANSWERS_MS),
-          ),
+          new Promise((resolve) => setTimeout(resolve, STOP_ANSWERS_MS)),
         ])
-        if (answer === false) {
-          onAppendMessage(
-            conversation.id,
-            makeSystemNotice(QUEUE_NOT_HELD, 'warn'),
-          )
-        }
       }
       endStop(conversation.id)
     }
@@ -4020,6 +4020,20 @@ export function ChatView({
     const removing = inStrip.flatMap((row) => removals.get(row.id) ?? [])
     const listQueued =
       stopAndHold || queueKnownRef.current ? undefined : backend.listQueued
+    const own = new Set([
+      ...queuedDraftsRef.current.map((d) => d.id),
+      ...messagesRef.current.map((m) => m.id),
+    ])
+    const stays = serverQueuedRef.current.some(
+      (row) =>
+        !row.held &&
+        row.plain === false &&
+        !(stopAndHold && row.canHold) &&
+        isPersonQueuedRow(row) &&
+        !own.has(row.id),
+    )
+    // Else the reading below finds it.
+    if (stays && !listQueued) notHeld()
     if (
       !removeQueued ||
       !conversationsCtx ||
@@ -4085,12 +4099,7 @@ export function ChatView({
       )
       // The preview has the words alone: one with files would lose them here.
       const whole = theirs.filter((row) => row.plain !== false)
-      if (whole.length < theirs.length) {
-        onAppendMessage(
-          conversationId,
-          makeSystemNotice(QUEUE_NOT_HELD, 'warn'),
-        )
-      }
+      if (whole.length < theirs.length) notHeld()
       return takeBack(whole)
     }
     // Out of the strip now: the indicator just went idle, and the end-of-turn

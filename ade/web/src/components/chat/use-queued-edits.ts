@@ -251,7 +251,13 @@ export function useQueuedEdits({
       // composer does not hold it. An unclear answer stays with the
       // composer, which never resends it unasked.
       return reservation.then((outcome) => {
-        if (outcome === 'queued') unhold(id, claim)
+        if (outcome === 'queued') {
+          unhold(id, claim)
+          // Answered: the next browse asks anew.
+          if (reservationsRef.current.get(id) === reservation) {
+            reservationsRef.current.delete(id)
+          }
+        }
         return outcome !== 'queued'
       })
     },
