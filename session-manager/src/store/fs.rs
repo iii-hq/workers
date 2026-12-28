@@ -5688,6 +5688,46 @@ mod tests {
         }
     }
 
+    // Prevents: clearing what a crash left of a trim taking an upload in parts
+    // with it, which goes on after a restart.
+    #[tokio::test]
+    async fn an_upload_outlives_the_clearing_of_leftover_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::open(dir.path()).unwrap();
+        let upload = StagedUpload {
+            upload_id: "u_1".into(),
+            session_id: "s_1".into(),
+            attachment_id: "a_1".into(),
+            name: "clip.bin".into(),
+            asked_name: "clip.bin".into(),
+            client_key: None,
+            mime: "application/octet-stream".into(),
+            size: 10,
+            received: 0,
+            touched_at: 1,
+            finished: false,
+        };
+        store.create_upload(&upload).await.unwrap();
+        let first = b"01234".to_vec();
+        store
+            .append_upload("s_1", "u_1", 0, first, 2)
+            .await
+            .unwrap();
+        let leftover = dir.path().join("s_1.jsonl.trim");
+        std::fs::write(&leftover, "left behind").unwrap();
+        drop(store);
+
+        let next = FsStore::open(dir.path()).unwrap();
+        assert!(!leftover.exists());
+        let open = next.list_uploads(Some("s_1")).await.unwrap();
+        assert_eq!((open.len(), open[0].received), (1, 5));
+        let rest = b"56789".to_vec();
+        next.append_upload("s_1", "u_1", 5, rest, 3).await.unwrap();
+        next.finish_upload("s_1", "u_1", None, 4).await.unwrap();
+        let (_, bytes) = next.get_attachment("s_1", "a_1").await.unwrap().unwrap();
+        assert_eq!(bytes, b"0123456789");
+    }
+
     // Prevents: what a crash left of a trim being listed, blocking the next
     // trim, ending up in the chat or outliving it.
     #[tokio::test]
