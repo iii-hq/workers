@@ -306,7 +306,7 @@ case "$1" in
 agents) echo '[{{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle"}}]' ;;
 attach)
   stty raw -echo 2>/dev/null; exec < <(exec cat)
-  key() {{ k=; IFS= read -r -N1 -t 0.1 k; [ $? != 1 ] || exit 0; }}
+  key() {{ k=; IFS= read -r -N1 -t $1 k; [ $? != 1 ] || exit 0; }}
   rule=────────────────────────────────────────
   box=$(cat box 2>/dev/null); last=; n=0
   draw() {{
@@ -318,24 +318,23 @@ attach)
   }}
   printf '\033[?2004h'; draw
   while true; do
-    key
+    key 0.1
     case "$k" in
     '') [ -e type ] && {{ box=$box$(cat type); rm type; draw; }}; continue ;;
     $'\177') case "$box" in *' lines]') box=${{box%\[*}} ;; *) box=${{box%?}} ;; esac ;;
     $'\r') last=$box; box=; draw; printf '%s\n' "${{last//$'\n'/ / }}" >> sent ;;
     $'\033')
-      key
+      key 0.5
       if [ "$k" = '[' ]; then
-        while [ "$k" != '~' ]; do key; done
-        paste=; until IFS= read -r -d $'\033' part; do paste=$paste$part; done
-        paste=$paste$part; key
+        while [ "$k" != '~' ]; do key 5; done
+        IFS= read -r -d $'\033' paste || exit 0
         ends=${{paste//[!$'\n']/}}
         [ ${{#ends}} -ge 3 ] && n=$((n+1)) && paste="[Pasted text #$n +${{#ends}} lines]"
         box=$box$paste
-        while [ "$k" != '~' ]; do key; done
+        k=; while [ "$k" != '~' ]; do key 5; done
       elif [ -z "$box" ] && [ ! -e keeps ]; then
         case "$last" in '[Pasted'*) n=$((n+1)); last="[Pasted text #$n +${{last#*+}}" ;; esac
-        sleep 0.4; box=$last$(cat more 2>/dev/null); last=
+        box=$last$(cat more 2>/dev/null); last=
       fi ;;
     *) box=$box$k ;;
     esac
