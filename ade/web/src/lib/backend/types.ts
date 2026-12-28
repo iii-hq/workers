@@ -293,6 +293,9 @@ export type HarnessSwitchResult =
   | { status: 'switched'; from: string; to: string }
   | { status: 'refused'; code: string | null; message: string }
 
+/** `unconfirmed`: the turn ended first. `joined`: the harness's worker does not tell. */
+export type SteeredState = 'joined' | 'unread' | 'read' | 'unconfirmed'
+
 /**
  * Preview of a message parked in the harness's server-side queue while a step
  * streams. `id` is the deterministic transcript entry id the drain will
@@ -436,6 +439,14 @@ export interface ChatBackend {
    * be read; rejects when it could not be read.
    */
   listQueued?(sessionId: string): Promise<QueuedMessagePreview[]>
+  /**
+   * The messages sent into a running turn of another harness, and whether its
+   * agent has read them (`harness::status` → `steered`). `onQueuedMessage`
+   * rings when that changes. Empty from a harness that does not tell.
+   */
+  listSteered?(
+    sessionId: string,
+  ): Promise<{ id: string; state: SteeredState }[]>
   /**
    * Send what the harness holds (`harness::resume_queued`);
    * resolves to how many messages that were.

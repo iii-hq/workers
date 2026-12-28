@@ -86,6 +86,7 @@ import type {
   ResumeOptions,
   ResumeState,
   SentNow,
+  SteeredState,
   StreamEvent,
 } from './types'
 
@@ -611,6 +612,24 @@ async function realListQueued(
       row.message.content?.length === 1 &&
       typeof row.message.content[0].text === 'string',
   }))
+}
+
+const STEERED: ReadonlySet<string> = new Set<SteeredState>([
+  'joined',
+  'unread',
+  'read',
+  'unconfirmed',
+])
+
+async function realListSteered(
+  sessionId: string,
+): Promise<{ id: string; state: SteeredState }[]> {
+  const client = await getIiiClient()
+  const status = await getTurnStatus(client, sessionId)
+  // A state of a newer harness is no mark.
+  return (status?.steered ?? [])
+    .filter((row) => STEERED.has(row.state))
+    .map((row) => ({ id: row.entry_id, state: row.state as SteeredState }))
 }
 
 /** `harness::resume_queued` — send what the harness holds. */
@@ -1423,6 +1442,7 @@ export const realBackend: ChatBackend = {
   stream: realStream,
   queueMessage: realQueueMessage,
   listQueued: realListQueued,
+  listSteered: realListSteered,
   resumeQueued: realResumeQueued,
   resumeState: realResumeState,
   onResumeChanged: realOnResumeChanged,

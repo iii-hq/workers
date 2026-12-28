@@ -20,6 +20,10 @@
 
 ### Added
 
+- **A message sent while another agent works says whether the agent has read it.**
+  Agents read such a message between two steps. Until then it says "waiting to be read";
+  when the turn ends first, that it may not have arrived. Claude Code confirms what it
+  read; under a message to an agent that can't tell, it only says that it joined the turn.
 - **The send button goes on where a chat stopped.** After Stop, an error or the step limit, and
   with nothing written, it shows a play sign: one click and the agent goes on, in every harness,
   and paused messages follow. Write something and it is Send again. It stays away while a question

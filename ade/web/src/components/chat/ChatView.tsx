@@ -322,6 +322,7 @@ import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
+import { SteerMarksContext, useSteerMarks } from './steer-mark'
 import {
   beginStop,
   endStop,
@@ -1233,6 +1234,13 @@ export function ChatView({
     setStopRequested(false)
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
+  const steerMarks = useSteerMarks({
+    sessionId: conversation.id,
+    enabled: harnessId !== DEFAULT_HARNESS_ID && !conversation.draft,
+    running: isStreaming || serverWorking,
+    listSteered: backend.listSteered,
+    onQueuedMessage: backend.onQueuedMessage,
+  })
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
@@ -6032,10 +6040,15 @@ export function ChatView({
       ) : null}
     </section>
   )
+  const chat = (
+    <SteerMarksContext.Provider value={steerMarks}>
+      {view}
+    </SteerMarksContext.Provider>
+  )
   if (!asideAvailable) {
     return (
       <ProviderAccountsProvider value={providerAccounts}>
-        {view}
+        {chat}
       </ProviderAccountsProvider>
     )
   }
@@ -6046,7 +6059,7 @@ export function ChatView({
       <div
         className={`flex min-h-0 min-w-0 flex-1${asideSide === 'left' ? ' flex-row-reverse' : ''}`}
       >
-        {view}
+        {chat}
         {asideEnabled ? (
           <>
             <SelectionToolbar read={readSelection} onAsk={askInSideChat} />

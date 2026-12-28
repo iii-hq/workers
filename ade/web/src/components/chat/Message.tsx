@@ -80,6 +80,7 @@ import { ModelMark } from './ModelMark'
 import { formatModelLabel, providerName } from './model-picker-presentation'
 import { ReplyHarnessContext } from './reply-harness'
 import { SystemNotice } from './SystemNotice'
+import { SteerMark } from './steer-mark'
 import { ThoughtMessage } from './ThoughtMessage'
 import { UploadStatus } from './UploadStatus'
 import { useSmoothText } from './use-smooth-text'
@@ -734,6 +735,7 @@ function UserMessage({
         </div>
       ) : null}
       {message.upload ? <UploadStatus upload={message.upload} /> : null}
+      <SteerMark messageId={message.id} />
       {blocks.length > 0 ? (
         <div
           data-message-blocks=""

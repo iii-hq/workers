@@ -255,6 +255,8 @@ export interface HarnessStatusReport {
   armed_wakes?: HarnessActiveObserver[]
   /** Messages queued while a step streams, in arrival order. */
   queued?: HarnessQueuedMessage[]
+  /** Messages sent into a running turn of another harness, oldest first. */
+  steered?: { entry_id: string; state: string }[]
   result?: unknown
   result_error?: string | null
   /**
