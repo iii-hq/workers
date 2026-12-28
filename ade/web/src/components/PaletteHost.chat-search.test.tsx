@@ -9,6 +9,7 @@ import type { Conversation } from '@/types/chat'
 const mocks = vi.hoisted(() => ({
   ctx: {} as Record<string, unknown>,
   select: vi.fn(),
+  openConversation: vi.fn(),
   call: vi.fn(),
   live: undefined as unknown,
   local: undefined as unknown,
@@ -51,6 +52,7 @@ function render(conversations: Conversation[]) {
   mocks.ctx = {
     conversations,
     select: mocks.select,
+    openConversation: mocks.openConversation,
     createNew: () => 'fresh',
     active: null,
     backend: { id: 'real' },
@@ -146,6 +148,42 @@ it('lists chats and not their sub-agents', () => {
   expect(ids).toEqual(['chat:busy', 'chat:other'])
 })
 
+// Prevents: an archived chat that only scrolling through the archive finds.
+it('finds archived chats last, says so, and opens one in its own panel', async () => {
+  render([chat('new')])
+  const hit = (id: string) => ({
+    session_id: id,
+    root_session_id: id,
+    title: id,
+    updated_at: 1,
+    matched_in: 'title',
+    title_ranges: [],
+  })
+  mocks.call.mockImplementation(async (_id: string, input) => ({
+    // One from before the archive leaves `archived` unread and answers with all.
+    results:
+      input.archived === 'only' ? [hit('put'), hit('old')] : [hit('old')],
+  }))
+  const { entries: rows } = await search('older')
+  expect(rows.map((row) => row.title)).toEqual(['old', 'put'])
+  expect(rows[0].meta).not.toContain('Archived')
+  expect(rows[1].meta).toMatch(/^Archived · /)
+  rows[1].run()
+  expect(mocks.openConversation).toHaveBeenCalledWith('put')
+  expect(mocks.select).not.toHaveBeenCalled()
+})
+
+it('finds the other chats when the archive cannot be searched', async () => {
+  render([chat('new')])
+  const answer = mocks.call.getMockImplementation()
+  mocks.call.mockImplementation(async (id: string, input) => {
+    if (input.archived === 'only') throw new Error('offline')
+    return answer?.(id, input)
+  })
+  const { entries: rows } = await search('older')
+  expect(rows.map((row) => row.title)).toEqual(['Older than the list'])
+})
+
 it('does not start the search over while a chat streams', () => {
   render([chat('new')])
   const before = mocks.live
@@ -171,7 +209,8 @@ it('reads nothing more for a search typed past', async () => {
     entries: [],
     unread: 0,
   })
-  expect(mocks.call).toHaveBeenCalledTimes(1)
+  // The chats and the archive, and no read after them.
+  expect(mocks.call).toHaveBeenCalledTimes(2)
 })
 
 it('counts a match it could not read, and logs it unless it was typed past', async () => {

@@ -141,6 +141,8 @@ const PAGE_ACTIONS: Partial<Record<string, KeybindingActionId>> = {
 /** As many as `session::search` gives: side chats are taken out afterwards, and
  *  each repeats what its conversation says. */
 const CHAT_HITS = 100
+/** The best few of the archive: they stand below every other chat. */
+const ARCHIVED_HITS = 10
 
 /** The chats this client holds, and which of them search may show. */
 function heldChats(conversations: readonly Conversation[]): HeldChats {
@@ -200,6 +202,7 @@ export function PaletteHost({
   const {
     conversations,
     select,
+    openConversation,
     createNew,
     active,
     backend,
@@ -255,18 +258,37 @@ export function PaletteHost({
   const liveSearch = useCallback<PaletteLiveSearch>(
     async ({ text, signal }) => {
       if (!live) return { entries: [], unread: 0 }
-      const hits = await searchSessions(text, { limit: CHAT_HITS })
+      const [hits, inArchive] = await Promise.all([
+        searchSessions(text, { limit: CHAT_HITS }),
+        // The other chats are found without the archive too.
+        searchSessions(text, {
+          limit: ARCHIVED_HITS,
+          archived: 'only',
+        }).catch(() => []),
+      ])
       if (signal.aborted) return { entries: [], unread: 0 }
       const held = heldChats(conversationsRef.current)
+      // A session-manager from before the archive answers with every chat.
+      const found = new Set(hits.map((hit) => hit.session_id))
+      const archived = inArchive.filter(
+        ({ session_id: id }) => !found.has(id) && !held.ids.has(id),
+      )
       const { chats, unread } = await withUnlistedChats(
-        hits,
+        [...hits, ...archived],
         held,
         getSession,
         signal,
       )
-      return { entries: chatSearchEntries(hits, chats, openChat), unread }
+      return {
+        entries: [
+          ...chatSearchEntries(hits, chats, openChat),
+          // In a panel of its own, as a link to one opens it.
+          ...chatSearchEntries(archived, chats, openConversation, true),
+        ],
+        unread,
+      }
     },
-    [live, openChat],
+    [live, openChat, openConversation],
   )
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `open` re-asks each command's `enabled` when the palette opens.

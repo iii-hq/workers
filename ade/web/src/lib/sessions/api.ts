@@ -121,14 +121,19 @@ export interface SessionSearchHit {
 /**
  * Find chats by what was said in them: fuzzy (word starts and typos match)
  * over titles and message text, best first, whatever their age. Archived
- * conversations stay out, as they do in the sidebar, and so do sub-agents
- * (`roots`): they repeat their chat's words, and would fill the limit. A session-manager that predates
+ * conversations stay out, as they do in the sidebar, or are the only ones
+ * (`archived`). Sub-agents always stay out (`roots`): they repeat their chat's
+ * words, and would fill the limit. A session-manager that predates
  * `session::search` answers with an empty list rather than an error, so the
  * palette falls back to its title match.
  */
 export async function searchSessions(
   query: string,
-  options: { limit?: number; timeoutMs?: number } = {},
+  options: {
+    limit?: number
+    timeoutMs?: number
+    archived?: 'exclude' | 'only'
+  } = {},
 ): Promise<SessionSearchHit[]> {
   const client = await getIiiClient()
   try {
@@ -138,7 +143,7 @@ export async function searchSessions(
         query,
         limit: options.limit ?? 20,
         roots: true,
-        archived: 'exclude',
+        archived: options.archived ?? 'exclude',
       },
       { timeoutMs: options.timeoutMs ?? 5_000 },
     )
