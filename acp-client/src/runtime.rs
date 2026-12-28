@@ -646,7 +646,7 @@ impl Manager {
                 None,
                 None,
             );
-            self.settle_task(&report, "").await;
+            self.settle_task(&report, "", false).await;
         }
         accepted
     }
