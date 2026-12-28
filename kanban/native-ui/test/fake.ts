@@ -40,6 +40,8 @@ export interface FakeTicket {
   project_id: string | null
   release_id: string | null
   milestone_ids: string[]
+  /** The tickets it comes after, the deleted ones too. */
+  after_ids: string[]
   due_at: string | null
   /** The whole list, or only its counts (a row of the fixtures). */
   criteria: Payload[] | Payload
@@ -95,6 +97,8 @@ export class FakeKanban {
   overview: ((payload: Payload) => unknown) | null = null
   /** The dispatch rules that name a project, by its id: the agents of each. */
   rules: Record<string, { agent: string; max: number }[]> = {}
+  /** Whether the worker knows what comes after what. */
+  ties = true
   /** Answers by function id (without `kanban::`) that win over the fake's own. */
   overrides: Record<string, (payload: Payload) => unknown> = {}
   private held = new Map<string, Held[]>()
@@ -129,6 +133,7 @@ export class FakeKanban {
       project_id: null,
       release_id: null,
       milestone_ids: [],
+      after_ids: [],
       due_at: null,
       criteria: [],
       plan: null,
@@ -166,8 +171,69 @@ export class FakeKanban {
       .sort((a, b) => a.order - b.order || (a.created_at < b.created_at ? -1 : 1))
   }
 
+  /** What `ids` name, as `after` and `waited_by` give it: without the deleted ones. */
+  tied(ids: string[]): Payload[] {
+    return ids.flatMap((id) => {
+      const t = this.tickets.find((x) => x.id === id && !x.deleted_at)
+      return t ? { id, key: t.key, title: t.title, done: ['done', 'canceled'].includes(t.status) } : []
+    })
+  }
+
+  /** The same on a ticket's own page, with what each one's column stands for. */
+  private whole(ids: string[]): Payload[] {
+    const stages: Record<string, string> = {
+      in_progress: 'doing',
+      in_review: 'review',
+      done: 'done',
+      canceled: 'canceled',
+    }
+    return this.tied(ids).map((x) => {
+      const { status } = this.get(x.id) as FakeTicket
+      return { ...x, status, stage: stages[status] ?? 'todo' }
+    })
+  }
+
+  /** What `after` asks for, as ids; refused in the worker's own words. A deleted one that isn't named stays. */
+  private afterOf(p: Payload, own?: FakeTicket): string[] {
+    const who = own?.key ?? 'the new ticket'
+    const fail = (why: string): never => {
+      throw new HostError('invocation_failed', `handler error: ${who} can't come after ${why}`)
+    }
+    const had = own?.after_ids ?? []
+    /** The keys between `t` and this ticket, the nearest way; null when it doesn't come after it. */
+    const between = (t: FakeTicket): string[] | null => {
+      const ways: [FakeTicket, string[]][] = [[t, []]]
+      const seen = new Set([t.id])
+      for (const [at, way] of ways)
+        for (const id of at.deleted_at ? [] : at.after_ids) {
+          if (id === own?.id) return way
+          const next = this.get(id)
+          if (next && !seen.has(id)) ways.push([next, [...way, next.key]])
+          seen.add(id)
+        }
+      return null
+    }
+    const ids: string[] = []
+    for (const ref of p.after as string[]) {
+      const t = this.get(ref)
+      if (!t) return fail(`${ref}: there is no such ticket`)
+      if (ids.includes(t.id)) continue
+      if (!had.includes(t.id)) {
+        if (t === own) return fail('itself')
+        if (t.deleted_at) return fail(`${t.key}: it is deleted`)
+        const way = own ? between(t) : null
+        if (way)
+          return fail(`${t.key}: ${t.key} already comes after ${who}${way.length ? `, through ${way.join(', ')}` : ''}`)
+      }
+      ids.push(t.id)
+      if (ids.length > 10) return fail('more than 10 tickets')
+    }
+    if (!ids.length) return ids
+    return [...had.filter((id) => this.get(id)?.deleted_at && !ids.includes(id)), ...ids]
+  }
+
   summary(t: FakeTicket): Payload {
-    const { description: _d, comments, activity: _a, created_by: _c, criteria, plan, ...rest } = t
+    const { description: _d, comments, activity: _a, created_by: _c, criteria, plan, after_ids, ...rest } = t
     const counts = Array.isArray(criteria)
       ? { met: criteria.filter((c) => c.met).length, total: criteria.length }
       : criteria
@@ -179,6 +245,8 @@ export class FakeKanban {
       ...rest,
       criteria: counts,
       plan: how,
+      // An empty one is left out.
+      ...(this.ties && after_ids.length ? { after_ids, after: this.tied(after_ids) } : {}),
       comment_count: comments.length,
       open_questions: this.open(t).length,
     }
@@ -246,6 +314,15 @@ export class FakeKanban {
     return comment
   }
 
+  /** Who waits for it, by number: only a ticket read alone says so. */
+  private waitedBy(t: FakeTicket): Payload {
+    if (!this.ties) return {}
+    const number = (x: FakeTicket) => Number(x.key.slice(4))
+    const by = this.tickets.filter((x) => x.after_ids.includes(t.id) && !x.deleted_at)
+    const waited_by = this.whole(by.sort((a, b) => number(a) - number(b)).map((x) => x.id)).slice(0, 50)
+    return { waited_by, ...(by.length > 50 && { waited_by_total: by.length }) }
+  }
+
   view(t: FakeTicket): Payload {
     const children = this.tickets.filter((c) => c.parent_id === t.id && !c.deleted_at)
     const parent = t.parent_id ? this.tickets.find((p) => p.id === t.parent_id) : undefined
@@ -260,8 +337,10 @@ export class FakeKanban {
       project_id: b.project_id,
       release_id: b.release_id,
     })
+    const { after_ids, ...own } = t
     return {
-      ...t,
+      ...own,
+      ...(this.ties ? { after_ids, after: this.whole(after_ids) } : {}),
       open_questions: this.open(t).length,
       comment_count: t.comments.length,
       parent: parent ? brief(parent) : null,
@@ -529,7 +608,7 @@ export class FakeKanban {
         return { tickets, count: tickets.length, total: rows.length }
       }
       case 'ticket::get':
-        return this.view(found(p.id))
+        return { ...this.view(found(p.id)), ...this.waitedBy(found(p.id)) }
       case 'ticket::lookup': {
         const named = (p.keys as string[]).map((key) => [key, this.get(key)] as const)
         const has = (t?: FakeTicket) => !!t && (p.include_deleted || !t.deleted_at)
@@ -563,6 +642,7 @@ export class FakeKanban {
           project_id: p.project ?? null,
           release_id: p.release ?? null,
           milestone_ids: p.milestones ?? [],
+          after_ids: p.after ? this.afterOf(p) : [],
           created_by: p.actor ?? 'user',
         })
         void this.emit('ticket.created', t)
@@ -602,6 +682,12 @@ export class FakeKanban {
         if ('project' in p) set('project_id', p.project, 'project')
         if ('release' in p) set('release_id', p.release, 'release')
         if ('due_at' in p) set('due_at', p.due_at)
+        if (p.after) {
+          const keys = (ids: string[]) => this.tied(ids).map((x) => x.key)
+          const [was, now] = [t.after_ids, this.afterOf(p, t)]
+          if (was.join() !== now.join()) changes.push({ field: 'after', from: keys(was), to: keys(now) })
+          t.after_ids = now
+        }
         if (p.criteria) {
           // The same words keep what they had.
           const was = Array.isArray(t.criteria) ? t.criteria : []

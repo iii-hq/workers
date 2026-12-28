@@ -20,6 +20,7 @@ import { useArchived, useOverview, useProjectOf } from '../home'
 import type { Milestone, Overview, Part, Piece } from '../overview'
 import { How, Tickets } from '../pieces'
 import { hueOfProject, MOST_BLOCKS, milestoneSaid, type When } from '../progress'
+import { afterWords } from '../ties'
 import { nextOf } from '../timeline'
 import { Ago } from '../ui'
 import { ANY, at, badgeTone, Frame, listOf, putAway, Reading, Say, SPARE, shortly, worksOf } from './frame'
@@ -108,6 +109,7 @@ function MilestoneView() {
               size={w.size()}
               box={w.box()}
               working={(own.answer() ?? all.answer())?.working ?? []}
+              needs={(own.answer() ?? all.answer())?.for_you ?? []}
               why={own.why()}
               reads={own.answer()?.partial ?? !own.answer()}
             />
@@ -125,6 +127,7 @@ function Told(props: {
   size: string
   box: { w: number; h: number }
   working: Overview['working']
+  needs: Overview['for_you']
   why: string | null
   reads: boolean
 }) {
@@ -175,7 +178,7 @@ function Told(props: {
           />
         </Show>
         <Show when={large()}>
-          <Pieces milestone={m()} hue={props.hue} working={props.working} why={props.why} reads={props.reads} />
+          <Pieces {...props} />
         </Show>
       </Column>
     </Show>
@@ -183,19 +186,22 @@ function Told(props: {
 }
 
 /**
- * The tickets still open, what waits first, and since when somebody works on one. `why`: they couldn't be read;
+ * The tickets still open, what waits first, since when somebody works on one, and what one comes after. `why`: they couldn't be read;
  * `reads`: they are still on their way. The answer for its project leaves them out where they are too many for it.
  */
 function Pieces(props: {
   milestone: Milestone
   hue: Hue
   working: Overview['working']
+  needs: Overview['for_you']
   why: string | null
   reads: boolean
 }) {
   const left = () => props.milestone.counts.total - props.milestone.counts.done
   const rows = listOf(() => {
     const since = new Map(props.working.map((w) => [w.ticket.id, w.since]))
+    // What says more than what it comes after.
+    const more = new Set([...since.keys(), ...props.needs.map((n) => n.ticket.id)])
     return (props.milestone.tickets ?? [])
       .filter((t) => t.stage !== 'done')
       .sort((a, b) => placeOf(a) - placeOf(b))
@@ -204,6 +210,7 @@ function Pieces(props: {
         title: t.title,
         items: [{ state: t.stage }],
         asks: t.ask,
+        after: t.ask || t.live || more.has(t.id) ? '' : afterWords(t.after),
         timed: !t.ask && !!since.get(t.id),
         at: since.get(t.id) ?? 0,
       }))
@@ -246,6 +253,7 @@ function Pieces(props: {
               <Text role="small" tone="attention" visible={r.asks}>
                 Asks you
               </Text>
+              <Text role="small" tone="muted" maxLines={1} text={r.after} />
               <Ago at={r.at as never} visible={r.timed as never} />
             </Row>
           ),

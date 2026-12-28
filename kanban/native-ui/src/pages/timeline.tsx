@@ -70,6 +70,7 @@ import {
 } from '../progress'
 import { overview, pickedOf, pickMilestone, projectRow, subject, tried, when } from '../pulse'
 import { boardRows, filters } from '../state'
+import { afterWords } from '../ties'
 import {
   awayWords,
   axisOf,
@@ -409,7 +410,7 @@ function One() {
   )
 }
 
-/** What a ticket of a milestone is at: who is on it, and what they do or ask. */
+/** What a ticket of a milestone is at: who is on it, and what they do or ask, or what it comes after. */
 interface Told {
   who: string | null
   words: string
@@ -418,9 +419,10 @@ interface Told {
 const toldOf = (t: Piece): Told => {
   const [work, need] = [workOf(t.id), needOf(t.id)]
   const row = boardRows().find((s) => s.id === t.id)
+  const calm = need || work ? '' : afterWords((row ?? t).after)
   return {
     who: work?.who || need?.ticket.assignee || row?.assignee || null,
-    words: need?.ask ? need.title : (work?.doing ?? ''),
+    words: need?.ask ? need.title : (work?.doing ?? calm),
   }
 }
 
