@@ -20,6 +20,7 @@ pub mod expiry;
 pub mod gc;
 pub mod migrate;
 mod store;
+pub mod turn_ends;
 
 pub use store::{
     AttachOutcome, BindingStore, ClaimOutcome, MAX_BINDINGS_PER_SESSION, ReserveOutcome,

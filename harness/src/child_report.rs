@@ -613,6 +613,7 @@ pub(crate) fn on_completed(
     terminal: bool,
     _status: &'static str,
 ) {
+    observer_deliver::turn_ended(deps, &record.session_id);
     use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
     let Some(event) = ended(record, terminal) else {
         return;

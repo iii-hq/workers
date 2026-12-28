@@ -3750,6 +3750,50 @@ mod child_reports {
         );
     }
 
+    /// What a rule collected while its turn ran goes out when that turn ends,
+    /// however it ends, and not before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn collected_events_go_out_when_the_rules_turn_ends() {
+        let wait = |ms| tokio::time::sleep(std::time::Duration::from_millis(ms));
+        for status in [TurnStatus::Completed, TurnStatus::Failed] {
+            let stack = Stack::new().await;
+            stack.reset("s", TurnStatus::Running).await;
+            let mut turn = stored(&stack, "s").await;
+            turn.opened_by = Some("sub_1".into());
+            put(&stack, &turn).await;
+            let rule: crate::bindings::Binding = serde_json::from_value(json!({
+                "id": "sub_1", "owner": { "session_id": "s" }, "created_at": 0,
+                "target": { "function_id": crate::functions::SEND_ID },
+                "dedup_key": { "rule": { "text": "whenever it fails, look why" } },
+                "brake": { "held": { "events": ["{\"n\":1}", "{\"n\":2}"], "count": 2,
+                    "release_at": 1 } },
+            }))
+            .unwrap();
+            reserve(&stack, rule.clone()).await;
+            crate::functions::observer_deliver::schedule_release(&stack.deps, &rule);
+            for _ in 0..200 {
+                if stack.deps.turn_ends.waits("s", "sub_1") {
+                    break;
+                }
+                wait(10).await;
+            }
+            wait(200).await;
+            assert!(fires(&stack, "s").is_empty(), "its turn still runs");
+            assert!(
+                !stack.deps.collect_timers.is_armed("sub_1"),
+                "no timer asks"
+            );
+
+            turn.status = status;
+            turn.updated_at = AgentMessage::now_ms();
+            put(&stack, &turn).await;
+            crate::child_report::on_completed(&stack.deps, &turn, true, "completed");
+            let fired = fires_after_retry(&stack, "s", 1).await;
+            assert_eq!(fired.len(), 1, "{fired:?}");
+            assert!(fired[0].1.contains("\"collected\":2"), "{fired:?}");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_redelivered_child_end_reports_once() {
         let stack = Stack::new().await;
