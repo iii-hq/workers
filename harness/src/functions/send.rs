@@ -723,7 +723,9 @@ async fn ask_command(
     };
     let text = match &req.message {
         // Another harness reads a command in a worker's message too.
-        MessageInput::Message(message) => ContentBlock::join_text(message.content()),
+        MessageInput::Message(message) => {
+            crate::types::content::ContentBlock::join_text(message.content())
+        }
         MessageInput::Text(text) => text.clone(),
     };
     let harness = foreign.unwrap_or(super::harnesses::III);
