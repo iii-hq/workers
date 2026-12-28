@@ -3,14 +3,15 @@ version: 1
 
 rules:
   # A check that asks the service, a voice that says its sentence and a
-  # real-time talk may be paid by the person: it is they who press the button.
+  # real-time talk may be paid by the person: it is they who press the button,
+  # and who say yes to it, so nothing of a talk is an agent's.
   - '!voice::choices::check'
   - '!voice::voices::sample'
-  - '!voice::talk::start'
+  - '!voice::talk::*'
   # Who writes what the person says and who reads aloud, and what is missing:
   # reads, with no key. The rest is asked (no rule): choosing, removing, bringing
-  # a model, the microphone and speaking.
+  # a model, the microphone, speaking, and the clean-up of a text or the summary of
+  # a message, which send it to a chat model that may be paid.
   - voice::choices::list
   - voice::voices::list
   - voice::doctor
-  - voice::talk::options
