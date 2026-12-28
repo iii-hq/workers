@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.2
+
+- **`iii-backend`** follows `iii/base` 0.1.3: one worker per domain, in the language of the domain's ready library. It
+  said all of a project's own code is one worker, with a module per business context, and Rust by default. Each domain's
+  worker now registers only its own functions and applies its own migrations, in Rust where no library decides;
+  existing code is not split unasked. A step two domains must both take is a row in the caller's transaction,
+  enqueued after the commit and again on a schedule until it is marked sent, to a queue defined with
+  `queue::define`, no longer a topic. The compose example and "Ready for iii cloud" speak of several
+  workers: `cloud.build` is one command run in every worker's folder, and each worker waits for the database when
+  it starts. The README states the same rule.
+
 ## 0.3.1
 
 - **`iii-native-ui`** knows the catalogues past 2: what each one added up to catalogue 5 (time and data: `Countdown`,
