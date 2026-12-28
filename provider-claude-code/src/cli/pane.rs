@@ -31,7 +31,8 @@ pub struct Pane {
     last_output: Arc<AtomicU64>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     _master: Mutex<Box<dyn MasterPty + Send>>,
-    /// A draft under a held message's dialog, to erase once that is gone.
+    /// What stands in the prompt, to erase before anything is typed
+    /// ([`Self::leave`]).
     left: Mutex<Option<String>>,
 }
 
@@ -193,9 +194,7 @@ impl Pane {
         tokio::time::sleep(Duration::from_millis(settle)).await;
         if !self.held_message_gone(&stopped).await? {
             // The keys that erase it would go to the dialog over it.
-            if let Ok(mut left) = self.left.lock() {
-                *left = Some(text);
-            }
+            self.leave(text);
             return Ok(false);
         }
         if stopped() {
@@ -225,8 +224,16 @@ impl Pane {
         Ok(true)
     }
 
-    /// Erases the draft a stopped [`Self::paste_and_enter`] left under a
-    /// held message's dialog, now that the prompt takes keys again.
+    /// `text` stands in the prompt, and goes before anything else is typed.
+    pub fn leave(&self, text: String) {
+        if let Ok(mut left) = self.left.lock() {
+            *left = Some(text);
+        }
+    }
+
+    /// Erases what [`Self::leave`] says stands in the prompt, such as the
+    /// draft a stopped [`Self::paste_and_enter`] left under a held message's
+    /// dialog, now that the prompt takes keys again.
     pub fn erase_left(&self) -> Result<()> {
         let Ok(mut left) = self.left.lock() else {
             return Ok(());
