@@ -8,7 +8,7 @@
 //!   3. Register the config schema (+ seed) and fetch the authoritative,
 //!      env-expanded value (a required boot dependency).
 //!   4. Register the observable functions the harness hosts (readiness + turn
-//!      events + the six hook points), each with its observer hooks set by id
+//!      events + the hook points), each with its observer hooks set by id
 //!      before it registers, so every observer is accepted through them.
 //!   5. Seed the function and skill catalog caches and observe their change
 //!      events, and restore the Needs-you index's revision (required).
