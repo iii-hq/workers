@@ -70,6 +70,10 @@ system prompt under `# Conversation summary`, and any further compaction
 correct at the cost of repeating the bounded summarisation pipeline on every
 over-budget request.
 
+A caller that adds user messages of its own (a notice, a reminder) lists their
+indices in `options.notice_indices`, here and in `context::compact`: compaction
+begins no turn at one, so it keeps the question that a notice came after.
+
 Before token accounting, `context::assemble` normalizes images in its cloned
 model-facing view. A known catalog model receives placeholders unless it
 explicitly declares vision support. For a known vision model, tool images the

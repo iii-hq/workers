@@ -205,6 +205,11 @@ pub struct AssembleOptions {
     /// used as the anchor if compaction runs again.
     #[serde(default)]
     pub previous_summary: Option<String>,
+    /// Indices into `messages` of the user messages that nobody sent, as
+    /// `context::compact`'s `notice_indices`: an inline compaction begins no
+    /// turn at them.
+    #[serde(default)]
+    pub notice_indices: Option<Vec<usize>>,
     /// Also return `input_indices` and `summary_origin` (default false). For
     /// a byte-level generation witness only; ordinary callers leave it off.
     #[serde(default)]
@@ -610,31 +615,31 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
             .lease_key
             .clone()
             .unwrap_or_else(|| lease::default_lease_key(&request_messages));
-        let tail_turns = options.tail_turns.unwrap_or(config.tail_turns);
-        deferred = options.defer_compaction
-            && inline_head(&working, &sizes, soft_budget, tail_turns).is_some();
+        let told = options.notice_indices.as_deref().unwrap_or_default();
+        let notices: Vec<usize> = (0..view_to_orig.len())
+            .filter(|&view| told.contains(&view_to_orig[view]))
+            .collect();
+        // What the prompt, the tools and the overhead leave of the budget.
+        let room = soft_budget.saturating_sub(token_count.saturating_sub(sizes.iter().sum()));
+        let plan = InlineCompaction {
+            lease_key: &lease_key,
+            tail_turns: options.tail_turns.unwrap_or(config.tail_turns),
+            tail_budget: soft_budget,
+            tail_ceiling: room / 2,
+            notices: &notices,
+            input_budget: gate_budget,
+            max_result_tokens,
+            steering: PromptSteering {
+                previous_summary: options.previous_summary.as_deref(),
+                instructions: options.compaction_instructions.as_deref(),
+            },
+            provider_options: options.provider_options.as_ref(),
+        };
+        deferred = options.defer_compaction && inline_head(&working, &sizes, &plan).is_some();
         let attempt = if deferred {
             CompactAttempt::Deferred
         } else {
-            try_compact(
-                deps,
-                &req.model,
-                &working,
-                &sizes,
-                InlineCompaction {
-                    lease_key: &lease_key,
-                    tail_turns,
-                    tail_budget: soft_budget,
-                    input_budget: gate_budget,
-                    max_result_tokens,
-                    steering: PromptSteering {
-                        previous_summary: options.previous_summary.as_deref(),
-                        instructions: options.compaction_instructions.as_deref(),
-                    },
-                    provider_options: options.provider_options.as_ref(),
-                },
-            )
-            .await
+            try_compact(deps, &req.model, &working, &sizes, plan).await
         };
         let (status, failure) = match attempt {
             CompactAttempt::Compacted(compaction) => {
@@ -931,6 +936,11 @@ struct InlineCompaction<'a> {
     tail_turns: usize,
     /// Sizes the verbatim tail: the soft threshold.
     tail_budget: u64,
+    /// The largest tail kept when a cut at one of the notices could make it
+    /// smaller: half of what the messages can take.
+    tail_ceiling: u64,
+    /// The messages of the view that begin no turn.
+    notices: &'a [usize],
     /// Sizes the summariser's requests: the model's `usable`.
     input_budget: u64,
     max_result_tokens: u64,
@@ -951,11 +961,17 @@ struct InlineCompaction<'a> {
 fn inline_head(
     working: &[AgentMessage],
     sizes: &[u64],
-    tail_budget: u64,
-    tail_turns: usize,
+    plan: &InlineCompaction<'_>,
 ) -> Option<Selection> {
-    let budget = preserve_recent_budget(tail_budget, None);
-    let selection = select(working, sizes, budget, tail_turns);
+    let budget = preserve_recent_budget(plan.tail_budget, None);
+    let selection = select(
+        working,
+        sizes,
+        budget,
+        plan.tail_turns,
+        plan.notices,
+        plan.tail_ceiling,
+    );
     (1..working.len())
         .contains(&selection.head_len)
         .then_some(selection)
@@ -982,7 +998,7 @@ async fn try_compact(
     };
 
     let outcome = async {
-        let Some(selection) = inline_head(working, sizes, plan.tail_budget, plan.tail_turns) else {
+        let Some(selection) = inline_head(working, sizes, &plan) else {
             return CompactAttempt::Skipped;
         };
         let head = &working[..selection.head_len];
