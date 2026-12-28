@@ -294,7 +294,8 @@ export function offSkillRows(
     ...named.map(({ entry, id, level }) => ({
       ...entry,
       id: `once:${id}`,
-      description: `It is ${OFF_WORDS[level]}. Use it for this message`,
+      // What it does comes first: a narrow row shows only its beginning.
+      description: `Use it for this message. It is ${OFF_WORDS[level]}`,
       onPick: () => skills.useOnce(id),
     })),
     // One switch counts for every copy of a name.

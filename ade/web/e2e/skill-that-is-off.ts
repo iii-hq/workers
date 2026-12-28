@@ -27,7 +27,7 @@ export async function pickTheSkillThatIsOff(
   await expect(both).toHaveCount(0)
   await page.keyboard.type('w')
   await expect(both).toHaveCount(2)
-  await expect(both.first()).toContainText('It is off in every project')
+  await expect(both.first()).toContainText('Use it for this message')
   await picture('off-in-the-menu')
   await both.first().click()
   await expect(menu).toHaveCount(0)

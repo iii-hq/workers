@@ -203,7 +203,7 @@ it('leaves out what is off, and offers it once it is named in full', async () =>
       .map((row) => row.textContent)
       .slice(0, 2),
   ).toEqual([
-    '/reviewIt is off in this project. Use it for this message',
+    '/reviewUse it for this message. It is off in this project',
     '/reviewSwitch it on in this project',
   ])
   expect(chatSkills.picked('review')).toBe(false)
