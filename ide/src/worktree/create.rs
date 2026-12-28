@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use super::aside::all_back;
 use super::base::{self, Start};
+use super::elsewhere;
 use super::fast_checkout::{CheckoutCache, Filled};
-use super::git::{At, QUICK, git, hold};
+use super::git::{At, QUICK, git, hold, hooks_of};
 use super::kept;
 use super::list::{Listed, cannot, drop_branch, holder, listed, real, refuse};
 use super::mark::{self, Mark};
@@ -148,6 +149,7 @@ pub async fn create(
                 "{branch} is still checked out at {path}, whose folder is gone; prune that worktree first"
             )));
         }
+        allowed(&wt.path, &cfg)?;
         let _one_at_a_time = hold(&real(&wt.path)).await;
         // A clean-up took it while this waited.
         if !wt.path.is_dir() {
@@ -187,7 +189,9 @@ pub async fn create(
     };
     let hook_note = add(repo, &folder, &branch, start.as_ref(), cache.as_deref()).await?;
     let made_at = start.as_ref().map(|start| start.commit.clone());
-    let made = Mark::new(branch.clone(), made_at);
+    // Without them no remote is asked later, and the worktree stays.
+    let remotes = elsewhere::digests(repo).await.unwrap_or_default();
+    let made = Mark::new(branch.clone(), made_at, remotes);
     mark::write(at(&folder), &made).await;
     // What was there before is not what would come back from now on.
     if let Err(error) = kept::forget(repo, &folder).await {
@@ -201,7 +205,11 @@ pub async fn create(
         tokio::spawn(async move { cache.remember(&folder, &cfg).await });
     }
     let (base, commit, base_note) = match start {
-        Some(start) => (Some(start.name), Some(start.commit), start.note),
+        Some(start) => {
+            // A branch given by name can have moved on until git read it.
+            let head = base::commit_of(at(&folder), "HEAD").await?;
+            (Some(start.name), head.or(Some(start.commit)), start.note)
+        }
         None => (None, None, None),
     };
     let notes: Vec<String> = [base_note, hook_note].into_iter().flatten().collect();
@@ -218,11 +226,14 @@ pub async fn create(
 
 const HOOK_FAILED: &str = "The repository's post-checkout hook failed.";
 
-/// `git worktree add --no-checkout` skips the hook a plain one runs.
-pub(super) async fn post_checkout(folder: At<'_>) -> Result<Option<String>, FsError> {
+/// `git worktree add --no-checkout` skips the hook a plain one runs. `hooks` as
+/// [`hooks_of`] has it.
+pub(super) async fn post_checkout(folder: At<'_>, hooks: &str) -> Result<Option<String>, FsError> {
     let head = git(folder, &["rev-parse", "HEAD"], QUICK).await?;
     let none = "0".repeat(40);
     let args = [
+        "-c",
+        hooks,
         "hook",
         "run",
         "--ignore-missing",
@@ -251,23 +262,25 @@ pub(super) async fn add(
         Some(start) => vec!["-b", branch, "--", &path, &start.rev],
         None => vec!["--", &path, branch],
     };
-    let mut plain = [&["worktree", "add"][..], &what[..]].concat();
+    let hooks = hooks_of(repo).await?;
+    let add = ["-c", &hooks, "worktree", "add"];
+    let mut plain = [&add[..], &what[..]].concat();
     let mut refusal = None;
     if let Some(cache) = cache {
-        let empty = [&["worktree", "add", "--no-checkout"][..], &what[..]].concat();
+        let empty = [&add[..], &["--no-checkout"][..], &what[..]].concat();
         let made = git(repo, &empty, QUICK).await?;
         if made.ok() {
             if cache.fill(folder, repo.cfg).await == Filled::Yes {
-                return post_checkout(At {
+                let worktree = At {
                     dir: folder,
                     ..repo
-                })
-                .await;
+                };
+                return post_checkout(worktree, &hooks).await;
             }
             // The branch stays, so the plain checkout below only opens it.
             let args = ["worktree", "remove", "--force", "--force", "--", &path];
             git(repo, &args, CHECKOUT_LIMIT).await?;
-            plain = vec!["worktree", "add", "--", &path, branch];
+            plain = [&add[..], &["--", &path, branch][..]].concat();
         } else {
             // A plain one is refused for the same reason, but would find the
             // branch this one made and take it for somebody else's.
@@ -282,13 +295,15 @@ pub(super) async fn add(
         return Ok(None);
     }
     // Somebody else made the branch or the folder in this very moment: theirs
-    // stays. Git's own words only, since a hook can print anything.
+    // stays. A hook can print anything, but git hands on its exit code and
+    // ends with one of these when it refuses by itself.
+    let by_git = matches!(out.code, Some(128 | 255));
     let refused = |what: &str| {
         let git_said = |l: &&str| l.starts_with("fatal:") && l.contains("already exists");
         out.stderr
             .lines()
             .filter(git_said)
-            .any(|l| l.contains(what))
+            .any(|l| by_git && l.contains(what))
     };
     if out.code.is_none() {
         // Stopped half-way, so git could not take its own folder back.

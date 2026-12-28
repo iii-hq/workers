@@ -24,6 +24,11 @@ use crate::fs::error::FsError;
 /// What git's lock says meanwhile.
 const NOTE: &str = "iii is removing this worktree; its folder has another name meanwhile";
 
+/// What a dry run says of a worktree that is aside. The rest of a sentence, as
+/// in `Fate::Stays`.
+pub const UNDER_WAY: &str =
+    "it is being removed, or that broke off; without dry_run it is set right first";
+
 pub struct Aside {
     folder: PathBuf,
     admin: PathBuf,
@@ -45,6 +50,42 @@ fn place_of(folder: &Path) -> PathBuf {
 
 fn lock_file(admin: &Path) -> PathBuf {
     admin.join("locked")
+}
+
+/// Git's lock for the worktree, there in one step with all of [`NOTE`] in it and
+/// locked for the system: a worker that ends in between leaves none that nobody
+/// knows. `AlreadyExists` when somebody else locked it.
+fn locked_with_note(admin: &Path) -> io::Result<fs::File> {
+    let made = |path: &Path| {
+        let file = fs::File::create_new(path)?;
+        let written = file.try_lock().map_err(io::Error::from);
+        match written.and_then(|()| (&file).write_all(NOTE.as_bytes())) {
+            Ok(()) => Ok(file),
+            Err(e) => {
+                // An empty one would keep the worktree locked for good.
+                drop(file);
+                let _ = fs::remove_file(path);
+                Err(e)
+            }
+        }
+    };
+    let draft = admin.join(format!("iii-lock-{}", uuid::Uuid::new_v4().simple()));
+    let file = made(&draft);
+    let linked = file.and_then(|file| {
+        fs::hard_link(&draft, lock_file(admin))?;
+        Ok(file)
+    });
+    let _ = fs::remove_file(&draft);
+    match linked {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => made(&lock_file(admin)),
+        done => done,
+    }
+}
+
+/// Whether a worker began to remove the worktree and has not ended. Changes
+/// nothing, unlike [`bring_back`].
+pub fn is_under_way(admin: &Path) -> bool {
+    fs::read_to_string(lock_file(admin)).is_ok_and(|note| note == NOTE)
 }
 
 impl Aside {
@@ -111,25 +152,10 @@ impl Aside {
 /// Git's lock on a worktree, for this worker. The error is the rest of a
 /// sentence that starts with "it".
 fn take(admin: &Path) -> Result<fs::File, String> {
-    let path = lock_file(admin);
-    let mut lock = match fs::File::create_new(&path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err("is locked".into()),
-        Err(e) => return Err(format!("cannot be locked: {e}")),
-    };
-    // Before the note: nobody else may find it there and not locked.
-    let locked = lock.try_lock().map_err(|e| e.to_string());
-    let taken = locked.and_then(|()| {
-        let written = lock.write_all(NOTE.as_bytes());
-        written.map_err(|e| e.to_string())
-    });
-    match taken {
-        Ok(()) => Ok(lock),
-        Err(e) => {
-            let _ = fs::remove_file(&path);
-            Err(format!("cannot be locked: {e}"))
-        }
-    }
+    locked_with_note(admin).map_err(|e| match e.kind() {
+        ErrorKind::AlreadyExists => "is locked".into(),
+        _ => format!("cannot be locked: {e}"),
+    })
 }
 
 /// The same lock while a worktree's folder is made again: another worker that

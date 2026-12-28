@@ -12,7 +12,7 @@ use super::base::{self, Start};
 use super::beside::repositories_beside;
 use super::create::{CHECKOUT_LIMIT, CreateResponse, add, allowed, folder_for, post_checkout};
 use super::fast_checkout::CheckoutCache;
-use super::git::{At, QUICK, git, hold};
+use super::git::{At, QUICK, git, hold, hooks_of};
 use super::kept;
 use super::list::{Listed, cannot, gone, holder, listed, real, refuse};
 use super::mark::{self, Mark};
@@ -331,7 +331,7 @@ async fn refill(repo: At<'_>, folder: &Path, admin: &Path) -> Result<Option<Stri
     };
     drop(filling);
     mark::touch(at).await;
-    let hook = post_checkout(at).await?;
+    let hook = post_checkout(at, &hooks_of(repo).await?).await?;
     let notes = [unmerged.then(|| UNMERGED.to_string()), hook];
     let notes: Vec<String> = notes.into_iter().flatten().collect();
     Ok((!notes.is_empty()).then(|| notes.join(" ")))

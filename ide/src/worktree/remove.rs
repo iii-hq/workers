@@ -6,11 +6,11 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::aside::{Aside, bring_back};
+use super::aside::{Aside, UNDER_WAY, bring_back, is_under_way};
 use super::base::default_branch;
 use super::beside::repositories_beside;
 use super::create::allowed;
-use super::elsewhere::Remotes;
+use super::elsewhere::{Known, Remotes};
 use super::git::{At, QUICK, git, hold};
 use super::kept;
 use super::list::{Listed, cannot, drop_branch, gone, listed, real, refuse};
@@ -31,6 +31,11 @@ pub struct RemoveRequest {
     /// Only say what would happen.
     #[serde(default)]
     pub dry_run: bool,
+    /// Nobody works in it any more, says who asks. Only counts on a system that
+    /// does not tell what runs in a folder (neither Linux nor macOS): there it
+    /// stays without this.
+    #[serde(default)]
+    pub nobody_there: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema, PartialEq, Eq)]
@@ -52,8 +57,8 @@ pub(super) enum Fate {
 pub struct Order<'a> {
     pub remotes: &'a Remotes,
     pub terminals: Option<&'a PtyManager>,
-    /// Somebody asked for this very worktree, and no rule.
-    pub asked: bool,
+    /// See [`RemoveRequest::nobody_there`].
+    pub nobody_there: bool,
     pub dry_run: bool,
 }
 
@@ -95,11 +100,16 @@ pub async fn remove(
             "{shown} was not made by this worker's shell::worktree::create; remove it with git worktree remove"
         )));
     };
-    set_right(&folder, &marked)?;
+    if !req.dry_run {
+        set_right(&folder, &marked)?;
+    } else if is_under_way(&marked.admin) {
+        let why = format!("{shown} stays: {UNDER_WAY}");
+        return Err(FsError::new("S224", why));
+    }
     let order = Order {
         remotes: &Remotes::default(),
         terminals: terminals.as_ref(),
-        asked: true,
+        nobody_there: req.nobody_there,
         dry_run: req.dry_run,
     };
     match take_away(repo, &all, wt, &marked, &order).await? {
@@ -130,7 +140,8 @@ pub(super) async fn take_away(
 ) -> Result<Fate, FsError> {
     allowed(&wt.path, repo.cfg)?;
     let folder = real(&wt.path);
-    let mut lost = losses(repo, all, wt, &marked.admin, order.remotes).await?;
+    let remotes = Known::new(order.remotes, &marked.mark.remotes);
+    let mut lost = losses(repo, all, wt, &marked.admin, &remotes).await?;
     lost.extend(running(&folder, &folder, order).await);
     let path = wt.path.to_string_lossy().into_owned();
     let mut branch = own_branch(repo, wt, marked).await?;
@@ -153,7 +164,7 @@ pub(super) async fn take_away(
             let detail = out.stderr.trim();
             return Err(FsError::new(
                 "S216",
-                format!("git worktree remove failed: {detail}"),
+                format!("the folder of {path} is deleted, but git still lists it: {detail}"),
             ));
         }
         // Before the branch goes: without the note nothing could bring it back.
@@ -214,7 +225,8 @@ async fn delete_unless(
     // write something after the files were looked at, and end.
     let running = running(&real(&wt.path), &aside.place, order).await;
     let mut lost: Vec<String> = running.into_iter().collect();
-    lost.extend(last_look(repo, wt, &marked.admin, &aside.place).await?);
+    let remotes = Known::new(order.remotes, &marked.mark.remotes);
+    lost.extend(last_look(repo, wt, &marked.admin, &aside.place, &remotes).await?);
     if lost.is_empty() {
         aside.delete().await?;
     }
