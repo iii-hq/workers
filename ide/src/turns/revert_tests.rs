@@ -966,3 +966,73 @@ async fn a_permission_somebody_else_changed_is_not_the_turns() {
     work.end("t").await;
     assert!(work.listed().await.is_empty());
 }
+
+#[tokio::test]
+async fn an_undo_says_when_the_list_had_no_room_for_all_permissions() {
+    let work = Work::new().await;
+    let names: Vec<String> = (0..MAX_FILES_PER_TURN / 2 + 5)
+        .map(|n| format!("{n:03}.sh"))
+        .collect();
+    for name in &names {
+        work.write(name, name);
+        set_mode(&work.at(name), 0o755);
+    }
+    let all_stop_running = || {
+        for name in &names {
+            set_mode(&work.at(name), 0o644);
+        }
+    };
+    work.turn(all_stop_running, &[]).await;
+
+    let one = work.at(&names[0]).to_string_lossy().into_owned();
+    let undone = work.undo(Some(&[one])).await;
+    assert_eq!((undone.reverted, undone.unlisted), (1, None));
+
+    let undone = work.undo(None).await;
+    assert_eq!(undone.failed, 0);
+    assert_eq!(undone.unlisted.as_deref(), Some(NO_ROOM_FOR_MODES));
+    let still = names.iter().filter(|name| mode(&work.at(name)) == 0o644);
+    assert_eq!(still.count(), 5);
+}
+
+#[tokio::test]
+async fn an_undo_says_when_the_snapshots_could_not_be_compared() {
+    let work = Work::new().await;
+    work.write("run.sh", "one");
+    work.begin("t").await;
+    let change = || set_mode(&work.at("run.sh"), 0o755);
+    work.call("s", &work.root(), "shell::exec", Path::new(""), change)
+        .await;
+    let forget = |record: &mut SessionRecord| {
+        let snapshot = record.turns[0].snapshot.as_mut().expect("a snapshot");
+        snapshot.before = Some("1".repeat(40));
+    };
+    work.log.update("s", forget).await.unwrap();
+    work.end("t").await;
+
+    assert_eq!(
+        work.undo(None).await.unlisted.as_deref(),
+        Some(NOT_COMPARED)
+    );
+}
+
+#[tokio::test]
+async fn an_undo_says_when_the_turn_changed_more_files_than_its_list_holds() {
+    let work = Work::new().await;
+    work.begin("t").await;
+    let names: Vec<String> = (0..=MAX_FILES_PER_TURN).map(|n| format!("{n}")).collect();
+    let seen: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), "created"))
+        .collect();
+    work.saw(&seen[1..]).await;
+    assert_eq!(work.undo(None).await.unlisted, None);
+    // What is on the list already takes no more room.
+    work.saw(&seen[1..2]).await;
+    assert_eq!(work.undo(None).await.unlisted, None);
+    work.saw(&seen[..1]).await;
+    assert_eq!(
+        work.undo(None).await.unlisted.as_deref(),
+        Some(LIST_IS_FULL)
+    );
+}

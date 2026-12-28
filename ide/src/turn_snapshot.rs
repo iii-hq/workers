@@ -455,7 +455,8 @@ impl SnapshotRepo {
     /// The files in both trees of which no watch tells that they changed: those that
     /// hold the same and only run or don't run any more, and links that lead somewhere
     /// else. One that is only in one of the trees can have been left out of the other.
-    pub async fn unseen_changes(&self, before: &str, after: &str) -> Vec<String> {
+    /// `None` when git can't compare them.
+    pub async fn unseen_changes(&self, before: &str, after: &str) -> Option<Vec<String>> {
         let args = [
             "diff-tree",
             "-r",
@@ -465,8 +466,12 @@ impl SnapshotRepo {
             before,
             after,
         ];
-        let Ok(listing) = self.git(None, &args).await else {
-            return Vec::new();
+        let listing = match self.git(None, &args).await {
+            Ok(listing) => listing,
+            Err(e) => {
+                tracing::warn!(error = %e, "turn snapshot: trees can't be compared");
+                return None;
+            }
         };
         let mut fields = listing.split(|b| *b == 0).map(std::str::from_utf8);
         let mut changed = Vec::new();
@@ -484,7 +489,7 @@ impl SnapshotRepo {
                 changed.push(path.to_string());
             }
         }
-        changed
+        Some(changed)
     }
 
     /// Where the links `oids` lead, by oid. [`Self::bodies`] has no text for a link.

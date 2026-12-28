@@ -18,6 +18,8 @@ export interface RevertResult {
   results: RevertFileResult[]
   reverted: number
   failed: number
+  /** Why changes of the turn may still be there that `results` doesn't name. */
+  unlisted?: string | null
 }
 
 export async function revertTurn(
@@ -38,6 +40,11 @@ const NAMED = 3
 
 /** A one-line account of a revert for a status note. */
 export function describeRevert(result: RevertResult): string {
+  const note = describeListed(result)
+  return result.unlisted ? `${note}. Other changes may still be there: ${result.unlisted}` : note
+}
+
+function describeListed(result: RevertResult): string {
   const restored = result.results.filter((r) => r.success && r.action !== 'skipped').length
   if (result.failed === 0) {
     return restored === 0

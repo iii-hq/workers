@@ -180,6 +180,10 @@ pub struct TurnRecord {
     /// version noted it of files that just seemed new, and its records lack this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub knows_before: bool,
+    /// Why some of what the turn changed may be missing from `files`. Absent when
+    /// nothing is known to be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlisted: Option<String>,
     /// Trees of the root around the turn (see `turn_snapshot`): where
     /// `shell::turns::get` reads the sides of every file from, hooked or not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -548,7 +552,8 @@ fn scan_adopted_project(root: &Path, started_at: u64) -> Vec<(String, String)> {
                 stack.push(path);
                 continue;
             }
-            if !metadata.is_file() || candidates.len() >= MAX_FILES_PER_TURN {
+            // One more than the list holds, so that the turn notes that it is full.
+            if !metadata.is_file() || candidates.len() > MAX_FILES_PER_TURN {
                 continue;
             }
             candidates.push(Candidate {
@@ -691,9 +696,23 @@ pub fn record_file(turn: &mut TurnRecord, change: FileRecord) {
         return;
     }
     if turn.files.len() >= MAX_FILES_PER_TURN {
+        turn.leaves_out(LIST_IS_FULL);
         return;
     }
     turn.files.push(change);
+}
+
+const LIST_IS_FULL: &str = "the turn changed more files than its list holds";
+const NO_ROOM_FOR_MODES: &str =
+    "the turn changed the permissions or links of more files than its list has room for";
+const NOT_COMPARED: &str = "the snapshots around the turn couldn't be compared, so permissions \
+                            and links that it changed may be missing";
+
+impl TurnRecord {
+    /// Note that `files` lacks something. The first reason stays.
+    fn leaves_out(&mut self, why: &str) {
+        self.unlisted.get_or_insert_with(|| why.to_string());
+    }
 }
 
 /// The cause of a change that only the workspace watch saw.
@@ -733,6 +752,7 @@ pub fn record_observed(
         return;
     }
     if turn.files.len() >= MAX_FILES_PER_TURN {
+        turn.leaves_out(LIST_IS_FULL);
         return;
     }
     turn.files.push(FileRecord {
@@ -817,6 +837,7 @@ fn turn_mut<'a>(record: &'a mut SessionRecord, turn_id: &str, at: u64) -> &'a mu
         title: None,
         snapshot: None,
         knows_before: true,
+        unlisted: None,
         files: Vec::new(),
     });
     record.turns.last_mut().expect("just pushed")
@@ -1564,7 +1585,7 @@ impl TurnLog {
             .await;
         let canonical_root = repo.root().to_string_lossy().into_owned();
         let unseen = match side {
-            Side::Before => Vec::new(),
+            Side::Before => Some(Vec::new()),
             Side::After => self.unseen_changes(&repo, target, &tree).await,
         };
         let at = now_ms();
@@ -1603,12 +1624,20 @@ impl TurnLog {
                     }
                 }
                 let root = snapshot.root.clone();
+                let Some(unseen) = unseen else {
+                    turn.leaves_out(NOT_COMPARED);
+                    return;
+                };
                 for path in unseen {
-                    let listed = turn.files.iter().any(|file| file.path == path);
-                    // A `chmod -R` leaves room for what else the turn changes.
-                    if !listed && turn.files.len() < MAX_FILES_PER_TURN / 2 {
-                        record_observed(turn, path, &root, "modified", taken_at, None);
+                    if turn.files.iter().any(|file| file.path == path) {
+                        continue;
                     }
+                    // A `chmod -R` leaves room for what else the turn changes.
+                    if turn.files.len() >= MAX_FILES_PER_TURN / 2 {
+                        turn.leaves_out(NO_ROOM_FOR_MODES);
+                        break;
+                    }
+                    record_observed(turn, path, &root, "modified", taken_at, None);
                 }
             })
             .await;
@@ -1622,15 +1651,15 @@ impl TurnLog {
 
     /// What the trees around the turn show and no hook or watch told, by path. Not where
     /// another chat worked in the same folder meanwhile, or the photo comes from after
-    /// the turn: it can be somebody else's.
+    /// the turn: it can be somebody else's. `None` when the trees can't be compared.
     async fn unseen_changes(
         &self,
         repo: &SnapshotRepo,
         target: &RootTurn,
         after: &str,
-    ) -> Vec<String> {
+    ) -> Option<Vec<String>> {
         let Ok(record) = self.store.load(&target.session_id).await else {
-            return Vec::new();
+            return Some(Vec::new());
         };
         let snapshot = record
             .turns
@@ -1640,17 +1669,17 @@ impl TurnLog {
             .filter(|snapshot| Path::new(&snapshot.root) == repo.root());
         let Some((before, since)) = snapshot.and_then(|s| Some((s.before.clone()?, s.before_at?)))
         else {
-            return Vec::new();
+            return Some(Vec::new());
         };
         if !self.worked_alone_since(repo.root(), &target.session_id, since) {
-            return Vec::new();
+            return Some(Vec::new());
         }
-        let changed = repo.unseen_changes(&before, after).await;
-        changed
+        let changed = repo.unseen_changes(&before, after).await?;
+        let changed = changed
             .into_iter()
             .map(|rel| repo.root().join(rel).to_string_lossy().into_owned())
-            .filter(|path| !self.claimed_by_other(path, &target.session_id))
-            .collect()
+            .filter(|path| !self.claimed_by_other(path, &target.session_id));
+        Some(changed.collect())
     }
 
     /// Open a top-level turn without a title (tests and older callers).
@@ -2382,6 +2411,10 @@ pub struct RevertOutput {
     pub reverted: usize,
     /// Files whose revert failed; their `error` says why.
     pub failed: usize,
+    /// Why changes of the turn may still be there that `results` doesn't name: the
+    /// turn's list lacks them. Only when the whole turn was to be undone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unlisted: Option<String>,
 }
 
 /// How a recorded change is undone, decided from the record alone so the
@@ -2565,6 +2598,7 @@ impl TurnLog {
         let (turn, mut before) = self.seed_before_from_tree(turn, &is_wanted).await;
         let since = turn.since();
         let knows_before = turn.knows_before;
+        let unlisted = turn.unlisted.clone().filter(|_| only.is_none());
         before.files.retain(|path| is_wanted(path));
         for file in &turn.files {
             for path in std::iter::once(&file.path).chain(&file.from) {
@@ -2685,6 +2719,7 @@ impl TurnLog {
             results,
             reverted,
             failed,
+            unlisted,
         })
     }
 
@@ -3080,6 +3115,7 @@ mod tests {
             title: None,
             snapshot: None,
             knows_before: true,
+            unlisted: None,
             files: vec![FileRecord {
                 path: "/w/a.txt".into(),
                 root: Some("/w".into()),
@@ -3119,6 +3155,7 @@ mod tests {
             title: None,
             snapshot: None,
             knows_before: true,
+            unlisted: None,
             files: Vec::new(),
         };
         record_observed(&mut turn, "/w/gen.txt".into(), "/w", "created", 5, None);
@@ -3216,6 +3253,7 @@ mod tests {
             title: None,
             snapshot: None,
             knows_before: true,
+            unlisted: None,
             files: Vec::new(),
         };
         let before = PreImage {
@@ -3262,6 +3300,7 @@ mod tests {
                 title: None,
                 snapshot: None,
                 knows_before: true,
+                unlisted: None,
                 files: Vec::new(),
             });
         }
@@ -3979,6 +4018,7 @@ mod tests {
                     title: None,
                     snapshot: None,
                     knows_before: true,
+                    unlisted: None,
                     files: vec![
                         record(&p("a.txt"), "modified", Some(stored(&ra)), None, 2),
                         record(&p("b.txt"), "created", Some(missing.clone()), None, 3),
@@ -4201,6 +4241,7 @@ mod tests {
                     title: Some("first".into()),
                     snapshot: None,
                     knows_before: true,
+                    unlisted: None,
                     files: vec![record("/w/a.txt", "modified", Some(stored(&r1)), None, 1)],
                 },
                 TurnRecord {
@@ -4210,6 +4251,7 @@ mod tests {
                     title: None,
                     snapshot: None,
                     knows_before: true,
+                    unlisted: None,
                     files: vec![record("/w/a.txt", "modified", Some(stored(&r2)), None, 3)],
                 },
             ],

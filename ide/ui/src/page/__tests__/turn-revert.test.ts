@@ -10,13 +10,14 @@ const left = (path: string): RevertFileResult => ({
   error: 'nothing was kept',
 })
 
-const note = (results: RevertFileResult[]) =>
+const note = (results: RevertFileResult[], unlisted?: string) =>
   describeRevert({
     session_id: 's',
     turn_id: 't',
     results,
     reverted: results.filter((r) => r.success).length,
     failed: results.filter((r) => !r.success).length,
+    unlisted,
   })
 
 describe('the note after undoing a turn', () => {
@@ -35,5 +36,11 @@ describe('the note after undoing a turn', () => {
 
   it('says it short when everything went back', () => {
     expect(note([done('/w/a.md')])).toBe('reverted 1 file')
+  })
+
+  it('says when the turn changed more than its list names', () => {
+    expect(note([done('/w/a.md')], 'the list was full')).toBe(
+      'reverted 1 file. Other changes may still be there: the list was full',
+    )
   })
 })

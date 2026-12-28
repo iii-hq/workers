@@ -291,6 +291,8 @@
   now, once it has run to its end, unless another chat's calls ran in the same folder meanwhile. A
   change made outside the chats, as in a terminal, can't be told from the turn's.
   Undoing a permission leaves the text alone, so what was written there since stays.
+- **An undo says when a turn changed more than its list names,** as after a `chmod -R` of a large
+  folder: `shell::turns::revert` answers with `unlisted`, and the note under the turn says why.
 - **An undo no longer writes through a link.** What is behind a link that the turn made, led
   elsewhere or took away stays, and the answer names the link. An edit through a link is reported,
   unless the file it leads to is on the list too.
