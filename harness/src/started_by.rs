@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 use crate::ask_store::{RelayCaller, registered_by};
 use crate::calling_chat::Sender;
 use crate::deps::Deps;
+use crate::error::HarnessError;
 use crate::functions::SEND_ID;
 use crate::functions::send::SessionInit;
 
@@ -66,6 +67,20 @@ fn sending_worker(ctx: &InvocationCtx) -> Option<&str> {
     });
     let worker = ctx.caller.as_ref()?.worker_name.as_deref()?.trim();
     (!by_agent && !worker.is_empty() && !worker.contains(':')).then_some(worker)
+}
+
+/// Refuses a `started_by` that is there and no object: dropped without a word,
+/// it would leave a worker's message looking like a person's.
+pub(crate) fn check(init: Option<&SessionInit>) -> Result<(), HarnessError> {
+    let metadata = init.and_then(|init| init.metadata.as_ref());
+    match metadata.and_then(|metadata| metadata.get(METADATA_KEY)) {
+        None | Some(Value::Null | Value::Object(_)) => Ok(()),
+        Some(_) => Err(HarnessError::InvalidRequest(
+            "session.metadata.started_by is an object, { name?, id? }: what in the worker that \
+             sends did it, or {}. Leave it out to pass on what a person wrote."
+                .into(),
+        )),
+    }
 }
 
 /// Whether the request asks to be named: it carries a `started_by` object.
@@ -237,6 +252,32 @@ mod tests {
         }
         assert!(!asks(Some(&SessionInit::default())));
         assert!(!asks(None));
+    }
+
+    // Prevents: a worker's mistake leaving its message looking like a person's.
+    #[test]
+    fn a_started_by_that_is_no_object_is_refused() {
+        let init = |metadata: Value| SessionInit {
+            metadata: Some(metadata),
+            ..SessionInit::default()
+        };
+        for wrong in [json!("reports"), json!(true), json!(["reports"]), json!(1)] {
+            let error = check(Some(&init(json!({ "started_by": wrong.clone() })))).unwrap_err();
+            assert_eq!(error.code(), "harness/invalid_request", "{wrong}");
+            assert!(error.to_string().contains("{ name?, id? }"), "{error}");
+        }
+        for fine in [
+            json!({ "started_by": {} }),
+            json!({ "started_by": { "name": "Nightly" } }),
+            json!({ "started_by": null }),
+            json!({ "keep": 1 }),
+            // Refused, or not, where the session is made.
+            json!("text"),
+        ] {
+            assert!(check(Some(&init(fine.clone()))).is_ok(), "{fine}");
+        }
+        assert!(check(Some(&SessionInit::default())).is_ok());
+        assert!(check(None).is_ok());
     }
 
     // Prevents: a worker passing itself off as another one, or as a schedule.
