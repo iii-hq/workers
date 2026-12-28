@@ -199,7 +199,12 @@ impl SnapshotRepo {
                 .plain(&["--git-dir", &dir, "config", "gc.auto", "256"])
                 .await;
         }
-        repo.apply_rules(&rules).await;
+        // Without them a snapshot would hold what it shouldn't. No snapshot leaves an undo
+        // with less to bring back, and it says so.
+        if let Err(e) = repo.apply_rules(&rules).await {
+            tracing::warn!(error = %e, "turn snapshot: its rules can't be written");
+            return None;
+        }
         // Refreshed on every open: a root may become a repository later.
         if let Ok(out) = repo.plain(&["rev-parse", "--git-path", "objects"]).await {
             let objects = Path::new(out.trim());
@@ -233,15 +238,16 @@ impl SnapshotRepo {
     /// weeks (the hour still covers a tree written but not yet pinned by its
     /// ref), and the untracked cache spares `add -A` re-reading unchanged
     /// directories (~120 → ~80 ms per snapshot of a 12k-file checkout).
-    async fn apply_rules(&self, rules: &str) {
+    async fn apply_rules(&self, rules: &str) -> std::io::Result<()> {
         let path = self.git_dir.join("info/exclude");
         if tokio::fs::read_to_string(&path).await.ok().as_deref() == Some(rules) {
-            return;
+            return Ok(());
         }
-        let _ = tokio::fs::create_dir_all(self.git_dir.join("info")).await;
+        tokio::fs::create_dir_all(self.git_dir.join("info")).await?;
         let attributes = self.git_dir.join("info/attributes");
-        let _ = tokio::fs::write(&attributes, ATTRIBUTES).await;
-        let _ = tokio::fs::write(&path, rules).await;
+        tokio::fs::write(&attributes, ATTRIBUTES).await?;
+        // The rules last: once they are there, neither is written again.
+        tokio::fs::write(&path, rules).await?;
         let dir = self.git_dir.to_string_lossy().into_owned();
         for (key, value) in [
             ("gc.pruneExpire", "1.hour.ago"),
@@ -261,6 +267,7 @@ impl SnapshotRepo {
                 }
             }
         }
+        Ok(())
     }
 
     /// The session's index under the current exclude rules.
@@ -1285,6 +1292,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(listed(&repo, &tree).await, vec!["notes.md"]);
+    }
+
+    /// Without its rules a snapshot would hold what they leave out, and what a filter
+    /// makes of a file. So there is none, until they can be written.
+    #[tokio::test]
+    async fn without_its_rules_there_is_no_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("work");
+        let store = dir.path().join("store");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&store).unwrap();
+        let repos = store.join("repos");
+        let open = async || SnapshotRepo::open_with(&repos, &root, &store, None).await;
+        let Some(repo) = open().await else {
+            eprintln!("git is not available; skipping");
+            return;
+        };
+        let info = repo.git_dir.join("info");
+        for name in ["attributes", "exclude"] {
+            // As after an update of the rules, with a folder where the file goes.
+            std::fs::write(info.join("exclude"), "older\n").unwrap();
+            std::fs::remove_file(info.join(name)).unwrap();
+            std::fs::create_dir(info.join(name)).unwrap();
+            assert!(open().await.is_none(), "{name}");
+            std::fs::remove_dir(info.join(name)).unwrap();
+            assert!(open().await.is_some(), "{name}");
+            let written = std::fs::read_to_string(info.join("attributes")).unwrap();
+            assert_eq!(written, ATTRIBUTES);
+        }
     }
 
     #[test]
