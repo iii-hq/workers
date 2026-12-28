@@ -4401,8 +4401,13 @@ export function useConversations(
           workingDirPrefilled: undefined,
           workingDirAwaits: undefined,
         }
-        // A folder picked for a "No project" draft ends its no-project state.
-        return dir && next.noProject ? { ...next, noProject: undefined } : next
+        if (!dir || !next.noProject) return next
+        // A folder picked for a "No project" draft ends its no-project state:
+        // the chat goes by its folder again.
+        const picked = { ...next, noProject: undefined }
+        if (next.projectId !== NO_PROJECT) return picked
+        const { project_id: _, ...sessionMetadata } = next.sessionMetadata ?? {}
+        return { ...picked, projectId: undefined, sessionMetadata }
       })
       if (dir) saveNewChatPlace(id, false)
       // DirectoryPicker persists before selection; this also covers working

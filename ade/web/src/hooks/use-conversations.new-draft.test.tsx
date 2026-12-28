@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NO_PROJECT } from '@/lib/backend/projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { onComposerFocusRequest } from '@/lib/composer-insert'
 import { getIiiClient } from '@/lib/iii-client'
@@ -15,7 +16,11 @@ import {
 } from '@/lib/sessions/api'
 import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import type { SessionMeta } from '@/lib/sessions/types'
-import { type ConversationsApi, useConversations } from './use-conversations'
+import {
+  type ConversationsApi,
+  newSessionProjectId,
+  useConversations,
+} from './use-conversations'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('@/lib/sessions/api', async (original) => ({
@@ -156,6 +161,25 @@ describe('the new chat across a browser restart', () => {
     await boot()
     expect(newChat().draftText).toBe('more')
     expect(newChat().noProject).toBeUndefined()
+  })
+
+  // Prevents: "What should we build in shop?" over a chat that is then filed
+  // under "No project" and has none of the shop's settings.
+  it('goes by its folder again when one is picked after "no project"', async () => {
+    await boot()
+    const { id } = newChat()
+    const shop = [{ id: 'shop', folders: ['/w/shop'] }]
+    const goesTo = () => newSessionProjectId(newChat(), shop)
+    await act(async () => api.moveToProject(id, 'web'))
+    expect(goesTo()).toBe('web')
+    await act(async () => {
+      await api.moveToProject(id, NO_PROJECT)
+      api.chooseNoProject(id)
+    })
+    expect(goesTo()).toBe(NO_PROJECT)
+    await act(async () => api.setWorkingDir(id, '/w/shop'))
+    expect(goesTo()).toBe('shop')
+    expect(newChat().sessionMetadata).not.toHaveProperty('project_id')
   })
 
   it('comes back as an older version left it', async () => {
