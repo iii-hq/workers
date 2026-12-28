@@ -1,0 +1,55 @@
+{
+  "function_id": "harness::side-chat::source::search",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "query": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "query"
+    ],
+    "title": "SourceSearchRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "SourceHit": {
+        "properties": {
+          "id": {
+            "description": "The message's number, as the outline writes it (`#41`).",
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "who": {
+            "description": "`person`, the agent's name or `result`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "who"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "hits": {
+        "items": {
+          "$ref": "#/definitions/SourceHit"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "hits"
+    ],
+    "title": "SourceSearchResponse",
+    "type": "object"
+  }
+}

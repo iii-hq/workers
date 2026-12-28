@@ -16,6 +16,7 @@ use llm_router::speech::SpokenWord;
 use serde::Deserialize;
 
 mod markup;
+pub(crate) use markup::reads_audio_tags;
 use markup::tag_mask;
 
 /// The `alignment` / `normalized_alignment` object of a with-timestamps
@@ -152,7 +153,6 @@ pub fn words_from_alignment(
 
 #[cfg(test)]
 mod tests {
-    use super::markup::reads_audio_tags;
     use super::*;
 
     /// An alignment for `text` with each char lasting 0.1 s.
