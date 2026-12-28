@@ -452,8 +452,10 @@ ordinary one: it hears nothing of the wait.
 **Which limit counts** is the harness's to say. Cron tells it the chat (with
 `each_run: "new_chat"`, that of the latest run since the schedule was changed),
 the harness, the provider and the model as far as the schedule names them, and
-when a run last got an answer: a limit met before that is lifted. The chat's own
-limit counts, unless the schedule names another model by now, and one that another
+when a run last got an answer since the schedule was changed: a limit met before that
+is lifted. The chat's own
+limit counts, unless the schedule names another model by now (a new chat with a
+`profile` and no `model` goes by the one the profile names now), and one that another
 chat met on the same model, when neither names an account or both the same one. Of
 several the latest time counts. With a bare model id instead of `provider::model`,
 others' don't. A chat somebody chose that waits to carry on does that first,

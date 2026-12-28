@@ -11,6 +11,7 @@ use chrono::Utc;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
+use crate::agents::model_of_profile;
 use crate::bus::{Bus, Outgoing};
 use crate::definition::{AgentWork, Definition, EachRun, Work};
 use crate::fire::chat_of;
@@ -48,12 +49,40 @@ pub async fn now(bus: &dyn Bus, definition: &Definition, log: &Log) -> Answer {
     let Work::Agent { agent } = &definition.target else {
         return Answer::Ready;
     };
+    let answer = answer_for(bus, definition, agent, log).await;
+    if matches!(answer, Answer::Wait(_))
+        && let Some(agent) = as_its_profile(bus, agent).await
+    {
+        return answer_for(bus, definition, &agent, log).await;
+    }
+    answer
+}
+
+async fn answer_for(
+    bus: &dyn Bus,
+    definition: &Definition,
+    agent: &AgentWork,
+    log: &Log,
+) -> Answer {
     let call = Outgoing::new(CHECK_FN, asked(definition, agent, log), TIMEOUT);
     let answer = bus.call(call).await.unwrap_or_else(|error| {
         unanswered(&error);
         Value::Null
     });
     understood(agent, &answer, Utc::now().timestamp_millis())
+}
+
+/// The agent with the model its profile names by now, for a run in a new chat
+/// that names none itself: the chat before it may have been made with another.
+async fn as_its_profile(bus: &dyn Bus, agent: &AgentWork) -> Option<AgentWork> {
+    if agent.each_run != EachRun::NewChat || agent.model.is_some() {
+        return None;
+    }
+    let model = model_of_profile(bus, agent.profile.as_deref()?, TIMEOUT).await?;
+    Some(AgentWork {
+        model: Some(model),
+        ..agent.clone()
+    })
 }
 
 /// The run starts all the same: that nobody can say is no reason to wait.
@@ -96,7 +125,7 @@ fn asked(definition: &Definition, agent: &AgentWork, log: &Log) -> Value {
     let (provider, model) = agent.model.as_deref().map_or((None, None), named);
     say("provider", provider);
     say("model", model);
-    if let Some(at) = through(log) {
+    if let Some(at) = through(definition, log) {
         asked["answered_at_ms"] = json!(at);
     }
     asked
@@ -121,12 +150,17 @@ fn of_another_model(agent: &AgentWork, answer: &Value) -> bool {
 }
 
 /// When the last run that got an answer started: it says better how the limit
-/// stands than what was met before it.
-fn through(log: &Log) -> Option<i64> {
+/// stands than what was met before it. One from before the schedule was changed
+/// may have run on something else, and says nothing.
+fn through(definition: &Definition, log: &Log) -> Option<i64> {
     let ended = log.latest.iter().chain(&log.runs);
-    ended
+    let runs = ended
         .filter(|run| run.status == RunStatus::Ok)
-        .filter_map(|run| run.started_at)
+        .filter_map(|run| run.started_at);
+    // Where good runs are only counted, one started after its hour began.
+    let hours = log.hours.iter().filter(|hour| hour.ok > 0);
+    runs.chain(hours.map(|hour| hour.from))
+        .filter(|at| *at >= definition.updated_at)
         .max()
 }
 
@@ -230,11 +264,12 @@ mod tests {
         let since = Utc::now().timestamp_millis() + 60_000;
         let mut log = Log {
             latest: Some(run(RunStatus::Failed, since)),
-            runs: vec![run(RunStatus::Failed, since), run(RunStatus::Ok, 7)],
+            runs: vec![run(RunStatus::Failed, since), run(RunStatus::Ok, since - 1)],
             ..Log::default()
         };
         let mut wanted = json!({
-            "session_id": format!("cron-s1-{since}"), "model": "small", "answered_at_ms": 7,
+            "session_id": format!("cron-s1-{since}"), "model": "small",
+            "answered_at_ms": since - 1,
         });
         assert_eq!(asks(each.clone(), &log), wanted);
         log.active = vec![run(RunStatus::Running, since + 1)];
@@ -256,8 +291,26 @@ mod tests {
             runs: vec![failed, run(RunStatus::Ok, 7), run(RunStatus::Ok, 5)],
             ..Log::default()
         };
-        assert_eq!(through(&log), Some(7));
-        assert_eq!(through(&Log::default()), None);
+        let changed = |at: i64| Definition {
+            updated_at: at,
+            ..schedule(json!({}))
+        };
+        assert_eq!(through(&changed(1), &log), Some(7));
+        assert_eq!(through(&changed(1), &Log::default()), None);
+        // What ran before a change may have been something else.
+        assert_eq!(through(&changed(8), &log), None);
+        // One that fires often only counts its good runs, by the hour.
+        let hour = |from: i64, ok: u64| crate::log::Hour {
+            from,
+            ok,
+            failed: 1,
+            ..Default::default()
+        };
+        let often = Log {
+            hours: vec![hour(30, 0), hour(20, 4), hour(10, 1)],
+            ..log
+        };
+        assert_eq!(through(&changed(1), &often), Some(20));
     }
 
     #[test]
