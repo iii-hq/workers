@@ -33,7 +33,7 @@
 //!   transcript readers (`session::messages-tail` / `messages-range`).
 //! - [`chat_file`] — a whole chat as a run of records, what
 //!   `session::export` gives and `session::import` takes.
-//! - [`functions`] — the 34 `session::*` typed function handlers plus
+//! - [`functions`] — the 39 `session::*` typed function handlers plus
 //!   the internal `session::store::*` protocol.
 //! - [`runtime`] — the hot-swappable storage + event runtime built from
 //!   the `adapter` config, so an adapter change reloads live (no restart).
@@ -49,6 +49,7 @@ pub mod events;
 pub mod functions;
 pub mod manifest;
 pub mod memory;
+pub mod names;
 pub mod observed;
 pub mod pagination;
 pub mod reading;

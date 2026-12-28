@@ -429,6 +429,156 @@ async fn a_large_chat_travels_in_parts() {
     );
 }
 
+/// Larger than what is held in memory, so the store stages it.
+#[tokio::test]
+async fn a_large_file_arrives_or_leaves_nothing() {
+    let here = Place::new(1_000);
+    let there = Place::new(1_000);
+    let id = chat(&here).await;
+    let bytes: Vec<u8> = (0..STAGED_ABOVE as u32 + 1)
+        .map(|n| (n % 251) as u8)
+        .collect();
+    let first = here.upload(&id, "log.bin", &bytes).await;
+    // A second one of the same name, from before names were numbered.
+    let second = AttachmentMeta {
+        attachment_id: "a_older".into(),
+        ..first.clone()
+    };
+    here.service
+        .store
+        .put_attachment(&second, &bytes)
+        .await
+        .unwrap();
+    here.say_with_file(&id, &first).await;
+    here.say_with_file(&id, &second).await;
+    let records = here.export(&id).await.concat();
+
+    let meta = there.import("whole", &[records.clone()]).await;
+    let mut files = there
+        .service
+        .store
+        .list_attachments(&meta.session_id)
+        .await
+        .unwrap();
+    files.sort_by(|a, b| a.attachment_id.cmp(&b.attachment_id));
+    let large: Vec<_> = files.iter().filter(|f| f.size > STAGED_ABOVE).collect();
+    assert_eq!(large.len(), 2);
+    for file in large {
+        assert_eq!((&*file.name, &file.sha256), ("log.bin", &first.sha256));
+        let read = there
+            .service
+            .store
+            .get_attachment(&meta.session_id, &file.attachment_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(read.1 == bytes);
+    }
+    // The first was staged; the second kept its name, for which it fits in
+    // memory.
+    let staged = there.service.store.list_uploads(None).await.unwrap();
+    assert_eq!(staged.len(), 1);
+    assert!(staged[0].finished && staged[0].attachment_id == first.attachment_id);
+    there
+        .service
+        .delete(DeleteRequest {
+            session_id: meta.session_id,
+        })
+        .await
+        .unwrap();
+
+    // One byte is another one, a piece never comes, somebody gives up.
+    let pieces: Vec<usize> = (0..records.len())
+        .filter(|&n| {
+            matches!(&records[n], ChatRecord::FileBytes { attachment_id, .. }
+                if *attachment_id == first.attachment_id)
+        })
+        .collect();
+    assert!(pieces.len() > 1, "it travels in pieces");
+    let mut damaged = records.clone();
+    if let ChatRecord::FileBytes { data, .. } = &mut damaged[pieces[0]] {
+        let mut piece = BASE64.decode(&*data).unwrap();
+        piece[7] ^= 1;
+        *data = BASE64.encode(piece);
+    }
+    let error = there.refused(part("damaged", 0, damaged)).await;
+    assert!(error.to_string().contains("are damaged"), "{error}");
+    assert_eq!(there.files(), Vec::<String>::new());
+
+    let mut short = records.clone();
+    short.remove(pieces[1]);
+    let error = there.refused(part("short", 0, short)).await;
+    assert_eq!(error.code(), "session/invalid_request", "{error}");
+    assert_eq!(there.files(), Vec::<String>::new());
+
+    let half = records[..=pieces[0]].to_vec();
+    there
+        .service
+        .import(part("stopped", 0, half))
+        .await
+        .unwrap();
+    let open = there.service.store.list_uploads(None).await.unwrap();
+    assert_eq!(open.len(), 1);
+    assert!(!open[0].finished && open[0].received > 0);
+    let stop = ImportRequest {
+        cancel: true,
+        ..part("stopped", 0, vec![])
+    };
+    there.service.import(stop).await.unwrap();
+    assert_eq!(there.files(), Vec::<String>::new());
+    let open = there.service.store.list_uploads(None).await.unwrap();
+    assert!(open.is_empty(), "{open:?}");
+}
+
+/// One that `put-attachment` would refuse, sent in parts and saved in pieces.
+#[tokio::test]
+async fn a_file_only_an_upload_may_bring_travels_too() {
+    let small = WorkerConfig {
+        max_attachment_bytes: 1024,
+        ..WorkerConfig::default()
+    };
+    let place = || {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(FsStore::new(dir.path()).expect("store"));
+        let clock = Arc::new(HandClock(AtomicI64::new(1_000)));
+        let service = SessionService::with_parts(store, Arc::new(UuidIds), clock.clone(), &small);
+        Place {
+            dir,
+            clock,
+            service,
+        }
+    };
+    let (here, there) = (place(), place());
+    let id = chat(&here).await;
+    let size = STAGED_ABOVE + 5;
+    let bytes: Vec<u8> = (0..size).map(|n| (n % 253) as u8).collect();
+    let file = AttachmentMeta {
+        attachment_id: "a_film".into(),
+        session_id: id.clone(),
+        name: "film.mp4".into(),
+        mime: "video/mp4".into(),
+        size,
+        sha256: format!("{:x}", Sha256::digest(&bytes)),
+        created_at: 1_000,
+    };
+    here.service
+        .store
+        .put_attachment(&file, &bytes)
+        .await
+        .unwrap();
+    here.say_with_file(&id, &file).await;
+    let meta = there.import("film", &here.export(&id).await).await;
+    let (arrived, read) = there
+        .service
+        .store
+        .get_attachment(&meta.session_id, "a_film")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(read == bytes);
+    assert_eq!((&*arrived.name, arrived.sha256), ("film.mp4", file.sha256));
+}
+
 /// A browser that parsed the records and wrote them again would round these.
 #[tokio::test]
 async fn numbers_arrive_digit_by_digit() {
@@ -822,7 +972,7 @@ async fn a_file_over_the_limit_and_a_taken_attachment_id_are_refused() {
     let id = chat(&here).await;
     let records = here.export(&id).await.concat();
     let there = Place::new(1_000);
-    let size = WorkerConfig::default().max_attachment_bytes + 1;
+    let size = WorkerConfig::default().max_upload_bytes + 1;
     let large = records
         .iter()
         .cloned()

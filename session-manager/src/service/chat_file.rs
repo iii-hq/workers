@@ -6,15 +6,18 @@
 //! means somebody wrote meanwhile, and the export has to begin again.
 //!
 //! An import writes entries and attachments as they come and the session's
-//! metadata last, as `session::fork` does, so nobody sees half a session. How
-//! far it got is kept in memory. After a restart of the worker the caller
-//! begins again with part 0, which clears what the first try left.
+//! metadata last, as `session::fork` does, so nobody sees half a session. A
+//! large attachment is read in pieces, and staged by the store like an upload
+//! in parts, so neither side holds one whole. How far an import got is kept in
+//! memory. After a restart of the worker the caller begins again with part 0,
+//! which clears what the first try left.
 
 use super::*;
 
 use crate::chat_file::{ChatEnd, ChatFile, ChatHead, ChatRecord, FORMAT, KEPT_METADATA};
 use crate::functions::export::{ExportRequest, ExportResponse};
 use crate::functions::import::{ImportRequest, ImportResponse};
+use crate::store::{FinishedUpload, StagedUpload, StartedUpload};
 use crate::types::JsonMap;
 
 /// About how many bytes of JSON one part of an export holds. One entry can
@@ -69,6 +72,25 @@ fn line_of(record: &ChatRecord) -> Result<String, SessionError> {
     serde_json::to_string(record).map_err(|e| SessionError::Storage(format!("chat record: {e}")))
 }
 
+/// An attachment up to this size is held in memory until its last byte is in;
+/// a larger one is staged by the store.
+const STAGED_ABOVE: u64 = UPLOAD_CHUNK_BYTES as u64;
+
+/// Where the bytes of an attachment are while they come in.
+enum Incoming {
+    Held(Vec<u8>),
+    Staged { upload_id: String, received: u64 },
+}
+
+impl Incoming {
+    fn received(&self) -> u64 {
+        match self {
+            Self::Held(bytes) => bytes.len() as u64,
+            Self::Staged { received, .. } => *received,
+        }
+    }
+}
+
 /// An import under way.
 pub(super) struct Import {
     next_part: u64,
@@ -84,7 +106,7 @@ pub(super) struct Import {
     /// The session's metadata is being written.
     finishing: bool,
     /// The attachment whose bytes are coming in.
-    open: Option<(ChatFile, Vec<u8>)>,
+    open: Option<(ChatFile, Incoming)>,
 }
 
 impl SessionService {
@@ -223,7 +245,13 @@ impl SessionService {
     ) -> Result<(), SessionError> {
         while at.file < at.files.len() && part.bytes < PART_BYTES {
             let id = at.files[at.file].clone();
-            let Some((meta, data)) = self.store.get_attachment(session_id, &id).await? else {
+            // Base64 turns three bytes into four.
+            let room = ((PART_BYTES - part.bytes) / 4 * 3).max(MIN_PIECE);
+            let read = self
+                .store
+                .read_attachment(session_id, &id, at.offset as u64, room as u64)
+                .await?;
+            let Some((meta, data)) = read else {
                 if at.offset > 0 {
                     return Err(changed(session_id));
                 }
@@ -231,24 +259,28 @@ impl SessionService {
                 at.file += 1;
                 continue;
             };
+            let size = meta.size;
             if at.offset == 0 {
                 // Not counted: were the part full now, the next one would
                 // announce the file again.
                 part.lines
                     .push(line_of(&ChatRecord::File(ChatFile::of(meta)))?);
             }
-            while at.offset < data.len() && part.bytes < PART_BYTES {
-                // Base64 turns three bytes into four.
-                let room = ((PART_BYTES - part.bytes) / 4 * 3).max(MIN_PIECE);
-                let end = data.len().min(at.offset + room);
-                part.push(&ChatRecord::FileBytes {
-                    attachment_id: id.clone(),
-                    offset: at.offset as u64,
-                    data: BASE64.encode(&data[at.offset..end]),
-                })?;
-                at.offset = end;
+            if data.is_empty() && (at.offset as u64) < size {
+                return Err(SessionError::Storage(format!(
+                    "attachment {id} has {} of its {size} bytes",
+                    at.offset
+                )));
             }
-            if at.offset >= data.len() {
+            if !data.is_empty() {
+                part.push(&ChatRecord::FileBytes {
+                    attachment_id: id,
+                    offset: at.offset as u64,
+                    data: BASE64.encode(&data),
+                })?;
+                at.offset += data.len();
+            }
+            if at.offset as u64 >= size {
                 at.file += 1;
                 at.offset = 0;
             }
@@ -366,7 +398,8 @@ impl SessionService {
                 ChatRecord::File(file) => {
                     self.check_file(import, &file).await?;
                     import.files.insert(file.attachment_id.clone());
-                    import.open = Some((file, Vec::new()));
+                    let incoming = self.open_file(session_id, &file).await?;
+                    import.open = Some((file, incoming));
                     self.store_full_file(session_id, import).await?;
                 }
                 ChatRecord::FileBytes {
@@ -374,7 +407,8 @@ impl SessionService {
                     offset,
                     data,
                 } => {
-                    import.add_bytes(&attachment_id, offset, &data)?;
+                    let bytes = import.next_bytes(&attachment_id, offset, &data)?;
+                    self.take_bytes(session_id, import, offset, bytes).await?;
                     self.store_full_file(session_id, import).await?;
                 }
                 ChatRecord::End(end) => {
@@ -402,7 +436,9 @@ impl SessionService {
         if file.name.trim().is_empty() {
             return Err(broken(&format!("attachment {id} has no name")));
         }
-        let max = self.config.read().await.max_attachment_bytes;
+        let config = self.config.read().await;
+        let max = config.max_attachment_bytes.max(config.max_upload_bytes);
+        drop(config);
         if file.size > max {
             return Err(SessionError::AttachmentTooLarge(format!(
                 "attachment {} is {} bytes; the limit is {max} bytes",
@@ -430,28 +466,129 @@ impl SessionService {
         Ok(())
     }
 
+    /// Where the bytes of `file` go.
+    async fn open_file(&self, session_id: &str, file: &ChatFile) -> Result<Incoming, SessionError> {
+        if file.size <= STAGED_ABOVE {
+            return Ok(Incoming::Held(Vec::new()));
+        }
+        let asked = StagedUpload {
+            upload_id: self.ids.upload_id(),
+            session_id: session_id.to_string(),
+            attachment_id: file.attachment_id.clone(),
+            name: file.name.clone(),
+            asked_name: file.name.clone(),
+            client_key: None,
+            mime: file.mime.clone(),
+            size: file.size,
+            received: 0,
+            touched_at: self.clock.now_ms(),
+            finished: false,
+        };
+        let fits = file.size <= self.config.read().await.max_attachment_bytes;
+        match self.store.create_upload(&asked).await? {
+            // Two files of a session have one name only when it is older than
+            // the numbers, and then both fit.
+            Some(StartedUpload::Open { upload }) if upload.name != file.name && fits => {
+                self.store
+                    .delete_upload(session_id, &upload.upload_id)
+                    .await?;
+                Ok(Incoming::Held(Vec::new()))
+            }
+            Some(StartedUpload::Open { upload }) => Ok(Incoming::Staged {
+                upload_id: upload.upload_id,
+                received: 0,
+            }),
+            // It fits in memory too, so other people's uploads don't stop it.
+            Some(StartedUpload::Full { .. }) | None if fits => Ok(Incoming::Held(Vec::new())),
+            Some(StartedUpload::Full { open, .. }) => Err(SessionError::TooManyUploads(format!(
+                "{open} uploads are open; finish or abort one first"
+            ))),
+            Some(StartedUpload::OtherFile { .. }) => Err(SessionError::Storage(format!(
+                "attachment {} could not be staged",
+                file.name
+            ))),
+            None => Err(SessionError::UploadsUnavailable(format!(
+                "attachment {} needs a main session-manager that takes uploads in parts",
+                file.name
+            ))),
+        }
+    }
+
+    /// Add `bytes`, which [`Import::next_bytes`] checked, to the open
+    /// attachment.
+    async fn take_bytes(
+        &self,
+        session_id: &str,
+        import: &mut Import,
+        offset: u64,
+        bytes: Vec<u8>,
+    ) -> Result<(), SessionError> {
+        match import.open.as_mut().map(|(_, incoming)| incoming) {
+            Some(Incoming::Held(held)) => held.extend_from_slice(&bytes),
+            Some(Incoming::Staged {
+                upload_id,
+                received,
+            }) => {
+                let length = bytes.len() as u64;
+                let now = self.clock.now_ms();
+                let appended = self
+                    .store
+                    .append_upload(session_id, upload_id, offset, bytes, now)
+                    .await?;
+                if !appended.is_some_and(|appended| appended.accepted) {
+                    return Err(SessionError::Storage(format!(
+                        "the store lost what came in of an attachment of session {session_id}"
+                    )));
+                }
+                *received += length;
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
     /// Store the open attachment once all its bytes are in.
     async fn store_full_file(
         &self,
         session_id: &str,
         import: &mut Import,
     ) -> Result<(), SessionError> {
-        let Some((file, bytes)) = import
+        let Some((file, incoming)) = import
             .open
-            .take_if(|(file, bytes)| bytes.len() as u64 == file.size)
+            .take_if(|(file, incoming)| incoming.received() == file.size)
         else {
             return Ok(());
         };
-        if format!("{:x}", Sha256::digest(&bytes)) != file.sha256 {
-            return Err(broken(&format!(
-                "the bytes of attachment {} are damaged",
-                file.name
-            )));
+        let damaged = |name: &str| broken(&format!("the bytes of attachment {name} are damaged"));
+        match incoming {
+            Incoming::Held(bytes) => {
+                if format!("{:x}", Sha256::digest(&bytes)) != file.sha256 {
+                    return Err(damaged(&file.name));
+                }
+                self.check_same_file(&file).await?;
+                self.store
+                    .put_attachment(&file.into_meta(session_id), &bytes)
+                    .await?;
+            }
+            Incoming::Staged { upload_id, .. } => {
+                self.check_same_file(&file).await?;
+                let now = self.clock.now_ms();
+                match self
+                    .store
+                    .finish_upload(session_id, &upload_id, Some(&file.sha256), now)
+                    .await?
+                {
+                    FinishedUpload::Done { .. } => {}
+                    FinishedUpload::Mismatch { .. } => return Err(damaged(&file.name)),
+                    FinishedUpload::Incomplete { .. } | FinishedUpload::Unknown => {
+                        return Err(SessionError::Storage(format!(
+                            "attachment {} could not be kept",
+                            file.name
+                        )));
+                    }
+                }
+            }
         }
-        self.check_same_file(&file).await?;
-        self.store
-            .put_attachment(&file.into_meta(session_id), &bytes)
-            .await?;
         Ok(())
     }
 
@@ -587,21 +724,23 @@ impl Import {
         }
     }
 
-    fn add_bytes(&mut self, id: &str, offset: u64, data: &str) -> Result<(), SessionError> {
-        let Some((file, bytes)) = self.open.as_mut().filter(|(f, _)| f.attachment_id == id) else {
+    /// The next piece of the open attachment, checked against what was
+    /// announced.
+    fn next_bytes(&self, id: &str, offset: u64, data: &str) -> Result<Vec<u8>, SessionError> {
+        let Some((file, incoming)) = self.open.as_ref().filter(|(f, _)| f.attachment_id == id)
+        else {
             return Err(broken(&format!("attachment {id} was not announced")));
         };
-        if offset != bytes.len() as u64 {
+        if offset != incoming.received() {
             return Err(broken(&format!("a piece of {} is missing", file.name)));
         }
         let piece = BASE64
             .decode(data)
             .map_err(|e| broken(&format!("a piece of {} is not base64: {e}", file.name)))?;
-        if piece.is_empty() || (bytes.len() + piece.len()) as u64 > file.size {
+        if piece.is_empty() || offset + piece.len() as u64 > file.size {
             return Err(broken(&format!("{} has another size", file.name)));
         }
-        bytes.extend_from_slice(&piece);
-        Ok(())
+        Ok(piece)
     }
 
     fn check_end(&self, end: &ChatEnd) -> Result<(), SessionError> {
