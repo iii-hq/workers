@@ -1,42 +1,31 @@
 /**
- * The items of the ticket screen's List (design §6): below the head (the
- * List's header), the description in pieces, the subtasks, the linked
- * tickets, the activity's heading with its filter, and the activity with long
- * comments folded. Each is an item, so the host composes only what is on
- * screen. Pure: no `iii`.
+ * The items of the ticket's List, under its head: the description in pieces,
+ * what done means, the subtasks, the tickets tied to it (when no side shows
+ * them) and the conversation, long comments folded. Each is an item, so the
+ * host composes only what is on screen. Pure: no `iii`.
  */
 
-import { type ActivityFilter, counts, timeline, type Who } from './activity'
+import { conversation, type TalkRow, type Who } from './activity'
 import type { Brief, Column, Summary, Ticket } from './api'
 import { folded, pieces } from './blocks'
-import { STEP_ICON, statusLabel, statusStep } from './format'
+import { doneMeans } from './checklist'
+import { statusLabel } from './format'
 import { type LinkedTicket, linkTicketKeys } from './links'
 import { childOrder } from './rules'
+import { type Block, blockOf, type Stage } from './stages'
 
 /** Subtasks listed before "Show all". */
 export const SUBTASKS_SHOWN = 8
 
-export const FILTERS: ActivityFilter[] = ['all', 'comments', 'changes']
-
 /**
- * One item. `kind` picks the template: 0 an event, 1 a comment, 2 a piece of
- * the description, 3 the rest (a heading with its count, progress or filter,
- * a note, a ticket row, the subtasks' buttons), whose parts show by their
- * `is…`/`has…` fields.
+ * One item. `kind` picks the template: 0 changes, 1 a comment, 2 a piece of
+ * the description, 3 the rest (a heading with its count, one thing done
+ * means, a ticket, a note, the subtasks' buttons, changes on one line), whose
+ * parts show by their `is…`/`has…` fields.
  */
-export interface Item {
+export interface Item extends Partial<Omit<TalkRow, 'key' | 'kind'>> {
   key: string
   kind: 0 | 1 | 2 | 3
-  text?: string
-  // events and comments (activity.ts)
-  who?: string
-  time?: string
-  icon?: string
-  hue?: string
-  comment?: string
-  root?: string
-  canReply?: boolean
-  isReply?: boolean
   /** A long comment showing its start; `canFold`: one shown whole that can fold again. */
   folded?: boolean
   canFold?: boolean
@@ -45,17 +34,20 @@ export interface Item {
   heading?: string
   hasCount?: boolean
   count?: string
-  isActivity?: boolean
-  options?: string[]
-  selected?: number
-  hasProgress?: boolean
-  progress?: number
   isNote?: boolean
   note?: string
+  isCriterion?: boolean
+  criterion?: string
+  metIcon?: string
+  metTone?: string
+  met?: string
   isRow?: boolean
-  rowIcon?: string
+  block?: Block[]
+  stage?: string
+  rowKey?: string
   rowTitle?: string
-  rowSubtitle?: string
+  rowTone?: string
+  rowNote?: string
   /** The ticket key a row opens. */
   open?: string
   hasButtons?: boolean
@@ -73,32 +65,43 @@ function other(key: string, fields: Partial<Item>): Item {
     heading: '',
     hasCount: false,
     count: '',
-    isActivity: false,
-    hasProgress: false,
     isNote: false,
     note: '',
+    isCriterion: false,
+    criterion: '',
     isRow: false,
+    block: [],
     hasButtons: false,
     hasAll: false,
     hasAdd: false,
+    isRun: false,
     ...fields,
   }
 }
 
+const heading = (key: string, words: string, count = '') =>
+  other(key, { isHeading: true, heading: words, hasCount: !!count, count })
+
+export interface TicketLink {
+  ticket: Summary
+  relation: string
+}
+
 export interface ItemsInput {
   ticket: Ticket
-  filter: ActivityFilter
   columns: readonly Column[]
+  stages: ReadonlyMap<string, Stage>
   done: string
   canceled: string | null
   who: Who
-  now: number
   /** The tickets the text may link to. */
   linked: readonly LinkedTicket[]
-  /** The linked tickets to list (without the parent and the subtasks, which have their places). */
-  links: readonly { ticket: Summary; relation: string }[]
+  /** The linked tickets to list here: none while a side of the page lists them. */
+  links: readonly TicketLink[]
   /** Comments shown whole although long. */
   expanded: ReadonlySet<string>
+  /** Changes listed one by one. */
+  unfolded: ReadonlySet<string>
   allSubtasks: boolean
   /** The ticket takes writes now (live, online, nothing in flight). */
   editable: boolean
@@ -106,78 +109,60 @@ export interface ItemsInput {
 
 export function ticketItems(input: ItemsInput): Item[] {
   const { ticket: t, linked } = input
-  const glyph = (status: string) => STEP_ICON[statusStep(input.columns, status, input.done, input.canceled)]
   const items: Item[] = []
 
-  if (t.description.trim()) {
-    pieces(t.description).forEach((piece, i) => {
+  const means = doneMeans(t.description)
+  const words = means ? means.rest : t.description
+  if (words.trim())
+    pieces(words).forEach((piece, i) => {
       items.push({ key: `@d${i}`, kind: 2, text: linkTicketKeys(piece, linked) })
     })
-  } else items.push(other('@d-none', { isNote: true, note: 'No description yet.' }))
+  else if (!means) items.push(other('@d-none', { isNote: true, note: 'No description yet.' }))
+
+  if (means) {
+    const { criteria } = means
+    items.push(heading('@done', 'Done means', `${criteria.filter((c) => c.met).length} of ${criteria.length}`))
+    criteria.forEach((c, i) => {
+      items.push(
+        other(`@c${i}`, {
+          isCriterion: true,
+          criterion: linkTicketKeys(c.text, linked),
+          metIcon: c.met ? 'circle-check' : 'circle-dashed',
+          metTone: c.met ? 'default' : 'faint',
+          met: c.met ? 'Met' : 'Not met yet',
+        }),
+      )
+    })
+  }
 
   if (!t.parent_id && t.children.length) {
-    const ordered = childOrder(t.children, input.done, input.canceled)
-    const shown = input.allSubtasks ? ordered : ordered.slice(0, SUBTASKS_SHOWN)
-    const { done, total } = t.progress
-    items.push(
-      other('@sub', {
-        isHeading: true,
-        heading: 'Subtasks',
-        hasCount: true,
-        count: `${done} of ${total}`,
-        hasProgress: true,
-        progress: total ? done / total : 0,
-      }),
-    )
-    for (const child of shown) items.push(row(`@s:${child.id}`, child, statusLabel(input.columns, child.status), glyph))
-    const more = !input.allSubtasks && ordered.length > SUBTASKS_SHOWN
-    items.push(
-      other('@sub-more', {
-        hasButtons: more || input.editable,
-        hasAll: more,
-        allText: `Show all ${ordered.length}`,
-        hasAdd: input.editable,
-      }),
-    )
+    const inOrder = childOrder(t.children, input.done, input.canceled)
+    const shown = input.allSubtasks ? inOrder : inOrder.slice(0, SUBTASKS_SHOWN)
+    items.push(heading('@sub', 'Subtasks', `${t.progress.done} of ${t.progress.total}`))
+    for (const child of shown) items.push(row(`@s:${child.id}`, child, statusLabel(input.columns, child.status), input))
+    const more = !input.allSubtasks && inOrder.length > SUBTASKS_SHOWN
+    if (more || input.editable)
+      items.push(
+        other('@sub-more', {
+          hasButtons: true,
+          hasAll: more,
+          allText: `Show all ${inOrder.length}`,
+          hasAdd: input.editable,
+        }),
+      )
   }
 
   if (input.links.length) {
-    items.push(other('@links', { isHeading: true, heading: 'Linked tickets' }))
-    for (const { ticket: linkedTicket, relation } of input.links) {
-      items.push(
-        row(
-          `@l:${linkedTicket.id}`,
-          linkedTicket,
-          `${statusLabel(input.columns, linkedTicket.status)} · ${relation}`,
-          glyph,
-        ),
-      )
-    }
+    items.push(heading('@links', 'Tied to it'))
+    for (const l of input.links) items.push(row(`@l:${l.ticket.id}`, l.ticket, l.relation, input))
   }
 
-  const tally = counts(t)
-  items.push(
-    other('@activity', {
-      isHeading: true,
-      heading: 'Activity',
-      isActivity: true,
-      options: ['All', `Comments ${tally.comments}`, `Changes ${tally.changes}`],
-      selected: Math.max(0, FILTERS.indexOf(input.filter)),
-    }),
-  )
-  const rows = timeline(t, input.filter, input.columns, input.who, input.now, !t.deleted_at)
-  if (!rows.length) {
-    const note =
-      input.filter === 'all'
-        ? 'Nothing has happened yet.'
-        : input.filter === 'comments'
-          ? 'No comments yet.'
-          : 'No changes yet.'
-    items.push(other('@activity-none', { isNote: true, note }))
-  }
+  items.push(heading('@talk', 'Conversation'))
+  const rows = conversation(t, input.columns, input.who, !t.deleted_at, input.unfolded)
+  if (!rows.length) items.push(other('@talk-none', { isNote: true, note: 'Nobody has said anything yet.' }))
   for (const r of rows) {
     if (r.kind === 0) {
-      items.push(r)
+      items.push(r.isRun ? other(r.key, { ...r, kind: 3 }) : r)
       continue
     }
     const start = folded(r.text)
@@ -192,12 +177,18 @@ export function ticketItems(input: ItemsInput): Item[] {
   return items
 }
 
-function row(key: string, t: Brief | Summary, subtitle: string, glyph: (status: string) => string): Item {
+/** A ticket named by another: its stage as a block, its key and title, and a word on it. */
+function row(key: string, t: Brief | Summary, note: string, { stages, columns }: ItemsInput): Item {
+  const stage = stages.get(t.status)
+  const over = stage === 'done' || stage === 'canceled'
   return other(key, {
     isRow: true,
-    rowIcon: glyph(t.status),
-    rowTitle: `${t.key}  ${t.title}`,
-    rowSubtitle: subtitle,
+    block: blockOf(stage, 'none'),
+    stage: statusLabel(columns, t.status),
+    rowKey: t.key,
+    rowTitle: t.title || t.key,
+    rowTone: over ? 'muted' : 'default',
+    rowNote: note,
     open: t.key,
   })
 }
