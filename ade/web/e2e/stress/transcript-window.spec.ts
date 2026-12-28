@@ -149,13 +149,14 @@ const worstCoverage = async (
     }
     const tick = () => {
       if (state.stop) return
-      const drawn = asShown ? list.querySelector(row) : null
-      // A new observer reports once, after the ones that are there already.
-      if (drawn) {
+      const stack = asShown ? list.querySelector('.chat-message-stack') : null
+      // A new observer reports once, after the ones that are there already. On
+      // a row it would stay silent if that row leaves in this frame.
+      if (stack) {
         new ResizeObserver((_, observer) => {
           observer.disconnect()
           look()
-        }).observe(drawn)
+        }).observe(stack)
       } else look()
       requestAnimationFrame(tick)
     }
