@@ -53,6 +53,8 @@ pub(crate) struct Data {
     pub(crate) fail_ask_list: bool,
     /// Listing the queued messages answers an error.
     pub(crate) fail_queue_list: bool,
+    /// So does writing one of them.
+    pub(crate) fail_queue_set: bool,
     /// Describe answers by namespace, in place of the built-in ones.
     pub(crate) describe: BTreeMap<String, Value>,
     /// What `*::harness::release` answers; unset, `{"status":"released"}`.
@@ -154,6 +156,9 @@ impl Data {
             "state::set" | "state::delete" if crate::state::is_binding_scope(scope) => Err(
                 format!("RESERVED_SCOPE: `{scope}` is private worker bookkeeping"),
             ),
+            "state::set" if self.fail_queue_set && scope == crate::state::QUEUE_SCOPE => {
+                Err("state unavailable".into())
+            }
             "state::set" => {
                 self.state
                     .insert((scope.into(), key.into()), p["value"].clone());
@@ -1073,6 +1078,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         instructions: None,
         limits: None,
         person: false,
+        unheld_since: None,
     };
     assert!(
         swap_record(&stack.deps, None, Some(&finished))
@@ -1211,6 +1217,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         instructions: None,
         limits: None,
         person: false,
+        unheld_since: None,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
     assert_eq!(
@@ -2050,6 +2057,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         instructions: None,
         limits: None,
         person: false,
+        unheld_since: None,
     }
 }
 

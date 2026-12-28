@@ -1441,7 +1441,11 @@ export function ChatView({
     () => goalOf(conversation.sessionMetadata, conversation.id),
     [conversation.sessionMetadata, conversation.id],
   )
-  const { rows: queuedRows, setRows: setServerQueued } = heldQueue
+  const {
+    rows: queuedRows,
+    setRows: setServerQueued,
+    drop: dropQueued,
+  } = heldQueue
   // The queue has a goal's message without its `/goal`: here it is as typed.
   const serverQueued = useMemo(
     () =>
@@ -1855,7 +1859,7 @@ export function ChatView({
       }
       if (removed) {
         setQueuedDrafts((drafts) => drafts.filter((d) => d.id !== id))
-        setServerQueued((rows) => rows.filter((row) => row.id !== id))
+        dropQueued(id)
       } else {
         onAppendMessage(
           conversationId,
@@ -1867,7 +1871,7 @@ export function ChatView({
       }
       settle()
     },
-    [backend.removeQueued, conversation.id, onAppendMessage, setServerQueued],
+    [backend.removeQueued, conversation.id, onAppendMessage, dropQueued],
   )
 
   // What a Stop takes back out of the queue (`stop-queued`): the person's
