@@ -2,6 +2,8 @@
 //!
 //! What stands in it says for which provider's addresses and client id it is ([`Provider::binding`]): with others in the
 //! settings it is no sign-in, and nothing in it is sent anywhere.
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient};
 use serde::{Deserialize, Serialize};
@@ -118,6 +120,45 @@ pub struct Access {
     pub expires_at: Option<i64>,
 }
 
+/// OpenID Connect's word for who signed in, made for the app with the provider's client id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IdToken {
+    pub token: Secret,
+    /// Its own end, in Unix seconds. The access token has another.
+    pub expires_at: i64,
+}
+
+impl IdToken {
+    /// Reads its end. Nothing else in it is read or checked: whoever gets it does that. `None`: it isn't one.
+    fn read(token: Secret) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Claims {
+            /// May have a fraction (RFC 7519).
+            exp: f64,
+        }
+        let mut parts = token.expose().split('.');
+        let (Some(_), Some(claims), Some(_), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return None;
+        };
+        let claims = URL_SAFE_NO_PAD.decode(claims).ok()?;
+        let Claims { exp } = serde_json::from_slice(&claims).ok()?;
+        Some(Self {
+            expires_at: exp as i64,
+            token,
+        })
+    }
+
+    pub fn is_due(&self, now: i64) -> bool {
+        self.expires_at <= now.saturating_add(EARLY)
+    }
+
+    pub fn is_alive(&self, now: i64) -> bool {
+        self.expires_at > now
+    }
+}
+
 /// The tokens of a sign-in.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Held {
@@ -129,6 +170,12 @@ pub struct Held {
     pub rights: Vec<String>,
     /// When the provider last gave a token.
     pub worked_at: i64,
+    /// Only where the settings ask for `openid`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_token: Option<IdToken>,
+    /// The last renewal brought no ID token, so another one is not tried for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gives_no_id_token: bool,
 }
 
 impl Held {
@@ -142,7 +189,21 @@ impl Held {
                 .map(|life| now.saturating_add(i64::try_from(life).unwrap_or(i64::MAX))),
             rights: answer.scopes.unwrap_or_else(|| rights.to_vec()),
             worked_at: now,
+            id_token: answer.id_token.and_then(IdToken::read),
+            gives_no_id_token: false,
         }
+    }
+
+    /// What of the ID token is kept: nothing unless `token` asks for it, and after a renewal without a new one the one
+    /// from `before`, which counts until its own end.
+    pub fn for_token(mut self, token: &Token, before: Option<&Self>) -> Self {
+        if !token.has_identity() {
+            self.id_token = None;
+        } else if self.id_token.is_none() {
+            self.id_token = before.and_then(|before| before.id_token.clone());
+            self.gives_no_id_token = true;
+        }
+        self
     }
 
     pub fn access(&self) -> Access {
@@ -241,6 +302,7 @@ mod tests {
             refresh_token: None,
             expires_in,
             scopes: None,
+            id_token: None,
         };
         Held::new(
             answer,
@@ -287,6 +349,32 @@ mod tests {
         assert_eq!(held.missing(&asked), ["files"]);
         held.rights = vec!["mail,files".into()];
         assert!(held.missing(&asked).is_empty());
+    }
+
+    #[test]
+    fn an_id_token_is_read_for_its_end_only() {
+        let made = |claims: &str| {
+            let claims = URL_SAFE_NO_PAD.encode(claims);
+            IdToken::read(Secret::new(format!("e30.{claims}.c2ln")))
+        };
+        let id_token = made(r#"{"exp":1000,"sub":"ana"}"#).unwrap();
+        assert!(id_token.is_alive(999) && !id_token.is_alive(1_000));
+        assert!(!id_token.is_due(879) && id_token.is_due(880));
+        assert_eq!(made(r#"{"exp":1000.9}"#).unwrap().expires_at, 1_000);
+        for odd in ["{}", r#"{"exp":"1000"}"#, "no claims"] {
+            assert_eq!(made(odd), None, "{odd}");
+        }
+        for odd in ["", "a.b", "a.b.c", "a.b.c.d.e"] {
+            assert_eq!(IdToken::read(Secret::new(odd)), None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_sign_in_saved_before_there_were_id_tokens_still_counts() {
+        let old = r#"{"access_token":"a","rights":["mail"],"worked_at":5}"#;
+        let held: Held = serde_json::from_str(old).unwrap();
+        assert!(held.id_token.is_none() && !held.gives_no_id_token);
+        assert_eq!(serde_json::to_string(&held).unwrap(), old);
     }
 
     #[test]

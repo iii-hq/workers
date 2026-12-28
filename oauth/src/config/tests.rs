@@ -222,3 +222,40 @@ fn a_provider_gets_no_sign_in_as_its_secret() {
     let value = with("/providers/google", "client_secret", json!(own));
     assert!(problem(&value).contains("oauth's own"));
 }
+
+#[test]
+fn a_teams_token_shares_neither_its_client_id_nor_its_readers() {
+    let team = |client_id: &str, readers: Value| {
+        let mut all = both();
+        all["providers"]["team"] =
+            json!({ "issuer": "https://login.example", "client_id": client_id });
+        all["tokens"]["identity-oidc::team.example"] =
+            json!({ "provider": "team", "scopes": ["openid"], "readers": readers });
+        all
+    };
+    let settings = Settings::parse(&team("team-app", json!(["identity-oidc"]))).unwrap();
+    let token = settings.token("identity-oidc::team.example").unwrap();
+    assert!(token.has_identity());
+    assert!(!settings.token("email::support").unwrap().has_identity());
+
+    // The mailbox's, though at another issuer.
+    let shared = team("1234.apps.googleusercontent.com", json!(["identity-oidc"]));
+    let why = problem(&shared);
+    assert!(
+        why.contains("`email::support` has the same client_id"),
+        "{why}"
+    );
+    let why = problem(&team("team-app", json!(["identity-oidc", "email"])));
+    assert!(why.contains("no other readers"), "{why}");
+
+    // Nor do two teams.
+    let mut two = team("team-app", json!(["identity-oidc"]));
+    two["tokens"]["identity-oidc::other.example"] =
+        json!({ "provider": "team", "scopes": ["openid"], "readers": ["identity-oidc"] });
+    assert!(problem(&two).contains("same client_id"));
+
+    // Without a team, two tokens of one app are fine.
+    let mut mailboxes = both();
+    mailboxes["tokens"]["email::sales"] = mailboxes["tokens"]["email::support"].clone();
+    Settings::parse(&mailboxes).unwrap();
+}

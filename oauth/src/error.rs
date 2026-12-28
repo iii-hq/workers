@@ -95,6 +95,8 @@ impl From<OauthError> for iii_sdk::errors::Error {
 pub enum Trouble {
     /// Nobody signed in, the sign-in has ended, or it was for another app or address.
     NeedsSignIn,
+    /// The sign-in goes on, but its ID token has ended and a renewal brings no new one.
+    NoIdToken,
     /// No answer, a 5xx, or too many requests.
     Unreachable,
     /// The provider does not take the client id with its secret.
@@ -121,7 +123,7 @@ pub enum Trouble {
 impl Trouble {
     pub fn code(self) -> &'static str {
         match self {
-            Self::NeedsSignIn | Self::SettingsChanged => codes::NEEDS_SIGN_IN,
+            Self::NeedsSignIn | Self::NoIdToken | Self::SettingsChanged => codes::NEEDS_SIGN_IN,
             Self::Unreachable => codes::PROVIDER_UNREACHABLE,
             Self::AppSecretMissing => codes::APP_SECRET_MISSING,
             Self::SecretsUnavailable | Self::SecretTaken => codes::SECRETS_UNAVAILABLE,
@@ -139,6 +141,7 @@ impl Trouble {
     pub fn reason(self) -> &'static str {
         match self {
             Self::NeedsSignIn => "needs_sign_in",
+            Self::NoIdToken => "no_id_token",
             Self::Unreachable => "unreachable",
             Self::AppRefused => "app_refused",
             Self::Refused => "refused",
@@ -158,6 +161,9 @@ impl Trouble {
         match self {
             Self::NeedsSignIn => {
                 "nobody is signed in for this token: start a sign-in with oauth::sign_in::start"
+            }
+            Self::NoIdToken => {
+                "the ID token has ended and the provider gives no new one without a new sign-in: start one with oauth::sign_in::start"
             }
             Self::Unreachable => "the provider is unreachable; the sign-in is kept",
             Self::AppRefused => {

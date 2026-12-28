@@ -145,6 +145,7 @@ impl Settings {
                 Token::parse(&name, token, &providers).map_err(|why| format!("{at}{why}"))?;
             tokens.insert(name, Arc::new(token));
         }
+        check_teams(&tokens)?;
         Ok(Self {
             public_url: public_url(&config.public_url)?,
             providers,
@@ -278,6 +279,17 @@ impl Provider {
 }
 
 impl Token {
+    /// Whether signing in for it also says who signed in: OpenID Connect, with a person.
+    pub fn has_identity(&self) -> bool {
+        self.provider.grant == Grant::AuthorizationCode
+            && self.scopes.iter().any(|scope| scope == "openid")
+    }
+
+    /// Whether it is there to join a team with.
+    fn is_for_a_team(&self) -> bool {
+        self.readers.iter().any(|reader| is_identity(reader))
+    }
+
     fn parse(
         name: &str,
         config: TokenConfig,
@@ -320,6 +332,34 @@ impl Token {
             key,
         })
     }
+}
+
+/// One of the workers that take a person into a team: `identity`, or `identity-<provider>`.
+fn is_identity(reader: &str) -> bool {
+    reader == "identity" || reader.starts_with("identity-")
+}
+
+/// An ID token is made for a client id. So that a sign-in for something else, such as a mailbox, never brings one that a
+/// team's server would take, the client id behind a team's token belongs to that token alone.
+fn check_teams(tokens: &BTreeMap<String, Arc<Token>>) -> Result<(), String> {
+    for token in tokens.values().filter(|token| token.is_for_a_team()) {
+        let name = &token.name;
+        if !token.readers.iter().all(|reader| is_identity(reader)) {
+            return Err(format!(
+                "tokens.{name}.readers: a token for `identity-…` has no other readers"
+            ));
+        }
+        let shares = |other: &&Arc<Token>| {
+            other.name != *name && other.provider.client_id == token.provider.client_id
+        };
+        if let Some(other) = tokens.values().find(shares) {
+            return Err(format!(
+                "tokens.{name}: `{}` has the same client_id. A token for `identity-…` needs one of its own",
+                other.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Each part with its length before it: `ab`+`c` and `a`+`bc` are two things.

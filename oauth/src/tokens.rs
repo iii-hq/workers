@@ -15,7 +15,7 @@ use crate::error::{Res, Trouble, codes};
 use crate::flight::Board;
 use crate::provider::{Answer, ProviderClient};
 use crate::secret::Secret;
-use crate::store::{Access, Held, Record, Vault, secret_name};
+use crate::store::{Access, Held, IdToken, Record, Vault, secret_name};
 
 /// The waits between tries to save, while somebody waits for the result.
 const SAVE_WAITS: [Duration; 3] = [
@@ -43,6 +43,8 @@ pub type Changed = Arc<dyn Fn(&str) + Send + Sync>;
 struct Cell {
     /// Whoever asks for the token comes through here.
     board: Arc<Board<Access>>,
+    /// And whoever asks for its ID token here.
+    id_board: Arc<Board<IdToken>>,
     /// Held by whoever works on the token.
     memory: Turn<Memory>,
     /// What went wrong last; `None` once something worked.
@@ -63,6 +65,29 @@ struct Unsaved {
     name: String,
     expected: Secret,
     text: Secret,
+}
+
+/// Which of a sign-in's tokens somebody wants.
+#[derive(Clone, Copy, PartialEq)]
+enum Want {
+    Access,
+    Id,
+}
+
+impl Want {
+    fn is_due(self, held: &Held, now: i64) -> bool {
+        match self {
+            Self::Access => held.is_due(now),
+            Self::Id => held.id_token.as_ref().is_none_or(|own| own.is_due(now)),
+        }
+    }
+
+    fn is_alive(self, held: &Held, now: i64) -> bool {
+        match self {
+            Self::Access => held.is_alive(now),
+            Self::Id => held.id_token.as_ref().is_some_and(|own| own.is_alive(now)),
+        }
+    }
 }
 
 enum Saved {
@@ -146,10 +171,33 @@ impl Tokens {
         }
     }
 
+    /// The ID token of a sign-in that asks for one, with some life left.
+    pub async fn get_id(self: &Arc<Self>, token: &Arc<Token>) -> Res<IdToken> {
+        let cell = self.cell(&token.name);
+        let (tokens, wanted, own) = (self.clone(), token.clone(), cell.clone());
+        let work = async move {
+            let mut memory = own.memory.lock().await;
+            let result = tokens.signed_in(&wanted, &own, &mut memory, Want::Id).await;
+            *lock(&own.meanwhile) = None;
+            // Trouble with the sign-in is the access token's too. A missing ID token is not.
+            *lock(&own.trouble) = match &result {
+                Ok((_, trouble)) => *trouble,
+                Err(Trouble::NoIdToken) => None,
+                Err(trouble) => Some(*trouble),
+            };
+            let (held, _) = result?;
+            held.id_token.ok_or_else(|| Trouble::NoIdToken.into())
+        };
+        cell.id_board.join(&token.key, work).await
+    }
+
     async fn obtain(self: &Arc<Self>, token: &Token, cell: &Arc<Cell>) -> Res<Access> {
         let mut memory = cell.memory.lock().await;
         let result = match token.provider.grant {
-            Grant::AuthorizationCode => self.signed_in(token, cell, &mut memory).await,
+            Grant::AuthorizationCode => self
+                .signed_in(token, cell, &mut memory, Want::Access)
+                .await
+                .map(|(held, trouble)| (held.access(), trouble)),
             Grant::ClientCredentials => self.mint(token, cell, &mut memory).await,
         };
         let (trouble, result) = match result {
@@ -161,13 +209,15 @@ impl Tokens {
         result
     }
 
-    /// The token of a sign-in, renewed if it is due. With trouble beside it when it could not be and still counts.
+    /// The tokens of a sign-in, renewed if the one that is wanted is due. With trouble beside them when they could not be
+    /// and it still counts.
     async fn signed_in(
         self: &Arc<Self>,
         token: &Token,
         cell: &Arc<Cell>,
         memory: &mut Memory,
-    ) -> Result<(Access, Option<Trouble>), Trouble> {
+        want: Want,
+    ) -> Result<(Held, Option<Trouble>), Trouble> {
         self.save_later(memory).await?;
         let name = secret_name(&token.name);
         // Again when the vault turns out to hold a newer one, which is then the one that counts.
@@ -182,9 +232,16 @@ impl Tokens {
                 return Err(Trouble::NeedsSignIn);
             };
             let now = unix_now();
-            if !held.is_due(now) {
-                return Ok((held.access(), None));
+            if !want.is_due(held, now) {
+                return Ok((held.clone(), None));
             }
+            if want == Want::Id && held.gives_no_id_token {
+                return match want.is_alive(held, now) {
+                    true => Ok((held.clone(), None)),
+                    false => Err(Trouble::NoIdToken),
+                };
+            }
+            // Also while the ID token is renewed: whoever wants the access token waits for the same turn.
             if held.is_alive(now.saturating_add(LAST_SECONDS)) {
                 *lock(&cell.meanwhile) = Some((token.key.clone(), held.access()));
             }
@@ -197,11 +254,16 @@ impl Tokens {
                             &held.rights,
                             Some(refresh_token.clone()),
                             unix_now(),
-                        );
-                        let access = next.access();
+                        )
+                        .for_token(token, Some(held));
+                        let got = next.clone();
                         let next = record.with(Some(next)).text();
                         match self.save(&name, &text, &next).await {
-                            Saved::Yes => return Ok((access, None)),
+                            Saved::Yes if want.is_alive(&got, unix_now()) => {
+                                return Ok((got, None));
+                            }
+                            Saved::Yes if want == Want::Id => return Err(Trouble::NoIdToken),
+                            Saved::Yes => return Ok((got, None)),
                             Saved::Lost => continue,
                             Saved::No => {
                                 memory.unsaved = Some(Unsaved {
@@ -217,7 +279,9 @@ impl Tokens {
                     Err(trouble) => trouble,
                 },
                 // Nothing to renew it with.
-                None if held.is_alive(now) => return Ok((held.access(), None)),
+                None if want.is_alive(held, now) => return Ok((held.clone(), None)),
+                // The access token may well count for longer.
+                None if want == Want::Id => return Err(Trouble::NoIdToken),
                 None => Trouble::NeedsSignIn,
             };
             if trouble == Trouble::NeedsSignIn {
@@ -226,8 +290,8 @@ impl Tokens {
                 }
                 continue;
             }
-            if held.is_alive(unix_now()) {
-                return Ok((held.access(), Some(trouble)));
+            if want.is_alive(held, unix_now()) {
+                return Ok((held.clone(), Some(trouble)));
             }
             return Err(trouble);
         }
@@ -365,7 +429,9 @@ impl Tokens {
     pub async fn replace(&self, token: &Token, answer: Answer) -> Result<Vec<String>, Trouble> {
         let cell = self.cell(&token.name);
         let mut memory = cell.memory.lock().await;
-        let held = Held::new(answer, &token.scopes, None, unix_now());
+        let mut held = Held::new(answer, &token.scopes, None, unix_now()).for_token(token, None);
+        // Only a renewal tells whether renewals bring one.
+        held.gives_no_id_token = false;
         let missing = held.missing(&token.scopes);
         let text = Record::new(token, held).text();
         let name = secret_name(&token.name);

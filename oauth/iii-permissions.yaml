@@ -6,6 +6,7 @@ rules:
   # account. The worker refuses a call an agent's chat makes whatever stands here. A page of iii and the terminal call
   # it directly and don't pass this gate.
   - '!auth::get_token'
+  - '!auth::get_id_token'
   - '!oauth::sign_in::start'
   - '!oauth::sign_in::status'
   - '!oauth::sign_in::cancel'

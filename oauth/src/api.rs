@@ -9,6 +9,7 @@ use crate::sign_in::SignInState;
 
 pub mod ids {
     pub const GET_TOKEN: &str = "auth::get_token";
+    pub const GET_ID_TOKEN: &str = "auth::get_id_token";
     pub const LIST: &str = "oauth::tokens::list";
     pub const REMOVE: &str = "oauth::tokens::remove";
     pub const START: &str = "oauth::sign_in::start";
@@ -19,8 +20,9 @@ pub mod ids {
     pub const START_PAGE: &str = "oauth::pages::start";
     pub const CALLBACK_PAGE: &str = "oauth::pages::callback";
     /// What nobody may observe: everything but the event.
-    pub const UNOBSERVABLE: [&str; 8] = [
+    pub const UNOBSERVABLE: [&str; 9] = [
         GET_TOKEN,
+        GET_ID_TOKEN,
         LIST,
         REMOVE,
         START,
@@ -47,6 +49,15 @@ pub struct TokenAnswer {
     /// Unix seconds. Absent: the provider did not say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+}
+
+/// No `Debug`: it carries the token.
+#[derive(Serialize, JsonSchema)]
+pub struct IdTokenAnswer {
+    #[schemars(with = "String")]
+    pub id_token: Secret,
+    /// The ID token's own end, in Unix seconds.
+    pub expires_at: i64,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]

@@ -164,6 +164,23 @@ what is wrong in `settings_problem`.
 - **A token you delete from the settings** answers nobody any more. Its secret
   stays until you call `oauth::tokens::remove` with its name.
 
+## Who is signed in
+
+A token with `openid` among its `scopes` has an ID token too: the provider's
+word for who signed in. The workers in its `readers` get it from
+`auth::get_id_token`, with its own end. `oauth` renews it with the access token
+and doesn't check its signature. Whoever takes it checks that, the issuer, the
+client id and the end.
+
+**Such a token shows that somebody is still there. It never lets anybody join:**
+nothing in it says which server it was meant for.
+
+If a provider sends no new ID token with a renewal, the old one counts until its
+end. Then the answer is `NEEDS_SIGN_IN`, and the access token goes on.
+
+A token whose `readers` are `identity` or `identity-…` needs a `client_id` of its
+own, and has no other readers. `oauth` refuses settings where it is otherwise.
+
 ## Event functions
 
 `oauth::on-changed` is called with `{ token }` after somebody signed in, after a

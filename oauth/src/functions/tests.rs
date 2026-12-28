@@ -18,6 +18,8 @@ fn held(refresh: bool, expires_at: i64) -> Held {
         expires_at: Some(expires_at),
         rights: vec!["a".into()],
         worked_at: 50,
+        id_token: None,
+        gives_no_id_token: false,
     }
 }
 

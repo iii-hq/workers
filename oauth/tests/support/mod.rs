@@ -308,6 +308,8 @@ impl World {
             expires_at: Some(unix_now() + ends_in),
             rights: vec!["mail".into(), "files".into()],
             worked_at: unix_now(),
+            id_token: None,
+            gives_no_id_token: false,
         };
         let text = Record::new(token, held).text();
         self.vault.put(&secret_name("mail"), text.expose());

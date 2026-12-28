@@ -12,9 +12,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::api::{
-    ChangedEvent, EmptyRequest, GetTokenRequest, ListResponse, LoginRequest, PageRequest,
-    RemoveResponse, SignInStatus, StartResponse, TokenAnswer, TokenKind, TokenRequest, TokenRow,
-    TokenState, ids,
+    ChangedEvent, EmptyRequest, GetTokenRequest, IdTokenAnswer, ListResponse, LoginRequest,
+    PageRequest, RemoveResponse, SignInStatus, StartResponse, TokenAnswer, TokenKind, TokenRequest,
+    TokenRow, TokenState, ids,
 };
 use crate::callers::{Call, Callers};
 use crate::config::{Grant, Token};
@@ -69,6 +69,16 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
             description: "A fresh access token for the calling worker, renewed when it ends within two minutes: {type: \"oauth\", access_token, expires_at}, expires_at in Unix seconds. `provider` is the token's name in oauth's settings; null when the settings have no such token. Only the workers that token's `readers` name get it (TOKEN_FORBIDDEN otherwise), never an agent. NEEDS_SIGN_IN: a person has to sign in. PROVIDER_UNREACHABLE: try again later.",
         },
         get_token,
+    );
+    register_fn::<GetTokenRequest, IdTokenAnswer, _, _>(
+        iii,
+        ctx,
+        About {
+            id: ids::GET_ID_TOKEN,
+            title: Some("Get an ID token"),
+            description: "The provider's ID token for the person who is signed in: {id_token, expires_at}, expires_at its own end in Unix seconds. It shows that this person is still there, and carries nothing that ties it to a server, so never let anybody join with it. `provider` is the token's name in oauth's settings, with `openid` among its scopes. oauth doesn't check the signature: check it, the issuer, the client id and the end. Only the workers that token's `readers` name get it (TOKEN_FORBIDDEN otherwise), never an agent. NEEDS_SIGN_IN: a person has to sign in, also when the provider renews no ID token.",
+        },
+        get_id_token,
     );
     register_fn::<EmptyRequest, ListResponse, _, _>(
         iii,
@@ -264,6 +274,15 @@ async fn get_token(ctx: Arc<Ctx>, request: GetTokenRequest) -> Res<Option<TokenA
         access_token: access.token,
         expires_at: access.expires_at,
     }))
+}
+
+async fn get_id_token(ctx: Arc<Ctx>, request: GetTokenRequest) -> Res<IdTokenAnswer> {
+    let reader = ctx.callers.reader(&Call::now()).await?;
+    let id_token = ctx.worker.id_token_for(&reader, &request.provider).await?;
+    Ok(IdTokenAnswer {
+        id_token: id_token.token,
+        expires_at: id_token.expires_at,
+    })
 }
 
 async fn list(ctx: Arc<Ctx>, _: EmptyRequest) -> Res<ListResponse> {

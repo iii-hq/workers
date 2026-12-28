@@ -12,15 +12,17 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use oauth2::basic::{
-    BasicClient, BasicErrorResponse, BasicErrorResponseType, BasicTokenResponse, BasicTokenType,
+    BasicClient, BasicErrorResponse, BasicErrorResponseType, BasicRevocationErrorResponse,
+    BasicTokenIntrospectionResponse, BasicTokenType,
 };
 use oauth2::http::{self, StatusCode, header};
 use oauth2::{
-    AuthType, AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointNotSet,
-    EndpointSet, HttpRequest, HttpResponse, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl,
-    RefreshToken, RequestTokenError, Scope, SyncHttpClient, TokenResponse, TokenUrl,
+    AuthType, AuthUrl, AuthorizationCode, Client, ClientId, ClientSecret, CsrfToken,
+    EndpointNotSet, EndpointSet, ExtraTokenFields, HttpRequest, HttpResponse, PkceCodeChallenge,
+    PkceCodeVerifier, RedirectUrl, RefreshToken, RequestTokenError, Scope, StandardRevocableToken,
+    StandardTokenResponse, SyncHttpClient, TokenResponse, TokenUrl,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use url::{Url, form_urlencoded};
 
 use crate::config::{Addresses, Provider, Token, address};
@@ -68,7 +70,20 @@ pub struct Answer {
     pub expires_in: Option<u64>,
     /// `None`: as asked.
     pub scopes: Option<Vec<String>>,
+    /// OpenID Connect's: who signed in.
+    pub id_token: Option<Secret>,
 }
+
+/// What OpenID Connect adds to a token answer. `Debug` prints no value.
+#[derive(Debug, Serialize, Deserialize)]
+struct Identity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id_token: Option<Secret>,
+}
+
+impl ExtraTokenFields for Identity {}
+
+type Given = StandardTokenResponse<Identity, BasicTokenType>;
 
 /// The address to sign in at, and what has to match on the way back.
 pub struct Handoff {
@@ -129,9 +144,7 @@ struct Wire {
 
 impl Wire {
     /// The request that `ask` would send.
-    fn write(
-        ask: impl FnOnce(&Self) -> Result<BasicTokenResponse, TokenError>,
-    ) -> Result<HttpRequest, Trouble> {
+    fn write(ask: impl FnOnce(&Self) -> Result<Given, TokenError>) -> Result<HttpRequest, Trouble> {
         let wire = Self::default();
         // There is no answer yet, so this is always an error.
         let _ = ask(&wire);
@@ -154,8 +167,18 @@ impl SyncHttpClient for Wire {
     }
 }
 
-type TokenClient =
-    BasicClient<EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointSet>;
+type TokenClient<HasTokenUrl = EndpointSet> = Client<
+    BasicErrorResponse,
+    Given,
+    BasicTokenIntrospectionResponse,
+    StandardRevocableToken,
+    BasicRevocationErrorResponse,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    HasTokenUrl,
+>;
 
 /// The part of a description this worker goes by (RFC 8414, OpenID Connect Discovery).
 #[derive(Deserialize)]
@@ -391,7 +414,7 @@ fn token_client(
     endpoints: &Endpoints,
     app_secret: Option<&Secret>,
 ) -> TokenClient {
-    let client = BasicClient::new(ClientId::new(provider.client_id.clone()))
+    let client = TokenClient::<EndpointNotSet>::new(ClientId::new(provider.client_id.clone()))
         .set_token_uri(TokenUrl::from_url(endpoints.token.clone()))
         .set_auth_type(if endpoints.secret_in_form {
             AuthType::RequestBody
@@ -456,7 +479,7 @@ fn read_description(issuer: &str, body: &[u8]) -> Result<Endpoints, Trouble> {
     })
 }
 
-fn read_answer(answer: Result<BasicTokenResponse, TokenError>) -> Result<Answer, Trouble> {
+fn read_answer(answer: Result<Given, TokenError>) -> Result<Answer, Trouble> {
     let answer = answer.map_err(|error| match error {
         RequestTokenError::Request(NoAnswer) => Trouble::Unreachable,
         RequestTokenError::ServerResponse(refusal) => match refusal.error() {
@@ -499,6 +522,7 @@ fn read_answer(answer: Result<BasicTokenResponse, TokenError>) -> Result<Answer,
             .map(|token| Secret::new(token.secret().as_str())),
         expires_in: answer.expires_in().map(|life| life.as_secs()),
         scopes: answer.scopes().map(words),
+        id_token: answer.extra_fields().id_token.clone(),
     })
 }
 

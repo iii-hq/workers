@@ -85,6 +85,7 @@ rules:
   # sign-in it started could connect a stranger's account. The two pages are
   # the http worker's.
   - '!auth::get_token'
+  - '!auth::get_id_token'
   - '!oauth::*'
   # identity: who comes into a team and who goes is the person's to say, and an
   # invite or a token opens the team to whoever reads it. The two reads name

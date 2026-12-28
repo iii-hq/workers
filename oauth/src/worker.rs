@@ -12,7 +12,7 @@ use crate::pages::{self, CALLBACK_PATH, Ending, HttpReply, START_PATH};
 use crate::provider::{ProviderClient, hand_off};
 use crate::secret::Secret;
 use crate::sign_in::{Handshake, SignInState, SignIns, Standing};
-use crate::store::{Access, Vault};
+use crate::store::{Access, IdToken, Vault};
 use crate::tokens::{Changed, Tokens};
 
 pub struct Worker {
@@ -47,6 +47,36 @@ impl Worker {
 
     /// The access token `name`, for the worker `reader`. `None`: the settings have no such token.
     pub async fn token_for(&self, reader: &str, name: &str) -> Res<Option<Access>> {
+        self.hand_out(reader, name, |tokens, token| async move {
+            tokens.get(&token).await
+        })
+        .await
+    }
+
+    /// The ID token of `name`'s sign-in, for the worker `reader`.
+    pub async fn id_token_for(&self, reader: &str, name: &str) -> Res<IdToken> {
+        self.hand_out(reader, name, |tokens, token| async move {
+            if !token.has_identity() {
+                return Err(OauthError::invalid(
+                    "this token has no ID token: its provider needs a person to sign in, and its `scopes` need `openid`",
+                ));
+            }
+            tokens.get_id(&token).await
+        })
+        .await?
+        .ok_or_else(OauthError::unknown_token)
+    }
+
+    /// What `ask` gets for the token `name`, if `reader` may have it. `None`: the settings have no such token.
+    async fn hand_out<T, Fut>(
+        &self,
+        reader: &str,
+        name: &str,
+        ask: impl Fn(Arc<Tokens>, Arc<Token>) -> Fut,
+    ) -> Res<Option<T>>
+    where
+        Fut: Future<Output = Res<T>>,
+    {
         let allowed = |settings: &Settings| match settings.token(name) {
             Some(token) if token.readers.iter().any(|own| own == reader) => Ok(Some(token.clone())),
             Some(_) => {
@@ -68,9 +98,9 @@ impl Worker {
                     None => Ok(None),
                 };
             };
-            let access = self.tokens.get(&token).await?;
+            let got = ask(self.tokens.clone(), token.clone()).await?;
             if allowed(&self.live.get())?.is_some_and(|now| now.key == token.key) {
-                return Ok(Some(access));
+                return Ok(Some(got));
             }
         }
         Err(Trouble::SettingsChanged.into())

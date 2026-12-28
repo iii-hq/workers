@@ -256,6 +256,15 @@ async fn o2_o4_o5_o7_o8_callers_observers_and_traces() {
         "O7"
     );
 
+    // An ID token goes the same way, and this one has none.
+    assert_eq!(
+        code(call(&email, ids::GET_ID_TOKEN, ask.clone()).await),
+        codes::INVALID_REQUEST
+    );
+    let marked = CallRequest::new(ids::GET_ID_TOKEN, ask.clone())
+        .metadata(json!({ "__harness_session": "a-chat" }));
+    assert_eq!(code(email.call(marked).await), codes::TOKEN_FORBIDDEN);
+
     // The list is for the page and the terminal, and holds no value.
     let refused = call(&email, ids::LIST, json!({})).await;
     assert_eq!(code(refused), codes::PERSON_ONLY);
