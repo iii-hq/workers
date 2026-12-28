@@ -7,6 +7,7 @@
 //! approval-gate / context-manager. A proxy started with an instance name
 //! registers them under `rbac-proxy::<instance>::` ([`crate::instance`]).
 
+pub mod end_sessions;
 pub mod status;
 
 use std::sync::Arc;
@@ -14,9 +15,13 @@ use std::sync::atomic::Ordering;
 
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
+use serde_json::json;
 
 use crate::instance::FunctionIds;
 use crate::server::ProxyState;
+use end_sessions::{
+    END_SESSIONS_DESC, EndSessionsInput, EndSessionsOutput, is_digest, is_in_default, may_end,
+};
 use status::{STATUS_DESC, STATUS_ID, StatusInput, StatusOutput};
 
 /// Register every public `rbac-proxy::*` function under this instance's
@@ -42,6 +47,57 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &ProxyState, ids: &FunctionIds)
         .description(STATUS_DESC),
     );
     tracing::info!("registered {}", ids.status);
+}
+
+/// Off the public catalog, like the configuration handler: only the worker that
+/// keeps the keys calls it. Registered once the proxy knows that it is the only
+/// one under these ids.
+pub fn register_end_sessions(iii: &Arc<IIIClient>, state: &ProxyState, ids: &FunctionIds) {
+    let state = state.clone();
+    iii.register_function(
+        ids.end_sessions.clone(),
+        RegisterFunction::new_async(move |input: EndSessionsInput| {
+            let state = state.clone();
+            // Read in the handler's own task, before anything is awaited.
+            let call = iii_sdk::current_invocation();
+            async move {
+                let cfg = state.config.read().await.clone();
+                if !may_end(cfg.rbac.sessions_ended_by.as_deref(), call.as_ref()) {
+                    return Err(Error::Remote {
+                        code: "FORBIDDEN".into(),
+                        message: "only the worker named by rbac.sessions_ended_by may end sessions"
+                            .into(),
+                        stacktrace: None,
+                    });
+                }
+                // Names are per namespace.
+                if !is_in_default(&state.iii, call.as_ref()).await {
+                    return Err(Error::Remote {
+                        code: "FORBIDDEN".into(),
+                        message: "only a worker of the default namespace may end sessions".into(),
+                        stacktrace: None,
+                    });
+                }
+                if !is_digest(&input.key_digest) {
+                    return Err(Error::Remote {
+                        code: "INVALID_KEY_DIGEST".into(),
+                        message: "key_digest is the SHA-256 of the key, 64 lowercase hex digits"
+                            .into(),
+                        stacktrace: None,
+                    });
+                }
+                let (ended, still_closing) = state.sessions.end(&input.key_digest).await;
+                tracing::info!(ended, still_closing, "sessions ended on request");
+                Ok(EndSessionsOutput {
+                    ended,
+                    still_closing,
+                })
+            }
+        })
+        .description(END_SESSIONS_DESC)
+        .observable(false)
+        .metadata(json!({ "internal": true })),
+    );
 }
 
 // ---------------------------------------------------------------------------

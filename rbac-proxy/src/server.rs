@@ -31,6 +31,7 @@ use tokio::sync::{Mutex, RwLock, watch};
 use crate::configuration::ConfigCell;
 use crate::endpoints::{self, Endpoint};
 use crate::engine_overrides::CatalogCache;
+use crate::sessions::{self, Sessions};
 use crate::{channels, proxy};
 
 /// Shared runtime state for every connection (all fields are cheap `Arc`
@@ -48,6 +49,8 @@ pub struct ProxyState {
     /// The actually-bound `(host, port)` — updated on each successful bind,
     /// kept last-good on a failed rebind.
     pub bound: Arc<RwLock<(String, u16)>>,
+    /// The open sessions by the key they signed in with.
+    pub sessions: Arc<Sessions>,
 }
 
 impl ProxyState {
@@ -59,6 +62,7 @@ impl ProxyState {
             catalog,
             active: Arc::new(AtomicU32::new(0)),
             bound: Arc::new(RwLock::new((String::new(), 0))),
+            sessions: Arc::default(),
         }
     }
 }
@@ -108,15 +112,30 @@ async fn endpoint(
         }
         Endpoint::Channel(_) => {
             let query = uri.query().map(str::to_string);
-            ws.on_upgrade(move |socket| {
-                channels::channel(socket, state, cfg.engine_url.clone(), path, query)
+            // The engine checks a channel's access key, and the proxy signs
+            // nobody in here. One that was opened with a bearer ends with it.
+            let Ok(authorization) = sessions::authorization(&headers) else {
+                return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+            };
+            let key = authorization.and_then(sessions::key_digest);
+            let mut entered = state
+                .sessions
+                .enter(key.as_deref(), state.sessions.moment());
+            ws.on_upgrade(move |socket| async move {
+                let relay = channels::channel(socket, state, cfg.engine_url.clone(), path, query);
+                tokio::select! {
+                    biased;
+                    () = entered.ended() => tracing::info!("a channel ended with its key"),
+                    () = relay => {}
+                }
             })
         }
         Endpoint::Telemetry => {
             // Authenticated before the upgrade: a refusal is an HTTP status,
             // which an SDK backs off from, not a 101 and an error frame,
             // which resets its reconnect backoff.
-            if let Err(rej) = crate::rbac::resolve_session(
+            let since = state.sessions.moment();
+            let resolved = crate::rbac::resolve_session(
                 &state.iii,
                 Some(&cfg.rbac),
                 &headers,
@@ -125,13 +144,24 @@ async fn endpoint(
                 crate::rbac::peer_address(&peer),
                 &path,
             )
-            .await
-            {
-                tracing::info!(code = %rej.code, reason = %rej.message, "refused /otel");
-                return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
-            }
+            .await;
+            let key = match resolved {
+                Ok(signed_in) => signed_in.key,
+                Err(rej) => {
+                    tracing::info!(code = %rej.code, reason = %rej.message, "refused /otel");
+                    return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+                }
+            };
+            let mut entered = state.sessions.enter(key.as_deref(), since);
             let deadline = proxy::session_deadline(&cfg.rbac, tokio::time::Instant::now());
-            ws.on_upgrade(move |socket| proxy::telemetry_relay(socket, state, uri, deadline))
+            ws.on_upgrade(move |socket| async move {
+                // Ended, both its sockets are dropped as they are.
+                tokio::select! {
+                    biased;
+                    () = entered.ended() => tracing::info!("a telemetry session was ended"),
+                    () = proxy::telemetry_relay(socket, state, uri, deadline) => {}
+                }
+            })
         }
     }
 }
