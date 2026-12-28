@@ -21,7 +21,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::keeper::codes::BROKEN_SCHEDULE;
-use crate::log::{Asker, Run};
+use crate::log::{Asker, Hour, Run};
 use crate::manage::{DeleteResponse, RunResponse, RunsResponse, ScheduleResponse};
 use crate::schedules::{
     AgentRow, Clash, FiresResponse, ListResponse, Mark, OptionsResponse, Origin, Owner,
@@ -293,6 +293,14 @@ fn saved_of_others(saved: SavedRow) -> SavedRow {
     }
 }
 
+/// How many ran, not when its agent last answered.
+fn hour_of_others(hour: Hour) -> Hour {
+    Hour {
+        answered_at: None,
+        ..hour
+    }
+}
+
 /// Why nothing runs, and until when: how often it would have run since says
 /// more of somebody's use than that.
 fn waiting_of_others(waiting: WaitingRow) -> WaitingRow {
@@ -525,7 +533,7 @@ impl Told for RunsResponse {
             origin,
             owner: owner_of_others(owner),
             totals,
-            hours,
+            hours: hours.into_iter().map(hour_of_others).collect(),
             runs: runs.into_iter().map(run_of_others).collect(),
             before,
             redacted: true,
