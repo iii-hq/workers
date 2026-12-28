@@ -566,6 +566,7 @@ async fn handle_with_delivery_lock(
             Value::Null,
         ));
     }
+    crate::started_by::check(req.session.as_ref())?;
     let mut req = req;
     let starter = crate::started_by::current(deps, req.session.as_ref()).await;
     req.session = crate::started_by::stamp(req.session, starter);
