@@ -216,6 +216,47 @@ async function paste(target: Element, text: string) {
   return event
 }
 
+describe('a card the person opened for a command that failed', () => {
+  /** Its row in the chat: which card stands there, and nothing else. */
+  const inRow = (at: World, question_id = at.entry.question_id) => {
+    Object.assign(at.message, {
+      input: {},
+      output: { content: [], details: { status: 'awaiting_answer', session_id: 's1', question_id } },
+    })
+    return at
+  }
+
+  it('names no agent as the one who asks, and never says that the person opened it', async () => {
+    const reason = "This command failed, and its output says that NPM_TOKEN isn't set. Any program can print that."
+    const at = inRow(world({ for_call: 'c1', label: 'NPM_TOKEN', reason, fields: [{ ...ONE[0], label: 'NPM_TOKEN' }] }))
+    const card = await open(at)
+    expect(card.text()).toContain('A command says that it lacks a secret')
+    expect(card.text()).toContain(reason)
+    expect(card.text()).not.toMatch(/asks for a secret|In its own words|[Yy]ou opened/)
+    await card.type(MARKER, 'NPM_TOKEN')
+    await card.press('Save')
+    expect(at.sent('secrets::once::set')).toHaveLength(1)
+    expect(at.sent('harness::ask::answer')[0]).not.toHaveProperty('turn_id')
+  })
+
+  it('tells nobody about a "Not now", and says so', async () => {
+    const at = inRow(world({ for_call: 'c1' }))
+    at.on['harness::ask::answer'] = () => new Promise(() => {})
+    const card = await open(at)
+    await card.press('Not now')
+    expect(card.text()).toContain('Closing…')
+    expect(card.text()).not.toContain('Telling the agent')
+  })
+
+  it('shows no form for a row without a card behind it', async () => {
+    const at = inRow(world(), 'none')
+    at.on['harness::ask::list'] = () => ({ entries: [] })
+    const card = await open(at)
+    expect(card.box.querySelector('form, input')).toBeNull()
+    expect(at.sent('harness::ask::secret-card')).toEqual([])
+  })
+})
+
 describe('what the card shows', () => {
   it('says who asks, for what and why, for which command and how long, before the field and tied to it', async () => {
     const card = await open(world())

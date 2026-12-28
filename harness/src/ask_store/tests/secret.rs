@@ -837,3 +837,295 @@ fn a_workers_card_carries_no_secret_object() {
     assert!(card.card.is_empty());
     assert!(!json!(card).to_string().contains("npm token"));
 }
+
+/// An open card the person opened for a call of `turn`, as the store keeps it.
+pub(crate) async fn store_users_card(deps: &Deps, session: &str, turn: &str) {
+    let ask = request(json!({}));
+    let card = CardObjects::default();
+    let entry = new_entry(deps, session, turn, "secret_for_c1_1", &ask, &card, None)
+        .await
+        .unwrap();
+    let secret = json!({"label": "SHOP_TOKEN", "reason": "made up", "reader": "ide", "for_call": "c1",
+        "expires_at": i64::MAX, "fields": [{"name": "SHOP_TOKEN", "label": "SHOP_TOKEN"}]});
+    let entry = Entry {
+        secret: serde_json::from_value(secret).unwrap(),
+        ..entry
+    };
+    assert!(cas(deps, None, &entry).await.unwrap());
+}
+
+mod for_a_failed_call {
+    use super::*;
+    use crate::ask_secret::failed_call::FailedCallRequest;
+    use crate::ask_secret::failed_call::tests::{lacks, publish, ran};
+    use crate::ask_store::secret::{close, open_for};
+
+    /// Call `c1` of the chat `s` lacked SHOP_TOKEN.
+    async fn failed() -> (Deps, Db, tokio::task::JoinHandle<()>) {
+        let (deps, db, server) = with_shell().await;
+        let path = ran("shell::exec", publish(), lacks(&["SHOP_TOKEN"]));
+        db.lock().unwrap().transcripts.insert("s".into(), path);
+        (deps, db, server)
+    }
+
+    async fn click(deps: &Deps) -> Result<Entry, HarnessError> {
+        let request = json!({"session_id": "s", "function_call_id": "c1",
+            // What a client says beside the ids counts for nothing.
+            "command": {"command": "made-up"}, "names": ["PATH"]});
+        let request: FailedCallRequest = serde_json::from_value(request).unwrap();
+        let opened = open_for(deps, request).await?;
+        get(deps, "s", &opened.question_id).await
+    }
+
+    fn rows(db: &Db) -> Vec<Value> {
+        let db = db.lock().unwrap();
+        let path = &db.transcripts["s"];
+        path.iter()
+            .filter(|row| row.to_string().contains("secret_card"))
+            .cloned()
+            .collect()
+    }
+
+    fn sent(db: &Db) -> Vec<String> {
+        db.lock().unwrap().sends.values().cloned().collect()
+    }
+
+    async fn answers(deps: &Deps, entry: &Entry, how: Value) -> Entry {
+        let mut fields = json!({"question_id": entry.question_id});
+        fields
+            .as_object_mut()
+            .unwrap()
+            .extend(how.as_object().unwrap().clone());
+        answered(deps, fields).await.unwrap()
+    }
+
+    // Prevents: a card for anything but the call that failed, words of the
+    // client on it, and a row in the chat that says more than which card.
+    #[tokio::test]
+    async fn a_click_opens_the_card_of_exactly_that_call() {
+        let (deps, db, server) = failed().await;
+        let entry = click(&deps).await.unwrap();
+        let card = entry.secret.as_ref().unwrap();
+        assert_eq!(json!(card.call.as_ref().unwrap().command), publish());
+        assert_eq!(card.for_call.as_deref(), Some("c1"));
+        assert_eq!(card.fields[0].name, "SHOP_TOKEN");
+        assert_eq!(entry.turn_id, "t", "the turn that made the call");
+        assert!(sent(&db).is_empty(), "the agent hears nothing yet");
+        let [row] = rows(&db).try_into().unwrap();
+        assert_eq!(
+            row["custom"],
+            json!({"custom_type": "secret_card",
+                "data": {"session_id": "s", "question_id": entry.question_id}})
+        );
+        // Again while it is open: the same card, and no second row.
+        assert_eq!(click(&deps).await.unwrap().question_id, entry.question_id);
+        assert_eq!(rows(&db).len(), 1);
+        server.abort();
+    }
+
+    // Prevents: "Not now" and a card left alone telling an agent about a card it
+    // never asked for, or closing the way for another click.
+    #[tokio::test]
+    async fn the_agent_hears_only_of_a_saved_secret() {
+        let (deps, db, server) = failed().await;
+        let first = click(&deps).await.unwrap();
+        let closed = answers(&deps, &first, json!({"dismissed": true})).await;
+        assert_eq!(closed.state, AskState::Dismissed);
+        forgets(&db, &first).await;
+        assert!(sent(&db).is_empty());
+
+        let second = click(&deps).await.unwrap();
+        assert_ne!(second.question_id, first.question_id);
+        assert_ne!(request_id(&second), request_id(&first));
+        saved(&db, &second, json!({"SHOP_TOKEN": ONCE}));
+        let closed = answers(&deps, &second, json!({"secret": {"saved": true}})).await;
+        assert_eq!(closed.state, AskState::Answered);
+        let [told] = sent(&db).try_into().unwrap();
+        assert!(told.contains("said that SHOP_TOKEN isn't set"), "{told}");
+        assert!(told.contains(ONCE) && told.contains("publish.sh"), "{told}");
+        assert!(!told.contains("made-up output"), "{told}");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_card_whose_time_is_up_tells_the_agent_nothing() {
+        let (deps, db, server) = failed().await;
+        let entry = click(&deps).await.unwrap();
+        let due = entry.expires_at.unwrap();
+        expire(&deps, "s", &entry.question_id, due).await.unwrap();
+        let entry = get(&deps, "s", &entry.question_id).await.unwrap();
+        assert_eq!(entry.state, AskState::Withdrawn);
+        assert!(sent(&db).is_empty());
+        server.abort();
+    }
+
+    // Prevents: a card for a call that doesn't fit, and one where the agent
+    // couldn't get one either.
+    #[tokio::test]
+    async fn what_does_not_fit_opens_no_card_and_says_why() {
+        let (deps, db, server) = failed().await;
+        let refused = async |why: &str| {
+            let error = click(&deps).await.unwrap_err().to_string();
+            assert!(error.contains(why), "{error}");
+            assert!(rows(&db).is_empty() && db.lock().unwrap().rows.is_empty());
+        };
+        let is = |path: Vec<Value>| {
+            db.lock().unwrap().transcripts.insert("s".into(), path);
+        };
+        let other = json!({"command": "sh", "args": ["other.sh"], "cwd": "/w"});
+        is(ran("shell::exec", other, lacks(&["SHOP_TOKEN"])));
+        refused("doesn't fit the call").await;
+        is(ran("made-up::exec", publish(), lacks(&["SHOP_TOKEN"])));
+        refused("no such call").await;
+        is(ran("shell::exec", publish(), lacks(&["PATH"])));
+        refused("can't take a secret").await;
+        // A row without a card behind it.
+        is(vec![
+            json!({"entry_id": "e_none", "custom": {"custom_type": "made-up",
+            "data": {"session_id": "s", "question_id": "none"}}}),
+        ]);
+        assert!(find(&deps, "s", "none").await.unwrap().is_none());
+
+        is(ran("shell::exec", publish(), lacks(&["SHOP_TOKEN"])));
+        db.lock().unwrap().shell = shell("ide", false);
+        refused("No worker here").await;
+        server.abort();
+    }
+
+    // Prevents: two clicks, or the agent and the person at once, with a card each.
+    #[tokio::test]
+    async fn a_chat_has_one_open_card_whoever_asked() {
+        let (deps, db, server) = failed().await;
+        // At once: whoever comes second is told, and gets no card of its own.
+        let (clicked, asked) = tokio::join!(click(&deps), asks(&deps, "q0", json!({})));
+        assert!(clicked.is_ok() != asked.is_ok(), "{clicked:?} {asked:?}");
+        let open = all(&deps).await.unwrap().into_iter().filter(Entry::is_open);
+        for entry in open.collect::<Vec<_>>() {
+            let q = entry.question_id.clone();
+            answered(&deps, json!({"question_id": q, "dismissed": true}))
+                .await
+                .unwrap();
+        }
+        let (one, two) = tokio::join!(click(&deps), click(&deps));
+        let (one, two) = (one.unwrap(), two.unwrap());
+        assert_eq!(one.question_id, two.question_id);
+        let mine = |row: &Value| row.to_string().contains(&one.question_id);
+        assert_eq!(rows(&db).iter().filter(|row| mine(row)).count(), 1);
+        // The agent isn't told to wait for a card it will hear nothing of.
+        let refused = asks(&deps, "q", json!({})).await.unwrap_err();
+        assert!(refused.contains("Do not wait for it"), "{refused}");
+        answers(&deps, &one, json!({"dismissed": true})).await;
+        asks(&deps, "q", json!({})).await.unwrap();
+        let error = click(&deps).await.unwrap_err().to_string();
+        assert!(
+            error.contains("Another card for a secret is open"),
+            "{error}"
+        );
+        server.abort();
+    }
+
+    // Prevents: a chat that reads "awaiting answer" for a card no turn ended on,
+    // which nothing would clear once the card closes without a word.
+    #[tokio::test]
+    async fn no_agent_waits_for_the_persons_own_card() {
+        let (deps, _db, server) = failed().await;
+        let entry = click(&deps).await.unwrap();
+        assert!(entry.is_open());
+        assert!(!waits_for_answer(&deps, "s").await.unwrap());
+        assert_eq!(open_count(&deps, "s").await.unwrap(), 0);
+        server.abort();
+    }
+
+    // Prevents: a card that is open and nowhere to be seen, after a restart
+    // between the two writes.
+    #[tokio::test]
+    async fn a_second_click_brings_back_a_lost_row() {
+        let (deps, db, server) = failed().await;
+        let entry = click(&deps).await.unwrap();
+        let path = ran("shell::exec", publish(), lacks(&["SHOP_TOKEN"]));
+        db.lock().unwrap().transcripts.insert("s".into(), path);
+        assert!(rows(&db).is_empty());
+        assert_eq!(click(&deps).await.unwrap().question_id, entry.question_id);
+        assert_eq!(rows(&db).len(), 1);
+        server.abort();
+    }
+
+    // Prevents: a reference for iii's agent sent to another one that runs the
+    // chat since.
+    #[tokio::test]
+    async fn a_chat_another_agent_runs_gets_no_card() {
+        let (deps, db, server) = failed().await;
+        let meta = json!({"session_id": "s", "harness": "claude-code", "metadata": {}});
+        db.lock().unwrap().sessions.insert("s".into(), meta);
+        let error = click(&deps).await.unwrap_err().to_string();
+        assert!(error.contains("Another agent runs this chat"), "{error}");
+        // A person reads it: no code of the harness's before it.
+        assert!(!error.contains("harness/"), "{error}");
+        assert!(rows(&db).is_empty());
+        // Moved between the click and Save.
+        db.lock().unwrap().sessions.clear();
+        let entry = click(&deps).await.unwrap();
+        saved(&db, &entry, json!({"SHOP_TOKEN": ONCE}));
+        let meta = json!({"session_id": "s", "harness": "claude-code", "metadata": {}});
+        db.lock().unwrap().sessions.insert("s".into(), meta);
+        let how = json!({"question_id": entry.question_id, "secret": {"saved": true}});
+        let code = answered(&deps, how).await.unwrap_err().rejected_code();
+        assert_eq!(code.as_deref(), Some("ask.secret_other_agent"));
+        assert!(sent(&db).is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_archived_chat_gets_no_card() {
+        let (deps, db, server) = failed().await;
+        let meta = json!({"session_id": "s", "metadata": {"archived_at": 5}});
+        db.lock().unwrap().sessions.insert("s".into(), meta);
+        let error = click(&deps).await.unwrap_err().to_string();
+        assert!(error.contains("is archived"), "{error}");
+        server.abort();
+    }
+
+    // Prevents: the agent closing the card while the person types.
+    #[tokio::test]
+    async fn the_chats_own_turn_does_not_withdraw_the_persons_card() {
+        let (deps, db, server) = failed().await;
+        let own = crate::engine_worker_name();
+        db.lock()
+            .unwrap()
+            .registrants
+            .insert(format!("{own}::fn"), own.clone());
+        let entry = click(&deps).await.unwrap();
+        let stamp = crate::clients::engine::session_stamp("s");
+        let mut call = invocation(Some(stamp), false, Some(&own));
+        call.caller.as_mut().unwrap().worker_id = Some(format!("conn-{own}"));
+        let req = json!({"session_id": "s", "question_id": entry.question_id});
+        let withdrawal = withdraw_called(&deps, serde_json::from_value(req).unwrap());
+        let error = iii_sdk::scope(call, Box::pin(withdrawal))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.rejected_code().as_deref(),
+            Some("ask.secret_not_withdrawn")
+        );
+        assert_eq!(state_of(&db, "s", &entry.question_id), "open");
+        server.abort();
+    }
+
+    // Prevents: a card opened right after Stop that closes by itself.
+    #[tokio::test]
+    async fn a_stop_closes_the_persons_card_only_if_it_was_open_before() {
+        let (deps, db, server) = failed().await;
+        let entry = click(&deps).await.unwrap();
+        for (asked_at, state) in [
+            (entry.asked_at - 1, "open"),
+            (entry.asked_at + 1, "withdrawn"),
+        ] {
+            close(&deps, "s", Closing::Stopped { asked_at })
+                .await
+                .unwrap();
+            assert_eq!(state_of(&db, "s", &entry.question_id), state);
+        }
+        assert!(sent(&db).is_empty());
+        server.abort();
+    }
+}

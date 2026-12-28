@@ -511,6 +511,25 @@ describe('agent activity and prominent injected content', () => {
     expect(settled).toContain('aria-expanded="false"')
   })
 
+  it('puts what stands beside a row under it, folded and open, and opens to the call itself', () => {
+    register({
+      metadata: { display: 'beside' },
+      tryRender: () => <div>all of the output</div>,
+      tryRenderDisplay: () => <button type="button">one more thing</button>,
+    })
+    const message = { description: 'Running a command' }
+
+    const folded = collapsedHtml(message)
+    expect(folded).toContain('data-function-beside-slot=""')
+    expect(folded).toContain('one more thing')
+    expect(folded).not.toContain('all of the output')
+
+    const open = html(message)
+    expect(open).toContain('one more thing')
+    expect(open).toContain('all of the output')
+    expect(open).not.toContain('data-function-display-slot')
+  })
+
   it('hides an unmarked renderer when collapsed but uses it when expanded', () => {
     register({ tryRender: () => <div>compact terminal</div> })
     const message = { description: 'Running a compact action' }

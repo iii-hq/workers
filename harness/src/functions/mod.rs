@@ -411,6 +411,22 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         .metadata(serde_json::json!({ "internal": true }))
         .observable(false),
     );
+    let for_deps = deps.clone();
+    iii.register_function(
+        crate::ask_secret::failed_call::ID,
+        RegisterFunction::new_async(
+            move |req: crate::ask_secret::failed_call::FailedCallRequest| {
+                let deps = for_deps.clone();
+                async move {
+                    let opened = crate::ask_store::secret::open_for(&deps, req).await;
+                    opened.map_err(Error::from)
+                }
+            },
+        )
+        .description(crate::ask_secret::failed_call::DESC)
+        .metadata(serde_json::json!({ "internal": true }))
+        .observable(false),
+    );
     // The worker an answer went to reports its relay; the caller is checked
     // in the handler, from the invocation the engine stamped.
     register_internal(
@@ -1134,6 +1150,7 @@ mod tests {
             "harness::agent-named",
             "harness::ask::relay",
             "harness::ask::secret-card",
+            "harness::ask::secret-for",
             "harness::needs-you::list",
             "harness::handoff::render",
             "harness::switch",

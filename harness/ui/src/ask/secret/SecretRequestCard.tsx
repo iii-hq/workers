@@ -359,6 +359,7 @@ function PendingSecretRequestForm(props: {
 
   const { sessionId } = props.view
   const [asker, setAsker] = useState('The agent')
+  const title = item.forFailedCall ? 'A command says that it lacks a secret' : `${asker} asks for a secret`
   useEffect(() => {
     let live = true
     void askingHarness(iii, sessionId).then((next) => {
@@ -478,13 +479,13 @@ function PendingSecretRequestForm(props: {
   }
 
   const decline = () =>
-    void attempt('Telling the agent…', async () => {
+    void attempt(item.forFailedCall ? 'Closing…' : 'Telling the agent…', async () => {
       try {
         props.onDeclined(await answerSecretAsk(iii, props.view, false))
         return { done: true }
       } catch {
         props.onDoubt()
-        return { done: false, text: "The agent couldn't be told. Try again." }
+        return { done: false, text: `${item.forFailedCall ? "The card couldn't be closed." : "The agent couldn't be told."} Try again.` }
       }
     })
 
@@ -506,7 +507,7 @@ function PendingSecretRequestForm(props: {
   return (
     <SecretRequestFrame
       ref={formRef}
-      aria-label={`${asker} asks for a secret`}
+      aria-label={title}
       aria-busy={busy || undefined}
       onSubmit={onSubmit}
       // On click, not pointerdown: the mousedown that follows a pointerdown
@@ -521,7 +522,7 @@ function PendingSecretRequestForm(props: {
         focusInput(Math.max(empty, 0))
       }}
     >
-      <SecretRequestHeader id={askerId} asker={asker}>
+      <SecretRequestHeader id={askerId} title={title}>
         {until === undefined ? null : <TimeLeft until={until} onOver={() => props.onOver('expired')} />}
       </SecretRequestHeader>
       <SecretRequestBody>

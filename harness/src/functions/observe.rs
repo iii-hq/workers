@@ -646,6 +646,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             // For the console and the harness.
             "secrets::once::",
             crate::ask_store::SECRET_CARD_ID,
+            // The person opens this card, never an agent.
+            crate::ask_secret::failed_call::ID,
             // A call that is charged by the minute, and the person's yes to it.
             "voice::talk::",
         ]
@@ -3268,6 +3270,7 @@ pub(crate) mod tests {
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
         crate::ask_store::SECRET_CARD_ID,
+        crate::ask_secret::failed_call::ID,
         "secrets::once::set",
         "secrets::once::status",
         "secrets::once::forget",

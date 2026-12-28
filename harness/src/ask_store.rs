@@ -21,6 +21,8 @@ pub const WITHDRAW_ID: &str = "harness::ask::withdraw";
 pub const DISMISS_ID: &str = "harness::ask::dismiss";
 pub const LIST_ID: &str = "harness::ask::list";
 pub const SECRET_CARD_ID: &str = "harness::ask::secret-card";
+/// The chat's row of a card the person opened. It holds the card's ids only.
+pub(crate) const SECRET_CARD_ENTRY: &str = "secret_card";
 pub const RELAY_ID: &str = "harness::ask::relay";
 pub const RELAY_DESC: &str = "Internal: the worker a card's answer went to reports how the answer \
      reached its agent (applying, applied, failed), so every client follows it on the card. Only that \
@@ -1278,6 +1280,8 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
         // So is the one a conversation's limits ask about.
         Some(crate::limits::DELIVER_TO) => crate::limits::answered(deps, &entry).await,
         Some(namespace) => answer_worker(deps, &entry, namespace).await,
+        // The agent didn't ask, and nothing was saved: it isn't told.
+        None if secret::ends_unsaid(&entry) => true,
         None => send_answer(deps, &entry, block).await?,
     };
     let mut before = entry;
@@ -1928,9 +1932,10 @@ pub const MESSAGE_ANSWER_MAX_BYTES: usize = 4_096;
 pub const LEGACY_ANSWER_TEXT: &str = "(answered in the chat)";
 
 /// Whether the iii model asked it, so that its turn may have ended on it: not
-/// a worker's card (a v2 object, or any `deliver_to`).
+/// a worker's card (a v2 object, or any `deliver_to`), nor a card for a secret
+/// the person opened themselves.
 fn is_models_own(entry: &Entry) -> bool {
-    entry.deliver_to.is_none() && entry.card.is_empty()
+    entry.deliver_to.is_none() && entry.card.is_empty() && !secret::is_users_own(entry)
 }
 
 /// Whether the person's next message answers `entry`: the iii model's own
@@ -2756,10 +2761,20 @@ pub async fn open_count(deps: &Deps, session_id: &str) -> Result<usize, HarnessE
         // An answer being delivered still holds the session: board dispatch
         // must not park a card between the reservation and the delivery.
         .filter(|entry| {
-            entry.session_id == session_id
-                && (entry.is_open() || entry.state == AskState::Answering)
+            // Nor does a card the person opened: no agent waits for it.
+            let open = entry.is_open() && !secret::is_users_own(entry);
+            entry.session_id == session_id && (open || entry.state == AskState::Answering)
         })
         .count())
+}
+
+/// Whether any card of the session is open or being answered, also one that no
+/// agent waits for ([`open_count`]): its answer would go to whoever runs the
+/// chat then.
+pub(crate) async fn any_open(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
+    Ok(all(deps).await?.iter().any(|entry| {
+        entry.session_id == session_id && (entry.is_open() || entry.state == AskState::Answering)
+    }))
 }
 
 /// Whether a card the worker of `namespace` opened in the session waits for
@@ -3039,4 +3054,4 @@ pub async fn recover(deps: &Deps) -> Result<(), HarnessError> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

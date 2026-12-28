@@ -98,6 +98,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::ask_secret::SecretCardRequest, crate::ask_secret::SecretCardResponse>(
             crate::ask_store::SECRET_CARD_ID,
         ),
+        spec::<crate::ask_secret::failed_call::FailedCallRequest, crate::ask_secret::SecretResponse>(
+            crate::ask_secret::failed_call::ID,
+        ),
         spec::<crate::ask_store::RelayRequest, crate::ask_store::Entry>(crate::ask_store::RELAY_ID),
         spec::<crate::needs_you::ListRequest, crate::needs_you::ListResponse>(
             crate::needs_you::LIST_ID,

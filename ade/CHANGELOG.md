@@ -20,6 +20,9 @@
 
 ### Added
 
+- **The private card a person opened has its row in the chat** (`secret_card`), and
+  a worker's call renderer can put something under a call's row, folded or open
+  (`metadata.display: 'beside'`).
 - **A chat that waits for a secret says so.** The harness's private card for a key or a password
   (`harness::ask::secret`) counts as a question: the chat reads "waiting for your answer", the
   notice above the composer names it and jumps to it, and the card stays open while you scroll, with

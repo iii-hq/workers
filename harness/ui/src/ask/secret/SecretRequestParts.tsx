@@ -111,14 +111,14 @@ export function SecretRequestAlert(props: { readonly id: string; readonly childr
 /** Who asks, in the card's own words, and the time left. */
 export function SecretRequestHeader(props: {
   readonly id: string
-  readonly asker: string
+  readonly title: string
   readonly children?: ReactNode
 }) {
   return (
     <div className="harness-ui-secret-head">
       <KeyRound size={16} aria-hidden className="harness-ui-secret-key" />
       <p id={props.id} dir="auto" className="harness-ui-secret-title">
-        {props.asker} asks for a secret
+        {props.title}
       </p>
       {props.children}
     </div>
@@ -139,7 +139,8 @@ export function SecretRequestReason(props: {
   const reason = secretRequestReasonParts(item)
   return (
     <figure id={props.id} className="harness-ui-secret-quote">
-      <figcaption className="harness-ui-secret-note">In its own words:</figcaption>
+      {/* No agent asked for a card the person opened: these words are the harness's. */}
+      {item.forFailedCall ? null : <figcaption className="harness-ui-secret-note">In its own words:</figcaption>}
       <blockquote>
         {props.labelFor === undefined ? (
           <p dir="auto" className="harness-ui-secret-asked">

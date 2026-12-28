@@ -293,6 +293,8 @@ rules:
   - '!harness::on-session-archived'
   # The console asks it for an open card for a secret.
   - '!harness::ask::secret-card'
+  # The person opens a card for a failed command from its row in the chat.
+  - '!harness::ask::secret-for'
   # The target of every agent-created observer: iii delivers to it, agents
   # never call it. Agents name their real target in harness::observe's
   # `target`, which is checked against their own policy when they observe.

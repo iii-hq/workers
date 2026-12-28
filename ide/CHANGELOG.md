@@ -4,6 +4,9 @@
 
 ### Added
 
+- **"Enter NPM_TOKEN" on a command that failed for want of it.** The button opens
+  the harness's private card for exactly that command. Needs a harness with
+  `harness::ask::secret-for`.
 - **A command can use a secret its caller isn't given.** `shell::exec` and
   `shell::exec_bg` take `secret_env`, `{ VAR: "secret://once.<id>" }`, on the
   host: a secret the user entered for this one command, with its `args`, `cwd`

@@ -108,6 +108,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::ask::withdraw",
             "harness::ask::list",
             "harness::ask::secret-card",
+            "harness::ask::secret-for",
             "harness::ask::relay",
             "harness::needs-you::list",
             "harness::link-card",

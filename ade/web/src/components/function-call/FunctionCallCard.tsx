@@ -755,6 +755,10 @@ export function FunctionCallCard({
   const customDisplay = displayCustomTerminal
     ? (terminalRender?.renderer.tryRenderDisplay?.(message) ?? null)
     : null
+  const besideRow =
+    !pending && terminalRender?.renderer.metadata?.display === 'beside'
+      ? (terminalRender.renderer.tryRenderDisplay?.(message) ?? null)
+      : null
   const displayAction = terminalRender?.renderer.metadata?.displayAction
   const expandableCustomDisplay =
     displayCustomTerminal && displayAction === 'expand'
@@ -1057,6 +1061,12 @@ export function FunctionCallCard({
             functionId={message.functionId}
             raw={{ input: rawInput, output: rawOutput }}
           />
+        </div>
+      ) : null}
+
+      {besideRow !== null ? (
+        <div data-function-beside-slot="" className="px-3 pb-2">
+          {besideRow}
         </div>
       ) : null}
 

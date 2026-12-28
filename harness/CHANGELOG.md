@@ -4,6 +4,12 @@
 
 ### Added
 
+- **The person can enter a secret for a command that failed without one.**
+  `harness::ask::secret-for {session_id, function_call_id}` opens the private card
+  for a `shell::exec` call whose result says which credential it lacked
+  (`missing_secrets`, from `ide`), without the agent asking. The harness reads the
+  command and the variables from the chat and refuses what doesn't fit. The agent is
+  told when the value is saved, and nothing otherwise.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.

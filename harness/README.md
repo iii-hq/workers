@@ -1292,7 +1292,7 @@ index's), so an app observes one conversation with
 (a session lookup failed, or a session or ancestor is missing).
 `harness::status`
 and `harness::on-turn-completed` expose `open_asks`, counting entries in
-`open` or `expired`. The end of a turn another harness runs says `1` when the
+`open` or `expired`, but not an open card for a secret that the person opened. The end of a turn another harness runs says `1` when the
 count cannot be read: hold, and read `harness::status`. `harness::status` also
 returns the session's `todo` list
 (see [Execution list](#execution-list-harnesstodo)).
@@ -1343,6 +1343,30 @@ takes no `secret_env`: then nothing can be saved, but the client can still ask
 `secrets::once::status` whether something is. The function is internal and can't
 be observed. It is refused to iii's own agents and to `code-runner`'s guests.
 iii's own agents are refused `secrets::once::*` too.
+
+**Opened by the person.** An agent may stop at a failed command instead of asking.
+`harness::ask::secret-for { session_id, function_call_id }` opens the card for a
+`shell::exec` call of the chat that failed because a credential isn't set. The
+client names the call and nothing else: the harness reads the command, its folder
+and the variables from the chat, out of the `missing_secrets` of the call's own
+result. No card opens when that result doesn't fit the call, when a variable
+doesn't read like a credential, or when the command ran with `env`, `stdin` or in
+a sandbox; the error says why. The card's
+reason is the harness's: which variable the output says isn't set, and that any
+program can print that. `secret.for_call` on the entry is the call.
+
+The card is a row of the chat, a `secret_card` entry with the card's ids only; the
+model never reads it. When a value is saved, the agent is told as after a card of
+its own. It hears nothing of a card that is declined or runs out. A second click
+opens the open card again, or a new one after it closed. The function is internal,
+can't be observed, and is refused to iii's agents and to `code-runner`'s guests.
+
+No agent waits for this card: the chat doesn't read `awaiting answer` for it, the
+agent can't withdraw it, and a `harness::ask::secret` of the agent's own is refused
+while it is open. It is refused in a chat another agent runs by now, in an
+archived one, in a copy of the chat, and for a call id that several turns used. The
+chat can't move to another agent while it is open. The turn that a saved value
+starts is an ordinary one, whatever the turn of the failed call was.
 
 The client saves with exactly these (`secrets::once::set`) and then answers with
 `harness::ask::answer { session_id, question_id, by, secret }`:
@@ -2798,7 +2822,7 @@ that agent has), `<namespace>::background::list`, `::read`, `::stop` or
 `<namespace>::harness::options::get`, `::set`, `::reset` or `::on-changed`
 (the agent options the person picked for a chat),
 `harness::turn::report`, `harness::ask::open`, `harness::agent-named`, `harness::ask::relay`,
-`harness::ask::secret-card`,
+`harness::ask::secret-card`, `harness::ask::secret-for`,
 `harness::needs-you::list`,
 `harness::switch`, `session::set-harness`, `harness::handoff::*` or
 `ade::conversations::*` (an import that continues a session, and an attach,

@@ -20,6 +20,8 @@ use crate::call::ResultData;
 use crate::error::HarnessError;
 use crate::types::content::ContentBlock;
 
+pub mod failed_call;
+
 pub const ID: &str = "harness::ask::secret";
 pub const DESC: &str = "Ask the user for a password, a key or a token for one command: they enter it on a card, and \
      you get a `secret://` reference, not the value. Never ask for one in the chat or with \
@@ -125,6 +127,10 @@ pub struct SecretCard {
     pub reader: String,
     /// When the card closes unanswered (epoch ms).
     pub expires_at: i64,
+    /// The failed call the person opened the card for (`harness::ask::secret-for`).
+    /// The agent didn't ask then, and hears of the card only when it is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_call: Option<String>,
     /// The reference of each saved field, only until the agent is told.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub refs: BTreeMap<String, String>,
@@ -254,6 +260,12 @@ pub const ONE_PER_STEP_MESSAGE: &str =
 pub const ONE_OPEN_MESSAGE: &str = "A card for a secret is already open in this chat. Wait until it is closed before \
      you ask for another, or withdraw it with `harness::ask::withdraw`.";
 
+/// Refusal while a card is open that the user opened ([`failed_call`]): it is
+/// theirs, and the agent hears of it only when it is saved.
+pub const USERS_CARD_MESSAGE: &str = "The user has a card for a secret open that they opened themselves, for a \
+     command that failed. Do not wait for it and do not ask in the chat: go on with what does not need the \
+     secret, then end your turn. You get a message if they save it.";
+
 /// Refusal where the `secrets` worker cannot take a value for one use.
 pub const UNAVAILABLE_MESSAGE: &str = "A secret cannot be asked for here: the secrets worker is not running, or is too \
      old for it. Do not ask for it in the chat: report blocked and name the secret you need.";
@@ -321,6 +333,7 @@ impl SecretRequest {
             fields: self.fields,
             reader,
             expires_at,
+            for_call: None,
             refs: BTreeMap::new(),
             call: Some(SecretCall {
                 request_id,
@@ -492,8 +505,20 @@ impl SecretCard {
         let one = self.fields.len() == 1;
         let it = if one { "it" } else { "them" };
         let call = self.call.as_ref().map(|call| call.command.call(&self.refs));
+        let saved = match &self.for_call {
+            None => format!("The user saved {it}."),
+            Some(_) => {
+                let names: Vec<&str> = self.refs.keys().map(String::as_str).collect();
+                format!(
+                    "The output of a command of yours said that {} {} set. The user has now entered \
+                     {it} on a private card.",
+                    names.join(", "),
+                    if one { "isn't" } else { "aren't" }
+                )
+            }
+        };
         let text = format!(
-            "The user saved {it}. Make exactly this call: `shell::exec {}`. You get a \
+            "{saved} Make exactly this call: `shell::exec {}`. You get a \
              reference, not the value; do not make the command print it. It works once, and not \
              with another command, argument, folder or variable, nor with `env` or `stdin`.",
             call.unwrap_or_default()

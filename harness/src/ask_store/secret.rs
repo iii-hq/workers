@@ -10,11 +10,14 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::*;
+use crate::ask_secret::failed_call::{self, FailedCallRequest};
 use crate::ask_secret::{
     CLOSED_TEXT, DECLINED_TEXT, NO_PERSON_MESSAGE, NO_SHELL_MESSAGE, ONCE_PREFIX, ONE_OPEN_MESSAGE,
     SecretCall, SecretCard, SecretCardRequest, SecretCardResponse, SecretRequest, SecretResponse,
-    SecretTitle, TIMED_OUT_TEXT, UNAVAILABLE_MESSAGE,
+    SecretTitle, TIMED_OUT_TEXT, UNAVAILABLE_MESSAGE, USERS_CARD_MESSAGE,
 };
+use crate::clients::session::{SessionClient, StoredSession};
+use crate::functions::harnesses::{III, session_harness};
 use crate::types::turn::TurnRecord;
 
 const ONCE_STATUS_ID: &str = "secrets::once::status";
@@ -41,23 +44,172 @@ pub(crate) async fn open(
         arm(deps, &kept);
         return Ok(Ok(kept));
     }
+    let _one = one_at_a_time(deps, session_id).await;
+    let opened = open_new(deps, session_id, &record.turn_id, question_id, req, None).await?;
+    Ok(opened.map_err(|why| why.to_agent().into()))
+}
+
+/// A chat has one open card: whoever opens one looks and stores in one go.
+async fn one_at_a_time(deps: &Deps, session_id: &str) -> crate::locks::LockGuard {
+    deps.locks.guard(&format!("secret-card:{session_id}")).await
+}
+
+/// Why a chat gets no card now.
+#[derive(Debug, Clone, Copy)]
+enum Refused {
+    NoPerson,
+    OneOpen,
+    /// The open one is the person's own.
+    UsersOpen,
+    NoShell,
+    NoSecrets,
+}
+
+impl Refused {
+    fn to_agent(self) -> &'static str {
+        match self {
+            Self::NoPerson => NO_PERSON_MESSAGE,
+            Self::OneOpen => ONE_OPEN_MESSAGE,
+            Self::UsersOpen => USERS_CARD_MESSAGE,
+            Self::NoShell => NO_SHELL_MESSAGE,
+            Self::NoSecrets => UNAVAILABLE_MESSAGE,
+        }
+    }
+
+    fn to_person(self) -> &'static str {
+        match self {
+            Self::NoPerson => {
+                "This chat can't take a secret: it's a sub-agent's, a side chat or an automation's."
+            }
+            Self::OneOpen | Self::UsersOpen => {
+                "Another card for a secret is open in this chat. Answer or close it first."
+            }
+            Self::NoShell => "No worker here runs commands with a secret.",
+            Self::NoSecrets => "The secrets worker isn't running, or is too old for this.",
+        }
+    }
+}
+
+/// `harness::ask::secret-for`: the person opens the card for a command that
+/// failed for want of a credential. A card of that call that is open already is
+/// the answer; one that closed is not, so each click can open one again.
+pub async fn open_for(deps: &Deps, req: FailedCallRequest) -> Result<SecretResponse, HarnessError> {
+    let session_id = req.session_id.as_str();
+    let session = deps.session().await;
+    let stored = session.stored(session_id).await?;
+    let stored = stored.ok_or_else(|| invalid("this chat does not exist"))?;
+    if !runs_iii(&stored) {
+        return Err(no_card(OTHER_AGENT));
+    }
+    if is_archived(&stored.metadata) {
+        return Err(no_card("This chat is archived. Bring it back first."));
+    }
+    let path = session.messages(session_id, false).await?;
+    let (turn_id, request) =
+        failed_call::request_for(&path, &req.function_call_id).map_err(no_card)?;
+    // Only from here: a long chat takes a while to read.
+    let _one = one_at_a_time(deps, session_id).await;
+    let of_call = |entry: &Entry| {
+        entry.session_id == session_id
+            && entry.turn_id == turn_id
+            && entry
+                .secret
+                .as_ref()
+                .is_some_and(|card| card.for_call.as_deref() == Some(req.function_call_id.as_str()))
+    };
+    let entries = all(deps).await?;
+    let before: Vec<&Entry> = entries.iter().filter(|entry| of_call(entry)).collect();
+    if let Some(kept) = before.iter().find(|entry| entry.is_open()) {
+        arm(deps, kept);
+        // Its row may have been lost to a restart.
+        put_row(&session, kept).await?;
+        return shown((*kept).clone());
+    }
+    let question_id = format!(
+        "secret_for_{turn_id}_{}_{}",
+        req.function_call_id,
+        before.len() + 1
+    );
+    let call = Some(req.function_call_id.clone());
+    let entry = open_new(deps, session_id, &turn_id, &question_id, request, call)
+        .await?
+        .map_err(|why| no_card(why.to_person()))?;
+    put_row(&session, &entry).await?;
+    shown(entry)
+}
+
+/// The reference is for iii's own agent: another one that runs the chat now could
+/// do nothing with it.
+const OTHER_AGENT: &str =
+    "Another agent runs this chat now, and it can't use a secret entered here.";
+
+fn runs_iii(stored: &StoredSession) -> bool {
+    session_harness(stored.harness.as_deref(), Some(&stored.metadata)) == III
+}
+
+/// Why the person gets no card, in words for them.
+fn no_card(why: impl Into<String>) -> HarnessError {
+    HarnessError::rejected("ask.no_secret_card", why, json!({}))
+}
+
+/// The row of `entry`'s card in the chat. It says which card stands there and
+/// nothing else. Written again, it stays one row.
+async fn put_row(session: &SessionClient, entry: &Entry) -> Result<(), HarnessError> {
+    let row = json!({ "session_id": entry.session_id, "question_id": entry.question_id });
+    let row_id = crate::ids::secret_card_entry_id(&entry.question_id);
+    session
+        .append_custom(&entry.session_id, SECRET_CARD_ENTRY, row, &row_id, None)
+        .await
+}
+
+fn shown(entry: Entry) -> Result<SecretResponse, HarnessError> {
+    details(entry).ok_or_else(|| invalid("this question does not ask for a secret"))
+}
+
+/// Whether the person opened `entry`'s card themselves. No turn ended on it and
+/// no agent waits for it.
+pub(super) fn is_users_own(entry: &Entry) -> bool {
+    let card = entry.secret.as_ref();
+    card.is_some_and(|card| card.for_call.is_some())
+}
+
+/// Whether `entry` closes without a word to the agent: a card the person opened
+/// and saved nothing on.
+pub(super) fn ends_unsaid(entry: &Entry) -> bool {
+    is_users_own(entry) && entry.outcome != Some(Outcome::Answered)
+}
+
+/// Store and show a new card, for the agent or for the failed call `for_call`.
+async fn open_new(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    question_id: &str,
+    req: SecretRequest,
+    for_call: Option<String>,
+) -> Result<Result<Entry, Refused>, HarnessError> {
     if !has_person(deps, session_id).await? {
-        return Ok(Err(NO_PERSON_MESSAGE.into()));
+        return Ok(Err(Refused::NoPerson));
     }
     let waiting = |entry: &Entry| {
         entry.session_id == session_id
             && entry.secret.is_some()
             && (entry.is_open() || entry.state == AskState::Answering)
     };
-    if all(deps).await?.iter().any(waiting) {
-        return Ok(Err(ONE_OPEN_MESSAGE.into()));
+    if let Some(open) = all(deps).await?.iter().find(|entry| waiting(entry)) {
+        let whose = if is_users_own(open) {
+            Refused::UsersOpen
+        } else {
+            Refused::OneOpen
+        };
+        return Ok(Err(whose));
     }
     let Some(reader) = shell_worker(deps).await else {
-        return Ok(Err(NO_SHELL_MESSAGE.into()));
+        return Ok(Err(Refused::NoShell));
     };
     let request_id = uuid::Uuid::new_v4().simple().to_string();
     if !takes_values(deps, &request_id).await {
-        return Ok(Err(UNAVAILABLE_MESSAGE.into()));
+        return Ok(Err(Refused::NoSecrets));
     }
     let ask = AskRequest {
         questions: vec![AskQuestion {
@@ -78,21 +230,15 @@ pub(crate) async fn open(
         takes_files: false,
     };
     let card = CardObjects::default();
-    let entry = new_entry(
-        deps,
-        session_id,
-        &record.turn_id,
-        question_id,
-        &ask,
-        &card,
-        None,
-    )
-    .await?;
+    let entry = new_entry(deps, session_id, turn_id, question_id, &ask, &card, None).await?;
     // Set above, so it is always there.
     let expires_at = entry.expires_at.unwrap_or(entry.asked_at);
     let entry = Entry {
         takes_files: false,
-        secret: Some(req.into_card(request_id, reader, expires_at)),
+        secret: Some(SecretCard {
+            for_call,
+            ..req.into_card(request_id, reader, expires_at)
+        }),
         ..entry
     };
     store_new(deps, entry).await.map(Ok)
@@ -182,6 +328,8 @@ pub(super) async fn check_withdrawal(
     }
     let stamp = crate::clients::engine::session_stamp(&entry.session_id);
     let caller = call
+        // The person's own card is not the agent's to close.
+        .filter(|_| !is_users_own(entry))
         .filter(|call| call.activation.is_none() && call.metadata.as_ref() == Some(&stamp))
         .and_then(|call| call.caller.as_ref()?.worker_id.as_deref());
     if let Some(caller) = caller {
@@ -257,6 +405,13 @@ pub(super) async fn reserve(
     check_open(entry)?;
     let (card, outcome, text) = match (&req.secret, &req.answers, req.dismissed) {
         (Some(given), None, false) if given.saved => {
+            // The chat may have moved to another agent since the click.
+            if is_users_own(entry) {
+                let stored = deps.session().await.stored(&entry.session_id).await?;
+                if !stored.is_some_and(|stored| runs_iii(&stored)) {
+                    return Err(refused(entry, "ask.secret_other_agent", OTHER_AGENT));
+                }
+            }
             let card = SecretCard {
                 refs: saved_refs(deps, entry, card).await?,
                 ..card.clone()
@@ -482,7 +637,14 @@ pub(super) async fn close(deps: &Deps, session_id: &str, why: Closing) -> Result
             if given_before(current) {
                 forget(deps, current);
             }
-            (current.is_open() && goes_on.as_ref() != Some(&current.turn_id))
+            // The person's own card belongs to no turn: one opened since goes on.
+            let opened_since = match why {
+                Closing::Stopped { asked_at } => {
+                    is_users_own(current) && current.asked_at > asked_at
+                }
+                Closing::Archived { .. } => false,
+            };
+            (current.is_open() && !opened_since && goes_on.as_ref() != Some(&current.turn_id))
                 .then(|| withdrawn(current, Some(withdraw.clone())))
         };
         closed |= close_quietly(deps, session_id, &card.question_id, close)

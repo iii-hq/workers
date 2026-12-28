@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 
-mod secret;
+pub(crate) mod secret;
 
 #[derive(Default)]
 struct Store {
@@ -469,6 +469,14 @@ fn record_message(db: &mut Store, data: &Value) {
     let Some(id) = row["entry_id"].as_str() else {
         return;
     };
+    if !row["custom"].is_null() {
+        let session = row["session_id"].as_str().unwrap_or_default();
+        let path = db.transcripts.entry(session.into()).or_default();
+        if !path.iter().any(|row| row["entry_id"] == id) {
+            path.push(json!({"entry_id": id, "custom": row["custom"]}));
+        }
+        return;
+    }
     let keys = db
         .rows
         .values()

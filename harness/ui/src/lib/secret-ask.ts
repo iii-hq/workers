@@ -49,6 +49,8 @@ export interface SecretAsk {
   reason: string
   url?: string
   fields: SecretField[]
+  /** The person opened it for a command that failed; no agent asked. */
+  forFailedCall?: true
 }
 
 /** Where the value goes: what the card shows, and what it is saved with. */
@@ -64,7 +66,8 @@ export interface SecretTarget {
 export interface SecretAskView {
   questionId: string
   sessionId: string
-  turnId: string
+  /** Not known for a card the person opened. */
+  turnId?: string
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -107,6 +110,7 @@ export function parseSecretAsk(value: unknown): SecretAsk | null {
     label: value.label,
     reason: typeof value.reason === 'string' ? value.reason : '',
     ...(isText(value.url) ? { url: value.url } : {}),
+    ...(isText(value.for_call) ? { forFailedCall: true as const } : {}),
     fields,
   }
 }
@@ -123,8 +127,8 @@ export function parseSecretView(message: Pick<FunctionCallMessage, 'functionId' 
   if (!isRecord(details) || details.status !== 'awaiting_answer') return null
   if (message.functionId !== SECRET_ASK_ID && details.secret == null) return null
   const { question_id, session_id, turn_id } = details
-  if (!isText(question_id) || !isText(session_id) || !isText(turn_id)) return null
-  return { questionId: question_id, sessionId: session_id, turnId: turn_id }
+  if (!isText(question_id) || !isText(session_id)) return null
+  return { questionId: question_id, sessionId: session_id, ...(isText(turn_id) ? { turnId: turn_id } : {}) }
 }
 
 /** The card object as the ask entry keeps it. */
@@ -171,7 +175,7 @@ export function answerSecretAsk(iii: SecretIii, ids: SecretAskView, saved: boole
     {
       session_id: ids.sessionId,
       question_id: ids.questionId,
-      turn_id: ids.turnId,
+      ...(ids.turnId ? { turn_id: ids.turnId } : {}),
       ...(saved ? { secret: { saved: true } } : { dismissed: true }),
       by: { channel: 'chat' },
     },

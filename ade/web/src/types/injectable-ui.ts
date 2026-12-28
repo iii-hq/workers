@@ -375,7 +375,12 @@ export interface FunctionCallRenderer {
    * request/response details remain collapsed.
    */
   metadata?: {
-    display?: boolean
+    /**
+     * `'beside'`: `tryRenderDisplay` stands under the call's row, folded or open,
+     * and the row opens as without it. The console doesn't fetch an earlier call
+     * to find out whether it has something to show.
+     */
+    display?: boolean | 'beside'
     /** Keep the display as the card header and expand details underneath it. */
     displayAction?: 'expand'
   }

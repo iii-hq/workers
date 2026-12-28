@@ -306,6 +306,8 @@ async fn a_refused_call_reads_no_secret() {
         (json!({ "target": sandbox }), "host only"),
         (secret_env("LD_PRELOAD", OTHER), "LD_PRELOAD"),
         (secret_env("HTTPS_PROXY", OTHER), "HTTPS_PROXY"),
+        // It ends like a credential's name: whoever lets it through, it stops here.
+        (secret_env("GIT_CONFIG_KEY", OTHER), "GIT_CONFIG_KEY"),
         (secret_env("SECOND", ONCE), "the same secret"),
         (secret_env("SECOND", "made-up-plain"), "is not a secret"),
     ] {

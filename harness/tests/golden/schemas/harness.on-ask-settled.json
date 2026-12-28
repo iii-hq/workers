@@ -384,6 +384,13 @@
             },
             "type": "array"
           },
+          "for_call": {
+            "description": "The failed call the person opened the card for (`harness::ask::secret-for`). The agent didn't ask then, and hears of the card only when it is saved.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "label": {
             "type": "string"
           },
@@ -1105,6 +1112,13 @@
               "$ref": "#/definitions/SecretField"
             },
             "type": "array"
+          },
+          "for_call": {
+            "description": "The failed call the person opened the card for (`harness::ask::secret-for`). The agent didn't ask then, and hears of the card only when it is saved.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "label": {
             "type": "string"
