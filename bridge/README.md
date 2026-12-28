@@ -25,10 +25,11 @@ exact declarations to `worker-compose.yaml`, and reconciles the Compose project.
 | expose entry (registered on the remote, name defaults to `local_function`) | whatever the local `local_function` expects | local function's return value; a local failure's real `code`/`message`/`stacktrace` is forwarded untouched |
 | `bridge::on-config-change` | the `configuration::on-updated` event (ignored) | internal: observes `configuration::on-updated` for the `bridge` entry and reloads the configuration; returns `{ ok }` |
 
-`bridge.invoke`/`bridge.invoke_async`/forward calls collapse any remote-side
-failure to `code: "bridge_error"` — the underlying remote error code is never
-surfaced through those three paths. A malformed `bridge.invoke*` input
-(missing `function_id`) fails with `code: "deserialization_error"` instead.
+When the remote function fails, its own `code`, `message` and `stacktrace` reach
+the caller. `code: "bridge_error"` is what went wrong on the way: the remote
+engine can't be reached, the call took too long, or the entry was removed from
+the configuration. A malformed `bridge.invoke*` input (missing `function_id`)
+fails with `code: "deserialization_error"`.
 
 ## Configuration
 
@@ -86,9 +87,10 @@ depended on the legacy built-in worker.
 
 | Behavior | Builtin | This worker |
 |---|---|---|
-| `bridge.invoke` / `bridge.invoke_async` | exact paths, codes `deserialization_error`/`bridge_error` | same |
+| `bridge.invoke` / `bridge.invoke_async` | exact paths, codes `deserialization_error`/`bridge_error` | same paths and codes, and the remote function's own code |
 | Default timeout | 30s (`timeout_ms` overrides) | same |
 | `invoke_async` result | `NoResult` (absent) | `null` (SDK functions must return a value) |
+| Remote errors | collapsed to `bridge_error` | the function's own code, message and stacktrace |
 | Forward functions | one local function per entry, description `Forward to remote function {id}` | same |
 | Expose functions | registered on the remote engine, name defaults to local, real error body forwarded | same |
 | Local/control URL | engine-managed | `--url` → `III_URL` → `ws://127.0.0.1:49134` |

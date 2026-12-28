@@ -51,11 +51,10 @@ the legacy built-in remains connected.
 - Forward aliases and exposed ids are operator-wired per deployment through
   the `configuration` worker's `bridge` entry (Console → Configuration →
   Workers → bridge), not documented here.
-- `bridge.invoke` / `bridge.invoke_async` / forward calls always collapse
-  failures to a `bridge_error` code, regardless of the remote's real error —
-  a successful async return only means the message was queued, not that the
-  remote ran. Expose calls are the exception: they forward the local
-  function's real error code/message/stacktrace untouched.
+- A function that fails on the other side fails here with its own
+  code/message/stacktrace. `bridge_error` means that the call didn't get there
+  or its answer didn't come back, so it may have run. A successful
+  `bridge.invoke_async` only means that the message was queued.
 
 ## Functions
 
@@ -70,7 +69,8 @@ Both take `{ function_id, data?, timeout_ms? }`. Reach for them only when a
 `forward:` alias is wrong or impossible; for repeated calls to the same
 `(local, remote)` pair, configure a `forward:` alias and call the local id
 instead. Failures return a stable `code` (`deserialization_error` for a
-malformed input, `bridge_error` otherwise).
+malformed input, the remote function's own when it failed, `bridge_error` when the
+way there did).
 
 ## Configuration
 
