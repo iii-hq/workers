@@ -479,7 +479,9 @@ fn is_indented(line: &str) -> bool {
 
 /// Whether `line` only says where the links `[…][name]` lead: `[name]: address`.
 fn names_an_address(line: &str) -> bool {
-    let Some((name, address)) = line.strip_prefix('[').and_then(|rest| rest.split_once("]:"))
+    let Some((name, address)) = line
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once("]:"))
     else {
         return false;
     };
@@ -773,7 +775,10 @@ impl Query {
         letters.push((folded.len(), word.len()));
         let mut found: Vec<Range<usize>> = Vec::new();
         for term in &self.terms {
-            let term = term.spellings.as_deref().map_or(&term.lower, |ways| &ways.plain);
+            let term = term
+                .spellings
+                .as_deref()
+                .map_or(&term.lower, |ways| &ways.plain);
             if !term.contains(is_unspaced) {
                 continue;
             }
@@ -1903,7 +1908,10 @@ mod tests {
             ("[a [b](/c)](d) [e](/f)", "[a b](d) e"),
             ("\\![a](/b)", "\\!a"),
             // A line that names an address for later is not shown.
-            ("[a][1] b\n\n[1]: https://x.y/c\n[2]: <d> 'e'\n", "[a][1] b\n\n"),
+            (
+                "[a][1] b\n\n[1]: https://x.y/c\n[2]: <d> 'e'\n",
+                "[a][1] b\n\n",
+            ),
             ("- a\n\n    [b](/c)", "- a\n\n    b"),
             ("a\n    [b](/c)", "a\n    b"),
         ] {
