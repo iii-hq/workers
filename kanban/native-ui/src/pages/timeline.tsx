@@ -8,6 +8,7 @@
 
 import {
   Avatar,
+  Box,
   Button,
   Card,
   Column,
@@ -559,6 +560,10 @@ function PieceCard(props: { piece: Piece }) {
 const FIRST = 12
 const STEP = 24
 
+/** The faces of who works now, and how much of one is over the one before it. */
+const FACE = 20
+const LAP = 4
+
 /** A row of the line, by its id: what is over, today, who works, what waits, then a milestone each. */
 type Line = string
 
@@ -643,13 +648,20 @@ function Down(props: DownProps) {
                     padding={[5, 10]}
                     onPress={working() ? () => setWork(!work()) : undefined}
                   >
-                    <Row gap={8}>
-                      <Text role="small" tone={working() ? 'default' : 'muted'}>
+                    {/* Not stretched, or the card is as wide as the page and hides the word Today and its line. */}
+                    <Row testTag="at-work" gap={8} alignSelf="start">
+                      <Text role="small" tone={working() ? 'default' : 'muted'} maxLines={1}>
                         {working() ? `${working()} working` : 'Nobody at work'}
                       </Text>
-                      <Row gap={2} visible={working() > 0}>
-                        <For each={people()}>{(who) => <Avatar {...faceOf(who)} size={20} shape="circle" />}</For>
-                      </Row>
+                      <Box visible={working() > 0}>
+                        <For each={people()}>
+                          {(who, i) => (
+                            <Column padding={[0, 0, 0, i() * (FACE - LAP)]}>
+                              <Avatar {...faceOf(who)} size={FACE} shape="circle" />
+                            </Column>
+                          )}
+                        </For>
+                      </Box>
                     </Row>
                   </Card>
                 </Match>

@@ -279,6 +279,9 @@ describe('down the page, on a phone', () => {
     expect(host.findAll('without-milestones')).toHaveLength(1)
     await host.press('spine-over')
     expect(host.findAll({ type: 'Text', text: 'Retry policy' })).toHaveLength(1)
+    // Its card is as wide as what it says: one that fills the page covers the word Today and the line across.
+    expect(host.prop('at-work', 'alignSelf')).toBe('start')
+    expect(host.findAll({ type: 'Avatar' }, { within: host.find('spine-working').id })).toHaveLength(4)
     await host.press('spine-working')
     expect(marks(host)[2]).toBe('dot')
     expect(host.findAll('work-KAN-62')).toHaveLength(1)

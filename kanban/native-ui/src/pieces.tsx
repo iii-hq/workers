@@ -366,7 +366,7 @@ export function MilestoneCard(props: {
     <Card
       testTag={`ms-${m().id}`}
       gap={props.brief ? 10 : 4}
-      padding={props.brief ? undefined : HEAD_BUTTON}
+      padding={props.brief ? [14, 12] : HEAD_BUTTON}
       weight={props.weight}
       width={props.width}
       selected={props.selected}

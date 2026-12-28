@@ -142,7 +142,7 @@ const ForYou = () => (
 /** The board is of one project that has milestones, and the worker says how they go. */
 export const stripShown = (): boolean => !!projectRow(scope())?.milestones.length
 
-const RING = 196
+const RING = 184
 /** The narrowest a milestone is told, and how wide it is where they don't all fit. */
 const NARROW = 226
 const CARD = 278
