@@ -54,7 +54,11 @@ const EXCLUDES: &[&str] = &[
 /// First line of every repository's `info/exclude`. Changing it migrates
 /// every existing repository on its next open (see `apply_rules`), as a
 /// change to the rules themselves does.
-const RULES_VERSION: &str = "# ide turn snapshots, rules v2";
+const RULES_VERSION: &str = "# ide turn snapshots, rules v3";
+
+/// The private repository's `info/attributes`: a tree holds what is in a file, not
+/// what a filter makes of it. With Git LFS set up that would be a pointer.
+const ATTRIBUTES: &str = "* -filter -text -ident -working-tree-encoding\n";
 
 /// Free space a snapshot needs on the turn store's disk. Below it the snapshot
 /// is skipped: a turn without trees beats a disk at 0 B, where every worker of
@@ -62,15 +66,32 @@ const RULES_VERSION: &str = "# ide turn snapshots, rules v2";
 // ponytail: a fixed floor; a share of the disk if small volumes need more.
 pub const MIN_FREE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+/// The name of a file with ignore rules for its folder.
+const IGNORE_FILE: &str = ".gitignore";
+
+/// How many left-out paths a snapshot names at most.
+const MAX_LEFT_OUT: usize = 1_000;
+
+/// A tree of the root, and what it lacks.
+#[derive(Debug)]
+pub struct Taken {
+    pub tree: String,
+    /// What was there, isn't ignored, and still isn't in the tree: files over the
+    /// size cap, and what git couldn't read. A folder ends with `/`. `None` when
+    /// there is too much of it to name.
+    pub left_out: Option<Vec<String>>,
+}
+
 /// One side of a file in a tree.
 #[derive(Debug)]
 pub enum Body {
     /// The path is not in the tree, and the snapshot would have taken it:
     /// it did not exist when the tree was written.
     Missing,
-    /// The path is not in the tree because snapshots leave it out (an
-    /// exclude rule, or bigger than the snapshot cap), so the tree says
-    /// nothing about it. Never read as "did not exist": a revert would
+    /// The path is not in the tree, and that may be because the snapshot left
+    /// it out (an exclude rule of then or now, the size cap, a repository of its
+    /// own, a file git couldn't read), so the tree says nothing about it. The same
+    /// when the tree can't be read. Never read as "did not exist": a revert would
     /// delete a file the turn only modified.
     Excluded,
     /// The blob is larger than the caller's per-file cap.
@@ -209,6 +230,8 @@ impl SnapshotRepo {
             return;
         }
         let _ = tokio::fs::create_dir_all(self.git_dir.join("info")).await;
+        let attributes = self.git_dir.join("info/attributes");
+        let _ = tokio::fs::write(&attributes, ATTRIBUTES).await;
         let _ = tokio::fs::write(&path, rules).await;
         let dir = self.git_dir.to_string_lossy().into_owned();
         for (key, value) in [
@@ -237,16 +260,29 @@ impl SnapshotRepo {
             .join(format!("index-{session_stem}-{}", self.rules_tag))
     }
 
-    /// The tree of the root as it is right now, written through the
-    /// session's own index. Files over `max_file_bytes` are left out, and
-    /// nothing is written while the turn store's disk has less than
-    /// `min_free_bytes` free ([`MIN_FREE_BYTES`] outside tests).
+    /// [`Self::take`], for a test that asks for the tree only.
+    #[cfg(test)]
     pub async fn snapshot(
         &self,
         session_stem: &str,
         max_file_bytes: u64,
         min_free_bytes: u64,
     ) -> Result<String, String> {
+        self.take(session_stem, max_file_bytes, min_free_bytes)
+            .await
+            .map(|taken| taken.tree)
+    }
+
+    /// The tree of the root as it is right now, written through the
+    /// session's own index. Files over `max_file_bytes` are left out, and
+    /// nothing is written while the turn store's disk has less than
+    /// `min_free_bytes` free ([`MIN_FREE_BYTES`] outside tests).
+    pub async fn take(
+        &self,
+        session_stem: &str,
+        max_file_bytes: u64,
+        min_free_bytes: u64,
+    ) -> Result<Taken, String> {
         if let Some(free) = free_bytes(&self.git_dir)
             && free < min_free_bytes
         {
@@ -337,8 +373,31 @@ impl SnapshotRepo {
             }
             _ => return Err(stderr.trim().to_string()),
         }
+        // Asked only when there is something: it reads the folder once more.
+        let left_out = if too_large.is_empty() && added.status.success() {
+            Some(Vec::new())
+        } else {
+            self.not_in(&index).await
+        };
         let tree = self.git(Some(&index), &["write-tree"]).await?;
-        Ok(String::from_utf8_lossy(&tree).trim().to_string())
+        Ok(Taken {
+            tree: String::from_utf8_lossy(&tree).trim().to_string(),
+            left_out,
+        })
+    }
+
+    /// What is in the root, isn't ignored, and is not in `index`. See
+    /// [`Taken::left_out`].
+    async fn not_in(&self, index: &Path) -> Option<Vec<String>> {
+        let args = ["ls-files", "-z", "-o", "--exclude-standard"];
+        let listed = self.git(Some(index), &args).await.ok()?;
+        let paths: Vec<String> = listed
+            .split(|b| *b == 0)
+            .filter(|rel| !rel.is_empty())
+            .take(MAX_LEFT_OUT + 1)
+            .map(|rel| String::from_utf8_lossy(rel).into_owned())
+            .collect();
+        (paths.len() <= MAX_LEFT_OUT).then_some(paths)
     }
 
     pub async fn keep_ref(&self, name: &str, oid: &str) {
@@ -355,17 +414,28 @@ impl SnapshotRepo {
 
     /// The bodies of `rels` in `tree`, read in two batched calls: one
     /// listing, one `cat-file --batch`. Blobs over `max_bytes` are not read.
+    /// `left_out` is the tree's [`Taken::left_out`].
     pub async fn bodies(
         &self,
         tree: &str,
         rels: &[String],
         max_bytes: u64,
         snapshot_max_file_bytes: u64,
+        left_out: Option<&[String]>,
     ) -> HashMap<String, Body> {
         let mut out: HashMap<String, Body> = HashMap::new();
-        let Ok(listing) = self.git(None, &["ls-tree", "-r", "-l", "-z", tree]).await else {
-            return out;
+        let listing = match self.git(None, &["ls-tree", "-r", "-l", "-z", tree]).await {
+            Ok(listing) => listing,
+            Err(e) => {
+                tracing::warn!(error = %e, "turn snapshot: tree can't be read");
+                let unknown = rels.iter().map(|rel| (rel.clone(), Body::Excluded));
+                return unknown.collect();
+            }
         };
+        // Repositories of their own, of which the tree has nothing but a commit's
+        // name, and the ignore rules of then.
+        let mut nested: Vec<String> = Vec::new();
+        let mut rules: HashMap<String, String> = HashMap::new();
         let wanted: HashSet<&str> = rels.iter().map(String::as_str).collect();
         let mut to_read: Vec<(String, String)> = Vec::new();
         for entry in listing.split(|b| *b == 0) {
@@ -373,16 +443,25 @@ impl SnapshotRepo {
             let Some((meta, path)) = entry.split_once('\t') else {
                 continue;
             };
-            if !wanted.contains(path) {
-                continue;
-            }
             let mut fields = meta.split_whitespace();
-            let (Some(_mode), Some(kind), Some(oid), Some(size)) =
+            let (Some(mode), Some(kind), Some(oid), Some(size)) =
                 (fields.next(), fields.next(), fields.next(), fields.next())
             else {
                 continue;
             };
-            if kind != "blob" {
+            if kind == "commit" {
+                nested.push(format!("{path}/"));
+            }
+            // The body of a link is where it leads, which is no text for a file.
+            let is_link = mode == "120000";
+            if !is_link && path.rsplit('/').next() == Some(IGNORE_FILE) {
+                rules.insert(path.to_string(), oid.to_string());
+            }
+            if kind != "blob" || !wanted.contains(path) {
+                continue;
+            }
+            if is_link {
+                out.insert(path.to_string(), Body::Excluded);
                 continue;
             }
             let size: u64 = size.parse().unwrap_or(0);
@@ -397,8 +476,20 @@ impl SnapshotRepo {
             .filter(|rel| !out.contains_key(*rel) && !to_read.iter().any(|(p, _)| p == *rel))
             .collect();
         let excluded = self.left_out(&absent, snapshot_max_file_bytes).await;
+        let (ignored_then, untold) = self.ignored_then(&absent, &rules).await;
+        nested.extend(untold);
+        let unknown = |rel: &str| {
+            let named = left_out.is_none_or(|paths| {
+                let holds = |path: &String| path.ends_with('/') && rel.starts_with(path.as_str());
+                paths.iter().any(|path| path == rel || holds(path))
+            });
+            // macOS can write the same name in two ways.
+            let two_ways = cfg!(target_os = "macos") && !rel.is_ascii();
+            named || two_ways || nested.iter().any(|folder| rel.starts_with(folder.as_str()))
+        };
         for rel in absent {
-            let body = if excluded.contains(rel.as_str()) {
+            let left_out = excluded.contains(rel) || ignored_then.contains(rel) || unknown(rel);
+            let body = if left_out {
                 Body::Excluded
             } else {
                 Body::Missing
@@ -419,6 +510,7 @@ impl SnapshotRepo {
             Ok(child) => child,
             Err(e) => {
                 tracing::warn!(error = %e, "turn snapshot: cat-file failed to start");
+                out.extend(to_read.into_iter().map(|(path, _)| (path, Body::Excluded)));
                 return out;
             }
         };
@@ -427,6 +519,7 @@ impl SnapshotRepo {
             let _ = stdin.write_all(request.as_bytes()).await;
         }
         let Ok(result) = child.wait_with_output().await else {
+            out.extend(to_read.into_iter().map(|(path, _)| (path, Body::Excluded)));
             return out;
         };
         let mut blobs: HashMap<String, Vec<u8>> = HashMap::new();
@@ -452,13 +545,111 @@ impl SnapshotRepo {
             cursor = end + 1;
         }
         for (path, oid) in to_read {
-            let body = match blobs.remove(&oid) {
+            // Two files can hold the same.
+            let body = match blobs.get(&oid).cloned() {
                 Some(bytes) => Body::Bytes(bytes),
-                None => Body::Missing,
+                None => Body::Excluded,
             };
             out.insert(path, body);
         }
         out
+    }
+
+    /// Which of `rels` the ignore files of `then` (by their paths, the blobs) left
+    /// out. And the folders, each with a `/`,
+    /// below which that can't be told.
+    async fn ignored_then(
+        &self,
+        rels: &[&String],
+        then: &HashMap<String, String>,
+    ) -> (HashSet<String>, Vec<String>) {
+        let mut folders: HashSet<&str> = HashSet::new();
+        for rel in rels {
+            folders.insert("");
+            folders.extend(rel.match_indices('/').map(|(at, _)| &rel[..=at]));
+        }
+        let ignore_files: Vec<String> = folders
+            .iter()
+            .map(|folder| format!("{folder}{IGNORE_FILE}"))
+            .collect();
+        let folder_of = |file: &str| file[..file.len() - IGNORE_FILE.len()].to_string();
+        // One of today that the tree lacks is new, unless it is ignored itself.
+        let new: Vec<&String> = ignore_files
+            .iter()
+            .filter(|file| {
+                let there = std::fs::symlink_metadata(self.root.join(file));
+                !then.contains_key(*file) && there.is_ok_and(|meta| meta.is_file())
+            })
+            .collect();
+        let untold = self.left_out(&new, u64::MAX).await;
+        let untold = untold.iter().map(|file| folder_of(file)).collect();
+        let old: Vec<(&String, &String)> = ignore_files
+            .iter()
+            .filter_map(|file| Some((file, then.get(file)?)))
+            .collect();
+        if old.is_empty() {
+            return (HashSet::new(), untold);
+        }
+        // They are laid out in a folder of their own, and git is asked there.
+        let laid_out = self
+            .git_dir
+            .with_extension(format!("rules-{}", uuid::Uuid::new_v4().simple()));
+        let asked = self.ask_ignored(&laid_out, &old, rels).await;
+        let _ = tokio::fs::remove_dir_all(&laid_out).await;
+        match asked {
+            Ok(ignored) => (ignored, untold),
+            Err(e) => {
+                tracing::warn!(error = %e, "turn snapshot: the ignore rules of then can't be asked");
+                (HashSet::new(), vec![String::new()])
+            }
+        }
+    }
+
+    /// Which of `rels` the `files` (path and blob) ignore, laid out in `folder`.
+    async fn ask_ignored(
+        &self,
+        folder: &Path,
+        files: &[(&String, &String)],
+        rels: &[&String],
+    ) -> Result<HashSet<String>, String> {
+        for (file, oid) in files {
+            let rules = self.git(None, &["cat-file", "blob", oid]).await?;
+            let path = folder.join(file);
+            let made = async {
+                tokio::fs::create_dir_all(path.parent().unwrap_or(folder)).await?;
+                tokio::fs::write(&path, rules).await
+            };
+            made.await.map_err(|e| e.to_string())?;
+        }
+        let mut child = self
+            .command(None)
+            .args(["check-ignore", "-z", "--stdin", "--no-index"])
+            .current_dir(folder)
+            .env("GIT_WORK_TREE", folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let mut asked: Vec<u8> = Vec::new();
+        for rel in rels {
+            asked.extend(rel.as_bytes());
+            asked.push(0);
+        }
+        // On its own task: git answers while it reads.
+        if let Some(mut stdin) = child.stdin.take() {
+            tokio::spawn(async move {
+                let _ = stdin.write_all(&asked).await;
+            });
+        }
+        let done = child.wait_with_output().await.map_err(|e| e.to_string())?;
+        if !matches!(done.status.code(), Some(0 | 1)) {
+            return Err(String::from_utf8_lossy(&done.stderr).trim().to_string());
+        }
+        let ignored = done.stdout.split(|b| *b == 0).filter(|rel| !rel.is_empty());
+        Ok(ignored
+            .map(|rel| String::from_utf8_lossy(rel).into_owned())
+            .collect())
     }
 
     /// Which of `rels`, absent from a tree, snapshots leave out: matched by
@@ -664,10 +855,19 @@ impl SnapshotRepo {
 pub fn rel_under(root: &str, path: &str) -> Option<String> {
     let root = Path::new(root);
     let strip = |p: &Path| {
-        p.strip_prefix(root)
-            .ok()
-            .filter(|rel| !rel.as_os_str().is_empty())
-            .map(|rel| rel.to_string_lossy().into_owned())
+        let rel = p.strip_prefix(root).ok()?;
+        // As a tree names it: `src//a` and `src/./a` are `src/a`. With a `..` the
+        // disk has to say what it is.
+        let names: Option<Vec<_>> = rel
+            .components()
+            .map(|part| match part {
+                std::path::Component::Normal(name) => Some(name.to_string_lossy()),
+                _ => None,
+            })
+            .collect();
+        names
+            .map(|names| names.join("/"))
+            .filter(|rel| !rel.is_empty())
     };
     strip(Path::new(path)).or_else(|| std::fs::canonicalize(path).ok().and_then(|p| strip(&p)))
 }
@@ -1034,7 +1234,7 @@ mod tests {
         let rels: Vec<String> = ["data/iii.db", "big.bin", "gone.txt", "notes.md"]
             .map(str::to_string)
             .to_vec();
-        let bodies = repo.bodies(&tree, &rels, u64::MAX, 32).await;
+        let bodies = repo.bodies(&tree, &rels, u64::MAX, 32, Some(&[])).await;
         assert!(
             matches!(bodies["data/iii.db"], Body::Excluded),
             "{bodies:?}"
@@ -1109,7 +1309,7 @@ mod tests {
         };
         let tree = repo.snapshot("s1", 32, 0).await.unwrap();
         let rels: Vec<String> = ["link/x", "gone.txt"].map(str::to_string).to_vec();
-        let bodies = repo.bodies(&tree, &rels, u64::MAX, 32).await;
+        let bodies = repo.bodies(&tree, &rels, u64::MAX, 32, Some(&[])).await;
         assert!(matches!(bodies["link/x"], Body::Excluded), "{bodies:?}");
         assert!(matches!(bodies["gone.txt"], Body::Excluded), "{bodies:?}");
     }

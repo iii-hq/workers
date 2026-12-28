@@ -33,6 +33,9 @@ export async function revertTurn(
   })
 }
 
+/** How many files a status note names. */
+const NAMED = 3
+
 /** A one-line account of a revert for a status note. */
 export function describeRevert(result: RevertResult): string {
   const restored = result.results.filter((r) => r.success && r.action !== 'skipped').length
@@ -41,7 +44,9 @@ export function describeRevert(result: RevertResult): string {
       ? 'nothing to revert'
       : `reverted ${restored} ${restored === 1 ? 'file' : 'files'}`
   }
-  const first = result.results.find((r) => !r.success)
-  const detail = first?.error ? `: ${first.error}` : ''
-  return `reverted ${restored}, ${result.failed} could not be reverted${detail}`
+  const left = result.results.filter((r) => !r.success)
+  const names = left.slice(0, NAMED).map((r) => r.path.split('/').pop())
+  if (left.length > NAMED) names.push(`${left.length - NAMED} more`)
+  const detail = left[0]?.error ? `: ${left[0].error}` : ''
+  return `reverted ${restored}, ${result.failed} could not be reverted (${names.join(', ')})${detail}`
 }
