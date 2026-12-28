@@ -2335,6 +2335,11 @@ pub(crate) async fn deliver(
         None => (0, Vec::new()),
     };
     let held_first = (!held.is_empty()).then_some(at);
+    // Only what this send brings into the chat is owed a turn should it fail.
+    let held = match held_first {
+        Some(_) => crate::held_queue::not_in_chat(deps, session_id, held).await,
+        None => held,
+    };
     let delivered = append_and_seed(deps, cfg, session_id, options, &d, held_first).await;
     if delivered.is_err() && !held.is_empty() {
         Box::pin(with_delivery_guard(

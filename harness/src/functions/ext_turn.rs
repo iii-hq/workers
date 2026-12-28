@@ -2670,17 +2670,13 @@ pub(crate) async fn stop_within(
     };
     // Again: the turn may only have started during the wait.
     note();
-    // Before the turn hears of it. The person wants it to stop, whatever becomes of
-    // the queue: its end tries again.
-    let held = crate::held_queue::hold_all(deps, session_id, asked_at).await;
-    if let Err(error) = &held {
-        tracing::warn!(session_id, %error, "could not hold the queue of a stopped foreign turn");
-    }
-    let unheld_since = held.is_err().then_some(asked_at);
+    // The agent hears of it before the queue is touched, however long that takes. Until
+    // the queue is held the record says so, and the turn's end, which waits for this
+    // lock, holds it before it starts anything.
     let timer = stop_timer_id(session_id);
     let next = ExtTurnRecord {
         stopping: true,
-        unheld_since,
+        unheld_since: Some(asked_at),
         ..record.clone()
     };
     if next != record && !swap_record(deps, Some(&record), Some(&next)).await? {
@@ -2688,16 +2684,29 @@ pub(crate) async fn stop_within(
             "the turn record of session {session_id} changed while it was being stopped"
         )));
     }
-    if record.stopping {
-        // A deadline lost with a restarted process is scheduled again; a pending
-        // one is never moved.
-        if !deps.ext_turns.stop_timers.is_armed(&timer) {
-            arm_stop_deadline(deps, &record, deadline_ms);
-        }
-        return answer(true);
+    if !record.stopping {
+        spawn_cancel(deps, &record);
     }
-    spawn_cancel(deps, &record);
-    arm_stop_deadline(deps, &record, deadline_ms);
+    // A deadline lost with a restarted process is scheduled again; a pending one is
+    // never moved.
+    if !record.stopping || !deps.ext_turns.stop_timers.is_armed(&timer) {
+        arm_stop_deadline(deps, &record, deadline_ms);
+    }
+    match crate::held_queue::hold_all(deps, session_id, asked_at).await {
+        Ok(()) => {
+            let held = ExtTurnRecord {
+                unheld_since: None,
+                ..next.clone()
+            };
+            // Left as it is, the turn's end holds the queue once more.
+            if let Err(error) = swap_record(deps, Some(&next), Some(&held)).await {
+                tracing::warn!(session_id, %error, "could not note that the queue is held");
+            }
+        }
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not hold the queue of a stopped foreign turn");
+        }
+    }
     answer(true)
 }
 

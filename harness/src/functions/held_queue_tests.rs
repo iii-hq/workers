@@ -317,6 +317,93 @@ async fn a_turn_that_ends_during_resume_is_followed_by_theirs() {
     assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
 }
 
+// Prevents: a message that is edited while the queue is written into the chat landing
+// behind the one after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_edited_while_the_queue_is_written_keeps_its_place() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    write(&stack, "first", "k1").await;
+    write(&stack, "second", "k2").await;
+    let read_before = rows(&stack).await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        let first = (data.state.iter_mut())
+            .find(|((scope, _), row)| {
+                scope == crate::state::QUEUE_SCOPE && row["entry_id"] == "e_idem_k1"
+            })
+            .unwrap();
+        first.1["message"]["content"] = json!([{ "type": "text", "text": "edited" }]);
+    }
+    let session = stack.deps.session().await;
+    let mut delivered = Vec::new();
+
+    crate::turn_loop::drain_these(
+        &stack.deps,
+        &session,
+        "s",
+        "t-s",
+        None,
+        read_before,
+        &mut delivered,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
+    let first = &stack.data.lock().unwrap().messages["s"][0];
+    assert!(first.to_string().contains("edited"), "{first}");
+}
+
+// Prevents: the second message before the first in the chat, when two Resumes overlap or
+// the person writes during one: the first had released it and was not done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_another_resume_is_releasing_goes_first() {
+    for writes in [false, true] {
+        let stack = restarted(TurnStatus::Completed).await;
+        let first = rows(&stack).await.remove(0);
+        let released = QueuedMessage {
+            held: false,
+            ..first.clone()
+        };
+        let swapped = crate::state::swap_queued(&stack.deps.iii, &first, Some(&released), 1000);
+        assert!(swapped.await.unwrap());
+
+        if writes {
+            write(&stack, "third", "k3").await;
+        } else {
+            resumed(&stack).await.unwrap();
+        }
+
+        assert_eq!(transcript(&stack)[..2], ["e_idem_k1", "e_idem_k2"]);
+    }
+}
+
+// Prevents: a second answer to a message whose row had outlived its delivery, because the
+// next message could not be written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_fails_gives_no_turn_to_one_answered_before() {
+    let stack = restarted(TurnStatus::Completed).await;
+    let mut waiting = rows(&stack).await;
+    let second = waiting.remove(1);
+    let gone = crate::state::swap_queued(&stack.deps.iii, &second, None, 1000);
+    assert!(gone.await.unwrap());
+    let session = stack.deps.session().await;
+    let first = &waiting[0];
+    session
+        .append("s", &first.message, Some(&first.entry_id), None, None)
+        .await
+        .unwrap();
+    stack.data.lock().unwrap().fail_appends = 1;
+    let mut req = request("s", "third", Some("k3"), None);
+    req.options.as_mut().unwrap().hold_on_restart = true;
+
+    assert!(handle_call(&stack.deps, req).await.is_err());
+
+    assert_eq!(turn(&stack).await.turn_id, "t-s");
+    assert!(rows(&stack).await.is_empty());
+}
+
 // Prevents: the person's correction read before what it corrects, and an
 // answer to the old messages alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -702,6 +789,27 @@ async fn an_answer_to_a_card_leaves_them_held() {
         // Any other message takes them along.
         write(&stack, "What about the hedge?", "k4").await;
         assert!(held(&stack).await.is_empty(), "{after:?}");
+    }
+}
+
+// Prevents: what is paused sending itself because the open card the message may answer
+// cannot be read. One of another chat, or one that is closed, says nothing here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreadable_open_card_leaves_them_held() {
+    for (session, state, stays) in [
+        ("s", "open", true),
+        ("s", "answered", false),
+        ("other", "open", false),
+    ] {
+        let stack = restarted(TurnStatus::Completed).await;
+        let broken = json!({ "session_id": session, "state": state, "questions": "?" });
+        let key = (crate::ask_store::SCOPE.to_string(), "broken".to_string());
+        stack.data.lock().unwrap().state.insert(key, broken);
+
+        write(&stack, "What about the hedge?", "k3").await;
+
+        let still = held(&stack).await.len();
+        assert_eq!(still, if stays { 2 } else { 0 }, "{session} {state}");
     }
 }
 
