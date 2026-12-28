@@ -113,7 +113,6 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
   const [notes, setNotes] = useState<Record<string, string | null>>({})
   const { signIn, dialogs: signIns } = useAgentSignIns((agent, done) => {
     setSignOutErrors((e) => ({ ...e, [agent]: undefined }))
-    if (done) setNotes((n) => ({ ...n, [agent]: null }))
     reload(true)
     // Not done: the worker probes the agent now, and the read above may come
     // first. The probe call waits for that one.
@@ -178,13 +177,11 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
           // On a signed-out row a failed sign-out says nothing any more.
           const failure =
             agent && !agent.canSignIn ? signOutErrors[agent.agent] : undefined
-          const note = agent ? notes[agent.agent] : null
-          // Signed out with a button: the text about a command is hidden. The
-          // one of an agent whose key iii keeps says why its maker refused it.
-          const text =
-            entry.detail &&
-            entry.state !== 'ready' &&
-            (!agent?.canSignIn || agent.keptKey)
+          const note = agent?.canSignIn ? notes[agent.agent] : null
+          // Signed out with a button: the text about a command is hidden.
+          const text = agent?.canSignIn
+            ? (agent.why ?? entry.description)
+            : entry.detail && entry.state !== 'ready'
               ? entry.detail
               : entry.description
           return (

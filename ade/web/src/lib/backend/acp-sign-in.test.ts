@@ -245,6 +245,7 @@ describe('the agent rows', () => {
         canSignIn: true,
         canSignOut: false,
         keptKey: false,
+        why: null,
         note: null,
       },
       {
@@ -256,6 +257,7 @@ describe('the agent rows', () => {
         canSignIn: false,
         canSignOut: false,
         keptKey: false,
+        why: null,
         note: null,
       },
     ])
@@ -270,6 +272,7 @@ describe('the agent rows', () => {
       state: 'sign_in',
       can_sign_in: true,
       kept_key: true,
+      why: 'Invalid API key.',
       note: 'The key stays valid.',
     })
     expect(await signOutAcpAgent('codex')).toEqual({
@@ -281,6 +284,7 @@ describe('the agent rows', () => {
       canSignIn: true,
       canSignOut: false,
       keptKey: true,
+      why: 'Invalid API key.',
       note: 'The key stays valid.',
     })
     expect(call).toHaveBeenCalledWith('acp-client::sign_out', {

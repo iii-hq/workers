@@ -66,6 +66,8 @@ export interface AcpAgentRow {
   canSignOut: boolean
   /** Its sign-in is a key that iii keeps, and nothing outside iii has. */
   keptKey: boolean
+  /** Why such an agent needs a sign-in, without how to do it. */
+  why: string | null
   /** Only a sign-out's answer has one: what the person should know after it. */
   note: string | null
 }
@@ -184,6 +186,7 @@ function parseRow(raw: unknown): AcpAgentRow {
     canSignIn: r.can_sign_in === true,
     canSignOut: r.can_sign_out === true,
     keptKey: r.kept_key === true,
+    why: str(r.why),
     note: str(r.note),
   }
 }

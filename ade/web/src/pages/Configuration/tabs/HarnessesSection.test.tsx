@@ -430,21 +430,25 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
     )
     expect(note()?.querySelector('a')?.href).toBe(page)
 
-    // A new sign-in ends it.
+    // A new sign-in ends it, also one in another window.
+    engine.agents = [kept]
     act(() => labelled('Sign in to OpenCode')?.click())
     act(() =>
-      button(document.querySelector('[data-sign-in-dialog]'), 'ended')?.click(),
+      button(
+        document.querySelector('[data-sign-in-dialog]'),
+        'failed',
+      )?.click(),
     )
     await flush()
     expect(note()).toBeNull()
   })
 
   it('shows why the maker of a kept key refused it, beside Sign in', async () => {
-    engine.agents = [{ ...AGENTS[0], kept_key: true }]
+    engine.agents = [{ ...AGENTS[0], kept_key: true, why: 'Invalid API key.' }]
     await render({ agentSignIn: true })
-    const detail = HARNESSES.find((h) => h.id === 'acp-codex')?.detail
-    expect(detail).toBeTruthy()
-    expect(row('acp-codex')?.textContent).toContain(detail)
+    expect(row('acp-codex')?.textContent).toContain('Invalid API key.')
+    // How to sign in is what the button is for.
+    expect(row('acp-codex')?.textContent).not.toContain('Run codex login')
     expect(labelled('Sign in to Codex')).not.toBeNull()
   })
 

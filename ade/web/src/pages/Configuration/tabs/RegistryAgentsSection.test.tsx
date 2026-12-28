@@ -101,6 +101,7 @@ const probed: AcpAgentRow = {
   canSignIn: true,
   canSignOut: false,
   keptKey: false,
+  why: null,
   note: null,
 }
 
