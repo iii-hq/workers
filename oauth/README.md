@@ -187,6 +187,15 @@ end, and the newest one beside it. Whoever takes them asks for a signature with
 that key. If the provider doesn't return the `nonce`, the sign-in fails. With
 another key, or without one, somebody signs in again and the old tie is gone.
 
+**Whoever takes both tokens checks both signatures,** and that `iss`, `sub` and
+`aud` are the same in both. `oauth` doesn't compare them. The end counts for the
+newest only.
+
+**Only register redirect addresses for a team's client id that lead back to the
+browser's own machine** (`http://127.0.0.1:…`), or to a machine that whoever runs
+the team runs. Whoever runs a registered address can receive another member's
+sign-in there.
+
 If a provider sends no new ID token with a renewal, the old one counts until its
 end. Then the answer is `NEEDS_SIGN_IN`, and the access token goes on.
 

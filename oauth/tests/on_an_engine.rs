@@ -244,6 +244,7 @@ async fn o2_o4_o5_o7_o8_callers_observers_and_traces() {
         .metadata(json!({ "__harness_session": "a-chat" }));
     assert_eq!(code(email.call(marked).await), codes::TOKEN_FORBIDDEN, "O4");
     let key = json!({ "provider": "mail", "bind_key": "a-made-up-public-key-as-text-only" });
+    let persons = json!({ "login_id": begun["login_id"] });
     for name in ["web", "fp", "queue"] {
         let other = engine.client(name, None).await;
         for (id, payload) in [
@@ -254,6 +255,13 @@ async fn o2_o4_o5_o7_o8_callers_observers_and_traces() {
             let refused = call(&other, id, payload.clone()).await;
             assert_eq!(code(refused), codes::TOKEN_FORBIDDEN, "{name} {id}");
         }
+        // A worker may ask how its own sign-in stands, and learns nothing of the person's.
+        let refused = call(&other, ids::SIGN_IN_RESULT, persons.clone()).await;
+        let expected = match name {
+            "web" => codes::UNKNOWN_SIGN_IN,
+            _ => codes::TOKEN_FORBIDDEN,
+        };
+        assert_eq!(code(refused), expected, "{name}");
     }
     let namesake = engine.client("email", Some("elsewhere")).await;
     let across = CallRequest::new(ids::GET_TOKEN, ask.clone()).namespace("default");
@@ -268,7 +276,11 @@ async fn o2_o4_o5_o7_o8_callers_observers_and_traces() {
         code(call(&email, ids::GET_ID_TOKEN, ask.clone()).await),
         codes::INVALID_REQUEST
     );
-    for (id, payload) in [(ids::GET_ID_TOKEN, &ask), (ids::SIGN_IN_FOR, &key)] {
+    for (id, payload) in [
+        (ids::GET_ID_TOKEN, &ask),
+        (ids::SIGN_IN_FOR, &key),
+        (ids::SIGN_IN_RESULT, &persons),
+    ] {
         let marked = CallRequest::new(id, payload.clone())
             .metadata(json!({ "__harness_session": "a-chat" }));
         assert_eq!(
