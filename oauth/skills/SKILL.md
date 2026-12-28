@@ -44,18 +44,6 @@ every call that an agent's chat makes. Tell the person what to do instead.
   through `mcp-client`.
 - `oauth` doesn't know who the person is, and doesn't issue tokens to others.
 
-## Functions
-
-- `auth::get_token` — a fresh access token for the calling worker, by the
-  token's name in the settings.
-- `oauth::tokens::list` — how each token stands, without values; for a person.
-- `oauth::tokens::remove` — sign out: end a token at its provider and delete it;
-  for a person.
-- `oauth::sign_in::start` — start a sign-in and get the address to open; for a
-  person.
-- `oauth::sign_in::status`, `oauth::sign_in::cancel` — follow or cancel it; for a
-  person.
-
 ## Observing events
 
 Observe `oauth::on-changed` when a worker keeps something open with a token, and
@@ -63,19 +51,3 @@ should connect again after a new sign-in or stop after a removal, without
 asking all the time. It is called with the token's name after a sign-in, after
 a sign-in has ended, and after a removal. A renewal calls nothing:
 `auth::get_token` renews a token before it ends, so ask it before each use.
-
-### How to observe
-
-1. Register the target: `registerFunction('my-worker::on-token-changed', handler)`.
-2. Observe the event function, with a filter on `input.token`:
-
-```typescript
-iii.observe(
-  {
-    function_id: 'oauth::on-changed',
-    filters: { 'input.token': { $eq: 'email::support' } },
-    capture: ['output'],
-  },
-  'my-worker::on-token-changed',
-)
-```

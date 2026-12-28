@@ -507,6 +507,20 @@ jobs:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e
 
+      # oauth: a sign-in through the real secrets and http of this checkout.
+      # Without them the suite above skips it.
+      - name: End to end (oauth)
+        if: matrix.worker == 'oauth'
+        env:
+          III_E2E_REQUIRE: '1'
+          III_WORKERS_BIN: ${{ runner.temp }}/workers/debug
+        run: |
+          set -euo pipefail
+          for worker in secrets http; do
+            cargo build --locked --manifest-path "../$worker/Cargo.toml" --bin "$worker" --target-dir "$RUNNER_TEMP/workers"
+          done
+          cargo test --locked --test end_to_end
+
       # sandbox-libkrun: --all-features would turn on embed-init and
       # embed-libkrunfw without a built guest init, so it gets its own steps.
       # integration-vm needs KVM and runs in sandbox-libkrun-vm-linux.
