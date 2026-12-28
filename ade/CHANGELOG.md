@@ -4,10 +4,8 @@
 
 ### Changed
 
-- **The permissions are in sight on a phone too.** They stood only inside the "+" sheet. An icon
-  beside the "+" now shows the mode, and a tap opens the choice. Each mode has an icon of its own,
-  also where a narrow composer on a desktop shows nothing else: a shield for Manual, one
-  with a check for Auto, a crossed-out one for Full.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **The composer says what really holds for permissions.** A chat on Claude Code showed iii's
   "Manual", "Auto" or "Full", which have no effect there: Claude Code has a mode of its own. The
   composer now names that mode in its place, "Skips prompts" when Claude Code asks for nothing. A
@@ -20,6 +18,10 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **The permissions are in sight on a phone too.** They stood only inside the "+" sheet. An icon
+  beside the "+" now shows the mode, and a tap opens the choice. Each mode has an icon of its own,
+  also where a narrow composer on a desktop shows nothing else: a shield for Manual, one
+  with a check for Auto, a crossed-out one for Full.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
