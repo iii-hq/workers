@@ -1,6 +1,10 @@
 use serde_json::{Value, json};
 
+use std::sync::Arc;
+
 use super::limits::RESULT_CAP_TOKENS;
+use super::slots::{contents_of, latest_record};
+use super::writing::covered;
 use super::*;
 use crate::context_snapshot::ContextSnapshotV1;
 
@@ -48,6 +52,7 @@ fn prepared(path: &[LoadedEntry], tail: Option<&str>) -> Prepared {
             .collect(),
         contents: contents_of(covered("s", path, &summary)),
         size: 100_000,
+        quiet: false,
         instructions: None,
         read_to: path.last().map(|entry| entry.entry_id.clone()),
         record: latest_record(path).map(str::to_string),

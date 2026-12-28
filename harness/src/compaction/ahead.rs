@@ -35,15 +35,16 @@ mod idle;
 mod limits;
 mod slots;
 mod step_request;
-
-use std::sync::Arc;
+mod writing;
 
 use tokio::sync::watch;
 
+pub use self::idle::turn_ended;
 use self::limits::{added_since, limits, starts_at};
 pub use self::slots::Ahead;
-use self::slots::{Claim, Prepared, Slot, contents_of, latest_record, order_of, rest_after};
+use self::slots::{Prepared, Slot, rest_after};
 pub use self::step_request::StepRequest;
+use self::writing::{Start, write};
 use super::{Outcome, Request, Status, Summarised, Summary, Trigger};
 use crate::autocompact::{self, Rule, TurnAutocompact};
 use crate::clients::SessionClient;
@@ -89,29 +90,34 @@ pub async fn after_reply(
         turn_id: record.turn_id.clone(),
         size,
         due,
-        only_inside: false,
+        quiet: false,
     };
+    let ahead = &deps.ahead;
+    let session_id = &record.session_id;
     if cfg.compaction.background && is_due_soon(deps, record, size, due) {
-        let ahead = &deps.ahead;
-        if let Some(claim) = ahead.claim(&record.session_id, size, &record.options.model) {
-            tracing::info!(session_id = %record.session_id, size, due, "a summary is written ahead");
+        ahead.goes_on(session_id);
+        // One from a quiet hour long ago keeps no newer one from being written.
+        if matches!(ahead.get(session_id), Some(Slot::Ready(kept)) if !kept.does_for(size)) {
+            ahead.drop_kept(session_id);
+        }
+        if let Some(claim) = ahead.claim(session_id, size, &record.options.model) {
+            tracing::info!(session_id, size, due, "a summary is written ahead");
             let deps = deps.clone();
             tokio::spawn(async move { write(&deps, claim, start).await });
         }
         return;
     }
     let idle = cfg.compaction.idle == IdleCompaction::BeforeCacheExpires;
-    if idle && !goes_on {
-        idle::arm(deps, snapshot, start);
-    } else if !idle
-        && size < starts_at(due)
-        && !matches!(
-            deps.ahead.get(&record.session_id),
-            Some(Slot::Writing { .. })
-        )
-    {
-        // Shorter than when one was started: it was compacted or rolled back.
-        deps.ahead.forget(&record.session_id);
+    if size < starts_at(due) {
+        match ahead.get(session_id) {
+            None | Some(Slot::Writing { .. }) => {}
+            Some(Slot::Ready(kept)) if idle && kept.quiet => {}
+            // Shorter than when one was started: it was compacted or rolled back.
+            Some(_) => ahead.drop_kept(session_id),
+        }
+    }
+    if idle && !sub_agent {
+        ahead.quiet.keep(snapshot, start);
     }
 }
 
@@ -123,112 +129,6 @@ fn is_due_soon(deps: &Deps, record: &TurnRecord, size: u64, due: u64) -> bool {
         .and_then(|setting| setting.backoff.as_ref())
         .is_some_and(|backoff| !backoff.allows(size, due));
     size >= starts_at(due) && !held && !deps.compactions.is_running(&record.session_id)
-}
-
-/// A summary to write.
-struct Start {
-    request: Request,
-    /// The step's own request, to ask inside it.
-    chat_request: Option<StepRequest>,
-    turn_id: String,
-    /// The context's size, and the one it compacts at.
-    size: u64,
-    due: u64,
-    /// Not without the cache: only inside `chat_request`.
-    only_inside: bool,
-}
-
-async fn write(deps: &Deps, claim: Claim, start: Start) {
-    let Start {
-        request,
-        chat_request,
-        turn_id,
-        size,
-        due,
-        only_inside,
-    } = start;
-    let started = std::time::Instant::now();
-    let session = deps.session().await;
-    let (session_id, id) = (claim.session_id.clone(), claim.id.clone());
-    // Its own lease: a `/compact` with guidance is not kept waiting by it.
-    let lease = format!("{session_id}#ahead");
-    let mut entries = match session.messages(&session_id, true).await {
-        Ok(entries) => entries,
-        Err(error) => {
-            tracing::warn!(session_id, %error, "no summary ahead: the conversation could not be read");
-            claim.end(rest_after(size, due));
-            return;
-        }
-    };
-    let chat_request = match chat_request.and_then(StepRequest::fitting) {
-        Some(chat) if chat.cut(&mut entries) => Some(chat.into_request()),
-        _ => None,
-    };
-    if only_inside && chat_request.is_none() {
-        // The conversation is no longer what the request was built from.
-        return;
-    }
-    let summarised = super::summarise_entries(
-        deps,
-        &request,
-        Some(&turn_id),
-        &entries,
-        lease,
-        chat_request,
-    );
-    let slot = match summarised.await {
-        Summarised::Done(summary) => {
-            let record = latest_record(&entries).map(str::to_string);
-            let covered = covered(&session_id, &entries, &summary);
-            let covers = covered.iter().map(|entry| entry.entry_id.clone()).collect();
-            Slot::Ready(Arc::new(Prepared {
-                id,
-                summary,
-                model: request.model.clone(),
-                record,
-                covers,
-                contents: contents_of(covered),
-                read_to: entries.last().map(|entry| entry.entry_id.clone()),
-                size,
-                instructions: request.instructions.clone(),
-            }))
-        }
-        Summarised::Failed(reason, _) => {
-            tracing::warn!(
-                session_id,
-                reason,
-                "no summary ahead: the summariser failed"
-            );
-            rest_after(size, due)
-        }
-        Summarised::Busy | Summarised::Empty | Summarised::Cancelled => rest_after(size, due),
-    };
-    let ready = matches!(slot, Slot::Ready(_));
-    let kept = claim.end(slot);
-    let ms = started.elapsed().as_millis() as u64;
-    tracing::info!(session_id, ready, kept, ms, "the summary ahead ended");
-}
-
-/// The entries `summary` replaces, from the window's first one, up to the
-/// one its verbatim tail opens at (or the last one read, without a tail).
-/// Every one read when messages were moved: the tail's first one then says
-/// nothing about which others were summarised.
-fn covered<'a>(
-    session_id: &str,
-    entries: &'a [LoadedEntry],
-    summary: &Summary,
-) -> &'a [LoadedEntry] {
-    let start = crate::turn_loop::compaction_anchor(session_id, entries).window_start;
-    let last = summary
-        .tail_start_entry_id
-        .as_ref()
-        .or(summary.read_up_to.as_ref());
-    let end = entries
-        .iter()
-        .position(|entry| Some(&entry.entry_id) == last)
-        .filter(|_| !entries.iter().skip(start).any(|e| order_of(e).is_some()))
-        .unwrap_or(entries.len().saturating_sub(1));
-    entries.get(start..=end).unwrap_or_default()
 }
 
 fn request_of(
@@ -276,6 +176,7 @@ pub async fn before_step(
     entries: &[LoadedEntry],
 ) -> BeforeStep {
     let session_id = &record.session_id;
+    deps.ahead.goes_on(session_id);
     let Some(slot) = deps.ahead.get(session_id) else {
         return BeforeStep::Unchanged;
     };
@@ -408,6 +309,13 @@ pub(super) async fn for_command(
     let Some(Slot::Ready(prepared)) = deps.ahead.get(&req.session_id) else {
         return None;
     };
+    if prepared.quiet {
+        let now = super::context_before(deps, req, cfg.session_timeout_ms).await;
+        if now.is_some_and(|size| !prepared.does_for(size)) {
+            deps.ahead.drop_kept(&req.session_id);
+            return None;
+        }
+    }
     let usable = prepared.model == req.model
         && prepared.instructions == autocompact::global_instructions(&cfg.autocompact)
         && prepared.still_holds(entries)
@@ -450,6 +358,15 @@ async fn swap(
         tracing::info!(
             session_id,
             "the summary ahead was dropped: the conversation changed"
+        );
+        return None;
+    }
+    if !prepared.does_for(size) {
+        tracing::info!(
+            session_id,
+            size,
+            then = prepared.size,
+            "the summary ahead was dropped: much was said since"
         );
         return None;
     }

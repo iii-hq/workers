@@ -4283,6 +4283,9 @@ async fn finalize_completed(
             tracing::warn!(session_id = %record.session_id, %error, "could not mark the finished turn's exchange as over");
         }
     }
+    if !drained_message {
+        crate::compaction::ahead::turn_ended(deps, record);
+    }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     crate::session_status::project(session, record).await;
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
@@ -4595,6 +4598,7 @@ async fn finalize_failed(
     public_message: &str,
     failure: FailureInfo<'_>,
 ) -> Result<TurnStepResult, HarnessError> {
+    deps.ahead.goes_on(&record.session_id);
     crate::limits::withdraw_cards(deps, record).await;
     let drained_message = drain_queued_best_effort(deps, session, record, Some(failure)).await;
     let cfg = deps.cfg().await;
@@ -5028,6 +5032,7 @@ pub(crate) async fn finalize_cancelled(
     record: &mut TurnRecord,
     reason: &str,
 ) -> Result<TurnStepResult, HarnessError> {
+    deps.ahead.goes_on(&record.session_id);
     crate::limits::withdraw_cards(deps, record).await;
     let cfg = deps.cfg().await;
     // Deliver any parked rows to the transcript but do NOT reseed for what

@@ -2532,47 +2532,63 @@ async fn a_summary_written_ahead_keeps_the_names_of_its_files() {
     );
 }
 
-/// S, quiet since a last reply of 216k tokens whose cache ends in `ends_in`.
-async fn quiet(ends_in: i64) -> Stack {
-    let mode = harness::config::CompactionConfig {
+fn before_cache_ends(background: bool) -> harness::config::CompactionConfig {
+    harness::config::CompactionConfig {
         idle: harness::config::IdleCompaction::BeforeCacheExpires,
-        ..Default::default()
-    };
-    let stack = Stack::with_compaction(returned_world(), mode).await;
-    stack.goes_quiet(ends_in).await;
-    stack
+        background,
+    }
 }
 
+const QUIET_AT: u64 = 216_000;
+const TWO_MINUTES: i64 = 120_000;
+
 impl Stack {
-    async fn goes_quiet(&self, ends_in: i64) {
-        let mut turn = self.store().get("harness_turn", S);
-        let mut snap = snapshot(S, 216_000, 0, 916_000);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-        snap["cache_expires_at_ms"] = json!(now.unwrap().as_millis() as i64 + ends_in);
-        turn["context_snapshot"] = snap;
-        let record = serde_json::from_value(turn).unwrap();
+    /// S's turn runs, and a reply left the context at `size`, cached for
+    /// another `ends_in`; `goes_on`: the reply has a call.
+    async fn replies(&self, size: u64, ends_in: i64, goes_on: bool) {
+        let record: harness::types::turn::TurnRecord = {
+            let mut store = self.store();
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            let mut snap = snapshot(S, size, 0, 916_000);
+            snap["cache_expires_at_ms"] = json!(now.unwrap().as_millis() as i64 + ends_in);
+            let mut turn = ended_turn(S, snap.clone());
+            store.put("harness_context", S, snap);
+            store.put("harness_turn", S, turn.clone());
+            serde_json::from_value(turn).unwrap()
+        };
         let last = self.store().messages[S].last().unwrap()["entry_id"].clone();
         let request = harness::compaction::ahead::StepRequest::new(
             json!({ "messages": [], "system_prompt": "the chat's own" }),
             last.as_str().map(str::to_string),
         );
-        harness::compaction::ahead::after_reply(&self.deps, &record, false, Some(request)).await;
+        harness::compaction::ahead::after_reply(&self.deps, &record, goes_on, Some(request)).await;
+    }
+
+    /// That reply ends the turn.
+    async fn goes_quiet(&self, size: u64, ends_in: i64) {
+        self.replies(size, ends_in, false).await;
+        self.run(S, 3).await;
+        assert_eq!(turn_record(&self.store(), S)["status"], "completed");
+    }
+
+    /// Long enough for a summary that is due to be asked for.
+    async fn a_moment(&self) {
+        tokio::time::sleep(Duration::from_millis(400)).await;
     }
 }
-
-const TWO_MINUTES: i64 = 120_000;
 
 /// A long conversation that goes quiet has its summary written two minutes
 /// before its cache ends and stays as it is; who returns takes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_summary_is_written_before_the_cache_ends_and_used_on_return() {
-    let stack = quiet(TWO_MINUTES + 300).await;
+    let stack = Stack::with_compaction(returned_world(), before_cache_ends(false)).await;
+    stack.goes_quiet(QUIET_AT, TWO_MINUTES + 500).await;
     assert!(!stack.has_one(), "not before");
     stack.summary_ready().await;
     {
         let store = stack.store();
         assert!(store.customs(S).is_empty(), "the conversation stays whole");
-        assert!(store.events.is_empty());
+        assert!(store.events_of(ON_COMPACTION_FN).is_empty());
         let sent = store.sent("context::compact");
         assert_eq!(sent.len(), 1);
         assert_eq!(
@@ -2580,11 +2596,6 @@ async fn a_summary_is_written_before_the_cache_ends_and_used_on_return() {
             "the chat's own"
         );
     }
-    // Quiet again with little more: the one there still does.
-    stack.goes_quiet(TWO_MINUTES).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(stack.compactions_of(), 1);
-
     send_back(&stack, Some(true)).await;
     stack.run(S, 0).await;
     assert_eq!(stack.compactions_of(), 1);
@@ -2593,26 +2604,103 @@ async fn a_summary_is_written_before_the_cache_ends_and_used_on_return() {
     assert_eq!(record["summary"], ok_compact()["summary"]);
 }
 
-/// Not when somebody went on, when the cache ended meanwhile, or when the
-/// setting was changed.
+/// The turn's end decides, not the last reply: one with a call (a question,
+/// a description) can end it as well. A second one is written only once a
+/// fifth of the conversation is new.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quiet_summary_follows_the_end_of_the_turn() {
+    let stack = Stack::with_compaction(returned_world(), before_cache_ends(false)).await;
+    stack.replies(QUIET_AT, TWO_MINUTES, true).await;
+    stack.a_moment().await;
+    assert_eq!(stack.compactions_of(), 0, "the turn still runs");
+    stack.run(S, 3).await;
+    stack.summary_ready().await;
+
+    stack.goes_quiet(QUIET_AT + 20_000, TWO_MINUTES).await;
+    stack.a_moment().await;
+    assert_eq!(stack.compactions_of(), 1, "it still does");
+    stack.goes_quiet(QUIET_AT + 80_000, TWO_MINUTES).await;
+    wait_until("a newer one is written", || stack.compactions_of() == 2).await;
+}
+
+/// Not when somebody went on, for a turn that was stopped, with the cache
+/// gone, the setting changed or the conversation deleted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_is_written_for_a_conversation_that_is_not_quiet() {
-    let went_on = quiet(TWO_MINUTES + 200).await;
-    {
-        let mut store = went_on.store();
-        let mut turn = turn_record(&store, S);
-        turn["turn_id"] = json!("t-next");
-        turn["status"] = json!("running");
-        store.put("harness_turn", S, turn);
-    }
-    let ended = quiet(-1).await;
-    let off = quiet(TWO_MINUTES + 200).await;
-    let mut cfg = (*off.deps.cfg().await).clone();
-    cfg.compaction = Default::default();
-    *off.deps.config.write().await = Arc::new(cfg);
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    for (case, stack) in [("went on", went_on), ("ended", ended), ("off", off)] {
+    for case in ["next", "running", "stopped", "ended", "off", "deleted"] {
+        let stack = Stack::with_compaction(returned_world(), before_cache_ends(false)).await;
+        let ends_in = if case == "ended" {
+            -1
+        } else {
+            TWO_MINUTES + 500
+        };
+        stack.goes_quiet(QUIET_AT, ends_in).await;
+        let turn = |key: &str, value: &str| {
+            let mut store = stack.store();
+            let mut turn = turn_record(&store, S);
+            turn[key] = json!(value);
+            store.put("harness_turn", S, turn);
+        };
+        match case {
+            "next" => turn("turn_id", "t-next"),
+            "running" => turn("status", "running"),
+            "stopped" => turn("status", "cancelled"),
+            "off" => {
+                let mut cfg = (*stack.deps.cfg().await).clone();
+                cfg.compaction = Default::default();
+                *stack.deps.config.write().await = Arc::new(cfg);
+            }
+            "deleted" => {
+                let event = serde_json::from_value(json!({ "session_id": S })).unwrap();
+                let _ = harness::functions::on_session_deleted::handle(&stack.deps, event).await;
+            }
+            _ => {}
+        }
+        tokio::time::sleep(Duration::from_millis(900)).await;
         assert_eq!(stack.compactions_of(), 0, "{case}");
         assert!(!stack.has_one(), "{case}");
     }
+}
+
+/// A failed one leaves nothing behind that holds the next one back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_quiet_summary_is_tried_again_the_next_time() {
+    let mut world = returned_world();
+    world.compact_reply = json!({ "status": "overflow" });
+    let stack = Stack::with_compaction(world, before_cache_ends(false)).await;
+    stack.goes_quiet(QUIET_AT, TWO_MINUTES).await;
+    wait_until("the first one is asked for", || stack.compactions_of() == 1).await;
+    stack.a_moment().await;
+    stack.store().compact_reply = ok_compact();
+    stack.goes_quiet(QUIET_AT, TWO_MINUTES).await;
+    stack.summary_ready().await;
+}
+
+/// Written long ago, it is not swapped in near the limit, and with the
+/// background setting a newer one takes its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quiet_summary_from_long_ago_is_not_used_near_the_limit() {
+    let mut world = step_world();
+    world.sessions = returned_world().sessions;
+    let stack = Stack::with_compaction(world, before_cache_ends(false)).await;
+    stack.goes_quiet(QUIET_AT, TWO_MINUTES).await;
+    stack.summary_ready().await;
+    {
+        let mut store = stack.store();
+        let step = step_world().get("harness_turn", S);
+        turn_at(&mut store, 300_000);
+        let mut turn = turn_record(&store, S);
+        for key in ["turn_id", "step", "turn_count", "status"] {
+            turn[key] = step[key].clone();
+        }
+        store.put("harness_turn", S, turn);
+    }
+    stack.run(S, 0).await;
+    assert!(stack.store().custom(S, "compaction", None).is_none());
+
+    let both = Stack::with_compaction(returned_world(), before_cache_ends(true)).await;
+    both.goes_quiet(QUIET_AT, TWO_MINUTES).await;
+    both.summary_ready().await;
+    both.replies(800_000, 10 * TWO_MINUTES, true).await;
+    wait_until("a newer one is written", || both.compactions_of() == 2).await;
 }

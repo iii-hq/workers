@@ -7,11 +7,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::watch;
 
+use super::idle::{Quiet, still_does};
 use crate::autocompact;
 use crate::clients::session::LoadedEntry;
 use crate::compaction::{RECORD, Summary};
 use crate::ids;
-use crate::timer::OneShots;
 use crate::types::message::AgentMessage;
 use crate::window::{MESSAGE_ORDER, MessageOrder};
 
@@ -22,9 +22,9 @@ const CAPACITY: usize = 256;
 #[derive(Clone, Default)]
 pub struct Ahead {
     slots: Arc<Mutex<Slots>>,
-    /// The conversations whose summary is written shortly before their
-    /// provider's cache ends ([`super::idle`]).
-    pub(super) cache_ends: OneShots,
+    /// The conversations whose summary may be written before their
+    /// provider's cache ends.
+    pub(super) quiet: Quiet,
 }
 
 #[derive(Default)]
@@ -74,6 +74,9 @@ pub(super) struct Prepared {
     pub(super) read_to: Option<String>,
     /// The context's size when it was started.
     pub(super) size: u64,
+    /// Written for a quiet conversation ([`super::idle`]), which may have gone
+    /// on for long since.
+    pub(super) quiet: bool,
     /// The guidance it was written with.
     pub(super) instructions: Option<String>,
 }
@@ -131,8 +134,14 @@ impl Ahead {
     /// Drop what is kept for a conversation; one still being written is
     /// thrown away when it ends.
     pub fn forget(&self, session_id: &str) {
-        self.cache_ends.cancel(session_id);
+        self.goes_on(session_id);
         self.drop_kept(session_id);
+    }
+
+    /// The conversation isn't quiet, or its last turn didn't complete: no
+    /// summary for the end of its cache. What is kept stays.
+    pub fn goes_on(&self, session_id: &str) {
+        self.quiet.cancel(session_id);
     }
 
     pub(super) fn drop_kept(&self, session_id: &str) {
@@ -207,6 +216,11 @@ impl Drop for Claim {
 }
 
 impl Prepared {
+    /// Enough of a context of `size` tokens is in it.
+    pub(super) fn does_for(&self, size: u64) -> bool {
+        !self.quiet || still_does(self.size, size)
+    }
+
     /// The conversation still holds what the summary covers, and nothing
     /// compacted it since.
     pub(super) fn still_holds(&self, entries: &[LoadedEntry]) -> bool {
