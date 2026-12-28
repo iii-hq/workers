@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **What a chat waits for, in one list.** `harness::waiting::list { session_id }`,
   internal, names a chat's sub-agents, commands, observers, timers and the cards
   that need a person, and says whether the agent goes on by itself afterwards
