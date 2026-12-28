@@ -128,6 +128,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   for the first one, Cursor's `@cursor/sdk`, is in `cursor/`: it runs only
   in chats on Full, offers the models and options of the person's account,
   takes pictures, and says when a used-up limit resets.
+- **What to know before the first message.** An agent the worker knows can
+  describe a `notice`, such as whose account pays for it, and `full_only`,
+  for one that can't ask before a step. The console shows both before
+  anything is sent. No agent has either yet.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;

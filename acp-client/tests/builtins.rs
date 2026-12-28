@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use acp_client::agent_path::{END_MARKER, PathSources, START_MARKER};
+use acp_client::before::{Before, Notice};
 use acp_client::builtin::{
     BUILTINS, Builtin, CODEX_ACP, CODEX_ACP_MISSING, PI_ACP, PI_ACP_MISSING,
 };
@@ -32,6 +33,7 @@ const TABLE: &[Builtin] = &[Builtin {
     protocol: 1,
     moves_sessions: false,
     account_family: None,
+    before: Before::NONE,
     asks_in: &[],
 }];
 
@@ -234,6 +236,42 @@ async fn a_builtin_not_on_the_path_registers_nothing() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(lab.found_ids().is_empty(), "{:?}", lab.found_ids());
     assert!(agent.log().is_empty());
+}
+
+/// The test row, with something to know before the first message.
+const TELLS: &[Builtin] = &[Builtin {
+    before: Before {
+        notice: Some(Notice {
+            text: "Found CLI runs on your Found account, which pays for it.",
+            url: Some("https://example.com/plans"),
+        }),
+        full_only: true,
+    },
+    ..TABLE[0]
+}];
+
+#[tokio::test]
+async fn a_builtin_says_what_to_know_first_and_an_entry_in_its_place_does_not() {
+    let (agent, dir) = installed(says_ok());
+    let options = ManagerOptions {
+        builtins: TELLS,
+        ..options(path_of(&[dir.path()]))
+    };
+    let lab = Lab::new(options, json!({"agents": {}})).await;
+    // Before its first probe too: nobody should have to wait to hear it.
+    let described = lab.host.invoke(DESCRIBE, json!({})).await.unwrap();
+    let notice = json!({
+        "text": "Found CLI runs on your Found account, which pays for it.",
+        "url": "https://example.com/plans",
+    });
+    assert_eq!(described["notice"], notice);
+    assert_eq!(described["full_only"], true);
+
+    let mine = agent.entry();
+    lab.apply(json!({"agents": {"found": mine}})).await;
+    let described = lab.host.invoke(DESCRIBE, json!({})).await.unwrap();
+    assert!(described.get("notice").is_none(), "{described}");
+    assert!(described.get("full_only").is_none(), "{described}");
 }
 
 #[tokio::test]
