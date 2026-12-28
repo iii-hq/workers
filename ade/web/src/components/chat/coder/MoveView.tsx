@@ -108,7 +108,7 @@ export function MoveView({ input, output, running, preview }: MoveViewProps) {
                         ) : null}
                       </div>
                       {result?.error ? (
-                        <div className="mt-1 break-words text-meta text-warn">
+                        <div className="mt-1 text-meta wrap-anywhere whitespace-normal text-warn">
                           {result.error.message}
                         </div>
                       ) : null}

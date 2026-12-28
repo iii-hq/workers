@@ -159,7 +159,7 @@ function ConfigSection({ title, rows }: { title: string; rows: ConfigRow[] }) {
                       {row.value}
                     </span>
                     {row.note ? (
-                      <span className="font-sans text-ink-ghost">
+                      <span className="font-sans whitespace-normal text-ink-ghost">
                         {' '}
                         · {row.note}
                       </span>
