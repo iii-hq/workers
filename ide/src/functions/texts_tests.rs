@@ -88,7 +88,7 @@ async fn the_material_its_place_and_the_change_are_passed_on() {
             model: "small::one".into()
         }
     );
-    kind("pull-request")
+    kind("branch")
         .write(&writing, request("DIFF"))
         .await
         .unwrap();
@@ -102,7 +102,7 @@ async fn the_material_its_place_and_the_change_are_passed_on() {
                 "previous": "login",
                 "change": "again",
             }),
-            json!({ "kind": "pull-request", "text": "DIFF" }),
+            json!({ "kind": "branch", "text": "DIFF" }),
         ]
     );
 }

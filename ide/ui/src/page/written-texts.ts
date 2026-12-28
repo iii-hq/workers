@@ -32,6 +32,15 @@ async function ask(host: Host, root: string, id: string, text: string, revision?
   return out.text
 }
 
+/** The top of the checkout and the folder itself, as git names them: without
+    links on the way, like the worker's base paths. */
+async function whereIs(host: Host, root: string): Promise<{ top: string; here: string }> {
+  const out = await git(host, root, [READ_ONLY, 'rev-parse', '--show-toplevel', '--show-prefix'])
+  const [top, below = ''] = out.stdout.split('\n')
+  if (out.exit_code !== 0 || !top) throw new Error("The changes can't be read right now.")
+  return { top, here: below === '' ? top : `${top}/${below.replace(/\/$/, '')}` }
+}
+
 /** What the changes are. Of the files the IDE keeps protected only the names. */
 export async function describeChanges(
   host: Host,
@@ -39,24 +48,33 @@ export async function describeChanges(
   entries: readonly Entry[],
   budget?: number,
 ): Promise<string> {
-  const info = await coderInfo(host)
-  const isProtected = (path: string) => isProtectedPath(path, info.non_accessible_globs ?? [], root, info.base_paths)
+  const [info, { here }] = await Promise.all([coderInfo(host), whereIs(host, root)])
+  const globs = info.non_accessible_globs ?? []
+  // Base paths can lie in one another: a match from any of them counts, and
+  // one from the whole path too.
+  const bases = [[], ...info.base_paths.map((base) => [base])]
+  const isProtected = (path: string) => bases.some((base) => isProtectedPath(path, globs, here, base))
   const open = entries.filter(({ path, renameFrom }) => !isProtected(path) && !(renameFrom && isProtected(renameFrom)))
-  const hidden = entries.filter((entry) => !open.includes(entry)).map(({ path }) => `- ${path}\n`)
-  const shown = open.length === 0 ? '' : await gitDescribeChanges(host, root, open, budget)
-  const names = hidden.length === 0 ? '' : `\n\nChanged too, but not shown here:\n${hidden.join('')}`
+  const hidden = entries.filter((entry) => !open.includes(entry)).map(({ path }) => path)
+  const shown = open.length === 0 ? '' : await gitDescribeChanges(host, root, open, budget, hidden)
+  const list = hidden.map((path) => `- ${path}\n`).join('')
+  const names = hidden.length === 0 ? '' : `\n\nChanged too, but not shown here:\n${list}`
   const text = `${shown}${names}`.trim()
   // Such as an edit that was staged and then taken back.
   if (text === '') throw new Error('There are no changes to write about.')
   return text
 }
 
-async function uncommitted(host: Host, root: string, untracked: boolean): Promise<Entry[]> {
-  const state = await gitChanges(host, root)
+/** Everything uncommitted, outside the open folder too: a stash and a new
+    branch take the whole checkout along. */
+async function describeAll(host: Host, root: string, untracked: boolean): Promise<string> {
+  const { top } = await whereIs(host, root)
+  const state = await gitChanges(host, top)
   if (state.kind !== 'ready') throw new Error("The changes can't be read right now.")
-  return state.changes
+  const entries = state.changes
     .filter(({ status }) => untracked || status !== 'untracked')
     .map(({ path, status, from }) => ({ path, status, renameFrom: from }))
+  return describeChanges(host, top, entries, DIFF_BUDGET)
 }
 
 /** The message of a stash of `entries`, or of everything uncommitted. */
@@ -66,8 +84,10 @@ export async function writeStashMessage(
   what: readonly Entry[] | { untracked: boolean },
   revision?: Revision,
 ): Promise<string> {
-  const entries = 'untracked' in what ? await uncommitted(host, root, what.untracked) : what
-  const changes = await describeChanges(host, root, entries, DIFF_BUDGET)
+  const changes =
+    'untracked' in what
+      ? await describeAll(host, root, what.untracked)
+      : await describeChanges(host, root, what, DIFF_BUDGET)
   return ask(host, root, 'shell::scm::stash-message', `The changes set aside:\n${changes}`, revision)
 }
 
@@ -92,7 +112,7 @@ async function writeBranchName(host: Host, root: string, about: string, revision
 
 /** For a branch that starts here and takes the uncommitted changes along. */
 export async function writeBranchForChanges(host: Host, root: string, revision?: Revision): Promise<string> {
-  const changes = await describeChanges(host, root, await uncommitted(host, root, true), DIFF_BUDGET)
+  const changes = await describeAll(host, root, true)
   return writeBranchName(host, root, changes, revision)
 }
 

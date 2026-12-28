@@ -23,10 +23,10 @@
   file is.
 - **Generate names branches and stashes.** Where you stash changes, rename a
   branch or start one from your changes, a commit or a stash, Generate writes
-  the text from them, with Shorter, Try again and Undo. The kinds `branch`, `stash` and
-  `pull-request` are new in the `writing` worker's settings, brought by
-  `shell::scm::branch-name`, `shell::scm::stash-message` and
-  `shell::scm::pull-request-text`. They need that worker.
+  the text from them, with Shorter, Try again and Undo. The kinds `branch` and
+  `stash` are new in the `writing` worker's settings, brought by
+  `shell::scm::branch-name` and `shell::scm::stash-message`. They need that
+  worker.
 - **No polling in the IDE page.** Two new observable functions replace
   every timer and focus re-read: `shell::on-git-changed` (observe with args
   `{ path }`; one call per ~200 ms batch naming what moved in the

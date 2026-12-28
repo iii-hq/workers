@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import CASES from '../../../../tests/data/protected-paths.json'
 import { isProtectedPath, workerRelative } from '../protected-paths'
 
 const DEFAULTS = ['**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/secrets/**']
@@ -27,19 +28,9 @@ describe('isProtectedPath', () => {
     expect(isProtectedPath('.env', [], '/repo', BASES)).toBe(false)
   })
 
-  it('reads a glob as the worker does', () => {
-    const matches = (glob: string, path: string) => isProtectedPath(path, [glob], '/repo', BASES)
-    expect(matches('**/*.{pem,key}', 'a/server.key')).toBe(true)
-    expect(matches('**/*.{pem,key}', 'a/server.kex')).toBe(false)
-    // `*` and `?` go across folders.
-    expect(matches('config/*.key', 'config/a/b.key')).toBe(true)
-    expect(matches('a?b', 'a/b')).toBe(true)
-    expect(matches('id_[a-z]sa', 'id_rsa')).toBe(true)
-    expect(matches('id_[!a-z]sa', 'id_rsa')).toBe(false)
-    expect(matches('id_[!a-z]sa', 'id_1sa')).toBe(true)
-    expect(matches('a[]]b', 'a]b')).toBe(true)
-    expect(matches('a\\*b', 'a*b')).toBe(true)
-    expect(matches('a\\*b', 'axb')).toBe(false)
+  // The worker runs the same cases: ide/tests/protected_paths.rs.
+  it.each(CASES)('reads $glob as the worker does: $path', ({ glob, path, protected: expected }) => {
+    expect(isProtectedPath(path, [glob], '/repo', BASES)).toBe(expected)
   })
 
   it('matches an anchored glob from the base path, not from the IDE folder below it', () => {

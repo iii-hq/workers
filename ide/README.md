@@ -209,7 +209,7 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::fs::read` | Stream a file's bytes out through an SDK channel. For an inline read on the web surface, use the `harness::fs::read_inline` wrapper instead. |
 | `shell::scm::commit-message-config` | *(console only)* The live `commit_messages` settings: `{}` → `{ model: string \| null, thinking, instructions }`. See [Commit messages](#commit-messages-shellscm). |
 | `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff, through `writing::draft` unless a model is set: `{ changes, recent_subjects?, scope?, fallback_model?, previous?, change? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
-| `shell::scm::branch-name`, `shell::scm::stash-message`, `shell::scm::pull-request-text` | *(console only)* Write that text through `writing::draft`: `{ text, scope?, previous?, change? }` → `{ text, model }`. See [Other texts](#other-texts). |
+| `shell::scm::branch-name`, `shell::scm::stash-message` | *(console only)* Write that text through `writing::draft`: `{ text, scope?, previous?, change? }` → `{ text, model }`. See [Other texts](#other-texts). |
 
 Every `shell::fs::*` call accepts the same optional `target` as `exec`, so host and sandbox share one wire shape.
 
@@ -392,12 +392,9 @@ the page sends the name and never the content, for a commit message too.
 |---|---|---|---|
 | `shell::scm::branch-name` | `branch` | What the branch is for, and recent branch names | A name git takes, at most 64 characters. It may be in use already |
 | `shell::scm::stash-message` | `stash` | The changes set aside | One line |
-| `shell::scm::pull-request-text` | `pull-request` | The commits, the repository's template and the diff | The title alone in the first line, a blank line, the description in Markdown |
 
-All three take `{ "text": string, "scope"?: string[], "previous"?: string, "change"?: "shorter" \| "again" }`
-and answer `{ "text": string, "model": string }`. They are console-only too. No
-page of this worker calls the last one: it brings the kind for whoever writes
-a pull request.
+Both take `{ "text": string, "scope"?: string[], "previous"?: string, "change"?: "shorter" \| "again" }`
+and answer `{ "text": string, "model": string }`. They are console-only too.
 
 Errors carry `{ code, message }`:
 

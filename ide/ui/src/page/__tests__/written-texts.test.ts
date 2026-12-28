@@ -20,6 +20,8 @@ vi.mock('../git-log', () => ({
 let calls: { id: string; payload: Record<string, unknown> }[]
 let git: Record<string, string>
 let ran: string[][]
+/** What `rev-parse` says: the top of the checkout and the folder below it. */
+let place: string
 const HIDDEN = '\n\nChanged too, but not shown here:\n'
 
 const host = {
@@ -30,6 +32,7 @@ const host = {
         const args = payload.args as string[]
         ran.push(args)
         const [flag, command] = args
+        if (command === 'rev-parse') return { exit_code: 0, stdout: place, stderr: '' }
         expect(flag).toBe('--no-optional-locks')
         const stdout = git[command]
         return { exit_code: stdout === undefined ? 1 : 0, stdout: stdout ?? '', stderr: '' }
@@ -46,6 +49,7 @@ const described = () => vi.mocked(gitDescribeChanges).mock.calls.map(([, , entri
 beforeEach(() => {
   calls = []
   ran = []
+  place = '/repo\n\n'
   git = { 'for-each-ref': 'fix/logout\nmain\n', log: 'Login form\nIts errors\n' }
   vi.mocked(gitDescribeChanges).mockClear()
   vi.mocked(gitChanges).mockResolvedValue({
@@ -68,6 +72,19 @@ describe('a stash message', () => {
     await writeStashMessage(host, '/repo', { untracked: false })
     await writeStashMessage(host, '/repo', { untracked: true })
     expect(described()).toEqual([['a.ts'], ['a.ts', 'new.ts']])
+  })
+
+  it('is about the whole checkout when only a folder of it is open', async () => {
+    place = '/repo\nweb/\n'
+    await writeStashMessage(host, '/repo/web', { untracked: false })
+    expect(vi.mocked(gitChanges).mock.lastCall?.[1]).toBe('/repo')
+    expect(vi.mocked(gitDescribeChanges).mock.lastCall?.[1]).toBe('/repo')
+  })
+
+  it('asks nobody when it cannot tell where the folder is', async () => {
+    place = ''
+    await expect(writeStashMessage(host, '/repo', [change('a.ts')] as never)).rejects.toThrow("can't be read")
+    expect(calls).toEqual([])
   })
 
   it('asks nobody when nothing has changed after all', async () => {

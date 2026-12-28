@@ -1,5 +1,5 @@
-//! Short texts for a repository besides the commit message: a branch's name, a
-//! stash's message, a pull request's title and description.
+//! Short texts for a repository besides the commit message: a branch's name and
+//! a stash's message.
 //!
 //! Each function brings its kind of text to the shared `writing` worker, which
 //! has the model and the person's style, and passes the caller's material on.
@@ -35,7 +35,7 @@ pub struct Kind {
     clean: fn(&str) -> String,
 }
 
-pub static KINDS: [Kind; 3] = [
+pub static KINDS: [Kind; 2] = [
     Kind {
         function: "shell::scm::branch-name",
         description: "Console-only: write a name for a git branch from `text`, which says what \
@@ -59,22 +59,6 @@ When the material lists recent branch names of the repository, follow their styl
 Name what was being worked on, not the files and not that it is a stash. No period at the end.",
         max_input_chars: 12_000,
         clean: one_line,
-    },
-    Kind {
-        function: "shell::scm::pull-request-text",
-        description: "Console-only: write the title and the description of a pull request from \
-                      `text`: its commits, the repository's template if it has one, and the \
-                      diff. Returns { text, model }: the title alone in the first line of \
-                      `text`, a blank line, then the description in Markdown.",
-        id: "pull-request",
-        label: "Pull request",
-        rules: "First line: the title alone, at most 72 characters, concise and specific, without Markdown.
-Then a blank line and the description in Markdown.
-When the material has the repository's template, keep its headings and fill in its sections for this change. Leave out its HTML comments.
-Without a template, use the headings '## Summary', with short bullet points, and '## Testing', with the checks the material names, or 'Not run'.
-Describe the change, not the files one by one.",
-        max_input_chars: 60_000,
-        clean: str::to_string,
     },
 ];
 
