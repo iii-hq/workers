@@ -3591,6 +3591,48 @@ fn serve_bytes(body: Vec<u8>) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
     (format!("http://{addr}/build.tar.gz"), served)
 }
 
+/// Waits until the engine lists `name`, a function or a worker as `lookup`
+/// asks for it, or no longer does.
+async fn until_listed(client: &iii_sdk::IIIClient, lookup: &str, name: &str, listed: bool) {
+    let key = if lookup == "engine::workers::info" {
+        "name"
+    } else {
+        "function_id"
+    };
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let found = client
+                .call(CallRequest {
+                    function_id: lookup.to_string(),
+                    payload: json!({ key: name }),
+                    action: None,
+                    timeout_ms: Some(10_000),
+                })
+                .await;
+            let found = match found {
+                Ok(_) => true,
+                Err(iii_sdk::errors::Error::Remote { code, .. })
+                    if code.to_ascii_lowercase().ends_with("not_found") =>
+                {
+                    false
+                }
+                // No answer says nothing about `name`: ask again.
+                Err(iii_sdk::errors::Error::Timeout) => continue,
+                Err(error) => panic!("{lookup} {name}: {error:?}"),
+            };
+            if found == listed {
+                return;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        let still = if listed { "not listed" } else { "listed" };
+        panic!("{lookup} {name}: still {still}")
+    });
+}
+
 /// A provider build: `vendor-1/chrome`, a script that writes its arguments
 /// and whether `VENDOR_KEY` reached it to `record`, then runs `chromium`.
 fn provider_build(chromium: &std::path::Path, record: &std::path::Path) -> Vec<u8> {
@@ -3690,7 +3732,18 @@ async fn a_chromium_provider_supplies_the_launch_and_its_absence_falls_back() {
         );
     }
     let client = register_worker(&h.engine_ws, InitOptions::default());
-    sleep(Duration::from_millis(800)).await;
+    let launch = format!("{worker}::browser::launch");
+    for id in [
+        "browser::sessions::start",
+        "browser::sessions::stop",
+        "browser::chromium::status",
+        "browser::doctor",
+        launch.as_str(),
+    ] {
+        until_listed(&client, "engine::functions::info", id, true).await;
+    }
+    // The browser asks only a worker the engine lists by name.
+    until_listed(&client, "engine::workers::info", &worker, true).await;
     let call = |function_id: &'static str, payload: serde_json::Value| {
         let client = &client;
         async move {
@@ -3739,7 +3792,14 @@ async fn a_chromium_provider_supplies_the_launch_and_its_absence_falls_back() {
     provider.shutdown_async().await;
     let session = first["session_id"].as_str().unwrap().to_string();
     call("browser::sessions::stop", json!({ "session_id": session })).await;
-    sleep(Duration::from_millis(500)).await;
+    until_listed(&client, "engine::functions::info", &launch, false).await;
+    timeout(Duration::from_secs(30), async {
+        while call("browser::doctor", json!({})).await["browser_running"] != false {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the browser closes with its last tab");
     let launches_before = launched.matches("key:set").count();
     let second = call("browser::sessions::start", json!({ "url": page })).await;
     let status = call("browser::chromium::status", json!({})).await;
