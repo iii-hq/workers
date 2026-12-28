@@ -86,7 +86,10 @@ describe('catalogue', () => {
       if (e.component && !webDraws(e.component)) expect(e.live, e.id).toBe(false)
     }
     expect(examples.filter((e) => e.live && e.catalog > 4).map((e) => e.component ?? e.id)).toEqual(
-      expect.arrayContaining(['HtmlView', 'Button', 'Scroll', 'Canvas', 'Compare', 'Blocks', 'Pin', 'api-files']),
+      expect.arrayContaining([
+        ...['HtmlView', 'Button', 'Scroll', 'Canvas', 'Compare', 'Blocks', 'Pin', 'api-files'],
+        ...['Ring', 'Road', 'Tiles', 'Spine', 'Timeline', 'HeatGrid', 'Chart', 'Meter', 'Lanes'],
+      ]),
     )
   })
 
