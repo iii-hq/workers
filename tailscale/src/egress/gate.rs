@@ -216,9 +216,12 @@ impl Gate {
     /// Closes the gate on a change after which the daemon may dial directly until its report of
     /// it got here.
     fn cut(&self) {
-        // First, so that no pass opens the gate again without seeing it.
-        self.may_have_dialled();
-        self.close();
+        self.open.send_modify(|open| {
+            // Under the gate's lock, so that no pass opens it between the mark and the close; and
+            // first, so that no pass opens it again without seeing the mark.
+            self.may_have_dialled();
+            self.count_and_close(open);
+        });
     }
 
     /// Notes that the daemon may have dialled directly, if a caller could have got through to it.
@@ -261,10 +264,12 @@ impl Gate {
 
     /// Closes the gate, and keeps any pass under way from opening it again.
     pub fn close(&self) {
-        self.open.send_modify(|open| {
-            self.closes.fetch_add(1, Ordering::SeqCst);
-            open.close();
-        });
+        self.open.send_modify(|open| self.count_and_close(open));
+    }
+
+    fn count_and_close(&self, open: &mut Opening) {
+        self.closes.fetch_add(1, Ordering::SeqCst);
+        open.close();
     }
 }
 
@@ -594,6 +599,27 @@ mod tests {
         gate.new_daemon();
         gate.cut();
         assert!(!gate.dialled(), "the next daemon starts over");
+    }
+
+    #[test]
+    fn a_pass_that_opens_the_gate_while_it_is_cut_leaves_the_mark() {
+        for _ in 0..2_000 {
+            let gate = Gate::new();
+            gate.running.store(true, Ordering::SeqCst);
+            let epoch = gate.epoch();
+            let start = std::sync::Barrier::new(2);
+            let opened = std::thread::scope(|scope| {
+                let pass = scope.spawn(|| {
+                    start.wait();
+                    gate.open_if(epoch, Duration::from_secs(60)).is_some()
+                });
+                start.wait();
+                gate.cut();
+                pass.join().unwrap()
+            });
+            assert!(!gate.is_open());
+            assert_eq!(gate.dialled(), opened);
+        }
     }
 
     #[tokio::test]
