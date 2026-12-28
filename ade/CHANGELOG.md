@@ -4,9 +4,8 @@
 
 ### Changed
 
-- **What the agent did reads as quiet lines.** One call is one line without a card around it; several
-  are a line that opens to their list. A long list stays about ten lines high and scrolls by itself.
-  What waits for your approval keeps its card, so it stands out.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -19,6 +18,9 @@
   it, and may name a chat, a file, a worker's page or a web address to click (`link`). A failed call
   whose summary has no line of its own keeps its reason. `@iii-dev/console-ui/row-words` gives a
   worker the state of a call (declined and stopped included) and the sentence for it.
+- **What the agent did reads as quiet lines.** One call is one line without a card around it; several
+  are a line that opens to their list. A long list stays about ten lines high and scrolls by itself.
+  What waits for your approval keeps its card, so it stands out.
 - **A call the turn left without a result no longer wears a green tick.** It says "No result: the
   turn ended first". One that ended while the chat was closed or offline is known to be over and
   loads its result when opened. A refusal by a rule or the chat's policy reads as declined.
@@ -81,12 +83,6 @@
 
 ### Fixed
 
-- **Many rows at once no longer leave the chat empty for a moment.** After a reconnect, or in a tab
-  that was away, a chat that follows its end showed a frame or more without any row.
-- **"Action required" lands on its card.** Pressed right after scrolling, it could stop with the card
-  outside of the view.
-- **Older messages that load above no longer move what you read** when the first reply hands its
-  agent's name to an older one.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -96,10 +92,14 @@
   A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
   browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
   storage link is one too.
+- **Many rows at once no longer leave the chat empty for a moment.** After a reconnect, or in a tab
+  that was away, a chat that follows its end showed a frame or more without any row.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
+- **Older messages that load above no longer move what you read** when the first reply hands its
+  agent's name to an older one.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
@@ -116,6 +116,8 @@
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
+- **"Action required" lands on its card.** Pressed right after scrolling, it could stop with the card
+  outside of the view.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
