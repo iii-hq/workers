@@ -108,12 +108,10 @@ fn spellings(lower: &str) -> Option<Box<Spellings>> {
     }
     let plain = plain(lower);
     let composed: String = lower.nfc().collect();
+    // Its other accents go as well: `uebercafe` is `Übercafé`.
     let umlauts = composed.contains(['ä', 'ö', 'ü']).then(|| {
-        composed
-            .replace('ä', "ae")
-            .replace('ö', "oe")
-            .replace('ü', "ue")
-            .replace('ß', "ss")
+        let spelled = composed.replace('ä', "ae").replace('ö', "oe");
+        self::plain(&spelled.replace('ü', "ue"))
     });
     (umlauts.is_some() || plain != lower).then(|| Box::new(Spellings { plain, umlauts }))
 }
@@ -177,10 +175,16 @@ impl Word {
         }
         let own_plain = own.map_or(self.lower.as_str(), |own| &own.plain);
         let other_plain = other.map_or(word, |other| &other.plain);
-        let spelled_out = |of: Option<&Spellings>| of.and_then(|of| of.umlauts.clone());
-        strength(own_plain, other_plain)
-            .max(spelled_out(own).and_then(|own| strength(&own, other_plain)))
-            .max(spelled_out(other).and_then(|other| strength(own_plain, &other)))
+        let own_spelled = own.and_then(|own| own.umlauts.as_deref());
+        let other_spelled = other.and_then(|other| other.umlauts.as_deref());
+        let own_ways = [Some(own_plain), own_spelled].into_iter().flatten();
+        own_ways
+            .flat_map(|own| {
+                let other_ways = [Some(other_plain), other_spelled].into_iter().flatten();
+                other_ways.map(move |other| strength(own, other))
+            })
+            .max()
+            .flatten()
             .filter(|spelled| *spelled >= Strength::Prefix)
             .max(as_written)
     }
@@ -753,19 +757,39 @@ impl Query {
     /// The parts of a matched word to mark: all of it, or each place of what
     /// was asked for in a run of text without spaces.
     fn parts(&self, word: &str) -> Vec<Range<usize>> {
-        let mut found: Vec<Range<usize>> = self
-            .terms
-            .iter()
-            .map(|term| term.lower.as_str())
-            .filter(|term| term.contains(is_unspaced))
-            .flat_map(|term| word.match_indices(term))
-            .map(|(start, part)| start..start + part.len())
-            .collect();
+        // As the words are compared, with the letter that each piece is of.
+        let mut folded = String::new();
+        let mut letters: Vec<(usize, usize)> = Vec::new();
+        let mut at = 0;
+        while let Some(first) = word[at..].chars().next() {
+            let marks = word[at + first.len_utf8()..]
+                .chars()
+                .take_while(|&ch| is_combining_mark(ch));
+            let end = at + first.len_utf8() + marks.map(char::len_utf8).sum::<usize>();
+            letters.push((folded.len(), at));
+            folded.push_str(&plain(&word[at..end].to_lowercase()));
+            at = end;
+        }
+        letters.push((folded.len(), word.len()));
+        let mut found: Vec<Range<usize>> = Vec::new();
+        for term in &self.terms {
+            let term = term.spellings.as_deref().map_or(&term.lower, |ways| &ways.plain);
+            if !term.contains(is_unspaced) {
+                continue;
+            }
+            for (from, &(start, begins)) in letters.iter().enumerate() {
+                if start < folded.len() && folded[start..].starts_with(term.as_str()) {
+                    let end = start + term.len();
+                    let after = letters[from..].iter().find(|&&(start, _)| start >= end);
+                    found.push(begins..after.map_or(word.len(), |&(_, at)| at));
+                }
+            }
+        }
         if found.is_empty() {
             let whole = 0..word.len();
             return vec![whole];
         }
-        found.sort_unstable_by_key(|part| part.start);
+        found.sort_unstable_by_key(|part| (part.start, part.end));
         let mut parts: Vec<Range<usize>> = Vec::new();
         for part in found {
             match parts.last_mut() {
@@ -896,7 +920,10 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
             .collect();
         let anchor = spans
             .get(densest(&per_word, query.terms.len()))
-            .map_or(0, |&(s, _)| s);
+            .map_or(0..0, |&(s, e)| {
+                let part = query.parts(&message.text[s..e]).swap_remove(0);
+                s + part.start..s + part.end
+            });
         let (text, ranges) = snippet_of(&message.text, anchor, |word| {
             if lookup(word).iter().any(Option::is_some) {
                 query.parts(word)
@@ -1151,15 +1178,16 @@ const SNIPPET_BEFORE: usize = 40;
 /// Total characters a snippet aims for.
 const SNIPPET_LENGTH: usize = 160;
 
-/// A window of `text` opening a little before byte offset `first` (a word
-/// start), whitespace collapsed to single spaces, with what `hit` names of its
-/// words marked.
+/// A window of `text` opening a little before `match_at` (a word, or a part of a
+/// run without spaces), whitespace collapsed to single spaces, with what `hit`
+/// names of its words marked.
 fn snippet_of(
     text: &str,
-    first: usize,
+    match_at: Range<usize>,
     hit: impl Fn(&str) -> Vec<Range<usize>>,
 ) -> (String, Vec<Range16>) {
     let spans = words(text);
+    let first = match_at.start;
 
     // Walk back SNIPPET_BEFORE characters, then forward to a word start.
     let mut start = text[..first]
@@ -1172,7 +1200,8 @@ fn snippet_of(
             .iter()
             .map(|&(s, _)| s)
             .find(|&s| s >= start && s <= first)
-            .unwrap_or(first);
+            // Within a run that is longer than the window.
+            .unwrap_or(start);
     }
     let mut end = text[start..]
         .char_indices()
@@ -1189,17 +1218,17 @@ fn snippet_of(
     // The match the window opens on is always inside it, even when that
     // word alone runs past SNIPPET_LENGTH (a long path or identifier); the
     // reader truncates the row, never the reason it matched.
-    if let Some(&(_, anchor_end)) = spans.iter().find(|&&(s, _)| s == first) {
-        end = end.max(anchor_end);
-    }
+    end = end.max(match_at.end);
 
     let marked: Vec<(usize, usize)> = spans
         .iter()
-        .filter(|&&(s, e)| s >= start && e <= end)
+        .filter(|&&(s, e)| s < end && e > start)
         .flat_map(|&(s, e)| {
             let parts = hit(&text[s..e]).into_iter();
             parts.map(move |part| (s + part.start, s + part.end))
         })
+        // A run may begin before the window and end behind it.
+        .filter(|&(s, e)| s >= start && e <= end)
         .collect();
 
     let mut out = String::new();
@@ -1401,6 +1430,9 @@ mod tests {
             ("strasse", "die Straße", "Straße"),
             ("groesse", "die Größenordnung", "Größenordnung"),
             ("lodz", "nach Łódź", "Łódź"),
+            // Both at once, and each spelled out in another place.
+            ("uebercafe", "im Übercafé", "Übercafé"),
+            ("maedchenbücher", "die Mädchenbuecher", "Mädchenbuecher"),
         ] {
             let hit = found(asked, said);
             assert_eq!(
@@ -1450,6 +1482,33 @@ mod tests {
         assert_eq!(found("색을", "검색을 고쳐"), None);
         let title = match_doc(&query("结果"), "搜索结果页面", &SearchDoc::default()).unwrap();
         assert_eq!(title.title_ranges, [[2, 4]]);
+        let marked = |asked: &str, title: &str| {
+            let found = match_doc(&query(asked), title, &SearchDoc::default());
+            found.unwrap().title_ranges
+        };
+        // Where it stands, also when the title writes its marks apart.
+        let apart = "前テ\u{3099}ハ\u{3099}ック\u{3099}後";
+        assert_eq!(marked("デバッグ", apart), [[1, 8]]);
+        assert_eq!(marked("人人", "人人人"), [[0, 3]]);
+    }
+
+    // Prevents: a snippet as long as a whole text without spaces, and one that
+    // marks nothing.
+    #[test]
+    fn a_long_run_without_spaces_is_cut_around_the_match() {
+        let text = format!("{}搜索{}", "请修复".repeat(200), "结果".repeat(300));
+        let entries = transcript(&[("v1", None, "assistant", None, text.as_str())]);
+        let doc = SearchDoc::from_entries(&entries);
+        let snippet = match_doc(&query("搜索"), "Misc", &doc).unwrap();
+        let snippet = snippet.snippet.unwrap();
+        assert!(snippet.text.chars().count() <= SNIPPET_LENGTH + 2);
+        let [[from, to]] = snippet.ranges[..] else {
+            panic!("{:?}", snippet.ranges)
+        };
+        // All of them are one UTF-16 unit.
+        let shown: String = snippet.text.chars().skip(from).take(to - from).collect();
+        assert_eq!(shown, "搜索");
+        assert!(from >= SNIPPET_BEFORE - 1, "{from}");
     }
 
     #[test]
@@ -1543,7 +1602,7 @@ mod tests {
             "tail ".repeat(60)
         );
         let at = long.find("needle").unwrap();
-        let (text, ranges) = snippet_of(&long, at, whole(|w| w == "needle"));
+        let (text, ranges) = snippet_of(&long, at..at + 6, whole(|w| w == "needle"));
         assert!(text.starts_with('…'), "{text}");
         assert!(text.ends_with('…'), "{text}");
         assert!(!text.contains("  "), "{text}");
@@ -1555,7 +1614,7 @@ mod tests {
     #[test]
     fn snippets_read_as_prose_not_markdown() {
         let text = "## Where to start\n- `onboarding.yaml`: the **setup** flow\n> quoted 2 * 3";
-        let (out, ranges) = snippet_of(text, 0, whole(|w| w == "onboarding"));
+        let (out, ranges) = snippet_of(text, 0..0, whole(|w| w == "onboarding"));
         assert_eq!(
             out,
             "Where to start onboarding.yaml: the setup flow quoted 2 * 3"
@@ -1567,7 +1626,7 @@ mod tests {
     fn the_anchor_word_stays_in_the_window_however_long() {
         let text = format!("before needle{}", "x".repeat(200));
         let at = text.find("needle").unwrap();
-        let (out, ranges) = snippet_of(&text, at, whole(|w| w.starts_with("needle")));
+        let (out, ranges) = snippet_of(&text, at..text.len(), whole(|w| w.starts_with("needle")));
         assert_eq!(ranges.len(), 1, "{out}");
         assert!(slice16(&out, ranges[0]).starts_with("needle"));
     }
@@ -1584,7 +1643,7 @@ mod tests {
 
     #[test]
     fn ranges_count_utf16_units() {
-        let (text, ranges) = snippet_of("🚀 ship the rocket", 0, whole(|w| w == "rocket"));
+        let (text, ranges) = snippet_of("🚀 ship the rocket", 0..0, whole(|w| w == "rocket"));
         assert_eq!(slice16(&text, ranges[0]), "rocket");
         let ranges = mark("🚀 Rocket launch", whole(|w| w == "Rocket"));
         assert_eq!(slice16("🚀 Rocket launch", ranges[0]), "Rocket");
