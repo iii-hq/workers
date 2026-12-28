@@ -4,9 +4,11 @@
 //! What follows from its answer for a schedule is decided here and nowhere
 //! else: who asks hears [`Answer`] only.
 
+use std::sync::Once;
 use std::time::Duration;
 
 use chrono::Utc;
+use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
 use crate::bus::{Bus, Outgoing};
@@ -47,8 +49,28 @@ pub async fn now(bus: &dyn Bus, definition: &Definition, log: &Log) -> Answer {
         return Answer::Ready;
     };
     let call = Outgoing::new(CHECK_FN, asked(definition, agent, log), TIMEOUT);
-    let answer = bus.call(call).await.unwrap_or_default();
+    let answer = bus.call(call).await.unwrap_or_else(|error| {
+        unanswered(&error);
+        Value::Null
+    });
     understood(agent, &answer, Utc::now().timestamp_millis())
+}
+
+/// The run starts all the same: that nobody can say is no reason to wait.
+fn unanswered(error: &Error) {
+    // Each run would say it again.
+    static TOO_OLD: Once = Once::new();
+    if matches!(error, Error::Remote { code, .. } if code == "function_not_found") {
+        TOO_OLD.call_once(|| {
+            tracing::warn!(
+                function_id = CHECK_FN,
+                "the harness worker does not have it, so runs start also when their model is at \
+                 its usage limit: update the harness worker"
+            );
+        });
+    } else {
+        tracing::warn!(function_id = CHECK_FN, %error, "nobody says whether a limit holds");
+    }
 }
 
 /// What the next run would go to and run on, as far as the schedule says.
