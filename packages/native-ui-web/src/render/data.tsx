@@ -7,12 +7,14 @@
  * with a fading gradient, and a Stat's series as its backdrop (`chart: backdrop`).
  */
 
+import { type PartState, stateOf } from '@iii-dev/native-ui/parts'
 import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -20,10 +22,13 @@ import {
   useRef,
   useState,
 } from 'react'
+import type { Json } from '../host/catalog'
+import { HOST_CATALOG } from '../host/host'
 import {
   common,
   hueColor,
   Icon,
+  ItemContext,
   type Props,
   seriesHue,
   subscribed,
@@ -50,7 +55,6 @@ import {
   gaugeLevel,
   gaugeThresholds,
   limit,
-  linePath,
   meterParts,
   meterValues,
   nearest,
@@ -62,9 +66,11 @@ import {
   type Step,
   type StepState,
   sparkRange,
+  splitPath,
   stepItems,
   stepStateName,
   thresholds,
+  valueAt,
   WAVE_BAR,
   WAVE_GAP,
   waveBars,
@@ -72,7 +78,9 @@ import {
   wavePeaks,
   xAt,
 } from './data-math'
+import { useTextWidth } from './measure'
 import type { NodeComponent, NodeProps } from './node'
+import { Diamond, Disc, hueOf, Lines, stateFill, toneOf } from './parts'
 
 // ── Shared plumbing ──────────────────────────────────────────────────────────
 
@@ -226,6 +234,11 @@ function SeriesShapes({
   gradient,
   smooth,
   fillTo,
+  ahead,
+  toned,
+  highlight = 0,
+  toneAt,
+  zeros,
 }: {
   data: ChartData
   kind: string
@@ -236,6 +249,16 @@ function SeriesShapes({
   gradient: string
   smooth: boolean
   fillTo?: number
+  /** Lines and areas: how many of the points have been; the ones from there on are the way ahead, in dashes. */
+  ahead?: number
+  /** The series drawn in a tone, to compare the others with: no fill, a thinner way ahead. */
+  toned?: boolean[]
+  /** Bars: those before it are at 45 %. */
+  highlight?: number
+  /** Bars: the colour of a point that has a tone. */
+  toneAt?: (series: number, i: number) => string | null
+  /** Bars: a point of 0 has a tick, and a small one isn't smaller than it. */
+  zeros?: boolean
 }): ReactNode {
   if (empty(data)) return null
   const n = data.points
@@ -253,12 +276,24 @@ function SeriesShapes({
         {values.map((v, i) => {
           if (v === null) return null
           const left = plot.left + (i + 0.5) * slot - slot * 0.35 + s * w
-          const top = Math.min(y(v), base)
-          const bottom = Math.max(y(v), base)
+          const tick = zeros && v === 0
+          const least = !zeros ? 0 : tick ? 2 : 3
+          const up = v >= 0
+          const top = up ? Math.min(y(v), base - least) : base
+          const bottom = up ? base : Math.max(y(v), base + least)
           if (bottom - top < 0.5) return null
           return (
-            // biome-ignore lint/suspicious/noArrayIndexKey: a bar is its point's index
-            <path key={i} className="nui-chart-bar" data-index={i} d={barPath(left, top, wide, bottom - top)} />
+            <path
+              // biome-ignore lint/suspicious/noArrayIndexKey: a bar is its point's index
+              key={i}
+              className="nui-chart-bar"
+              data-index={i}
+              style={{
+                fill: tick ? 'var(--nui-faint)' : (toneAt?.(s, i) ?? undefined),
+                opacity: i < highlight ? 0.45 : undefined,
+              }}
+              d={barPath(left, top, wide, bottom - top)}
+            />
           )
         })}
       </g>
@@ -282,7 +317,10 @@ function SeriesShapes({
         X.push(plot.left + xAt(k, n, plot.width, false))
         Y.push(y(values[k] as number))
       }
-      return { key: `${s}-${from}`, X, Y, line: linePath(X, Y, smooth) }
+      // One curve through both, cut at the last point that was.
+      const been = ahead === undefined ? X.length : Math.min(X.length, Math.max(0, ahead - from))
+      const { line, rest } = splitPath(X, Y, smooth, been)
+      return { key: `${s}-${from}`, X: X.slice(0, been), Y: Y.slice(0, been), line, rest }
     }),
   }))
   return (
@@ -308,7 +346,7 @@ function SeriesShapes({
           <g className="nui-chart-fills">
             {shapes.map((sh) =>
               sh.runs.map((r) =>
-                r.X.length < 2 ? null : (
+                r.X.length < 2 || toned?.[sh.s] ? null : (
                   <path
                     key={r.key}
                     className="nui-chart-fill"
@@ -325,7 +363,17 @@ function SeriesShapes({
       {shapes.map((sh) => (
         <g key={sh.id} className="nui-chart-series" data-series={sh.s}>
           {sh.runs.map((r) =>
-            r.X.length < 2 ? (
+            r.rest ? (
+              <g key={r.key}>
+                {r.line ? <path className="nui-chart-line" d={r.line} style={{ stroke: sh.color }} /> : null}
+                <path
+                  className="nui-chart-line nui-chart-ahead"
+                  data-toned={toned?.[sh.s] || undefined}
+                  d={r.rest}
+                  style={{ stroke: sh.color }}
+                />
+              </g>
+            ) : r.X.length === 0 ? null : r.X.length < 2 ? (
               <circle
                 key={r.key}
                 className="nui-chart-point"
@@ -634,23 +682,99 @@ function StatPlot({
 
 // ── Chart ────────────────────────────────────────────────────────────────────
 
+interface DayMark {
+  x: number
+  series: number
+  kind: string
+  tone: string | null
+  label: string | null
+}
+/** `marks` of catalogue 8: the days on a line, each at an index that may lie between two points. */
+function dayMarks(raw: Json, max: number): DayMark[] {
+  if (!Array.isArray(raw)) return []
+  return raw.slice(0, max).flatMap((e) => {
+    if (!e || typeof e !== 'object' || Array.isArray(e) || typeof e.x !== 'number') return []
+    if (e.kind !== 'due' && e.kind !== 'lands') return []
+    const series = typeof e.series === 'number' && Number.isInteger(e.series) ? e.series : 0
+    const label = typeof e.label === 'string' && e.label ? e.label : null
+    return [{ x: e.x, series, kind: e.kind, tone: typeof e.tone === 'string' ? e.tone : null, label }]
+  })
+}
+
+interface Words {
+  key: string
+  text: string
+  left: number
+  top: number
+  width: number
+  color?: string
+}
+/** How tall the words over a line are, and how far over the mark or the line they stand. */
+const WORDS = 16
+const OVER = 6
+
 function Chart({ p, parent }: NodeProps): ReactNode {
   const fire = useFire()
+  const host = useHost()
+  const measure = useTextWidth()
   const raw = p.raw('series')
   const maxSeries = limit('maxChartSeries', 8)
   const maxPoints = limit('maxChartPoints', 512)
-  const data = useMemo(() => chartData(raw, maxSeries, maxPoints), [raw, maxSeries, maxPoints])
-  useCut(data.cutSeries, 'Chart', 'series', 'maxChartSeries', maxSeries)
-  useCut(data.cutPoints, 'Chart', 'points', 'maxChartPoints', maxPoints)
+  const been = useMemo(() => chartData(raw, maxSeries, maxPoints), [raw, maxSeries, maxPoints])
+  useCut(been.cutSeries, 'Chart', 'series', 'maxChartSeries', maxSeries)
+  useCut(been.cutPoints, 'Chart', 'points', 'maxChartPoints', maxPoints)
   const kind = p.en('kind') ?? 'line'
   const bars = kind === 'bar'
+  // Before catalogue 8 a line had no way ahead, and no tone.
+  const newer = !bars && (host.getState().ready?.catalog ?? HOST_CATALOG) >= 8
+  const rawAhead = p.raw('ahead')
+  const ahead = useMemo(() => {
+    const to = newer && rawAhead !== null ? chartData(rawAhead, maxSeries, maxPoints) : null
+    return to && !empty(to) && !empty(been) ? to : null
+  }, [newer, rawAhead, maxSeries, maxPoints, been])
+  const n = been.points
+  // The points that were and those to come, on one scale and evenly across the plot.
+  const data = useMemo(
+    (): ChartData =>
+      ahead
+        ? {
+            ...been,
+            points: n + ahead.points,
+            series: been.series.map((values, s) => [
+              ...values,
+              ...(ahead.series[s] ?? Array<null>(ahead.points).fill(null)),
+            ]),
+          }
+        : been,
+    [been, ahead, n],
+  )
+  const cone = ahead ? coneOf(p.raw('cone'), ahead.points, been.series.length) : null
   const smooth = p.en('curve') !== 'straight'
   const hues = p.strs('hues')
-  const colors = data.series.map((_, s) => seriesHue(hues, s))
+  const rawTones = newer ? p.raw('tones') : null
+  const toneOfLine = (s: number) => (Array.isArray(rawTones) ? toneOf(rawTones[s]) : null)
+  const toned = data.series.map((_, s) => toneOfLine(s) !== null)
+  const colors = data.series.map((_, s) => toneOfLine(s) ?? seriesHue(hues, s))
+  // Of bars: one per point, or per series one for all of its bars or one per point. They stay with their points.
+  const barTones = bars ? p.raw('tones') : null
+  const multi = Array.isArray(raw) && Array.isArray(raw[0])
+  const barTone = (s: number, i: number): string | null => {
+    if (!Array.isArray(barTones)) return null
+    const own = multi ? barTones[s] : barTones
+    if (!Array.isArray(own)) return toneOf(own)
+    const sent = multi ? (raw as Json[][])[s] : (raw as Json[])
+    return toneOf(own[i + Math.max(0, (sent?.length ?? 0) - n)])
+  }
   const labels = p.strs('labels')
   // The labels follow the points kept: the last ones when the series were cut.
-  const shownLabels = labels && data.cutPoints && labels.length > data.points ? labels.slice(-data.points) : labels
-  const [lo, hi] = chartRange(data, bars, p.num('min'), p.num('max'))
+  const total = data.points
+  const shownLabels = labels && been.cutPoints && labels.length > total ? labels.slice(-total) : labels
+  const [lo, hi] = chartRange(
+    cone ? { ...data, series: [...data.series, cone.low, cone.high] } : data,
+    bars,
+    p.num('min'),
+    p.num('max'),
+  )
   const rawMarks = p.raw('thresholds')
   const marks = useMemo(() => thresholds(rawMarks), [rawMarks])
   const axes = p.bool('axes')
@@ -658,7 +782,7 @@ function Chart({ p, parent }: NodeProps): ReactNode {
   const legend = p.strs('legend')
   const select = subscribed(p, 'select')
   const gradient = useSvgId('chart')
-  const sized = p.num('height') !== null
+  const sized = p.num('height') !== null || ((p.num('weight') ?? 0) > 0 && parent === 'column')
   const [ref, box] = useBox({ w: 320, h: 120 })
   const w = box.w
   const h = sized ? box.h : 120
@@ -668,29 +792,91 @@ function Chart({ p, parent }: NodeProps): ReactNode {
   const u = unit ? ` ${unit}` : ''
   const hiText = `${fmt(hi)}${u}`
   const loText = `${fmt(lo)}${u}`
-  const hasX = axes && !!shownLabels?.length
+  const rawTicks = p.raw('ticks')
+  const ticks = Array.isArray(rawTicks) ? rawTicks : null
+  const hasX = axes && (ticks ? ticks.length > 0 : !!shownLabels?.length)
+  const hasY = axes && p.bool('yLabels')
   if (axes) {
-    const yw = Math.max(microWidth(hiText), microWidth(loText)) + 6
+    const yw = hasY ? Math.max(microWidth(hiText), microWidth(loText)) + 6 : 0
     const xh = hasX ? 18 : 0
-    const top = 4 + 7
+    const top = 4 + (hasY ? 7 : 0)
     plot = { left: yw, top, width: Math.max(1, w - yw), height: Math.max(1, h - xh - 7 - top) }
   }
-  const y = (v: number) => plot.top + plot.height - ((v - lo) / (hi - lo)) * plot.height
+  const highlight = bars ? (p.num('highlight') ?? 0) : 0
+  // A bar's value over it: all of them, or none when one is wider than its slot.
+  const slot = plot.width / Math.max(1, total)
+  const values =
+    bars &&
+    p.bool('values') &&
+    data.series.length === 1 &&
+    data.series[0].every((v) => v === null || measure(fmt(v), 'small') <= slot - 2)
+  const days = bars ? [] : dayMarks(p.raw('marks'), limit('maxChartMarks', 16))
+  const ends = bars ? null : p.raw('endLabels')
+  const xOf = (i: number) => plot.left + xAt(i, total, plot.width, bars)
+  const yOf = (v: number, at: Plot = plot) => at.top + at.height - ((clamp(v, lo, hi) - lo) / (hi - lo)) * at.height
+  const y = (v: number) => yOf(v)
+
+  const wordsOver = (at: Plot): { words: Words[]; points: (DayMark & { cx: number; cy: number })[] } => {
+    const points = days.flatMap((m) => {
+      const values = data.series[m.series]
+      const v = values ? valueAt(values, m.x) : null
+      return v === null ? [] : [{ ...m, cx: xOf(m.x), cy: yOf(v, at) }]
+    })
+    const words: Words[] = []
+    const put = (it: Words) => {
+      const touches = words.some(
+        (o) =>
+          it.left < o.left + o.width + 2 && o.left < it.left + it.width + 2 && Math.abs(it.top - o.top) < WORDS - 1,
+      )
+      if (!touches) words.push(it)
+    }
+    points.forEach((m, k) => {
+      if (!m.label) return
+      const width = measure(m.label, 'smallStrong') + 1
+      const left = Math.min(at.left + at.width - width, Math.max(at.left, m.cx - width / 2))
+      const color = m.kind === 'lands' ? toneColor(m.tone) : 'var(--nui-text)'
+      put({ key: `mark ${k}`, text: m.label, left, top: m.cy - 5 - OVER - WORDS, width, color })
+    })
+    if (Array.isArray(ends))
+      been.series.forEach((values, s) => {
+        const text = ends[s]
+        if (typeof text !== 'string' || !text) return
+        const width = measure(text, 'smallStrong') + 1
+        const right = xOf(n - 1) - 10
+        // Over the highest its line goes above the words.
+        const above = values.flatMap((v, i) => (v !== null && xOf(i) >= right - width - slot ? [yOf(v, at)] : []))
+        if (above.length)
+          put({ key: `end ${s}`, text, left: right - width, top: Math.min(...above) - OVER - WORDS, width })
+      })
+    return { words, points }
+  }
+  // Room over the highest point for what is written there.
+  const lift = (at: Plot): number =>
+    Math.max(0, ...wordsOver(at).words.map((o) => -o.top), ...wordsOver(at).points.map((m) => 7 - m.cy))
+  for (let i = 0; i < 3; i++) {
+    const more = lift(plot)
+    if (more < 0.5) break
+    plot = { ...plot, top: plot.top + more, height: Math.max(1, plot.height - more) }
+  }
+  if (values) {
+    const top = Math.max(plot.top, WORDS + 4)
+    plot = { ...plot, height: Math.max(1, plot.height - top + plot.top), top }
+  }
+  const { words, points } = wordsOver(plot)
 
   const scrub = useScrub(
     !empty(data),
-    (x) => nearest(x - plot.left, data.points, plot.width, bars),
+    (x) => nearest(x - plot.left, total, plot.width, bars),
     select ? (i) => fire(p.node, 'select', [i]) : null,
   )
-  const index = scrub.index !== null && scrub.index < data.points ? scrub.index : null
+  const index = scrub.index !== null && scrub.index < total ? scrub.index : null
   const onKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
-    const n = data.points
-    if (!n) return
+    if (!total) return
     let next: number | null = null
-    if (e.key === 'ArrowRight') next = index === null ? 0 : Math.min(n - 1, index + 1)
-    else if (e.key === 'ArrowLeft') next = index === null ? n - 1 : Math.max(0, index - 1)
+    if (e.key === 'ArrowRight') next = index === null ? 0 : Math.min(total - 1, index + 1)
+    else if (e.key === 'ArrowLeft') next = index === null ? total - 1 : Math.max(0, index - 1)
     else if (e.key === 'Home') next = 0
-    else if (e.key === 'End') next = n - 1
+    else if (e.key === 'End') next = total - 1
     else if ((e.key === 'Enter' || e.key === ' ') && index !== null) {
       e.preventDefault()
       fire(p.node, 'select', [index])
@@ -704,6 +890,11 @@ function Chart({ p, parent }: NodeProps): ReactNode {
       scrub.set(next)
     }
   }
+  const said = [
+    describe(been, unit),
+    ...(Array.isArray(ends) ? ends : []),
+    ...points.map((m) => [m.kind === 'due' ? 'due' : 'lands', m.label].filter(Boolean).join(' ')),
+  ].filter((t) => typeof t === 'string' && t)
 
   return (
     <div {...common(p, parent, 'nui-chart')}>
@@ -712,7 +903,7 @@ function Chart({ p, parent }: NodeProps): ReactNode {
         className="nui-chart-plot"
         style={sized ? { flex: '1 1 auto', minHeight: 0 } : { height: 120 }}
         role="img"
-        aria-label={describe(data, unit)}
+        aria-label={said.join(', ')}
         data-kind={kind}
         data-select={select || undefined}
         tabIndex={select && !empty(data) ? 0 : undefined}
@@ -723,28 +914,36 @@ function Chart({ p, parent }: NodeProps): ReactNode {
         <svg width={w} height={h} aria-hidden="true" focusable="false">
           {axes ? (
             <g className="nui-chart-axes">
-              <line
-                className="nui-chart-hairline"
-                x1={plot.left}
-                x2={plot.left + plot.width}
-                y1={plot.top}
-                y2={plot.top}
-              />
-              <line
-                className="nui-chart-hairline"
-                x1={plot.left}
-                x2={plot.left + plot.width}
-                y1={plot.top + plot.height}
-                y2={plot.top + plot.height}
-              />
-              <text className="nui-chart-text nui-chart-y" x={0} y={plot.top} dominantBaseline="middle">
-                {hiText}
-              </text>
-              <text className="nui-chart-text nui-chart-y" x={0} y={plot.top + plot.height} dominantBaseline="middle">
-                {loText}
-              </text>
+              {hasY ? (
+                <>
+                  {[plot.top, plot.top + plot.height].map((at) => (
+                    <line
+                      key={at}
+                      className="nui-chart-hairline"
+                      x1={plot.left}
+                      x2={plot.left + plot.width}
+                      y1={at}
+                      y2={at}
+                    />
+                  ))}
+                  <text className="nui-chart-text nui-chart-y" x={0} y={plot.top} dominantBaseline="middle">
+                    {hiText}
+                  </text>
+                  <text
+                    className="nui-chart-text nui-chart-y"
+                    x={0}
+                    y={plot.top + plot.height}
+                    dominantBaseline="middle"
+                  >
+                    {loText}
+                  </text>
+                </>
+              ) : null}
               {hasX
-                ? placeXLabels(shownLabels, data.points, plot.left, plot.width, w, bars, MICRO_CHAR).map((l) => (
+                ? (ticks
+                    ? placeTicks(ticks, total, xOf, plot)
+                    : placeXLabels(shownLabels, total, plot.left, plot.width, w, bars, MICRO_CHAR)
+                  ).map((l) => (
                     <text
                       key={l.index}
                       className="nui-chart-text nui-chart-x"
@@ -758,6 +957,13 @@ function Chart({ p, parent }: NodeProps): ReactNode {
                 : null}
             </g>
           ) : null}
+          {cone ? (
+            <path
+              className="nui-chart-cone"
+              d={conePath(cone, been.series[cone.series][n - 1], n, xOf, y)}
+              style={{ fill: colors[cone.series] }}
+            />
+          ) : null}
           <SeriesShapes
             data={data}
             kind={kind}
@@ -767,7 +973,15 @@ function Chart({ p, parent }: NodeProps): ReactNode {
             plot={plot}
             gradient={gradient}
             smooth={smooth}
+            ahead={ahead ? n : undefined}
+            toned={toned}
+            highlight={highlight}
+            toneAt={barTone}
+            zeros={p.bool('zeros')}
           />
+          {ahead ? (
+            <line className="nui-chart-now" x1={xOf(n - 1)} x2={xOf(n - 1)} y1={plot.top} y2={plot.top + plot.height} />
+          ) : null}
           {marks.map((t, k) => {
             if (t.value < lo || t.value > hi) return null
             const ty = y(t.value)
@@ -794,11 +1008,42 @@ function Chart({ p, parent }: NodeProps): ReactNode {
             <ReadoutMarks data={data} index={index} kind={kind} lo={lo} hi={hi} colors={colors} plot={plot} />
           ) : null}
         </svg>
+        {points.map((m, k) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: marks are positional
+          <span key={k} className="nui-chart-day" data-kind={m.kind} style={{ left: m.cx, top: m.cy }}>
+            {m.kind === 'due' ? <Diamond /> : <Disc color={toneColor(m.tone)} />}
+          </span>
+        ))}
+        {words.map((o) => (
+          <span
+            key={o.key}
+            className="nui-t-smallStrong nui-chart-words"
+            style={{ left: o.left, top: o.top, color: o.color }}
+            aria-hidden="true"
+          >
+            {o.text}
+          </span>
+        ))}
+        {values
+          ? data.series[0].map((v, i) =>
+              v === null ? null : (
+                <span
+                  // biome-ignore lint/suspicious/noArrayIndexKey: a bar is its point's index
+                  key={i}
+                  className="nui-t-small nui-chart-value"
+                  style={{ left: xOf(i), top: y(Math.max(v, 0)) - 4 - WORDS }}
+                  aria-hidden="true"
+                >
+                  {fmt(v)}
+                </span>
+              ),
+            )
+          : null}
         {index !== null ? (
           <Bubble
             data={data}
             index={index}
-            x={plot.left + xAt(index, data.points, plot.width, bars)}
+            x={xOf(index)}
             top={plot.top}
             width={w}
             title={shownLabels?.[index] ?? null}
@@ -813,7 +1058,7 @@ function Chart({ p, parent }: NodeProps): ReactNode {
           {legend.map((name, s) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: legend entries are positional
             <span key={s} className="nui-data-legend-item nui-t-small">
-              <span className="nui-dot8" style={{ background: seriesHue(hues, s) }} />
+              <span className="nui-dot8" style={{ background: colors[s] ?? seriesHue(hues, s) }} />
               <span>{name}</span>
             </span>
           ))}
@@ -821,6 +1066,42 @@ function Chart({ p, parent }: NodeProps): ReactNode {
       ) : null}
     </div>
   )
+}
+
+interface Cone {
+  series: number
+  low: number[]
+  high: number[]
+}
+/** How sure the way ahead is: null when it isn't as long as the way ahead, or holds something that is no number. */
+function coneOf(raw: Json, points: number, series: number): Cone | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const whole = (v: Json): v is number[] =>
+    Array.isArray(v) && v.length === points && v.every((x) => typeof x === 'number' && Number.isFinite(x))
+  const at = raw.series ?? 0
+  if (typeof at !== 'number' || !Number.isInteger(at) || at < 0 || at >= series) return null
+  return whole(raw.low) && whole(raw.high) ? { series: at, low: raw.low, high: raw.high } : null
+}
+function conePath(cone: Cone, from: number | null, n: number, x: (i: number) => number, y: (v: number) => number) {
+  const at = (v: number, i: number) => `${x(n + i).toFixed(2)} ${y(v).toFixed(2)}`
+  const start = from === null || from === undefined ? '' : `${x(n - 1).toFixed(2)} ${y(from).toFixed(2)}L`
+  return `M${start}${cone.high.map(at).join('L')}L${cone.low.map(at).reverse().join('L')}Z`
+}
+
+/** The words `ticks` puts under the plot: each under its point, inside the plot, 8 px from the one before. */
+function placeTicks(raw: Json[], points: number, x: (i: number) => number, plot: Plot) {
+  const out: { index: number; text: string; left: number }[] = []
+  let end = Number.NEGATIVE_INFINITY
+  raw.forEach((e, index) => {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) return
+    if (typeof e.x !== 'number' || typeof e.label !== 'string' || e.x < 0 || e.x > points - 1) return
+    const width = microWidth(e.label)
+    const left = Math.min(plot.left + plot.width - width, Math.max(plot.left, x(e.x) - width / 2))
+    if (left < end + 8) return
+    end = left + width
+    out.push({ index, text: e.label, left })
+  })
+  return out
 }
 
 // ── Gauge ────────────────────────────────────────────────────────────────────
@@ -900,6 +1181,13 @@ function Gauge({ p, parent }: NodeProps): ReactNode {
 
 // ── Meter ────────────────────────────────────────────────────────────────────
 
+const STATE_WORDS: Record<PartState, string> = {
+  done: 'done',
+  review: 'in review',
+  doing: 'in progress',
+  todo: 'to do',
+}
+
 function Meter({ p, parent }: NodeProps): ReactNode {
   const raw = p.raw('values')
   const maxSegments = limit('maxMeterSegments', 16)
@@ -910,9 +1198,28 @@ function Meter({ p, parent }: NodeProps): ReactNode {
   const hues = p.strs('hues')
   const labels = p.strs('labels')
   const thickness = Math.max(1, p.num('thickness') ?? 8)
+  const tones = p.strs('tones')
+  const states = p.raw('states')
+  const colorOf = (i: number) => toneOf(tones?.[i]) ?? (hues?.[i] === 'none' ? hueOf('none') : seriesHue(hues, i))
+  /** Of catalogue 8: null is a segment as before, solid. */
+  const stateAt = (i: number): PartState | null => {
+    const name = Array.isArray(states) ? states[i] : null
+    return typeof name === 'string' && name ? stateOf(name) : null
+  }
+  const paint = (i: number) => {
+    const state = stateAt(i)
+    return state ? stateFill(state, colorOf(i)) : colorOf(i)
+  }
+  const fire = useFire()
+  const inRow = useContext(ItemContext) !== null
+  const live = subscribed(p, 'select') && !inRow
+  const picked = p.num('selected')
+  const quiet = (i: number) => (picked !== null && values[picked] !== undefined && picked !== i ? 0.35 : undefined)
   const shownTotal = total !== null && total > 0 ? total : values.reduce((a, b) => a + b, 0)
   const description = [
-    ...values.map((v, i) => [labels?.[i], fmt(v)].filter(Boolean).join(' ')),
+    ...values.map((v, i) =>
+      [labels?.[i], stateAt(i) && STATE_WORDS[stateAt(i) as PartState], fmt(v)].filter(Boolean).join(' '),
+    ),
     `total ${fmt(shownTotal)}`,
   ].join(', ')
   // The segments in turn, 2 px of the background between them, then what is left as the track. Their corners are 2 px, or a
@@ -931,22 +1238,49 @@ function Meter({ p, parent }: NodeProps): ReactNode {
         key={segment}
         className="nui-meter-piece"
         data-segment={segment}
-        style={{ ...place, background: seriesHue(hues, segment) }}
-      />
+        data-state={stateAt(segment) ?? undefined}
+        style={{ ...place, background: paint(segment), opacity: quiet(segment) }}
+      >
+        {stateAt(segment) === 'doing' ? <Lines color={colorOf(segment)} /> : null}
+      </span>
     )
   })
+  // A tap goes to the nearest segment, never to the empty track.
+  const onClick = (e: ReactMouseEvent<HTMLElement>) => {
+    const bar = e.currentTarget.getBoundingClientRect()
+    const x = e.clientX - bar.left
+    const all = meterParts(values, total, box.w).filter((part) => part.segment !== null)
+    const far = (part: { from: number; width: number }) => Math.max(part.from - x, 0, x - part.from - part.width)
+    const hit = all.reduce<(typeof all)[number] | null>((a, b) => (a && far(a) <= far(b) ? a : b), null)
+    if (!hit) return
+    e.stopPropagation()
+    fire(p.node, 'select', [hit.segment as number])
+  }
   const attrs = common(p, parent, 'nui-meter')
   return (
     <div {...attrs} role="img" aria-label={attrs['aria-label'] ?? description}>
-      <div ref={barRef} className="nui-meter-bar" style={{ height: thickness }}>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: its legend's entries are the buttons */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: its legend's entries are the buttons */}
+      <div ref={barRef} className="nui-meter-bar" style={{ height: thickness }} onClick={live ? onClick : undefined}>
         {pieces}
       </div>
       {p.bool('legend') && values.length ? (
         <div className="nui-data-legend nui-meter-legend">
           {values.map((v, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional
-            <span key={i} className="nui-data-legend-item nui-t-small">
-              <span className="nui-dot8" style={{ background: seriesHue(hues, i) }} />
+            <span
+              // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional
+              key={i}
+              className="nui-data-legend-item nui-t-small"
+              style={{ opacity: quiet(i) }}
+              {...stepTap(live, i, (k) => fire(p.node, 'select', [k]))}
+            >
+              <span
+                className="nui-dot8"
+                style={{
+                  background: paint(i),
+                  boxShadow: stateAt(i) === 'doing' ? `inset 0 0 0 1.5px ${colorOf(i)}` : undefined,
+                }}
+              />
               {labels?.[i] ? <span>{labels[i]}</span> : null}
               <span className="nui-data-legend-value nui-tnum">{fmt(v)}</span>
             </span>
@@ -1053,8 +1387,8 @@ function StepMarker({ state }: { state: StepState }): ReactNode {
 }
 
 /** A step's tap: a button when `select` is subscribed. */
-function stepTap(select: boolean, index: number, tap: (i: number) => void) {
-  if (!select) return { role: 'listitem' }
+function stepTap(select: boolean, index: number, tap: (i: number) => void, role?: string) {
+  if (!select) return { role }
   return {
     role: 'button',
     tabIndex: 0,
@@ -1088,8 +1422,14 @@ function Steps({ p, parent }: NodeProps): ReactNode {
           const last = i === steps.length - 1
           const active = step.state === 'active'
           return (
-            // biome-ignore lint/suspicious/noArrayIndexKey: steps are positional
-            <div key={i} className="nui-step" data-index={i} data-state={step.state} {...stepTap(select, i, tap)}>
+            <div
+              // biome-ignore lint/suspicious/noArrayIndexKey: steps are positional
+              key={i}
+              className="nui-step"
+              data-index={i}
+              data-state={step.state}
+              {...stepTap(select, i, tap, 'listitem')}
+            >
               <div className="nui-step-rail">
                 <StepMarker state={step.state} />
                 {last ? null : <span className="nui-step-link" data-done={doneLink(steps, i) || undefined} />}
@@ -1154,8 +1494,14 @@ function HorizontalSteps({
         const after =
           i === steps.length - 1 ? 'transparent' : doneLink(steps, i) ? 'var(--nui-success)' : 'var(--nui-hairline)'
         return (
-          // biome-ignore lint/suspicious/noArrayIndexKey: steps are positional
-          <div key={i} className="nui-hstep" data-index={i} data-state={step.state} {...stepTap(select, i, tap)}>
+          <div
+            // biome-ignore lint/suspicious/noArrayIndexKey: steps are positional
+            key={i}
+            className="nui-hstep"
+            data-index={i}
+            data-state={step.state}
+            {...stepTap(select, i, tap, 'listitem')}
+          >
             <div className="nui-hstep-track">
               <span className="nui-hstep-line" data-side="before" style={{ background: before }} />
               <StepMarker state={step.state} />
