@@ -157,6 +157,11 @@
 
 ### Fixed
 
+- **A German dictation is cleaned up.** The comparison with what was said knew
+  Portuguese, English and Spanish words, so most good German replies were refused
+  ("ähm schick das an Anna nein an Paul" stayed as it was), and some bad ones got
+  through: "fünfzig" for "fünfzehn", "einen" for "keinen". It now knows German
+  fillers, corrections, denials, numbers, times and days.
 - **A card in a talk that Claude Code has is said to wait, and what comes after the tap
   is spoken.** Its turn ends as the card opens, so the voice said "That ended without an
   answer" over a card that still waited, and nothing of the turn after it. The same when

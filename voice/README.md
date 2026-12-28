@@ -1261,8 +1261,21 @@ holes. What it is known to let through:
   a correction, all of which may have been taken back.
 
 "As I said it" is there for these. The words it
-reasons with are Portuguese, English and Spanish; in other languages a good
-reply is refused more often. A reply cut by the model's limit is refused whole.
+reasons with are Portuguese, English, Spanish and German; in other languages a
+good reply is refused more often. A reply cut by the model's limit is refused
+whole.
+
+**German** is read first, so that "einundzwanzig" is 21 and "halb zehn" is 9:30.
+It is held more strictly: besides fillers ("ähm", "also", "irgendwie"), articles
+and what you took back no word may go without a reason, not one in eight, and one
+that turns a sentence must stay as well: "an" and "aus", "vor" and "nach", "für"
+and "von", "nur", "mindestens", "täglich", and who it is of, "mich" and "dich".
+The verb and who does it may change places, and so may the only day or time,
+within its part of the sentence. "Nein", "Moment", "warte" or "ich meine" take
+back what the words after them replace ("um drei, Moment, um vier"). A dictation
+counts as German by its small words, its days and its numbers. A very short one
+may not, and a few of its words in a text of another language may have that one
+compared as German.
 
 ## What the traces keep
 
