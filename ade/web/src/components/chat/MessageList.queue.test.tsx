@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Message } from '@/types/chat'
 import { MessageList } from './MessageList'
 
@@ -19,6 +19,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -37,8 +38,9 @@ const queue = () => host.querySelector('#queue')
 
 it('comes after the last message and the waiting indicator', async () => {
   await show([{ id: 'm1', role: 'user', content: 'Go', createdAt: 1 }], true)
-  expect(queue()?.nextElementSibling).toBeNull()
-  expect(queue()?.previousElementSibling?.className).toContain('waiting')
+  const place = queue()?.parentElement
+  expect(place?.nextElementSibling).toBeNull()
+  expect(place?.previousElementSibling?.className).toContain('waiting')
 })
 
 it('stays when no transcript could be read', async () => {
@@ -46,80 +48,19 @@ it('stays when no transcript could be read', async () => {
   expect(queue()?.textContent).toBe('waits')
 })
 
-describe('while a reply streams', () => {
-  let height = 1000
-  let resized: (() => void)[] = []
-  const list = () => host.querySelector<HTMLElement>('[data-message-list]')
-  const end = () => height - 400
-  /** The reply gets one line longer. */
-  const grow = () =>
-    act(async () => {
-      height += 28
-      for (const tell of resized) tell()
-    })
-  const pass = (ms: number) =>
-    act(async () => {
-      await vi.advanceTimersByTimeAsync(ms)
-    })
-  const pointer = (type: 'pointerover' | 'pointerout') =>
-    act(async () => {
-      queue()?.dispatchEvent(new Event(type, { bubbles: true }))
-    })
-
-  beforeEach(async () => {
-    vi.useFakeTimers()
-    height = 1000
-    resized = []
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        constructor(tell: () => void) {
-          resized.push(tell)
-        }
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    )
-    let top = 0
-    for (const [name, get] of [
-      ['scrollHeight', () => height],
-      ['clientHeight', () => 400],
-    ] as const) {
-      vi.spyOn(HTMLElement.prototype, name, 'get').mockImplementation(get)
-    }
-    Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
-      configurable: true,
-      get: () => top,
-      set: (next: number) => {
-        top = next
-      },
-    })
-    await show([{ id: 'm1', role: 'user', content: 'Go', createdAt: 1 }], true)
-    // The veil over a chat that opens lifts once its layout is quiet.
-    await pass(5_000)
-    await grow()
-    await pass(2_000)
-    expect(list()?.scrollTop).toBe(end())
+it('stands at the edge while the chat follows its end, else in its place', async () => {
+  // More than fits, or there is nowhere to scroll.
+  vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(2000)
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400)
+  await show([{ id: 'm1', role: 'user', content: 'Go', createdAt: 1 }], true)
+  const stuck = () =>
+    host.querySelector('[data-queue]')?.classList.contains('sticky')
+  expect(stuck()).toBe(true)
+  // The reader scrolls up.
+  await act(async () => {
+    host
+      .querySelector('[data-message-list]')
+      ?.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true }))
   })
-  afterEach(() => {
-    vi.useRealTimers()
-    vi.restoreAllMocks()
-    Reflect.deleteProperty(HTMLElement.prototype, 'scrollTop')
-  })
-
-  it('glides, but holds the queue still under the pointer', async () => {
-    await grow()
-    expect(list()?.scrollTop).toBeLessThan(end())
-    await pass(2_000)
-    expect(list()?.scrollTop).toBe(end())
-
-    await pointer('pointerover')
-    await grow()
-    expect(list()?.scrollTop).toBe(end())
-
-    await pointer('pointerout')
-    await grow()
-    expect(list()?.scrollTop).toBeLessThan(end())
-  })
+  expect(stuck()).toBe(false)
 })
