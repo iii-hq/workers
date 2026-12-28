@@ -633,15 +633,11 @@ async fn persist(
         .update(|board, config| {
             let at = board::next_at(board, chrono::Utc::now().timestamp_millis());
             let added = run(board, &at)?;
+            let context = board::BoardContext::from(config);
             let deliveries: Vec<_> = added
                 .iter()
                 .map(|result| {
-                    let view = board::ticket_view(
-                        board,
-                        &result.ticket,
-                        &config.done_status,
-                        config.canceled_status.as_deref(),
-                    );
+                    let view = board::ticket_view(board, &result.ticket, &context);
                     let changes = functions::change_events(
                         board,
                         "comment.created",
