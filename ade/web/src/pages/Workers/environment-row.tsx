@@ -31,7 +31,6 @@ export function EnvironmentRow({
             aria-label="Variable name"
             aria-invalid={!!error}
             aria-describedby={describedBy}
-            className="wk-mono"
             placeholder="NAME"
             value={row.key}
             onChange={(key) => onChange({ key })}
@@ -54,12 +53,9 @@ export function EnvironmentRow({
         row.secret && !row.replacing ? (
           <span className="wk-secret">
             <span className="wk-mono wk-faint">{MASK}</span>
-            <Badge variant="secondary" className="wk-badge font-inter">
-              secret
-            </Badge>
+            <Badge variant="secondary">secret</Badge>
             <Button
               variant="outline"
-              className="wk-press"
               disabled={row.removed}
               onClick={() => onChange({ replacing: true, value: '' })}
             >
@@ -72,7 +68,6 @@ export function EnvironmentRow({
               aria-label={`${row.key || 'New variable'} value`}
               aria-invalid={!!error}
               aria-describedby={describedBy}
-              className="wk-mono wk-value"
               type={secret ? 'password' : 'text'}
               placeholder={secret ? 'New secret value' : 'value'}
               value={row.value}
@@ -106,10 +101,9 @@ export function EnvironmentRow({
           <IconButton
             label={`Remove ${row.key || 'variable'}`}
             variant="ghost"
-            className="wk-danger"
             onClick={onRemove}
           >
-            <Trash2 />
+            <Trash2 className="text-alert-strong" />
           </IconButton>
         )
       }

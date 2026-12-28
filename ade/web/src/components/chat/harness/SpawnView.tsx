@@ -25,7 +25,7 @@ import {
   type ActivityStatusMotion,
   type ActivityStatusTone,
 } from '@/components/ui/ActivityStatus'
-import { Eyebrow } from '@/components/ui/Eyebrow'
+import { eyebrowClassName } from '@/components/ui/Eyebrow'
 import { OpenDetailsAffordance } from '@/components/ui/OpenDetailsAffordance'
 import { Pressable } from '@/components/ui/Pressable'
 import { useRelativeClock } from '@/hooks/use-relative-clock'
@@ -465,7 +465,7 @@ export function SpawnPreview({ input }: { input: unknown }) {
 function KvChip({ k, v, warn }: { k: string; v: ReactNode; warn?: boolean }) {
   return (
     <Chip className={cn(warn && 'bg-warn-muted')}>
-      <Eyebrow className={warn ? 'text-warn' : undefined}>{k}</Eyebrow>
+      <span className={cn(eyebrowClassName, warn && 'text-warn')}>{k}</span>
       <span className="ml-1 text-ink break-all">{v}</span>
     </Chip>
   )

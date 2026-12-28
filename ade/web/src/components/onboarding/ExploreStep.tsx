@@ -338,7 +338,7 @@ export function ExampleList({
           className="flex flex-col gap-2.5"
         >
           {[0, 1, 2, 3].map((key) => (
-            <Skeleton key={key} className="h-18.5 rounded-lg" />
+            <Skeleton key={key} className="h-18.5" />
           ))}
         </div>
       ) : (

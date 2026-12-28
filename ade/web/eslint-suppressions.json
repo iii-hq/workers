@@ -340,7 +340,7 @@
       "count": 2
     },
     "shadcn/no-restyle": {
-      "count": 2
+      "count": 1
     }
   },
   "src/components/chat/harness/SubmitResultView.tsx": {
@@ -421,9 +421,6 @@
   "src/components/onboarding/ExploreStep.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 8
-    },
-    "shadcn/no-restyle": {
-      "count": 1
     }
   },
   "src/components/onboarding/ModelsStep.tsx": {
@@ -462,11 +459,6 @@
       "count": 10
     }
   },
-  "src/components/permissions/FilesystemAccessDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "src/components/permissions/FullModeConfirmDialog.tsx": {
     "shadcn/no-restyle": {
       "count": 1
@@ -474,11 +466,6 @@
   },
   "src/components/permissions/FunctionAllowlistTree.tsx": {
     "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
-  "src/components/secrets/KeyChoice.tsx": {
-    "shadcn/no-restyle": {
       "count": 1
     }
   },
@@ -622,7 +609,7 @@
   },
   "src/pages/Workers/components/WorkerConfigurationReference.tsx": {
     "shadcn/no-restyle": {
-      "count": 3
+      "count": 2
     }
   },
   "src/pages/Workers/components/WorkerSidebar.tsx": {
@@ -650,7 +637,7 @@
   },
   "src/pages/Workers/environment-row.tsx": {
     "shadcn/no-restyle": {
-      "count": 8
+      "count": 1
     }
   },
   "src/pages/Workers/index.tsx": {
@@ -676,9 +663,6 @@
   "src/stories/playground/EventLog.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 2
-    },
-    "shadcn/no-restyle": {
-      "count": 4
     }
   },
   "src/stories/playground/harness.tsx": {

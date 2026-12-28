@@ -90,7 +90,6 @@ export function WorkerConfigurationReference({ name }: { name: string }) {
               action={
                 <Button
                   variant="outline"
-                  className="wk-press"
                   onClick={() => setAttempt((next) => next + 1)}
                 >
                   Retry
