@@ -70,6 +70,7 @@ path = "src/main.rs"
 Pin the repository's supported `iii-sdk` line exactly. Register typed request
 and response structs (`serde` plus `schemars`) for every function, and a typed
 `args_format` for every event function that takes observer args.
+[`events-and-watches.md`](events-and-watches.md) says which events a worker needs.
 The process must connect to the configured iii endpoint, remain alive while it
 serves requests, and shut down cleanly on SIGINT/SIGTERM.
 
