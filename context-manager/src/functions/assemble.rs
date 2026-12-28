@@ -1191,6 +1191,33 @@ mod tests {
         assert!(matches!(first(6), ContentBlock::Image { .. }));
     }
 
+    /// The harness puts each picture's note right before it when the words
+    /// name them: the marker has to stay there, or it would point at another.
+    #[test]
+    fn a_picture_that_ages_out_leaves_its_marker_behind_its_own_note() {
+        let note = |id: &str| json!({ "type": "text", "text": format!("<attachment id=\"{id}\" name=\"{id}.png\" mime=\"image/png\" size=\"4\">\nThe picture is in this message\n</attachment>") });
+        let picture = json!({ "type": "image", "mime": "image/png", "data": "AAAA" });
+        let mut messages = vec![
+            message(json!({
+                "role": "user", "timestamp": 1,
+                "content": [note("a_1"), picture, note("a_2"), picture]
+            })),
+            message(json!({
+                "role": "assistant", "content": [{ "type": "text", "text": "ok" }],
+                "stop_reason": "end", "model": "m", "provider": "p", "timestamp": 2
+            })),
+            message(json!({
+                "role": "user", "content": [{ "type": "text", "text": "and now?" }], "timestamp": 3
+            })),
+        ];
+        age_images(&mut messages, 0);
+        let marker = json!({ "type": "text", "text": USER_IMAGE_NOTED });
+        assert_eq!(
+            serde_json::to_value(messages[0].content()).unwrap(),
+            json!([note("a_1"), marker, note("a_2"), marker])
+        );
+    }
+
     #[test]
     fn user_images_survive_steering_before_a_tool_continuation() {
         let mut messages = vec![
