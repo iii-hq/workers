@@ -367,6 +367,17 @@ describe('on the page of a ticket', () => {
     expect(ties().map((i) => i.heading)).toEqual(['After KAN-72', 'After KAN-75'])
   })
 
+  it('set by somebody else to come after one that was over by the time it is heard, it says so', async () => {
+    const fake = await openTicket('KAN-67')
+    const heard = fake.later(() => fake.answer('kanban::ticket::update', { id: 'KAN-67', add_after: ['KAN-75'] }))
+    await fake.elsewhere('ticket::move', { id: 'KAN-75', status: 'canceled' })
+    await heard()
+    expect(ties().map((i) => [i.heading, i.met, i.note])).toEqual([
+      ['After KAN-58', '', ''],
+      ['After KAN-75', '', 'Canceled'],
+    ])
+  })
+
   it('alone, before the board is read or when it can’t be, asks the worker what became of the other', async () => {
     const marks = () => ties().map((i) => [i.heading, i.met, i.note])
     const tab = async (key: string, fake: FakeKanban, begun: (f: FakeKanban) => void) => {
@@ -402,6 +413,33 @@ describe('on the page of a ticket', () => {
       await host.tick(1000)
       expect(marks()).toEqual([['After KAN-58', met, note]])
     }
+    // Until it answers, what it said last stands.
+    await without.elsewhere('ticket::move', { id: 'KAN-58', status: 'done' })
+    await host.tick(1000)
+    without.hold('ticket::get')
+    await without.elsewhere('ticket::update', { id: 'KAN-58', title: 'Sign every payload' })
+    await host.tick(1000)
+    expect(ties()[0]).toMatchObject({ text: 'Sign every payload', met: 'Done' })
+    without.release('ticket::get')
+    await host.settle()
+    // Set by somebody else: the card says that it is over, not how.
+    without.answer('kanban::ticket::move', { id: 'KAN-75', status: 'canceled' })
+    await without.elsewhere('ticket::update', { id: 'KAN-67', add_after: ['KAN-75'] })
+    await host.tick(1000)
+    expect(marks()).toEqual([
+      ['After KAN-58', 'Done', ''],
+      ['After KAN-75', '', 'Canceled'],
+    ])
+    host.dispose()
+    // Heard while the ticket is read, which was answered before it.
+    const early = programme()
+    early.overrides['board::get'] = without.overrides['board::get']
+    const before = structuredClone(early.answer('kanban::ticket::get', { id: 'KAN-67' }))
+    await tab('KAN-67', early, (f) => f.hold('ticket::get'))
+    await early.elsewhere('ticket::move', { id: 'KAN-58', status: 'done' })
+    early.release('ticket::get', before)
+    await host.tick(1000)
+    expect(marks()).toEqual([['After KAN-58', 'Done', '']])
     host.dispose()
     // The other way: the one that waits is over.
     await tab('KAN-58', without, () => {})
