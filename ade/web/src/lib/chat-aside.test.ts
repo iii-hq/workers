@@ -275,7 +275,11 @@ describe('git parsing', () => {
   it.each([
     ['on GitHub', { repository: 'O/r', host: 'github.com' }, 'o/r'],
     ['on another host', { repository: 'o/r', host: 'gitlab.com' }, null],
-    ['on a look-alike', { repository: 'o/r', host: 'github.com.example.com' }, null],
+    [
+      'on a look-alike',
+      { repository: 'o/r', host: 'github.com.example.com' },
+      null,
+    ],
     ['without a remote', { repository: null, host: null }, null],
     ['from a worker that names no host', { repository: 'o/r' }, null],
     ['from a worker without the function', new Error('not found'), null],
