@@ -5107,6 +5107,9 @@ export function useConversations(
             // record (ChatView feeds it back as `syncedAttachments`), so a
             // send reuses the stored bytes instead of uploading them again.
             patchConversation(id, (c) => ({ ...c, draftAttachments: patched }))
+            // A record still being handed over names the copy as well: after a
+            // reload nobody could tell for sure whose it is.
+            keepUnsentChips(id)
           }
           const live = draftAttachmentsRef.current.get(id)
           if (live)
@@ -5117,7 +5120,7 @@ export function useConversations(
         })
       chain.set(id, tail)
     },
-    [patchConversation, queueDraftSave],
+    [patchConversation, queueDraftSave, keepUnsentChips],
   )
 
   const setDraftAttachments = useCallback(

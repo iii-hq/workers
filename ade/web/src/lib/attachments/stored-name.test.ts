@@ -1,9 +1,10 @@
 import { expect, it } from 'vitest'
-import { nameKept } from './stored-name'
+import { nameFamily, nameKept } from './stored-name'
 
 it.each([
   ['image.png', 'image.png', 'same'],
   [' image.png ', 'image.png', 'same'],
+  [' image.png', ' image.png', 'same'],
   ['cafe\u0301.png', 'caf\u00e9.png', 'same'],
   ['image.png', 'image-2.png', 'numbered'],
   ['image.png', 'image-14.png', 'numbered'],
@@ -23,4 +24,10 @@ it.each([
   ['image-2.png', 'image.png', null],
 ])('%s is kept as %s: %s', (name, stored, kept) => {
   expect(nameKept(name, stored)).toBe(kept)
+})
+
+it('counts every number of a name to one family', () => {
+  for (const name of [' image.png', 'image-2.png', 'image-2-3.png'])
+    expect(nameFamily(name)).toBe('image.png')
+  expect(nameFamily('image-2b.png')).toBe('image-2b.png')
 })

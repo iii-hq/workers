@@ -14,7 +14,7 @@ import {
   useState,
 } from 'react'
 import type { DraftAttachmentStore } from '@/lib/attachments/draft-attachments'
-import { nameKept } from '@/lib/attachments/stored-name'
+import { nameFamily, nameKept } from '@/lib/attachments/stored-name'
 import {
   restoreChatDraftSeed,
   retireChatDraftSeed,
@@ -79,19 +79,18 @@ function withStored(chips: Attachment[], stored: readonly Attachment[]) {
       if (at >= 0) copies.set(chip, left.splice(at, 1)[0])
     }
   }
-  const [same, numbered] = [isCopyNamed('same'), isCopyNamed('numbered')]
   // First, so that no other chip claims a sure copy by its name.
   match(chips, isSureCopy)
   const untold = chips.filter((c) => !copies.has(c) && !c.attachmentId)
   // With fewer copies than chips of one name, one of them was never stored.
   // Which one, nobody knows, and the bytes of a chip with a copy are let go of.
-  const allStored = untold.filter(
-    (chip) =>
-      untold.filter((other) => same(chip, other)).length <=
-      left.filter((a) => same(chip, a) || numbered(chip, a)).length,
-  )
-  match(allStored, same)
-  match(allStored, numbered)
+  const allStored = untold.filter((chip) => {
+    const isTwin = (a: Attachment) =>
+      a.size === chip.size && nameFamily(a.name) === nameFamily(chip.name)
+    return untold.filter(isTwin).length <= left.filter(isTwin).length
+  })
+  match(allStored, isCopyNamed('same'))
+  match(allStored, isCopyNamed('numbered'))
   const known = chips.map((chip) => {
     const copy = copies.get(chip)
     if (!copy) return chip

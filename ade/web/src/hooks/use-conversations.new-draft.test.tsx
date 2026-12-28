@@ -828,6 +828,57 @@ describe('unsent chats', () => {
     },
   )
 
+  it('names a stored file in the record at once, though another one fails', async () => {
+    const picked = ['first', 'second'].map((id) => ({
+      ...chipOf(id),
+      name: 'image.png',
+    }))
+    files.set(
+      'console-listed',
+      new Map(picked.map((chip) => [chip.id, chip.file])),
+    )
+    const id = await listed({
+      files: picked.map(({ file: _file, ...chip }) => chip),
+    })
+    vi.mocked(putAttachment).mockImplementation(async ({ data }) => {
+      if (data === btoa('second')) throw new Error('away')
+      return {
+        block: { attachment_id: 'at-1', name: 'image-2.png' },
+      } as never
+    })
+    await settle()
+    // After a reload, the first has its copy for sure and the second its bytes.
+    expect(record(id)?.files).toMatchObject([
+      { id: 'first', attachmentId: 'at-1', name: 'image-2.png' },
+      { id: 'second', name: 'image.png' },
+    ])
+    expect(record(id)?.files[1]).not.toHaveProperty('attachmentId')
+    expect(files.get(id)?.size).toBe(2)
+  })
+
+  it('claims no copy for a file picked under a name with a number', async () => {
+    const chips = ['image.png', 'image-2.png'].map((name, at) => ({
+      ...chipOf(`pick-${at}`),
+      name,
+    }))
+    files.set(
+      'console-listed',
+      new Map(chips.map((chip) => [chip.id, chip.file])),
+    )
+    // The first is stored as image-2.png: another image.png was sent before.
+    await listed(
+      { files: chips.map(({ file: _file, ...chip }) => chip) },
+      {
+        draft_attachments: [
+          { attachment_id: 'at-0', name: 'image-2.png', size: 1, mime: 'x' },
+        ],
+      },
+    )
+    await settle()
+    const sent = vi.mocked(putAttachment).mock.calls.map(([a]) => a.data)
+    expect(sent).toEqual([btoa('pick-0'), btoa('pick-1')])
+  })
+
   it("leaves a file's stored copy to it when another one was picked under its name", async () => {
     const { file, ...shot } = { ...chipOf('new'), name: 'image.png' }
     files.set('console-listed', new Map([['new', file]]))

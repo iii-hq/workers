@@ -2,6 +2,8 @@
  *  (`image-2.png`, `backup-2.tar.gz`). */
 const NUMBER = /-([2-9]|[1-9]\d+)(?=(\.tar)?(\.[^.\s/\\]{1,12})?$)/i
 
+const clean = (name: string) => name.trim().normalize('NFC')
+
 /**
  * Whether the store may keep a file picked as `name` under `stored`: a second
  * file of one name gets a number there, and names are kept trimmed and in NFC,
@@ -13,8 +15,15 @@ export function nameKept(
   name: string,
   stored: string,
 ): 'same' | 'numbered' | null {
-  const picked = name.trim().normalize('NFC')
-  const kept = stored.normalize('NFC')
+  const picked = clean(name)
+  const kept = clean(stored)
   if (picked === kept) return 'same'
   return kept.replace(NUMBER, '') === picked ? 'numbered' : null
+}
+
+/** `name` without any number: the same for all files whose stored names could
+ *  be taken for one another's, also for one picked as `image-2.png`. */
+export function nameFamily(name: string): string {
+  const plain = name.replace(NUMBER, '')
+  return plain === name ? clean(name) : nameFamily(plain)
 }
