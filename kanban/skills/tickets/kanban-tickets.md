@@ -147,6 +147,22 @@ changing milestones is planning: the Product Manager and the Tech Lead do it.
 No agent completes, reopens or deletes one. When every ticket of a milestone is
 done it says `ready`; a person looks at it and completes it.
 
+### What comes after what
+
+```json
+kanban::ticket::update { "id": "KAN-67", "after": ["KAN-58"], "actor": "<your-profile-id>" }
+```
+
+`after` is the whole list of tickets this one comes after, by key, at most 10,
+of any project; `[]` empties it. `kanban::ticket::get` returns them in `after` and
+the tickets that come after this one in `waited_by`, each with `done`: `true` when
+its column's stage is done or canceled. A ticket that already comes after this
+one is refused, through others too.
+
+It only informs. The card says what the ticket waits for; it can still be moved,
+assigned and dispatched, and no event says that the wait is over: observe the
+ticket it waits for.
+
 ### Subtasks, projects and releases
 
 A ticket has at most one **parent**, one **project** and one **release**.
