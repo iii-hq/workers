@@ -330,6 +330,9 @@ harness::autocompact::models  asks
 harness::budget::delete  each time
 harness::budget::get  asks
 harness::budget::raise  each time
+harness::chat-key::check  asks
+harness::chat-key::register  asks
+harness::chat-key::revoke  asks
 harness::chat-settings::get  asks
 harness::chat-settings::set  never
 harness::compact  each time
