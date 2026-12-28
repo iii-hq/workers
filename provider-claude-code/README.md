@@ -292,7 +292,23 @@ What the Chat gets:
   from the Chat; a command that only opens a screen (such as `/status`) comes
   back as that screen's text.
 - **Attachments** are saved where Claude Code reads them without asking (the
-  session's scratchpad) and named in the prompt.
+  session's scratchpad) and named in the prompt. A stored one is fetched once a
+  message, 8 MiB at a time, straight to the disk, and checked against
+  session-manager's size and SHA-256. One that could not be saved is named in
+  the prompt and in a notice in the Chat, with the reason when the disk is full.
+  The files of a message are given up once session-manager is silent for a
+  minute, and after 15 minutes in all (a file of 200 MiB at the slowest its
+  pieces may come takes 12.5). A Stop ends the download too: the message does not
+  go to Claude Code.
+- **Old copies of attachments** are removed when a message with attachments
+  comes: those of more than 7 days, then the oldest past 1 GiB in all, never one
+  of the last 24 hours. A copy goes only as it was saved, by the worker's own
+  record: one that was changed stays, and so does what a tool wrote beside it.
+  The record is the conversation's, so the copies in the scratchpad it had
+  before it went on under another Claude session go too. A conversation whose
+  turn runs, or that waits for the person, keeps all of its copies. Copies saved
+  before there was a record, and those of a deleted conversation, are left; in
+  `/tmp` they stay until the system clears it.
 - **Restarts.** The harness keeps its conversations in its folder; background
   sessions keep running while the worker restarts, and an open card is picked
   up again.

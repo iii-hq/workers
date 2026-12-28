@@ -7,6 +7,8 @@ mod support;
 
 use std::path::PathBuf;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use support::{Started, boot, fast_run};
 
@@ -23,7 +25,7 @@ fn file(id: &str, name: &str) -> Value {
 }
 
 /// Answers `session::get-attachment` for `known` ids (name, base64), null
-/// for any other.
+/// for any other, whole as an older session-manager does.
 fn attachments(s: &Started, known: &[(&str, &str, &str)]) {
     let known: Vec<(String, String, String)> = known
         .iter()
@@ -33,7 +35,7 @@ fn attachments(s: &Started, known: &[(&str, &str, &str)]) {
         let id = payload["attachment_id"].as_str().unwrap_or_default();
         Ok(match known.iter().find(|(k, ..)| k == id) {
             Some((id, name, data)) => json!({
-                "attachment": {"attachment_id": id, "name": name, "mime": "text/plain", "size": 3},
+                "attachment": {"attachment_id": id, "name": name, "mime": "text/plain", "size": STANDARD.decode(data).unwrap().len()},
                 "data": if payload["include_data"] == false { Value::Null } else { json!(data) },
             }),
             None => Value::Null,
@@ -299,5 +301,99 @@ async fn a_stop_while_the_files_are_fetched_never_prompts() {
         !s.methods().iter().any(|m| m == "session/prompt"),
         "{:?}",
         s.methods()
+    );
+}
+
+/// The piece of `bytes` that `payload` asks `session::get-attachment` for.
+fn piece(payload: &Value, name: &str, bytes: &[u8]) -> Value {
+    let offset = payload["offset"].as_u64().unwrap() as usize;
+    let length = payload["length"].as_u64().unwrap() as usize;
+    let end = bytes.len().min(offset + length);
+    json!({
+        "attachment": {"attachment_id": payload["attachment_id"], "name": name, "mime": "video/mp4", "size": bytes.len()},
+        "data": STANDARD.encode(&bytes[offset..end]),
+        "offset": offset,
+    })
+}
+
+/// What `session::get-attachment` was asked for: the attachment and where
+/// each piece starts.
+fn asked(s: &Started) -> Vec<(String, u64)> {
+    let calls = s.host.calls().into_iter();
+    calls
+        .filter(|(id, _)| id == "session::get-attachment")
+        .map(|(_, p)| {
+            let id = p["attachment_id"].as_str().unwrap().to_string();
+            (id, p["offset"].as_u64().unwrap())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_large_file_comes_in_pieces_and_once_however_often_it_is_mentioned() {
+    const PIECE: usize = iii_attachment_download::PIECE as usize;
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    let clip = |id: &str| vec![id.as_bytes()[1]; PIECE + 1];
+    s.host
+        .answer_with("session::get-attachment", move |payload| {
+            let id = payload["attachment_id"].as_str().unwrap();
+            Ok(piece(payload, "clip.mp4", &clip(id)))
+        });
+    let typed = r#"cut @attachment(id="a1") like @attachment(id="a2"), @attachment(id="a2")"#;
+    let content = json!([
+        {"type": "text", "text": typed},
+        file("a1", "clip.mp4"),
+        file("a1", "clip.mp4"),
+    ]);
+    s.turn("s1", "t1", message(content)).await.unwrap();
+    s.completed("s1", "t1").await;
+    let prompt = prompt(&s);
+    let first = text(&prompt[1]).strip_prefix("Attached files:\n").unwrap();
+    let first = PathBuf::from(first);
+    // Two files with one name: both are there, each under its own.
+    let second = first.with_file_name("clip (2).mp4");
+    let (a, b) = (first.display(), second.display());
+    assert_eq!(text(&prompt[0]), format!("cut {a} like {b}, {b}"));
+    assert!(std::fs::read(&first).unwrap() == clip("a1"));
+    assert!(std::fs::read(&second).unwrap() == clip("a2"));
+    let end = PIECE as u64;
+    let wanted = [("a1", 0), ("a1", end), ("a2", 0), ("a2", end)];
+    assert_eq!(asked(&s), wanted.map(|(id, at)| (id.to_string(), at)));
+}
+
+#[tokio::test]
+async fn a_file_that_fails_halfway_leaves_nothing_and_the_turn_goes_on() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    s.host.answer_with("session::get-attachment", |payload| {
+        match (payload["attachment_id"].as_str(), &payload["offset"]) {
+            (Some("a1"), at) if at != 0 => Err("session-manager is away".into()),
+            (Some("a1"), _) => {
+                let mut answer = piece(payload, "clip.mp4", b"the first half");
+                answer["attachment"]["size"] = json!(28);
+                Ok(answer)
+            }
+            _ => Ok(piece(payload, "notes.txt", b"notes")),
+        }
+    });
+    let content = json!([
+        {"type": "text", "text": r#"see @attachment(id="a1")"#},
+        file("a1", "clip.mp4"),
+        file("a2", "notes.txt"),
+    ]);
+    s.turn("s1", "t1", message(content)).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let prompt = prompt(&s);
+    assert_eq!(text(&prompt[0]), r#"see @attachment(id="a1")"#);
+    let lines: Vec<&str> = text(&prompt[1]).lines().collect();
+    assert_eq!(lines[1], "clip.mp4 (couldn't be read)");
+    let folder = PathBuf::from(lines[2]).parent().unwrap().to_path_buf();
+    let left = std::fs::read_dir(folder).unwrap().flatten();
+    let left: Vec<_> = left.map(|f| f.file_name()).collect();
+    assert_eq!(left, ["notes.txt"]);
+    // The piece was asked for three times, and not again for the token.
+    let of_the_clip = asked(&s).into_iter().filter(|(id, _)| id == "a1");
+    assert_eq!(
+        of_the_clip.map(|(_, at)| at).collect::<Vec<_>>(),
+        [0, 14, 14, 14]
     );
 }

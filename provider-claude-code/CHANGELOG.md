@@ -308,6 +308,23 @@
 
 ### Changed
 
+- **Attachments of up to 200 MiB.** An attachment comes from session-manager in
+  pieces of 8 MiB, straight to its file, and is checked against its size and
+  SHA-256; it was asked for whole, which one message carries up to 47 MiB. A
+  piece that fails is asked for twice more, and one file mentioned twice in a
+  message is fetched once. When the disk is full, the notice in the Chat says so
+  and no part of the file stays. An empty file is delivered too.
+- **Old copies of attachments are removed.** They stayed for good, in `/tmp`
+  or in the state folder. A message with attachments now has those of more than
+  7 days removed, and the oldest past 1 GiB in all, never one of the last 24
+  hours, one that was changed, or one of a conversation that works or waits for
+  the person. The originals stay in session-manager, and copies saved by an
+  earlier version stay where they are.
+- **A Stop ends the download of a message's attachments.** It went on through
+  every file, and could still say in the Chat to send them again. A message sent
+  into a running turn whose files were still coming is dropped, and the Chat says
+  so. A session-manager that does not answer holds a message up for a minute in
+  all, not for every file.
 - **A command alone in a message takes its whole name.** The Enter picked the
   one most like it from Claude Code's list, so these ran and don't any more:
   the short name of a plugin's command (`/greet` for `/demo:greet`) or of one
