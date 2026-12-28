@@ -216,11 +216,9 @@ Lucide-shaped `size`/`strokeWidth`/`className` API), `AGENT_SYMBOL_OPTIONS`
 (the pickable tokens with labels) and `agentSymbolKey`. A profile keeps the
 same face in the composer, the chat, the sidebar and the Directory. A fourth,
 `@iii-dev/console-ui/row-words`, words a call's row for `rowSummary`:
-`callState`, `actionTitle`, `namedFiles`, `failedEntries`, `commandFailure`. A
-fifth, `@iii-dev/console-ui/without-secrets`, takes the usual credentials out of
-a command: `withoutSecrets` and, for one with its arguments apart,
-`argsWithoutSecrets`. For tests there is `@iii-dev/console-ui/result-brief`:
-`briefOf` cuts a long result as session-manager does for a `rowFromBrief` row.
+`callState`, `actionTitle`, `namedFiles`, `failedEntries`. For tests there is
+`@iii-dev/console-ui/result-brief`: `briefOf` cuts a long result as
+session-manager does for a `rowFromBrief` row.
 
 For absolute timestamps, subscribe once in the component that renders them.
 The snapshot changes when someone edits General → Appearance on this engine.

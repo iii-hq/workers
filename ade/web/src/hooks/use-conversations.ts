@@ -2136,8 +2136,9 @@ export function mergeHydratedTranscript(
   // open request stays open on every read after that.
   const paged = new Set(messages.map((m) => entryIdOfMessage(m.id)))
   const takenOver = new Set<string>()
-  messages = messages.map((m) => {
-    if (m.role !== 'function-call' || !m.functionCallId) return m
+  messages = messages.map((row) => {
+    if (row.role !== 'function-call' || !row.functionCallId) return row
+    let m = row
     const entryId = entryIdOfMessage(m.id)
     const same = live.filter(
       (l): l is FunctionCallMessage =>
@@ -2148,23 +2149,49 @@ export function mergeHydratedTranscript(
       (l) => entryIdOfMessage(l.id) === l.id && !paged.has(l.id),
     )
     if (own) takenOver.add(own.id)
+    // Only the approval may have said that the call is for another machine.
+    const away = same.find(
+      (l) => (l === own || belongsToEntry(l.id, entryId)) && l.calledNamespace,
+    )
+    if (away && !m.calledNamespace)
+      m = { ...m, calledNamespace: away.calledNamespace }
     // The page has a brief of the output this window holds whole.
-    const whole =
+    const full =
       m.brief && same.find((l) => l.output !== undefined && !isOutdated(l, m))
-    if (whole)
+    if (full)
       return {
         ...m,
-        input: m.input ?? whole.input,
-        output: whole.output,
+        input: m.input ?? full.input,
+        output: full.output,
         unloaded: false,
         brief: undefined,
       }
-    if (isCallSettled(m) && (m.brief || own?.output === undefined)) return m
-    if (own) return carryLiveCall(m, own)
+    // A brief is newer than what the window has: the row asks for the result.
+    if (m.brief && isCallSettled(m)) return m
+    if (own && (own.output !== undefined || !isCallSettled(m)))
+      return carryLiveCall(m, own)
+    // An update brought the call whole while the read left its result out:
+    // the window may have that result already.
+    const whole = same.find(
+      (l) =>
+        belongsToEntry(l.id, entryId) &&
+        !l.unloaded &&
+        l.output !== undefined &&
+        !isOutdated(l, m),
+    )
+    if (whole && m.unloaded && m.input !== undefined) {
+      return {
+        ...m,
+        output: whole.output,
+        durationMs: whole.durationMs,
+        running: false,
+        unloaded: false,
+      }
+    }
     const held = same.find(
       (l) => belongsToEntry(l.id, entryId) && l.pendingApproval,
     )
-    if (!held || m.unloaded || isCallSettled(held)) return m
+    if (!held || m.unloaded || isCallSettled(m) || isCallSettled(held)) return m
     return {
       ...m,
       pendingApproval: true,

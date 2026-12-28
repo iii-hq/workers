@@ -44,10 +44,6 @@
       "types": "./result-brief.d.mts",
       "default": "./result-brief.mjs"
     },
-    "./without-secrets": {
-      "types": "./without-secrets.d.mts",
-      "default": "./without-secrets.mjs"
-    },
     "./hooks": {
       "types": "./hooks.d.mts",
       "default": "./hooks.mjs"
@@ -84,8 +80,6 @@
     "row-words.d.mts",
     "result-brief.mjs",
     "result-brief.d.mts",
-    "without-secrets.mjs",
-    "without-secrets.d.mts",
     "hooks.mjs",
     "hooks.d.mts",
     "agent-symbol.mjs",
