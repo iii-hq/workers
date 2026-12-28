@@ -272,10 +272,18 @@
 
 ### Fixed
 
-- **Every way to revert a turn asks first.** "Revert the last turn" in the
-  command palette and the revert button on a turn's diff put files back at
-  once, also over edits made since. They now ask what the Timeline asks, and
-  the palette's entry waits until the turn has ended.
+- **A `worker:` written as a bare path, and a reserved `environment` name, get
+  their notice too.** The check of a written `worker-compose.yaml` passed on
+  one validator code, `INVALID_COMPOSE_FILE`. A `worker: ./workers/orders`,
+  which `compose::add` accepts and the file does not, and an
+  `environment: { III_NAMESPACE: ... }` came back with no notice, and the file
+  started nothing. `UNSUPPORTED_WORKER_SOURCE` and `RESERVED_ENV_OVERRIDE` are
+  passed on as well; their messages name the container and, for the second,
+  the reserved name. A file that names an `env_file` gets no notice for a
+  reserved name: the validator reads that file on the daemon's disk.
+- **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
+  console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
+  invisible, the others pale.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine
@@ -411,6 +419,10 @@
   running or just finished (sub-agents included) records the write — an
   idle chat did not make it. A single chat in a folder is recorded as
   before.
+- **Every way to revert a turn asks first.** "Revert the last turn" in the
+  command palette and the revert button on a turn's diff put files back at
+  once, also over edits made since. They now ask what the Timeline asks, and
+  the palette's entry waits until the turn has ended.
 - **`coder::search` with `fuzzy_paths` ranks against the searched folder.**
   When the worker's own configured root sat inside the folder being
   searched (its cwd under the repo a chat works in), entries under that
