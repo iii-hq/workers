@@ -85,6 +85,18 @@ describe('sizedSvg', () => {
     expect(read(svg(''))).toEqual(['128', '128', null])
   })
 
+  it.each([
+    ['6in', '3in', '0 0 576 288'],
+    ['2.54cm', '12.7mm', '0 0 96 48'],
+    ['72PT', '3pc', '0 0 96 48'],
+    ['101.6Q', '48', '0 0 96 48'],
+  ])('keeps all of one that is %s by %s', (width, height, box) => {
+    const [w, h, viewBox] = read(svg(`width="${width}" height="${height}"`))
+    expect([w, h]).toEqual(['128', '64'])
+    const rounded = viewBox?.split(' ').map((n) => Math.round(Number(n)))
+    expect(rounded?.join(' ')).toBe(box)
+  })
+
   it('takes the shape from the viewBox when only one side is known', () => {
     for (const one of ['width="24"', 'width="100%" height="600"'])
       expect(read(svg(`${one} viewBox="0 0 100 50"`))).toEqual([
