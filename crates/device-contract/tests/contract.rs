@@ -72,16 +72,21 @@ fn a_device_registers_what_was_switched_on_and_nothing_else() {
     // Answering once where it is doesn't mean telling every move.
     assert_eq!(registers(&[Ability::Location]), [LOCATION_CURRENT]);
     assert_eq!(registers(&[Ability::Movement]), [LOCATION_CHANGED]);
+    // Whoever may show a notification may take it back.
+    assert_eq!(
+        registers(&[Ability::Notifications]),
+        [NOTIFICATION_SHOW, NOTIFICATION_WITHDRAW]
+    );
     let all = registers(&Ability::ALL);
     assert_eq!(all.len(), FUNCTIONS.len());
     assert_eq!(all.iter().collect::<HashSet<_>>().len(), all.len());
 }
 
 #[test]
-fn an_answer_with_a_place_or_a_photo_goes_to_its_caller_alone() {
+fn a_place_a_photo_and_the_words_for_the_person_are_nobody_elses() {
     for function in &FUNCTIONS {
-        let answers_privately = [LOCATION_CURRENT, CAMERA_CAPTURE].contains(&function.id);
-        assert_eq!(function.observable, !answers_privately, "{}", function.id);
+        let private = [LOCATION_CURRENT, CAMERA_CAPTURE, NOTIFICATION_SHOW].contains(&function.id);
+        assert_eq!(function.observable, !private, "{}", function.id);
         // An event is the app's to call.
         assert_eq!(function.private, function.id.contains("::on-"));
     }
@@ -107,9 +112,8 @@ fn meaning(id: &str, request: Value) -> Result<(Value, Option<Refusal>), String>
     match id {
         LOCATION_CURRENT => read::<LocationRequest>(request).map(|(_, means)| (means, None)),
         CAMERA_CAPTURE => read::<CaptureRequest>(request).map(|(_, means)| (means, None)),
-        NOTIFICATION_SHOW => {
-            read::<NotificationRequest>(request).map(|(show, means)| (means, show.refusal()))
-        }
+        NOTIFICATION_SHOW => read::<NotificationRequest>(request).map(|(_, means)| (means, None)),
+        NOTIFICATION_WITHDRAW => read::<WithdrawRequest>(request).map(|(_, means)| (means, None)),
         APPS_OPEN => read::<OpenRequest>(request).map(|(open, means)| (means, open.refusal())),
         other => panic!("{other} takes no request"),
     }
@@ -120,6 +124,7 @@ fn is_answer(id: &str, response: Value) -> bool {
         LOCATION_CURRENT | LOCATION_CHANGED => serde_json::from_value::<Location>(response).is_ok(),
         CAMERA_CAPTURE => serde_json::from_value::<Photo>(response).is_ok(),
         NOTIFICATION_SHOW => serde_json::from_value::<Shown>(response).is_ok(),
+        NOTIFICATION_WITHDRAW => serde_json::from_value::<Withdrawn>(response).is_ok(),
         APPS_OPEN => serde_json::from_value::<Opened>(response).is_ok(),
         other => panic!("{other} is no function"),
     }

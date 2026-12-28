@@ -12,12 +12,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use serde_json::{Value, json};
 
-use Refusal::{AppNotInFront, DeviceLocked, LinkNotAllowed, NotAvailable, PermissionMissing};
+use Refusal::{
+    AppNotInFront, DeviceLocked, LinkNotAllowed, NotAvailable, PermissionMissing, TooMany,
+};
 
 pub const LOCATION_CURRENT: &str = "location::current";
 pub const LOCATION_CHANGED: &str = "location::on-changed";
 pub const CAMERA_CAPTURE: &str = "camera::capture";
 pub const NOTIFICATION_SHOW: &str = "notification::show";
+pub const NOTIFICATION_WITHDRAW: &str = "notification::withdraw";
 pub const APPS_OPEN: &str = "apps::open";
 
 /// The most a photo's base64 takes, in characters. The harness gives an agent
@@ -58,8 +61,8 @@ pub struct FunctionSpec {
     pub description: &'static str,
     /// An event: only the app calls it, and others observe it.
     pub private: bool,
-    /// Whether others may observe its calls. Not where the answer is
-    /// something of the person's that they gave to one caller.
+    /// Whether others may observe its calls. Not where the answer or the words
+    /// are something of the person's, for one reader.
     pub observable: bool,
     /// The codes its error can have.
     pub refusals: &'static [Refusal],
@@ -75,7 +78,7 @@ fn schema<T: JsonSchema>() -> Value {
     serde_json::to_value(root).unwrap_or(Value::Null)
 }
 
-pub const FUNCTIONS: [FunctionSpec; 5] = [
+pub const FUNCTIONS: [FunctionSpec; 6] = [
     FunctionSpec {
         id: LOCATION_CURRENT,
         ability: Ability::Location,
@@ -113,12 +116,23 @@ pub const FUNCTIONS: [FunctionSpec; 5] = [
         id: NOTIFICATION_SHOW,
         ability: Ability::Notifications,
         title: "Show a notification",
-        description: "Shows a notification on this device. It says that the notification was handed to the system, not that anybody read it.",
+        description: "Shows a notification on this device. It says that the system took it, not that anybody saw it. Call it again with the same id and revision when the answer was lost: it never rings twice.",
         private: false,
-        observable: true,
-        refusals: &[LinkNotAllowed],
+        observable: false,
+        refusals: &[TooMany],
         request: schema::<NotificationRequest>,
         response: schema::<Shown>,
+    },
+    FunctionSpec {
+        id: NOTIFICATION_WITHDRAW,
+        ability: Ability::Notifications,
+        title: "Take a notification back",
+        description: "Takes a notification off this device, by the id it was shown with.",
+        private: false,
+        observable: true,
+        refusals: &[],
+        request: schema::<WithdrawRequest>,
+        response: schema::<Withdrawn>,
     },
     FunctionSpec {
         id: APPS_OPEN,
@@ -212,8 +226,24 @@ pub struct PhotoDetails {
     pub taken_at_ms: i64,
 }
 
+/// The most a whole number is in JSON for every language: 2^53 - 1.
+pub const MAX_REVISION: u64 = 9_007_199_254_740_991;
+
+/// Words for the person, and which of them replace which. No link, no picture
+/// and no sound: a tap opens iii.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NotificationRequest {
+    /// The caller's name for this notification, the same each time it calls
+    /// about it: a repeat never rings twice. One that nobody else would hit,
+    /// such as a random one: any caller can replace or withdraw by it.
+    #[serde(deserialize_with = "id")]
+    #[schemars(length(min = 1, max = 128))]
+    pub id: String,
+    /// Rises when the words change. A higher one replaces what this `id`
+    /// shows; the same or a lower one shows and rings nothing.
+    #[serde(default, deserialize_with = "revision")]
+    #[schemars(range(min = 0, max = 9_007_199_254_740_991.0))]
+    pub revision: u64,
     #[serde(deserialize_with = "title")]
     #[schemars(length(min = 1, max = 100))]
     pub title: String,
@@ -224,44 +254,97 @@ pub struct NotificationRequest {
     )]
     #[schemars(length(max = 1000))]
     pub body: Option<String>,
-    /// An `http` or `https` link, opened when the person taps the
-    /// notification. Any other is refused with `LINK_NOT_ALLOWED`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
+    /// Show it without a sound, as when only the words changed.
+    #[serde(default)]
+    pub silent: bool,
+    /// The chat it is about. A tap opens it in iii, and iii alone when the app
+    /// can't find it.
+    #[serde(
+        default,
+        deserialize_with = "session_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(length(min = 1, max = 128))]
+    pub session_id: Option<String>,
 }
 
-impl NotificationRequest {
-    /// Why this is not shown on any device.
-    pub fn refusal(&self) -> Option<Refusal> {
-        let link = self.url.as_deref();
-        link.filter(|url| !is_web_link(url)).map(|_| LinkNotAllowed)
+/// `text` when it has so many characters.
+fn sized<E: Error>(name: &str, text: String, min: usize, max: usize) -> Result<String, E> {
+    if (min..=max).contains(&text.chars().count()) {
+        Ok(text)
+    } else {
+        Err(E::custom(format!("`{name}` has {min} to {max} characters")))
     }
+}
+
+fn id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    sized("id", String::deserialize(deserializer)?, 1, 128)
 }
 
 fn title<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    let title = String::deserialize(deserializer)?;
-    if (1..=100).contains(&title.chars().count()) {
-        Ok(title)
-    } else {
-        Err(D::Error::custom("`title` has 1 to 100 characters"))
-    }
+    sized("title", String::deserialize(deserializer)?, 1, 100)
 }
 
 fn body<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     let body = Option::<String>::deserialize(deserializer)?;
-    if body
-        .as_ref()
-        .is_some_and(|body| body.chars().count() > 1000)
-    {
-        return Err(D::Error::custom("`body` has at most 1000 characters"));
+    body.map(|body| sized("body", body, 0, 1000)).transpose()
+}
+
+fn session_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    let chat = Option::<String>::deserialize(deserializer)?;
+    chat.map(|chat| sized("session_id", chat, 1, 128))
+        .transpose()
+}
+
+fn within<E: Error>(revision: u64) -> Result<u64, E> {
+    if revision <= MAX_REVISION {
+        Ok(revision)
+    } else {
+        Err(E::custom("`revision` is at most 2^53 - 1"))
     }
-    Ok(body)
+}
+
+fn revision<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    within(u64::deserialize(deserializer)?)
+}
+
+fn last_revision<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    Option::<u64>::deserialize(deserializer)?
+        .map(within)
+        .transpose()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Shown {
-    /// False when the person has notifications of the app off.
+    /// The system took these words or newer ones of this `id`, now or at an
+    /// earlier call. It doesn't say that anybody saw them. False when the
+    /// person has notifications of the app off.
     pub shown: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WithdrawRequest {
+    /// As in `notification::show`.
+    #[serde(deserialize_with = "id")]
+    #[schemars(length(min = 1, max = 128))]
+    pub id: String,
+    /// It is over up to this revision, also when the app hasn't seen it yet: a
+    /// `show` that comes later rings only with a higher one. Left out, no
+    /// revision of this `id` rings any more.
+    #[serde(
+        default,
+        deserialize_with = "last_revision",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(range(min = 0, max = 9_007_199_254_740_991.0))]
+    pub revision: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Withdrawn {
+    /// False when there was nothing to take off: it hadn't come yet, or the
+    /// person had put it away. That is no error, and it counts all the same.
+    pub withdrawn: bool,
 }
 
 /// One of the two.
@@ -412,6 +495,9 @@ pub enum Refusal {
     /// The link isn't a web link. Whoever asked can give one, and the person
     /// can open the other themselves.
     LinkNotAllowed,
+    /// The app rang as often as it does in a minute. The same call may ring
+    /// later.
+    TooMany,
     /// This device or its system has no such thing: a computer without a
     /// camera.
     NotAvailable,

@@ -39,29 +39,54 @@ of a device has one provider.
 | `location` | `location::current` | `{ max_age_ms? }` → `{ latitude, longitude, accuracy_m, measured_at_ms }` |
 | `movement` | `location::on-changed` | event, the same `Location`, when the device moved noticeably |
 | `camera` | `camera::capture` | `{ camera?: "back" \| "front" }` → `{ content: [image], details: { width, height, taken_at_ms } }` |
-| `notifications` | `notification::show` | `{ title, body?, url? }` → `{ shown }` |
+| `notifications` | `notification::show` | `{ id, revision?, title, body?, silent?, session_id? }` → `{ shown }` |
+| | `notification::withdraw` | `{ id, revision? }` → `{ withdrawn }` |
 | `apps` | `apps::open` | `{ app }` or `{ url }` → `{ opened }` |
 
-- **Private answers.** Register `location::current` and `camera::capture` with
-  `observable: false`: their answers go to the caller alone.
-  `location::on-changed` gives the position to everyone who may observe it,
-  which is why it is an ability of its own. Keep the payloads of all three out
-  of traces with the SDK's switch for one function (`trace_payloads(false)` in
-  Rust); a caller records its side by its own settings.
+- **Private.** Register `location::current`, `camera::capture` and
+  `notification::show` with `observable: false`: the answers go to the caller
+  alone, and the words to the person. `location::on-changed` gives the position
+  to everyone who may observe it, which is why it is an ability of its own. Keep
+  the payloads of all four out of traces with the SDK's switch for one function
+  (`trace_payloads(false)` in Rust); a caller records its side by its own
+  settings.
 - **A photo** comes as an image block, as from `computer::screenshot`, so an
   agent sees it: a JPEG, upright, without the place it was taken, and at most
   200,000 characters of base64. The app lowers the quality, then the size,
   until it fits.
 - **When the device can't,** the error's `code` says why, and its message says
   what the person can do: `PERMISSION_MISSING`, `DEVICE_LOCKED`,
-  `APP_NOT_IN_FRONT`, `LINK_NOT_ALLOWED` or `NOT_AVAILABLE`. No function
-  unlocks a device.
-- **Links are web links.** `apps::open` and `notification::show` take `http` and
-  `https` with a host, and refuse any other with `LINK_NOT_ALLOWED`: a link of an
-  app's own can make it send, buy or delete without another tap. Refused too are
-  a name or password before the host, and characters nobody sees. The page or
-  the app behind a web link can still act, as when the person opens it, so
-  switching on `apps` is a yes to that.
+  `APP_NOT_IN_FRONT`, `LINK_NOT_ALLOWED`, `TOO_MANY` or `NOT_AVAILABLE`. No
+  function unlocks a device.
+- **A notification never rings twice.** The app remembers each `id` it showed,
+  with its highest `revision`, for a day at least, also after the person put it
+  away. The same or a lower `revision` changes nothing and rings nothing; a
+  higher one replaces the words. So a caller whose answer was lost asks again
+  with the same two.
+- **What is withdrawn stays over.** `notification::withdraw` may arrive before
+  its `show`. The app remembers the `id` as over up to that `revision`, also one
+  it never saw, and a later `show` rings only with a higher one.
+- **Whether it was shown.** `shown: true` means that the system took it, not
+  that anybody saw it. It surely wasn't shown after `shown: false`, one of the
+  codes above and `function_not_found`: nothing is remembered then, and the same
+  call may ring later. Any other error, such as a timeout, means that nobody
+  knows: ask the same device again.
+- **An `id` is the caller's own,** such as a random one: any caller can replace
+  or withdraw a notification by it.
+- **A notification is words and nothing else,** since any caller can send one.
+  The app shows it as from iii, in plain text and with characters nobody sees
+  written out. No link, button, picture or sound comes from the caller, and a
+  tap opens iii, at the chat of `session_id` if there is one. A locked screen
+  says only that there is something new from iii, unless the person allowed more
+  on the device. The app limits how many ring in a minute, for all callers
+  together, and answers `TOO_MANY` beyond that. `silent` ones and withdrawals
+  don't count, so that a correction still arrives.
+- **Links are web links.** `apps::open` takes `http` and `https` with a host,
+  and refuses any other with `LINK_NOT_ALLOWED`: a link of an app's own can make
+  it send, buy or delete without another tap. Refused too are a name or password
+  before the host, and characters nobody sees. The page or the app behind a web
+  link can still act, as when the person opens it, so switching on `apps` is a
+  yes to that.
 - **Leave alone what you don't know in a request.** The engine adds
   `_caller_worker_id` to the calls workers make, so an app that refuses unknown
   fields refuses nearly every call. A request that is none (`invalid` in the

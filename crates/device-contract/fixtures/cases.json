@@ -71,21 +71,240 @@
     },
     {
       "function_id": "notification::show",
-      "name": "a title alone",
+      "name": "an id and a title",
       "request": {
+        "id": "build-7",
         "title": "Done",
         "_caller_worker_id": "7c1e0b52-93d4-4f0e-8a3b-6d2f1c9e4a70"
       },
       "result": "ok",
       "means": {
-        "title": "Done"
+        "id": "build-7",
+        "revision": 0,
+        "title": "Done",
+        "silent": false
       }
+    },
+    {
+      "function_id": "notification::show",
+      "name": "everything",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "revision": 3,
+        "body": "The report is there.",
+        "silent": true,
+        "session_id": "chat-12"
+      },
+      "result": "ok",
+      "means": {
+        "id": "build-7",
+        "revision": 3,
+        "title": "Done",
+        "silent": true,
+        "body": "The report is there.",
+        "session_id": "chat-12"
+      }
+    },
+    {
+      "function_id": "notification::show",
+      "name": "a link is one of the fields nobody here knows",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "url": "https://iii.dev/report"
+      },
+      "result": "ok",
+      "means": {
+        "id": "build-7",
+        "revision": 0,
+        "title": "Done",
+        "silent": false
+      }
+    },
+    {
+      "function_id": "notification::show",
+      "name": "the highest revision",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "revision": 9007199254740991
+      },
+      "result": "ok",
+      "means": {
+        "id": "build-7",
+        "revision": 9007199254740991,
+        "title": "Done",
+        "silent": false
+      }
+    },
+    {
+      "function_id": "notification::show",
+      "name": "no id",
+      "request": {
+        "title": "Done"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "an empty id",
+      "request": {
+        "id": "",
+        "title": "Done"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "an id of 129 characters",
+      "request": {
+        "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "title": "Done"
+      },
+      "result": "invalid"
     },
     {
       "function_id": "notification::show",
       "name": "no title",
       "request": {
+        "id": "build-7",
         "body": "Done"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "an empty title",
+      "request": {
+        "id": "build-7",
+        "title": ""
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "a title of 101 characters",
+      "request": {
+        "id": "build-7",
+        "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "a text of 1001 characters",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "body": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "a revision below zero",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "revision": -1
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "a revision too high for JSON",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "revision": 9007199254740992
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "a revision in words",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "revision": "3"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "silent in words",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "silent": "yes"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "an empty chat",
+      "request": {
+        "id": "build-7",
+        "title": "Done",
+        "session_id": ""
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "by its id",
+      "request": {
+        "id": "build-7",
+        "_caller_worker_id": "7c1e0b52-93d4-4f0e-8a3b-6d2f1c9e4a70"
+      },
+      "result": "ok",
+      "means": {
+        "id": "build-7"
+      }
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "no id",
+      "request": {},
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "an empty id",
+      "request": {
+        "id": ""
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "up to a revision",
+      "request": {
+        "id": "build-7",
+        "revision": 3
+      },
+      "result": "ok",
+      "means": {
+        "id": "build-7",
+        "revision": 3
+      }
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "a revision below zero",
+      "request": {
+        "id": "build-7",
+        "revision": -1
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "a revision too high for JSON",
+      "request": {
+        "id": "build-7",
+        "revision": 9007199254740992
       },
       "result": "invalid"
     },
@@ -356,46 +575,6 @@
         "url": null
       },
       "result": "invalid"
-    },
-    {
-      "function_id": "notification::show",
-      "name": "with a text and a link",
-      "request": {
-        "title": "Done",
-        "body": "The report is there.",
-        "url": "https://iii.dev/report"
-      },
-      "result": "ok",
-      "means": {
-        "title": "Done",
-        "body": "The report is there.",
-        "url": "https://iii.dev/report"
-      }
-    },
-    {
-      "function_id": "notification::show",
-      "name": "a link of an app's own",
-      "request": {
-        "title": "Done",
-        "url": "shop://buy?item=1"
-      },
-      "result": "LINK_NOT_ALLOWED"
-    },
-    {
-      "function_id": "notification::show",
-      "name": "an empty title",
-      "request": {
-        "title": ""
-      },
-      "result": "invalid"
-    },
-    {
-      "function_id": "notification::show",
-      "name": "a title of 101 characters",
-      "request": {
-        "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-      },
-      "result": "invalid"
     }
   ],
   "responses": [
@@ -481,6 +660,36 @@
     {
       "function_id": "apps::open",
       "name": "no answer",
+      "response": {},
+      "valid": false
+    },
+    {
+      "function_id": "notification::show",
+      "name": "notifications of the app are off",
+      "response": {
+        "shown": false
+      },
+      "valid": true
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "taken back",
+      "response": {
+        "withdrawn": true
+      },
+      "valid": true
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "not there any more",
+      "response": {
+        "withdrawn": false
+      },
+      "valid": true
+    },
+    {
+      "function_id": "notification::withdraw",
+      "name": "no answer to whether",
       "response": {},
       "valid": false
     }
