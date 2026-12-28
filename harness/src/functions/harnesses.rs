@@ -537,6 +537,7 @@ pub fn catalogue<'a>(
         let declared = |field: &str| value.get(field).is_some_and(|v| !v.is_null());
         let (declared_mark, declared_icon) = (declared("mark"), declared("icon_svg"));
         let declared_notice = declared("notice");
+        let odd_full_only = declared("full_only") && !value["full_only"].is_boolean();
         match entry_from(function_id, value) {
             Ok(entry) if entry.id == III => {
                 tracing::warn!(%function_id, "a harness cannot claim iii; description left out");
@@ -550,6 +551,9 @@ pub fn catalogue<'a>(
                 }
                 if declared_notice && entry.notice.is_none() {
                     tracing::warn!(%function_id, "harness notice is not {{ text, url? }} with at most 400 characters and an https url; left out");
+                }
+                if odd_full_only {
+                    tracing::warn!(%function_id, "harness full_only is neither true nor false; left out");
                 }
                 let own = namespace_of(function_id) == entry.id;
                 match entries.iter_mut().find(|(e, _)| e.id == entry.id) {
@@ -2090,22 +2094,25 @@ mod tests {
                 (
                     "claude-tmux::harness::describe",
                     json!({ "id": "claude-tmux", "name": "Claude Code (tmux)", "state": "ready",
-                        "mark": " claude-code ", "icon_svg": format!("  {svg}\n") }),
+                        "mark": " claude-code ", "icon_svg": format!("  {svg}\n"),
+                        "full_only": false }),
                 ),
                 (
                     "odd::harness::describe",
                     json!({ "id": "odd", "name": "Odd", "state": "ready",
-                        "mark": "Claude Code", "icon_svg": "<img src=x>" }),
+                        "mark": "Claude Code", "icon_svg": "<img src=x>",
+                        "full_only": "true" }),
                 ),
                 (
                     "typed::harness::describe",
                     json!({ "id": "typed", "name": "Typed", "state": "ready",
-                        "mark": 7, "icon_svg": { "svg": svg } }),
+                        "mark": 7, "icon_svg": { "svg": svg }, "full_only": 1 }),
                 ),
                 (
                     "edge::harness::describe",
                     json!({ "id": "edge", "name": "Edge", "state": "ready",
-                        "mark": null, "icon_svg": sized(MAX_ICON_SVG_BYTES) }),
+                        "mark": null, "icon_svg": sized(MAX_ICON_SVG_BYTES),
+                        "full_only": null }),
                 ),
                 (
                     "big::harness::describe",
@@ -2163,6 +2170,11 @@ mod tests {
                 "typed::harness::describe",
                 "big::harness::describe"
             ],
+            "{logs}"
+        );
+        assert_eq!(
+            warned("harness full_only is neither true nor false"),
+            ["odd::harness::describe", "typed::harness::describe"],
             "{logs}"
         );
     }
