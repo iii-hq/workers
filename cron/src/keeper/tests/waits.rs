@@ -581,3 +581,89 @@ async fn a_deleted_schedule_waits_for_nothing() {
     assert_eq!(sent(&world), 0);
     keeper.shutdown();
 }
+
+/// These answers, one after the other, and the last one from then on.
+fn says_in_turn(world: &World, delay: Duration, answers: Vec<Value>) {
+    let nth = AtomicUsize::new(0);
+    let answer = move |_| {
+        let nth = nth.fetch_add(1, Ordering::SeqCst).min(answers.len() - 1);
+        (delay, Ok(answers[nth].clone()))
+    };
+    world.serves_with(LIMITS, Arc::new(answer));
+}
+
+/// Prevents: the limit of the model it had, or no question about the one it has
+/// now, when somebody changes it while the harness answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_about_another_target_counts_for_nothing() {
+    let world = with_limits(no_limit());
+    let keeper = start(&world).await;
+    let id = create(&keeper, waking(HOURLY)).await;
+    let entry = keeper.entry(&id).ok().unwrap();
+    let used = || used_up(in_an_hour());
+    let answers = vec![used(), used(), no_limit()];
+    says_in_turn(&world, Duration::from_millis(800), answers);
+    assert!(keeper.held_back(&entry).await.is_some(), "it is used up");
+    let change = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let large = Wanted {
+            target: starts(json!({ "model": "acme::large" })),
+            ..Wanted::default()
+        };
+        keeper.update(&id, None, large).await.ok().unwrap();
+    };
+    let (held, ()) = tokio::join!(keeper.held_back(&entry), change);
+    assert!(held.is_none(), "the other one is not");
+    keeper.shutdown();
+}
+
+/// Prevents: a run owed from before a pause, when State was away both at the
+/// pause and at the resume.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_that_a_pause_could_not_end_is_ended_by_the_next_look() {
+    let world = with_limits(used_up(in_an_hour()));
+    let (keeper, id, _) = one_that_waits(&world, Wanted::default()).await;
+    let entry = keeper.entry(&id).ok().unwrap();
+    entry.unowed.store(true, Ordering::SeqCst);
+    lifted(&world);
+    until("the wait is over", || waiting(&keeper, &id).is_none()).await;
+    a_while().await;
+    assert_eq!((sent(&world), log(&keeper, &id).totals.skipped), (0, 1));
+    assert!(!entry.unowed.load(Ordering::SeqCst));
+    keeper.shutdown();
+}
+
+/// A new chat starts on the model its profile names by now, not on the one the
+/// chat before it met its limit with.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_chat_goes_by_the_model_its_profile_names_now() {
+    let world = with_limits(no_limit());
+    let keeper = start(&world).await;
+    let own = json!({ "model": null, "profile": "ops", "each_run": "new_chat" });
+    let by_profile = Wanted {
+        target: starts(own),
+        ..wanted(HOURLY)
+    };
+    let id = create(&keeper, by_profile).await;
+    keeper.run_now(&id, None).await.ok().unwrap();
+    until("it ran", || log(&keeper, &id).totals.ok == 1).await;
+    let chat = log(&keeper, &id).latest.clone().unwrap().session_id;
+    let entry = keeper.entry(&id).ok().unwrap();
+    let used = || used_up(in_an_hour());
+    for (model, waits) in [("acme::small", true), ("acme::large", false)] {
+        let listed = json!({ "agents": [{ "id": "ops", "model": model }] });
+        world.serves("directory::agents::list", Duration::ZERO, Ok(listed));
+        // First what the last chat met, then what the profile's model does.
+        let next = if waits { used() } else { no_limit() };
+        says_in_turn(&world, Duration::ZERO, vec![used(), next]);
+        assert_eq!(keeper.held_back(&entry).await.is_some(), waits, "{model}");
+        let asked = world.calls_of(LIMITS).pop().unwrap().payload;
+        assert_eq!(asked["session_id"], json!(chat));
+        assert_eq!(format!("acme::{}", asked["model"].as_str().unwrap()), model);
+    }
+    // Nobody says which it is: what is known counts.
+    world.serves("directory::agents::list", Duration::ZERO, Err(("gone", "")));
+    says(&world, used());
+    assert!(keeper.held_back(&entry).await.is_some());
+    keeper.shutdown();
+}

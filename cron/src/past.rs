@@ -173,6 +173,14 @@ fn went_by(
     stopped.extend(waiting.filter_map(|wait| Some((instant(wait.since)?, instant(wait.at)?))));
     stopped.retain(|(first, last)| *first < to && *last >= from);
     stopped.sort_unstable();
+    // One that was skipped may lie in a stretch that waits: it counts once.
+    stopped.dedup_by(|next, before| {
+        let overlaps = next.0 <= before.1;
+        if overlaps {
+            before.1 = before.1.max(next.1);
+        }
+        overlaps
+    });
     let mut parts = Vec::new();
     let mut at = from;
     let mut short = Vec::new();

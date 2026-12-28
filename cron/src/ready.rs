@@ -11,6 +11,7 @@ use chrono::Utc;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
+use crate::agents::model_of_profile;
 use crate::bus::{Bus, Outgoing};
 use crate::definition::{AgentWork, Definition, EachRun, Work};
 use crate::fire::chat_of;
@@ -48,12 +49,40 @@ pub async fn now(bus: &dyn Bus, definition: &Definition, log: &Log) -> Answer {
     let Work::Agent { agent } = &definition.target else {
         return Answer::Ready;
     };
+    let answer = answer_for(bus, definition, agent, log).await;
+    if matches!(answer, Answer::Wait(_))
+        && let Some(agent) = as_its_profile(bus, agent).await
+    {
+        return answer_for(bus, definition, &agent, log).await;
+    }
+    answer
+}
+
+async fn answer_for(
+    bus: &dyn Bus,
+    definition: &Definition,
+    agent: &AgentWork,
+    log: &Log,
+) -> Answer {
     let call = Outgoing::new(CHECK_FN, asked(definition, agent, log), TIMEOUT);
     let answer = bus.call(call).await.unwrap_or_else(|error| {
         unanswered(&error);
         Value::Null
     });
     understood(agent, &answer, Utc::now().timestamp_millis())
+}
+
+/// The agent with the model its profile names by now, for a run in a new chat
+/// that names none itself: the chat before it may have been made with another.
+async fn as_its_profile(bus: &dyn Bus, agent: &AgentWork) -> Option<AgentWork> {
+    if agent.each_run != EachRun::NewChat || agent.model.is_some() {
+        return None;
+    }
+    let model = model_of_profile(bus, agent.profile.as_deref()?, TIMEOUT).await?;
+    Some(AgentWork {
+        model: Some(model),
+        ..agent.clone()
+    })
 }
 
 /// The run starts all the same: that nobody can say is no reason to wait.
@@ -120,14 +149,17 @@ fn of_another_model(agent: &AgentWork, answer: &Value) -> bool {
     differ(met.0, wanted.0) || differ(met.1, wanted.1)
 }
 
-/// When the last run that got an answer started: it says better how the limit
-/// stands than what was met before it.
+/// When the last run whose agent got an answer started: it says better how the
+/// limit stands than what was met before it. One that called a function, before
+/// the schedule was given an agent, says nothing.
 fn through(log: &Log) -> Option<i64> {
     let ended = log.latest.iter().chain(&log.runs);
-    ended
-        .filter(|run| run.status == RunStatus::Ok)
-        .filter_map(|run| run.started_at)
-        .max()
+    let runs = ended
+        .filter(|run| run.status == RunStatus::Ok && run.session_id.is_some())
+        .filter_map(|run| run.started_at);
+    // Of a schedule that fires often the good runs are only counted.
+    let counted = log.hours.iter().filter_map(|hour| hour.answered_at);
+    runs.chain(counted).max()
 }
 
 /// What the harness's `answer` means for a run that would start `now`.
@@ -230,11 +262,12 @@ mod tests {
         let since = Utc::now().timestamp_millis() + 60_000;
         let mut log = Log {
             latest: Some(run(RunStatus::Failed, since)),
-            runs: vec![run(RunStatus::Failed, since), run(RunStatus::Ok, 7)],
+            runs: vec![run(RunStatus::Failed, since), run(RunStatus::Ok, since - 1)],
             ..Log::default()
         };
         let mut wanted = json!({
-            "session_id": format!("cron-s1-{since}"), "model": "small", "answered_at_ms": 7,
+            "session_id": format!("cron-s1-{since}"), "model": "small",
+            "answered_at_ms": since - 1,
         });
         assert_eq!(asks(each.clone(), &log), wanted);
         log.active = vec![run(RunStatus::Running, since + 1)];
@@ -258,6 +291,25 @@ mod tests {
         };
         assert_eq!(through(&log), Some(7));
         assert_eq!(through(&Log::default()), None);
+        // One that called a function had no model.
+        let mut called = run(RunStatus::Ok, 8);
+        called.session_id = None;
+        let called = Log {
+            latest: Some(called),
+            ..log.clone()
+        };
+        assert_eq!(through(&called), Some(7));
+        // One that fires often only counts its good runs.
+        let hour = |answered_at: Option<i64>| crate::log::Hour {
+            ok: 1,
+            answered_at,
+            ..Default::default()
+        };
+        let often = Log {
+            hours: vec![hour(None), hour(Some(20)), hour(Some(10))],
+            ..log
+        };
+        assert_eq!(through(&often), Some(20));
     }
 
     #[test]
