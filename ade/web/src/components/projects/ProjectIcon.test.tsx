@@ -202,7 +202,7 @@ describe('ProjectIcon', () => {
       await draw(at('v1'))
       // The harness has v2 when it answers, and v1 again after that.
       await act(async () => answer({ version: 'v2', data: PNG }))
-      expect(folders()).toHaveLength(1)
+      expect(letters()).toHaveLength(1)
       await act(() => vi.advanceTimersByTimeAsync(2_000))
       expect(pictures()).toHaveLength(1)
       await act(() => vi.advanceTimersByTimeAsync(300_000))
