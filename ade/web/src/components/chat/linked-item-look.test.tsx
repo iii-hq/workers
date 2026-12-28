@@ -59,6 +59,11 @@ describe('a link in a message', () => {
     ])
   })
 
+  it('says its own title first', () => {
+    const [link] = links(`[the fix](${PULL} "Read this")`, [item({})])
+    expect(link.title).toBe('Read this, Fix the till, Open')
+  })
+
   it.each([
     ['merged', 'text-glyph-purple'],
     ['closed', 'text-glyph-rose'],

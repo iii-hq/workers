@@ -664,7 +664,6 @@ export function ChatContextPanel({
     let alive = true
     // Something was done to a pull request: an answer from before doesn't do.
     const fresh = prTick !== seenPrTick.current
-    seenPrTick.current = prTick
     void (async () => {
       const gh = await withGh?.()
       const read = gh
@@ -676,6 +675,7 @@ export function ChatContextPanel({
           }).catch(() => null)
         : null
       if (!alive) return
+      seenPrTick.current = prTick
       const target = `${repo}@${branch}`
       const sameBranch = readTarget.current === target
       readTarget.current = target

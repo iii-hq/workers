@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { FOLDER_SETTLE_MS } from '@/hooks/use-folder-changes'
 import { resetFoldedGroups } from '@/lib/context-groups'
+import { resetKnownChecksForTests } from '@/lib/known-checks'
 import type { Conversation } from '@/types/chat'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -137,6 +138,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  resetKnownChecksForTests()
   act(() => root?.unmount())
   root = null
   container?.remove()

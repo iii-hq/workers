@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { resetFoldedGroups } from '@/lib/context-groups'
+import { resetKnownChecksForTests } from '@/lib/known-checks'
 import { registerExtContextSection } from '@/lib/ui-slots'
 import type { Conversation, Message } from '@/types/chat'
 import type {
@@ -219,6 +220,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  resetKnownChecksForTests()
   act(() => root?.unmount())
   container?.remove()
   root = null
@@ -809,7 +811,9 @@ describe('ChatContextPanel', () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
       })
       expect(ghCalls()).toContain('pr merge 9 -R o/r --auto --squash')
-      expect(ghCalls().filter((c) => c.startsWith('pr list'))).toHaveLength(2)
+      for (const read of ['pr list', 'pr checks']) {
+        expect(ghCalls().filter((c) => c.startsWith(read))).toHaveLength(2)
+      }
     })
 
     it('dismisses a PR', async () => {
