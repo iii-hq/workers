@@ -295,7 +295,7 @@ fn how_many(name: &str) -> bool {
 }
 
 /// The same, or what became of so many: `tokens_in`, `secrets_loaded`, `otp_sent`, `password_expires_on`.
-fn counted(name: &str) -> bool {
+pub fn counted(name: &str) -> bool {
     let words = words(name);
     let last = words.last().map_or("", String::as_str);
     how_many(name) || matches!(last, "in" | "on" | "loaded" | "sent" | "total")
@@ -498,9 +498,25 @@ pub fn plain_address(value: &str) -> bool {
     !rest.contains(['@', '?', '#', ' ']) && !rest.split('/').any(random)
 }
 
-/// What a signed link is good for, after its `://`: `?sig=…`, `&X-Amz-Signature=…`, `#access_token=…`. Whoever has it has
-/// what it opens, whatever it is called where it stands.
+/// What a signed link is good for, after its `://`: `?sig=…`, `&X-Amz-Signature=…`, `#access_token=…`, `?invite_code=…`.
+/// Whoever has it has what it opens, whatever it is called where it stands. The screen has the same names, in its
+/// `src/model/secret.ts`.
 fn signed(link: &str) -> Vec<Span> {
+    const NAMES: &[&str] = &[
+        "sig",
+        "signature",
+        "token",
+        "key",
+        "code",
+        "auth",
+        "jwt",
+        "hmac",
+    ];
+    // `design` and `assign` end in it too.
+    let sign = |name: &str| {
+        name.strip_suffix("sign")
+            .is_some_and(|before| before.is_empty() || before.ends_with(['_', '.', '-']))
+    };
     let named = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-');
     let mut found = Vec::new();
     let mut from = 0;
@@ -509,10 +525,7 @@ fn signed(link: &str) -> Vec<Span> {
         let end = link[name..].find(|c| !named(c));
         from = end.map_or(link.len(), |n| name + n);
         let last = link[name..from].to_ascii_lowercase();
-        if link[from..].starts_with('=')
-            && ["sig", "signature", "token"]
-                .iter()
-                .any(|w| last.ends_with(w))
+        if link[from..].starts_with('=') && (NAMES.iter().any(|w| last.ends_with(w)) || sign(&last))
         {
             let start = from + 1;
             let end = link[start..].find(['&', '#', ')']);
@@ -760,14 +773,10 @@ pub fn logged(text: &str) -> Vec<Span> {
         *end = *start + inner.trim_end().len();
     }
     found.extend(keys(text));
-    // One whose lines come one by one: nothing but Base64, as long as a line of it.
-    for line in text.lines().map(str::trim).filter(|l| l.len() >= 60) {
-        found.extend(
-            key_lines(line)
-                .filter(|run| run == &line)
-                .map(|run| span(text, run)),
-        );
-    }
+    // One whose lines come one by one: nothing but Base64, as long as a line of it, also with a name glued to it.
+    let line = |line: &&str| (60..=76).contains(&line.len()) && mixed(line);
+    let lines = text.lines().map(str::trim).filter(line);
+    found.extend(lines.map(|line| span(text, line)));
     apart(found)
 }
 
@@ -903,6 +912,14 @@ fn base64(c: u8) -> bool {
 /// Where `word` comes after dashes: a hyphen each, or what an editor makes of them.
 fn dashed<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
     let after = |at: &usize| {
+        // As JSON may write a dash.
+        let coded = text[..*at].strip_suffix("\\u002d");
+        if coded
+            .or_else(|| text[..*at].strip_suffix("\\u002D"))
+            .is_some()
+        {
+            return true;
+        }
         let before = text[..*at].chars().rev().take(6);
         let mut before = before.filter(|c| !matches!(c, ' ' | '\\'));
         match before.next() {
@@ -1002,15 +1019,29 @@ fn keys(text: &str) -> Vec<Span> {
             None => found.extend(endless(text, count)),
         }
     }
-    // A whole one in Base64, as a cluster's settings have it.
+    // A whole one in Base64, as a cluster's settings have it, or a service account's: what is before it in there (a line
+    // break, other settings) moves its letters by one or two.
+    let mut coded: Vec<(usize, usize)> = Vec::new();
+    for (begin, lost) in [
+        ("LS0tLS1CRUdJTi", 0),
+        ("0tLS0tQkVHSU4g", 2),
+        ("tLS0tLUJFR0lO", 3),
+    ] {
+        coded.extend(text.match_indices(begin).map(|(at, _)| (at, lost)));
+    }
+    coded.sort_unstable();
+    let other = |c: char| !c.is_ascii() || !base64(c as u8) && !matches!(c, '-' | '_');
     let mut read = 0;
-    for (start, _) in text.match_indices("LS0tLS1CRUdJTi") {
-        if start < read {
+    for (at, lost) in coded {
+        if at < read {
             continue;
         }
+        let line = text[..at]
+            .rfind(other)
+            .map_or(0, |to| text.ceil_char_boundary(to + 1));
+        let start = at.saturating_sub(lost).max(line);
         let rest = &text[start..];
-        let end = rest.find(|c: char| !c.is_ascii() || !base64(c as u8) && !matches!(c, '-' | '_'));
-        let end = end.unwrap_or(rest.len());
+        let end = rest.find(other).unwrap_or(rest.len());
         read = start + end;
         let named = |name| rest[..end.min(100)].contains(name);
         if ["UFJJVkFURSBLRV", "BSSVZBVEUgS0VZ", "QUklWQVRFIEtFW"]
@@ -1018,7 +1049,7 @@ fn keys(text: &str) -> Vec<Span> {
             .any(named)
         {
             // In lines of 64 or 76.
-            let more = key(&rest[end..]).filter(|_| matches!(end, 64 | 76));
+            let more = key(&rest[end..]).filter(|_| matches!(read - line, 64 | 76));
             found.push((start, read + more.map_or(0, |m| m.1)));
         }
     }
@@ -1028,7 +1059,35 @@ fn keys(text: &str) -> Vec<Span> {
 /// What in `text` may be Base64, no longer than a line of a key.
 pub fn runs(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_ascii() || !base64(c as u8))
+        .map(|run| uncoloured(text, run))
+        .flat_map(|run| {
+            // Only its end has a `=`: what comes after one is another (`msg=MIIE…`).
+            let mut rest = run;
+            std::iter::from_fn(move || {
+                let sign = rest.find('=').unwrap_or(rest.len());
+                let end = rest[sign..].find(|c| c != '=');
+                let (one, more) = rest.split_at(end.map_or(rest.len(), |end| sign + end));
+                rest = more;
+                (!one.is_empty()).then_some(one)
+            })
+        })
         .filter(|run| (4..=76).contains(&run.len()))
+}
+
+/// A run of `text` without the end of a colour before it, `\x1b[1;32m`, whose letters and numbers may be Base64 too.
+fn uncoloured<'a>(text: &'a str, run: &'a str) -> &'a str {
+    // The sign itself, and as JSON and Python write it.
+    const ESCAPE: [&str; 5] = ["\u{1b}[", r"\u001b[", r"\u001B[", r"\x1b[", r"\x1B["];
+    let number = |c: char| c.is_ascii_digit();
+    let Some(rest) = run.trim_start_matches(number).strip_prefix('m') else {
+        return run;
+    };
+    // No further back than to another `m`: a line full of them is read once.
+    let before = text[..span(text, run).0].trim_end_matches(|c| number(c) || c == ';');
+    match ESCAPE.iter().any(|escape| before.ends_with(escape)) {
+        true => rest,
+        false => run,
+    }
 }
 
 /// What in `text` is Base64 as a line of a key is; its last one is short.
@@ -1073,6 +1132,18 @@ fn between<'a>(lines: &[&'a str]) -> Vec<&'a str> {
     found
 }
 
+/// Where the first and the last line of a private key are in a text, the last of each.
+fn edges(text: &str) -> (Option<usize>, Option<usize>) {
+    let edge = |word: &str| {
+        let own = |at: &usize| private(&text[at + word.len()..]).is_some();
+        dashed(text, word).filter(own).last()
+    };
+    match text.contains("PRIVATE") {
+        true => (edge("BEGIN"), edge("END")),
+        false => (None, None),
+    }
+}
+
 /// The lines of the private keys that were logged one by one, each in a record of its own with something before it.
 /// `of` tells who wrote a record, and what. Only between the first and the last line of a key are they told from what
 /// else looks like that, such as the long ids of some clouds.
@@ -1081,14 +1152,7 @@ pub fn logged_keys<'a, T>(
     of: impl Fn(&'a T) -> (Option<&'a str>, &'a str),
 ) -> Vec<&'a str> {
     const NEAR: usize = 5_000;
-    let edge = |text: &str, word: &str| {
-        let own = |at: &usize| private(&text[at + word.len()..]).is_some();
-        dashed(text, word).filter(own).last()
-    };
-    let edges = |record| match of(record).1 {
-        text if text.contains("PRIVATE") => (edge(text, "BEGIN"), edge(text, "END")),
-        _ => (None, None),
-    };
+    let edges = |record| edges(of(record).1);
     let mut found = Vec::new();
     // What `who` wrote from a record on, up to another edge, and whether a key ends there.
     let walk = |who: Option<&str>, records: &mut dyn Iterator<Item = &'a T>| {
@@ -1115,6 +1179,114 @@ pub fn logged_keys<'a, T>(
         }
     }
     found
+}
+
+/// `logged_keys` of a part of a log, oldest first: what of a key is in it when its first or its last line is not. For who
+/// may not read one: here an id can be taken for a line of a key. One is when it is as long as those are and is the first
+/// that somebody wrote here, and the only one, or others as long come with the same words around them, before any first or
+/// last line.
+pub fn cut_keys<'a, T>(
+    records: &'a [T],
+    of: impl Fn(&'a T) -> (Option<&'a str>, &'a str),
+) -> Vec<&'a str> {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    // The one of a line that is as long as PEM's, OpenSSH's and MIME's are, and where it is.
+    let alone = |text: &'a str| {
+        let mut all = key_lines(text).filter(|run| matches!(run.len(), 64 | 70 | 76));
+        all.next().filter(|_| all.next().is_none())
+    };
+    let mut found = logged_keys(records, &of);
+    let mut own: BTreeMap<Option<&str>, Vec<&'a str>> = BTreeMap::new();
+    for record in records {
+        let (who, text) = of(record);
+        own.entry(who).or_default().push(text);
+    }
+    for lines in own.values() {
+        let first = lines.iter().take(KEY_LINES);
+        let first = first.take_while(|text| edges(text) == (None, None));
+        let first = first.enumerate();
+        let first: Vec<(usize, &str, &str)> = first
+            .filter_map(|(n, text)| Some((n, *text, alone(text)?)))
+            .collect();
+        let mut alike: HashMap<(String, usize), Vec<(usize, &str)>> = HashMap::new();
+        for (n, text, run) in first {
+            let (start, end) = span(text, run);
+            let words = [&text[..start], &text[end..]].map(without_numbers);
+            let words = (words.join("\n"), run.len());
+            alike.entry(words).or_default().push((n, run));
+        }
+        // Two replicas, or two loggers, write each line of a key twice: they are still others beside each other. One that
+        // comes again and has no other is an id.
+        let once = |run: &str| {
+            let all = lines.iter().flat_map(|text| runs(text));
+            all.filter(|other| *other == run).count() == 1
+        };
+        let cut = alike.values().filter(|all| {
+            let (n, run) = all[0];
+            all.iter().any(|(_, other)| *other != run) || n == 0 && once(run)
+        });
+        found.extend(cut.flatten().map(|(_, run)| *run));
+        // The last one is short: it comes right after another, or right before the end.
+        let known: HashSet<&str> = found.iter().copied().collect();
+        // Each once more, by another replica or logger: with that one between them.
+        let pairs = |apart: usize| lines.iter().zip(lines.iter().skip(apart));
+        for (above, below) in pairs(1).chain(pairs(2)) {
+            if !known.is_empty()
+                && let Some(run) = runs(above).find(|run| known.contains(run))
+            {
+                found.extend(short(below, above, span(above, run)));
+            }
+            if let (_, Some(end)) = edges(below) {
+                let start = below[..end].trim_end_matches('-').len();
+                let name = below[end..].find("KEY").map_or(end, |at| end + at + 3);
+                let rest = below[name..].trim_start_matches(" BLOCK");
+                let rest = rest.trim_start_matches('-');
+                found.extend(short(above, below, (start, below.len() - rest.len())));
+            }
+        }
+    }
+    found
+}
+
+/// What `text` has in the place of `part` of another line, when it is the short last line of a key: the words around both
+/// are the same.
+fn short<'a>(text: &'a str, line: &str, part: Span) -> Option<&'a str> {
+    let rest = after(text, &line[..part.0])?;
+    let other = |c: char| !c.is_ascii() || !base64(c as u8);
+    let (run, rest) = rest.split_at(rest.find(other).unwrap_or(rest.len()));
+    let same = after(rest, &line[part.1..]).is_some_and(str::is_empty);
+    // `Done`, `2048`.
+    let word = run.bytes().skip(1).all(|c| c.is_ascii_lowercase());
+    let word = word || run.bytes().all(|c| c.is_ascii_digit());
+    (same && !word && run.len() >= 4 && run.len().is_multiple_of(4)).then_some(run)
+}
+
+/// What comes in `text` after `words`, whatever the numbers in both are: a time, a count.
+fn after<'a>(mut text: &'a str, mut words: &str) -> Option<&'a str> {
+    let number = |c: char| c.is_ascii_digit();
+    while let Some(next) = words.chars().next() {
+        if number(next) {
+            words = words.trim_start_matches(number);
+            text = text.strip_prefix(number)?.trim_start_matches(number);
+        } else {
+            words = &words[next.len_utf8()..];
+            text = text.strip_prefix(next)?;
+        }
+    }
+    Some(text)
+}
+
+/// A text with a 0 for each number in it.
+fn without_numbers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c.is_ascii_digit() {
+            true if out.ends_with('0') => {}
+            true => out.push('0'),
+            false => out.push(c),
+        }
+    }
+    out
 }
 
 /// What there is of a key from `start` to `end`: without the quotes, breaks and signs around it.
@@ -2637,6 +2809,229 @@ mod tests {
             hidden > 40 && lines.len() > 150 && wrong.is_empty(),
             "{}\n{wrong}",
             lines.len()
+        );
+    }
+
+    /// The names of a link that open it, as the screen has them.
+    #[test]
+    fn what_opens_a_link_is_hidden() {
+        let told = |line: &str| masked(line, (0, line.len()), &logged(line));
+        for name in [
+            "sig",
+            "token",
+            "key",
+            "api_key",
+            "apikey",
+            "X-Api-Key",
+            "code",
+            "invite_code",
+            "inviteCode",
+            "auth",
+            "x-auth",
+            "oauth",
+            "jwt",
+            "id.jwt",
+            "hmac",
+            "x-hmac",
+            "sign",
+            "x_sign",
+        ] {
+            let link = |of: &str| format!("https://acme.example/in?a=1&{name}={of}&b=2");
+            assert_eq!(told(&link("plainwords")), link(HIDDEN), "{name}");
+        }
+        for rest in [
+            "in?assign=me",
+            "in?campaign=spring",
+            "in?codes=2",
+            "in?design-size=2",
+            "in?keyword=shoes",
+            "in?author=ana",
+            "in?signed=yes",
+            "in?size=2&design=flat",
+            "in?code=&key=&auth=&jwt=&hmac=&sign=",
+            "code=1/key=2",
+            "in?token=${TOKEN}",
+        ] {
+            let link = format!("https://acme.example/{rest}");
+            assert_eq!(told(&link), link);
+        }
+    }
+
+    /// Two lines of a key that is cut at both ends, with other lines of the same worker between them, one id alone, and a
+    /// word or a number where a key's short last line would be.
+    #[test]
+    fn a_cut_key_is_told_with_its_own_words_between() {
+        const ONE: &str = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+        const TWO: &str = "MzEfYyjiWA4R4/M2bS1GB4t7NXp98C3supV7wE9qZ0hT5bRkYtGfDsAqLmNoPcVx";
+        const ID: &str = "9Gjjt1m7cjU4OPvX9O9/8RuvnG41MRb/18Oux2o5H5MY7ISNTlXN2Dz9IG62/ILV";
+        let lines = [
+            "took order 57".to_string(),
+            format!("10:05:03 shop: {ONE}"),
+            "took order 58".into(),
+            format!("10:05:04 shop: {TWO}"),
+            "10:05:04 shop: Done".into(),
+            "10:05:04 shop: 2048".into(),
+            "took order 59".into(),
+            format!("the store said {ID}"),
+        ];
+        let mut found = cut_keys(&lines, |line| (Some("orders"), line));
+        found.sort_unstable();
+        found.dedup();
+        assert_eq!(found, [ONE, TWO]);
+    }
+
+    /// A line that is nothing but Base64, as long as one of a key, is hidden whole, with a name glued to it or not.
+    #[test]
+    fn a_line_of_nothing_but_base64_is_hidden_with_the_name_before_it() {
+        const LINE: &str = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+        for name in ["", "key=", "id=", "hash=", "value=", "cursor="] {
+            for long in [56, 60, 64] {
+                let line = format!("{name}{}", &LINE[..long]);
+                let all = match line.len() {
+                    60.. => vec![(0, line.len())],
+                    _ => vec![],
+                };
+                assert_eq!(logged(&line), all, "{line}");
+                let text = format!("shop started\n  {line}\r\nasked for {line}");
+                let all: Vec<Span> = all.iter().map(|(_, end)| (15, 15 + end)).collect();
+                assert_eq!(logged(&text), all, "{text}");
+            }
+        }
+        for longer in [format!("cursor={LINE}q8Z7tR2x"), format!("{LINE}{LINE}")] {
+            assert_eq!(logged(&longer), [], "{longer}");
+        }
+    }
+
+    /// A colour before a line of a key is no part of it, however the log has it.
+    #[test]
+    fn a_cut_key_is_told_in_colour() {
+        const ONE: &str = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+        const TWO: &str = "MzEfYyjiWA4R4/M2bS1GB4t7NXp98C3supV7wE9qZ0hT5bRkYtGfDsAqLmNoPcVx";
+        const LAST: &str = "q81mzx57naL9d2Q=";
+        for (before, after) in [
+            // As NestJS has it.
+            (
+                "\u{1b}[32m[Nest] 57  - \u{1b}[39m12/24/2026, 10:05:03 AM \u{1b}[32m    LOG\u{1b}[39m \u{1b}[38;5;3m[Keys] \u{1b}[39m\u{1b}[32m",
+                "\u{1b}[39m",
+            ),
+            ("\u{1b}[1;32m", "\u{1b}[0m"),
+            ("\u{1b}[m", ""),
+            ("\u{1b}[32mkey=", "\u{1b}[39m"),
+            (r#"{"msg":"\u001b[32m"#, r#"\u001b[39m"}"#),
+            (r#"{"msg":"\u001B[1;32m"#, r#"\u001B[39m"}"#),
+            (r"b'\x1b[32m", r"\x1b[0m'"),
+        ] {
+            let lines = [ONE, TWO, LAST].map(|line| format!("{before}{line}{after}"));
+            for from in 0..2 {
+                let mut found = cut_keys(&lines[from..], |line| (Some("orders"), line));
+                found.dedup();
+                assert_eq!(found, [ONE, TWO, LAST][from..], "{before}");
+            }
+        }
+        // What only looks like the end of a colour is its own.
+        for line in ["12mAb/9x", "[32mAb/9x", "1;32mAb/9x", "x1b[32mAb/9x"] {
+            let whole = line.rsplit(['[', ';']).next();
+            assert_eq!(runs(line).last(), whole, "{line}");
+        }
+    }
+
+    /// Two replicas, or two loggers, write each line of a key twice. An id that comes twice is alone with its words.
+    #[test]
+    fn a_cut_key_is_told_when_its_lines_come_twice() {
+        const ONE: &str = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+        const TWO: &str = "MzEfYyjiWA4R4/M2bS1GB4t7NXp98C3supV7wE9qZ0hT5bRkYtGfDsAqLmNoPcVx";
+        const LAST: &str = "q81mzx57naL9d2Q=";
+        const ID: &str = "9Gjjt1m7cjU4OPvX9O9/8RuvnG41MRb/18Oux2o5H5MY7ISNTlXN2Dz9IG62/ILV";
+        let told = |lines: &[String]| -> Vec<String> {
+            let found = cut_keys(lines, |line| (Some("orders"), line));
+            let mut found: Vec<String> = found.into_iter().map(str::to_owned).collect();
+            found.sort_unstable();
+            found.dedup();
+            found
+        };
+        for (one, other) in [
+            ("key=", "key="),
+            ("[app] ", "[app] "),
+            ("INFO shop: ", "[app] "),
+        ] {
+            let mut lines = vec![format!("asked for {ID}")];
+            for line in [ONE, TWO, LAST] {
+                lines.extend([format!("{one}{line}"), format!("{other}{line}")]);
+            }
+            lines.push(format!("asked for {ID}"));
+            assert_eq!(told(&lines), [ONE, TWO, LAST], "{one}{other}");
+            // Without its first line, and with one of its two copies cut off.
+            assert_eq!(told(&lines[2..]), [ONE, TWO, LAST], "{one}{other}");
+        }
+        let id = format!("asked for {ID}");
+        assert_eq!(told(&[id.clone(), "took order 57".into(), id]), [""; 0]);
+    }
+
+    /// A line made of what comes before a colour is read once, not once for each piece of it.
+    #[test]
+    fn the_pieces_of_a_line_cost_what_it_is_long() {
+        let _alone = alone();
+        for unit in [
+            "1;",
+            ";",
+            "1m;",
+            "m;",
+            "1;1;1;1;1;1;1;1m;",
+            "\u{1b}[1;1m",
+            "a=",
+            "=",
+        ] {
+            let line = unit.repeat((256 << 10) / unit.len());
+            let started = worked();
+            let found = runs(&line).count();
+            let took = worked() - started;
+            println!("{unit:?}: {found} in {took} s");
+            assert!(took < 2.0, "{unit:?}: {took} s");
+        }
+    }
+
+    /// Whoever writes to a log may write what looks like keys, as much as a page holds: it is read once, not once for each.
+    #[test]
+    fn the_keys_of_a_page_cost_what_the_page_is_long() {
+        let _alone = crate::bounded::alone();
+        let run = |n: usize| {
+            let all = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut n = n as u64 + 1;
+            let signs = (0..64).map(|_| {
+                n = n
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                char::from(all[(n >> 58) as usize])
+            });
+            signs.collect::<String>()
+        };
+        let page = |size: usize, each: usize| -> Vec<String> {
+            let line = |n: usize| {
+                (0..each)
+                    .map(|k| format!("id {} ", run(n * each + k)))
+                    .collect()
+            };
+            (0..size).map(line).collect()
+        };
+        let cost = |page: &[String]| {
+            let started = crate::bounded::worked();
+            let found = cut_keys(page, |line| (Some("orders"), line));
+            let found: std::collections::HashSet<_> = found.into_iter().collect();
+            (crate::bounded::worked() - started, found.len())
+        };
+        // The same signs in all, in lines of one and of many.
+        let (one, found) = cost(&page(1_000, 1));
+        assert_eq!(
+            found,
+            KEY_LINES + 2,
+            "the first ones, and the two after them"
+        );
+        let (many, found) = cost(&page(1_000, 50));
+        assert_eq!(found, 0, "no line of a key has two");
+        println!("1,000 lines of one: {one} s, of 50: {many} s");
+        assert!(
+            many < 200.0 * one.max(0.001),
+            "{many} s, and {one} s for lines of one"
         );
     }
 

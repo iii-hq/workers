@@ -68,6 +68,8 @@ export type Status = {
       and environment, newest first, each with `environment_id`, `path` and `cloud_project_id`. `agent` stays the
       selected environment's. */
   agents?: AgentRun[]
+  /** Every hand-off that may act on production now, of every project, and the ones that were let to in the last 24 hours. */
+  production?: InProduction[]
   /** The last refresh could not reach iii cloud: `refreshed_at` is when it last answered, not now. */
   refresh_error?: WorkerError | null
   /** The selected project's folder is gone from disk. The project in use is never in `recent_projects`, so this is where "Folder not found" comes from. Absent: it exists. */
@@ -433,6 +435,8 @@ export type Deploy = {
   failure?: DeployFailure | null
   /** The check this worker deployed; null for a deployment made elsewhere. */
   check_id?: string | null
+  /** A `.env` couldn't be read, so a value of it may be in the lines: which. An event has no lines then. */
+  unhidden?: string
 }
 
 export type DeployFailure = {
@@ -452,7 +456,44 @@ export type DeployFailure = {
 
 export type Diagnosis = { cause: string; next_step: string; evidence: string[] }
 
-export type ChangeKind = 'connection' | 'project' | 'check' | 'run' | 'secret' | 'deploy' | 'agent' | 'alerts'
+export type ChangeKind =
+  | 'connection'
+  | 'project'
+  | 'check'
+  | 'run'
+  | 'secret'
+  | 'deploy'
+  | 'agent'
+  | 'alerts'
+  | 'production'
+
+/** Which of the person's screens a connection says it is. Any program can say so: it is what is known, not a proof. */
+export type ScreenKind = 'web' | 'android' | 'apple' | 'computer'
+/** Who said how far an agent goes, and when. */
+export type Given = {
+  at: string
+  reach: Reach
+  by: string
+  screen?: ScreenKind
+  /** That connection opened after the hand-off began: the person's phone, a page loaded again, or somebody else. */
+  new_connection?: boolean
+  /** Said on the device that started the hand-off. Absent: the start said nothing of its device. */
+  known_device?: boolean
+}
+/** A hand-off that may act on production, or was let to in the last 24 hours (`now` false). */
+export type InProduction = {
+  handoff_id: string
+  /** Part of it may be a log line: shown as text. */
+  title: string
+  environment_id: string
+  environment?: string | null
+  cloud_project_id?: string | null
+  project?: string | null
+  session_id?: string | null
+  now: boolean
+  given: Given
+}
+export type Production = { handoffs: InProduction[] }
 
 /** What iii cloud says while the person works elsewhere (`iii-cloud::alerts`): one per event that needs a look. */
 export type AlertKind = 'failed' | 'needs_action' | 'engine_restarting' | 'engine_down' | 'crashloop'
@@ -480,7 +521,7 @@ export type ChangeEvent = {
   id: string
   terminal: boolean
   summary: string
-  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts
+  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts | Production
   /** Grows with every event: events can arrive out of order, and an older one than a record's last is dropped. */
   rev?: number
 }
@@ -554,7 +595,7 @@ export type ChatContext = {
 }
 
 /** `ask`: a question about the environment, read-only; a fix the person authorizes turns it into `ready` or `deploy_fix`. */
-export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import' | 'auto' | 'ask'
+export type HandoffKind = 'ready' | 'deploy_fix' | 'live_fix' | 'pull_request' | 'import' | 'auto' | 'ask'
 /** What the person chose for an automatic hand-off: `test` (just see the deploy work) or `production` (production-ready). */
 export type AutoMode = 'test' | 'production'
 /** How the agent had the worker fill a name (`iii-cloud::auto::fill`). */
@@ -581,6 +622,24 @@ export type HandoffResult = {
   /** With `reused`: the agent has a real question open; nothing was sent, the person answers it first. */
   asks?: boolean
   session_id?: string | null
+  /** How far it goes. Absent when nobody said. */
+  reach?: Reach
+  /** With `production`: what to know before leaving the agent alone. */
+  reach_note?: string
+  /** `production` was asked for, and it goes as far as `reach` until this page sends this back (`sendBack`). */
+  confirm?: string
+}
+
+/** How far an agent may go: it reads, it works in its own copy, or it acts on production too. */
+export type Reach = 'look' | 'prepare' | 'production'
+
+export type ReachResult = {
+  handoff_id: string
+  /** How far it goes now. With `confirm`, as before. */
+  reach: Reach
+  told: boolean
+  note?: string
+  confirm?: string
 }
 
 export type BriefProblem = {
@@ -664,6 +723,8 @@ export type Values = {
   /** `api_key`: an API key can't write values. `role`: production's values take Owner or Admin. */
   save: 'ok' | 'api_key' | 'role'
   items: ValueItem[]
+  /** Env files that are a pipe (1Password's) and were not opened, for nobody asked for this read. */
+  unopened?: string[]
 }
 
 export type ValueItem = {
@@ -916,7 +977,8 @@ export type AskAnswer = { header: string; choice?: string; choices?: string[]; o
 
 export type AgentFeed = { session_id: string | null; lines: FeedLine[]; asks: FeedAsk[] }
 /** `iii-cloud::agent::send` / `::answer`: the chat, and for a send what the worker let the turn do. */
-export type AgentSent = { session_id: string; intent?: Intent }
+/** `note` (`handoff::bind`): this chat can't act on production, so the hand-off prepares only. */
+export type AgentSent = { session_id: string; intent?: Intent; note?: string }
 
 // ---- Cloud data layer (`cloudData.ts`) ------------------------------------------------------------------------
 // Shapes of cloud-v1.yaml for the cloud-look screens (Projects, Overview, Deployments, Logs, Machines, Resources,
