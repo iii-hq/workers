@@ -132,22 +132,7 @@ impl<'a> Project<'a> {
         if !std::fs::symlink_metadata(&path).ok()?.is_file() {
             return None;
         }
-        let mut open = std::fs::OpenOptions::new();
-        open.read(true);
-        // The path can name a pipe or a link by now: don't wait for the one,
-        // don't follow the other, and look at what was opened.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            open.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt as _;
-            // FILE_FLAG_OPEN_REPARSE_POINT: a link itself, which is no file.
-            open.custom_flags(0x0020_0000);
-        }
-        let file = open.open(&path).ok()?;
+        let file = open_itself(&path).ok()?;
         let opened = file.metadata().ok()?;
         if !opened.is_file() || !self.may_be(&path, &opened) {
             return None;
@@ -187,6 +172,25 @@ impl<'a> Project<'a> {
         let name = path.strip_prefix(&self.root).ok()?.to_str()?;
         Some(name.replace(std::path::MAIN_SEPARATOR, "/"))
     }
+}
+
+/// The path can name a pipe or a link by now: this doesn't wait for the one, and
+/// doesn't follow the other. What was opened is to be looked at.
+pub(super) fn open_itself(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        open.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // FILE_FLAG_OPEN_REPARSE_POINT: a link itself, which is no file.
+        open.custom_flags(0x0020_0000);
+    }
+    open.open(path)
 }
 
 /// The steps of a relative path. None for one that can lead anywhere else by
