@@ -519,6 +519,8 @@ const removals = new Map<string, Promise<unknown>>()
 const STOP_READS_QUEUE_MS = 2_000
 /** How long it waits for the draft to be saved. */
 const STOP_SAVES_DRAFT_MS = 2_000
+/** So long what is written during a Stop waits for the harness's answer to it. */
+const STOP_ANSWERS_MS = 30_000
 /** A save that failed is made again after this long, so many times. */
 const SAVE_AGAIN_MS = 500
 const SAVE_TRIES = 30
@@ -1892,9 +1894,14 @@ export function ChatView({
           attachments: d.attachments,
           canHold: true,
         })),
+      // Of one from elsewhere there are the words alone: with files it stays.
       ...serverQueued
         .filter(
-          (row) => !row.held && isPersonQueuedRow(row) && !seen.has(row.id),
+          (row) =>
+            !row.held &&
+            row.plain !== false &&
+            isPersonQueuedRow(row) &&
+            !seen.has(row.id),
         )
         .map(({ id, text, canHold }) => ({ id, text, canHold })),
     ]
@@ -3974,24 +3981,26 @@ export function ChatView({
       setStopping(false)
       setStopRequested(false)
     }
+    // A message sent before the harness has the stop would be stopped with the rest.
     const stopServer = async () => {
-      // A reload before the harness has it would let the reply run on.
-      if (stopAndHold) {
-        beginStop(conversation.id)
-        const stopped = stopAndHold(
-          sessionId,
-          openSends(conversation.id),
-        ).catch(notStopped)
+      const stopped = stopAndHold
+        ? stopAndHold(sessionId, openSends(conversation.id)).catch(notStopped)
+        : backend.abortRun?.(sessionId).catch(notStopped)
+      if (stopped) {
+        // A reload before the harness has it would let the reply run on.
         holdReload(stopped)
-        if ((await stopped) === false) {
+        const answer = await Promise.race([
+          stopped,
+          new Promise<undefined>((resolve) =>
+            setTimeout(resolve, STOP_ANSWERS_MS),
+          ),
+        ])
+        if (answer === false) {
           onAppendMessage(
             conversation.id,
             makeSystemNotice(QUEUE_NOT_HELD, 'warn'),
           )
         }
-      } else {
-        const stopped = backend.abortRun?.(sessionId).catch(notStopped)
-        if (stopped) holdReload(stopped)
       }
       endStop(conversation.id)
     }
@@ -4016,6 +4025,7 @@ export function ChatView({
       !conversationsCtx ||
       (inStrip.length === 0 && !listQueued)
     ) {
+      beginStop(conversation.id)
       void stopServer()
       return
     }
@@ -4066,15 +4076,22 @@ export function ChatView({
         )
       }
       const seen = new Set([...known, ...messagesRef.current.map((m) => m.id)])
-      return takeBack(
-        (rows ?? []).filter(
-          (row) =>
-            !row.held &&
-            isPersonQueuedRow(row) &&
-            !seen.has(row.id) &&
-            !removals.has(row.id),
-        ),
+      const theirs = (rows ?? []).filter(
+        (row) =>
+          !row.held &&
+          isPersonQueuedRow(row) &&
+          !seen.has(row.id) &&
+          !removals.has(row.id),
       )
+      // The preview has the words alone: one with files would lose them here.
+      const whole = theirs.filter((row) => row.plain !== false)
+      if (whole.length < theirs.length) {
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(QUEUE_NOT_HELD, 'warn'),
+        )
+      }
+      return takeBack(whole)
     }
     // Out of the strip now: the indicator just went idle, and the end-of-turn
     // flush would show them in the chat as sent.
@@ -5657,7 +5674,10 @@ export function ChatView({
                       : heldQueue.resume
                   }
                   resuming={
-                    heldQueue.resuming || resume.resuming || !!browsedQueuedId
+                    heldQueue.resuming ||
+                    resume.resuming ||
+                    !!browsedQueuedId ||
+                    stopGoingOut
                   }
                   canEdit={(id) =>
                     !!backend.removeQueued &&

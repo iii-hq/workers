@@ -889,6 +889,38 @@ async fn a_stop_that_could_not_hold_everything_says_so_and_starts_nothing() {
     }
 }
 
+// Prevents: an agent that works on while its Stop waits for a slow queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_agent_hears_of_a_stop_before_the_queue_is_read() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    write(&stack, "first", "k1").await;
+    stack.data.lock().unwrap().calls.clear();
+    let req = StopAndHoldRequest {
+        session_id: "s1".into(),
+        on_their_way: Vec::new(),
+    };
+
+    let stopped = stop_and_hold::handle(&stack.deps, req).await.unwrap();
+
+    assert_eq!((stopped.stopping, stopped.held), (true, true));
+    assert_eq!(held(&stack).await, 1);
+    assert!(stack.record("s1").await.unheld_since.is_none());
+    let calls = stack.data.lock().unwrap().calls.clone();
+    let first = |what: &str, scope: &str| {
+        calls
+            .iter()
+            .position(|(function, p)| function.ends_with(what) && p["scope"] == scope)
+            .unwrap()
+    };
+    let (recorded, read) = (
+        first("compare-and-set", SCOPE),
+        first("state::list", crate::state::QUEUE_SCOPE),
+    );
+    assert!(recorded < read, "{recorded} {read}");
+}
+
 // Prevents: a chat that was made read-only going on by itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_only_chat_is_not_resumed() {
