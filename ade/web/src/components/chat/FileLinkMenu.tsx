@@ -1,3 +1,4 @@
+import { errorMessage } from '@iii-dev/console-ui/format'
 import { Copy, Download, FolderOpen, X } from '@iii-workers/icons'
 import {
   type ComponentProps,
@@ -63,9 +64,7 @@ export function useFileLinkMenu(
     try {
       await action()
     } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : 'That did not work. Try again.',
-      )
+      setError(errorMessage(cause))
     }
   }
   const save = async () => {
@@ -80,6 +79,8 @@ export function useFileLinkMenu(
             setSaving({ percent: Math.floor((received / total) * 100) })
         },
       })
+    } catch (cause) {
+      if (!mine.signal.aborted) throw cause
     } finally {
       if (download.current === mine) {
         download.current = null
