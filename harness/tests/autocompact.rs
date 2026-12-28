@@ -1745,6 +1745,8 @@ async fn a_hook_is_asked_about_a_compaction_inside_a_turn() {
     let (_, _, store) = run("budget", deny.clone(), summary.clone()).await;
     let record = store.custom(S, "compaction", None).unwrap();
     assert_eq!(record["data"]["trigger"], "limit");
+    // The refusal still counts for the rest of the turn.
+    assert_eq!(turn_record(&store, S)["autocompact"]["paused"], true);
 
     let (asked, again, store) = run("usable", deny, summary.clone()).await;
     assert_eq!(asked["trigger"], "limit");

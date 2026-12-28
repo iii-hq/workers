@@ -59,6 +59,10 @@ pub struct AssembleCompaction {
     pub status: String,
     #[serde(default)]
     pub failure: Option<CompactFailure>,
+    /// The harness's own: a hook refused a summary at the budget first, and
+    /// this one had to be made at the model's limit after all.
+    #[serde(skip)]
+    pub after_refusal: bool,
 }
 
 impl AssembleCompaction {
@@ -69,7 +73,7 @@ impl AssembleCompaction {
 
     /// An attempt that should not be repeated in this turn.
     pub fn failed_or_busy(&self) -> bool {
-        matches!(self.status.as_str(), "failed" | "busy" | "refused")
+        matches!(self.status.as_str(), "failed" | "busy" | "refused") || self.after_refusal
     }
 
     /// Context-manager stopped before the summary (`defer_compaction`).
