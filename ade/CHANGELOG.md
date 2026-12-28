@@ -20,6 +20,11 @@
 
 ### Added
 
+- **A file link in a chat can open in a window over the chat.** Settings › Chat › "Open file links in"
+  offers "Panel beside the chat", as before and still the default, and "Window over the chat". The
+  window leaves the panel beside the chat as it is. Its "Open in panel" button moves the file there;
+  Escape, a click outside or leaving the chat closes it, and unsaved work asks first. A phone always
+  uses the panel. A page in such a window gets `transient` in its `PageRenderProps`.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

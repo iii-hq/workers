@@ -230,6 +230,12 @@ export interface PageRenderProps {
    * return its remover. Absent on older consoles; feature-detect.
    */
   commands?: PageCommandsApi
+  /**
+   * The page is in a window that opened for one look (a file link over the
+   * chat). `paneId` is new for every such window and never comes back, so
+   * store no UI state under it. Absent in a pane and on older consoles.
+   */
+  transient?: boolean
 }
 
 /** A binding in the console's shortcut syntax: `Mod+S`, `Shift+Enter`, or a

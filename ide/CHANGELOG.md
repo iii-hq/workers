@@ -4,6 +4,9 @@
 
 ### Added
 
+- **The IDE page stores nothing for a window over a chat.** The console can open a file link in such
+  a window. The page there gets `transient`, and its tabs and layout are not saved, since that window
+  never comes back.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

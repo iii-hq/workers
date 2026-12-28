@@ -233,11 +233,14 @@ export function ShellExplorerPage({
   conversationId,
   commands,
   setDirty,
+  transient,
 }: { host: Host; terminalRouter: TerminalOutputRouter } & PageRenderProps) {
   const theme = host.useTheme()
   // Everything this instance keeps for itself is keyed by the pane.
   const paneKey = paneStateKey(tabId, paneId)
   const paneScope = paneScopeToken(paneKey)
+  // A window over the chat never comes back: nothing of it is stored.
+  const storeKey = transient ? '' : paneKey
   const harnessTurn = useHarnessTurn(host, conversationId, paneScope)
 
   // ── root ──
@@ -532,7 +535,7 @@ export function ShellExplorerPage({
       .catch((err: unknown) => {
         if (!cancelled) setInfoError(errorMessage(err))
       })
-    loadTabUiState(host, paneKey, tabId)
+    loadTabUiState(host, storeKey, tabId)
       .then((state) => {
         if (!cancelled) setRestored(state)
       })
@@ -542,7 +545,7 @@ export function ShellExplorerPage({
     return () => {
       cancelled = true
     }
-  }, [host, paneKey, tabId])
+  }, [host, storeKey, tabId])
 
   // Root resolution waits for BOTH. A folder the user picked in this pane
   // outranks the chat's current one (the chat's next move still re-roots
@@ -1428,7 +1431,7 @@ export function ShellExplorerPage({
   )
 
   // ── persistence: any state change after boot writes (debounced) ──
-  const saver = useMemo(() => createTabUiStateSaver(host, paneKey), [host, paneKey])
+  const saver = useMemo(() => createTabUiStateSaver(host, storeKey), [host, storeKey])
   useEffect(() => () => saver.dispose(), [saver])
   const bootedRef = useRef(false)
   useEffect(() => {

@@ -8,8 +8,16 @@ import {
   useRef,
 } from 'react'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
+import { MOBILE_LAYOUT_QUERY } from '@/hooks/use-media-query'
 import type { Message } from '@/types/chat'
+import type { PanelOpenRequest } from '@/types/injectable-ui'
+import { loadFileLinkTarget } from './file-link-target'
 import type { FileMentionRef } from './file-mention-token'
+import {
+  type FileLinkOrigin,
+  leaveFileWindowChat,
+  openFileWindow,
+} from './file-window'
 import { requestPanelOpen } from './panel-context'
 import { getExtPage } from './ui-slots'
 
@@ -101,11 +109,27 @@ export function resolveChatFile(
   return `${workingDir.replace(/\/+$/, '')}/${ref.path}`
 }
 
-/** The composer and transcript share the same IDE entry point. */
-export function openChatFile(ref: FileMentionRef, workingDir: string | null) {
+/** On a phone the panel already fills the screen, a swipe from the chat. */
+function opensInWindow(): boolean {
+  return (
+    loadFileLinkTarget() === 'window' &&
+    !window.matchMedia?.(MOBILE_LAYOUT_QUERY).matches
+  )
+}
+
+/**
+ * The composer and transcript share the same IDE entry point. With `origin`,
+ * the chat the link was clicked in, the file opens where the person chose;
+ * without it, always in the panel.
+ */
+export function openChatFile(
+  ref: FileMentionRef,
+  workingDir: string | null,
+  origin?: FileLinkOrigin,
+) {
   latestFileIntent += 1
   const path = resolveChatFile(ref, workingDir)
-  requestPanelOpen({
+  const request: PanelOpenRequest = {
     pageId: 'ide',
     context: {
       type: 'file',
@@ -113,17 +137,22 @@ export function openChatFile(ref: FileMentionRef, workingDir: string | null) {
       ...(ref.range ? { line: ref.range.from, endLine: ref.range.to } : {}),
       ...(ref.column ? { column: ref.column } : {}),
     },
-  })
+  }
+  if (origin && opensInWindow()) openFileWindow(request, origin)
+  else requestPanelOpen(request)
 }
 
 /** Provide message-scoped opening with explicit provenance checks and cancellable confirmation. */
 export function ChatFileNavigation({
+  chatId,
   workingDir,
   enabled,
   messages,
   historyComplete = false,
   children,
 }: {
+  /** The chat the links are in: a file's window closes with it. */
+  chatId?: string
   workingDir: string | null
   enabled: boolean
   messages?: readonly Message[]
@@ -140,6 +169,10 @@ export function ChatFileNavigation({
       requestSeq.current += 1
     }
   }, [workingDir, enabled])
+  useEffect(() => {
+    if (chatId === undefined) return
+    return () => leaveFileWindowChat(chatId)
+  }, [chatId])
   const directories = useMemo(
     () => messageFileDirectories(messages ?? [], workingDir, historyComplete),
     [messages, workingDir, historyComplete],
@@ -148,6 +181,8 @@ export function ChatFileNavigation({
     async (ref: FileMentionRef, messageId?: string) => {
       const sequence = ++requestSeq.current
       const intent = ++latestFileIntent
+      // Read now: the question below takes the focus.
+      const opener = document.activeElement
       if (!enabled)
         throw new Error('File navigation is disabled for this conversation.')
       if (!getExtPage('ide')) {
@@ -177,9 +212,9 @@ export function ChatFileNavigation({
             'The IDE disconnected. Reconnect its worker and try again.',
           )
       }
-      openChatFile(ref, directory.path)
+      openChatFile(ref, directory.path, { chatId, workingDir, opener })
     },
-    [workingDir, enabled, directories, messages, confirm],
+    [chatId, workingDir, enabled, directories, messages, confirm],
   )
   return (
     <FileNavigationContext.Provider value={open}>
