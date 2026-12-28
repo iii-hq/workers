@@ -1110,9 +1110,14 @@ async fn generate_step(
     let skills_off = (payload.step == 0 || skills_off_notice_cut(&anchor, &entries, &window))
         .then(|| {
             let prompt = record.options.system_prompt.as_deref();
-            crate::tool_switches::loaded_skills_notice(&policy, prompt, &entries, &window)
+            let before = record.skills_off_told.as_deref();
+            let cut = before.filter(|_| anchor.summary.is_some());
+            crate::tool_switches::loaded_skills_notice(&policy, prompt, &entries, &window, cut)
         })
         .flatten();
+    if skills_off.is_some() {
+        record.skills_off_told.clone_from(&skills_off);
+    }
     // The read ledger (chat-ux W2.2): a turn's first step checks the files
     // the session read; a change found then, or before an edit, is told here.
     let file_changed = crate::file_ledger::step_notice(deps, &session, &record, payload.step).await;
@@ -4732,7 +4737,7 @@ pub(crate) async fn append_resume_nudge(
             &nudge,
             Some(&ids::transient_resume_nudge_entry_id(turn_id, attempt)),
             None,
-            Some(&origin(turn_id)),
+            Some(&json!({ "turn_id": turn_id, "resume": true })),
         )
         .await?;
     Ok(())
@@ -5704,6 +5709,7 @@ async fn assemble_context(
         compaction_budget,
         compaction_instructions,
         provider_options,
+        notice_indices: crate::window::notice_indices(entries, candidate),
     };
 
     let mut out = match context.assemble(params).await {
