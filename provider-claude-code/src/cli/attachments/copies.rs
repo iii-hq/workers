@@ -363,6 +363,7 @@ mod tests {
                 let card = Pending {
                     request: json!({}),
                     tx: None,
+                    by_sub_agent: false,
                 };
                 s.asks.push(("q1".into(), card));
             },
