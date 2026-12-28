@@ -139,7 +139,7 @@ const stored = (page: Page) =>
 /** Longer than the page waits between two saves. */
 const SAVES_WITHIN_MS = 4_000
 
-test('the saved chat list is there before the engine, and never another project\'s', async ({
+test("the saved chat list is there before the engine, and never another project's", async ({
   browser,
 }) => {
   const stacks: ColdStartStack[] = []
