@@ -39,6 +39,9 @@ const onAttachmentsChange = vi.fn((attachments: Attachment[]) => {
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  // Lexical measures the caret of a box with the focus; jsdom has no layout, and
+  // the update would break off.
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect()
   vi.clearAllMocks()
   onReserveQueued.mockResolvedValue(true)
   queue = [
