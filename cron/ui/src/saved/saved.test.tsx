@@ -346,8 +346,49 @@ describe('the editor', () => {
   it('does not take back what somebody else did to the one a lost save made', async () => {
     await lost({ revision: 8, enabled: false })
     await press('Save')
+    expect(view.textContent).toContain('changed somewhere else')
+    expect(field('Enabled').checked).toBe(false)
+    await press('Save')
     expect(sent('cron::schedules::update')).toEqual([])
     expect(view.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it('goes back to what was typed first when a later one was saved', async () => {
+    const id = await lost()
+    refuse['cron::schedules::update'] = { message: 'no answer' }
+    await type('Name', 'A')
+    await press('Save')
+    // That one got through as well, and only its answer was lost.
+    delete refuse['cron::schedules::update']
+    schedules = [{ ...schedules[0], revision: 8, name: 'A' }]
+    await type('Name', 'Before')
+    await press('Save')
+    expect(sent('cron::schedules::update').at(-1)).toEqual({ id, revision: 8, name: 'Before' })
+  })
+
+  it('is loading for who asked for it, not for each run that is told', async () => {
+    let told = () => {}
+    const on = (_id: string, handler: () => void) => {
+      told = handler
+      return () => {}
+    }
+    const live = { ...host, iii: { ...host.iii, on } } as unknown as Host
+    const seen: boolean[] = []
+    let again = () => {}
+    const Probe = () => {
+      const saved = useSavedSchedules(live)
+      seen.push(saved.loading)
+      again = saved.refresh
+      return null
+    }
+    await act(async () => root.render(<Probe />))
+    expect([seen[0], seen.at(-1)]).toEqual([true, false])
+    seen.length = 0
+    await act(async () => told())
+    expect(seen).not.toContain(true)
+    await act(async () => again())
+    expect(seen).toContain(true)
+    expect(seen.at(-1)).toBe(false)
   })
 
   it('shows what somebody else did to it before it saves what was typed since', async () => {
