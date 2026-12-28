@@ -45,7 +45,7 @@ export interface GateListChange {
   listed: boolean
 }
 
-function patterns(entry: GateEntry, list: keyof GateLists): string[] {
+export function gateList(entry: GateEntry, list: keyof GateLists): string[] {
   const value: JsonValue | undefined = entry[list]
   if (value === undefined || value === null) return []
   if (
@@ -59,9 +59,9 @@ function patterns(entry: GateEntry, list: keyof GateLists): string[] {
 
 function listsOf(entry: GateEntry): GateLists {
   return {
-    never: patterns(entry, 'never'),
-    always_ask: patterns(entry, 'always_ask'),
-    needs_no_human: patterns(entry, 'needs_no_human'),
+    never: gateList(entry, 'never'),
+    always_ask: gateList(entry, 'always_ask'),
+    needs_no_human: gateList(entry, 'needs_no_human'),
   }
 }
 
@@ -100,8 +100,12 @@ function knownLists(schema: JsonSchema | null): GateListsView['known'] {
   }
 }
 
-/** The lists as stored, after the saves this page still has under way. */
-export function loadGateLists(): Promise<GateListsView> {
+/** The entry as stored, after the saves this page still has under way, and
+ *  which of the lists this gate has. */
+export function loadGateEntry(): Promise<{
+  entry: GateEntry
+  known: GateListsView['known']
+}> {
   return inEntryTurn(async () => {
     const client = await getIiiClient()
     const id = await resolveConfigurationId(client, 'approval-gate')
@@ -109,16 +113,31 @@ export function loadGateLists(): Promise<GateListsView> {
       getConfiguration(id),
       getConfigurationSchema(id),
     ])
-    return { lists: listsOf(gateEntry(value)), known: knownLists(schema) }
+    return { entry: gateEntry(value), known: knownLists(schema) }
   })
 }
 
-/**
- * Make `changes` on the entry as it is stored now. A list that ends up empty
- * leaves the entry, as the gate itself writes it, so an entry without lists
- * also suits a gate that doesn't know them. `missing` are the changes that
- * aren't in the lists afterwards, or aren't known to be.
- */
+export async function loadGateLists(): Promise<GateListsView> {
+  const { entry, known } = await loadGateEntry()
+  return { lists: listsOf(entry), known }
+}
+
+/** The entry with this list. An empty one leaves it, as the gate itself
+ *  writes it, so an entry without lists also suits a gate that doesn't know
+ *  them. */
+export function withGateList(
+  entry: GateEntry,
+  list: EditableGateList,
+  items: string[],
+): GateEntry {
+  const next = { ...entry }
+  if (items.length > 0) next[list] = items
+  else delete next[list]
+  return next
+}
+
+/** Make `changes` on the entry as it is stored now. `missing` are those that
+ *  aren't in the lists afterwards, or aren't known to be. */
 export async function saveGateListChanges(
   changes: readonly GateListChange[],
 ): Promise<
@@ -139,12 +158,10 @@ export async function saveGateListChanges(
   const { stored, notSaved, known, notice } = await updateApprovalGateEntry(
     (entry) => {
       const lists = withGateListChanges(listsOf(entry), changes)
-      const next = { ...entry }
-      for (const { list } of changes) {
-        if (lists[list].length > 0) next[list] = lists[list]
-        else delete next[list]
-      }
-      return next
+      return changes.reduce(
+        (next, { list }) => withGateList(next, list, lists[list]),
+        entry,
+      )
     },
     {
       holds: (entry) => {
