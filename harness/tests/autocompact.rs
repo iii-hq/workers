@@ -2021,12 +2021,17 @@ impl Stack {
     }
 
     async fn ahead_of(world: Store) -> Self {
+        let background = harness::config::CompactionConfig {
+            background: true,
+            ..Default::default()
+        };
+        Self::with_compaction(world, background).await
+    }
+
+    async fn with_compaction(world: Store, compaction: harness::config::CompactionConfig) -> Self {
         let stack = Self::new(world, projects(), global(None)).await;
         let cfg = WorkerConfig {
-            compaction: harness::config::CompactionConfig {
-                background: true,
-                ..Default::default()
-            },
+            compaction,
             ..(*stack.deps.cfg().await).clone()
         };
         *stack.deps.config.write().await = Arc::new(cfg);
@@ -2525,4 +2530,89 @@ async fn a_summary_written_ahead_keeps_the_names_of_its_files() {
         record["file_names"],
         json!([{ "attachment_id": "a_1", "name": "plan.md" }])
     );
+}
+
+/// S, quiet since a last reply of 216k tokens whose cache ends in `ends_in`.
+async fn quiet(ends_in: i64) -> Stack {
+    let mode = harness::config::CompactionConfig {
+        idle: harness::config::IdleCompaction::BeforeCacheExpires,
+        ..Default::default()
+    };
+    let stack = Stack::with_compaction(returned_world(), mode).await;
+    stack.goes_quiet(ends_in).await;
+    stack
+}
+
+impl Stack {
+    async fn goes_quiet(&self, ends_in: i64) {
+        let mut turn = self.store().get("harness_turn", S);
+        let mut snap = snapshot(S, 216_000, 0, 916_000);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        snap["cache_expires_at_ms"] = json!(now.unwrap().as_millis() as i64 + ends_in);
+        turn["context_snapshot"] = snap;
+        let record = serde_json::from_value(turn).unwrap();
+        let last = self.store().messages[S].last().unwrap()["entry_id"].clone();
+        let request = harness::compaction::ahead::StepRequest::new(
+            json!({ "messages": [], "system_prompt": "the chat's own" }),
+            last.as_str().map(str::to_string),
+        );
+        harness::compaction::ahead::after_reply(&self.deps, &record, false, Some(request)).await;
+    }
+}
+
+const TWO_MINUTES: i64 = 120_000;
+
+/// A long conversation that goes quiet has its summary written two minutes
+/// before its cache ends and stays as it is; who returns takes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_summary_is_written_before_the_cache_ends_and_used_on_return() {
+    let stack = quiet(TWO_MINUTES + 300).await;
+    assert!(!stack.has_one(), "not before");
+    stack.summary_ready().await;
+    {
+        let store = stack.store();
+        assert!(store.customs(S).is_empty(), "the conversation stays whole");
+        assert!(store.events.is_empty());
+        let sent = store.sent("context::compact");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0]["options"]["chat_request"]["system_prompt"],
+            "the chat's own"
+        );
+    }
+    // Quiet again with little more: the one there still does.
+    stack.goes_quiet(TWO_MINUTES).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(stack.compactions_of(), 1);
+
+    send_back(&stack, Some(true)).await;
+    stack.run(S, 0).await;
+    assert_eq!(stack.compactions_of(), 1);
+    let record = stack.store().custom(S, "compaction", None).unwrap()["data"].clone();
+    assert_eq!(record["trigger"], "return");
+    assert_eq!(record["summary"], ok_compact()["summary"]);
+}
+
+/// Not when somebody went on, when the cache ended meanwhile, or when the
+/// setting was changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_written_for_a_conversation_that_is_not_quiet() {
+    let went_on = quiet(TWO_MINUTES + 200).await;
+    {
+        let mut store = went_on.store();
+        let mut turn = turn_record(&store, S);
+        turn["turn_id"] = json!("t-next");
+        turn["status"] = json!("running");
+        store.put("harness_turn", S, turn);
+    }
+    let ended = quiet(-1).await;
+    let off = quiet(TWO_MINUTES + 200).await;
+    let mut cfg = (*off.deps.cfg().await).clone();
+    cfg.compaction = Default::default();
+    *off.deps.config.write().await = Arc::new(cfg);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for (case, stack) in [("went on", went_on), ("ended", ended), ("off", off)] {
+        assert_eq!(stack.compactions_of(), 0, "{case}");
+        assert!(!stack.has_one(), "{case}");
+    }
 }

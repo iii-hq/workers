@@ -4,8 +4,10 @@
 use serde_json::{Value, json};
 
 use super::limits::limits;
+use crate::autocompact::IDLE_MIN_TOKENS;
 use crate::clients::router::ChatParams;
 use crate::clients::session::LoadedEntry;
+use crate::config::IdleCompaction;
 use crate::contract::OutputStrategy;
 use crate::deps::Deps;
 use crate::types::message::AssistantMessage;
@@ -43,16 +45,23 @@ impl StepRequest {
         params: &ChatParams,
         read_to: Option<&str>,
     ) -> Option<Self> {
-        if !deps.cfg().await.compaction.background
+        let compaction = &deps.cfg().await.compaction;
+        let idle = compaction.idle == IdleCompaction::BeforeCacheExpires;
+        // A conversation that goes quiet may need a newer one than it has.
+        if !compaction.writes_ahead()
             || !matches!(strategy, OutputStrategy::Text)
-            || deps.ahead.is_taken(&record.session_id)
+            || (!idle && deps.ahead.is_taken(&record.session_id))
         {
             return None;
         }
         let snapshot = record.context_snapshot.as_ref()?;
         let setting = record.autocompact.as_ref().and_then(|s| s.setting_tokens);
         let due = limits(setting, snapshot.usable).due;
-        (snapshot.total >= due / 3)
+        let from = match idle {
+            true => due.min(IDLE_MIN_TOKENS),
+            false => due,
+        };
+        (snapshot.total >= from / 3)
             .then(|| Self::new(params.cached_part(), read_to.map(str::to_string)))
     }
 

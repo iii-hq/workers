@@ -314,6 +314,16 @@ describe('Settings › Chat › Auto-compact (§3.3.1)', () => {
     const section = dialog().querySelector('[aria-label="Compact idle chats"]')
     expect(section?.textContent).toContain('When you return')
     expect(section?.textContent).toContain('one click keeps the full history')
+    expect(section?.textContent).not.toContain('while the chat is still cached')
+    act(() =>
+      seedChatSettingsForTests({
+        descriptions: { agent_writes: true },
+        autocompact: GLOBAL,
+        compaction: { idle: 'before_cache_expires' },
+      }),
+    )
+    expect(section?.textContent).toContain('Before the cache expires')
+    expect(section?.textContent).toContain('while the chat is still cached')
   })
 
   describe('the summary written in the background', () => {

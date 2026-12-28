@@ -49,6 +49,10 @@
   cached (`cache_expires_at_ms`), so a client can offer this to a person who
   returns to a long one. `compaction.idle` in the Chat settings turns the offer
   off (`never`).
+- **The summary of a quiet chat, written before its cache ends**
+  (`compaction.idle: "before_cache_expires"`). Two minutes before the provider's
+  cache ends the summary is written from it, and the conversation stays whole:
+  who returns later compacts with it at once, or keeps everything.
 - **The summary written in the background** (`compaction.background` in the
   Chat settings, off by default). When a conversation is nearly full, its
   summary is written beside the turn and swapped in between two steps or

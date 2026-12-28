@@ -17,7 +17,7 @@ export const IDLE_MIN_TOKENS = 200_000
  */
 export const IDLE_MIN_PAUSE_MS = 60 * 60_000
 
-export type IdleCompaction = 'on_return' | 'never'
+export type IdleCompaction = 'on_return' | 'before_cache_expires' | 'never'
 
 /** Null on a harness without the setting: it can't compact before a message. */
 export function parseIdleCompaction(
@@ -26,7 +26,7 @@ export function parseIdleCompaction(
   const raw = settings?.compaction
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const idle = (raw as Record<string, unknown>).idle
-  return idle === 'on_return' || idle === 'never' ? idle : null
+  return IDLE_OPTIONS.find((option) => option.value === idle)?.value ?? null
 }
 
 export interface IdleChat {
@@ -51,8 +51,8 @@ export interface IdleChat {
  * gets none, also when nobody knows when its cache ends.
  */
 export function offerCompactionAt(chat: IdleChat): number | null {
-  if (chat.setting !== 'on_return' || !chat.canCompact || !chat.idle)
-    return null
+  if (!chat.setting || chat.setting === 'never') return null
+  if (!chat.canCompact || !chat.idle) return null
   if (!chat.context || chat.context.tokens < IDLE_MIN_TOKENS) return null
   const { cacheExpiresAt, answeredAt } = chat.context
   if (cacheExpiresAt === undefined) return null
@@ -73,8 +73,12 @@ export function compactsBeforeSend(
 export const IDLE_TITLE = 'Compact idle chats'
 export const IDLE_HINT =
   'After an hour or more, a provider may no longer have a chat cached and reads all of it again. For chats over 200k tokens, Send then compacts first, and one click keeps the full history. Shown where the provider says how long it caches.'
+/** Beside the hint, with `before_cache_expires`. */
+export const IDLE_BEFORE_HINT =
+  "In iii's own chats the summary is written while the chat is still cached, which costs less, and the chat stays whole until you return. It counts toward your usage even when it isn't used."
 export const IDLE_OPTIONS: readonly { value: IdleCompaction; label: string }[] =
   [
     { value: 'on_return', label: 'When you return' },
+    { value: 'before_cache_expires', label: 'Before the cache expires' },
     { value: 'never', label: 'Never' },
   ]

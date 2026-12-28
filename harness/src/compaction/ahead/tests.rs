@@ -47,6 +47,7 @@ fn prepared(path: &[LoadedEntry], tail: Option<&str>) -> Prepared {
             .map(|entry| entry.entry_id.clone())
             .collect(),
         contents: contents_of(covered("s", path, &summary)),
+        size: 100_000,
         instructions: None,
         read_to: path.last().map(|entry| entry.entry_id.clone()),
         record: latest_record(path).map(str::to_string),

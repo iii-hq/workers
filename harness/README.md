@@ -283,7 +283,7 @@ handoff_budget_bytes: 64000       # bytes of earlier conversation an agent sessi
 claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
 compaction:                      # when conversations are compacted besides their size (harness::chat-settings::set changes it)
-  idle: never                    # over 200,000 tokens and no longer cached: on_return (clients offer it before the next message) or never; absent: on_return
+  idle: never                    # over 200,000 tokens and no longer cached: on_return (clients offer it before the next message), before_cache_expires (and its summary is written while it still is) or never; absent: on_return
   background: true               # a summary is written beside the turn, before it is due; absent: false
 ```
 
@@ -992,6 +992,17 @@ comes, the message runs on the whole conversation. A harness that takes
 (the send answers `queued: true`): it waits, is taken back and is held there
 like any queued message.
 
+**Before the cache ends** (`compaction.idle: "before_cache_expires"`). As
+`on_return`, and two minutes before the provider's cache ends the harness has
+the summary of a conversation written that nobody went on with, inside its last
+request (`options.chat_request`), so it is read from the cache. The
+conversation stays whole: who returns before sees no difference, and who
+returns later compacts with that summary at once, or keeps everything. One is
+written again only after a fifth of the conversation came after it. It is kept
+in memory, for up to 32 quiet conversations; without it, `compact_first` has
+one written as it does today. Another harness's conversation is as with
+`on_return`.
+
 **In the background** (`compaction.background`, off by default). With the Chat
 setting on, nobody waits for the summary. Once a reply leaves the context at 85
 % of the size the conversation compacts at (the setting, or 95 % of the model's
@@ -1622,7 +1633,7 @@ or a `skip_permissions` that is not a boolean is `bad_setting`, with `field`
 naming it (`claude_code`, `claude_code.<key>` or
 `claude_code.skip_permissions`).
 
-`compaction.idle` is `"on_return"` or `"never"` (see
+`compaction.idle` is `"on_return"`, `"before_cache_expires"` or `"never"` (see
 [Autocompact](#autocompact)); `null` goes back to the default, which is not
 stored. The key is always in the answer: a harness whose answer has no
 `compaction` does not know `options.compact_first` either.

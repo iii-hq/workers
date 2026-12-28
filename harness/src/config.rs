@@ -469,11 +469,20 @@ pub enum IdleCompaction {
     /// person says to keep it whole.
     #[default]
     OnReturn,
+    /// As `on_return`, and the summary is written while the provider still
+    /// has the conversation cached ([`crate::compaction::ahead`]). The
+    /// conversation itself stays whole until somebody returns.
+    BeforeCacheExpires,
     /// Nobody offers it.
     Never,
 }
 
 impl CompactionConfig {
+    /// Summaries are written before they are used.
+    pub fn writes_ahead(&self) -> bool {
+        self.background || self.idle == IdleCompaction::BeforeCacheExpires
+    }
+
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }

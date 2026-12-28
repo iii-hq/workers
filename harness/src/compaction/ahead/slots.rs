@@ -11,6 +11,7 @@ use crate::autocompact;
 use crate::clients::session::LoadedEntry;
 use crate::compaction::{RECORD, Summary};
 use crate::ids;
+use crate::timer::OneShots;
 use crate::types::message::AgentMessage;
 use crate::window::{MESSAGE_ORDER, MessageOrder};
 
@@ -21,6 +22,9 @@ const CAPACITY: usize = 256;
 #[derive(Clone, Default)]
 pub struct Ahead {
     slots: Arc<Mutex<Slots>>,
+    /// The conversations whose summary is written shortly before their
+    /// provider's cache ends ([`super::idle`]).
+    pub(super) cache_ends: OneShots,
 }
 
 #[derive(Default)]
@@ -68,6 +72,8 @@ pub(super) struct Prepared {
     pub(super) contents: u64,
     /// The last entry there was when it was started.
     pub(super) read_to: Option<String>,
+    /// The context's size when it was started.
+    pub(super) size: u64,
     /// The guidance it was written with.
     pub(super) instructions: Option<String>,
 }
@@ -125,6 +131,11 @@ impl Ahead {
     /// Drop what is kept for a conversation; one still being written is
     /// thrown away when it ends.
     pub fn forget(&self, session_id: &str) {
+        self.cache_ends.cancel(session_id);
+        self.drop_kept(session_id);
+    }
+
+    pub(super) fn drop_kept(&self, session_id: &str) {
         self.lock().by_session.remove(session_id);
     }
 
@@ -190,7 +201,7 @@ impl Claim {
 impl Drop for Claim {
     fn drop(&mut self) {
         if self.is_current() {
-            self.ahead.forget(&self.session_id);
+            self.ahead.drop_kept(&self.session_id);
         }
     }
 }

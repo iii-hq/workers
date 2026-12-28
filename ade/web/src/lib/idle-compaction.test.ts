@@ -57,6 +57,11 @@ describe('when the button is there', () => {
 describe('offerCompactionAt', () => {
   it("is the later of the cache's end and an hour, from 200k tokens on", () => {
     expect(offerCompactionAt(chat)).toBe(3_600_000)
+    // Written before the cache ends, the summary still waits for the hour.
+    const setting = parseIdleCompaction({
+      compaction: { idle: 'before_cache_expires' },
+    })
+    expect(offerCompactionAt({ ...chat, setting })).toBe(3_600_000)
     const of = (tokens: number) =>
       offerCompactionAt({
         ...chat,

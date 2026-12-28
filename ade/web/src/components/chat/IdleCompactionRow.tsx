@@ -7,6 +7,7 @@ import {
   SelectValue,
 } from '@/components/shadcn/select'
 import {
+  IDLE_BEFORE_HINT,
   IDLE_HINT,
   IDLE_OPTIONS,
   IDLE_TITLE,
@@ -47,7 +48,7 @@ export function IdleCompactionRow({
             )
           }}
         >
-          <SelectTrigger aria-labelledby={id} className="w-44">
+          <SelectTrigger aria-labelledby={id} className="w-56">
             <SelectValue />
           </SelectTrigger>
           <SelectContent align="end">
@@ -60,6 +61,9 @@ export function IdleCompactionRow({
         </Select>
       </div>
       <p className="text-xs text-ink-faint">{IDLE_HINT}</p>
+      {value === 'before_cache_expires' ? (
+        <p className="text-xs text-ink-faint">{IDLE_BEFORE_HINT}</p>
+      ) : null}
       {error ? (
         <p role="alert" className="text-xs text-alert">
           {error}

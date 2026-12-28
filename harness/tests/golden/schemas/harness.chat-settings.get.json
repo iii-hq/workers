@@ -134,6 +134,13 @@
             "type": "string"
           },
           {
+            "description": "As `on_return`, and the summary is written while the provider still has the conversation cached ([`crate::compaction::ahead`]). The conversation itself stays whole until somebody returns.",
+            "enum": [
+              "before_cache_expires"
+            ],
+            "type": "string"
+          },
+          {
             "description": "Nobody offers it.",
             "enum": [
               "never"

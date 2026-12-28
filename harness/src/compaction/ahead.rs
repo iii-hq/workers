@@ -22,11 +22,16 @@
 //!   enough room any more, and when the setting is turned off. The
 //!   conversation then compacts as without it.
 //!
+//! With `compaction.idle: "before_cache_expires"` one is also written for a
+//! long conversation that goes quiet, shortly before its provider's cache
+//! ends ([`idle`]).
+//!
 //! Kept in memory, at most one per conversation: a restart loses it, and the
 //! conversation compacts as without it. The call goes to the conversation's
 //! own model and account, and its tokens are spent whether or not the
 //! summary is used.
 
+mod idle;
 mod limits;
 mod slots;
 mod step_request;
@@ -43,6 +48,7 @@ use super::{Outcome, Request, Status, Summarised, Summary, Trigger};
 use crate::autocompact::{self, Rule, TurnAutocompact};
 use crate::clients::SessionClient;
 use crate::clients::session::LoadedEntry;
+use crate::config::IdleCompaction;
 use crate::context_snapshot;
 use crate::deps::Deps;
 use crate::ids;
@@ -59,7 +65,7 @@ pub async fn after_reply(
     chat_request: Option<StepRequest>,
 ) {
     let cfg = deps.cfg().await;
-    if !cfg.compaction.background {
+    if !cfg.compaction.writes_ahead() {
         return;
     }
     // A sub-agent whose turn ends here has no next request.
@@ -73,48 +79,74 @@ pub async fn after_reply(
     let setting = record.autocompact.as_ref();
     let due = limits(setting.and_then(|s| s.setting_tokens), snapshot.usable).due;
     let size = autocompact::measure(snapshot);
-    if size < starts_at(due) {
-        // Shorter than when one was started: it was compacted or rolled back.
-        if !matches!(
-            deps.ahead.get(&record.session_id),
-            Some(Slot::Writing { .. })
-        ) {
-            deps.ahead.forget(&record.session_id);
-        }
-        return;
-    }
-    let held = setting
-        .and_then(|setting| setting.backoff.as_ref())
-        .is_some_and(|backoff| !backoff.allows(size, due));
-    if held || deps.compactions.is_running(&record.session_id) {
-        return;
-    }
-    let Some(claim) = deps
-        .ahead
-        .claim(&record.session_id, size, &record.options.model)
-    else {
-        return;
-    };
     let request = Request {
         instructions: autocompact::global_instructions(&cfg.autocompact),
         ..request_of(record, Trigger::Auto, None, None)
     };
-    tracing::info!(session_id = %record.session_id, size, due, "a summary is written ahead");
-    let (deps, turn_id) = (deps.clone(), record.turn_id.clone());
-    tokio::spawn(
-        async move { write(&deps, claim, request, chat_request, &turn_id, size, due).await },
-    );
+    let start = Start {
+        request,
+        chat_request,
+        turn_id: record.turn_id.clone(),
+        size,
+        due,
+        only_inside: false,
+    };
+    if cfg.compaction.background && is_due_soon(deps, record, size, due) {
+        let ahead = &deps.ahead;
+        if let Some(claim) = ahead.claim(&record.session_id, size, &record.options.model) {
+            tracing::info!(session_id = %record.session_id, size, due, "a summary is written ahead");
+            let deps = deps.clone();
+            tokio::spawn(async move { write(&deps, claim, start).await });
+        }
+        return;
+    }
+    let idle = cfg.compaction.idle == IdleCompaction::BeforeCacheExpires;
+    if idle && !goes_on {
+        idle::arm(deps, snapshot, start);
+    } else if !idle
+        && size < starts_at(due)
+        && !matches!(
+            deps.ahead.get(&record.session_id),
+            Some(Slot::Writing { .. })
+        )
+    {
+        // Shorter than when one was started: it was compacted or rolled back.
+        deps.ahead.forget(&record.session_id);
+    }
 }
 
-async fn write(
-    deps: &Deps,
-    claim: Claim,
+/// The context is close to the point where it compacts, and nothing speaks
+/// against a summary now.
+fn is_due_soon(deps: &Deps, record: &TurnRecord, size: u64, due: u64) -> bool {
+    let setting = record.autocompact.as_ref();
+    let held = setting
+        .and_then(|setting| setting.backoff.as_ref())
+        .is_some_and(|backoff| !backoff.allows(size, due));
+    size >= starts_at(due) && !held && !deps.compactions.is_running(&record.session_id)
+}
+
+/// A summary to write.
+struct Start {
     request: Request,
+    /// The step's own request, to ask inside it.
     chat_request: Option<StepRequest>,
-    turn_id: &str,
+    turn_id: String,
+    /// The context's size, and the one it compacts at.
     size: u64,
     due: u64,
-) {
+    /// Not without the cache: only inside `chat_request`.
+    only_inside: bool,
+}
+
+async fn write(deps: &Deps, claim: Claim, start: Start) {
+    let Start {
+        request,
+        chat_request,
+        turn_id,
+        size,
+        due,
+        only_inside,
+    } = start;
     let started = std::time::Instant::now();
     let session = deps.session().await;
     let (session_id, id) = (claim.session_id.clone(), claim.id.clone());
@@ -132,8 +164,18 @@ async fn write(
         Some(chat) if chat.cut(&mut entries) => Some(chat.into_request()),
         _ => None,
     };
-    let summarised =
-        super::summarise_entries(deps, &request, Some(turn_id), &entries, lease, chat_request);
+    if only_inside && chat_request.is_none() {
+        // The conversation is no longer what the request was built from.
+        return;
+    }
+    let summarised = super::summarise_entries(
+        deps,
+        &request,
+        Some(&turn_id),
+        &entries,
+        lease,
+        chat_request,
+    );
     let slot = match summarised.await {
         Summarised::Done(summary) => {
             let record = latest_record(&entries).map(str::to_string);
@@ -147,6 +189,7 @@ async fn write(
                 covers,
                 contents: contents_of(covered),
                 read_to: entries.last().map(|entry| entry.entry_id.clone()),
+                size,
                 instructions: request.instructions.clone(),
             }))
         }
@@ -237,7 +280,7 @@ pub async fn before_step(
         return BeforeStep::Unchanged;
     };
     let cfg = deps.cfg().await;
-    if !cfg.compaction.background {
+    if !cfg.compaction.writes_ahead() {
         deps.ahead.forget(session_id);
         return BeforeStep::Unchanged;
     }
@@ -313,7 +356,7 @@ pub async fn at_turn_end(
 ) -> AtTurnEnd {
     let session_id = &record.session_id;
     let prepared = match deps.ahead.get(session_id) {
-        Some(_) if !deps.cfg().await.compaction.background => {
+        Some(_) if !deps.cfg().await.compaction.writes_ahead() => {
             deps.ahead.forget(session_id);
             return AtTurnEnd::None;
         }
@@ -342,7 +385,7 @@ fn takes_one(req: &Request) -> bool {
 /// than a new one.
 pub(super) async fn settled(deps: &Deps, req: &Request) {
     if takes_one(req)
-        && deps.cfg().await.compaction.background
+        && deps.cfg().await.compaction.writes_ahead()
         && let Some(Slot::Writing { ended, model, .. }) = deps.ahead.get(&req.session_id)
         && model == req.model
     {
@@ -359,7 +402,7 @@ pub(super) async fn for_command(
     entries: &[LoadedEntry],
 ) -> Option<Summary> {
     let cfg = deps.cfg().await;
-    if !takes_one(req) || !cfg.compaction.background {
+    if !takes_one(req) || !cfg.compaction.writes_ahead() {
         return None;
     }
     let Some(Slot::Ready(prepared)) = deps.ahead.get(&req.session_id) else {

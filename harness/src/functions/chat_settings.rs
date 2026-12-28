@@ -32,14 +32,15 @@ pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descrip
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
      { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. \
      `compaction.idle` says what happens with a conversation over 200,000 tokens its provider no longer has \
-     cached: \"on_return\" (the default) lets clients compact it before the next message, \"never\" does \
-     not. It is always there on a harness that has it. \
+     cached: \"on_return\" (the default) lets clients compact it before the next message, \
+     \"before_cache_expires\" does too and has the summary written while the conversation is still cached, \
+     its tokens spent even when it is not used, \"never\" does not. It is always there on a harness that has it. \
      `compaction.background` (false by default) writes a conversation's summary beside the turn, before it \
      is due; its tokens are spent even when the summary is not used.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
      { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
-     | null, claude_code: { skip_permissions: true | false | null }, compaction: { idle: \"on_return\" | \"never\" | null, background: true | false | null } } }, merged into the harness \
+     | null, claude_code: { skip_permissions: true | false | null }, compaction: { idle: \"on_return\" | \"before_cache_expires\" | \"never\" | null, background: true | false | null } } }, merged into the harness \
      configuration on the server (an autocompact field set to null is removed; default_model is replaced \
      whole, null clears it; skip_permissions null resets it to false, idle null to \"on_return\", background null to false). Refused with `bad_setting` (an \
      unknown mode, `tokens` mode without tokens, a default_model whose model is not \"<provider>::<id>\" \
@@ -292,7 +293,8 @@ fn merge_compaction(chat: &mut Map<String, Value>, value: &Value) -> Result<(), 
         let mode = match value {
             Value::Null => IdleCompaction::default(),
             mode => serde_json::from_value(mode.clone()).map_err(|_| {
-                let message = "Compact idle chats: when you return, or never.";
+                let message =
+                    "Compact idle chats: when you return, before the cache expires, or never.";
                 refuse("compaction.idle", message, value)
             })?,
         };
@@ -1000,6 +1002,13 @@ mod tests {
         for off in [json!(false), Value::Null] {
             assert_eq!(merge_chat(&two, &ahead(off)).unwrap(), never);
         }
+        let before = merge_chat(&stored, &patch(json!("before_cache_expires"))).unwrap();
+        assert_eq!(
+            before["compaction"],
+            json!({ "idle": "before_cache_expires" })
+        );
+        let settings = ChatSettings::of(&with_chat(&before)).compaction;
+        assert!(settings.writes_ahead() && !settings.background);
         for back in [json!("on_return"), Value::Null] {
             assert_eq!(merge_chat(&never, &patch(back)).unwrap(), stored);
         }
