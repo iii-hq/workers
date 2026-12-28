@@ -22,8 +22,11 @@ pub enum JobStatus {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum StoppedBy {
-    /// A person, in the console (`shell::servers::stop`).
+    /// With the person's control (`shell::servers::stop`, `shell::stop-job`). Who used it isn't proven.
     Person,
+    /// Nobody: this worker was restarted. `killed` with it, or only lost sight of
+    /// (`failed`): then it may still run.
+    Restart,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -38,8 +41,8 @@ pub struct JobRecord {
     pub stderr: String,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
-    /// Set when a person stopped it, so that it isn't taken for a crash and
-    /// started again.
+    /// Set when the person's control stopped it, so that it isn't taken for a crash and
+    /// started again, and when a restart of this worker ended or lost it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<StoppedBy>,
 }
@@ -66,6 +69,11 @@ pub struct JobHandle {
     /// matches. Internal only: not on `JobRecord`, so `shell::list` stays
     /// caller-neutral.
     pub owner_session_id: Option<String>,
+    /// The chat a page started it for ([`ExecOverrides::started_for`]). Not its
+    /// owner. Internal only, like that one.
+    ///
+    /// [`ExecOverrides::started_for`]: crate::exec::policy::ExecOverrides::started_for
+    pub started_for: Option<String>,
 }
 
 pub struct Jobs {
@@ -93,6 +101,8 @@ pub struct JobSignals {
     pub asked_to_end: AtomicBool,
     /// It was a person who asked.
     pub by_person: AtomicBool,
+    /// This worker ends.
+    pub by_restart: AtomicBool,
     /// Tells the job's process from a later one with its number
     /// (`iii_processes::start_token`).
     start: Option<u64>,
@@ -162,6 +172,7 @@ pub fn register_kill_signal(
         end,
         asked_to_end: AtomicBool::new(false),
         by_person: AtomicBool::new(false),
+        by_restart: AtomicBool::new(false),
         start,
     });
     KILL_SIGNALS
@@ -244,43 +255,6 @@ pub static HOST_SWEEP_TEST_GUARD: Lazy<tokio::sync::Mutex<()>> =
 pub static GAUGE_TEST_GUARD: Lazy<tokio::sync::Mutex<()>> =
     Lazy::new(|| tokio::sync::Mutex::new(()));
 
-/// The chat of a project's script, which its job's ID names:
-/// `project-script:<chat>:<script>:<name>:<run>`. The README has the format
-/// ("The job of a project's script"), `tests/golden/script-job-ids.json` the cases
-/// for whoever builds or reads one. `None` for any other job and for an ID that
-/// isn't quite of that form: a guess could be another chat.
-pub fn script_chat(job_id: &str) -> Option<String> {
-    let parts: Vec<&str> = job_id.split(':').collect();
-    let ["project-script", chat, script, name, run] = parts.as_slice() else {
-        return None;
-    };
-    for part in [script, name, run] {
-        percent_decoded(part)?;
-    }
-    // Everywhere else a chat's id loses the spaces around it, so with some it would
-    // be taken for another one.
-    let plain = |chat: &String| chat.trim() == chat && !chat.contains(char::is_control);
-    percent_decoded(chat).filter(|chat| !chat.is_empty() && plain(chat))
-}
-
-/// As JavaScript's `decodeURIComponent`: `None` for a broken escape, and for what
-/// isn't UTF-8.
-fn percent_decoded(part: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(part.len());
-    let mut rest = part.as_bytes();
-    while let Some((byte, after)) = rest.split_first() {
-        rest = after;
-        if *byte != b'%' {
-            bytes.push(*byte);
-            continue;
-        }
-        let digit = |at: usize| (*after.get(at)? as char).to_digit(16);
-        bytes.push((digit(0)? * 16 + digit(1)?) as u8);
-        rest = &after[2..];
-    }
-    String::from_utf8(bytes).ok()
-}
-
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -335,7 +309,13 @@ fn check_available(
     id: &str,
     max: usize,
 ) -> Result<(), String> {
-    if registry.contains_key(id) {
+    // One that a restart ended or lost gives its id free: whoever starts it again uses
+    // the same.
+    let from_before = |job: &Arc<Mutex<JobHandle>>| {
+        job.try_lock()
+            .is_ok_and(|job| job.finalized && job.record.stopped_by == Some(StoppedBy::Restart))
+    };
+    if registry.get(id).is_some_and(|job| !from_before(job)) {
         return Err(format!("job_id '{id}' already exists"));
     }
     let mut running = 0usize;
@@ -368,6 +348,13 @@ fn insert_reserved(
     // insert; the matching decrement is the returned guard's Drop.
     RUNNING_JOBS.fetch_add(1, Ordering::Relaxed);
     (id, RunningJobGuard { _private: () })
+}
+
+/// Adds a job that has ended already ([`crate::lost_jobs`]). It never counted as running.
+pub(crate) async fn put_ended(handle: JobHandle) {
+    let id = handle.record.id.clone();
+    let handle = Arc::new(Mutex::new(handle));
+    JOBS.map.lock().await.entry(id).or_insert(handle);
 }
 
 pub async fn get(id: &str) -> Option<Arc<Mutex<JobHandle>>> {
@@ -462,7 +449,7 @@ pub async fn running_owned_by(session_ids: &[String]) -> Vec<OwnedJob> {
 /// What `argv` runs, to call it by. For a shell with a script, the script's first
 /// program: `sh -c 'cd web && PORT=1 npm run dev'` is `npm`. Quotes and substitutions
 /// are not read: a part of what they hold could pass for the program.
-fn program(argv: &[String]) -> String {
+pub(crate) fn program(argv: &[String]) -> String {
     let file = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
     let plain = |text: &str| {
         text.chars()
@@ -513,6 +500,7 @@ pub struct HostJob {
     pub start: Option<u64>,
     pub id: String,
     pub owner_session_id: Option<String>,
+    pub started_for: Option<String>,
 }
 
 /// The running jobs that got a process on this host.
@@ -528,6 +516,7 @@ pub async fn running_on_host() -> Vec<HostJob> {
                 start: kill_signal_for(&id).and_then(|signals| signals.start),
                 id,
                 owner_session_id: h.owner_session_id.clone(),
+                started_for: h.started_for.clone(),
             });
         }
     }
@@ -590,6 +579,7 @@ pub async fn kill_running_host_jobs() -> usize {
         let is_running_host = h.record.status == JobStatus::Running && h.host_pid.is_some();
         drop(h);
         if is_running_host && let Some(signals) = kill_signal_for(id) {
+            signals.by_restart.store(true, Ordering::Relaxed);
             signals.kill.notify_one();
             requested.push(id.clone());
             tracing::info!(job_id = %id, "requested shutdown kill of running host job");
@@ -635,23 +625,6 @@ pub async fn running_count() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_scripts_job_names_its_chat() {
-        let cases = include_str!("../tests/golden/script-job-ids.json");
-        let cases: serde_json::Value = serde_json::from_str(cases).unwrap();
-        let of = |key: &str| cases[key].as_array().unwrap().clone();
-        assert!(!of("built").is_empty() && !of("read").is_empty());
-        for case in of("built").into_iter().chain(of("read")) {
-            let chat = script_chat(case["id"].as_str().unwrap());
-            assert_eq!(chat.as_deref(), case["chat"].as_str(), "{case}");
-            assert!(chat.is_some(), "{case}");
-        }
-        assert!(!of("refused").is_empty());
-        for id in of("refused") {
-            assert_eq!(script_chat(id.as_str().unwrap()), None, "{id}");
-        }
-    }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
@@ -817,6 +790,7 @@ mod tests {
             child: None,
             host_pid: None,
             owner_session_id: None,
+            started_for: None,
         }
     }
 
@@ -860,6 +834,7 @@ mod tests {
             child: None,
             host_pid: None,
             owner_session_id: None,
+            started_for: None,
         };
         try_reserve_and_insert(handle, usize::MAX)
             .await

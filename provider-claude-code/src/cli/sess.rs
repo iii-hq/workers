@@ -258,9 +258,9 @@ pub struct FailedRelay {
 /// The most kept of [`Due`] in a conversation.
 const DUE_KEPT: usize = 256;
 
-/// A call of the harness about a message from another session, kept until it
-/// is taken, over a restart too: how the message's card went, or the entry of
-/// one Claude read. Each says the same however often it is sent.
+/// A call of the harness kept until it is taken, over a restart too: how the card
+/// of a message from another session went, the entry of one Claude read, or a
+/// notice of what ended ([`Sess::keep_notice`]). Each says the same however often it is sent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Due {
     pub function: String,
@@ -611,6 +611,8 @@ pub struct Sess {
     pub early_failure: Option<crate::cli::accounts::Failure>,
     /// The name and summary the harness was last given (`named.rs`).
     pub named: crate::cli::named::Named,
+    /// The attachments saved for it, while they are as they were saved.
+    pub copies: Vec<crate::cli::attachments::SavedCopy>,
 }
 
 impl Sess {
@@ -701,6 +703,7 @@ impl Sess {
             switch_ended: None,
             early_failure: None,
             named: Default::default(),
+            copies: Vec::new(),
             term_card: None,
             held: None,
             held_look: None,
@@ -729,6 +732,19 @@ impl Sess {
 
     pub fn turn_id(&self) -> Option<String> {
         self.turn.as_ref().map(|t| t.id.clone())
+    }
+
+    /// A notice kept until the Chat has it, over a restart too. Whoever makes it sends
+    /// it ([`Worker::send_kept`]).
+    ///
+    /// [`Worker::send_kept`]: crate::cli::worker::Worker::send_kept
+    pub fn keep_notice(&mut self, message: &str) -> Due {
+        let turn = self.turn_id();
+        let entry =
+            crate::cli::chat::notice_entry(&self.session_id, turn.as_deref(), message, None);
+        let due = Due::new("session::append", entry);
+        self.keep_due(due.clone());
+        due
     }
 
     /// Keeps `due` until the harness takes it.
@@ -845,6 +861,9 @@ pub struct SavedSession {
     /// [`Sess::due`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub due: Vec<Due>,
+    /// [`Sess::copies`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<crate::cli::attachments::SavedCopy>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

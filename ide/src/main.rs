@@ -20,6 +20,7 @@ mod functions;
 mod git_events;
 mod job_events;
 mod jobs;
+mod lost_jobs;
 mod observed;
 mod path;
 mod pty;
@@ -274,6 +275,9 @@ async fn main() -> Result<()> {
              evadable — the security boundary is the sandbox backend, not this denylist"
         );
     }
+
+    // Before any function is there that could start a job.
+    let lost = lost_jobs::open(&cfg.turns.resolved_data_dir().join("jobs")).await;
 
     // coder::* follows the same policy switch as shell::fs::*: with the
     // explicit unjailed opt-in (fs.allow_unjailed + empty fs.host_roots) the
@@ -551,6 +555,7 @@ async fn main() -> Result<()> {
 
     // The background-job completion feed: observers name a job_id in their
     // args and are notified once, without polling shell::status.
+    lost_jobs::restore(&lost).await;
     job_events::register_job_finished(&iii);
 
     // Durable per-session change history: harness hooks on shell/coder
@@ -566,6 +571,11 @@ async fn main() -> Result<()> {
     // job_retention_secs is honored. It is detached and does not block
     // shutdown: the process exits on signal regardless of where this loop is.
     spawn_job_reaper(state.clone());
+
+    if !lost.is_empty() {
+        let calls = std::sync::Arc::new(calls::IiiCallFwd::new(iii.clone()));
+        tokio::spawn(lost_jobs::tell(calls, lost));
+    }
 
     tracing::info!("shell registered all functions, ready");
     wait_for_shutdown_signal().await?;

@@ -26,14 +26,21 @@
   `shell::servers::stop-own {id}` is an agent's, for its own chat's servers
   only, and refused when a program of another chat or of none would end with
   one. Linux and macOS.
+- **A command that a restart of this worker ends or loses says so.** Its chat gets a
+  line with the program's name, an observer of `shell::on-job-finished` for that job
+  is notified, and `shell::status` answers instead of not knowing the job. Such a job
+  has `stopped_by: "restart"`: `killed` when it ended with the worker, `failed` when a
+  crash lost sight of it; the line then says that it may still be running, or that
+  nobody saw how it ended. Host commands of a chat only.
 - **A job says when a person stopped it.** `shell::status` and
   `shell::on-job-finished` have `stopped_by: "person"` then, so that an agent
   doesn't take it for a crash and start it again.
-- **A command carries the chat it was started from.** `shell::exec`,
-  `shell::exec_bg` and a project's scripts set `III_STARTED_FROM_SESSION` to the
-  iii session id of their chat, and everything they start inherits it: a server
-  that outlives the command can still be shown with its chat. The worker alone
-  sets it; a call's `env` that names it is refused (`S210`), and one the worker
+- **A command carries the chat it was started from.** `shell::exec`
+  and `shell::exec_bg` set `III_STARTED_FROM_SESSION` to the iii session id of
+  their chat, and everything they start inherits it: a server that outlives the
+  command can still be shown with its chat. A page that starts a job for a person
+  names the chat in the new `started_for` of `shell::exec_bg`. The worker alone
+  sets the variable; a call's `env` that names it is refused (`S210`), and one the worker
   inherited itself is taken out, as is an `III_SESSION_ID`.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask

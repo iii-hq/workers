@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -863,6 +864,7 @@ impl Worker {
         if running && let Some(bg_id) = &bg_id {
             if !ended_commands.is_empty() {
                 tracing::info!(session = %id, count = ended_commands.len(), "the restart ends the session's background shells and monitors");
+                self.with(id, |s| s.background.stopping(now_ms()));
             }
             self.set_pane(id, None);
             // A Stop while Claude Code stops ends the turn cancelled at
@@ -920,6 +922,7 @@ impl Worker {
                         session = %id, %error, %still,
                         "stopping the background session to restart it failed: the message goes to the running session, and the restart waits for a later turn that finds it idle"
                     );
+                    self.with(id, |s| s.background.stop_named(false));
                     if !fits_limits {
                         return Err(EnsureError::Failed(
                             crate::cli::limited::BEGAN_BEFORE.into(),
@@ -1264,6 +1267,8 @@ impl Worker {
                 commands: if running { ended_commands } else { Vec::new() },
                 ..Default::default()
             });
+        // Not when a stop before this start broke off: that one named nothing.
+        let names_tasks = !ended.commands.is_empty();
         // A move to another account says so, and what ended with it (D391).
         let moved_to = match (&claude, moving) {
             (Some(_), true) => self.moved_label(id, was_in_use.as_deref()).await,
@@ -1289,7 +1294,7 @@ impl Worker {
         // A restart for a sign-in says so in words of its own, naming the
         // account it restarted on, what ended with it, and, for a turn
         // Claude Code started by itself, that it was asked to go on (D396).
-        match &sign_in_label {
+        let words = match &sign_in_label {
             Some(label) => {
                 let wake = restart.is_some_and(|r| {
                     self.with(id, |s| {
@@ -1304,9 +1309,16 @@ impl Worker {
                 } else {
                     crate::cli::accounts::running_again(label, moving)
                 };
-                self.notice(id, &format!("{words}{ended}")).await
+                format!("{words}{ended}")
             }
-            None => self.notice(id, &line).await,
+            None => line,
+        };
+        let notice = self.with(id, |s| {
+            s.background.stop_named(names_tasks);
+            s.keep_notice(&words)
+        });
+        if let Some(notice) = notice {
+            self.send_kept(id, &notice).await;
         }
         let pane = self
             .attach(id, &new_bg)
@@ -1658,12 +1670,20 @@ impl Worker {
     }
 
     /// Whether `turn_id` is the running turn, and the Chat has not stopped it.
-    fn turn_runs(&self, id: &str, turn_id: &str) -> bool {
+    pub(crate) fn turn_runs(&self, id: &str, turn_id: &str) -> bool {
         self.with(id, |s| {
             s.turn
                 .as_ref()
                 .is_some_and(|t| t.id == turn_id && !t.stopping)
         }) == Some(true)
+    }
+
+    /// Whether the Chat stops a turn of `id`, or did since `before` (its
+    /// `stopped_ms` then). A turn also ends without a Stop, for a card say.
+    pub(crate) fn stopped_since(&self, id: &str, before: u64) -> bool {
+        self.with(id, |s| {
+            s.stopped_ms != before || s.turn.as_ref().is_some_and(|t| t.stopping)
+        }) != Some(false)
     }
 
     /// Starts Claude Code when needed and types the message of `turn_id`,
@@ -1735,11 +1755,14 @@ impl Worker {
                 return;
             }
         };
-        let said = self.prompt_for(id, message).await;
+        // Stopped while Claude Code started or the files came: nothing is
+        // typed, and the Stop's grace ends the turn as cancelled.
+        let stopped = || !self.turn_runs(id, &turn_id);
+        let Some(said) = unless(stopped, self.prompt_for(id, message)).await else {
+            return;
+        };
         let text = pane::typed_text(&said);
-        // Stopped while Claude Code started: nothing is typed, and the Stop's
-        // grace ends the turn as cancelled.
-        if !self.turn_runs(id, &turn_id) {
+        if stopped() {
             return;
         }
         if text.trim().is_empty() {
@@ -1770,6 +1793,7 @@ impl Worker {
             return;
         }
         let mut prompt = text.clone();
+        let files = crate::cli::attachments::attaches(message);
         let trimmed = text.trim();
         if trimmed.starts_with('/')
             && trimmed
@@ -1791,10 +1815,14 @@ impl Worker {
             self.watch_slash(id, &turn_id);
         }
         let typed = match self.pane(id) {
-            Some(pane) => pane
-                .paste_and_enter(&prompt, || !self.turn_runs(id, &turn_id))
-                .await
-                .map_err(|e| e.to_string()),
+            Some(pane) => {
+                let stopped = || !self.turn_runs(id, &turn_id);
+                let entered = match files {
+                    true => pane.paste_command_and_enter(&prompt, stopped).await,
+                    false => pane.paste_and_enter(&prompt, stopped).await,
+                };
+                entered.map_err(|e| e.to_string())
+            }
             None => Err("no terminal attached".to_string()),
         };
         match typed {
@@ -3419,6 +3447,24 @@ impl Worker {
             }
         }
     }
+}
+
+/// `work`, or `None` as soon as `over`, which is asked before each of its steps:
+/// what comes after a Stop is not handled, and what it had begun is dropped.
+pub(crate) async fn unless<T>(
+    over: impl Fn() -> bool,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::pin!(work);
+    let mut look = tokio::time::interval(Duration::from_millis(100));
+    std::future::poll_fn(|cx| {
+        if over() {
+            return Poll::Ready(None);
+        }
+        while look.poll_tick(cx).is_ready() {}
+        work.as_mut().poll(cx).map(Some)
+    })
+    .await
 }
 
 // Before typing, and while a turn's prompt has not shown.

@@ -429,6 +429,8 @@ impl Worker {
             me.with(id, |s| {
                 s.account = before.clone();
                 s.switch_to = None;
+                // Claude Code goes on, and its background commands with it.
+                s.background.stop_named(false);
             });
             me.save_state();
         };
@@ -476,7 +478,10 @@ impl Worker {
             });
         }
         let commands = self
-            .with(id, |s| s.background.live_labels())
+            .with(id, |s| {
+                s.background.stopping(now_ms());
+                s.background.live_labels()
+            })
             .unwrap_or_default();
         stopped.commands = commands.len() as u32;
         let ended = Ended {

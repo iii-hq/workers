@@ -6,11 +6,14 @@ use crate::calls::{CallFwd, IiiCallFwd};
 use crate::config::ShellConfig;
 use crate::exec::error::ExecError;
 use crate::exec::host::{build_command, parse_argv};
-use crate::exec::policy::{ExecOverrides, build_overrides, scope_root_for_target};
+use crate::exec::policy::{
+    ExecOverrides, build_overrides, scope_root_for_target, started_from_value,
+};
 use crate::exec::sandbox::{SandboxExecResponse, is_engine_timeout};
 use crate::functions::types::{ExecBgRequest, ExecBgResponse};
 use crate::jobs::{self, JobHandle, JobRecord, JobStatus};
 use crate::target::Target;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
@@ -91,8 +94,14 @@ pub async fn handle(
     // The chat, for showing. The job's OWNER stays the harness's stamp alone:
     // `harness::stop` ends what a session owns, and a script a person started
     // is not the agent's.
-    overrides.started_from = crate::calling::caller(req.session_id.as_deref())
-        .or_else(|| req.job_id.as_deref().and_then(jobs::script_chat));
+    match crate::calling::caller(req.session_id.as_deref()) {
+        Some(chat) => overrides.started_from = Some(chat),
+        None => {
+            overrides.started_for =
+                started_from_value(req.started_for.as_deref()).map(str::to_string);
+            overrides.started_from = overrides.started_for.clone();
+        }
+    }
 
     match req.target {
         Target::Host => spawn_host_job(req.session_id, req.job_id, cfg, argv, overrides).await,
@@ -151,6 +160,7 @@ pub(crate) async fn spawn_host_job(
         stderr_truncated: false,
         stopped_by: None,
     };
+    let (started, owner, mut group) = (record.clone(), owner_session_id.clone(), None);
     // Reserve before spawning: a rejected duplicate must never execute the
     // command, even briefly. The registry lock covers check, spawn and insert.
     let mut start = None;
@@ -158,6 +168,7 @@ pub(crate) async fn spawn_host_job(
         let mut child = cmd.spawn().map_err(|e| format!("spawn: {e}"))?;
         crate::exec::host::pump_stdin(&mut child, &overrides.stdin);
         let host_pid = child.id();
+        group = host_pid;
         start = host_pid.and_then(iii_processes::start_token);
         Ok(JobHandle {
             record,
@@ -165,9 +176,11 @@ pub(crate) async fn spawn_host_job(
             child: Some(child),
             host_pid,
             owner_session_id,
+            started_for: overrides.started_for.clone(),
         })
     })
     .await?;
+    crate::lost_jobs::started(&started, owner.as_deref(), group);
 
     let id_clone = id.clone();
     let limit = cfg.max_output_bytes;
@@ -322,6 +335,13 @@ pub(crate) async fn spawn_host_job(
         // Finalize-once: an external killer (shell::kill / shutdown sweep) may
         // have already flipped status to Killed and stamped finished_at_ms. Never
         // downgrade a terminal status, and never clobber that kill-time timestamp.
+        // Also one that `shell::kill` had marked by then: its chat hears of the restart.
+        if killed_by_request
+            && signals.by_restart.load(Ordering::Relaxed)
+            && h.record.stopped_by.is_none()
+        {
+            h.record.stopped_by = Some(jobs::StoppedBy::Restart);
+        }
         if h.record.status == JobStatus::Running {
             h.record.status = if kill_reason.is_some() || killed_by_request || asked_to_end {
                 JobStatus::Killed
@@ -332,7 +352,7 @@ pub(crate) async fn spawn_host_job(
                 }
             };
         }
-        if asked_to_end && signals.by_person.load(std::sync::atomic::Ordering::Relaxed) {
+        if asked_to_end && signals.by_person.load(Ordering::Relaxed) {
             h.record.stopped_by = Some(jobs::StoppedBy::Person);
         }
         // It ended by itself just as `shell::stop-job` came: with a code, not by a signal.
@@ -365,6 +385,7 @@ pub(crate) async fn spawn_host_job(
         let finished = h.record.clone();
         drop(h);
         jobs::unregister_kill_signal(&id_clone);
+        crate::lost_jobs::ended(&finished);
         // Announce AFTER the lock is released: a slow subscriber must never
         // hold up the job that woke it, or the next job's finalize.
         crate::job_events::fire(&finished).await;
@@ -407,6 +428,7 @@ pub(crate) async fn spawn_sandbox_job(
             child: None,
             host_pid: None,
             owner_session_id,
+            started_for: None,
         },
         cfg.max_concurrent_jobs,
     )

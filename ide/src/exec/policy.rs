@@ -230,6 +230,9 @@ pub struct ExecOverrides {
     /// override, so [`is_empty`](Self::is_empty) leaves it out: a sandbox call
     /// from a chat is no call with an `env`.
     pub started_from: Option<String>,
+    /// The same chat, when a page named it for a person and no chat made the call
+    /// (`shell::exec_bg`).
+    pub started_for: Option<String>,
 }
 
 impl ExecOverrides {
@@ -499,6 +502,7 @@ pub fn build_overrides(
         write_roots,
         // The handler's too: it knows who called.
         started_from: None,
+        started_for: None,
     })
 }
 

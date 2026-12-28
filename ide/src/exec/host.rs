@@ -187,6 +187,24 @@ fn signal_process_group(pid: Option<u32>, signal: libc::c_int) {
     }
 }
 
+/// Whether anything of process group `group` is there. Its number may have been given
+/// to another group since.
+#[cfg(unix)]
+pub(crate) fn group_exists(group: u32) -> bool {
+    let Ok(group) = libc::pid_t::try_from(group) else {
+        return false;
+    };
+    // SAFETY: signal 0 only checks. A group of 1 or less would mean every process.
+    group > 1
+        && (unsafe { libc::kill(-group, 0) } == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn group_exists(_group: u32) -> bool {
+    false
+}
+
 #[cfg(not(unix))]
 pub(crate) fn kill_process_group(_pid: Option<u32>) {}
 

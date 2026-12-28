@@ -1609,9 +1609,12 @@ impl Worker {
                             continue;
                         }
                         tracing::info!(session = %id, bg = %bg_id, "restarting Claude Code without the removed permission rules");
-                        if self.with(&id, |s| s.background.busy()) == Some(true) {
-                            tracing::info!(session = %id, "the restart ends the session's background shells and monitors");
-                        }
+                        let ended = self
+                            .with(&id, |s| {
+                                s.background.stopping(now_ms());
+                                s.background.live_names()
+                            })
+                            .flatten();
                         let attached = self.pane(&id).is_some();
                         self.set_pane(&id, None);
                         let stopped = match bg::stop(&config, &bg_id).await {
@@ -1622,12 +1625,26 @@ impl Worker {
                             }
                         };
                         if !stopped {
+                            self.with(&id, |s| s.background.stop_named(false));
                             // It may still run: its dialogs keep reaching the
                             // Chat (the terminal card watches the screen).
                             if attached && let Err(error) = self.attach(&id, &bg_id).await {
                                 tracing::warn!(%error, session = %id, "attaching again after a stop not confirmed failed");
                             }
                             continue;
+                        }
+                        if let Some(ended) = ended {
+                            tracing::info!(session = %id, "the restart ended the session's background shells and monitors");
+                            let line = format!(
+                                "Claude Code was stopped, so that it forgets the removed permission rules. Ended with it: {ended}."
+                            );
+                            let notice = self.with(&id, |s| {
+                                s.background.stop_named(true);
+                                s.keep_notice(&line)
+                            });
+                            if let Some(notice) = notice {
+                                self.send_kept(&id, &notice).await;
+                            }
                         }
                     }
                     Ok(None) => {}

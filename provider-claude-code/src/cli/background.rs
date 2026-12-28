@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cli::bgproc;
+use crate::cli::sess::Due;
 use crate::cli::surface::{
     BACKGROUND_ON_CHANGED_ID, BackgroundListRequest, BackgroundReadRequest, BackgroundStopRequest,
 };
@@ -56,6 +57,8 @@ const STOP_SETTLE_MS: u64 = 15_000;
 /// No ending this long after a monitor's deadline (or a shell with no writer,
 /// or a file gone): the item is lost.
 const LOST_GRACE_MS: u64 = 30_000;
+/// How long a line about a task waits for the notice of the stop that ends it.
+const STOP_NOTICE_MS: u64 = 5 * 60_000;
 /// A shell quiet for this long is checked for a process that still writes
 /// its file, and again this often.
 const QUIET_CHECK_MS: u64 = 30_000;
@@ -245,6 +248,16 @@ struct Runtime {
     catch_up: bool,
 }
 
+/// An end of a task that nobody else tells the person of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Unsaid {
+    /// Nobody saw it.
+    Lost,
+    /// It was over when Claude Code started again.
+    Left,
+}
+
 /// One background shell or monitor of a conversation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Item {
@@ -302,6 +315,16 @@ pub struct Item {
     /// carries it (`CLAUDE_CODE_SESSION_ID`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_session: Option<String>,
+    /// Claude Code is being stopped, and the notice of that names what ends with it: until
+    /// then nothing is said of this one.
+    #[serde(default)]
+    stop_until_ms: u64,
+    /// That notice named it.
+    #[serde(default)]
+    told: bool,
+    /// How it ended, while no line about it is on its way to the Chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unsaid: Option<Unsaid>,
     #[serde(skip)]
     rt: Runtime,
 }
@@ -366,6 +389,9 @@ impl Item {
             stop_by_user: false,
             file_done: false,
             claude_session: None,
+            stop_until_ms: 0,
+            told: false,
+            unsaid: None,
             rt: Runtime::default(),
         }
     }
@@ -761,6 +787,9 @@ impl Item {
             stop_by_user: self.stop_by_user,
             file_done: self.file_done,
             claude_session: self.claude_session.clone(),
+            stop_until_ms: self.stop_until_ms,
+            told: self.told,
+            unsaid: self.unsaid,
             rt: Runtime::default(),
         }
     }
@@ -1160,6 +1189,34 @@ impl Tracker {
             .collect()
     }
 
+    /// Claude Code is about to be stopped: what runs now ends with it. Its notice names it
+    /// ([`Tracker::stop_named`]), or nobody does and each is said for itself.
+    pub fn stopping(&mut self, now: u64) {
+        for item in &mut self.items {
+            if !item.state.is_live() {
+                // It ended with an earlier stop: this one's notice does not name it.
+                item.stop_until_ms = 0;
+            } else {
+                item.stop_until_ms = now.saturating_add(STOP_NOTICE_MS);
+            }
+        }
+    }
+
+    /// Whether a notice that names what the stop ended is on its way to the Chat. If not,
+    /// the stop failed or nothing named them, and each is said for itself.
+    pub fn stop_named(&mut self, named: bool) {
+        for item in self.items.iter_mut().filter(|i| i.stop_until_ms > 0) {
+            item.told |= named;
+            item.stop_until_ms = 0;
+        }
+    }
+
+    /// What runs, for a line of the Chat ([`named`]).
+    pub fn live_names(&self) -> Option<String> {
+        let live = self.items.iter().filter(|i| i.state.is_live());
+        named(live).map(|(names, _)| names)
+    }
+
     fn item_mut(&mut self, id: &str) -> Option<&mut Item> {
         self.items.iter_mut().find(|i| i.id == id)
     }
@@ -1168,7 +1225,7 @@ impl Tracker {
     pub fn needs_tick(&self, now: u64) -> bool {
         self.items
             .iter()
-            .any(|i| i.state.is_live() || i.wants_file(now) || i.rt.dirty)
+            .any(|i| i.state.is_live() || i.wants_file(now) || i.rt.dirty || i.unsaid.is_some())
     }
 
     fn remember_dir(&mut self, output: &Path) {
@@ -1347,21 +1404,28 @@ impl Tracker {
             Some("killed" | "stopped" | "cancelled") => Finish::Killed,
             _ => return Vec::new(),
         };
+        let left = n.summary.as_deref().is_some_and(restart_summary);
         if item.finish(how, ctx.now, ctx.base) {
+            // The notes come one by one: the next tick says them together.
+            if left && !item.stopped_from_chat() {
+                item.unsaid = Some(Unsaid::Left);
+            }
             vec![(id, "state")]
         } else {
             Vec::new()
         }
     }
 
-    /// What runs, then the newest ended, `ended` of them.
+    /// What runs or has an end its chat was not told of, then the newest ended, `ended`
+    /// of them.
     fn kept(&self, ended: usize) -> Vec<&Item> {
-        let mut done: Vec<&Item> = self.items.iter().filter(|i| !i.state.is_live()).collect();
+        let stays = |item: &Item| item.state.is_live() || item.unsaid.is_some();
+        let mut done: Vec<&Item> = self.items.iter().filter(|i| !stays(i)).collect();
         done.sort_by_key(|i| std::cmp::Reverse(i.ended_at_ms.unwrap_or(i.started_at_ms)));
         let keep: Vec<&str> = done.iter().take(ended).map(|i| i.id.as_str()).collect();
         self.items
             .iter()
-            .filter(|i| i.state.is_live() || keep.contains(&i.id.as_str()))
+            .filter(|i| stays(i) || keep.contains(&i.id.as_str()))
             .collect()
     }
 
@@ -2081,15 +2145,40 @@ impl Worker {
                 }
             }
             let save = !changes.is_empty();
-            (notices_for(&mut s.background, root, changes, now), save)
+            let items = &mut s.background.items;
+            for item in items.iter_mut() {
+                if item.state == State::Lost && changes.iter().any(|(id, _)| id == &item.id) {
+                    item.unsaid = Some(Unsaid::Lost);
+                }
+                if item.told {
+                    item.unsaid = None;
+                }
+            }
+            let due = |i: &&Item, how| i.unsaid == Some(how) && now >= i.stop_until_ms;
+            let left = left_line(items.iter().filter(|i| due(i, Unsaid::Left)));
+            let lost = lost_line(items.iter().filter(|i| due(i, Unsaid::Lost)));
+            for item in items.iter_mut().filter(|i| now >= i.stop_until_ms) {
+                item.unsaid = None;
+            }
+            let notices = notices_for(&mut s.background, root, changes, now);
+            // Kept until the Chat has them.
+            let lines: Vec<Due> = [left, lost]
+                .into_iter()
+                .flatten()
+                .map(|line| s.keep_notice(&line))
+                .collect();
+            (notices, save, lines)
         });
-        let Some((notices, save)) = result else {
+        let Some((notices, save, lines)) = result else {
             return;
         };
         if save {
             self.save_state();
         }
         self.bg_emit(notices);
+        for line in &lines {
+            self.send_kept(root, line).await;
+        }
     }
 
     /// The conversations whose items want a tick.
@@ -2385,6 +2474,43 @@ impl Worker {
         }
         self.bg_emit(notices);
     }
+}
+
+/// Tasks in a line of the Chat, and whether they are several. By the agent's description,
+/// never by the command, which can hold a password.
+fn named<'a>(items: impl Iterator<Item = &'a Item>) -> Option<(String, bool)> {
+    let names: Vec<String> = items
+        .map(|item| match &item.description {
+            Some(name) => format!("“{}”", single_line(name, LABEL_CHARS)),
+            None => match item.kind {
+                Kind::Shell => "a command".to_string(),
+                Kind::Monitor => "a monitor".to_string(),
+            },
+        })
+        .collect();
+    let (last, before) = names.split_last()?;
+    Some(match before {
+        [] => (last.clone(), false),
+        _ => (format!("{} and {last}", before.join(", ")), true),
+    })
+}
+
+/// What the Chat says of tasks that were lost: nobody else tells the person.
+fn lost_line<'a>(items: impl Iterator<Item = &'a Item>) -> Option<String> {
+    let (names, several) = named(items)?;
+    let they = if several { "they" } else { "it" };
+    Some(format!(
+        "Claude Code lost track of {names} in the background. How {they} ended is not known."
+    ))
+}
+
+/// And of those Claude Code did not find again after its last process ended, a crash
+/// for one.
+fn left_line<'a>(items: impl Iterator<Item = &'a Item>) -> Option<String> {
+    let (names, _) = named(items)?;
+    Some(format!(
+        "Claude Code was started again. Ended with its last process: {names}."
+    ))
 }
 
 /// The notices of `changes` (an item once, its first change; then an output
