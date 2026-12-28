@@ -23,8 +23,10 @@ import {
   runs,
   seriesHueName,
   sparkRange,
+  splitPath,
   stepItems,
   thresholds,
+  valueAt,
   waveBars,
   waveMarkers,
   wavePeaks,
@@ -475,5 +477,28 @@ describe('curves', () => {
   it('fills an area at 52 % alone and 24 % with others', () => {
     expect(areaOpacity(1)).toBe(0.52)
     expect(areaOpacity(2)).toBe(0.24)
+  })
+})
+
+describe('the way ahead of a line', () => {
+  it('is the same curve, cut at the last point that was', () => {
+    const X = [0, 10, 20, 30]
+    const Y = [0, 5, 6, 0]
+    const whole = linePath(X, Y, true)
+    const { line, rest } = splitPath(X, Y, true, 3)
+    expect(whole.startsWith(line)).toBe(true)
+    expect(rest).toBe(`M20 6${whole.slice(line.length)}`)
+    expect(splitPath(X, Y, true, 4)).toEqual({ line: whole, rest: null })
+    // With one point that was there is only the way ahead, and with none nothing before it.
+    expect(splitPath(X, Y, false, 1)).toEqual({ line: '', rest: linePath(X, Y, false) })
+    expect(splitPath([4], [2], false, 0)).toEqual({ line: '', rest: null })
+  })
+
+  it('has the height of a day between two points straight between them', () => {
+    expect(valueAt([0, 10], 0.25)).toBe(2.5)
+    expect(valueAt([0, 10], 1)).toBe(10)
+    expect(valueAt([0, null, 4], 0.5)).toBeNull()
+    expect(valueAt([0, 10], 1.1)).toBeNull()
+    expect(valueAt([0, 10], -1)).toBeNull()
   })
 })
