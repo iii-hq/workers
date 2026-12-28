@@ -11,16 +11,6 @@
   about one decision, or one that consults a conversation in another harness,
   can't be forked. Nothing is sent, and a copy that can't go on is deleted.
   Agents can't call it.
-- **A fork can be merged back into the chat it came from.** `harness::merge-fork
-  { session_id }`, internal and denied to agents, appends what the fork added
-  since it was forked, or since it was last merged, to the source as one
-  `model_notice` of kind `fork-merged`: at most 32,000 bytes of text, marked as
-  another conversation's words, which the source's next turn reads. No turn
-  starts, and the entry is no message, so memory, search and titles leave it
-  out. Refused as `merge_refused` with a `reason` while either chat works, when
-  the source is deleted, archived, read-only or runs in another harness, when
-  the fork is from before session-manager kept where it begins, and when there
-  is nothing new. `harness::handoff::render` keeps such an entry.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
@@ -59,6 +49,16 @@
   `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
   conversation with limits iii is told that a card, not words, takes the yes. No agent
   calls `voice::talk::*`.
+- **A fork can be merged back into the chat it came from.** `harness::merge-fork
+  { session_id }`, internal and denied to agents, appends what the fork added
+  since it was forked, or since it was last merged, to the source as one
+  `model_notice` of kind `fork-merged`: at most 32,000 bytes of text, marked as
+  another conversation's words, which the source's next turn reads. No turn
+  starts, and the entry is no message, so memory, search and titles leave it
+  out. Refused as `merge_refused` with a `reason` while either chat works, when
+  the source is deleted, archived, read-only or runs in another harness, when
+  the fork is from before session-manager kept where it begins, and when there
+  is nothing new. `harness::handoff::render` keeps such an entry.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
