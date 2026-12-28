@@ -205,16 +205,23 @@ function Pieces(props: {
     return (props.milestone.tickets ?? [])
       .filter((t) => t.stage !== 'done')
       .sort((a, b) => placeOf(a) - placeOf(b))
-      .map((t) => ({
-        key: t.key,
-        title: t.title,
-        items: [{ state: t.stage }],
-        asks: t.ask,
-        after: t.ask || t.live || more.has(t.id) ? '' : afterWords(t.after),
-        timed: !t.ask && !!since.get(t.id),
-        at: since.get(t.id) ?? 0,
-      }))
+      .map((t) => {
+        const after = t.ask || t.live || more.has(t.id) ? '' : afterWords(t.after)
+        return {
+          key: t.key,
+          title: t.title,
+          items: [{ state: t.stage }],
+          asks: t.ask,
+          after,
+          follows: !!after,
+          // Beside what it comes after, the title keeps its width and those words give way.
+          share: after ? 0 : 1,
+          timed: !t.ask && !!since.get(t.id),
+          at: since.get(t.id) ?? 0,
+        }
+      })
   })
+  const open = (row: { key: string }) => void openTicket(row.key)
   return (
     <Show
       when={left() > 0 && props.milestone.tickets}
@@ -244,16 +251,25 @@ function Pieces(props: {
               <Text
                 role="small"
                 tone="default"
-                weight={1}
+                weight={r.share as never}
                 maxLines={1}
                 padding={[6, 0]}
                 text={r.title}
-                onPress={(row: { key: string }) => void openTicket(row.key)}
+                onPress={open}
               />
               <Text role="small" tone="attention" visible={r.asks}>
                 Asks you
               </Text>
-              <Text role="small" tone="muted" maxLines={1} text={r.after} />
+              <Text
+                role="small"
+                tone="muted"
+                align="end"
+                weight={1}
+                maxLines={1}
+                visible={r.follows as never}
+                text={r.after}
+                onPress={open}
+              />
               <Ago at={r.at as never} visible={r.timed as never} />
             </Row>
           ),

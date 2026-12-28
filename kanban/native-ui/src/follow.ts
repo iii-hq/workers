@@ -50,10 +50,14 @@ export function follow(t: Ticket, event: ChangeEvent, around: Around, late = fal
   return late ? { ticket: t, missing: false } : ties(family(t, s, around), s, event, around)
 }
 
-/** What it comes after, and what waits for it, once `s` changed. */
+/**
+ * What it comes after, and what waits for it, once `s` changed. Before the columns are read only the worker knows what
+ * the one `s` is in stands for: the ticket is read again.
+ */
 function ties(before: Ticket, s: Summary, { activity: a }: ChangeEvent, { stages }: Around): Followed {
   const t = heardOf(before, s, stages)
-  const same = { ticket: t, missing: false }
+  const unknown = !stages.has(s.status) && !s.deleted_at
+  const same = { ticket: t, missing: unknown && t.after_ids.includes(s.id) }
   if (!t.waited_by) return same
   const here = t.waited_by.some((w) => w.id === s.id)
   const named = s.after_ids.includes(t.id)
@@ -65,8 +69,9 @@ function ties(before: Ticket, s: Summary, { activity: a }: ChangeEvent, { stages
   const waits = named && !s.deleted_at
   if (!here && !waits) return same
   const others = t.waited_by.filter((w) => w.id !== s.id)
-  const waited_by = waits ? [...others, tieOf(s, stages)].sort(byNumber) : others
-  return { ticket: { ...t, waited_by }, missing: false }
+  const said = t.waited_by.find((w) => w.id === s.id)
+  const waited_by = waits ? [...others, tieOf(s, stages, said)].sort(byNumber) : others
+  return { ticket: { ...t, waited_by }, missing: waits && unknown }
 }
 const COMES_OR_GOES = new Set(['ticket.created', 'ticket.deleted', 'ticket.restored'])
 
@@ -93,12 +98,13 @@ function itself(t: Ticket, s: Summary, event: ChangeEvent, around: Around): Foll
     return said && was?.done === said.done ? { ...said, stage: said.stage ?? was.stage } : said
   })
   const next: Ticket = { ...t, ...own }
+  // One is over, and it isn't known how.
+  let missing = own.after.some((x) => x.done && !x.stage)
   // An activity the ticket already has: a card put higher in its column, or a write this screen made.
-  if (a && a.seq <= t.activity_total) return { ticket: next, missing: false }
+  if (a && a.seq <= t.activity_total) return { ticket: next, missing }
   if (!a || a.seq !== t.activity_total + 1) return { ticket: next, missing: true }
   next.activity = [...t.activity, a]
   next.activity_total = a.seq
-  let missing = false
   if (a.type === 'comment.created') {
     if (comment) next.comments = [...t.comments.filter((c) => c.id !== comment.id), comment]
     else missing = true

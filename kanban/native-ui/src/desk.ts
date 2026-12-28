@@ -32,7 +32,7 @@ import {
   type Ticket,
 } from './api'
 import { answersOf, EMPTY_PICK, endOf, endWords, type Pick } from './asks'
-import { allRows, isOlder, subtaskStats, type WriteKind } from './board'
+import { allRows, findRow, isOlder, subtaskStats, type WriteKind } from './board'
 import { asksOf, isReady, scene, toldOf, workOf } from './derived'
 import { type Around, follow } from './follow'
 import { cut, mark, priorityLabel, shareText, statusLabel } from './format'
@@ -184,8 +184,13 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
     const from = meanwhile.length
     reading += 1
     try {
-      const read = await kanban.ticket(id)
-      return meanwhile.slice(from).reduce((t, [event, late]) => follow(t, event, around(), late).ticket, read)
+      let t = await kanban.ticket(id)
+      for (const [event, late] of meanwhile.slice(from)) {
+        const { ticket: next, missing } = follow(t, event, around(), late)
+        t = next
+        if (missing) soon('self', () => read(true))
+      }
+      return t
     } finally {
       reading -= 1
       if (!reading) meanwhile = []
@@ -266,7 +271,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
     done: meta()?.done ?? '',
     canceled: meta()?.canceled ?? null,
     stages: scene().stages,
-    card: (id) => allRows(lanes()).find((r) => r.id === id),
+    card: (id) => findRow(lanes(), id),
   })
 
   onCleanup(
@@ -708,8 +713,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
       subtitle: tie.title,
       actions: [{ label: `Remove “${words}”`, icon: 'x', destructive: true }],
     })
-    // Without this one, whatever else was set meanwhile.
-    if (choice === 0) await patch({ after: (ticket()?.after ?? []).filter((a) => a.id !== id).map((a) => a.id) })
+    if (choice === 0) await patch({ remove_after: [id] })
   }
 
   const edit = async (field: 'title' | 'description') => {

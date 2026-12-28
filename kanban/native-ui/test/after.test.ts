@@ -196,6 +196,7 @@ describe('what is heard of the other ticket', () => {
 
   it('a card written before the other was done, and heard after it, says how it is now', async () => {
     const fake = await begin()
+    expect(onCard('KAN-67')).toMatchObject({ line: 'After KAN-58', hasPriority: false })
     const first = fake.later(() =>
       fake.answer('kanban::ticket::update', { id: 'KAN-67', priority: 'high', actor: 'backend-engineer' }),
     )
@@ -350,8 +351,63 @@ describe('on the page of a ticket', () => {
     answers.menus.push('Remove “After KAN-58”')
     await host.press('tie-away')
     await host.settle()
-    expect(updates()).toEqual([{ id: 'ticket-67', after: [] }])
+    expect(updates()).toEqual([{ id: 'ticket-67', remove_after: ['ticket-58'] }])
     expect(host.findAll('tie')).toEqual([])
+  })
+
+  it('one is taken away while another is being added, which stays', async () => {
+    const fake = await openTicket('KAN-73')
+    const heard = fake.later(() =>
+      fake.answer('kanban::ticket::update', { id: 'KAN-73', after: ['KAN-70', 'KAN-72', 'KAN-75'] }),
+    )
+    answers.menus.push('Remove “After KAN-70”')
+    await touchTie(ties()[0].key, 'tie-away')
+    await heard()
+    expect(fake.get('KAN-73')?.after_ids).toEqual(['ticket-72', 'ticket-75'])
+    expect(ties().map((i) => i.heading)).toEqual(['After KAN-72', 'After KAN-75'])
+  })
+
+  it('alone, before the board is read or when it can’t be, asks the worker what became of the other', async () => {
+    const marks = () => ties().map((i) => [i.heading, i.met, i.note])
+    const tab = async (key: string, fake: FakeKanban, begun: (f: FakeKanban) => void) => {
+      const started = await start({ fake, now: NOW, mount: false, env: { width: 464 } })
+      host = started.host
+      world = started.fake
+      begun(fake)
+      await host.mount('ticket', { key, alone: true })
+      await host.settle()
+    }
+    const fake = programme()
+    // The columns come after what is heard.
+    await tab('KAN-67', fake, (f) => f.hold('board::get'))
+    await fake.elsewhere('ticket::move', { id: 'KAN-58', status: 'done' })
+    fake.release('board::get')
+    await host.tick(1000)
+    expect(marks()).toEqual([['After KAN-58', 'Done', '']])
+    host.dispose()
+    // They never come.
+    const without = programme()
+    without.overrides['board::get'] = () => {
+      throw new Error('the board file is busy')
+    }
+    await tab('KAN-67', without, () => {})
+    expect(marks()).toEqual([['After KAN-58', '', '']])
+    for (const [status, met, note] of [
+      ['done', 'Done', ''],
+      ['in_review', '', ''],
+      ['canceled', '', 'Canceled'],
+      ['todo', '', ''],
+    ]) {
+      await without.elsewhere('ticket::move', { id: 'KAN-58', status })
+      await host.tick(1000)
+      expect(marks()).toEqual([['After KAN-58', met, note]])
+    }
+    host.dispose()
+    // The other way: the one that waits is over.
+    await tab('KAN-58', without, () => {})
+    await without.elsewhere('ticket::move', { id: 'KAN-67', status: 'done' })
+    await host.tick(1000)
+    expect(marks()).toEqual([['KAN-67 comes after this one', 'Done', '']])
   })
 
   it('opens over a ticket that stands alone, in its tab', async () => {
@@ -374,7 +430,7 @@ describe('on the page of a ticket', () => {
     expect(updates()).toEqual([])
     answers.menus.push('Remove “After KAN-70”')
     await touchTie(ties()[0].key, 'tie-away')
-    expect(updates()).toEqual([{ id: 'ticket-73', after: ['ticket-72'] }])
+    expect(updates()).toEqual([{ id: 'ticket-73', remove_after: ['ticket-70'] }])
     expect(words()).toEqual(['After KAN-72: Choose the audit firm'])
     expect(fake.get('KAN-73')?.after_ids).toEqual(['ticket-72'])
     expect(talkOf(host).at(-1)?.text).toContain('You took away “After KAN-70”')
@@ -423,7 +479,7 @@ describe('the picker', () => {
     await touch(71)
     await touch(71)
     await save()
-    expect(updates()).toEqual([{ id: 'ticket-67', after: ['ticket-58', 'ticket-72', 'ticket-71'] }])
+    expect(updates()).toEqual([{ id: 'ticket-67', add_after: ['ticket-72', 'ticket-71'] }])
     expect(topCard(host)?.name).toBe('ticket')
     expect(ties().map((i) => i.heading)).toEqual(['After KAN-58', 'After KAN-72', 'After KAN-71'])
     expect(talkOf(host).at(-1)?.text).toContain('You put this after KAN-72 and KAN-71')
@@ -448,12 +504,17 @@ describe('the picker', () => {
   it('what somebody else set meanwhile stays, and what they took away stays away', async () => {
     const fake = await pick('KAN-73')
     await touch(71)
-    await fake.elsewhere('ticket::update', { id: 'KAN-73', after: ['KAN-72', 'KAN-75'] })
+    await touch(72)
+    // Not heard of yet when it is saved.
+    const heard = fake.later(() => fake.answer('kanban::ticket::update', { id: 'KAN-73', after: ['KAN-72', 'KAN-75'] }))
     await save()
-    expect(updates().at(-1)).toEqual({ id: 'ticket-73', after: ['ticket-72', 'ticket-75', 'ticket-71'] })
+    expect(updates()).toEqual([{ id: 'ticket-73', add_after: ['ticket-71'], remove_after: ['ticket-72'] }])
+    await heard()
+    expect(fake.get('KAN-73')?.after_ids).toEqual(['ticket-75', 'ticket-71'])
+    expect(ties().map((i) => i.heading)).toEqual(['After KAN-75', 'After KAN-71'])
   })
 
-  it('a ticket that was deleted meanwhile, no engine and no answer are said there too', async () => {
+  it('no answer is said there too, and saved again it is once; with no engine there is no Save', async () => {
     const fake = await pick('KAN-67')
     await touch(71)
     fake.overrides['ticket::update'] = () => {
@@ -462,13 +523,12 @@ describe('the picker', () => {
     await save()
     expect(text('pick-refused')).toBe("It isn't known whether it was saved. The engine didn't answer in time")
     delete fake.overrides['ticket::update']
-    await fake.elsewhere('ticket::delete', { id: 'KAN-67' })
-    const sent = updates().length
-    await save()
-    expect(text('pick-refused')).toBe('KAN-67 was deleted')
-    expect(updates()).toHaveLength(sent)
     await host.env({ online: false })
     expect(host.prop(onTop(host, 'pick-save'), 'enabled')).toBe(false)
+    await host.env({ online: true })
+    await save()
+    expect(topCard(host)?.name).toBe('ticket')
+    expect(fake.get('KAN-67')?.after_ids).toEqual(['ticket-58', 'ticket-71'])
   })
 
   it('one that is deleted is not seen, and what the person saves leaves it where it was', async () => {
@@ -478,7 +538,7 @@ describe('the picker', () => {
     expect(text('pick-chosen')).toBe('After KAN-72')
     await touch(71)
     await save()
-    expect(updates()).toEqual([{ id: 'ticket-73', after: ['ticket-72', 'ticket-71'] }])
+    expect(updates()).toEqual([{ id: 'ticket-73', add_after: ['ticket-71'] }])
     await fake.elsewhere('ticket::restore', { id: 'KAN-70' })
     expect(ties().map((i) => i.heading)).toEqual(['After KAN-70', 'After KAN-72', 'After KAN-71'])
   })
@@ -502,6 +562,11 @@ describe('the picker', () => {
     await save()
     expect(text('pick-refused')).toBe("KAN-58 can't come after more than 10 tickets")
     expect(fake.get('KAN-58')?.after_ids).toEqual([])
+    // One less, and they go.
+    await host.itemPress(onTop(host, 'pick-list'), free[0].key)
+    await save()
+    expect(topCard(host)?.name).toBe('ticket')
+    expect(fake.get('KAN-58')?.after_ids).toHaveLength(10)
   })
 
   it('Back leaves everything as it was, and nothing is touched while it is saved', async () => {
@@ -523,7 +588,7 @@ describe('the picker', () => {
     expect(text('pick-chosen')).toBe('After no ticket')
     fake.release('ticket::update')
     await host.settle()
-    expect(updates()).toEqual([{ id: 'ticket-67', after: [] }])
+    expect(updates()).toEqual([{ id: 'ticket-67', remove_after: ['ticket-58'] }])
   })
 })
 

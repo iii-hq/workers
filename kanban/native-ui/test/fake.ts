@@ -193,6 +193,12 @@ export class FakeKanban {
     })
   }
 
+  /** `add_after` and `remove_after` as the whole list they make. */
+  private listed({ after, add_after = [], remove_after = [] }: Payload, t: FakeTicket): Payload {
+    const off = remove_after.map((ref: string) => this.get(ref)?.id)
+    return { after: after ?? [...t.after_ids.filter((id) => !off.includes(id)), ...add_after] }
+  }
+
   /** What `after` asks for, as ids; refused in the worker's own words. A deleted one that isn't named stays. */
   private afterOf(p: Payload, own?: FakeTicket): string[] {
     const who = own?.key ?? 'the new ticket'
@@ -684,9 +690,9 @@ export class FakeKanban {
         if ('project' in p) set('project_id', p.project, 'project')
         if ('release' in p) set('release_id', p.release, 'release')
         if ('due_at' in p) set('due_at', p.due_at)
-        if (p.after) {
+        if (p.after || p.add_after || p.remove_after) {
           const keys = (ids: string[]) => this.tied(ids).map((x) => x.key)
-          const [was, now] = [t.after_ids, this.afterOf(p, t)]
+          const [was, now] = [t.after_ids, this.afterOf(this.listed(p, t), t)]
           if (was.join() !== now.join()) changes.push({ field: 'after', from: keys(was), to: keys(now) })
           t.after_ids = now
         }

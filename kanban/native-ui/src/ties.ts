@@ -32,9 +32,17 @@ export const tiesOf = (v: unknown): Tie[] =>
       : null,
   )
 
-export const tieOf = (t: Pick<Summary, 'id' | 'key' | 'title' | 'status'>, stages: ReadonlyMap<string, Stage>): Tie => {
+/** A ticket as a tie of another. Until the columns are read nothing says what its own stands for: `said` stands. */
+export function tieOf(
+  t: Pick<Summary, 'id' | 'key' | 'title' | 'status'>,
+  stages: ReadonlyMap<string, Stage>,
+  said?: Tie,
+): Tie {
   const stage = stages.get(t.status)
-  return { id: t.id, key: t.key, title: t.title, done: !isOpen(stage), stage: stage ?? null }
+  const { done, stage: was } = stage
+    ? { done: !isOpen(stage), stage }
+    : { done: !!said?.done, stage: said?.stage ?? null }
+  return { id: t.id, key: t.key, title: t.title, done, stage: was }
 }
 
 /** `After KAN-58`, `After KAN-70 and KAN-72`, `After KAN-70 and 2 more`: the ones that aren't over; nothing with none. */
@@ -55,5 +63,5 @@ export function withAfter<T extends After>(t: T, now: (id: string, said: Tie | u
 /** The same once `s` changed: deleted, it is as if it weren't there, and it is again when it is restored. */
 export const heardOf = <T extends After>(t: T, s: Summary, stages: ReadonlyMap<string, Stage>): T =>
   t.after_ids.includes(s.id)
-    ? withAfter(t, (id, said) => (id !== s.id ? said : s.deleted_at ? undefined : tieOf(s, stages)))
+    ? withAfter(t, (id, said) => (id !== s.id ? said : s.deleted_at ? undefined : tieOf(s, stages, said)))
     : t

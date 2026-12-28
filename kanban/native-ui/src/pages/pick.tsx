@@ -346,13 +346,17 @@ export function PickPage(props: { params: JsonObject }) {
     setSaving(true)
     setRefused('')
     try {
-      const now = await kanban.ticket(params.self ?? '')
-      if (now.deleted_at) return void setRefused(`${now.key} was deleted`)
-      // What the person did to the list, done to what it is by now.
-      const kept = now.after.map((a) => a.id).filter((id) => !was.includes(id) || chosen().includes(id))
-      const added = chosen().filter((id) => !was.includes(id) && !kept.includes(id))
-      wrote(await kanban.update(now.id, { after: [...kept, ...added] }))
-      page.pop({ value: now.id })
+      // Only what the person did to the list: what somebody else did to it meanwhile stays.
+      const added = chosen().filter((id) => !was.includes(id))
+      const removed = was.filter((id) => !chosen().includes(id))
+      const id = params.self ?? ''
+      wrote(
+        await kanban.update(id, {
+          ...(added.length && { add_after: added }),
+          ...(removed.length && { remove_after: removed }),
+        }),
+      )
+      page.pop({ value: id })
     } catch (err) {
       setRefused(unsure(err) ? `It isn't known whether it was saved. ${readable(err)}` : readable(err))
     } finally {
