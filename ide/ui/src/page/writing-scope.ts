@@ -36,13 +36,14 @@ export function repositoryOf(address: string): string | null {
 }
 
 /** The same folder in the main checkout, for a worktree made elsewhere.
-    `paths` is what `rev-parse` prints: the top of the checkout, its git dir
-    and the common one. Git before 2.31 prints no absolute common dir. */
+    `paths` is what `rev-parse` prints: the top of the checkout and its git
+    dir, which for a worktree lies in the main one's `.git/worktrees`. */
 export function inMainCheckout(root: string, paths: string): string | null {
-  const [top, gitDir, commonDir] = paths.trim().split('\n')
-  if (!top || !commonDir?.startsWith('/') || commonDir === gitDir || !commonDir.endsWith('/.git')) return null
+  const [top, gitDir = ''] = paths.trim().split('\n')
+  const main = /^(.+)\/\.git\/worktrees\/[^/]+$/.exec(gitDir)?.[1]
+  if (!top || main === undefined) return null
   const below = isInside(root, top) ? root.slice(top.length) : ''
-  return commonDir.slice(0, -'/.git'.length) + below
+  return main + below
 }
 
 const TIMEOUT_MS = 5_000
@@ -77,8 +78,6 @@ async function projectScope(host: Host, root: string): Promise<string[]> {
     'rev-parse',
     '--show-toplevel',
     '--absolute-git-dir',
-    '--path-format=absolute',
-    '--git-common-dir',
   ])
   const main = inMainCheckout(root, paths.stdout)
   const id = main === null ? null : projectAt(projects, main)
