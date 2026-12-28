@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One picker for the harness, the model and its options.** The composer's model button opens
   T3 Code's model picker, on iii's harnesses and models: favorites and harnesses down the side,
   their models beside them, and the effort, speed and other options of the current model next to
