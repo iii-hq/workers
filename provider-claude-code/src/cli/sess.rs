@@ -615,6 +615,8 @@ pub struct Sess {
     pub early_failure: Option<crate::cli::accounts::Failure>,
     /// The name and summary the harness was last given (`named.rs`).
     pub named: crate::cli::named::Named,
+    /// The attachments saved for it, while they are as they were saved.
+    pub copies: Vec<crate::cli::attachments::SavedCopy>,
 }
 
 impl Sess {
@@ -705,6 +707,7 @@ impl Sess {
             switch_ended: None,
             early_failure: None,
             named: Default::default(),
+            copies: Vec::new(),
             term_card: None,
             held: None,
             held_look: None,
@@ -849,6 +852,9 @@ pub struct SavedSession {
     /// [`Sess::due`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub due: Vec<Due>,
+    /// [`Sess::copies`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<crate::cli::attachments::SavedCopy>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
