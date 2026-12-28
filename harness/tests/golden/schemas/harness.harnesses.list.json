@@ -129,6 +129,16 @@
               "null"
             ]
           },
+          "hooks": {
+            "additionalProperties": {
+              "$ref": "#/definitions/HookReach"
+            },
+            "description": "What a hook (`harness::hooks::list`) can do in the harness's chats, by point: `can` is what an observer may answer. A point that is missing is never reported by the harness's worker, and without the field none is.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "icon_svg": {
             "description": "The harness's own mark: one monochrome `<svg>` document, for a client that carries none for it.",
             "type": [
@@ -208,6 +218,48 @@
             "type": "string"
           }
         ]
+      },
+      "HookAnswer": {
+        "description": "What an observer of a hook point may answer besides `continue`. A point with none is watched only.",
+        "oneOf": [
+          {
+            "description": "`decision: deny`: what was about to happen does not.",
+            "enum": [
+              "deny"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`decision: hold`: it waits until the holder releases it.",
+            "enum": [
+              "hold"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`mutations`: it goes on with something changed.",
+            "enum": [
+              "mutate"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "HookReach": {
+        "description": "What a hook can do at a point in one harness.",
+        "properties": {
+          "can": {
+            "description": "What an observer may answer there besides `continue`.",
+            "items": {
+              "$ref": "#/definitions/HookAnswer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "can"
+        ],
+        "type": "object"
       }
     },
     "properties": {

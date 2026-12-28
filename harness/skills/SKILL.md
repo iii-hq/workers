@@ -409,16 +409,19 @@ See `architecture/reactive-observers.md` for the full payload.
 
 ## Hooks (policy siblings only)
 
-The harness hosts six synchronous, in-path hook functions:
+The harness hosts synchronous, in-path hook functions (`harness::hooks::list` names each with what an
+observer may answer):
 `harness::hook::on-pre-turn`, `harness::hook::on-pre-generate`,
 `harness::hook::on-post-generate`, `harness::hook::on-pre-call`,
 `harness::hook::on-post-call`, and `harness::hook::on-post-turn`. A sibling
-observes one with args `{ functions?, sessions?, priority?, timeout_ms?,
+observes one with args `{ functions?, sessions?, harnesses?, priority?, timeout_ms?,
 on_error?, inject_prompt?, ... }`; at each point the harness calls the function
 and its observers' targets run in `priority` order in the turn's critical path,
 where the harness acts on their answers (veto / hold / mutate).
 `on-pre-call` / `on-post-call` observers take a `functions` glob list to scope
-which calls they gate. Each hook function's `request_format` and
+which calls they gate, and an `on-pre-call` one a `harnesses` list to be asked
+for other harnesses' chats too (`harness::harnesses::list` says under `hooks`
+what it can do in each). Each hook function's `request_format` and
 `response_format` (`engine::functions::info`) are the input its observers'
 targets receive; the harness gets back the chain's merged outcome. These are for operator-trusted policy siblings
 (`approval-gate` observes `on-pre-call`); ordinary consumers do not observe

@@ -4,6 +4,19 @@
 
 ### Added
 
+- **An `on-pre-call` hook can cover the chats of other harnesses.** Its args
+  take `harnesses` (globs; omit for iii's own chats, as before), and the worker
+  of a harness asks through `harness::hook::report` (internal) before its agent
+  runs a call. A hook can refuse the call there and never approves one; one
+  that changes or holds it refuses it.
+  `harness::harnesses::list` says under `hooks` what a hook can do in each
+  harness; one that says nothing is reached by none. In a hook's input `step`
+  and `depth` are optional now: iii's own chats always send them.
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
