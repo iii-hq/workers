@@ -32,6 +32,8 @@ const HARNESS_REFUSAL: &str = "harness/invalid_request";
 const HARNESS_MARGIN: Duration = Duration::from_secs(15);
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+/// A fire waits for the answer.
+const AT_WORK_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often an agent's turn is looked at.
 const FOLLOW_EVERY: Duration = Duration::from_secs(5);
 /// How often a waiting prompt is asked back when nobody answers: a start may
@@ -437,6 +439,18 @@ async fn status(bus: &dyn Bus, session_id: &str, patience: Duration) -> Option<V
     bus.call(Outgoing::new(HARNESS_STATUS_FN, request, patience))
         .await
         .ok()
+}
+
+/// Whether the agent in a chat is at work, or waits for a permission in the
+/// middle of it. `false` also when nobody can say.
+pub async fn is_at_work(bus: &dyn Bus, session_id: &str) -> bool {
+    let status = status(bus, session_id, AT_WORK_TIMEOUT).await;
+    status.is_some_and(|status| {
+        matches!(
+            status["status"].as_str(),
+            Some("running" | "awaiting_functions")
+        )
+    })
 }
 
 /// Looks at a chat until it stops working, the first time after `first_look`.

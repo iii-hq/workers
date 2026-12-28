@@ -31,8 +31,8 @@ pub enum RunStatus {
     /// The worker, or the engine, stopped before the answer. The target may
     /// have done its work or not; it is not called again for this fire.
     Interrupted,
-    /// The fire came while the run before it was still in progress, or
-    /// somebody asked for it not to run ([`Run::skipped_by`]).
+    /// The fire came while the run before it was still in progress, or its
+    /// agent still at it, or somebody asked for it not to run ([`Run::skipped_by`]).
     Skipped,
     /// Nothing could run it: the computer, the engine or this worker was off,
     /// or State did not answer.
@@ -110,7 +110,7 @@ pub struct Run {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
     /// Who asked for it not to run. Absent for one skipped because the run
-    /// before it was still in progress.
+    /// before it was still in progress, or its agent still at it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_by: Option<Asker>,
 }
