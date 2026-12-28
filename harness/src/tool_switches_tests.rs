@@ -411,6 +411,66 @@ async fn a_skill_picked_by_hand_counts_until_the_person_writes_again() {
     assert!(notice(Value::Null).is_some(), "the person wrote it");
 }
 
+/// Prevents: a skill picked for one message, a second time, that the agent goes
+/// on following: it was told to stop only before that message.
+#[tokio::test]
+async fn a_skill_picked_again_is_taken_back_again() {
+    let (deps, _dir) = offline(Value::Null).await;
+    let review = policy_off(&deps, off(json!({ "skills": { "review": false } }))).await;
+    let block = "<skill id=\"kits/review\">\nReview so.\n</skill>";
+    let picked = said("user", block);
+    let (answer, words) = (said("result", "release"), said("user", "Go on"));
+    let entry = |id: &str, text: &str| -> LoadedEntry {
+        serde_json::from_value(json!({ "entry_id": id, "custom": {
+            "custom_type": crate::window::MODEL_NOTICE,
+            "data": { "kind": SKILLS_OFF_NOTICE_KIND, "text": text } } }))
+        .unwrap()
+    };
+    let once = window(json!([picked, answer, words]));
+    let text = loaded_skills_notice(&review, None, &[], &once).expect("it was for one message");
+
+    // Told at e1, picked again at e3.
+    let told = said("user", &text);
+    let twice = json!([picked, told, answer, picked]);
+    let entries = [entry("e1", &text)];
+    assert_eq!(
+        loaded_skills_notice(&review, None, &entries, &window(twice)),
+        None,
+        "this message is what it was picked for"
+    );
+    let later = window(json!([picked, told, answer, picked, answer, words]));
+    assert_eq!(
+        loaded_skills_notice(&review, None, &entries, &later),
+        Some(text.clone())
+    );
+    // In two messages in a row, before anything was said: the second one counts.
+    let in_a_row = window(json!([picked, answer, picked]));
+    assert_eq!(loaded_skills_notice(&review, None, &[], &in_a_row), None);
+    // Another one that is off is named, and not the one in use.
+    let both = json!({ "skills": { "review": false, "release": false } });
+    let both = policy_off(&deps, off(both)).await;
+    let said_now = loaded_skills_notice(
+        &both,
+        None,
+        &entries,
+        &window(json!([picked, told, answer, picked])),
+    );
+    let said_now = said_now.expect("the agent loaded the other one after it was told");
+    assert!(
+        said_now.contains("`release`") && !said_now.contains("`review`"),
+        "{said_now}"
+    );
+
+    let entries = [entry("e1", &text), entry("e5", &text)];
+    let told_again = window(json!([
+        picked, told, answer, picked, answer, told, answer, words
+    ]));
+    assert_eq!(
+        loaded_skills_notice(&review, None, &entries, &told_again),
+        None
+    );
+}
+
 /// Prevents: the list, or the functions a turn offers, naming what is off.
 #[tokio::test]
 async fn the_offered_functions_leave_a_server_out() {

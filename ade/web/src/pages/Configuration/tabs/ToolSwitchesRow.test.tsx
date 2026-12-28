@@ -312,6 +312,22 @@ describe('Settings › Chat › Skills and servers', () => {
     expect(list('servers')?.textContent).toContain(
       "The mcp-client worker isn't running. The list above is from before.",
     )
+    // Not where the search leaves nothing to stand above it.
+    const search = dialog()?.querySelector<HTMLInputElement>(
+      '[aria-label="Search skills and servers"]',
+    )
+    const setValue = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set
+    const searchFor = (text: string) =>
+      act(() => {
+        setValue?.call(search, text)
+        search?.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    searchFor('nothing like it')
+    expect(list('servers')?.textContent).not.toContain('from before')
+    searchFor('')
     engine.answers['mcp-client::servers::list'] = read
     act(() =>
       [...(list('servers')?.querySelectorAll('button') ?? [])]
