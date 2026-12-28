@@ -140,7 +140,7 @@ impl Worker {
         }
         self.save_state();
         tracing::info!(session = %id, turn = %turn_id, entry = %entry_id, "a message sent into the running turn; typing it");
-        json!({ "accepted": true })
+        json!({ "accepted": true, "confirms_read": true })
     }
 
     /// Types a message taken into the turn, its attachments saved first.
@@ -226,9 +226,23 @@ impl Worker {
             return;
         }
         self.save_state();
+        self.say_read(id, &taken);
         for steer in taken {
             tracing::info!(session = %id, turn = %steer.turn_id, entry = %steer.entry_id, "Claude Code took the message sent into the turn at its next step");
         }
+    }
+
+    /// Tells the harness that Claude Code has these messages: the Chat then shows them as read.
+    /// Their turn may be over, so the answer (`stale`) says nothing about this one's.
+    fn say_read(&self, id: &str, taken: &[Steer]) {
+        let Some(first) = taken.first() else {
+            return;
+        };
+        let read: Vec<&str> = taken.iter().map(|s| s.entry_id.as_str()).collect();
+        self.call_void(
+            "harness::turn::report",
+            json!({ "session_id": id, "turn_id": first.turn_id, "kind": "progress", "read": read }),
+        );
     }
 
     /// A prompt in the transcript, which may be messages the Chat sent into
@@ -250,13 +264,14 @@ impl Worker {
                     }
                     None => false,
                 };
-                Some((running, rest))
+                Some((running, rest, taken))
             })
             .flatten();
-        let Some((running, rest)) = found else {
+        let Some((running, rest, taken)) = found else {
             return Some(text.to_string());
         };
         self.save_state();
+        self.say_read(id, &taken);
         if !rest.is_empty() {
             // Claude Code ran them with a prompt typed in the terminal: that
             // one opens a turn of its own, which follows them too.
@@ -636,6 +651,17 @@ pub(crate) fn idle(s: &mut Sess) -> Idle {
 mod tests {
     use super::*;
     use crate::cli::sess::Turn;
+    use crate::cli::worker::tests_support::{calls, record_calls};
+
+    /// What `w` told the harness that Claude Code has read.
+    fn read_reports(w: &Worker) -> Vec<Value> {
+        calls(w)
+            .into_iter()
+            .filter(|(function, _)| function == "harness::turn::report")
+            .map(|(_, payload)| payload["read"].clone())
+            .filter(|read| !read.is_null())
+            .collect()
+    }
 
     fn running(turn_id: &str) -> Sess {
         let mut s = Sess::new("s1", "/tmp");
@@ -1022,6 +1048,7 @@ mod tests {
     async fn a_message_taken_as_claude_code_goes_idle_runs_once_in_the_same_turn() {
         let dir = tempfile::tempdir().unwrap();
         let w = crate::cli::worker::tests_support::worker(dir.path());
+        record_calls(&w);
         w.world().sessions.insert("s1".into(), running("t1"));
 
         // Recorded first.
@@ -1030,8 +1057,10 @@ mod tests {
             s.steers.push(steer("e1", Some("end with BANANA")));
         });
         assert_eq!(w.with("s1", idle), Some(Idle::Hold));
+        assert!(read_reports(&w).is_empty());
         // Claude Code runs it as its next prompt: no row, no turn of its own.
         assert_eq!(w.on_steered_prompt("s1", "end with BANANA").await, None);
+        assert_eq!(read_reports(&w), [json!(["e1"])]);
         w.with("s1", |s| {
             assert!(s.steers.is_empty());
             let turn = s.turn.as_ref().unwrap();
@@ -1056,6 +1085,7 @@ mod tests {
     async fn a_message_taken_at_a_model_step_is_no_longer_on_its_way() {
         let dir = tempfile::tempdir().unwrap();
         let w = crate::cli::worker::tests_support::worker(dir.path());
+        record_calls(&w);
         w.world().sessions.insert("s1".into(), running("t1"));
         w.with("s1", |s| {
             s.steers.push(steer("e1", Some("end with BANANA")))
@@ -1067,6 +1097,7 @@ mod tests {
                 "commandMode": "prompt", "origin": { "kind": "human" } }),
         );
 
+        assert_eq!(read_reports(&w), [json!(["e1"])]);
         assert_eq!(w.with("s1", |s| s.steers.len()), Some(0));
         assert_eq!(w.with("s1", idle), Some(Idle::End));
         // A prompt typed in the terminal is not taken for it.

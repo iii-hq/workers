@@ -73,6 +73,7 @@ pub mod skills;
 pub mod skip_permissions;
 pub mod stands_alone;
 pub mod state;
+pub mod steered;
 pub mod subagent;
 pub mod subscriptions;
 pub mod surface;

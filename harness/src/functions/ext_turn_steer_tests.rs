@@ -314,5 +314,87 @@ async fn a_send_from_the_harness_s_own_worker_is_not_steered() {
     assert!(stack.calls(STEER).is_empty());
 }
 
+async fn marks(stack: &Stack) -> Value {
+    let report = crate::functions::status::handle(
+        &stack.deps,
+        crate::functions::status::StatusRequest {
+            session_id: "s1".into(),
+            verbose: true,
+        },
+    );
+    serde_json::to_value(report.await.unwrap().unwrap()).unwrap()["steered"].clone()
+}
+
+async fn reports(stack: &Stack, turn: &str, more: Value) -> TurnReportResponse {
+    let mut report = json!({ "session_id": "s1", "turn_id": turn, "kind": "progress" });
+    let fields = more.as_object().unwrap().clone();
+    report.as_object_mut().unwrap().extend(fields);
+    ext_turn::report(&stack.deps, report_req(report))
+        .await
+        .unwrap()
+}
+
+// Prevents: a person who can't tell whether the agent has what they sent into its turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_sent_into_the_turn_says_whether_the_agent_has_read_it() {
+    let stack = steering_harness().await;
+    stack.data.lock().unwrap().steer = json!({ "accepted": true, "confirms_read": true });
+    let turn = send_text(&stack, "read the files", "k1").await.turn_id;
+    assert_eq!(marks(&stack).await, Value::Null);
+    send_text(&stack, "end with BANANA", "k2").await;
+    send_text(&stack, "and with KIWI", "k3").await;
+    let row =
+        |key: &str, state: &str| json!({ "entry_id": format!("e_idem_{key}"), "state": state });
+    assert_eq!(
+        marks(&stack).await,
+        json!([row("k2", "unread"), row("k3", "unread")])
+    );
+
+    // The turn's own message and one of nobody are passed over.
+    let read = json!({ "read": ["e_idem_k2", "e_idem_k1", "e_nobody"] });
+    assert!(reports(&stack, &turn, read).await.ok);
+    assert_eq!(
+        marks(&stack).await,
+        json!([row("k2", "read"), row("k3", "unread")])
+    );
+
+    let end = json!({ "kind": "completed", "status": "cancelled" });
+    assert!(reports(&stack, &turn, end).await.ok);
+    assert_eq!(
+        marks(&stack).await,
+        json!([row("k2", "read"), row("k3", "unconfirmed")])
+    );
+
+    // Claude Code runs what was typed for it after the Stop: the turn is over, the mark is not.
+    assert!(
+        reports(&stack, &turn, json!({ "read": ["e_idem_k3"] }))
+            .await
+            .stale
+    );
+    assert_eq!(
+        marks(&stack).await,
+        json!([row("k2", "read"), row("k3", "read")])
+    );
+    // They outlive the next turn.
+    send_text(&stack, "again", "k4").await;
+    assert_eq!(
+        marks(&stack).await,
+        json!([row("k2", "read"), row("k3", "read")])
+    );
+}
+
+// Prevents: "waiting to be read" for ever, from a worker that never tells.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_claimed_for_a_worker_that_does_not_tell() {
+    let stack = steering_harness().await;
+    let turn = send_text(&stack, "read the files", "k1").await.turn_id;
+    send_text(&stack, "end with BANANA", "k2").await;
+    let joined = json!([{ "entry_id": "e_idem_k2", "state": "joined" }]);
+    assert_eq!(marks(&stack).await, joined);
+
+    reports(&stack, &turn, json!({ "kind": "completed" })).await;
+    assert_eq!(marks(&stack).await, joined);
+}
+
 #[path = "ext_turn_send_queued_tests.rs"]
 mod send_queued;

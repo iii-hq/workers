@@ -4,6 +4,9 @@
 
 ### Added
 
+- **The chat says when Claude Code has read a message sent while it works.** Claude Code
+  reads it between two steps; until then the message says that it waits to be read. Needs a
+  harness that knows `read` in `harness::turn::report`; an older one leaves it out.
 - **Claude Code can let go of a conversation**, so that its next turn starts a
   new session: `claude-code::harness::release`, internal, for the harness. It
   answers busy while a turn, a sub-agent, a background command, a card or a

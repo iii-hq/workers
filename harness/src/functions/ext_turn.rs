@@ -1561,8 +1561,12 @@ pub(crate) async fn offer(
         action: None,
         timeout_ms: Some(STEER_TIMEOUT_MS),
     });
+    let mut confirms_read = false;
     let taken = match tokio::time::timeout(Duration::from_millis(STEER_TIMEOUT_MS), call).await {
-        Ok(Ok(answer)) if answer.get("accepted") == Some(&Value::Bool(true)) => Offer::Taken,
+        Ok(Ok(answer)) if answer.get("accepted") == Some(&Value::Bool(true)) => {
+            confirms_read = answer.get("confirms_read") == Some(&Value::Bool(true));
+            Offer::Taken
+        }
         Ok(Ok(_)) => Offer::Refused,
         Ok(Err(error)) => {
             tracing::warn!(session_id = %record.session_id, %function_id, %error, "steer failed; the message waits in the queue");
@@ -1582,6 +1586,14 @@ pub(crate) async fn offer(
     if said {
         crate::said::told(deps, &record.session_id).await;
     }
+    crate::steered::taken(
+        deps,
+        &record.session_id,
+        &record.turn_id,
+        entry_id,
+        confirms_read,
+    )
+    .await;
     tracing::info!(session_id = %record.session_id, turn_id = %record.turn_id, entry_id, "a send was taken into the running foreign turn");
     Ok(Offer::Taken)
 }
@@ -1947,6 +1959,11 @@ pub struct TurnReportRequest {
     /// hands that message over again instead of `retry: true` (chat-harnesses H23).
     #[serde(default)]
     pub undelivered: bool,
+    /// The `user_entry_id`s of messages taken into a turn that the agent has read by now, for a
+    /// worker that answered `confirms_read: true` to `<namespace>::harness::steer`. Also taken
+    /// from a report on a turn that is over.
+    #[serde(default)]
+    pub read: Vec<String>,
     /// The account the turn runs on, when the worker put it on another than
     /// the turn's `account`: the family's built-in one, as the owner named
     /// no folder for it (harness-hub W8, D479). The record and
@@ -2028,6 +2045,10 @@ pub async fn report(
         .await?;
         return Ok(TurnReportResponse::stale(None));
     };
+    // Best effort: a mark in the chat never costs a turn its end.
+    if let Err(error) = crate::steered::read(deps, session_id, &req.read).await {
+        tracing::warn!(session_id, %error, "could not note what the agent has read");
+    }
     let live = (record.status == TurnStatus::Running).then(|| record.turn_id.clone());
     if live.as_deref() != Some(req.turn_id.as_str()) {
         return Ok(TurnReportResponse::stale(live));
@@ -3297,6 +3318,12 @@ pub async fn status(
     } else {
         None
     };
+    let steered = if req.verbose {
+        let running = (record.status == TurnStatus::Running).then_some(record.turn_id.as_str());
+        Some(crate::steered::list(deps, &record.session_id, running).await?)
+    } else {
+        None
+    };
     let waiting_for_limit = crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id)
         .await?
         .filter(|_| record.status == TurnStatus::Failed);
@@ -3333,6 +3360,7 @@ pub async fn status(
         observers: None,
         armed_wakes: None,
         queued,
+        steered,
         result: None,
         // A Claude Code turn's own sign-in words reach no agent (`child_report`).
         result_error: claude_code_text(&record, record.result_error.as_deref()),

@@ -484,6 +484,7 @@ mod tests {
             expects_wake: observing,
             armed_wakes: None,
             queued: None,
+            steered: None,
             result: None,
             result_error: None,
             stop_reason: None,

@@ -181,6 +181,7 @@ async fn end(stack: &Stack, child: &ChildIds, status: ReportStatus, error: Optio
             context: None,
             failure: None,
             undelivered: false,
+            read: Vec::new(),
             account: None,
         },
     )

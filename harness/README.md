@@ -2853,7 +2853,11 @@ harness calls `<namespace>::harness::steer { session_id, turn_id, harness,
 message, user_entry_id }` (internal) with a 3 s timeout, under the session's
 lock and before anything is appended; when the worker answers
 `{ accepted: true }` the message is appended and the send answers
-`merged: true` with the running `turn_id`, like iii's steering. A refusal, an
+`merged: true` with the running `turn_id`, like iii's steering. The agent reads it only
+between two steps: a worker that can tell when answers `confirms_read: true` too, and names
+the message in `harness::turn::report { read }` once the agent has it. `harness::status`
+(verbose) lists such messages as `steered[] { entry_id, state }`: `unread`, `read`,
+`unconfirmed` when the turn ended first, `joined` when the worker does not tell. A refusal, an
 error or a timeout queues it as before. A turn being stopped, a message
 queued before this one (unless that waits for the turn's end, `after_turn`), a send from the harness's own worker and a
 notification are never steered. When the queue cannot be read as a turn ends,
@@ -2907,14 +2911,16 @@ call the agent's `adopt`).
 These internal functions serve the owning worker:
 
 - `harness::turn::report { session_id, turn_id, kind, status?, reason?,
-  result_error?, error_kind?, context?, failure?, undelivered? }`: `progress`
+  result_error?, error_kind?, context?, failure?, undelivered?,
+  read? }`: `progress`
   keeps the context window, `completed` ends the turn once and starts the
   next queued message. A failed end's `failure { code, retryable, details? }`
   is what `harness::status` answers as the turn's `failure`; `undelivered:
   true` says the turn ended before the worker handed the message to its agent, so
   `harness::retry` or `harness::resume` hands it over again. After an end with
   `error_kind: worker_restarted`, what the person queued is held: nothing starts by
-  itself after a restart.
+  itself after a restart. `read` names the messages sent into a turn (`user_entry_id`)
+  that the agent has read, also after that turn's end.
   A turn that is not the session's running one answers
   `{ ok: false, stale: true }`; the worker then stops the agent and writes
   nothing more.
