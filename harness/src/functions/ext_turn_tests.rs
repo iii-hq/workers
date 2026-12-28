@@ -52,6 +52,8 @@ pub(crate) struct Data {
     pub(crate) fail_queue_list: bool,
     /// So does writing one of them.
     pub(crate) fail_queue_set: bool,
+    /// Writing what the agent has read fails.
+    pub(crate) fail_steered_set: bool,
     /// Describe answers by namespace, in place of the built-in ones.
     pub(crate) describe: BTreeMap<String, Value>,
     /// What `*::harness::release` answers; unset, `{"status":"released"}`.
@@ -153,6 +155,9 @@ impl Data {
                 format!("RESERVED_SCOPE: `{scope}` is private worker bookkeeping"),
             ),
             "state::set" if self.fail_queue_set && scope == crate::state::QUEUE_SCOPE => {
+                Err("state unavailable".into())
+            }
+            "state::set" if self.fail_steered_set && scope == "harness_steered" => {
                 Err("state unavailable".into())
             }
             "state::set" => {

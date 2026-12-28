@@ -402,6 +402,31 @@ async fn a_message_the_worker_could_not_hand_over_says_so_at_once() {
     assert_eq!(marks(&stack).await, mark("read"));
 }
 
+// Prevents: a message the agent has read that "may not have arrived" for good, because the
+// harness could not write it down and answered as if it had; and a turn left running for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_report_that_could_not_be_noted_is_refused_so_the_worker_repeats_it() {
+    let stack = steering_harness().await;
+    stack.data.lock().unwrap().steer = json!({ "accepted": true, "confirms_read": true });
+    let turn = send_text(&stack, "read the files", "k1").await.turn_id;
+    send_text(&stack, "end with BANANA", "k2").await;
+    let read = |kind: &str| {
+        report_req(json!({ "session_id": "s1", "turn_id": turn, "kind": kind,
+            "read": ["e_idem_k2"] }))
+    };
+    let report = crate::functions::ext_turn::report;
+
+    stack.data.lock().unwrap().fail_steered_set = true;
+    assert!(report(&stack.deps, read("progress")).await.is_err());
+    assert!(report(&stack.deps, read("completed")).await.unwrap().ok);
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Completed);
+
+    stack.data.lock().unwrap().fail_steered_set = false;
+    assert!(report(&stack.deps, read("progress")).await.unwrap().stale);
+    let mark = json!([{ "entry_id": "e_idem_k2", "state": "read" }]);
+    assert_eq!(marks(&stack).await, mark);
+}
+
 // Prevents: a message in the agent's hands twice, because the harness went down between
 // handing it over and noting the send, and the page sent it again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -293,7 +293,7 @@ export type HarnessSwitchResult =
   | { status: 'switched'; from: string; to: string }
   | { status: 'refused'; code: string | null; message: string }
 
-/** `unconfirmed`: the turn ended first. `joined`: the harness's worker does not tell. */
+/** `unconfirmed`: the turn ended first, or the worker could not hand it over. `joined`: the harness's worker does not tell. */
 export type SteeredState = 'joined' | 'waiting' | 'read' | 'unconfirmed'
 export interface SteeredMessage {
   /** The message's transcript entry. */

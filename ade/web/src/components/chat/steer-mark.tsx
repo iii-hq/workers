@@ -1,5 +1,5 @@
 import { CornerDownRight } from '@iii-workers/icons'
-import { createContext, useCallback, useContext, useState } from 'react'
+import { createContext, useCallback, useContext, useRef, useState } from 'react'
 import {
   Tooltip,
   TooltipContent,
@@ -29,7 +29,7 @@ const MARKS: Record<SteeredState, { label: string; hint: string }> = {
   },
   unconfirmed: {
     label: 'Steer · may not have arrived',
-    hint: 'The turn ended before the agent confirmed reading this. It may not have been delivered.',
+    hint: 'The agent did not confirm reading this. It may not have been delivered.',
   },
 }
 
@@ -62,6 +62,8 @@ function same(a: SteerMarks, b: SteerMarks): boolean {
 /** Under a message that was sent while the agent worked: whether the agent has read it. */
 export function SteerMark({ messageId }: { messageId: string }) {
   const state = useContext(SteerMarksContext).get(messageId)
+  // Scrolling back mounts old marks again: only a change is news.
+  const first = useRef(state)
   if (!state) return null
   const { label, hint } = MARKS[state]
   return (
@@ -72,7 +74,7 @@ export function SteerMark({ messageId }: { messageId: string }) {
             data-steer-mark={state}
             // Said when it changes, the reason with it: a pointer alone reaches
             // the tooltip.
-            role="status"
+            role={state === first.current ? undefined : 'status'}
             className="inline-flex items-center gap-1 pe-1 font-sans text-xs text-ink-faint"
           >
             <CornerDownRight aria-hidden className="size-4 shrink-0" />

@@ -1649,6 +1649,8 @@ export function ChatView({
           if (mine !== newest) return
           if (heldQueue.givesUp(failures + 1)) {
             failures = 0
+            // Nobody waits here any more, and what became of them isn't known.
+            onSteered([])
             return
           }
           retry = setTimeout(refresh, Math.min(1_000 * 2 ** failures, 30_000))

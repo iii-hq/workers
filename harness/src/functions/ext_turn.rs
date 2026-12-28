@@ -2060,8 +2060,12 @@ pub async fn report(
         .await?;
         return Ok(TurnReportResponse::stale(None));
     };
-    // Best effort: a mark in the chat never costs a turn its end.
+    // The worker says it again after an error. Not with an end: a mark in the chat never
+    // costs a turn that.
     if let Err(error) = crate::steered::told(deps, session_id, &req.read, &req.lost).await {
+        if matches!(req.kind, ReportKind::Progress) {
+            return Err(error);
+        }
         tracing::warn!(session_id, %error, "could not note what became of the messages sent into a turn");
     }
     let live = (record.status == TurnStatus::Running).then(|| record.turn_id.clone());

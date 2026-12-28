@@ -45,6 +45,24 @@ it('says that a message waits to be read, and then that it was', async () => {
   expect(mark()?.textContent).toContain('Steer · waiting to be read')
   await says('read')
   expect(mark()?.textContent).toContain('The agent has read it')
+  expect(mark()?.getAttribute('role')).toBe('status')
+})
+
+it('does not announce a mark that is only shown again', async () => {
+  const again = (key: string) =>
+    act(async () =>
+      root.render(
+        <TooltipProvider key={key}>
+          <SteerMarksContext.Provider value={new Map([['m1', 'read']])}>
+            <SteerMark messageId="m1" />
+          </SteerMarksContext.Provider>
+        </TooltipProvider>,
+      ),
+    )
+  await again('a')
+  await again('b')
+  expect(mark()).not.toBeNull()
+  expect(mark()?.getAttribute('role')).toBeNull()
 })
 
 it('says when nobody confirmed it', async () => {

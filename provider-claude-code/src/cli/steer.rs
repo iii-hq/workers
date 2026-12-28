@@ -232,12 +232,17 @@ impl Worker {
     /// Drops the message `entry_id`, whose files were still coming when its
     /// turn was stopped, and says so. One given up before is said already.
     async fn drop_stopped(self: &Arc<Self>, id: &str, entry_id: &str) {
-        let dropped = self.with(id, |s| {
-            let before = s.steers.len();
-            s.steers.retain(|p| p.entry_id != entry_id);
-            s.steers.len() < before
-        });
-        if dropped == Some(true) {
+        let dropped = self
+            .with(id, |s| {
+                let (dropped, left) = std::mem::take(&mut s.steers)
+                    .into_iter()
+                    .partition(|p| p.entry_id == entry_id);
+                s.steers = left;
+                dropped
+            })
+            .unwrap_or_default();
+        if !dropped.is_empty() {
+            self.tell(id, "lost", &dropped);
             tracing::info!(session = %id, entry = %entry_id, "stopped before the files of a message sent into the turn were saved");
             self.save_state();
             self.notice(id, crate::cli::behind::STOPPED).await;

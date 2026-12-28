@@ -197,8 +197,11 @@ impl Worker {
             if (error.downcast_ref::<CallError>()).is_some_and(|e| e.answered) {
                 due.refused += 1;
             }
-            if due.is_entry() && due.refused >= DUE_TRIES {
-                tracing::warn!(session = %id, entry = due.about(), %error, "a message Claude read is not in the conversation: the Chat never took it");
+            // A report of what Claude has read is let go of too: its chat may run in another
+            // harness by now, which takes none.
+            let given_up = due.is_entry() || due.function == "harness::turn::report";
+            if given_up && due.refused >= DUE_TRIES {
+                tracing::warn!(session = %id, function = %due.function, about = due.about(), %error, "the harness never took it: let go of");
                 s.due.remove(at);
             }
             Some(())
