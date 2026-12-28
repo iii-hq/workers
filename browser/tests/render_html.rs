@@ -66,6 +66,7 @@ fn told(drawn: &Rendered) -> Vec<String> {
             let kind = match error.kind {
                 PageErrorKind::Script => "script",
                 PageErrorKind::Refused => "refused",
+                PageErrorKind::App => "app",
             };
             let line = error
                 .line
