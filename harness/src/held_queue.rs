@@ -329,7 +329,7 @@ pub async fn keep_after_limit(deps: &Deps, session_id: &str) -> Result<(), Harne
 /// [`keep_after_limit`] where nobody waits for the limit any more: also what the person has
 /// open to edit, which would start into it once they are done.
 pub(crate) async fn keep_after_wait(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
-    hold_those(deps, session_id, HeldFor::Stop, |row| {
+    hold_those(deps, session_id, HeldFor::Stop, |row, _| {
         row.held && matches!(row.held_for, Some(HeldFor::Limit | HeldFor::Edit))
     })
     .await
