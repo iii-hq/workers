@@ -4,9 +4,8 @@
 
 ### Changed
 
-- **The chat list starts with one row:** Search, the view options and New chat. The first chat
-  stands right below it, where three rows and a heading were. "New project" (or "Add folder") and
-  "Import chats" are the last rows of the view options.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -14,6 +13,9 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **The chat list starts with one row:** Search, the view options and New chat. The first chat
+  stands right below it, where three rows and a heading were. "New project" (or "Add folder") and
+  "Import chats" are the last rows of the view options.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before

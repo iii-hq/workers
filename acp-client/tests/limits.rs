@@ -65,7 +65,8 @@ fn wants(command: &str) -> Value {
 struct Lab {
     s: Started,
     agent: Scripted,
-    _path: tempfile::TempDir,
+    /// `fake-cli`, and the person's Codex folder.
+    path: tempfile::TempDir,
 }
 
 /// An agent in the mode `agent` that takes each mode it is given, sends
@@ -95,6 +96,10 @@ async fn lab_with(table: &'static [Builtin], script: Value, run: RunTimings) -> 
             worker: Some(path.path().to_str().unwrap().to_string()),
             ..PathSources::default()
         },
+        codex: acp_client::rules::Folders {
+            own: Some(path.path().join(".codex")),
+            system: None,
+        },
         ..options(run, ENGINE)
     };
     let s = boot_with_options(json!({}), json!({}), json!({"auto_allow": true}), options).await;
@@ -103,11 +108,7 @@ async fn lab_with(table: &'static [Builtin], script: Value, run: RunTimings) -> 
     })
     .await;
     ask_open_echo(&s.host);
-    Lab {
-        s,
-        agent,
-        _path: path,
-    }
+    Lab { s, agent, path }
 }
 
 impl Lab {
@@ -190,6 +191,26 @@ impl Lab {
         log.filter(|f| f["method"] == "session/set_config_option")
             .map(|f| f["params"]["value"].clone())
             .collect()
+    }
+
+    /// The person's rule that Codex allows commands that start with `words`.
+    fn rule(&self, words: &[&str]) -> std::path::PathBuf {
+        let folder = self.path.path().join(".codex/rules");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("default.rules");
+        let rule = format!("prefix_rule(pattern={words:?}, decision=\"allow\")\n");
+        std::fs::write(&file, rule).unwrap();
+        file
+    }
+
+    fn prompts(&self) -> usize {
+        let log = self.agent.log().into_iter();
+        log.filter(|f| f["method"] == "session/prompt").count()
+    }
+
+    async fn described(&self) -> Value {
+        let described = self.s.host.invoke("acp-held::harness::describe", json!({}));
+        described.await.unwrap()
     }
 
     fn transcript(&self) -> String {
@@ -350,10 +371,6 @@ async fn a_command_in_words_is_refused_as_a_line_is() {
 // turn whose iii calls go to whatever engine the folder names.
 #[tokio::test]
 async fn a_turn_nothing_holds_does_not_run() {
-    let prompts = |lab: &Lab| {
-        let log = lab.agent.log().into_iter();
-        log.filter(|f| f["method"] == "session/prompt").count()
-    };
     let lab = lab(V1, vec![], fast_run()).await;
     for (turn, text, limited, person, ends, prompted) in [
         ("t1", " \u{feff}/logout", true, false, "failed", 0),
@@ -365,7 +382,7 @@ async fn a_turn_nothing_holds_does_not_run() {
             "message": {"role": "user", "content": [{"type": "text", "text": text}]}});
         lab.s.turn_for("held", "s1", turn, extra).await.unwrap();
         assert_eq!(lab.ends(turn).await, ends, "{turn}");
-        assert_eq!(prompts(&lab), prompted, "{turn}");
+        assert_eq!(lab.prompts(), prompted, "{turn}");
     }
     assert!(lab.transcript().contains("A message no person wrote"));
 
@@ -507,4 +524,92 @@ async fn only_an_agent_with_such_modes_says_it_holds_limits() {
     assert_eq!(lab.got(1).await, "allow_once");
     assert_eq!(lab.ends("t1").await, "completed");
     assert!(lab.calls(CHECK).is_empty() && lab.modes().is_empty());
+}
+
+const RULE: &str = "Your Codex rule \"iii call\"";
+
+// Prevents: "always allow", clicked in a terminal weeks ago, undoing the
+// limits while the screens say that they hold.
+#[tokio::test]
+async fn a_rule_of_the_persons_that_lets_iii_past_is_said() {
+    let lab = lab(V1, vec![], fast_run()).await;
+    let described = lab.described().await;
+    assert_eq!(described["capabilities"]["limits"], true);
+    assert!(described.get("limits_detail").is_none());
+    lab.rule(&["git", "status"]);
+    assert_eq!(lab.described().await, described);
+
+    let file = lab.rule(&["iii", "call"]);
+    let lifted = lab.described().await;
+    assert_eq!(lifted["capabilities"]["limits"], false);
+    let why = lifted["limits_detail"].as_str().unwrap();
+    assert!(why.starts_with(RULE), "{why}");
+    assert_eq!(lifted["state"], described["state"]);
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(lab.described().await, described);
+}
+
+// Prevents: a turn that starts under a rule nobody had read yet, and a Codex
+// that keeps in memory the rule the person took away.
+#[tokio::test]
+async fn a_turn_does_not_run_past_its_limits_by_a_rule() {
+    let lab = lab(V1, vec![], fast_run()).await;
+    lab.turn("t1", true).await;
+    assert_eq!(lab.ends("t1").await, "completed");
+
+    let file = lab.rule(&["iii", "call"]);
+    lab.turn("t2", true).await;
+    let report = lab.s.completed("s1", "t2").await;
+    assert_eq!(report["status"], "failed");
+    assert_eq!(
+        report["failure"],
+        json!({"code": "limits_not_held", "retryable": true})
+    );
+    let why = report["reason"].as_str().unwrap();
+    assert!(why.starts_with("Nothing would hold Held to"), "{why}");
+    assert!(why.contains(RULE), "{why}");
+    assert_eq!(lab.prompts(), 1);
+
+    // Whoever knows, and a conversation without limits, goes on.
+    let knows = json!({"limited": true, "unheld": true});
+    let processes = || lab.agent.envs().len();
+    let before = processes();
+    for turn in ["t3", "t4"] {
+        let sent = lab.s.turn_for("held", "s1", turn, knows.clone());
+        sent.await.unwrap();
+        assert_eq!(lab.ends(turn).await, "completed");
+    }
+    assert_eq!(processes() - before, 1);
+    assert_eq!(lab.modes().last().unwrap(), "workspace-write");
+    let other = lab.s.turn_for("held", "s2", "t1", json!({}));
+    other.await.unwrap();
+    assert_eq!(lab.s.completed("s2", "t1").await["status"], "completed");
+
+    // Without it nobody has to know: the process that has it goes.
+    std::fs::remove_file(file).unwrap();
+    let before = processes();
+    lab.s.turn_for("held", "s1", "t5", knows).await.unwrap();
+    assert_eq!(lab.ends("t5").await, "completed");
+    lab.turn("t6", true).await;
+    assert_eq!(lab.ends("t6").await, "completed");
+    assert_eq!(processes() - before, 1);
+}
+
+// Prevents: a repository that lets its shell run anything, seen by nobody
+// because the description knows of no folder.
+#[tokio::test]
+async fn a_rule_of_the_project_counts_where_the_turn_runs() {
+    let lab = lab(V1, vec![], fast_run()).await;
+    let shop = tempfile::tempdir().unwrap();
+    let rules = shop.path().join(".codex/rules");
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(rules.join("team.rules"), "prefix_rule([\"bash\"])").unwrap();
+    let inside = shop.path().join("api");
+    std::fs::create_dir(&inside).unwrap();
+    let there = json!({"limited": true, "cwd": inside});
+    lab.s.turn_for("held", "s1", "t1", there).await.unwrap();
+    let report = lab.s.completed("s1", "t1").await;
+    assert_eq!(report["failure"]["code"], "limits_not_held");
+    assert_eq!(lab.prompts(), 0);
+    assert_eq!(lab.described().await["capabilities"]["limits"], true);
 }

@@ -13,16 +13,12 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { catalog, type Json } from '../host/catalog'
-import { common, hueColor, InWidgetContext, ItemContext, useHost } from './core'
+import { common, hueColor, InWidgetContext, ItemContext, subscribed, useHost } from './core'
 import { Failure, type Shown, useBox, usePicture } from './files'
 import type { NodeComponent, NodeProps } from './node'
+import { Hatch, type PartBlock, PartBlocks } from './parts'
 
 // ── The hatch, and a pin ─────────────────────────────────────────────────────
-
-/** What is being drawn (surface.hatch): lines at 45° in the ink, or in `color`, that move to the right; quiet on a board. */
-export function Hatch({ color, board }: { color?: string | null; board?: boolean }): ReactNode {
-  return <span className="nui-hatch" data-on={board ? 'board' : undefined} style={color ? { color } : undefined} />
-}
 
 export interface PinMark {
   n?: number
@@ -33,22 +29,30 @@ export interface PinMark {
 
 /**
  * A note's number (surface.pin). On a `picture` its colours are its own, with an edge and a shadow; as the component
- * it is in the ink, on what it stands on.
+ * it is in the ink, on what it stands on. A hue is the ring's, never the number's.
  */
-export function PinDisc({ n, state, hue, active, on }: PinMark & { on: 'picture' | 'page' }): ReactNode {
+export function PinDisc({
+  n,
+  state,
+  hue,
+  active,
+  on,
+  size: given = 24,
+  ink,
+}: PinMark & { on: 'picture' | 'page'; size?: number; ink?: string }): ReactNode {
   const over = on === 'picture'
   const done = state === 'done'
-  const across = over ? (active ? 33 : done ? 20 : 28) : 24
+  const across = over ? (active ? 33 : done ? 20 : 28) : given
   const edge = over ? 1.5 : 0
   const size = across + 2 * edge
   const c = size / 2
   const r = across / 2 - 1
-  const ring = hueColor(hue) ?? (over ? '#ffffff' : 'var(--nui-text)')
-  const disc = over ? '#0a0a0a' : 'var(--nui-canvas)'
+  const ring = ink ?? hueColor(hue) ?? (over ? '#ffffff' : 'var(--nui-text)')
+  const disc = over ? '#0a0a0a' : 'var(--nui-ground)'
   const round = 2 * Math.PI * r
   const number = Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 999 ? (n as number) : null
-  const tick = over ? across / 28 : 1
-  const font = (over ? 13 : 12) * (number !== null && number > 99 ? 0.78 : 1)
+  const tick = across / (over ? 28 : 24)
+  const font = (over ? 13 : across / 2) * (number !== null && number > 99 ? 0.78 : 1)
   return (
     <svg
       className="nui-pin"
@@ -59,7 +63,7 @@ export function PinDisc({ n, state, hue, active, on }: PinMark & { on: 'picture'
       viewBox={`0 0 ${size} ${size}`}
       aria-hidden="true"
     >
-      <circle cx={c} cy={c} r={c} fill={over ? disc : 'none'} />
+      <circle cx={c} cy={c} r={c} fill={disc} />
       <circle
         cx={c}
         cy={c}
@@ -92,7 +96,14 @@ export function PinDisc({ n, state, hue, active, on }: PinMark & { on: 'picture'
           strokeLinejoin="round"
         />
       ) : number !== null ? (
-        <text x={c} y={c} fill={ring} fontSize={font} textAnchor="middle" dominantBaseline="central">
+        <text
+          x={c}
+          y={c}
+          fill={over ? '#ffffff' : 'var(--nui-text)'}
+          fontSize={font}
+          textAnchor="middle"
+          dominantBaseline="central"
+        >
           {number}
         </text>
       ) : null}
@@ -107,7 +118,13 @@ function Pin({ p, parent }: NodeProps): ReactNode {
   const words = [n ? `Note ${n}` : 'Note', state === 'draft' ? 'not sent' : state].join(', ')
   return (
     <span {...attrs} role="img" aria-label={attrs['aria-label'] ?? words}>
-      <PinDisc n={n} state={state} hue={p.en('hue') ?? undefined} on="page" />
+      <PinDisc
+        n={n}
+        state={state}
+        hue={p.en('hue') ?? undefined}
+        on="page"
+        size={Math.min(40, Math.max(16, p.num('size') ?? 24))}
+      />
     </span>
   )
 }
@@ -120,11 +137,25 @@ interface Block {
   hue?: string
 }
 
+/** Whether anything of catalogue 8 is asked of it: those blocks are drawn with the other things made of parts. */
+const speaksParts = ({ p }: NodeProps): boolean => {
+  const items = p.raw('items')
+  return (
+    p.raw('hue') !== null ||
+    p.en('size') === 'square' ||
+    p.raw('selected') !== null ||
+    subscribed(p, 'select') ||
+    (Array.isArray(items) && (items as PartBlock[]).some((b) => b?.ask || b?.live || b?.state === 'review'))
+  )
+}
+const Blocks = (props: NodeProps): ReactNode =>
+  speaksParts(props) ? <PartBlocks {...props} /> : <InkBlocks {...props} />
+
 const LEAST_BLOCK = 6
 /** Room for +N after the last block, with its gap. */
 const plus = (n: number) => 12 + 7 * String(n).length
 
-function Blocks({ p, parent }: NodeProps): ReactNode {
+function InkBlocks({ p, parent }: NodeProps): ReactNode {
   const [el, setEl] = useState<HTMLElement | null>(null)
   const [room] = useBox(el)
   const given = p.raw('items')
