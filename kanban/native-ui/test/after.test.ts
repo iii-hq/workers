@@ -708,6 +708,21 @@ describe('the picker', () => {
     expect(ties().map((i) => i.heading)).not.toContain('After KAN-70')
   })
 
+  it('the board these tests write on refuses what the worker refuses', () => {
+    const fake = programme()
+    const update = (changes: Payload) => () => fake.answer('kanban::ticket::update', { id: 'KAN-67', ...changes })
+    expect(update({ remove_after: ['KAN-58', 'KAN-999'] })).toThrow(
+      "KAN-67 doesn't come after KAN-999: there is no such ticket",
+    )
+    expect(update({ remove_after: [' '] })).toThrow("KAN-67 doesn't come after a ticket without a key")
+    expect(update({ add_after: ['KAN-999'] })).toThrow("KAN-67 can't come after KAN-999: there is no such ticket")
+    expect(fake.get('KAN-67')?.after_ids).toEqual(['ticket-58'])
+    // One that isn't in the list, and a deleted one.
+    fake.answer('kanban::ticket::delete', { id: 'KAN-58' })
+    update({ remove_after: ['KAN-71', 'KAN-58'] })()
+    expect(fake.get('KAN-67')?.after_ids).toEqual([])
+  })
+
   it('a refusal through others, for a deleted one and for too many is the worker’s own sentence', async () => {
     const fake = programme()
     after(fake, 71, 67)

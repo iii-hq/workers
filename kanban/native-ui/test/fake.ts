@@ -196,10 +196,16 @@ export class FakeKanban {
   /** What a write makes of the ones before a ticket, as ids; refused in the worker's own words (kanban/src/after.rs `set`). */
   private afterOf({ after, remove_after = [], add_after = [] }: Payload, own?: FakeTicket): string[] {
     const who = own?.key ?? 'the new ticket'
-    const fail = (why: string): never => {
-      throw new HostError('invocation_failed', `handler error: ${who} can't come after ${why}`)
+    const fail = (why: string, how = "can't come after"): never => {
+      throw new HostError('invocation_failed', `handler error: ${who} ${how} ${why}`)
     }
     const had = own?.after_ids ?? []
+    /** The id `ref` names; one the ticket has may no longer be on the board. */
+    const idOf = (ref: string, how?: string): string => {
+      if (!ref.trim()) return fail('a ticket without a key', how)
+      const id = this.get(ref)?.id ?? had.find((x) => x === ref)
+      return id ?? fail(`${ref}: there is no such ticket`, how)
+    }
     const isSeen = (id: string) => this.get(id)?.deleted_at === null
     /** The keys between `t` and this ticket, the nearest way; null when it doesn't come after it. */
     const between = (t: FakeTicket): string[] | null => {
@@ -218,11 +224,10 @@ export class FakeKanban {
     const enter = (ids: string[], wanted: string[]): string[] => {
       let added = false
       for (const ref of wanted) {
-        if (!ref.trim()) return fail('a ticket without a key')
-        const t = this.get(ref)
-        if (!t) return fail(`${ref}: there is no such ticket`)
-        if (ids.includes(t.id)) continue
-        if (!had.includes(t.id)) {
+        const id = idOf(ref)
+        if (ids.includes(id)) continue
+        const t = this.get(id)
+        if (t && !had.includes(id)) {
           if (t === own) return fail('itself')
           if (t.deleted_at) return fail(`${t.key}: it is deleted`)
           const way = own ? between(t) : null
@@ -232,7 +237,7 @@ export class FakeKanban {
             )
           added = true
         }
-        ids.push(t.id)
+        ids.push(id)
         // A deleted one takes no place.
         if (added && ids.filter(isSeen).length > 10) return fail('more than 10 tickets')
       }
@@ -246,7 +251,7 @@ export class FakeKanban {
       const same = had.filter((id) => !unseen.includes(id)).join() === ids.join()
       if (ids.length) ids = same ? [...had] : [...unseen, ...ids]
     }
-    const gone = remove_after.map((ref: string) => this.get(ref)?.id)
+    const gone = remove_after.map((ref: string) => idOf(ref, "doesn't come after"))
     return enter(
       ids.filter((id) => !gone.includes(id)),
       add_after,
