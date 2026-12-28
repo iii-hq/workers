@@ -98,12 +98,11 @@ impl Modes {
     }
 
     /// The mode a chat starts in, from the thread Codex `opened`: the one
-    /// `initial` names, which the agent's environment has, else the one that
-    /// comes closest to the person's own settings. Never one that asks less
+    /// that comes closest to the person's own settings. Never one that asks less
     /// than those do, nor one in which a model decides where they leave it to
     /// a person. What they set wins over what `opened` says: a thread opened
     /// again tells what its last turn ran with (tried with 0.179.0).
-    pub fn start(&mut self, opened: &Value, initial: Option<&str>) -> String {
+    pub fn start(&mut self, opened: &Value) -> String {
         let set = |own: &Value, told: &str| match own.is_null() {
             true => opened[told].clone(),
             false => own.clone(),
@@ -114,9 +113,6 @@ impl Modes {
             self.ask_for_the_untrusted();
         }
         let known = |id: &str| self.all.iter().any(|mode| mode.id == id);
-        if let Some(named) = initial.filter(|id| known(id)) {
-            return named.into();
-        }
         let profile = self.profile.as_deref().unwrap_or_default();
         let sandbox = match (profile, self.sandbox.as_deref()) {
             (":read-only", _) => "read-only",
@@ -374,12 +370,9 @@ mod tests {
                 json!({"id": "forbidden", "allowed": false}),
             ];
             let mut modes = read(config.clone(), profiles, Value::Null);
-            assert_eq!(modes.start(&opened, None), start, "{config} {opened}");
+            assert_eq!(modes.start(&opened), start, "{config} {opened}");
             assert_eq!(ids(&modes).len(), 5);
         }
-        let mut modes = read(json!({}), vec![], Value::Null);
-        assert_eq!(modes.start(&auto(), Some("read-only")), "read-only");
-        assert_eq!(modes.start(&auto(), Some("no-such-mode")), "agent");
     }
 
     /// By their own settings, or for a project they marked so.
@@ -401,7 +394,7 @@ mod tests {
             ),
         ] {
             let mut modes = read(config, vec![json!({"id": "locked"})], Value::Null);
-            assert_eq!(modes.start(&opened, None), "workspace-write");
+            assert_eq!(modes.start(&opened), "workspace-write");
             let policy = |id: &str| modes.find(id).unwrap().settings["approvalPolicy"].clone();
             for id in ["read-only", "workspace-write", "permission-profile:locked"] {
                 assert_eq!(policy(id), "untrusted", "{id}");
@@ -449,14 +442,11 @@ mod tests {
             ),
         ] {
             let mut modes = read(config.clone(), vec![], Value::Null);
-            assert_eq!(modes.start(&last, None), start, "{config}");
+            assert_eq!(modes.start(&last), start, "{config}");
         }
         let full = json!({"sandbox_mode": "danger-full-access", "approval_policy": "on-request"});
         let mut modes = read(full, vec![], Value::Null);
-        assert_eq!(
-            modes.start(&opened("never", "user"), None),
-            "workspace-write"
-        );
+        assert_eq!(modes.start(&opened("never", "user")), "workspace-write");
     }
 
     #[test]
@@ -469,7 +459,7 @@ mod tests {
         );
         assert_eq!(ids(&modes), ["read-only", "workspace-write"]);
         let auto = opened("on-request", "auto_review");
-        assert_eq!(modes.start(&auto, None), "workspace-write");
+        assert_eq!(modes.start(&auto), "workspace-write");
         let none = read(json!({}), vec![], json!({"allowedApprovalPolicies": []}));
         assert_eq!(ids(&none).len(), 4);
     }
