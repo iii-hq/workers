@@ -759,9 +759,11 @@ is ended and the others are left to end after it, and a killed worker leaves its
 Chromium running.
 
 A call can take nearly three minutes at worst: 90 s for its turn, 20 s for
-Chromium to start (again where it has to start without its sandbox, or where a
-`sandboxed` call tries the next Chromium), 30 s for its page and some seconds to end it. So give it a `timeout_ms` on the bus of
-180 s. An error starts with a code:
+Chromium to start (twice, where it has to start again without its sandbox), 30 s
+for its page and some seconds to end it. So give it a `timeout_ms` on the bus of
+180 s. A `sandboxed` call, and so one with `app`, tries up to four Chromiums, each
+with 20 s to start and 5 s to show its sandbox: give it 250 s. An error starts
+with a code:
 
 | code | what happened |
 | --- | --- |
