@@ -504,6 +504,14 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
     );
 }
 
+/// The keys of [`card_choices`].
+fn approval_hint(approval: &Approval) -> &'static str {
+    match approval.asks_for_access() {
+        true => "1/y allow · 2/n deny · j/k choose",
+        false => "1/y allow · 2/a allow for this session · 3/n deny · j/k choose",
+    }
+}
+
 fn draw_hints(frame: &mut Frame<'_>, area: Rect, app: &App, split: bool) {
     if let Some(input) = &app.command_line {
         let value = input.text();
@@ -525,19 +533,19 @@ fn draw_hints(frame: &mut Frame<'_>, area: Rect, app: &App, split: bool) {
         frame.set_cursor_position((area.x + 1 + column as u16, area.y));
         return;
     }
+    let card = app.current_approvals().first().copied();
     let hint = match (app.view, app.focus, app.mode) {
         (View::Traces, _, _) => {
             "/ filter · e errors · enter open · h/l list and tree · r reload · q back"
         }
         (_, _, _) if app.can_return_to_sub_agents() => "← sub-agent tree · ctrl-k actions",
+        // A card takes the keys wherever the focus is.
+        (_, _, _) if card.is_some() => card.map_or("", approval_hint),
         (_, Focus::Transcript, _) => {
             "ctrl-k actions · j/k move · enter expand · s side chat · i back"
         }
         (_, Focus::Sidebar, _) => {
             "j/k move · enter open · o new · r rename · dd delete · ctrl-w l back"
-        }
-        _ if !app.current_approvals().is_empty() => {
-            "1/y allow · 2/a allow for this session · 3/n deny · j/k choose"
         }
         (_, _, Mode::Normal) if app.vim => {
             "i insert · : command · ctrl-s sessions · ctrl-g sub-agents · ctrl-t traces · shift-tab permissions · ctrl-o details · ? help"
@@ -1920,6 +1928,7 @@ const HELP_RIGHT: &[HelpSection] = &[
             ("1 y", "allow once"),
             ("2 a", "allow the function for this session"),
             ("3 n", "deny, then tell the agent what to do"),
+            ("", "a folder: 1 y allow once, 2 n deny"),
             ("j k Enter", "choose"),
         ],
     ),
