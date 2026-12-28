@@ -4,10 +4,8 @@
 
 ### Changed
 
-- **Traces asks the engine for nothing while its pane is covered.** Behind another tab of its pane,
-  or in a phone's hidden column, it went on reading the list, the strip and the open trace up to
-  once a second. It keeps what it shows, and catches up once it is back if anything changed. The
-  open trace is no longer read in a hidden browser tab either.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -19,6 +17,10 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **Traces asks the engine for nothing while its pane is covered.** Behind another tab of its pane,
+  or in a phone's hidden column, it went on reading the list, the strip and the open trace up to
+  once a second. It keeps what it shows, and catches up once it is back if anything changed. The
+  open trace is no longer read in a hidden browser tab either.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
