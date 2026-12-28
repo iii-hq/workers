@@ -183,6 +183,7 @@ impl World {
             sessions: Arc::new(sessions),
             steps: Steps::new(iii.clone()),
             calls: Arc::new(Calls::default()),
+            talks: Arc::default(),
             speaker: Arc::new(Speaker::new(emitter.clone())),
             iii,
             cfg,
