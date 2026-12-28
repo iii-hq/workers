@@ -2168,7 +2168,7 @@ carries on with every client closed, and all of them say the same.
 | Function | Request | Response |
 |---|---|---|
 | `harness::usage-limits::list` | `{ session_id? }` | `{ waits: [wait] }` |
-| `harness::usage-limits::check` | `{ session_id?, provider?, model?, harness?, account?, answered_at_ms? }` | `{ ready, reason?, until_ms?, provider_named?, met_at_ms?, provider?, account? }` |
+| `harness::usage-limits::check` | `{ session_id?, provider?, model?, harness?, account?, answered_at_ms? }` | `{ ready, reason?, until_ms?, provider_named?, met_at_ms?, provider?, model?, account? }` |
 | `harness::usage-limits::carry-on` | `{ session_id, turn_id }` | the wait, `waiting` by `person` |
 | `harness::usage-limits::dont-wait` | `{ session_id }` | the wait, `off`, or `null` |
 
@@ -2177,18 +2177,21 @@ turn_id, harness?, provider?, model?, account?, window?, since_ms,
 resets_at_ms?, state, by, due_at_ms?, step?, trying?, last_tried_at_ms?,
 can_carry_on }`; `harness::usage-limits::on-changed` carries it on every change.
 
-`check` says whether a message sent now would meet a limit the harness knows
-of, so that a schedule doesn't run into it. While a chat waits, its own wait
-says so. Any other goes by the limits met with the same model, harness and
-account, in this chat or another one, as long as the time the provider named is
-ahead. `provider` and `model` (with `harness` and `account`) say what the
-message would run on; a chat that failed at a limit is taken to run on the same
-as then where they are left out, any other chat without them is `ready`. A limit
-met by `answered_at_ms`, when the caller last saw an answer get through there,
-is lifted and doesn't count. `ready: true` also stands for "nothing known" and
-is no promise; with `met_at_ms`, a limit was met then and nobody said when it is
-back. With `ready: false`, ask again at `until_ms`; without one, nobody knows
-the time. `reason` is `limit` so far: treat one you don't know as not ready.
+`check` says whether a message sent now would meet a limit the harness knows of,
+so that a schedule doesn't run into it. While a chat waits, its own wait says
+so. Any other goes by the limits met with the same model, harness and account,
+in this chat or another one, as long as the time the provider named is ahead.
+`provider` and `model` (with `harness` and `account`) say what the message would
+run on, `model` alone also as `provider::model`; a chat that failed at a limit
+is taken to run on the same as then where they are left out, any other chat
+without them is `ready`. A limit met by `answered_at_ms`, when the caller last
+saw an answer get through there, is lifted and doesn't count. `ready: true` also
+stands for "nothing known" and is no promise; with `met_at_ms`, a limit was met
+then and nobody said when it is back. With `ready: false`, ask again at
+`until_ms`; without one, nobody knows the time. `provider`, `model` and
+`account` are what stands at the limit: another model than you asked for is that
+of a chat that waits. `reason` is `limit` so far: treat one you don't know as
+not ready.
 
 - **`waiting`**: the chat carries on at `due_at_ms`, once, as `harness::retry`
   runs a failed turn again: no second message, and what was written stays. `by`

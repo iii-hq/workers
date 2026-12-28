@@ -56,6 +56,7 @@ fn the_latest_time_counts() {
         provider_named: true,
         met_at_ms: Some(40),
         provider: Some("openai".into()),
+        model: Some("gpt-6-sol".into()),
         account: None,
     };
     for id in [None, Some("s1"), Some("s4")] {
@@ -134,6 +135,32 @@ fn a_chat_whose_own_limit_is_over_goes_by_the_others() {
     assert!(!answer(&waits, asked(req), NOW).ready);
 }
 
+// Prevents: a schedule that runs into its limit every time, because a send named the
+// model with its provider and the two names look like two models.
+#[test]
+fn a_model_named_with_its_provider_is_the_same_one() {
+    let apart = json!({ "provider": "acme", "model": "small" });
+    let together = json!({ "provider": null, "model": "acme::small" });
+    let both = json!({ "provider": "acme", "model": "acme::small" });
+    for met in [&apart, &together, &both] {
+        for asked_for in [&apart, &together, &both] {
+            for id in [None, Some("s1"), Some("s2")] {
+                let mut req = asked_for.clone();
+                req["session_id"] = json!(id);
+                let answer = answer(&[wait(met.clone())], asked(req), NOW);
+                assert!(!answer.ready, "{met} {asked_for} {id:?}");
+                let named = (answer.provider.as_deref(), answer.model.as_deref());
+                assert_eq!(named, (Some("acme"), Some("small")));
+            }
+        }
+        let other = json!({ "provider": "acme", "model": "large", "session_id": "s1" });
+        assert!(answer(&[wait(met.clone())], asked(other), NOW).ready);
+    }
+    // Of another provider's model by the same name.
+    let other = json!({ "provider": "other", "model": "small" });
+    assert!(answer(&[wait(together)], asked(other), NOW).ready);
+}
+
 // Prevents: a chat held back by the limit of a model it has left.
 #[test]
 fn a_chat_on_another_model_goes_by_that_model() {
@@ -159,9 +186,12 @@ fn a_chat_on_another_model_goes_by_that_model() {
     let on = |account: &str| json!({ "model": "gpt-6-sol", "account": account });
     assert!(!to(on("work"), &of_work));
     assert!(to(on("home"), &of_work));
-    // A chat that waits is held by its wait first.
-    let waiting = json!({ "state": "waiting", "due_at_ms": NOW + 5 });
-    assert!(!to(json!({}), &[wait(waiting)]));
+    // A chat that waits is held by its wait first, which says of which model it is.
+    let waiting = [wait(json!({ "state": "waiting", "due_at_ms": NOW + 5 }))];
+    assert!(!to(json!({}), &waiting));
+    let req = asked(json!({ "session_id": "s1", "model": "opus" }));
+    let held = answer(&waiting, req, NOW);
+    assert_eq!(held.model.as_deref(), Some("gpt-6-sol"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

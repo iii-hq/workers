@@ -21,7 +21,8 @@ pub struct CheckRequest {
     /// The harness it would run in; absent or `iii` for iii's own.
     #[serde(default)]
     pub harness: Option<String>,
-    /// With `model`: what the message would run on.
+    /// With `model`: what the message would run on. `model` may name both, as in a
+    /// send: `provider::model`.
     #[serde(default)]
     pub provider: Option<String>,
     #[serde(default)]
@@ -55,6 +56,9 @@ pub struct CheckResponse {
     /// What stands at the limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// Another one than asked for: the chat waits, and its own wait goes first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
 }
@@ -75,6 +79,7 @@ const READY: CheckResponse = CheckResponse {
     provider_named: false,
     met_at_ms: None,
     provider: None,
+    model: None,
     account: None,
 };
 
@@ -86,6 +91,7 @@ fn at_limit(wait: &Wait, until_ms: Option<i64>, provider_named: bool) -> CheckRe
         provider_named: provider_named && until_ms.is_some(),
         met_at_ms: Some(wait.met_at_ms()),
         provider: wait.shown.provider.clone(),
+        model: wait.shown.model.clone(),
         account: wait.shown.account.clone(),
     }
 }
@@ -119,6 +125,22 @@ fn of_met<'a>(
     }
 }
 
+/// A send may name a model as `provider::model`, and its record keeps that. Here the two
+/// stand apart, or the same model would look like another one.
+fn part(provider: &mut Option<String>, model: &mut Option<String>) {
+    let parts = model.as_deref().and_then(|name| name.split_once("::"));
+    let Some((named, rest)) = parts.filter(|(named, _)| {
+        !named.is_empty()
+            && provider
+                .as_deref()
+                .is_none_or(|provider| provider == *named)
+    }) else {
+        return;
+    };
+    let parted = (Some(named.to_string()), Some(rest.to_string()));
+    (*provider, *model) = parted;
+}
+
 /// Whether the message would surely run on something else than the chat's last
 /// answer. A name missing on either side is not certain.
 fn elsewhere(shown: &LimitWait, req: &CheckRequest) -> bool {
@@ -140,6 +162,11 @@ fn same(shown: &LimitWait, req: &CheckRequest) -> bool {
 }
 
 fn answer(waits: &[Wait], mut req: CheckRequest, now: i64) -> CheckResponse {
+    let mut waits = waits.to_vec();
+    for wait in &mut waits {
+        part(&mut wait.shown.provider, &mut wait.shown.model);
+    }
+    part(&mut req.provider, &mut req.model);
     req.harness = req.harness.filter(|id| !id.trim().is_empty() && id != III);
     let id = req.session_id.clone();
     let of_chat = |wait: &&Wait| Some(&wait.shown.session_id) == id.as_ref();

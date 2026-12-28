@@ -37,7 +37,7 @@
       },
       "provider": {
         "default": null,
-        "description": "With `model`: what the message would run on.",
+        "description": "With `model`: what the message would run on. `model` may name both, as in a send: `provider::model`.",
         "type": [
           "string",
           "null"
@@ -83,6 +83,13 @@
         "format": "int64",
         "type": [
           "integer",
+          "null"
+        ]
+      },
+      "model": {
+        "description": "Another one than asked for: the chat waits, and its own wait goes first.",
+        "type": [
+          "string",
           "null"
         ]
       },
