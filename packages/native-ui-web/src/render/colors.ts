@@ -1,5 +1,5 @@
 /**
- * The colour tokens a tone or a hue names, as `--nui-*` variables. No imports: the plain parts (`parts.tsx`) bundle
+ * The colour tokens a tone or a hue names, as `--nui-*` variables. No imports: the plain parts (`plain.tsx`) bundle
  * this without the catalogue. `core.tsx` re-exports it.
  */
 

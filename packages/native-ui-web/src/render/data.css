@@ -1,6 +1,6 @@
 /*
  * Catalogue 3's Stat and Waveform (projects/native-ui-catalog-3 design.md); Chart, Gauge, Meter and Steps are in
- * parts.css. Colours come from the --nui-* tokens; the plots draw in SVG and read their colours from inline styles.
+ * plain.css. Colours come from the --nui-* tokens; the plots draw in SVG and read their colours from inline styles.
  */
 
 /* ── Stat ───────────────────────────────────────────────────────────────── */
@@ -114,6 +114,43 @@
   display: block;
   /* The Stat's inner corners (its radius less the 1 px border). */
   clip-path: inset(0 round 0 0 calc(var(--nui-radius-lg) - 1px) calc(var(--nui-radius-lg) - 1px));
+}
+
+/* ── Chart, what only the host draws ─────────────────────────────────────────── */
+
+/* The way ahead (catalogue 8): dashes, thinner and shorter for a line to compare with. */
+.nui-root .nui-chart-ahead {
+  stroke-dasharray: 6 5;
+  stroke-linecap: butt;
+}
+.nui-root .nui-chart-ahead[data-toned] {
+  stroke-width: 1.5px;
+  stroke-dasharray: 2 5;
+  stroke-opacity: 0.75;
+}
+.nui-root .nui-chart-cone {
+  fill-opacity: 0.2;
+}
+.nui-root .nui-chart-now {
+  stroke: var(--nui-text);
+  stroke-width: 1.5px;
+}
+.nui-root .nui-chart-day {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+.nui-root .nui-chart-words,
+.nui-root .nui-chart-value {
+  position: absolute;
+  color: var(--nui-text);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.nui-root .nui-chart-value {
+  transform: translateX(-50%);
+  color: var(--nui-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ── Waveform ───────────────────────────────────────────────────────────── */

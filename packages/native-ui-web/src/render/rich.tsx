@@ -1,7 +1,7 @@
 /**
  * The rich content types: Markdown (the app's chat look, links sent to the
  * script, never opened), CodeView (the app's code theme, line numbers,
- * marked lines, a host-drawn diff), and the Avatar and Timestamp nodes over the plain ones of parts.tsx: Avatar (initials, an image or an icon,
+ * marked lines, a host-drawn diff), and the Avatar and Timestamp nodes over the plain ones of plain.tsx: Avatar (initials, an image or an icon,
  * a colour picked from the name the same way on every host, a status dot)
  * and Timestamp (Intl in env.locale, redrawn as time passes).
  */
@@ -31,10 +31,10 @@ import {
 import { type CodeLine, highlightLines } from './highlight'
 import { type Block, type Inline, parseMarkdown } from './markdown'
 import type { NodeComponent, NodeProps } from './node'
-import { Avatar, initialsOf, Timestamp } from './parts'
+import { Avatar, initialsOf, AvatarFace as PlainFace, Timestamp } from './plain'
 import type { TimeStyle } from './timefmt'
 
-export { hueOfName, initialsOf } from './parts'
+export { hueOfName, initialsOf } from './plain'
 
 // ── Shared ───────────────────────────────────────────────────────────────────
 
@@ -444,32 +444,48 @@ export function avatarImage(src: string | null): string | null {
   return bytes <= MAX_IMAGE ? src : null
 }
 
+/** What the plain face takes of an avatar's catalogue props. */
+function faceOf({ name, icon, hue: given, image, size }: Omit<FaceProps, 'radius'>) {
+  const hue = given && given !== 'none' ? given : null
+  const glyph = Math.round(size * 0.55)
+  return {
+    name,
+    size,
+    image: avatarImage(image ?? null),
+    icon: icon ? (
+      <Icon name={icon} size={glyph} />
+    ) : initialsOf(name) ? undefined : (
+      <Icon name="user" size={glyph} color="var(--nui-muted)" />
+    ),
+    color: hueColor(hue),
+    textColor: hueText(hue),
+  }
+}
+
+interface FaceProps {
+  name: string
+  icon?: string | null
+  hue?: string | null
+  image?: string | null
+  size: number
+  radius?: number
+}
+
+/** What an Avatar shows inside its shape: an image, an icon, or the initials, in the hue given or the name's own. */
+export function AvatarFace({ radius, ...props }: FaceProps): ReactNode {
+  return <PlainFace {...faceOf(props)} radius={radius} />
+}
+
 function AvatarNode({ p, parent }: NodeProps): ReactNode {
   const fire = useFire()
-  const name = p.text('name')
-  const size = Math.max(0, p.num('size') ?? 32)
-  const icon = p.str('icon')
-  const given = p.en('hue')
-  const hue = given && given !== 'none' ? given : null
   const status = p.en('status')
   const pressable = subscribed(p, 'press')
-  const glyph = Math.round(size * 0.55)
+  const size = Math.max(0, p.num('size') ?? 32)
   return (
     <Avatar
       {...common(p, parent, '')}
-      name={name}
-      size={size}
+      {...faceOf({ name: p.text('name'), icon: p.str('icon'), hue: p.en('hue'), image: p.str('image'), size })}
       shape={p.en('shape') === 'rounded' ? 'rounded' : 'circle'}
-      image={avatarImage(p.str('image'))}
-      icon={
-        icon ? (
-          <Icon name={icon} size={glyph} />
-        ) : initialsOf(name) ? undefined : (
-          <Icon name="user" size={glyph} color="var(--nui-muted)" />
-        )
-      }
-      color={hueColor(hue)}
-      textColor={hueText(hue)}
       status={status ? dotColor(status) : undefined}
       onPress={pressable ? () => fire(p.node, 'press') : undefined}
     />

@@ -4,8 +4,8 @@
 //! - `external_id` is the ticket's uuid; the activity id follows from it, so a
 //!   session the dispatch starts can name its ticket before anyone has seen it.
 //! - Published are the tickets in To do (`pending`, reason `to_do`) and those
-//!   that were ever in a running or in-review column (`activity.columns`); the
-//!   column they are in now gives the state. A ticket moved back to Backlog is
+//!   that were ever in a column of work going on or in review; the stage of
+//!   the column they are in now ([`crate::stages`]) gives the state. A ticket moved back to Backlog is
 //!   `stopped` (`moved_back`, or `unfinished` when its agent ended with the work
 //!   undone); to To do, `pending` again. Same activity throughout.
 //! - `started_from` is the origin of whoever created the ticket (`console`
@@ -35,9 +35,10 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::board;
-use crate::config::{ColumnState, KanbanConfig};
+use crate::config::KanbanConfig;
 use crate::dispatch;
 use crate::functions::Ctx;
+use crate::stages::{Stage, Stages};
 use crate::store::{Board, Ticket, config_snapshot};
 
 pub const PROVIDER: &str = "kanban";
@@ -84,14 +85,45 @@ fn namespace(iii: &IIIClient) -> String {
 
 /* ── what a ticket is, as work ────────────────────────────────────────── */
 
+/// What a board's columns mean as work: each one's stage, but of the columns of
+/// work not started only the last (To do) waits to start. The ones before it
+/// (Backlog) are not work yet, nor is a column the board no longer has.
+struct Columns {
+    stages: Stages,
+    to_do: Option<String>,
+}
+
+impl Columns {
+    fn of(config: &KanbanConfig) -> Self {
+        let stages = config.stages();
+        let to_do = config
+            .columns
+            .iter()
+            .rfind(|column| stages.of(&column.id) == Stage::Todo)
+            .map(|column| column.id.clone());
+        Self { stages, to_do }
+    }
+
+    fn stage(&self, column: &str) -> Option<Stage> {
+        self.stages
+            .known(column)
+            .filter(|stage| *stage != Stage::Todo || self.to_do.as_deref() == Some(column))
+    }
+
+    /// Work going on, or waiting for a review.
+    fn active(&self, column: &str) -> bool {
+        matches!(self.stage(column), Some(Stage::Doing | Stage::Review))
+    }
+}
+
 /// The state a ticket shows as, with its reason; `None` when it is not work:
 /// it was never in a running or in-review column.
 pub fn work_state(
     config: &KanbanConfig,
     ticket: &Ticket,
 ) -> Option<(ObservedState, Option<&'static str>)> {
-    let columns = &config.activity.columns;
-    let active = |column: &str| columns.get(column).is_some_and(|state| state.is_active());
+    let columns = Columns::of(config);
+    let active = |column: &str| columns.active(column);
     let was_active =
         active(&ticket.status)
             || ticket.activity.iter().any(|entry| {
@@ -102,18 +134,16 @@ pub fn work_state(
     if ticket.deleted_at.is_some() {
         return was_active.then_some((ObservedState::Stopped, Some(CANCELED)));
     }
-    if columns.get(&ticket.status) == Some(&ColumnState::Pending) {
-        return Some((ObservedState::Pending, Some(TO_DO)));
-    }
-    if !was_active {
+    let stage = columns.stage(&ticket.status);
+    if !was_active && stage != Some(Stage::Todo) {
         return None;
     }
-    Some(match columns.get(&ticket.status) {
-        Some(ColumnState::Pending) => (ObservedState::Pending, Some(TO_DO)),
-        Some(ColumnState::Running) => (ObservedState::Running, None),
-        Some(ColumnState::InReview) => (ObservedState::Waiting, Some(IN_REVIEW)),
-        Some(ColumnState::Completed) => (ObservedState::Completed, None),
-        Some(ColumnState::Canceled) => (ObservedState::Stopped, Some(CANCELED)),
+    Some(match stage {
+        Some(Stage::Todo) => (ObservedState::Pending, Some(TO_DO)),
+        Some(Stage::Doing) => (ObservedState::Running, None),
+        Some(Stage::Review) => (ObservedState::Waiting, Some(IN_REVIEW)),
+        Some(Stage::Done) => (ObservedState::Completed, None),
+        Some(Stage::Canceled) => (ObservedState::Stopped, Some(CANCELED)),
         None if ticket
             .labels
             .iter()
@@ -228,13 +258,8 @@ pub fn record_of(
     record.attributes.insert("column".into(), json!(column));
 
     let updated = millis(&ticket.updated_at).unwrap_or_else(now_ms);
-    let active = |column: &str| {
-        config
-            .activity
-            .columns
-            .get(column)
-            .is_some_and(|state| state.is_active())
-    };
+    let columns = Columns::of(config);
+    let active = |column: &str| columns.active(column);
     record.created_at = millis(&ticket.created_at).unwrap_or(updated);
     record.started_at =
         ticket

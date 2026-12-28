@@ -1,6 +1,6 @@
 /**
  * The plot of a series: the plain `Chart` (typed props, no host) and the pieces a Stat's chart shares with it (the
- * shapes, the readout, the scrub, the measured box). `data.tsx` draws the Chart node with it.
+ * shapes, the readout, the scrub, the measured box). `data.tsx` draws the Chart node with the same pieces.
  */
 
 import {
@@ -26,10 +26,10 @@ import {
   describe,
   empty,
   fmt,
-  linePath,
   nearest,
   placeXLabels,
   runs,
+  splitPath,
   type Threshold,
   xAt,
 } from './data-pure'
@@ -89,11 +89,11 @@ export function useSvgId(prefix: string): string {
   return `nui-${prefix}-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
 }
 
-/** A Micro label's width in px, estimated (the UI mono face: about 0.6 em a character at 11 px). */
 /** The width of one character of the axis labels (Geist Mono 11). */
-const MICRO_CHAR = 6.7
+export const MICRO_CHAR = 6.7
 
-function microWidth(text: string): number {
+/** A Micro label's width in px, estimated (the UI mono face: about 0.6 em a character at 11 px). */
+export function microWidth(text: string): number {
   return text.length * MICRO_CHAR
 }
 
@@ -192,6 +192,10 @@ export function SeriesShapes({
   smooth,
   fillTo,
   tones,
+  ahead,
+  toned,
+  highlight = 0,
+  zeros,
 }: {
   data: ChartData
   kind: string
@@ -203,6 +207,14 @@ export function SeriesShapes({
   smooth: boolean
   fillTo?: number
   tones?: (ToneName | null)[][] | null
+  /** Lines and areas: how many of the points have been; the ones from there on are the way ahead, in dashes. */
+  ahead?: number
+  /** The series drawn in a tone, to compare the others with: no fill, a thinner way ahead. */
+  toned?: boolean[]
+  /** Bars: those before it are at 45 %. */
+  highlight?: number
+  /** Bars: a point of 0 has a tick, and a small one isn't smaller than it. */
+  zeros?: boolean
 }): ReactNode {
   if (empty(data)) return null
   const n = data.points
@@ -220,8 +232,11 @@ export function SeriesShapes({
         {values.map((v, i) => {
           if (v === null) return null
           const left = plot.left + (i + 0.5) * slot - slot * 0.35 + s * w
-          const top = Math.min(y(v), base)
-          const bottom = Math.max(y(v), base)
+          const tick = zeros && v === 0
+          const least = !zeros ? 0 : tick ? 2 : 3
+          const up = v >= 0
+          const top = up ? Math.min(y(v), base - least) : base
+          const bottom = up ? base : Math.max(y(v), base + least)
           if (bottom - top < 0.5) return null
           const tone = tones?.[s]?.[i]
           return (
@@ -231,7 +246,10 @@ export function SeriesShapes({
               className="nui-chart-bar"
               data-index={i}
               data-tone={tone ?? undefined}
-              style={tone ? { fill: toneColor(tone) } : undefined}
+              style={{
+                fill: tick ? 'var(--nui-faint)' : tone ? toneColor(tone) : undefined,
+                opacity: i < highlight ? 0.45 : undefined,
+              }}
               d={barPath(left, top, wide, bottom - top)}
             />
           )
@@ -257,7 +275,10 @@ export function SeriesShapes({
         X.push(plot.left + xAt(k, n, plot.width, false))
         Y.push(y(values[k] as number))
       }
-      return { key: `${s}-${from}`, X, Y, line: linePath(X, Y, smooth) }
+      // One curve through both, cut at the last point that was.
+      const been = ahead === undefined ? X.length : Math.min(X.length, Math.max(0, ahead - from))
+      const { line, rest } = splitPath(X, Y, smooth, been)
+      return { key: `${s}-${from}`, X: X.slice(0, been), Y: Y.slice(0, been), line, rest }
     }),
   }))
   return (
@@ -283,7 +304,7 @@ export function SeriesShapes({
           <g className="nui-chart-fills">
             {shapes.map((sh) =>
               sh.runs.map((r) =>
-                r.X.length < 2 ? null : (
+                r.X.length < 2 || toned?.[sh.s] ? null : (
                   <path
                     key={r.key}
                     className="nui-chart-fill"
@@ -300,7 +321,17 @@ export function SeriesShapes({
       {shapes.map((sh) => (
         <g key={sh.id} className="nui-chart-series" data-series={sh.s}>
           {sh.runs.map((r) =>
-            r.X.length < 2 ? (
+            r.rest ? (
+              <g key={r.key}>
+                {r.line ? <path className="nui-chart-line" d={r.line} style={{ stroke: sh.color }} /> : null}
+                <path
+                  className="nui-chart-line nui-chart-ahead"
+                  data-toned={toned?.[sh.s] || undefined}
+                  d={r.rest}
+                  style={{ stroke: sh.color }}
+                />
+              </g>
+            ) : r.X.length === 0 ? null : r.X.length < 2 ? (
               <circle
                 key={r.key}
                 className="nui-chart-point"
@@ -453,6 +484,29 @@ export interface ChartProps extends PartProps {
 /** The tones a screen reader says. */
 const SPOKEN: readonly (ToneName | null)[] = ['success', 'warning', 'danger']
 
+/** What a chart's description ends with: each bar whose tone says something, with its label and value. */
+export function spokenTones(
+  data: ChartData,
+  tones: (ToneName | null)[][] | null,
+  valueText: (value: number) => string,
+  labels?: readonly string[] | null,
+  legend?: readonly string[] | null,
+): string {
+  const spoken: string[] = []
+  if (tones) {
+    for (let i = 0; i < data.points; i++) {
+      data.series.forEach((values, s) => {
+        const v = values[i]
+        const tone = tones[s][i]
+        if (v === null || !SPOKEN.includes(tone)) return
+        const name = data.series.length > 1 ? legend?.[s] : null
+        spoken.push([labels?.[i], name, valueText(v), tone].filter(Boolean).join(' '))
+      })
+    }
+  }
+  return spoken.length ? `; ${spoken.join(', ')}` : ''
+}
+
 export function Chart(props: ChartProps): ReactNode {
   const {
     series,
@@ -544,20 +598,7 @@ export function Chart(props: ChartProps): ReactNode {
   }
 
   const valueText = format ?? axisText
-  const spoken: string[] = []
-  if (tones) {
-    for (let i = 0; i < data.points; i++) {
-      data.series.forEach((values, s) => {
-        const v = values[i]
-        const tone = tones[s][i]
-        if (v === null || !SPOKEN.includes(tone)) return
-        const name = data.series.length > 1 ? legend?.[s] : null
-        spoken.push([labels?.[i], name, valueText(v), tone].filter(Boolean).join(' '))
-      })
-    }
-  }
-  const summary = describe(data, unit, 'Chart', format)
-  const description = spoken.length ? `${summary}; ${spoken.join(', ')}` : summary
+  const description = describe(data, unit, 'Chart', format) + spokenTones(data, tones, valueText, labels, legend)
 
   const root = rootProps('nui-chart', props)
   return (

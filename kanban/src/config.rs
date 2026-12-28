@@ -4,12 +4,13 @@
 //! goes through [`normalize`], which repairs hostile input instead of
 //! refusing it so a half-edited YAML file can never take the board down.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::stages::{Stage, Stages};
 
 pub const CONFIG_ID: &str = "kanban";
 pub const CONFIG_NAME: &str = "Kanban";
@@ -23,58 +24,11 @@ pub struct Column {
     pub id: String,
     /// Name shown on the board.
     pub label: String,
-}
-
-/// What a column means to the local control plane, which shows the tickets
-/// that are in progress as work (`activity.columns`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ColumnState {
-    /// The work is planned: not started, waiting for an agent.
-    Pending,
-    /// An agent or a person is working on the ticket.
-    Running,
-    /// The work waits for a review.
-    InReview,
-    /// The work is finished.
-    Completed,
-    /// The work was dropped.
-    Canceled,
-}
-
-impl ColumnState {
-    /// The work is under way: running or waiting for review. A ticket that
-    /// was never in such a column is not shown as work.
-    pub fn is_active(self) -> bool {
-        matches!(self, Self::Running | Self::InReview)
-    }
-}
-
-/// How the board shows up in the local control plane.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ActivityConfig {
-    /// Column id to what it means. A column that is not here is not
-    /// work: a ticket that was in an active one and is now in it is shown as
-    /// moved back. Default: `todo` pending, `in_progress` running,
-    /// `in_review` in_review, `done` completed, `canceled` canceled.
-    pub columns: BTreeMap<String, ColumnState>,
-}
-
-impl Default for ActivityConfig {
-    fn default() -> Self {
-        Self {
-            columns: [
-                ("todo", ColumnState::Pending),
-                ("in_progress", ColumnState::Running),
-                ("in_review", ColumnState::InReview),
-                ("done", ColumnState::Completed),
-                ("canceled", ColumnState::Canceled),
-            ]
-            .into_iter()
-            .map(|(id, state)| (id.to_string(), state))
-            .collect(),
-        }
-    }
+    /// What the column means: todo, doing, review, done or canceled. In the
+    /// configuration it is absent on a column whose place says it
+    /// ([`Stages::of_columns`]); every answer fills it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<Stage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -104,9 +58,6 @@ pub struct KanbanConfig {
     /// Board dispatch rules ([`crate::dispatch`]); empty turns dispatch off.
     #[serde(default)]
     pub dispatch: Vec<crate::dispatch::DispatchRule>,
-    /// Which columns count as work in the local control plane.
-    #[serde(default)]
-    pub activity: ActivityConfig,
 }
 
 pub fn default_columns() -> Vec<Column> {
@@ -122,6 +73,7 @@ pub fn default_columns() -> Vec<Column> {
     .map(|(id, label)| Column {
         id: id.to_string(),
         label: label.to_string(),
+        stage: None,
     })
     .collect()
 }
@@ -142,7 +94,6 @@ impl Default for KanbanConfig {
             priorities: default_priorities(),
             agents_path: iii_worker_paths::default_path("agents"),
             dispatch: Vec::new(),
-            activity: ActivityConfig::default(),
         }
     }
 }
@@ -160,12 +111,37 @@ impl KanbanConfig {
         self.data_path_resolved().join("board.json")
     }
 
+    /// The tickets' plans, beside the board file ([`crate::store`]).
+    pub fn plans_file(&self) -> PathBuf {
+        self.data_path_resolved().join("plans.json")
+    }
+
     pub fn agents_path_resolved(&self) -> PathBuf {
         iii_worker_paths::resolve_path(&self.agents_path)
     }
 
     pub fn has_column(&self, id: &str) -> bool {
         self.columns.iter().any(|column| column.id == id)
+    }
+
+    pub fn stages(&self) -> Stages {
+        Stages::of_columns(
+            &self.columns,
+            &self.done_status,
+            self.canceled_status.as_deref(),
+        )
+    }
+
+    /// The columns with the stage each one has, its own or worked out.
+    pub fn staged_columns(&self) -> Vec<Column> {
+        let stages = self.stages();
+        self.columns
+            .iter()
+            .map(|column| Column {
+                stage: Some(stages.of(&column.id)),
+                ..column.clone()
+            })
+            .collect()
     }
 }
 
@@ -219,7 +195,12 @@ pub fn schema() -> Value {
                     "required": ["id", "label"],
                     "properties": {
                         "id": { "type": "string", "minLength": 1, "description": "Stable column id stored on tickets." },
-                        "label": { "type": "string", "minLength": 1, "description": "Name shown on the board." }
+                        "label": { "type": "string", "minLength": 1, "description": "Name shown on the board." },
+                        "stage": {
+                            "type": "string",
+                            "enum": Stage::ALL.map(Stage::name),
+                            "description": "What the column means. Leave it out to have it worked out: the done and the canceled column are what done_status and canceled_status say, the first column and one named To do are todo, the last one before Done is review, the rest is doing."
+                        }
                     }
                 }
             },
@@ -234,19 +215,7 @@ pub fn schema() -> Value {
                 "minLength": 1,
                 "description": "Fallback folder of agent profiles used when iii-directory is unavailable."
             },
-            "dispatch": crate::dispatch::schema(),
-            "activity": {
-                "type": "object",
-                "additionalProperties": false,
-                "description": "How the board shows up in the local control plane.",
-                "properties": {
-                    "columns": {
-                        "type": "object",
-                        "description": "Column id to what it means for work: pending, running, in_review, completed or canceled. A ticket in a pending column is shown as waiting to start; any other is shown only if it was in a running or in_review column; one in a column listed nowhere (Backlog) is shown as moved back after that. Default: todo pending, in_progress running, in_review in_review, done completed, canceled canceled.",
-                        "additionalProperties": { "enum": ["pending", "running", "in_review", "completed", "canceled"] }
-                    }
-                }
-            }
+            "dispatch": crate::dispatch::schema()
         }
     })
 }
@@ -286,6 +255,7 @@ pub fn normalize(raw: &Value) -> KanbanConfig {
             columns.push(Column {
                 label: if label.is_empty() { id.clone() } else { label },
                 id,
+                stage: Stage::parse(&clean_string(entry.get("stage"))),
             });
         }
     }
@@ -342,7 +312,6 @@ pub fn normalize(raw: &Value) -> KanbanConfig {
     let data_path = clean_string(field("data_path"));
     let agents_path = clean_string(field("agents_path"));
 
-    let activity = normalize_activity(field("activity"), &columns);
     KanbanConfig {
         data_path: if data_path.is_empty() {
             defaults.data_path
@@ -365,31 +334,6 @@ pub fn normalize(raw: &Value) -> KanbanConfig {
             agents_path
         },
         dispatch: crate::dispatch::normalize(field("dispatch")),
-        activity,
-    }
-}
-
-/// A missing `activity.columns` is the default table; a given one keeps the
-/// entries that name a column of the board and a state this worker knows.
-fn normalize_activity(raw: Option<&Value>, columns: &[Column]) -> ActivityConfig {
-    let Some(entries) = raw
-        .and_then(|activity| activity.get("columns"))
-        .and_then(Value::as_object)
-    else {
-        return ActivityConfig::default();
-    };
-    ActivityConfig {
-        columns: entries
-            .iter()
-            .filter_map(|(id, state)| {
-                let id = id.trim();
-                let state = serde_json::from_value::<ColumnState>(state.clone()).ok()?;
-                columns
-                    .iter()
-                    .any(|column| column.id == id)
-                    .then(|| (id.to_string(), state))
-            })
-            .collect(),
     }
 }
 
@@ -424,11 +368,13 @@ mod tests {
             vec![
                 Column {
                     id: "open".into(),
-                    label: "Open".into()
+                    label: "Open".into(),
+                    stage: None,
                 },
                 Column {
                     id: "closed".into(),
-                    label: "closed".into()
+                    label: "closed".into(),
+                    stage: None,
                 },
             ]
         );
@@ -496,6 +442,37 @@ mod tests {
             "a stored board without the column keeps none"
         );
         assert_eq!(legacy.done_status, "done");
+    }
+
+    #[test]
+    fn a_column_keeps_the_stage_it_says_and_answers_carry_all_of_them() {
+        let config = normalize(&json!({ "columns": [
+            { "id": "todo", "label": "To do", "stage": " TODO " },
+            { "id": "build", "stage": "building" },
+            { "id": "done" },
+            { "id": "shipped", "stage": "done" },
+        ], "done_status": "done" }));
+        let stored: Vec<_> = config.columns.iter().map(|column| column.stage).collect();
+        assert_eq!(
+            stored,
+            [Some(Stage::Todo), None, None, Some(Stage::Done)],
+            "a stage that is none of the five is dropped"
+        );
+        assert_eq!(
+            normalize(&config.to_json()),
+            config,
+            "a worked-out stage is never written into the configuration"
+        );
+        assert_eq!(
+            config.to_json()["columns"][1],
+            json!({ "id": "build", "label": "build" })
+        );
+        let told: Vec<_> = config
+            .staged_columns()
+            .iter()
+            .map(|column| column.stage.unwrap().name())
+            .collect();
+        assert_eq!(told, ["todo", "doing", "done", "done"]);
     }
 
     #[test]

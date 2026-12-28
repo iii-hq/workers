@@ -352,7 +352,7 @@ export { expressionOf }
 
 /** A form as the cron app says it, "Every weekday at 09:00"; the zone only when it is not the person's. */
 export function sayForm(form: Form, timezone: string, viewer: string): string {
-  const words = sentenceOf(form, timezone, new Date().getFullYear()).map((part) => (typeof part === 'string' ? part : part.id === 'zone' && timezone === viewer ? null : part.text))
+  const words = sentenceOf(form, timezone, new Date().getFullYear()).map((part) => (typeof part === 'string' ? part : 'id' in part && part.id === 'zone' && timezone === viewer ? null : part.text))
   const said = words.flatMap((word, i) => (word === null || (words[i + 1] === null && i < words.length - 1) ? [] : [word]))
   return said.join(' ').replace(/ ,/g, ',')
 }

@@ -551,6 +551,8 @@ export function Icon({
       size={size}
       strokeWidth={strokeWidth}
       color={color ?? 'currentColor'}
+      // Some glyphs fill their shapes with currentColor themselves.
+      style={color ? { color } : undefined}
       aria-hidden
       focusable={false}
     />

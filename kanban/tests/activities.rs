@@ -160,25 +160,27 @@ fn a_deleted_ticket_that_was_work_stops_canceled() {
     assert_eq!(f.state(&never), None);
 }
 
+/// A board names its columns as it likes: the stage each has, its own or the
+/// one its place gives it, says what a ticket in it is.
 #[test]
-fn activity_columns_name_the_columns_of_other_boards() {
-    let config = normalize(&json!({
-        "columns": [
-            { "id": "open" }, { "id": "doing" }, { "id": "check" }, { "id": "shipped" }
-        ],
-        "activity": { "columns": {
-            "doing": "running", "check": "in_review", "shipped": "completed",
-            "ghost": "running", "open": "nonsense"
-        } }
-    }));
+fn the_stage_of_a_column_gives_the_state_on_other_boards() {
     let mut f = Fixture::new();
-    f.config = config;
+    f.config = normalize(&json!({
+        "columns": [
+            { "id": "ideas" }, { "id": "next", "stage": "todo" }, { "id": "building" },
+            { "id": "check" }, { "id": "shipped" }
+        ],
+        "done_status": "shipped"
+    }));
+    let idea = f.create("an idea", "ideas");
     assert_eq!(
-        f.config.activity.columns.len(),
-        3,
-        "unknown column and state dropped"
+        f.state(&idea),
+        None,
+        "before the column that waits to start"
     );
-    let id = f.create("t", "doing");
+    let id = f.create("t", "next");
+    assert_eq!(f.state(&id), Some((ObservedState::Pending, Some("to_do"))));
+    f.move_to(&id, "building");
     assert_eq!(f.state(&id), Some((ObservedState::Running, None)));
     f.move_to(&id, "check");
     assert_eq!(
@@ -187,15 +189,16 @@ fn activity_columns_name_the_columns_of_other_boards() {
     );
     f.move_to(&id, "shipped");
     assert_eq!(f.state(&id), Some((ObservedState::Completed, None)));
-    f.move_to(&id, "open");
+    f.move_to(&id, "ideas");
     assert_eq!(
         f.state(&id),
         Some((ObservedState::Stopped, Some("moved_back")))
     );
-    // With no `activity` key the default table applies.
+    // The board lost the column it is in.
+    f.config.columns.retain(|column| column.id != "ideas");
     assert_eq!(
-        normalize(&json!({})).activity,
-        KanbanConfig::default().activity
+        f.state(&id),
+        Some((ObservedState::Stopped, Some("moved_back")))
     );
 }
 
@@ -237,14 +240,9 @@ fn with_dispatch(f: &mut Fixture) -> String {
         Project {
             id: "kp1".into(),
             name: "App".into(),
-            description: String::new(),
-            lead: None,
-            color: None,
-            repos: None,
-            source_label: None,
             created_at: at(0),
             updated_at: at(0),
-            archived_at: None,
+            ..Project::default()
         },
     );
     f.config.dispatch = vec![DispatchRule {

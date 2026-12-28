@@ -132,6 +132,7 @@ async fn delegating_a_ticket_starts_a_session_under_it() {
         config,
         dispatch: Default::default(),
         activities: Default::default(),
+        working: Default::default(),
     });
     functions::register_functions(&ctx);
     iii_kanban::dispatch::register(&ctx);

@@ -19,6 +19,6 @@ export {
   type StepTileProps,
   Timestamp,
   type TimestampProps,
-} from './render/parts'
-export { Chart, type ChartProps, type ChartThreshold, type ChartTones, type PartProps } from './render/parts-chart'
+} from './render/plain'
+export { Chart, type ChartProps, type ChartThreshold, type ChartTones, type PartProps } from './render/plain-chart'
 export type { TimeStyle } from './render/timefmt'

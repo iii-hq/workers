@@ -3,4 +3,4 @@
  * base rules. Everything is scoped under .nui-root and reads --nui-* variables the surface sets.
  */
 @import "./render/type.css";
-@import "./render/parts.css";
+@import "./render/plain.css";
