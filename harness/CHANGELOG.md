@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **A fork of a whole chat can keep what its agent knew.** `harness::fork` tells
   the chat's worker the original's last turn (`last_turn_id`) when the copy holds
   all of it, so an agent that can copy its own session does, instead of getting
