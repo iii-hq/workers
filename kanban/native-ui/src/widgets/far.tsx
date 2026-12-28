@@ -34,7 +34,7 @@ import {
   projectHealth,
   type When,
 } from '../progress'
-import { ABOUT, at, briefly, FIRST, Frame, listOf, Say, shortly, useHome, worksOf } from './frame'
+import { ABOUT, at, briefly, FIRST, Frame, listOf, Say, SPARE, shortly, useHome, worksOf } from './frame'
 
 interface Line {
   key: string
@@ -309,7 +309,7 @@ function Rings(props: { works: readonly ProjectRow[]; week: number; w: number; h
       weight={1}
       gap={8}
       ids={[...ids(), '@week']}
-      layouts={[{ rows: [{ each: [...ids(), '@week'], min: Math.floor((props.w - 16) / 3), grow: true }] }]}
+      layouts={[{ rows: [{ each: [...ids(), '@week'], min: Math.floor((props.w - SPARE - 16) / 3), grow: true }] }]}
     >
       <For each={shown()}>
         {(p) => (

@@ -29,6 +29,12 @@ import { now } from '../state'
 export const ANY = 'any'
 export const ABOUT = { project: param.from('kanban::project::options', { label: 'Project', default: ANY }) }
 
+/**
+ * An app says how large a widget's body is in whole dp, the nearest: there may be half a one less. What has to fit side by
+ * side, or a row a List would leave out, counts on this much less, or the last of them goes.
+ */
+export const SPARE = 1
+
 /** A widget and the project it is about: `''` for all of them. */
 export function useHome() {
   const w = useWidget()

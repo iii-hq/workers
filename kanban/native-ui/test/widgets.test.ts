@@ -321,6 +321,59 @@ describe('when it lands', () => {
   })
 })
 
+describe('in a body half a dp smaller than an app says', () => {
+  /** An app tells the nearest whole number: 309.67 dp is 310. `look` at each of them, with what there may really be. */
+  const every = async (size: Size, from: number, to: number, look: (real: number) => void, tall = false) => {
+    for (let n = from; n <= to; n++) {
+      await host.resizeWidget(1, { ...surface(size), [tall ? 'h' : 'w']: n })
+      look(n - 0.5)
+    }
+  }
+
+  it('the rings of every project still stand three in a row', async () => {
+    await widget('far', 'L')
+    await every('L', 290, 420, (real) => {
+      const { rows } = (host.prop('rings', 'layouts') as { rows: { min: number }[] }[])[0]
+      expect([real, Math.floor((real + 8) / (rows[0].min + 8))]).toEqual([real, 3])
+    })
+  })
+
+  it('the squares of a milestone are as tall as was counted', async () => {
+    await widget('milestone', 'M', { milestone: 'sp' })
+    await every('M', 250, 420, (real) => {
+      const side = host.prop('blocks-sp', 'side') as number
+      const gap = side >= 20 ? 5 : side >= 16 ? 4 : 3
+      const lines = Math.ceil(12 / Math.floor((real + gap) / (side + gap)))
+      // The 88 dp there are, without the 44 of its dates and the 4 over them.
+      expect([real, lines * (side + gap) - gap <= 40]).toEqual([real, true])
+    })
+  })
+
+  it('there is a day for each of the weeks that are said, all 16 of them on a phone of 360 dp', async () => {
+    await widget('done', 'M')
+    await every('M', 240, 420, (real) => {
+      const beside = host.findAll({ type: 'Row' }).find((r) => r.props?.align === 'stretch')?.props?.gap as number
+      const words = host.findAll({ type: 'Column' }).find((c) => c.props?.width)?.props?.width as number
+      const cell = host.prop('heat', 'cell') as number
+      const weeks = Math.min(16, Math.floor((real - beside - words + 4) / (cell + 4)))
+      expect([real, `${weeks} weeks`]).toEqual([real, root().badge])
+      if (real > 295) expect(weeks).toBe(16)
+    })
+  })
+
+  it('none of the five at work is left out, nor of the two in half the height', async () => {
+    await widget('working', 'L')
+    const pad = () =>
+      (
+        host.findAll({ type: 'Row' }, { templates: true }).find((r) => r.props?.gap === 11)?.props?.padding as number[]
+      )[0]
+    // A row is two lines and its steps under them, 42 dp, and what is around it.
+    await every('L', 230, 320, (real) => expect([real, 5 * (42 + 2 * pad()) <= real]).toEqual([real, true]), true)
+    // Two of them without their steps, and the 20 dp of "+3 more", from the lowest there is.
+    await every('M', 87, 130, (real) => expect([real, 2 * (33 + 2 * pad()) + 20 <= real]).toEqual([real, true]), true)
+  })
+})
+
 describe('a milestone', () => {
   it('is a block for each ticket and its dates, at every size', async () => {
     await widget('milestone', 'S', { milestone: 'sp' })

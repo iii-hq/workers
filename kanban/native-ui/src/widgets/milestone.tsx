@@ -22,13 +22,13 @@ import { How, Tickets } from '../pieces'
 import { hueOfProject, MOST_BLOCKS, milestoneSaid, type When } from '../progress'
 import { nextOf } from '../timeline'
 import { Ago } from '../ui'
-import { ANY, at, badgeTone, Frame, listOf, putAway, Reading, Say, shortly, worksOf } from './frame'
+import { ANY, at, badgeTone, Frame, listOf, putAway, Reading, Say, SPARE, shortly, worksOf } from './frame'
 
 /** The most a square may have so that `n` of them fit in `w` by `h`, 6 to 26 dp: in one row while they can be of 16. */
 export function sideOf(n: number, w: number, h: number): number {
   const fits = (side: number, height: number) => {
     const gap = side >= 20 ? 5 : side >= 16 ? 4 : 3
-    const across = Math.floor((w + gap) / (side + gap))
+    const across = Math.floor((w - SPARE + gap) / (side + gap))
     return across > 0 && Math.ceil(n / across) * (side + gap) - gap <= height
   }
   for (let side = 26; side >= 16; side--) if (side <= h && fits(side, side)) return side

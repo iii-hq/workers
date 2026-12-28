@@ -8,12 +8,13 @@ import { nameOfPerson } from '../pieces'
 import { hueOfProject, whenOf } from '../progress'
 import { planBlocks, planWords } from '../rows'
 import { Ago } from '../ui'
-import { ABOUT, at, Frame, listOf, Say, useHome } from './frame'
+import { ABOUT, at, Frame, listOf, Say, SPARE, useHome } from './frame'
 
 const WEEKS = 16
 /** A day is 10 dp wide at least and 14 here, 4 apart; the grid leaves out the first weeks that don't fit. */
 const DAY = 14
-const GAP = 12
+/** On a phone of 360 dp the 16 weeks fit to the last dp, with the one to spare. */
+const GAP = 11
 
 export const done = defineWidget({
   title: 'Tickets done',
@@ -25,8 +26,8 @@ export const done = defineWidget({
     const home = useHome()
     const more = (o: Overview) => o.this_week - o.last_week
     /** The words give way until every week fits. */
-    const words = () => Math.max(64, Math.min(84, home.w() - GAP - WEEKS * DAY))
-    const grid = () => home.w() - GAP - words()
+    const words = () => Math.max(64, Math.min(84, home.w() - SPARE - GAP - WEEKS * DAY))
+    const grid = () => home.w() - SPARE - GAP - words()
     const weeks = () => Math.min(WEEKS, Math.floor((grid() + 4) / DAY))
     return (
       <Frame
@@ -73,7 +74,7 @@ function WorkingView() {
   const pad = () => {
     const rows = Math.min(all().length || 1, roomy() ? 5 : 2)
     const line = all().length > rows ? 20 : 0
-    return Math.max(1, Math.min(8, Math.floor((home.h() - line) / rows / 2) - (roomy() && !wide() ? 21 : 17)))
+    return Math.max(0, Math.min(8, Math.floor((home.h() - SPARE - line) / rows / 2) - (roomy() && !wide() ? 21 : 17)))
   }
   const rows = listOf(() =>
     all().map((w) => ({
