@@ -282,6 +282,7 @@ export function QuickEditCard({
   }, [rootRef])
 
   // Grow with the instruction, up to a handful of lines.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the height is read from the box, which has the new text only once `instruction` changed.
   React.useLayoutEffect(() => {
     const input = inputRef.current
     if (!input) return

@@ -47,6 +47,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "provider::openai::image::generate",
             "provider::openai::image::read",
             "provider::openai::count_tokens",
+            "provider::openai::talk",
+            "provider::openai::talk_options",
         ]
     );
 }
