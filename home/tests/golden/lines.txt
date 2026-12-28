@@ -355,6 +355,7 @@ harness::hook::on-post-session-start  asks
 harness::hook::on-post-turn  asks
 harness::hook::on-post-turn-failed  asks
 harness::hook::on-pre-call  asks
+harness::hook::on-pre-command  asks
 harness::hook::on-pre-compact  asks
 harness::hook::on-pre-generate  asks
 harness::hook::on-pre-model-switch  asks
