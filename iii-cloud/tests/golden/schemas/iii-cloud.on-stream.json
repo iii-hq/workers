@@ -65,6 +65,13 @@
           }
         ],
         "description": "`event` carries the cloud's event; `end` closes the follow."
+      },
+      "unhidden": {
+        "description": "As in `LogEvent`, for the words of a log in `event`.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
@@ -140,6 +147,13 @@
           }
         ],
         "description": "`event` carries the cloud's event; `end` closes the follow."
+      },
+      "unhidden": {
+        "description": "As in `LogEvent`, for the words of a log in `event`.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

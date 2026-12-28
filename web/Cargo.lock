@@ -2573,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "web"
-version = "1.4.2"
+version = "1.4.4"
 dependencies = [
  "anyhow",
  "arc-swap",
