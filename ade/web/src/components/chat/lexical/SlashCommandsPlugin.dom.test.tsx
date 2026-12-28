@@ -197,6 +197,7 @@ it('offers a skill that is off by its full name, for this message', async () => 
   })
   await open('look, /re', undefined, undefined, off)
   expect(rows()).toEqual(['release'])
+  await act(async () => root.render(null))
   const { editor } = await open('look, /review', undefined, undefined, off)
   expect(rows()).toEqual(['review', 'review'])
   expect(document.body.textContent).toContain('Switch it on in every project')
