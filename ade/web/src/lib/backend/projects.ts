@@ -552,20 +552,31 @@ export function autocompactRejection(code: string): string {
 
 /* ── chat settings ── */
 
-/**
- * The harness's answer as it is: phase 3's `autocompact` is read with
- * `parseGlobalAutocompact`. Its `descriptions` is for older apps.
- */
-export type ChatSettings = Record<string, unknown>
+export interface ChatSettings {
+  descriptions: { agent_writes: boolean }
+  /**
+   * Other keys pass through untouched: phase 3's `autocompact` (read it
+   * with `parseGlobalAutocompact`).
+   */
+  [key: string]: unknown
+}
 
 export function parseChatSettings(raw: unknown): ChatSettings {
   const record = (raw && typeof raw === 'object' ? raw : {}) as Record<
     string,
     unknown
   >
-  return record.settings && typeof record.settings === 'object'
-    ? (record.settings as Record<string, unknown>)
-    : record
+  const settings =
+    record.settings && typeof record.settings === 'object'
+      ? (record.settings as Record<string, unknown>)
+      : record
+  const descriptions = (settings.descriptions ?? {}) as {
+    agent_writes?: unknown
+  }
+  return {
+    ...settings,
+    descriptions: { agent_writes: descriptions.agent_writes !== false },
+  }
 }
 
 export async function getChatSettings(
