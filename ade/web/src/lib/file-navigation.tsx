@@ -154,7 +154,7 @@ export function openChatFile(ref: FileMentionRef, workingDir: string | null) {
     pageId: 'ide',
     context: {
       type: 'file',
-      // An IDE that doesn't know the home folder looks in the chat's.
+      // For an IDE from before `homePath`: it looks where it did.
       path:
         homePath && workingDir
           ? resolveChatFile({ ...ref, inFolder: true }, workingDir)
