@@ -971,7 +971,7 @@ fn summarize_carries_the_board_card_fields() {
     )
     .unwrap();
     create_comment(&mut board, &comment(&created.id, "hi", None, None), &at(2)).unwrap();
-    let summary = summarize(&ticket(&board, &created.id), None);
+    let summary = summarize(&ticket(&board, &created.id), None, Vec::new());
     assert_eq!(summary.comment_count, 1);
     assert_eq!(summary.assignee.as_deref(), Some("iii"));
     assert_eq!(summary.key, "KAN-1");
@@ -1116,7 +1116,7 @@ fn sample_ticket() -> TicketView {
     let mut ticket = create_ticket(&mut board, &titled("Sample"), &context(), &at(1)).unwrap();
     ticket.id = TICKET_ID.into();
     ticket.key = "KAN-7".into();
-    ticket_view(&Board::empty(), &ticket, "done", None)
+    ticket_view(&Board::empty(), &ticket, &context())
 }
 
 fn change_event(event: &str) -> ChangeEvent {
@@ -1539,8 +1539,8 @@ fn ticket_writes_answer_with_the_compact_row_only_when_asked() {
     .unwrap()
     .unwrap();
     // Writes answer with the ticket view (the ticket plus parent, children and progress).
-    let view = ticket_view(&board, &ticket, "done", None);
-    let commented = ticket_view(&board, &created.ticket, "done", None);
+    let view = ticket_view(&board, &ticket, &context());
+    let commented = ticket_view(&board, &created.ticket, &context());
 
     assert_eq!(
         serde_json::to_value(functions::written(view.clone(), false)).unwrap(),
