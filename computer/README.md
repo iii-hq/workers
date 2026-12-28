@@ -440,11 +440,12 @@ worker's settings, where you can also pick Control, Option or Command.
 - **No agent can take one, or get one here.** Every `computer::snapshots::*`
   function and the event `computer::on-snapshot` refuse conversations. The
   functions also refuse calls through an observer, and by workers that call for
-  others, such as `code-runner`, `mcp-server` and `queue`. As everywhere in this
-  worker, another program that connects to iii by itself counts as a person: iii
-  tells no app from a script. In the draft it stays yours until you send it, as
-  [any draft](../session-manager/README.md) does; from then on agents read it
-  like any other attachment.
+  others, such as `code-runner`, `mcp-server` and `queue`, and one that iii
+  gives no name for. As everywhere in this worker, another program that connects
+  to iii by itself counts as a person: iii tells no app from a script. In the
+  draft it stays yours until you send it, as [any
+  draft](../session-manager/README.md) does; from then on agents read it like
+  any other attachment.
 
 Pages use `waiting`, `claim { id, used_ms_ago }`, `read { id, offset }` and
 `done { id }`. SnapShots need the worker on the Mac itself, and the web console:

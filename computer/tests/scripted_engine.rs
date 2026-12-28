@@ -543,39 +543,51 @@ async fn a_snapshot_is_for_a_page_and_not_for_who_calls_in_an_agents_name() {
         text: Some("Bread".to_string()),
     });
     let mut calls = 0;
-    let mut call = |worker: &str, function: &str| {
+    let mut call = |caller: Value, observer: Option<&str>, function: &str| {
         calls += 1;
         let invocation_id = format!("00000000-0000-4000-8000-{calls:012}");
-        wire.send(json!({
+        let mut frame = json!({
             "type": "invokefunction",
             "invocation_id": invocation_id,
             "function_id": function,
             "data": { "id": id },
-            "caller": { "worker_id": "w1", "worker_name": worker },
-        }))
-        .unwrap();
+            "caller": caller,
+        });
+        if let Some(observer) = observer {
+            frame["activation"] = json!({ "observer_id": observer, "activation_id": "a1" });
+        }
+        wire.send(frame).unwrap();
         invocation_id
     };
+    let named = |worker: &str| json!({ "worker_id": "w1", "worker_name": worker });
     let all = [
         functions::SNAPSHOTS_WAITING_ID,
         functions::SNAPSHOTS_CLAIM_ID,
         functions::SNAPSHOTS_READ_ID,
         functions::SNAPSHOTS_DONE_ID,
     ];
-    for worker in ["code-runner", "mcp-server", "sandbox-code-runner:run"] {
+    for (caller, observer, why) in [
+        (named("code-runner"), None, "person's own"),
+        (named("mcp-server"), None, "person's own"),
+        (named("sandbox-code-runner:run"), None, "person's own"),
+        // A page's name, for whoever made the observer.
+        (named("browser:4f2c"), Some("o1"), "person's own"),
+        (json!({ "worker_id": "w1" }), None, "ask again"),
+        (named(""), None, "ask again"),
+    ] {
         for function in all {
-            let call = call(worker, function);
+            let call = call(caller.clone(), observer, function);
             let answer = next_matching(&mut captured, |v| v["invocation_id"] == call).await;
             let error = answer["error"]["message"].as_str().unwrap_or_default();
             assert!(
-                error.contains("person's own"),
-                "{worker} {function}: {answer}"
+                error.contains(why),
+                "{caller} {observer:?} {function}: {answer}"
             );
         }
     }
     // It was neither claimed nor forgotten: the person's page still gets it.
     for function in all {
-        let call = call("browser:4f2c", function);
+        let call = call(named("browser:4f2c"), None, function);
         let answer = next_matching(&mut captured, |v| v["invocation_id"] == call).await;
         assert!(answer["error"].is_null(), "{function}: {answer}");
         if function == functions::SNAPSHOTS_CLAIM_ID {

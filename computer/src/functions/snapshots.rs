@@ -44,14 +44,27 @@ fn is_relay(worker: &str) -> bool {
 }
 
 fn for_people() -> Result<(), Error> {
-    // Through an observer it is asked for whoever made that one.
-    let for_others = iii_sdk::current_invocation().is_some_and(|call| {
-        let worker = call.caller.and_then(|caller| caller.worker_name);
-        call.activation.is_some() || is_relay(worker.as_deref().unwrap_or_default())
-    });
-    if for_others || Conversation::calling().is_some() {
-        return Err(invalid(
+    let own = || {
+        Err(invalid(
             "a SnapShot is the person's own until they send it: take a computer::screenshot",
+        ))
+    };
+    if Conversation::calling().is_some() {
+        return own();
+    }
+    let Some(call) = iii_sdk::current_invocation() else {
+        return Ok(());
+    };
+    let worker = call.caller.and_then(|caller| caller.worker_name);
+    let worker = worker.unwrap_or_default();
+    // Through an observer it is asked for whoever made that one.
+    if call.activation.is_some() || is_relay(&worker) {
+        return own();
+    }
+    if worker.trim().is_empty() {
+        // A connection has no name in its first moments. A page asks again.
+        return Err(invalid(
+            "iii doesn't say who asks for a SnapShot; ask again in a moment",
         ));
     }
     Ok(())

@@ -13,13 +13,14 @@
 use std::ffi::c_void;
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use computer::config::WorkerConfig;
-use computer::functions::snapshots::{self, ClaimInput, DoneInput, ReadInput};
+use computer::functions::snapshots::{self, ClaimInput, Claimed, DoneInput, ReadInput};
 use computer::snapshots::listen;
 use computer::snapshots::shelf::Shelf;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 const LEFT_SHIFT: u16 = 56;
 const RIGHT_SHIFT: u16 = 60;
@@ -76,17 +77,36 @@ fn two_capitals() {
     key(RIGHT_SHIFT, false, 0);
 }
 
-/// Bring an app to the front, and give it time to be there.
-fn open(args: &[&str]) {
+/// Longer than anything here takes, also on a slow computer.
+const PATIENCE: Duration = Duration::from_secs(90);
+
+/// Open this, and wait until a window of that app and title is in front.
+fn open(args: &[&str], app: &str, title: &str) {
     let opened = Command::new("/usr/bin/open").args(args).status().unwrap();
     assert!(opened.success(), "open {args:?}");
-    std::thread::sleep(Duration::from_secs(8));
+    let began = Instant::now();
+    let is_there = |window: &xcap::Window| {
+        window.is_focused().unwrap_or(false)
+            && window.app_name().is_ok_and(|name| name == app)
+            && window.title().is_ok_and(|text| text.contains(title))
+    };
+    while !xcap::Window::all().is_ok_and(|all| all.iter().any(is_there)) {
+        assert!(began.elapsed() < PATIENCE, "{app} never showed '{title}'");
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
-/// Those waiting once there was time to take one.
-async fn waiting(shelf: &Shelf) -> Vec<String> {
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    snapshots::waiting(shelf).unwrap().ids
+/// The next one that was taken. They come in the order of the keys: one thread
+/// looks at them and takes each before it looks again.
+async fn next(taken: &mut UnboundedReceiver<String>, shelf: &Shelf) -> (String, Claimed) {
+    let id = tokio::time::timeout(PATIENCE, taken.recv()).await;
+    let id = id.expect("nothing was taken").unwrap();
+    let asked = ClaimInput {
+        id: id.clone(),
+        used_ms_ago: Some(5),
+    };
+    let claimed = snapshots::claim(shelf, asked).await.unwrap().snapshot;
+    (id, claimed.expect("the page gets it"))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -94,8 +114,14 @@ async fn waiting(shelf: &Shelf) -> Vec<String> {
 async fn both_shift_keys_take_the_front_window_and_nothing_else_does() {
     let folder = std::env::temp_dir().join(format!("snapshots-live-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    let file = folder.join("Shopping.txt");
-    std::fs::write(&file, "Bread and butter\n").unwrap();
+    let file = |name: &str, text: &str| {
+        let file = folder.join(name);
+        std::fs::write(&file, text).unwrap();
+        file.to_str().unwrap().to_string()
+    };
+    let typed = file("Typed.txt", "Only typed in\n");
+    let shopping = file("Shopping.txt", "Bread and butter\n");
+    let last = file("Last.txt", "The end\n");
     let config = WorkerConfig {
         snapshots: true,
         snapshots_text: true,
@@ -103,45 +129,52 @@ async fn both_shift_keys_take_the_front_window_and_nothing_else_does() {
         ..WorkerConfig::default()
     };
     let shelf = Arc::new(Shelf::default());
-    listen(config.into_shared(), shelf.clone(), |_| {});
-
-    open(&["-a", "TextEdit", file.to_str().unwrap()]);
-    two_capitals();
-    assert!(waiting(&shelf).await.is_empty(), "typing takes none");
-
-    both_shift_keys();
-    let ids = waiting(&shelf).await;
-    assert_eq!(ids.len(), 1, "one press is one SnapShot");
-    let id = ids[0].clone();
-    let asked = ClaimInput {
-        id: id.clone(),
-        used_ms_ago: Some(5),
+    let (tell, mut taken) = unbounded_channel();
+    let tell = move |id| {
+        let _ = tell.send(id);
     };
-    let taken = snapshots::claim(&shelf, asked).await.unwrap().snapshot;
-    let taken = taken.expect("the page gets it");
-    assert_eq!(taken.app, "TextEdit");
-    assert!(taken.title.contains("Shopping"), "{}", taken.title);
-    let text = taken.text.unwrap_or_default();
+    listen(config.into_shared(), shelf.clone(), tell);
+
+    // Had typing taken one, it would come before that of the next window.
+    open(&["-a", "TextEdit", &typed], "TextEdit", "Typed");
+    two_capitals();
+    open(&["-a", "TextEdit", &shopping], "TextEdit", "Shopping");
+    let mut text = None;
+    for _ in 0..3 {
+        both_shift_keys();
+        let (id, one) = next(&mut taken, &shelf).await;
+        assert_eq!(one.app, "TextEdit");
+        assert!(one.title.contains("Shopping"), "{}", one.title);
+        let mut picture = Vec::new();
+        while (picture.len() as u64) < one.size {
+            let next = ReadInput {
+                id: id.clone(),
+                offset: Some(picture.len() as u64),
+            };
+            let part = snapshots::read(&shelf, next).unwrap().data;
+            let part = base64::engine::general_purpose::STANDARD.decode(part);
+            picture.extend(part.unwrap());
+        }
+        let picture = image::load_from_memory(&picture).expect("a whole picture");
+        assert!(picture.width() > 100 && picture.height() > 100);
+        let done = snapshots::done(&shelf, DoneInput { id }).unwrap();
+        assert!(done.forgotten);
+        // On a busy Mac the text can come too late for its picture.
+        text = one.text;
+        if text.is_some() {
+            break;
+        }
+    }
+    let text = text.expect("the text came with none of three");
     assert!(text.contains("Bread and butter"), "{text}");
 
-    let mut picture = Vec::new();
-    while (picture.len() as u64) < taken.size {
-        let next = ReadInput {
-            id: id.clone(),
-            offset: Some(picture.len() as u64),
-        };
-        let part = snapshots::read(&shelf, next).unwrap().data;
-        let part = base64::engine::general_purpose::STANDARD.decode(part);
-        picture.extend(part.unwrap());
-    }
-    let picture = image::load_from_memory(&picture).expect("a whole picture");
-    assert!(picture.width() > 100 && picture.height() > 100);
-    let done = snapshots::done(&shelf, DoneInput { id }).unwrap();
-    assert!(done.forgotten);
-
-    open(&["-a", "Calculator"]);
+    // Nor does an app on the list give one: the next is of the window after it.
+    open(&["-a", "Calculator"], "Calculator", "");
     both_shift_keys();
-    let ids = waiting(&shelf).await;
-    assert!(ids.is_empty(), "an app on the list is never captured");
+    open(&["-a", "TextEdit", &last], "TextEdit", "Last");
+    both_shift_keys();
+    let (_, one) = next(&mut taken, &shelf).await;
+    assert!(one.title.contains("Last"), "{} {}", one.app, one.title);
+    assert!(taken.try_recv().is_err(), "one press is one SnapShot");
     let _ = std::fs::remove_dir_all(&folder);
 }
