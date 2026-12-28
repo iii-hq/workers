@@ -25,7 +25,7 @@ conversations. A session is an append-only log of typed message entries
 (user / assistant / function_result / custom) linked by a parent chain that
 supports branching and copy-on-fork, plus a small metadata record (title,
 description, coarse status, app-defined metadata, parked composer draft).
-Thirty-seven `session::*`
+Thirty-nine `session::*`
 functions mutate and read it; six private event functions
 (`session::on-created`, `session::on-message-added`, ...) announce every
 mutation: each mutation calls the function for what changed, and every

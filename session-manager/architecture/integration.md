@@ -356,8 +356,10 @@ events keep appending at the tail.
 // the import and removes what it wrote; after that, or after a restart,
 // session/import_not_started asks for part 0. An attachment id another file on
 // the engine has => session/invalid_request; a file above both
-// max_upload_bytes and max_attachment_bytes => session/attachment_too_large; as many uploads open as there may be =>
-// session/too_many_uploads. A file over 8 MiB is staged like an upload.
+// max_upload_bytes and max_attachment_bytes => session/attachment_too_large. A
+// file over 8 MiB is staged like an upload; with as many uploads open as there
+// may be it is held in memory, and one above max_attachment_bytes =>
+// session/too_many_uploads.
 // last: true refuses a chat whose end record has not come.
 { import_id, part, lines, last?, title?, harness?, metadata?, cancel? }
   -> { session_id, next_part?, meta? }
