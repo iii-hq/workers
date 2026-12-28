@@ -453,7 +453,7 @@ async fn a_large_file_arrives_or_leaves_nothing() {
     here.say_with_file(&id, &second).await;
     let records = here.export(&id).await.concat();
 
-    let meta = there.import("whole", &[records.clone()]).await;
+    let meta = there.import("whole", std::slice::from_ref(&records)).await;
     let mut files = there
         .service
         .store
