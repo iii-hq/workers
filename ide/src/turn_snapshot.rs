@@ -240,13 +240,17 @@ impl SnapshotRepo {
     /// directories (~120 → ~80 ms per snapshot of a 12k-file checkout).
     async fn apply_rules(&self, rules: &str) -> std::io::Result<()> {
         let path = self.git_dir.join("info/exclude");
-        if tokio::fs::read_to_string(&path).await.ok().as_deref() == Some(rules) {
+        let attributes = self.git_dir.join("info/attributes");
+        let holds = async |file: &Path, text: &str| {
+            let there = tokio::fs::read_to_string(file).await;
+            there.is_ok_and(|there| there == text)
+        };
+        let are_ours = holds(&attributes, ATTRIBUTES).await;
+        if are_ours && holds(&path, rules).await {
             return Ok(());
         }
         tokio::fs::create_dir_all(self.git_dir.join("info")).await?;
-        let attributes = self.git_dir.join("info/attributes");
         tokio::fs::write(&attributes, ATTRIBUTES).await?;
-        // The rules last: once they are there, neither is written again.
         tokio::fs::write(&path, rules).await?;
         let dir = self.git_dir.to_string_lossy().into_owned();
         for (key, value) in [
@@ -259,8 +263,10 @@ impl SnapshotRepo {
         if let Ok(mut entries) = tokio::fs::read_dir(&self.git_dir).await {
             while let Ok(Some(entry)) = entries.next_entry().await {
                 let name = entry.file_name().to_string_lossy().into_owned();
+                // What an index holds was made by the attributes of then, and git
+                // takes a file that didn't change from there.
                 if name.starts_with("index-")
-                    && !name.ends_with(&current)
+                    && !(are_ours && name.ends_with(&current))
                     && !name.ends_with(".lock")
                 {
                     let _ = tokio::fs::remove_file(entry.path()).await;
@@ -1321,6 +1327,19 @@ mod tests {
             let written = std::fs::read_to_string(info.join("attributes")).unwrap();
             assert_eq!(written, ATTRIBUTES);
         }
+
+        // The attributes alone are gone: they come back, and no index made without them
+        // stays.
+        std::fs::write(root.join("notes.md"), "old\n").unwrap();
+        let taken = repo.take("s1", DEFAULT_SNAPSHOT_MAX_FILE_BYTES, 0).await;
+        taken.unwrap();
+        assert!(repo.index_path("s1").exists());
+        open().await.unwrap();
+        assert!(repo.index_path("s1").exists(), "nothing to do");
+        std::fs::remove_file(info.join("attributes")).unwrap();
+        open().await.unwrap();
+        assert!(info.join("attributes").exists());
+        assert!(!repo.index_path("s1").exists());
     }
 
     #[test]
