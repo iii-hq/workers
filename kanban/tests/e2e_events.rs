@@ -1370,3 +1370,112 @@ async fn who_works_follows_the_sessions() {
     owner.shutdown_async().await;
     consumer.shutdown_async().await;
 }
+
+/// A new number of agents over the engine and its configuration worker: the
+/// day the trial says is the day after the yes, a number changed by hand counts
+/// too, and a board that can't be written stops neither.
+#[tokio::test]
+async fn a_new_number_of_agents_keeps_the_day_its_trial_said() {
+    use iii_kanban::configuration;
+    let _slot = ENGINE_SLOT.lock().await;
+    let Some(owner) = connect("kanban-e2e-agents").await else {
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let ctx = boot_owner(&owner, folder.path());
+    configuration::register(&owner, None).await.unwrap();
+    booted(&owner).await;
+    let stored = |agents: u32| {
+        let mut config = ctx.config.read().unwrap().to_json();
+        config["data_path"] = json!(folder.path().join("data"));
+        config["dispatch"] = json!([{ "assignee": "nobody", "model": "test/model",
+            "projects": [{ "project": "Webhooks v2", "root": "/repo", "max_running": agents }] }]);
+        json!({ "id": configuration::config_id(), "value": config })
+    };
+    call(&owner, "configuration::set", stored(4)).await;
+    let _reload = configuration::observe_reload(&ctx);
+    _reload.run().await;
+
+    let project = json!({ "name": "Webhooks v2" });
+    call(&owner, "kanban::project::create", project).await;
+    let step =
+        json!({ "name": "Signed payloads", "project": "Webhooks v2", "target_at": "2099-12-31" });
+    call(&owner, "kanban::milestone::create", step).await;
+    for number in 0..12 {
+        let status = if number < 2 { "done" } else { "todo" };
+        let ticket = json!({ "title": format!("Ticket {number}"), "status": status,
+            "project": "Webhooks v2", "milestones": ["Signed payloads"] });
+        call(&owner, "kanban::ticket::create", ticket).await;
+    }
+    let row = async |agents: Option<u32>| {
+        let input = json!({ "project": "Webhooks v2", "agents": agents });
+        let answer = call(&owner, "kanban::overview::get", input).await;
+        answer["projects"][0].clone()
+    };
+    let limits = async |wanted: u32| {
+        for _ in 0..100 {
+            if row(None).await["agents"]["limit"] == wanted {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{wanted} agents were not in force within 5 s");
+    };
+    let agents = async |agents: u32| {
+        let input = json!({ "project": "Webhooks v2", "agents": agents });
+        call(&owner, "kanban::project::agents", input).await
+    };
+    let kept = async || {
+        let board = ctx.store.read().await.unwrap();
+        let project = board.projects.values().next().unwrap().clone();
+        let changes = project.agents_changes.iter();
+        changes
+            .map(|change| (change.from, change.to))
+            .collect::<Vec<_>>()
+    };
+
+    // Try, confirm, read.
+    let before = row(None).await;
+    let trial = row(Some(8)).await;
+    assert_ne!(trial["lands"], before["lands"]);
+    assert_eq!(agents(8).await["to"], 8);
+    let after = row(None).await;
+    assert_eq!(after["agents"]["limit"], 8);
+    assert_eq!(after["lands"], trial["lands"]);
+    assert_eq!(after["state"], trial["state"]);
+    assert_eq!(after["pace"], before["pace"]);
+    // The configuration's own event comes after it, and is no other change.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(agents(8).await["from"], 8);
+    assert_eq!(kept().await, [(4, 8)]);
+
+    // By hand.
+    let trial = row(Some(2)).await;
+    call(&owner, "configuration::set", stored(2)).await;
+    limits(2).await;
+    assert_eq!(row(None).await["lands"], trial["lands"]);
+    assert_eq!(kept().await, [(4, 8), (8, 2)]);
+
+    // The board can't be written, whoever runs this: it is of version 3 and a
+    // folder has the name its copy goes through. The number changes, and the
+    // day goes by the pace alone. The next change is right again.
+    let file = folder.path().join("data").join("board.json");
+    let older =
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .replacen("\"version\": 4", "\"version\": 3", 1);
+    std::fs::write(&file, &older).unwrap();
+    let in_the_way = file.with_file_name("board.v3.json.tmp");
+    std::fs::create_dir(&in_the_way).unwrap();
+    assert_eq!(agents(6).await["to"], 6);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), older);
+    let measured = row(None).await;
+    assert_eq!(measured["agents"]["limit"], 6);
+    assert_eq!(measured["lands"], before["lands"]);
+    std::fs::remove_dir(&in_the_way).unwrap();
+    let trial = row(Some(3)).await;
+    agents(3).await;
+    assert_eq!(row(None).await["lands"], trial["lands"]);
+    assert_eq!(kept().await, [(4, 8), (8, 2), (6, 3)]);
+    owner.shutdown_async().await;
+}
