@@ -59,6 +59,14 @@
           "null"
         ]
       },
+      "environment_id": {
+        "default": null,
+        "description": "The environment whose hand-off it is, for a screen that does not follow the page's selection. Default: the selected one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "handoff_id": {
         "default": null,
         "description": "The hand-off the page shows: another one is refused with `WRONG_CHAT`.",
@@ -116,6 +124,13 @@
     },
     "description": "`iii-cloud::agent::send` and `::answer` output.",
     "properties": {
+      "confirm": {
+        "description": "`bind`: the hand-off could act on production, and with a new chat it prepares only, until the same screen sends this back with `iii-cloud::handoff::reach`, within 60 seconds and once.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "intent": {
         "anyOf": [
           {
@@ -126,6 +141,13 @@
           }
         ],
         "description": "`send`: what the turn may do, as the worker decided it."
+      },
+      "note": {
+        "description": "`bind`: this chat can't act on production, so the hand-off prepares only. Why, in words.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "session_id": {
         "type": "string"

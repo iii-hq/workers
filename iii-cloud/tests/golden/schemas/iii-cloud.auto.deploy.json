@@ -1,13 +1,29 @@
 {
-  "description": "Deploy the automatic hand-off's newest ready check to its environment, only when the environment is not production (production is the person's, on the page) and `check {run: true}` said ready. Refuses with NOT_AUTOMATIC, PRODUCTION_IS_THE_PERSONS or NOT_READY. Answers like `iii-cloud::deploy`; follow it with `iii-cloud::watch`.",
+  "description": "Deploy your hand-off's newest ready check to its environment, after `check {run: true}` said ready. An environment that is not production takes it when the hand-off is automatic or the person let you go as far as `prepare`. Production takes it only when the brief's `reach` is `production`: it opens the pull request when there is none, waits for its checks and merges it with the person's gh (a branch with a merge queue is the person's: ASK_THE_PERSON); `why` (one plain sentence) and `expected_serving` (the deployment you saw serving) are required then. Refuses with NOT_AUTOMATIC, NOT_AUTHORIZED, PRODUCTION_IS_THE_PERSONS, NOT_READY, MOVED_ON, PR_CHECKS or ASK_THE_PERSON. Answers like `iii-cloud::deploy`; follow it with `iii-cloud::watch`.",
   "function_id": "iii-cloud::auto::deploy",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
     "description": "`iii-cloud::auto::deploy` input.",
     "properties": {
+      "expected_serving": {
+        "default": null,
+        "description": "The deployment you saw serving (its id, or `none`). Required in production.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "handoff_id": {
         "type": "string"
+      },
+      "why": {
+        "default": null,
+        "description": "Why, in one plain sentence. The person reads it. Required when the hand-off has a `reach`.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
@@ -19,6 +35,19 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "DeployBy": {
+        "description": "Who made a deployment, when it was an agent.",
+        "properties": {
+          "agent": {
+            "description": "The hand-off's id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "type": "object"
+      },
       "DeployCommit": {
         "properties": {
           "message": {
@@ -232,6 +261,17 @@
       "approved_by_worker": {
         "type": "boolean"
       },
+      "by": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/DeployBy"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "An agent made it, in this hand-off. Absent: a person did."
+      },
       "check_id": {
         "default": null,
         "description": "The check this worker deployed (`deploy {check_id}`); null for a deployment made elsewhere.",
@@ -348,6 +388,13 @@
       },
       "type": {
         "type": "string"
+      },
+      "unhidden": {
+        "description": "A `.env` of the project couldn't be read, so a value of it may be in a line of the log: which, in plain words. An agent gets no lines then.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

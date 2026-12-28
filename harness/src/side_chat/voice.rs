@@ -14,7 +14,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::send::{UnqueueRequest, unqueue};
 use crate::state::QueuedMessage;
-use crate::types::turn::{TurnOptions, TurnRecord, TurnStatus};
+use crate::types::turn::{FunctionPolicy, TurnOptions, TurnRecord, TurnStatus};
 use crate::window::Window;
 
 /// Turn metadata (`options.metadata`): the turn answers words said aloud,
@@ -23,14 +23,33 @@ pub const VOICE_KEY: &str = "side_chat_voice";
 pub const VOICE_NOTICE_KIND: &str = "side-chat-voice";
 pub const VOICE_CUT_NOTICE_KIND: &str = "side-chat-voice-cut";
 
-pub const VOICE_NOTICE: &str = "The person is talking with you by voice: their messages are \
-     written down from speech, so a name may be misheard, and words may be somebody else's in \
-     the room, or your own, heard from the speaker. Before anything that is hard to undo \
-     (deleting, overwriting, publishing, paying, writing to somebody), say in one sentence what \
-     you are about to do and ask whether that is right, even when it seems clear. Your replies \
-     are read aloud to them. Answer briefly, in at most three short sentences of plain prose: no lists, tables, \
-     headings or code blocks. Name the file and line you mean in brackets, like \
-     (src/sync.ts:42): the screen shows it and the voice skips it.";
+/// The notice, with `$asking`: what comes before something hard to undo.
+macro_rules! voice_notice {
+    ($asking:literal) => {
+        concat!(
+            "The person is talking with you by voice: their messages are written down from speech, \
+             so a name may be misheard, and words may be somebody else's in the room, or your own, \
+             heard from the speaker. ",
+            $asking,
+            " Your replies are read aloud to them. Answer briefly, in at most three short sentences \
+             of plain prose: no lists, tables, headings or code blocks. Name the file and line you \
+             mean in brackets, like (src/sync.ts:42): the screen shows it and the voice skips it."
+        )
+    };
+}
+
+pub const VOICE_NOTICE: &str = voice_notice!(
+    "Before anything that is hard to undo (deleting, overwriting, publishing, paying, writing to \
+     somebody), say in one sentence what you are about to do and ask whether that is right, even \
+     when it seems clear."
+);
+/// In a conversation with limits (chat-harnesses H48), whose cards do the
+/// asking: a "yes" said aloud answers none.
+pub const VOICE_NOTICE_LIMITS: &str = voice_notice!(
+    "Don't ask aloud whether you may do something: call it, and what needs their yes waits for \
+     their tap on a card, which nothing said aloud answers. Ask only when you aren't sure what \
+     they said."
+);
 /// Told once when the next message was typed.
 pub const TYPED_NOTICE: &str = "The person is typing again: your replies are read on the \
      screen, so answer as you usually would.";
@@ -49,9 +68,27 @@ pub struct SpokenMessage {
     /// refused (`waits_for_person`) when something already does, and leaves the
     /// queue (`harness::on-message-returned`) when something begins to before
     /// the agent read it. For words said aloud: a "yes" must not reach the
-    /// agent after the person tapped No.
+    /// agent after the person tapped No. In any conversation; what else is
+    /// here counts in side chats alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub returnable: bool,
+    /// The person may still be speaking: until `harness::side-chat::settle`
+    /// names this message, its turn only reads, asks the person nothing, and
+    /// `harness::side-chat::take-back` can take it back. Needs an
+    /// `idempotency_key`; a side chat of another harness's conversation only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settles: bool,
+}
+
+impl SpokenMessage {
+    /// What of it counts in a conversation that is no side chat: nothing,
+    /// unless it can be given back.
+    pub fn outside_side_chats(&self) -> Option<Self> {
+        self.returnable.then(|| Self {
+            returnable: true,
+            ..Self::default()
+        })
+    }
 }
 
 /// Mark a turn's options as answering words said aloud. `entry_id` is the
@@ -63,6 +100,9 @@ pub fn mark(options: &mut TurnOptions, voice: &SpokenMessage, entry_id: Option<&
     }
     if let Some(heard) = &voice.heard {
         mark["heard"] = json!(tail(heard));
+    }
+    if voice.settles {
+        mark["settles"] = json!(true);
     }
     set(options, mark);
 }
@@ -168,9 +208,17 @@ fn marked(options: &TurnOptions) -> Option<&Value> {
 pub fn notice(record: &TurnRecord, entries: &[LoadedEntry], window: &Window) -> Option<String> {
     let told = crate::window::latest_notice_text(entries, window, VOICE_NOTICE_KIND);
     let text = match marked(&record.options) {
-        Some(_) => VOICE_NOTICE,
+        Some(_) => {
+            let policy = record.options.functions.as_ref();
+            match policy.is_some_and(FunctionPolicy::asks) {
+                true => VOICE_NOTICE_LIMITS,
+                false => VOICE_NOTICE,
+            }
+        }
         // Nobody spoke here, or a compaction took the notice with it.
-        None if told != Some(VOICE_NOTICE) || !typed(record) => return None,
+        None if !matches!(told, Some(VOICE_NOTICE | VOICE_NOTICE_LIMITS)) || !typed(record) => {
+            return None;
+        }
         None => TYPED_NOTICE,
     };
     (told != Some(text)).then(|| text.to_string())
@@ -302,6 +350,37 @@ mod tests {
         let log = &log[..2];
         assert!(notice(&spoken, log, &window(&log[..1])).is_some());
         assert_eq!(notice(&typed, log, &window(&log[..1])), None);
+    }
+
+    // Prevents: "shall I pay it?" said aloud, answered aloud, and then a card.
+    #[test]
+    fn where_cards_ask_the_voice_is_told_to_leave_it_to_them() {
+        let policy = |lists: Value| serde_json::from_value(lists).unwrap();
+        let mut spoken = turn(Some(json!({})));
+        let log = vec![entry("e_1", None)];
+        let notice = |record: &TurnRecord, log: &[LoadedEntry]| notice(record, log, &window(log));
+        spoken.options.functions = Some(policy(json!({ "allow": [], "ask": ["*"] })));
+        let told = notice(&spoken, &log).unwrap();
+        assert!(told.contains("tap on a card") && !told.contains("ask whether that is right"));
+        assert!(told.contains("read aloud") && told.contains("somebody else's"));
+
+        let after = |text| {
+            vec![
+                entry("e_1", None),
+                entry("n_1", Some((VOICE_NOTICE_KIND, text))),
+            ]
+        };
+        assert_eq!(notice(&spoken, &after(&told)), None);
+        assert_eq!(
+            notice(&turn(None), &after(&told)).as_deref(),
+            Some(TYPED_NOTICE)
+        );
+        // The limits came later: it is told the other way from then on.
+        assert_eq!(notice(&spoken, &after(VOICE_NOTICE)), Some(told));
+        // One that asks nothing has no cards.
+        spoken.options.functions = Some(policy(json!({ "allow": ["*"] })));
+        let told = notice(&spoken, &log).unwrap();
+        assert_eq!(told, VOICE_NOTICE);
     }
 
     #[test]

@@ -220,8 +220,26 @@ that runs in another harness with its own permissions:
 `acp-client::*` and `ade::conversations::*` (an import that continues a
 session, and an attach, call the agent's `adopt`); and a `harness::send` to a
 conversation another harness runs (the request's `harness`, else the session's
-stored one). What only the person does in iii cloud is refused too:
-`iii-cloud::{promote,clone,folders,secret::generate}`. A write to the `acp-client` configuration entry
+stored one). A guest gives no yes in the person's place either: refused are
+`harness::limits::*` (what a conversation asks them about, and what they always
+allow in it), `approval::let-through`, `voice::talk::*` (a call that is charged
+by the minute), `home::chat::*` (who runs Home's chat, and what it may do) and
+the rest of home that is not an agent's: `home::state::*` and
+`home::{import,here,on-engine-change,on-session-deleted}`. Nor does it end a
+milestone or say how many agents of a project work at once:
+`kanban::milestone::{complete,reopen,delete}` and `kanban::project::agents` are
+refused, as is `kanban::working::*`, by which kanban hears who works. What only the person
+does in iii cloud is refused too:
+`iii-cloud::{deploy,promote,clone,folders,disconnect,ui-content}`,
+`iii-cloud::api::write`, `iii-cloud::handoff` and
+`iii-cloud::handoff::{reach,bind,stop}`,
+`iii-cloud::agent::{feed,send,answer}`,
+`iii-cloud::secret::{provide,generate}`, `iii-cloud::values::{save,skip}`,
+`iii-cloud::project::{create,create_environment,forget}`,
+`iii-cloud::{problem::skip,config::import,override::choose,check::cancel}`,
+`iii-cloud::{logs,stream}::{follow,unfollow}` and
+`iii-cloud::{alerts::dismiss,state::reset::dismiss}`. A write to the
+`acp-client` configuration entry
 (`configuration::set`, `::register` or `::ensure` with `id` `acp-client` or
 `<namespace>-acp-client`, or `configuration::migrate` with that entry as
 `from_id` or `to_id`) is refused, because that entry chooses the commands

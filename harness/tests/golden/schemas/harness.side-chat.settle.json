@@ -1,0 +1,35 @@
+{
+  "function_id": "harness::side-chat::settle",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "key": {
+        "description": "The message, by the `idempotency_key` it was sent with.",
+        "type": "string"
+      },
+      "session_id": {
+        "description": "The side chat.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "key",
+      "session_id"
+    ],
+    "title": "SpokenEntryRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "settled": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "settled"
+    ],
+    "title": "SettleResponse",
+    "type": "object"
+  }
+}

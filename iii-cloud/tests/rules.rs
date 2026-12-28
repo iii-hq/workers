@@ -677,6 +677,20 @@ fn api_refuses_secret_values_and_temporary_credentials() {
         "/teams/t/environments/e/resources/r/temporary-credential",
         Some(&json!({}))
     ));
+    // Whoever reads the path undoes its escapes and its `.`.
+    for written in [
+        "%74emporary-credential",
+        "./temporary-credential/",
+        "Temporary-Credential",
+    ] {
+        let path = format!("/teams/t/environments/e/resources/r/{written}");
+        assert!(refuses_secret(Post, &path, None), "{path}");
+    }
+    assert!(refuses_secret(
+        Put,
+        "/teams/t/environments/e/%76ariables/NAME",
+        Some(&secret)
+    ));
     assert!(valid_path("/teams/t/projects"));
     for bad in [
         "teams",
@@ -686,6 +700,9 @@ fn api_refuses_secret_values_and_temporary_credentials() {
         "/a//b",
         "/a?x=1",
         "/a\\b",
+        // Read as an address, without its tabs and line breaks, each is `/a/../b`.
+        "/a/.\t./b",
+        "/a/.\n./b",
     ] {
         assert!(!valid_path(bad), "{bad}");
     }
@@ -753,6 +770,7 @@ fn a_worker_with_its_own_lock_needs_none_at_the_root() {
             workspace: dir,
             manifest: Some(&manifest),
             filled: &[],
+            unread: None,
             cloud_set: &[],
             settings: &settings,
             matrix: None,
@@ -800,6 +818,7 @@ fn the_checks_here_find_what_the_cloud_would_trip_on() {
         workspace: dir,
         manifest: Some(&manifest),
         filled: &[],
+        unread: None,
         cloud_set: &[],
         settings: &settings,
         matrix: Some(&matrix),
@@ -876,6 +895,7 @@ fn the_checks_here_find_what_the_cloud_would_trip_on() {
         workspace: dir,
         manifest: Some(&manifest),
         filled: &[],
+        unread: None,
         cloud_set: &[],
         settings: &settings,
         matrix: Some(&matrix),
@@ -1083,6 +1103,7 @@ fn problems_of_one_code_without_a_file_have_their_own_ids() {
         workspace: dir,
         manifest: Some(&manifest),
         filled: &[],
+        unread: None,
         cloud_set: &[],
         settings: &settings,
         matrix: None,
@@ -1256,6 +1277,7 @@ fn every_code_the_worker_can_emit_has_a_title_and_a_one_line_fix() {
         workspace: ws.path(),
         manifest: Some(&manifest),
         filled: &[],
+        unread: None,
         cloud_set: &[],
         settings: &settings,
         matrix: Some(&matrix),
@@ -1284,6 +1306,7 @@ fn local(dir: &Path, compose: &str, env: Option<&str>) -> Vec<Problem> {
         workspace: dir,
         manifest: Some(&manifest),
         filled: &[],
+        unread: None,
         cloud_set: &[],
         settings: &settings,
         matrix: None,
@@ -1439,6 +1462,7 @@ fn only_package_http_is_the_http_worker_and_a_path_one_named_http_is_a_problem()
         workspace: dir,
         manifest: Some(&manifest),
         filled: &[],
+        unread: None,
         cloud_set: &[],
         settings: &json!({}),
         matrix: None,
@@ -1843,6 +1867,7 @@ fn an_empty_default_the_cloud_has_a_value_for_needs_one_here() {
             workspace: dir,
             manifest: Some(&manifest),
             filled,
+            unread: None,
             cloud_set,
             settings: &json!({}),
             matrix: None,
@@ -2194,6 +2219,7 @@ fn a_name_iii_cloud_binds_for_a_managed_state_queue_or_storage_is_never_unset_he
             workspace: dir,
             manifest: Some(&manifest),
             filled: &[],
+            unread: None,
             cloud_set: &[],
             settings: &settings,
             matrix: None,
@@ -2260,6 +2286,7 @@ fn a_database_url_the_person_gave_iii_cloud_is_an_ordinary_value_not_a_block() {
         workspace: ws.path(),
         manifest: Some(&manifest),
         filled: &[],
+        unread: None,
         cloud_set: &cloud_set,
         settings: &settings,
         matrix: None,
