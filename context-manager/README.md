@@ -208,7 +208,8 @@ asks for less:
   messages, tools, thinking_level?, session_id? }`, exactly as it was sent. The
   summary is asked for in one more user message after it, so a provider with a
   prompt cache reads the history from there instead of billing it again. It has
-  to hold the messages being summarised. The functions stay in the request,
+  to hold the messages being summarised; one that lacks something said to the
+  model, or the result of a call, is not used. The functions stay in the request,
   since taking them out would miss the cache; a reply that calls one, is not
   the whole template, does not fit the window, is cut off or takes more than a
   third of the time budget is thrown away, and the head is summarised in a

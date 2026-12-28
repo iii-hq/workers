@@ -36,12 +36,16 @@ fn history() -> Vec<Value> {
 }
 
 fn chat_request() -> Value {
+    let mut messages = history();
+    // A field context-manager does not know stays as it is, and a request may
+    // have more around a message's words.
+    messages[0]["later_field"] = json!(7);
+    messages[2]["content"][0]["text"] = json!("<note>\nquestion 1\n</note>");
     json!({
         "system_prompt": "You are the agent.",
         "system_sections": [{ "text": "You are the agent.", "cache_boundary": true }],
         "cache_intent": { "surface_digest": "sha256:1" },
-        // A field context-manager does not know stays as it is.
-        "messages": [{ "role": "user", "content": [], "timestamp": 1, "later_field": 7 }],
+        "messages": messages,
         "tools": [{ "name": "agent_call", "parameters": { "z": 1, "a": 2 } }],
         "thinking_level": "high",
         "session_id": "s-1",
@@ -193,4 +197,15 @@ async fn a_chat_that_does_not_answer_leaves_time_for_the_other_way() {
     assert_eq!(response["status"], "ok");
     assert_eq!(response["summary"], SEPARATE);
     assert_eq!(summarizer.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn a_request_that_lacks_a_message_of_the_head_is_not_used() {
+    let mut cut = chat_request();
+    cut["messages"].as_array_mut().unwrap().remove(2);
+    let (response, summarizer) = run(Ok(WHOLE.into()), json!({ "chat_request": cut })).await;
+    assert_eq!(response["status"], "ok");
+    assert_eq!(response["summary"], SEPARATE);
+    assert_eq!(response["used_chat_request"], false);
+    assert!(summarizer.chats.lock().unwrap().is_empty(), "never asked");
 }
