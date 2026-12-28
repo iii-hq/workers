@@ -1821,6 +1821,7 @@ impl Worker {
                             s.typed.take_if(|typed| typed.id == paste);
                         }
                     });
+                    self.save_state();
                     entered.map_err(|e| e.to_string())
                 }
             }

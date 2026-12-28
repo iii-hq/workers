@@ -597,6 +597,13 @@ async fn a_message_stopped_before_its_enter_leaves_the_next_alone() {
     })
     .await;
     assert_eq!(rig.sent().len(), 2);
+    // Nor a worker that starts again.
+    rig.until("on the disk", |rig| {
+        let state = std::fs::read(rig.w.config.state_file()).unwrap();
+        let state: Value = serde_json::from_slice(&state).unwrap();
+        state["sessions"][0]["typed"].is_null()
+    })
+    .await;
 
     // Nor is the next one, when it is known already, forgotten with it.
     rig.start(&long).await;
