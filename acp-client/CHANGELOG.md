@@ -317,6 +317,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- **A turn the agent ends at your no isn't shown as stopped.** OpenCode 2 ends
+  its turn when a request is declined. The chat said "The agent stopped the turn
+  itself." as a warning; it now says that the request was declined, and the turn
+  counts as completed.
 - **fx 0.0.13 runs in the mode its chat shows, and Antigravity on the model its
   chat shows, from the first message.** Each is written once for every session
   the worker opens.

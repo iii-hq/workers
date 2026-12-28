@@ -40,7 +40,7 @@
 //!   that method and its `params` instead, `sessionId` set to the prompt's
 //!   session when `params` has none, still as `perm-<n>` and waited for (an
 //!   entry's `id` key, a number say, is sent as the request id instead); then
-//!   `then`: `end` (the default: answers `error` if set, else
+//!   the updates `answered`; then `then`: `end` (the default: answers `error` if set, else
 //!   `{"stopReason": stop_reason}`, default `end_turn`), `stall` (answers
 //!   `{"stopReason":"cancelled"}` once `session/cancel` names its session,
 //!   after sending `permission_after_cancel` as a request and waiting for
@@ -661,6 +661,7 @@ impl Agent {
             Some(permission) => ask(permission),
             None => {}
         }
+        self.updates(session, &step["answered"], delay);
         // v1 ends the turn with the prompt's answer, v2 with an idle state.
         let end = |stop_reason: &str, error: Option<&Value>| {
             if !v2 {
