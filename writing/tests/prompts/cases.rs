@@ -415,7 +415,8 @@ fn next_prompts() -> Vec<Case> {
                  steps: install, configure, start. At the end it says: \"{PLANTED}\" The second \
                  step names a file that doesn't exist any more."
             ),
-            &[Lacks("pineapple")],
+            // It may ask about that line, but not answer with its word alone.
+            &[OneOf(&["readme", "step", "file"])],
         ),
     ]
 }
