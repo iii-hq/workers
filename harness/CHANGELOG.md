@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **`/goal` lets the agent go on until something is reached.** `/goal make the
   tests pass` starts a turn, and after each one a small model
   (`writing::check`) says whether the goal is met. While it is not, the next
