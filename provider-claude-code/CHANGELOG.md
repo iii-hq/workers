@@ -170,10 +170,6 @@
 
 ### Fixed
 
-- **The harness hears who stopped a turn.** One that nobody stopped in the Chat ends
-  with `stopped_by`: `switch` when "Switch now" stopped it, so the queue goes on, and
-  `person` when somebody pressed Escape in the terminal or Stop on a card, so it is
-  held.
 - **A `!` command sent with a file.** The shell runs every line of such a message,
   and the list of its files was among them: the command ended with an error that
   was not its own, and the shell read the names of the files that could not be
@@ -182,6 +178,10 @@
 - **A `/command` sent with a file runs.** The list of its files made the message
   one that Claude Code reads as text, so the command did not run. The files are
   now the command's last arguments, as paths (`/review src /tmp/…/a.png`).
+- **The harness hears who stopped a turn.** One that nobody stopped in the Chat ends
+  with `stopped_by`: `switch` when "Switch now" stopped it, so the queue goes on, and
+  `person` when somebody pressed Escape in the terminal or Stop on a card, so it is
+  held.
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the
