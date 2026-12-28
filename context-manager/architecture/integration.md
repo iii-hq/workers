@@ -48,9 +48,9 @@ Integration is always some subset of four moves:
   inline `limits` to stay fully standalone (no `llm-router` needed); supply
   only `id`/`provider` to have the worker resolve limits via
   `router::models::budget`. Resolution order: inline → router → the limits the
-  router gave before (`remembered`) → conservative fallback (`8192`/`1024`); the
-  response's `model_resolved` tells you which ran. Check for `remembered` before
-  you offer a model: it may be gone from the catalog. Send the `provider` too: a
+  router gave before → conservative fallback (`8192`/`1024`); the response's
+  `model_resolved` tells you which ran. For the last two it is `"fallback"`: the
+  model may be gone from the catalog. `limits_remembered: true` tells them apart. Send the `provider` too: a
   plain id without it skips to the fallback when the router has no such model.
 - **Tokens are estimates.** v1 uses serialized non-image `chars/4` plus 4,096
   tokens per image for every model (`estimator: "heuristic"`). Treat
@@ -163,7 +163,8 @@ is soft, so emergency reduction and the overflow error hold to `usable` alone.
     status: "compacted" | "failed" | "busy" | "skipped";
     failure?: Failure;             // when failed
   };
-  model_resolved: "inline" | "router" | "remembered" | "fallback";
+  model_resolved: "inline" | "router" | "fallback";
+  limits_remembered?: true;        // a "fallback" with the limits the router gave before
   applied: {
     pruned: boolean; pruned_tokens: number;
     capped_parts: number; capped_tokens: number;
@@ -436,7 +437,7 @@ overflow` union, and persists `summary` + `tail_start_index` itself.
 |---|---|---|
 | `configuration` (required) | the worker's own runtime config: schema registration + the authoritative value, hot-reloaded on change | the worker **cannot boot** — `register`/`get` run at startup and a failure aborts it. Not a per-request dependency: once booted, `context::*` calls never touch it. |
 | local filesystem (`lease_dir`) | compaction leases only | a filesystem error makes `compact`/`assemble` treat the lease as busy → compaction is skipped (best effort); `count-tokens`/`prune` unaffected. |
-| `llm-router` (soft) | effective model-budget resolution (`router::models::budget`) + the summariser (`router::chat`) | Limits stay at the last known ones (`model_resolved: "remembered"`), else fall back to `8192`/`1024` (`model_resolved: "fallback"`) unless you pass inline `limits`; `compact` returns `overflow`; `assemble` can prune but not summarise. |
+| `llm-router` (soft) | effective model-budget resolution (`router::models::budget`) + the summariser (`router::chat`) | `model_resolved: "fallback"`: limits stay at the last known ones (`limits_remembered: true`), else fall back to `8192`/`1024` unless you pass inline `limits`; `compact` returns `overflow`; `assemble` can prune but not summarise. |
 
 The fully standalone *request* path — inline `limits` + `count-tokens`/`prune`,
 or `assemble` with compaction off — needs no `llm-router` and writes no lease

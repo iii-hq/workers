@@ -501,7 +501,7 @@ I/O is synchronous and never crosses an `.await` while the guard is held.
      `thinking_budgets`.
    - `Ok(None)` (unknown) or `Err` (router down/absent) → the budget the
      router last gave this worker for the model (`adapters/cache.rs`), as
-     `"remembered"`; none → fall through. An `Ok(None)` for a plain id sent
+     `"fallback"` with `limits_remembered: true`; none → fall through. An `Ok(None)` for a plain id sent
      without a provider always falls through: two providers may list the id by
      now, and the turn may run on the other one. Such a conversation can still be
      shortened to the guessed window while its provider restarts.
