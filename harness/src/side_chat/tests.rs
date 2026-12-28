@@ -2032,6 +2032,17 @@ fn the_lock_fills_what_a_send_leaves_out_only_where_the_last_turn_differs() {
 }
 
 #[test]
+fn a_side_chat_is_titled_with_the_names_of_its_files() {
+    let message: MessageInput = serde_json::from_value(json!({ "role": "user", "timestamp": 1, "content": [
+                { "type": "text", "text": "read @attachment(id=\"a_1\") first" },
+                { "type": "file", "attachment_id": "a_1", "name": "plan.md", "mime": "text/markdown", "size": 1 }
+            ] }))
+    .unwrap();
+    let title = message_text(&message).and_then(|text| derive_title(&text));
+    assert_eq!(title.as_deref(), Some("read plan.md first"));
+}
+
+#[test]
 fn a_first_message_names_the_side_chat_like_the_clients_do() {
     assert_eq!(
         derive_title("  Why 5\n attempts?  ").as_deref(),
