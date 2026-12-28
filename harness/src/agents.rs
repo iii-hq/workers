@@ -369,14 +369,18 @@ pub(crate) fn render_preloaded_skills(
     }
     if !switched_off.is_empty() {
         let ids: Vec<_> = switched_off.iter().map(|id| format!("`{id}`")).collect();
+        let (them, are) = match ids.len() {
+            1 => ("it", "it is"),
+            _ => ("them", "one is"),
+        };
         body.push_str("\n\nDeclared by the profile, but not loaded: ");
         body.push_str(&ids.join(", "));
         // The prompt stays as it is when the person switches one on.
-        body.push_str(
-            ". A person had switched that off when this conversation began, and only a person can \
-             switch it on. Go on without it. If the task needs it, call \
-             `directory::skills::get`, which says whether it is still off.",
-        );
+        body.push_str(&format!(
+            ". A person had switched {them} off when this conversation began, and only a person \
+             can switch {them} on. Go on without {them}. If the task needs {them}, call \
+             `directory::skills::get`, which says whether {are} still off.",
+        ));
     }
     body.push_str("\n</preloaded_skills>");
     body
@@ -1275,7 +1279,7 @@ mod tests {
         assert!(
             agent.prompt.contains(
                 "Declared by the profile, but not loaded: `kits/Review`. A person had switched \
-                 that off when this conversation began"
+                 it off when this conversation began"
             ),
             "{}",
             agent.prompt

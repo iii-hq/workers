@@ -155,7 +155,9 @@ export function ToolSwitchList({
               ) : null}
               <div className="flex flex-wrap items-center gap-2 text-xs text-ink-faint">
                 <p role="status">
-                  {unread && listed ? `${note} ${STALE}` : note}
+                  {unread && listed && shown.length > 0
+                    ? `${note} ${STALE}`
+                    : note}
                 </p>
                 {unread ? (
                   <Button

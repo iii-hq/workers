@@ -499,44 +499,71 @@ impl SwitchedOff {
 
 pub(crate) const SKILLS_OFF_NOTICE_KIND: &str = "skills-switched-off";
 
-/// What a turn's first step tells the agent about skills this conversation
-/// has loaded: which are off now, or that none is any more. Their text stays
-/// in the conversation, so the list without them is not enough. Told once
-/// while it stays true and in the window; a name it holds stays in it while it
-/// is off, also when a compaction took the skill's text away.
+/// What the agent is told about skills this conversation has loaded: which are
+/// off now, or that none is any more. Their text stays in the conversation, so
+/// the list without them is not enough. Told once while it stays true and in the
+/// window, and again when the text of one came after it (the person picked it
+/// for one message). A name it holds stays in it while it is off, also when a
+/// compaction took the skill's text away. Nothing is said of those the person
+/// picked for the message being answered.
 pub(crate) fn loaded_skills_notice(
     policy: &CompiledPolicy,
     system_prompt: Option<&str>,
     entries: &[LoadedEntry],
     window: &Window,
 ) -> Option<String> {
-    let told = crate::window::latest_notice_text(entries, window, SKILLS_OFF_NOTICE_KIND);
-    let off: BTreeSet<String> = policy
-        .switched_off()
-        .map(|switched| {
-            let loaded = loaded_ids(system_prompt, entries, window);
-            let loaded = loaded.iter().filter_map(|id| switched.skill(id));
-            let named = told.into_iter().flat_map(names_told);
-            let named = named.filter_map(|name| find(&switched.off.skills, name));
-            loaded
-                .chain(named)
-                .map(|off| format!("`{}` ({})", off.name, off.level()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let (told_at, told) =
+        crate::window::latest_notice(entries, window, SKILLS_OFF_NOTICE_KIND).unzip();
+    let told_of: BTreeSet<&str> = told.into_iter().flat_map(names_told).collect();
+    let Loaded { ids, picked } = loaded_ids(system_prompt, entries, window);
+    let mut off = BTreeMap::new();
+    let mut is_news = false;
+    let mut in_use = false;
+    if let Some(switched) = policy.switched_off() {
+        let picked: BTreeSet<&str> = picked
+            .iter()
+            .filter_map(|id| Some(&*switched.skill(id)?.name))
+            .collect();
+        in_use = !picked.is_empty();
+        let mut add = |skill: &OffName, is_new: bool| {
+            if !picked.contains(&*skill.name) {
+                is_news |= is_new;
+                off.insert(skill.name.clone(), skill.level());
+            }
+        };
+        for (id, at) in &ids {
+            if let Some(skill) = switched.skill(id) {
+                let came_after = told_at.is_some_and(|told| *at > told);
+                add(skill, came_after || !told_of.contains(&*skill.name));
+            }
+        }
+        for name in &told_of {
+            if let Some(skill) = find(&switched.off.skills, name) {
+                add(skill, false);
+            }
+        }
+    }
+    // Who picked one is not told that others are still off, or that none is.
+    if in_use && !is_news {
+        return None;
+    }
     let text = if off.is_empty() {
         told?;
         "None of the skills loaded in this conversation is switched off any more: you may follow \
          them again."
             .to_string()
     } else {
+        let off: Vec<_> = off
+            .iter()
+            .map(|(name, level)| format!("`{name}` ({level})"))
+            .collect();
         format!(
             "Of the skills loaded in this conversation, these are switched off now: {}. Do not \
              follow them any more.",
-            off.into_iter().collect::<Vec<_>>().join(", ")
+            off.join(", ")
         )
     };
-    (told != Some(&*text)).then_some(text)
+    (is_news || told != Some(&*text)).then_some(text)
 }
 
 /// The names in a notice of [`loaded_skills_notice`].
@@ -544,15 +571,17 @@ fn names_told(notice: &str) -> impl Iterator<Item = &str> {
     notice.split('`').skip(1).step_by(2)
 }
 
-/// The skills whose text is in the conversation: loaded by the agent, sent
-/// along by the person, or preloaded by the profile. What came with the
-/// person's last words is left out, also in a turn a notification starts after
-/// them: they picked it by hand for that.
-fn loaded_ids(
-    system_prompt: Option<&str>,
-    entries: &[LoadedEntry],
-    window: &Window,
-) -> BTreeSet<String> {
+/// The skills whose text is in the conversation.
+struct Loaded {
+    /// By id, with where in the window it stands last: loaded by the agent, sent
+    /// along by the person, or preloaded by the profile.
+    ids: BTreeMap<String, usize>,
+    /// What came with the person's last words, also in a turn a notification
+    /// starts after them: they picked it by hand for that.
+    picked: BTreeSet<String>,
+}
+
+fn loaded_ids(system_prompt: Option<&str>, entries: &[LoadedEntry], window: &Window) -> Loaded {
     let by_machine: BTreeSet<&str> = entries
         .iter()
         .filter(|entry| {
@@ -570,30 +599,35 @@ fn loaded_ids(
             let before = messages[..last].iter().rposition(|row| !is_user(row));
             before.map_or(0, |before| before + 1)..last + 1
         });
-    let mut ids = blocks_in(system_prompt.unwrap_or_default());
+    let mut picked = BTreeSet::new();
+    let mut ids = BTreeMap::new();
+    ids.extend(blocks_in(system_prompt.unwrap_or_default()).map(|id| (id, 0)));
     for (at, (_, message)) in messages.iter().enumerate() {
         match message {
-            AgentMessage::User(user) if !last_words.contains(&at) => {
-                ids.extend(blocks_in(&ContentBlock::join_text(&user.content)));
+            AgentMessage::User(user) => {
+                let text = ContentBlock::join_text(&user.content);
+                match last_words.contains(&at) {
+                    true => picked.extend(blocks_in(&text)),
+                    false => ids.extend(blocks_in(&text).map(|id| (id, at))),
+                }
             }
             AgentMessage::FunctionResult(result)
                 if result.function_id == SKILLS_GET_ID && !result.is_error =>
             {
                 let id = result.details.get("id").and_then(Value::as_str);
-                ids.extend(id.map(str::to_string));
+                ids.extend(id.map(|id| (id.to_string(), at)));
             }
             _ => {}
         }
     }
-    ids
+    Loaded { ids, picked }
 }
 
 /// The ids of the `<skill id="…">` blocks in `text`.
-fn blocks_in(text: &str) -> BTreeSet<String> {
+fn blocks_in(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split("<skill id=\"")
         .skip(1)
         .filter_map(|rest| Some(rest.split_once('"')?.0.to_string()))
-        .collect()
 }
 
 #[cfg(test)]
