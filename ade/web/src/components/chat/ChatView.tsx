@@ -519,6 +519,8 @@ const removals = new Map<string, Promise<unknown>>()
 const STOP_READS_QUEUE_MS = 2_000
 /** How long it waits for the draft to be saved. */
 const STOP_SAVES_DRAFT_MS = 2_000
+/** So long what is written during a Stop waits for the harness's answer to it. */
+const STOP_ANSWERS_MS = 30_000
 /** A save that failed is made again after this long, so many times. */
 const SAVE_AGAIN_MS = 500
 const SAVE_TRIES = 30
@@ -1534,7 +1536,10 @@ export function ChatView({
   // settles, and it is not shown as sent. A draft whose `queueMessage` has
   // not answered yet waits too: a rejected enqueue removes it, an accepted
   // one flushes here once the answer lands. So does one being removed, and
-  // one the harness holds stays (`useHeldQueue`).
+  // one the harness holds stays (`useHeldQueue`). One that was held and is gone may
+  // have been taken out on another device: it leaves without a row, and the
+  // transcript brings it if it did go out.
+  const wasHeld = heldQueue.wasHeld
   useEffect(() => {
     if (!heldQueue.settled) return
     const leaving = queuedDrafts.filter(
@@ -1547,7 +1552,9 @@ export function ChatView({
     if (leaving.length === 0) return
     const flushed = new Set(leaving.map((d) => d.id))
     setQueuedDrafts((drafts) => drafts.filter((d) => !flushed.has(d.id)))
-    for (const draft of leaving) onAppendMessage(conversation.id, draft)
+    for (const draft of leaving) {
+      if (!wasHeld(draft.id)) onAppendMessage(conversation.id, draft)
+    }
   }, [
     heldQueue.settled,
     serverQueued,
@@ -1555,6 +1562,7 @@ export function ChatView({
     heldQueued,
     pendingQueueIds,
     removingQueued,
+    wasHeld,
     conversation.id,
     onAppendMessage,
   ])
@@ -1886,9 +1894,14 @@ export function ChatView({
           attachments: d.attachments,
           canHold: true,
         })),
+      // Of one from elsewhere there are the words alone: with files it stays.
       ...serverQueued
         .filter(
-          (row) => !row.held && isPersonQueuedRow(row) && !seen.has(row.id),
+          (row) =>
+            !row.held &&
+            row.plain !== false &&
+            isPersonQueuedRow(row) &&
+            !seen.has(row.id),
         )
         .map(({ id, text, canHold }) => ({ id, text, canHold })),
     ]
@@ -3968,24 +3981,26 @@ export function ChatView({
       setStopping(false)
       setStopRequested(false)
     }
+    const notHeld = () =>
+      onAppendMessage(
+        conversation.id,
+        makeSystemNotice(QUEUE_NOT_HELD, 'warn'),
+      )
+    // A message sent before the harness has the stop would be stopped with the rest.
     const stopServer = async () => {
-      // A reload before the harness has it would let the reply run on.
-      if (stopAndHold) {
-        beginStop(conversation.id)
-        const stopped = stopAndHold(
-          sessionId,
-          openSends(conversation.id),
-        ).catch(notStopped)
+      const stopped = stopAndHold
+        ? stopAndHold(sessionId, openSends(conversation.id)).catch(notStopped)
+        : backend.abortRun?.(sessionId).catch(notStopped)
+      if (stopped) {
+        // A reload before the harness has it would let the reply run on.
         holdReload(stopped)
-        if ((await stopped) === false) {
-          onAppendMessage(
-            conversation.id,
-            makeSystemNotice(QUEUE_NOT_HELD, 'warn'),
-          )
-        }
-      } else {
-        const stopped = backend.abortRun?.(sessionId).catch(notStopped)
-        if (stopped) holdReload(stopped)
+        void stopped.then((held) => {
+          if (held === false) notHeld()
+        })
+        await Promise.race([
+          stopped,
+          new Promise((resolve) => setTimeout(resolve, STOP_ANSWERS_MS)),
+        ])
       }
       endStop(conversation.id)
     }
@@ -4005,11 +4020,26 @@ export function ChatView({
     const removing = inStrip.flatMap((row) => removals.get(row.id) ?? [])
     const listQueued =
       stopAndHold || queueKnownRef.current ? undefined : backend.listQueued
+    const own = new Set([
+      ...queuedDraftsRef.current.map((d) => d.id),
+      ...messagesRef.current.map((m) => m.id),
+    ])
+    const stays = serverQueuedRef.current.some(
+      (row) =>
+        !row.held &&
+        row.plain === false &&
+        !(stopAndHold && row.canHold) &&
+        isPersonQueuedRow(row) &&
+        !own.has(row.id),
+    )
+    // Else the reading below finds it.
+    if (stays && !listQueued) notHeld()
     if (
       !removeQueued ||
       !conversationsCtx ||
       (inStrip.length === 0 && !listQueued)
     ) {
+      beginStop(conversation.id)
       void stopServer()
       return
     }
@@ -4060,15 +4090,17 @@ export function ChatView({
         )
       }
       const seen = new Set([...known, ...messagesRef.current.map((m) => m.id)])
-      return takeBack(
-        (rows ?? []).filter(
-          (row) =>
-            !row.held &&
-            isPersonQueuedRow(row) &&
-            !seen.has(row.id) &&
-            !removals.has(row.id),
-        ),
+      const theirs = (rows ?? []).filter(
+        (row) =>
+          !row.held &&
+          isPersonQueuedRow(row) &&
+          !seen.has(row.id) &&
+          !removals.has(row.id),
       )
+      // The preview has the words alone: one with files would lose them here.
+      const whole = theirs.filter((row) => row.plain !== false)
+      if (whole.length < theirs.length) notHeld()
+      return takeBack(whole)
     }
     // Out of the strip now: the indicator just went idle, and the end-of-turn
     // flush would show them in the chat as sent.
@@ -5651,7 +5683,10 @@ export function ChatView({
                       : heldQueue.resume
                   }
                   resuming={
-                    heldQueue.resuming || resume.resuming || !!browsedQueuedId
+                    heldQueue.resuming ||
+                    resume.resuming ||
+                    !!browsedQueuedId ||
+                    stopGoingOut
                   }
                   canEdit={(id) =>
                     !!backend.removeQueued &&

@@ -72,6 +72,8 @@
   moved, edited and removed, and an edit to `/clear` makes a queued message the
   command. A Stop holds it with all behind it, and so does a refusal, which the
   chat explains. Before, `/clear` was refused then.
+- **Taking a message out of the queue rings `harness::on-message-queued`**, as editing
+  or moving one does, so that every view of a chat stops showing it.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
