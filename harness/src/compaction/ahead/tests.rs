@@ -33,6 +33,7 @@ fn summary(tail: Option<&str>, head_tokens: u64) -> Summary {
         tokens_after: None,
         previous: None,
         read_up_to: Some("u3".into()),
+        files: Default::default(),
     }
 }
 
