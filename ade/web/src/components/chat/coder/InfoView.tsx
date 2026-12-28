@@ -150,12 +150,12 @@ function ConfigSection({ title, rows }: { title: string; rows: ConfigRow[] }) {
               {rows.map((row) => (
                 <TableRow key={row.label}>
                   <TableCell>
-                    <span className="font-code text-ink-faint">
+                    <span className="font-code wrap-anywhere whitespace-normal text-ink-faint">
                       {row.label}
                     </span>
                   </TableCell>
                   <TableCell>
-                    <span className="font-code break-all whitespace-normal tabular-nums">
+                    <span className="font-code whitespace-normal tabular-nums">
                       {row.value}
                     </span>
                     {row.note ? (
