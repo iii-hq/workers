@@ -11,7 +11,11 @@ import {
 } from './versions'
 
 export interface Ask {
-  /** The person's own words, also when a written text stands there now. */
+  /**
+   * What stood in the box before anything was written, also when a written text
+   * stands there now. The person's own words, unless they are changing a text
+   * by somebody else.
+   */
   own: string
   /** The text to change, and how. Without it a new one is written. */
   revision?: { previous: string; change: 'shorter' | 'again' }

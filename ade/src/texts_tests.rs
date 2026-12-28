@@ -56,6 +56,7 @@ fn every_kind_has_a_function_of_its_own_and_stays_internal() {
         // Whose words are whose holds for all of them.
         let rules = described["instructions"].as_str().unwrap();
         assert!(rules.starts_with("The material is one JSON object. Only its field `my_words`"));
+        assert!(rules.contains("`current_text`") && rules.contains("is not the person speaking"));
         assert!(rules.ends_with(kind.rules));
     }
 }
