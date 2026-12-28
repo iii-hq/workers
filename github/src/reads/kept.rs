@@ -171,7 +171,7 @@ fn late<T>(got: &Got<T>, problem: &Problem) -> Got<T> {
 }
 
 /// A failure that passes by itself, or nothing.
-fn passing(error: &Error) -> Option<Problem> {
+pub(crate) fn passing(error: &Error) -> Option<Problem> {
     let Error::Remote { code, message, .. } = error else {
         return None;
     };
