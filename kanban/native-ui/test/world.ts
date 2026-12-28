@@ -24,11 +24,13 @@ function answerFor(f: FakeKanban, change: (o: Payload) => void) {
       const was = new Map<string, Payload>(row.milestones.map((m: Payload) => [m.id, m]))
       row.milestones = f.stepsOf(row.id).map((m) => ({ tickets: [], ...was.get(m.id), ...m }))
     }
-    if (p.agents) {
-      // Each agent more is two days less.
-      const [row] = o.projects
-      const off = row.state.days - 2 * (p.agents - row.agents.limit)
-      row.agents.limit = p.agents
+    for (const row of o.projects) {
+      const now = f.rules[row.id]?.reduce((all, r) => all + r.max, 0) ?? row.agents.limit
+      const agents = p.agents ?? now
+      if (agents === row.agents.limit) continue
+      // Each agent more is two days less, tried or there: the pace was made by as many as the board began with.
+      const off = row.state.days - 2 * (agents - row.agents.limit)
+      row.agents.limit = agents
       row.lands.at = row.due + off * DAY
       row.state = { ...row.state, code: off > 0 ? 'late' : off < 0 ? 'early' : 'on_time', days: Math.abs(off) }
     }

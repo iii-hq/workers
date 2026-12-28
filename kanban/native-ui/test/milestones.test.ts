@@ -278,6 +278,23 @@ describe('the strip over the board', () => {
     expect(at()).toBe(2)
   })
 
+  it.each([
+    'wide',
+    'compact',
+  ] as const)('a finished one picked with the lanes by who, where nobody has any of it open: the board says so (%s)', async (windowClass) => {
+    const { host } = await open({ group: 'who' }, { env: { ...WIDE, windowClass } })
+    expect(host.findAll('no-lanes')).toHaveLength(0)
+    await press(host, 'ms-rp')
+    // Two wait in the project, and the ring beside it is all of it.
+    const said = host.findAll({ type: 'Text' }).map((n) => n.props?.text)
+    expect(said.includes('None of these waits for you')).toBe(windowClass === 'wide')
+    expect(said).not.toContain('Nothing waits for you')
+    expect(host.prop('no-lanes', 'title')).toBe('None like that is open')
+    await press(host, 'by-state')
+    expect(host.findAll('no-lanes')).toHaveLength(0)
+    expect(keysOf(host, 'done')).toHaveLength(14)
+  })
+
   it('another project does not keep the milestone of the one before', async () => {
     const { host, answers } = await open()
     await press(host, 'ms-ga')

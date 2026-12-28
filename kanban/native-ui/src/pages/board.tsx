@@ -33,7 +33,7 @@ import {
 } from '@iii-dev/native-ui'
 import { actOn, answerCard, approve, newTicket, openTicket, sendBack, tell, ticketMenu } from '../actions'
 import { dropIndex, partial } from '../board'
-import { FOR_YOU, lane, setLane, toggleFold, unfolded } from '../choices'
+import { FOR_YOU, lane, setGroup, setLane, toggleFold, unfolded } from '../choices'
 import { forYou, rowBase, rowContext, scene } from '../derived'
 import { createFeeder, firstOf } from '../feed'
 import { count, projectHue, sameIds } from '../format'
@@ -105,7 +105,21 @@ export function Board() {
       <Show when={stripShown()} fallback={<ForYou />}>
         <Strip />
       </Show>
-      <Columns lanes={drawn()} />
+      {/* By who does it there is a lane for each person with something open, so there may be none. */}
+      <Show
+        when={drawn().length || !loaded() || readingAll()}
+        fallback={
+          <Blank
+            tag="no-lanes"
+            icon="kanban"
+            title={narrowed() ? 'None like that is open' : 'Nothing is open'}
+            words="Lanes by who show only open tickets."
+            act={{ tag: 'by-state', label: 'Lanes by state', run: () => setGroup('state') }}
+          />
+        }
+      >
+        <Columns lanes={drawn()} />
+      </Show>
     </Column>
   )
 }
@@ -193,7 +207,7 @@ function Strip() {
                 when={forYou().length}
                 fallback={
                   <Text role="small" tone="secondary">
-                    Nothing waits for you
+                    {narrowed() ? 'None of these waits for you' : 'Nothing waits for you'}
                   </Text>
                 }
               >

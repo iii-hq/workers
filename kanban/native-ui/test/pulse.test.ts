@@ -217,6 +217,8 @@ describe('pulse of one project', () => {
   it('tries more agents without changing anything, and changes the rules once they were read', async () => {
     const { host, fake, answers } = await open({ storage: ONE })
     expect(sentenceOf(host, 'say')).toBe('With 4 agents it lands on Jan 9, 4 days late.')
+    const week = /Done each week\|([^|]+)/.exec(words(host))?.[1]
+    expect(week).toMatch(/ a week$/)
     await host.step('say', 'agents', 1)
     await host.step('say', 'agents', 1)
     await host.tick(300)
@@ -237,11 +239,14 @@ describe('pulse of one project', () => {
     await press(host, 'let-agents')
     expect(fake.rules.webhooks.map((r) => r.max)).toEqual([5, 1])
     expect(host.findAll('let-agents')).toHaveLength(0)
+    // The day the trial said is the day there is; what is done each week is what was done.
+    expect(sentenceOf(host, 'say')).toBe('With 6 agents it lands on Jan 5, on time.')
+    expect(words(host)).toContain(`Done each week|${week}`)
 
     await host.step('say', 'agents', -1)
     await press(host, 'keep-agents')
     await host.tick(300)
-    expect(sentenceOf(host, 'say')).toContain('With 4 agents')
+    expect(sentenceOf(host, 'say')).toBe('With 6 agents it lands on Jan 5, on time.')
     expect(callsOf(host, 'project::agents').filter((p) => !p.dry_run)).toHaveLength(1)
   })
 
