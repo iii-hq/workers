@@ -116,7 +116,7 @@ pub async fn git_for(
                 ended = &mut ended => break Some(ended),
                 () = setup.cancelled() => break None,
                 () = tokio::time::sleep(LOOK_AGAIN) => {
-                    setup.percent(stderr.with(written_percent));
+                    setup.percent(written_percent(&stderr.newest(NEWEST)));
                 }
             }
         }
@@ -200,8 +200,47 @@ pub async fn hooks_of(repo: At<'_>) -> Result<String, FsError> {
 /// which keeps that process from failing on a closed pipe.
 struct Pipe {
     /// `None` once the text was taken.
-    read: Arc<Mutex<Option<Vec<u8>>>>,
+    read: Arc<Mutex<Option<Said>>>,
     task: tokio::task::JoinHandle<()>,
+}
+
+/// The first and the last part of what a command printed. A hook can print
+/// without an end, and what counts stands at one of the two.
+#[derive(Default)]
+struct Said {
+    first: Vec<u8>,
+    last: Vec<u8>,
+    /// Something between the two was dropped.
+    cut: bool,
+}
+
+/// How much of each part is kept.
+const PART: usize = 1024 * 1024;
+
+impl Said {
+    fn add(&mut self, mut chunk: &[u8]) {
+        let room = PART.saturating_sub(self.first.len()).min(chunk.len());
+        self.first.extend_from_slice(&chunk[..room]);
+        chunk = &chunk[room..];
+        self.last.extend_from_slice(chunk);
+        // Not at every chunk: moving it costs as much as reading it.
+        if self.last.len() > 2 * PART {
+            self.last.drain(..self.last.len() - PART);
+            self.cut = true;
+        }
+    }
+
+    fn newest(&self, most: usize) -> Vec<u8> {
+        let all = self.first.len() + self.last.len();
+        let both = self.first.iter().chain(&self.last);
+        both.skip(all.saturating_sub(most)).copied().collect()
+    }
+
+    fn text(&self) -> String {
+        let between: &[u8] = if self.cut { b"\n[...]\n" } else { b"" };
+        let all = [&self.first[..], between, &self.last[..]].concat();
+        String::from_utf8_lossy(&all).into_owned()
+    }
 }
 
 /// Between git's end and the end of its own output.
@@ -209,35 +248,31 @@ const LAST_WORDS: Duration = Duration::from_secs(1);
 
 impl Pipe {
     fn read(pipe: Option<impl AsyncRead + Unpin + Send + 'static>) -> Self {
-        let read = Arc::new(Mutex::new(Some(Vec::new())));
+        let read = Arc::new(Mutex::new(Some(Said::default())));
         let into = read.clone();
         let task = tokio::spawn(async move {
             let Some(mut pipe) = pipe else { return };
             let mut chunk = [0; 8192];
             while let Ok(n @ 1..) = pipe.read(&mut chunk).await {
                 if let Some(text) = &mut *into.lock().unwrap_or_else(PoisonError::into_inner) {
-                    text.extend_from_slice(&chunk[..n]);
+                    text.add(&chunk[..n]);
                 }
             }
         });
         Self { read, task }
     }
 
-    /// Looks at what came so far.
-    fn with<T>(&self, look: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
+    /// The last bytes that came so far, at most `most`.
+    fn newest(&self, most: usize) -> Vec<u8> {
         let read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
-        read.as_deref().and_then(look)
+        read.as_ref()
+            .map_or_else(Vec::new, |said| said.newest(most))
     }
 
     async fn text(mut self) -> String {
         let _ = tokio::time::timeout(LAST_WORDS, &mut self.task).await;
-        let bytes = self
-            .read
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .unwrap_or_default();
-        String::from_utf8_lossy(&bytes).into_owned()
+        let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        read.take().unwrap_or_default().text()
     }
 }
 
@@ -306,6 +341,24 @@ mod tests {
         assert_eq!(written_percent(&loud), None);
         assert_eq!(written_percent(b"Updating files:"), None);
         assert_eq!(written_percent(b"Preparing worktree\n"), None);
+    }
+
+    #[test]
+    fn endless_output_keeps_its_first_and_last_words() {
+        let mut said = Said::default();
+        said.add(b"first ");
+        said.add(b"words");
+        assert_eq!(said.text(), "first words");
+        assert_eq!(said.newest(5), b"words");
+        for _ in 0..10 * PART / 8192 {
+            said.add(&[b'x'; 8192]);
+            assert!(said.first.len() + said.last.len() <= 3 * PART + 8192);
+        }
+        said.add(b"Updating files:  43% (1290/3000)\r");
+        assert_eq!(written_percent(&said.newest(NEWEST)), Some(43));
+        let text = said.text();
+        assert!(text.starts_with("first words") && text.ends_with("(1290/3000)\r"));
+        assert!(text.contains("[...]"));
     }
 
     #[test]

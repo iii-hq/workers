@@ -195,7 +195,7 @@ async fn one_id_is_one_worktree_at_a_time() {
     assert_eq!(all.begin("chat").err().unwrap().code, "S210");
     assert!(all.begin("other").is_ok());
     assert!(all.begin(" ").is_err() && all.begin(&"x".repeat(201)).is_err());
-    first.end(Err("no room"));
+    first.end(Err(&FsError::new("S216", "no room")));
     let ended = all.get("chat").unwrap();
     // The next try is newer than all that was said about the first.
     let _second = all.begin("chat").unwrap();
@@ -207,8 +207,15 @@ async fn one_id_is_one_worktree_at_a_time() {
 #[tokio::test]
 async fn a_call_that_was_dropped_does_not_run_forever() {
     let all = Setups::new(None);
-    drop(all.begin("chat").unwrap());
-    assert_eq!(all.get("chat").unwrap().phase, Phase::Failed);
+    let setup = all.begin("chat").unwrap();
+    setup.step(CHECKOUT, Status::Running, None);
+    setup.percent(Some(43));
+    drop(setup);
+    let told = all.get("chat").unwrap();
+    assert_eq!(told.phase, Phase::Failed);
+    let checkout = step(&told, CHECKOUT);
+    assert_eq!((checkout.status, checkout.percent), (Status::Failed, None));
+    assert!(checkout.ended_at_ms.is_some());
     assert!(!all.cancel("chat").await.cancelled);
 }
 
@@ -223,6 +230,92 @@ async fn only_the_last_ones_are_kept_and_none_that_runs_goes() {
     assert_eq!(all.get("running").unwrap().phase, Phase::Running);
     running.end(Ok(&answer()));
     assert_eq!(all.lock().len(), KEPT);
+    // It began before all of them and ended after: its page still asks.
+    assert!(all.get("running").is_some() && all.get("5").is_none());
+}
+
+#[tokio::test]
+async fn a_cancel_answers_for_the_try_it_stopped() {
+    let all = Setups::new(None);
+    let first = all.begin("chat").unwrap();
+    let cancel = {
+        let all = all.clone();
+        tokio::spawn(async move { all.cancel("chat").await })
+    };
+    first.cancelled().await;
+    first.end(Err(&cancelled()));
+    // The same id again, before the cancel hears of the end.
+    let _second = all.begin("chat").unwrap();
+    let answer = cancel.await.unwrap();
+    assert!(answer.cancelled);
+    assert_eq!(answer.setup.unwrap().phase, Phase::Cancelled);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancel_that_leaves_the_folder_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: a plain syscall. Root can remove everything.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let (_dir, repo) = cloned();
+    endless_checkout(&repo);
+    let hook = repo.join(".git/hooks/post-checkout");
+    let locks = "#!/bin/sh\nmkdir kept && touch kept/file && chmod 500 kept\nsleep 600\n";
+    std::fs::write(&hook, locks).unwrap();
+    let all = Setups::new(None);
+    let made = {
+        let (all, repo) = (all.clone(), repo.clone());
+        tokio::spawn(async move { make(&all, &repo, "chat", "a").await })
+    };
+    let kept = repo.with_file_name("repo.a").join("kept");
+    let mode = |path: &Path| std::fs::metadata(path).map(|m| m.permissions().mode() & 0o777);
+    for _ in 0..500 {
+        if mode(&kept).is_ok_and(|mode| mode == 0o500) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let answer = all.cancel("chat").await;
+    // So that the test's own folder can go.
+    std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!answer.cancelled, "{answer:?}");
+    let told = answer.setup.unwrap();
+    assert_eq!(told.phase, Phase::Failed);
+    assert!(told.error.unwrap().contains("repo.a"));
+    assert_eq!(made.await.unwrap().unwrap_err().code, "S226");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn nobody_is_given_a_worktree_a_cancel_can_still_take_back() {
+    let (_dir, repo) = cloned();
+    endless_checkout(&repo);
+    let all = Setups::new(None);
+    let start = |id: &'static str| {
+        let (all, repo) = (all.clone(), repo.clone());
+        tokio::spawn(async move { make(&all, &repo, id, "a").await })
+    };
+    let first = start("first");
+    let folder = repo.with_file_name("repo.a");
+    for _ in 0..500 {
+        if folder.join("base.txt").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Git lists it by now, and its hook still runs.
+    assert_eq!(sh(&repo, &["worktree", "list"]).lines().count(), 2);
+    let second = start("second");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!second.is_finished());
+    std::fs::remove_file(repo.join(".git/hooks/post-checkout")).unwrap();
+    assert!(all.cancel("first").await.cancelled);
+    assert_eq!(first.await.unwrap().unwrap_err().code, "S225");
+    // It makes its own, which nobody takes away.
+    let made = second.await.unwrap().unwrap();
+    assert!(made.created && folder.join("base.txt").exists());
 }
 
 #[tokio::test]

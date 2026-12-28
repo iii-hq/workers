@@ -19,6 +19,9 @@ pub const CREATE_FN_ID: &str = "shell::worktree::create";
 /// Writing the files of a very large repository, and its `post-checkout` hook.
 const CHECKOUT_LIMIT: Duration = Duration::from_secs(600);
 
+/// It was stopped half-way, and its folder could not be taken back.
+const LEFT: &str = "S226";
+
 // Like every request type here, NOT `deny_unknown_fields`: the engine injects
 // `_caller_worker_id` into every call's payload.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -171,11 +174,11 @@ pub async fn create(
 ) -> Result<CreateResponse, FsError> {
     let mut made = make(req, cfg, setup.as_ref()).await;
     if let Some(setup) = setup {
-        // Whatever it was that the cancel cut short.
-        if made.is_err() && setup.is_cancelled() {
+        // Whatever it was that the cancel cut short, but not what it left.
+        if made.as_ref().is_err_and(|e| e.code != LEFT) && setup.is_cancelled() {
             made = Err(cancelled());
         }
-        setup.end(made.as_ref().map_err(|e| e.message.as_str()));
+        setup.end(made.as_ref());
     }
     made
 }
@@ -197,20 +200,31 @@ async fn make(
     let worktrees = listed(at(&cwd)).await?;
     let main = worktrees
         .first()
+        .map(|main| main.path.clone())
         .ok_or_else(|| cannot(format!("{} is not in a git repository", cwd.display())))?;
     // `<repo>.<branch>` beside a submodule would land in the superproject.
-    if main.path.to_string_lossy().contains("/.git/") {
+    if main.to_string_lossy().contains("/.git/") {
         return Err(cannot("worktrees of a submodule are not supported"));
     }
-    let repo = at(&main.path);
+    let repo = at(&main);
     let branch = match &req.branch {
         Some(name) => plain_name(repo, name).await?,
         None => format!("chat-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
     };
-    if let Some(wt) = worktrees
-        .iter()
-        .find(|wt| wt.branch.as_ref() == Some(&branch))
-    {
+    let theirs = |all: &[Listed]| {
+        all.iter()
+            .position(|wt| wt.branch.as_ref() == Some(&branch))
+    };
+    let mut worktrees = worktrees;
+    if let Some(found) = theirs(&worktrees) {
+        // Git lists it before its checkout is through. Until the call that
+        // makes it has ended, a cancel or a failure would take it back.
+        let Some(_ended) = hold_for(&worktrees[found].path, setup).await else {
+            return Err(cancelled());
+        };
+        worktrees = listed(at(&cwd)).await?;
+    }
+    if let Some(wt) = theirs(&worktrees).map(|found| &worktrees[found]) {
         let path = wt.path.to_string_lossy().into_owned();
         if let Some(setup) = setup {
             setup.about(&branch, &path);
@@ -342,10 +356,12 @@ async fn add(
             .filter(git_said)
             .any(|l| by_git && l.contains(what))
     };
+    let mut left = false;
     if out.code.is_none() {
         // Stopped half-way, so git could not take its own folder back.
         let args = ["worktree", "remove", "--force", "--force", "--", &path];
         let _ = git(repo, &args, CHECKOUT_LIMIT).await;
+        left = folder.symlink_metadata().is_ok();
     } else if !refused("") && holder(repo, branch).await?.as_deref() == Some(folder) {
         // Git takes a worktree back itself when its checkout fails. One it
         // still lists is whole: only the hook after the checkout failed.
@@ -366,6 +382,12 @@ async fn add(
         }
     }
     let detail = out.stderr.trim();
+    if left {
+        return Err(FsError::new(
+            LEFT,
+            format!("{detail}, but {path} could not be removed; remove it by hand"),
+        ));
+    }
     Err(FsError::new(
         "S216",
         format!("git worktree add failed: {detail}"),

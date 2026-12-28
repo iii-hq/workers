@@ -101,6 +101,26 @@ pub struct Snapshot {
     pub answer: Option<CreateResponse>,
 }
 
+impl Snapshot {
+    /// It ends as `phase`, and with it the step it was in.
+    fn finish(&mut self, phase: Phase, now: u64) {
+        self.phase = phase;
+        self.ended_at_ms = Some(now);
+        for step in &mut self.steps {
+            if step.status != Status::Running {
+                continue;
+            }
+            step.status = match phase {
+                Phase::Done => Status::Done,
+                Phase::Failed => Status::Failed,
+                _ => Status::Skipped,
+            };
+            step.ended_at_ms = Some(now);
+            step.percent = None;
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SetupRequest {
     /// The `setup` given to `shell::worktree::create`.
@@ -130,12 +150,13 @@ struct Kept {
     number: u64,
     snapshot: Snapshot,
     cancel: watch::Sender<bool>,
-    ended: watch::Sender<bool>,
+    /// What it was in the end, once it has ended.
+    ended: watch::Sender<Option<Snapshot>>,
     /// A call of `on-changed` is on its way already.
     due: bool,
 }
 
-/// All of them, the oldest first.
+/// All of them, those that have ended in the order of their ends.
 pub struct Setups {
     /// `None` in unit tests.
     iii: Option<IIIClient>,
@@ -143,9 +164,11 @@ pub struct Setups {
     next: AtomicU64,
 }
 
+const CANCELLED: &str = "S225";
+
 /// The error of a call that was cancelled, wherever it was.
 pub fn cancelled() -> FsError {
-    FsError::new("S225", "it was cancelled")
+    FsError::new(CANCELLED, "it was cancelled")
 }
 
 impl Setups {
@@ -210,7 +233,7 @@ impl Setups {
                 answer: None,
             },
             cancel,
-            ended: watch::channel(false).0,
+            ended: watch::channel(None).0,
             due: false,
         });
         drop(kept);
@@ -243,15 +266,17 @@ impl Setups {
                     k.ended.subscribe()
                 })
         };
-        let was_running = ended.is_some();
-        if let Some(mut ended) = ended {
-            // An error means that it was replaced, which it only is after its end.
-            let _ = ended.wait_for(|ended| *ended).await;
-        }
-        let setup = self.get(id);
-        let phase = setup.as_ref().map(|s| s.phase);
+        let Some(mut ended) = ended else {
+            return CancelResponse {
+                cancelled: false,
+                setup: self.get(id),
+            };
+        };
+        // Its own last word: the id can be another try's by now.
+        let last = ended.wait_for(Option::is_some).await;
+        let setup = last.ok().and_then(|last| last.clone());
         CancelResponse {
-            cancelled: was_running && phase == Some(Phase::Cancelled),
+            cancelled: setup.as_ref().map(|s| s.phase) == Some(Phase::Cancelled),
             setup,
         }
     }
@@ -395,29 +420,18 @@ impl Setup {
     }
 
     /// The call's end, with its answer or the words of its error.
-    pub fn end(self, outcome: Result<&CreateResponse, &str>) {
+    pub fn end(self, outcome: Result<&CreateResponse, &FsError>) {
         let now = now_ms();
         let phase = match outcome {
             Ok(_) => Phase::Done,
-            Err(_) if self.is_cancelled() => Phase::Cancelled,
+            Err(error) if error.code == CANCELLED => Phase::Cancelled,
             Err(_) => Phase::Failed,
         };
         self.change(|snapshot| {
-            snapshot.phase = phase;
-            snapshot.ended_at_ms = Some(now);
+            snapshot.finish(phase, now);
             snapshot.answer = outcome.ok().cloned();
             if phase == Phase::Failed {
-                snapshot.error = outcome.err().map(str::to_string);
-            }
-            for step in &mut snapshot.steps {
-                match (step.status, phase) {
-                    (Status::Running, Phase::Done) => step.status = Status::Done,
-                    (Status::Running, Phase::Failed) => step.status = Status::Failed,
-                    (Status::Running, _) => step.status = Status::Skipped,
-                    _ => continue,
-                }
-                step.ended_at_ms = Some(now);
-                step.percent = None;
+                snapshot.error = outcome.err().map(|error| error.message.clone());
             }
         });
     }
@@ -428,15 +442,17 @@ impl Drop for Setup {
     fn drop(&mut self) {
         let mut interrupted = false;
         let mut kept = self.all.lock();
-        if let Some(one) = kept.iter_mut().find(|k| k.number == self.number) {
+        if let Some(at) = kept.iter().position(|k| k.number == self.number) {
+            let mut one = kept.remove(at);
             if one.snapshot.phase == Phase::Running {
                 interrupted = true;
-                one.snapshot.phase = Phase::Failed;
-                one.snapshot.ended_at_ms = Some(now_ms());
+                one.snapshot.finish(Phase::Failed, now_ms());
                 one.snapshot.revision += 1;
                 one.snapshot.error = Some("it was interrupted".into());
             }
-            one.ended.send_replace(true);
+            one.ended.send_replace(Some(one.snapshot.clone()));
+            // Behind those that ended before it: the first ones go first.
+            kept.push(one);
         }
         let ended = |k: &Kept| k.snapshot.phase != Phase::Running;
         let mut over = kept
