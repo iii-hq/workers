@@ -134,8 +134,11 @@ it('moves nothing in a hidden tab', async () => {
   frames.mockImplementation(() => 1)
   await framesIn(100)
   const before = shift()
-  // Less than the strip's own five-second look at what is still running.
-  await framesIn(3_000)
+  // Also past the strip's five-second look at what is still running, and when
+  // it is drawn for another reason.
+  await framesIn(12_000)
+  expect(shift()).toBe(before)
+  await show([span('new', 100), span('other', 100)])
   expect(shift()).toBe(before)
   // Seen again, it moves at once.
   hidden.mockReturnValue(false)
@@ -149,5 +152,8 @@ it('the live dot animates only what needs no painting', () => {
   const css = readFileSync('src/index.css', 'utf8')
   const steps = css.match(/@keyframes live-dot \{([\s\S]*?)\n\}/)?.[1] ?? ''
   expect(steps).toMatch(/opacity/)
-  expect(steps).not.toMatch(/box-shadow|background|width|height/)
+  expect(steps).toMatch(/transform: scale/)
+  expect(steps).not.toMatch(
+    /box-shadow|background|width|height|top|left|filter/,
+  )
 })

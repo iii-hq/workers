@@ -801,12 +801,13 @@ function Timeline({
    * Runs per animation frame; React state is only touched on long jumps
    * (re-base) — never on the steady path. Growth is WIDTH-only: the
    * hierarchy owns the left edge, the right edge rides `viewNow`.
-   * Returns whether the clock moved: parked, there is nothing to animate.
+   * Returns whether the clock moved: parked, or in a hidden tab, there is
+   * nothing to animate.
    */
   const applyMotion = useCallback((): boolean => {
     const m = motionRef.current
     const track = trackRef.current
-    if (!track || m.width <= 0) return false
+    if (!track || m.width <= 0 || document.hidden) return false
 
     const wallNow = Date.now()
     const clock = clockRef.current
@@ -1385,8 +1386,15 @@ export function TimelineStrip({
   const anyLive = useMemo(() => spans.some((s) => s.endTime == null), [spans])
   useEffect(() => {
     if (!anyLive) return
-    const id = setInterval(() => setNow(Date.now()), LIVENESS_TICK_MS)
-    return () => clearInterval(id)
+    const look = () => {
+      if (!document.hidden) setNow(Date.now())
+    }
+    const id = setInterval(look, LIVENESS_TICK_MS)
+    document.addEventListener('visibilitychange', look)
+    return () => {
+      clearInterval(id)
+      document.removeEventListener('visibilitychange', look)
+    }
   }, [anyLive])
 
   return (
