@@ -51,19 +51,25 @@ impl Router for Live {
             }
             // Or a completion that took too long goes on, and is paid for.
             ABORT_ID => Router::call(&self.iii, id, payload, timeout_ms).await,
-            FUNCTIONS_ID => Ok(json!({ "functions": [cases::commit_kind()] })),
+            FUNCTIONS_ID => Ok(json!({ "functions": cases::kinds() })),
             _ => Ok(json!({ "providers": [], "models": [] })),
         }
     }
 }
 
-/// The prompt without what makes a text good. What stays is the task, the
-/// form of the answer, and what the person or another worker says.
+/// The prompt without what makes a text good: this worker's rules, and those
+/// of the worker that brings the kind. What stays is the task, the form of the
+/// answer, and what the person says.
 fn without_rules(prompt: &str) -> String {
     let is_rules = |part: &&str| {
-        ["Before answering,", "Determine the title", "Rules:"]
-            .iter()
-            .any(|start| part.starts_with(start))
+        [
+            "Before answering,",
+            "Determine the title",
+            "Rules:",
+            "What a good text of this kind is:",
+        ]
+        .iter()
+        .any(|start| part.starts_with(start))
     };
     let kept: Vec<&str> = prompt.split("\n\n").filter(|p| !is_rules(p)).collect();
     kept.join("\n\n")
@@ -157,7 +163,7 @@ fn leaving_the_rules_out_keeps_the_rest() {
     };
     let draft = DraftPrompt {
         label: "Commit message",
-        kind: None,
+        kind: Some("The kind's own rule"),
         kind_template: None,
         rules: &rules,
         once: None,
@@ -175,6 +181,7 @@ fn leaving_the_rules_out_keeps_the_rest() {
         let bare = without_rules(&prompt);
         assert!(bare.contains(form), "{bare}");
         assert!(bare.ends_with("The person's own rule"), "{bare}");
+        assert!(!bare.contains("The kind's own rule"), "{bare}");
         // Every editorial rule is an item of a list.
         assert!(!bare.contains("\n- ") && !bare.contains("\n1. "), "{bare}");
     }
