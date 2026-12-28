@@ -34,6 +34,10 @@ pub(super) async fn after_turn(
     match wait.map(|wait| wait.shown.state) {
         None if got_through => {
             let released = held_queue::release_after_limit(deps, session_id).await;
+            if released.is_err() {
+                // Held for a limit that is over, nothing would start them: they get a Resume.
+                pause(deps, session_id).await;
+            }
             warn(session_id, released);
             false
         }

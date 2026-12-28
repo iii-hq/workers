@@ -59,6 +59,10 @@ pub async fn handle(
     let sent_at = AgentMessage::now_ms();
     let session_id = req.session_id.as_str();
     super::delete_session_tree::ensure_live(deps, session_id).await?;
+    // A chat nobody may write in takes no message, as with a send and Resume.
+    if let Some(stored) = deps.session().await.stored(session_id).await? {
+        super::send::ensure_writable(&stored.metadata, session_id)?;
+    }
     let foreign = ext_turn::get_record(deps, session_id).await?.is_some();
     if foreign {
         let _guard = deps.locks.guard(session_id).await;
@@ -102,7 +106,7 @@ async fn release_one(
         // It was free to go, and nothing started it.
         let _guard = deps.locks.guard(session_id).await;
         match foreign {
-            true => ext_turn::start_idle(deps, session_id).await?,
+            true => ext_turn::start_idle(deps, session_id, Some(asked_at)).await?,
             false => crate::turn_loop::alone::start_waiting(deps, session_id).await?,
         }
     }

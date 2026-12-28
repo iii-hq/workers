@@ -522,6 +522,42 @@ it('a paused message can be edited away while the chat is idle', async () => {
   expect(words('user')).toEqual([])
 })
 
+it.each([
+  ['Remove', false],
+  ['an edit that empties it', true],
+])(
+  'a read from before %s does not bring a paused message back',
+  async (_how, edits) => {
+    const row = await queueDraft('And the plums')
+    queue = [{ ...row, held: true }]
+    await show('idle')
+    if (edits) {
+      await click(strip()?.querySelector<HTMLElement>('[aria-label="Edit"]'))
+      await write('')
+    }
+    // Asked before the message is out, answered after it.
+    let answer: (rows: Row[]) => void = noop
+    const before = queue
+    listQueued.mockReturnValueOnce(
+      new Promise<Row[]>((resolve) => {
+        answer = resolve
+      }),
+    )
+    await act(async () => ring())
+    queue = []
+    if (edits) await enter()
+    else {
+      await click(
+        strip()?.querySelector<HTMLElement>('[aria-label="Remove from queue"]'),
+      )
+    }
+    await act(async () => answer(before))
+    await pass()
+    expect(removeQueued).toHaveBeenCalledExactlyOnceWith('s-1', row.id)
+    expect(strip()).toBeNull()
+  },
+)
+
 it('a read-only chat has no Resume', async () => {
   queue = [plums({ held: true })]
   await show('idle', { sessionMetadata: { read_only: true } })

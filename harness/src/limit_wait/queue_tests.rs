@@ -4,14 +4,17 @@
 use std::collections::HashMap;
 
 use super::super::run::pass;
-use super::super::tests::{HOUR, TURN, agent, at_limit, came, end, hit, set_carry_on, state};
+use super::super::tests::{
+    HOUR, TURN, agent, at_limit, came, end, hit, set_carry_on, state, stored,
+};
 use super::super::{DontWaitRequest, dont_wait, setting_changed};
 use super::*;
 use crate::functions::ext_turn::tests::{Stack, report_req, request, start, stop_req};
-use crate::functions::ext_turn::{delegate, swap_record};
+use crate::functions::ext_turn::{delegate, report, swap_record};
 use crate::functions::harnesses::{Route, resolve_route};
 use crate::functions::hold_queued::{self, HoldQueuedRequest};
 use crate::functions::send::StartOutcome;
+use crate::held_queue::{ResumeQueuedRequest, resume};
 use crate::types::message::AgentMessage;
 use crate::types::turn::TurnStatus;
 use serde_json::{Value, json};
@@ -446,6 +449,38 @@ async fn a_queue_that_cannot_start_after_an_answer_nobody_noted_is_paused() {
 
     assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Stop));
     assert_eq!(stack.calls(TURN).len(), 2);
+}
+
+// Prevents: the same after an answer that was noted: held for a limit that is over, they
+// would start by themselves after the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queue_that_cannot_start_after_the_answer_is_paused() {
+    let stack = hit_with_a_queue().await;
+    let turn = carries_on(&stack).await;
+    stack.data.lock().unwrap().fail_append = true;
+
+    let done = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" });
+    let ended = report(&stack.deps, report_req(done)).await;
+
+    assert!(ended.is_err());
+    assert!(stored(&stack, "s1").await.is_none());
+    assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Stop));
+}
+
+// Prevents: a chat that says it tries its limit again when that try never began.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_that_could_not_start_is_no_try() {
+    let stack = hit_with_a_queue().await;
+    stack.data.lock().unwrap().fail_append = true;
+
+    let session_id = "s1".into();
+    let resumed = resume(&stack.deps, ResumeQueuedRequest { session_id }).await;
+
+    assert!(resumed.is_err());
+    let wait = stored(&stack, "s1").await.unwrap();
+    assert_eq!(wait.shown.state, WaitState::Waiting);
+    assert_eq!(wait.shown.trying, None);
+    assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Limit));
 }
 
 // Prevents: what the person writes read after the whole queue, because the message

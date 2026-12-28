@@ -39,6 +39,12 @@ pub async fn handle(
     let asked_at = deps.cancels.tick(None);
     let (session_id, entry_id) = (req.session_id.as_str(), req.entry_id.as_str());
     super::delete_session_tree::ensure_live(deps, session_id).await?;
+    // Nobody edits in a chat nobody may write in; what was held before can go on.
+    if req.held
+        && let Some(stored) = deps.session().await.stored(session_id).await?
+    {
+        super::send::ensure_writable(&stored.metadata, session_id)?;
+    }
     let held = match req.held {
         true => hold(deps, session_id, entry_id).await?,
         false => let_go(deps, session_id, entry_id, asked_at).await?,
@@ -81,7 +87,7 @@ async fn let_go(
         held_queue::release(deps, session_id, Release::Edited(entry_id), asked_at).await?;
     if !released.is_empty()
         && !held_queue::held_by_a_stop(deps, session_id, asked_at, &released).await?
-        && let Err(error) = go_on(deps, session_id, entry_id, &released).await
+        && let Err(error) = go_on(deps, session_id, entry_id, &released, asked_at).await
     {
         held_queue::hold_again(deps, released).await;
         return Err(error);
@@ -97,6 +103,7 @@ async fn go_on(
     session_id: &str,
     entry_id: &str,
     released: &[QueuedMessage],
+    asked_at: i64,
 ) -> Result<(), HarnessError> {
     // The chat came to its usage limit, or waits there still: along with the others.
     if crate::limit_wait::queue::still_waits(deps, session_id).await {
@@ -109,7 +116,7 @@ async fn go_on(
     }
     if ext_turn::get_record(deps, session_id).await?.is_some() {
         let _guard = deps.locks.guard(session_id).await;
-        return ext_turn::start_idle(deps, session_id).await;
+        return ext_turn::start_idle(deps, session_id, Some(asked_at)).await;
     }
     // Without the session lock: a step holds it as long as its functions run, and a turn
     // that is not over yet reads the queue once more when it ends.

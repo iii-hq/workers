@@ -232,7 +232,7 @@ pub(crate) fn go_on_later(deps: &Deps, session_id: &str, foreign: bool) {
     tokio::spawn(async move {
         let _guard = deps.locks.guard(&session_id).await;
         let gone_on = match foreign {
-            true => crate::functions::ext_turn::start_idle(&deps, &session_id).await,
+            true => crate::functions::ext_turn::start_idle(&deps, &session_id, None).await,
             false => crate::turn_loop::alone::start_waiting(&deps, &session_id).await,
         };
         if let Err(error) = gone_on {

@@ -1120,6 +1120,7 @@ async fn seed_child(
             inherits_prompt: false,
             budget_ledger: None,
             voice: None,
+            spoken: false,
             hold_on_restart: false,
             after_turn: false,
         },
