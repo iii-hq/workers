@@ -753,7 +753,10 @@ export function ImageViewerAction({
   ...props
 }: React.ComponentProps<typeof IconButton>) {
   return (
-    <IconButton className={cn('size-11 sm:size-[30px]', className)} {...props} />
+    <IconButton
+      className={cn('size-11 sm:size-[30px]', className)}
+      {...props}
+    />
   )
 }
 

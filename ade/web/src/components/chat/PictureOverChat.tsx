@@ -84,7 +84,7 @@ export function PictureOverChat({
                 onClose()
                 onShowInIde()
               }}
-              >
+            >
               <FolderOpen aria-hidden />
             </ImageViewerAction>
           ) : null}

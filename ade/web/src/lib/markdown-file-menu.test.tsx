@@ -135,9 +135,7 @@ describe('a link to a picture', () => {
     const button = await reply(link)
     await act(async () => button.click())
     expect(opened).not.toHaveBeenCalled()
-    expect(readFileBlob.mock.calls[0][0]).toMatch(
-        /\/work\/out\/senders\.png$/i,
-      )
+    expect(readFileBlob.mock.calls[0][0]).toMatch(/\/work\/out\/senders\.png$/i)
     expect(readFileBlob.mock.calls[0][1]).toBe('image/png')
     expect(viewer()?.textContent).toContain('Loading image')
     expect(control('Download')?.disabled).toBe(true)
