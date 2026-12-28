@@ -4,20 +4,12 @@
 
 ### Changed
 
-- **One picker for the harness, the model and its options.** The composer's model button opens
-  T3 Code's model picker, on iii's harnesses and models: favorites and harnesses down the side,
-  their models beside them, and the effort, speed and other options of the current model next to
-  the list. It keeps its size, searches all harnesses and works by keyboard alone. It says what a
-  switch of harness does to the chat before you click, and why something can't be changed. The
-  separate harness button is gone.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **The model's button says the level by its name.** "Default (Medium)" is "Medium" there. Where
   the model doesn't say which level is its default, the button says nothing; the picker still says
   "Default". Who serves the model and how it is paid for has no button of its own beside it any
   more: it is the picker's last line.
-- **"Manage models" is gone.** What is left of it is **Providers**: who serves iii's models, their
-  settings and adding one. It opens from the picker's +, Settings and ⌘K. A model you never use can be
-  hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
-  last model lookup stands in xAI's settings.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -25,6 +17,16 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **"Manage models" is gone.** What is left of it is **Providers**: who serves iii's models, their
+  settings and adding one. It opens from the picker's +, Settings and ⌘K. A model you never use can be
+  hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
+  last model lookup stands in xAI's settings.
+- **One picker for the harness, the model and its options.** The composer's model button opens
+  T3 Code's model picker, on iii's harnesses and models: favorites and harnesses down the side,
+  their models beside them, and the effort, speed and other options of the current model next to
+  the list. It keeps its size, searches all harnesses and works by keyboard alone. It says what a
+  switch of harness does to the chat before you click, and why something can't be changed. The
+  separate harness button is gone.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -34,9 +36,6 @@
 
 ### Added
 
-- **A star on every model.** A click on it makes the model a favorite, or takes that away. There
-  is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
-  already have stay, and are shared by every harness that offers the model.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -73,6 +72,9 @@
   in settings search.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **A star on every model.** A click on it makes the model a favorite, or takes that away. There
+  is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
+  already have stay, and are shared by every harness that offers the model.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
