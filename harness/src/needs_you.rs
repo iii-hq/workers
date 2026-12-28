@@ -612,12 +612,19 @@ struct Index {
     touched: HashMap<String, u64>,
     /// Approvals resolved, by when: a created event that arrives after its
     /// resolved one (delivery is unordered) sets nothing.
-    resolved: HashMap<String, i64>,
+    resolved: HashMap<String, Resolved>,
     /// The trees of items, by item id, from lookups that answered.
     trees: HashMap<String, Tree>,
     /// The revision's high-water mark to keep in state, and the one kept.
     reserved: u64,
     written: u64,
+}
+
+/// A resolved approval. Two clocks: the gate's says which of two calls with one id an
+/// event is about, the harness's own how long it is remembered.
+struct Resolved {
+    resolved_at: i64,
+    heard_at: i64,
 }
 
 /// How long a resolved approval keeps a late created event out.
@@ -790,19 +797,25 @@ impl NeedsYou {
         apply_locked(&mut index, &id, Some(item))
     }
 
-    /// A live `on-pending-resolved` of a call resolved at `resolved_at`: clear the item, and
-    /// remember it. One held after that has the id again, and stays.
-    pub(crate) fn approval_resolved(&self, id: &str, resolved_at: i64) -> Vec<NeedsYouEvent> {
+    /// A live `on-pending-resolved` of a call the gate resolved at `resolved_at`: clear the
+    /// item, and remember it. One held after that has the id again, and stays.
+    pub(crate) fn approval_resolved(
+        &self,
+        id: &str,
+        resolved_at: i64,
+        now_ms: i64,
+    ) -> Vec<NeedsYouEvent> {
         let mut index = self.index();
         index.generation += 1;
         let generation = index.generation;
-        index.forget_resolved(resolved_at);
-        index.resolved.insert(id.to_owned(), resolved_at);
-        if index
-            .items
-            .get(id)
-            .is_some_and(|item| item.since_ms > resolved_at)
-        {
+        index.forget_resolved(now_ms);
+        let resolved = Resolved {
+            resolved_at,
+            heard_at: now_ms,
+        };
+        index.resolved.insert(id.to_owned(), resolved);
+        let current = index.items.get(id);
+        if current.is_some_and(|item| item.since_ms > resolved_at) {
             return Vec::new();
         }
         index.touched.insert(id.to_owned(), generation);
@@ -856,15 +869,15 @@ impl NeedsYou {
 impl Index {
     /// Whether the call of `item` was resolved since it was held.
     fn resolved_after(&self, item: &Item) -> bool {
-        let resolved_at = self.resolved.get(&item.id);
-        resolved_at.is_some_and(|resolved_at| item.since_ms <= *resolved_at)
+        let resolved = self.resolved.get(&item.id);
+        resolved.is_some_and(|resolved| item.since_ms <= resolved.resolved_at)
     }
 
     /// Drop the resolved approvals older than [`RESOLVED_MEMORY_MS`]: a
     /// created event or a gate listing after that is the truth again.
     fn forget_resolved(&mut self, now_ms: i64) {
         self.resolved
-            .retain(|_, at| now_ms.saturating_sub(*at) < RESOLVED_MEMORY_MS);
+            .retain(|_, resolved| now_ms.saturating_sub(resolved.heard_at) < RESOLVED_MEMORY_MS);
     }
 
     /// The revision moved on: keep the high-water mark well ahead of it.

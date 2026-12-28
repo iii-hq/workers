@@ -368,7 +368,7 @@ fn a_reconcile_leaves_what_live_events_changed_since_it_started() {
     index.approval_created(held("old"), 0);
     let started = index.generation();
     // While the gate's list is read: one call resolves, one is held.
-    index.approval_resolved(&approval_item_id("s", "old"), 1_000);
+    index.approval_resolved(&approval_item_id("s", "old"), 1_000, 1_000);
     index.approval_created(held("new"), 1_000);
     // The list read before both still names "old" and not "new".
     let listed = BTreeMap::from([(approval_item_id("s", "old"), held("old"))]);
@@ -406,22 +406,33 @@ fn a_new_call_with_the_id_of_a_resolved_one_is_shown() {
         ..held("call_0")
     };
     let index = NeedsYou::starting_at(0);
-    index.approval_resolved(&id, 1_000);
+    index.approval_resolved(&id, 1_000, 1_000);
     assert_eq!(index.approval_created(again(), 1_002).len(), 1);
 
     // The first one's event comes after the second one's.
     let index = NeedsYou::starting_at(0);
     assert_eq!(index.approval_created(again(), 1_002).len(), 1);
-    assert_eq!(index.approval_resolved(&id, 1_000), []);
-    assert_eq!(ids(&index), [id.clone()]);
+    assert_eq!(index.approval_resolved(&id, 1_000, 1_000), []);
+    assert_eq!(ids(&index), std::slice::from_ref(&id));
 
     // Its event was lost, and the gate lists it.
     let index = NeedsYou::starting_at(0);
-    index.approval_resolved(&id, 1_000);
+    index.approval_resolved(&id, 1_000, 1_000);
     let listed = BTreeMap::from([(id.clone(), again())]);
     let events = index.reconcile_approvals(index.generation(), listed, true, 1_002);
     assert_eq!(events.len(), 1);
     assert_eq!(ids(&index), [id]);
+}
+
+// Prevents: a resolved call back in the list because the gate's clock is behind: how long
+// it is remembered is the harness's own time.
+#[test]
+fn a_resolved_call_is_remembered_whatever_the_gates_clock_says() {
+    let index = NeedsYou::starting_at(0);
+    let now = 5 * RESOLVED_MEMORY_MS;
+    index.approval_resolved(&approval_item_id("s", "fc"), 20, now);
+    assert_eq!(index.approval_created(held("fc"), now + 1), []);
+    assert!(ids(&index).is_empty());
 }
 
 // Prevents: a call the gate still holds hidden for good because its
@@ -431,13 +442,13 @@ fn a_new_call_with_the_id_of_a_resolved_one_is_shown() {
 fn a_resolved_call_is_remembered_for_a_while_only() {
     let index = NeedsYou::starting_at(0);
     let id = approval_item_id("s", "fc");
-    index.approval_resolved(&id, 1_000);
+    index.approval_resolved(&id, 1_000, 1_000);
     let later = 1_000 + RESOLVED_MEMORY_MS;
     assert_eq!(index.approval_created(held("fc"), later - 1), []);
     assert_eq!(index.approval_created(held("fc"), later).len(), 1);
 
     let index = NeedsYou::starting_at(0);
-    index.approval_resolved(&id, 1_000);
+    index.approval_resolved(&id, 1_000, 1_000);
     let listed = || BTreeMap::from([(id.clone(), held("fc"))]);
     let started = index.generation();
     assert!(
