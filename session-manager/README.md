@@ -227,7 +227,7 @@ and, for a message match, a snippet of the best message with its matched
 words marked (UTF-16 ranges). `kinds` defaults to `["user"]`; `roots: true`
 leaves sub-agents out. A number never matches with a typo. Accents don't
 count (`cafe` finds `café` and the other way round), an umlaut may be spelled
-out (`ueber` finds `über`), and a word in Chinese, Japanese or Thai is found
+out (`ueber` finds `über`; all of a word's umlauts the same way), and a word in Chinese, Japanese or Thai is found
 anywhere in a run of text, and only its places are marked. A typo doesn't count
 together with another spelling. A query is at most 256 characters and 16 words;
 longer is `session/invalid_request`. The per-session text is cached and

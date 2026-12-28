@@ -455,7 +455,11 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
         }
         let is_alone = !is_code && (is_heading || is_rule(words));
         if is_code || is_alone || line.trim().is_empty() {
-            let end = if is_alone { offset + line.len() } else { offset };
+            let end = if is_alone {
+                offset + line.len()
+            } else {
+                offset
+            };
             hide_addresses(&text[paragraph..end], paragraph, &mut hidden);
             paragraph = offset + line.len();
         }
@@ -1108,10 +1112,12 @@ fn strength(term: &str, word: &str) -> Option<Strength> {
         return None;
     }
     // The whole word, or its start (a typo in a word still being typed:
-    // `stremlin` for `streamlines`).
+    // `stremlin` for `streamlines`). A run without spaces is no word that is
+    // being typed: only what was asked for is looked for in there.
     let whole = word_chars.len().abs_diff(term_chars.len()) <= budget
         && within(&term_chars, &word_chars, budget);
-    let head = word_chars.len() > term_chars.len()
+    let head = !is_unspaced(term_chars[0])
+        && word_chars.len() > term_chars.len()
         && (term_chars.len().saturating_sub(budget)..=term_chars.len() + budget)
             .filter(|&n| n <= word_chars.len() && n > 0)
             .any(|n| within(&term_chars, &word_chars[..n], budget));
@@ -1174,7 +1180,8 @@ fn words(text: &str) -> Vec<(usize, usize)> {
         if word.is_some() && is_combining_mark(ch) {
             continue;
         }
-        let goes_on = ch.is_alphanumeric();
+        // A mark alone is no word: without accents, nothing is left of it.
+        let goes_on = ch.is_alphanumeric() && !is_combining_mark(ch);
         if let Some((start, unspaced)) = word
             && (!goes_on || is_unspaced(ch) != unspaced)
         {
@@ -1244,17 +1251,26 @@ fn snippet_of(
         .nth(SNIPPET_LENGTH)
         .map_or(text.len(), |(at, _)| start + at);
     if end < text.len() {
-        // Do not cut a word in half: end where the last whole word ends.
-        end = spans
+        // Do not cut a word in half: end where the last whole word ends. A run
+        // without spaces holds many, and may be cut.
+        let cuts_a_run = spans
             .iter()
-            .map(|&(_, e)| e)
-            .rfind(|&e| e > start && e <= end)
-            .unwrap_or(end);
+            .any(|&(s, e)| s < end && e > end && text[s..].starts_with(is_unspaced));
+        if !cuts_a_run {
+            end = spans
+                .iter()
+                .map(|&(_, e)| e)
+                .rfind(|&e| e > start && e <= end)
+                .unwrap_or(end);
+        }
     }
     // The match the window opens on is always inside it, even when that
     // word alone runs past SNIPPET_LENGTH (a long path or identifier); the
-    // reader truncates the row, never the reason it matched.
-    end = end.max(match_at.end);
+    // reader truncates the row, never the reason it matched. In a run without
+    // spaces it can be longer only as places that lie over each other.
+    if !text[first..].starts_with(is_unspaced) {
+        end = end.max(match_at.end);
+    }
 
     let marked: Vec<(usize, usize)> = spans
         .iter()
@@ -1264,7 +1280,8 @@ fn snippet_of(
             parts.map(move |part| (s + part.start, s + part.end))
         })
         // A run may begin before the window and end behind it.
-        .filter(|&(s, e)| s >= start && e <= end)
+        .filter(|&(s, e)| s >= start && (e <= end || s == first))
+        .map(|(s, e)| (s, e.min(end)))
         .collect();
 
     let mut out = String::new();
@@ -1526,6 +1543,19 @@ mod tests {
         let apart = "前テ\u{3099}ハ\u{3099}ック\u{3099}後";
         assert_eq!(marked("デバッグ", apart), [[1, 8]]);
         assert_eq!(marked("人人", "人人人"), [[0, 3]]);
+        // A typo only in a run that is as long as what was asked for.
+        assert_eq!(marked("搜索结果", "搜索结里"), [[0, 4]]);
+        assert_eq!(found("搜索结果", "搜索结里和别的"), None);
+    }
+
+    // Prevents: a mark that stands alone, of which nothing is left without
+    // accents, found at the start of every word.
+    #[test]
+    fn a_mark_alone_is_no_word() {
+        for mark in ["\u{345}", "\u{363}", "\u{301}"] {
+            assert!(Query::parse(mark).unwrap().is_none(), "{mark:?}");
+        }
+        assert_eq!(words("\u{363}a b"), [(2, 3), (4, 5)]);
     }
 
     // Prevents: a snippet as long as a whole text without spaces, and one that
@@ -1545,6 +1575,24 @@ mod tests {
         let shown: String = snippet.text.chars().skip(from).take(to - from).collect();
         assert_eq!(shown, "搜索");
         assert!(from >= SNIPPET_BEFORE - 1, "{from}");
+        // Also behind a word, and when all of it is what was asked for.
+        for (asked, text) in [
+            (
+                "搜索",
+                format!("Hi 请修复请修复请修复请修复搜索{}", "结果".repeat(300)),
+            ),
+            ("搜搜", "搜".repeat(20_000)),
+        ] {
+            let entries = transcript(&[("v1", None, "assistant", None, text.as_str())]);
+            let found = match_doc(&query(asked), "Misc", &SearchDoc::from_entries(&entries));
+            let snippet = found.unwrap().snippet.unwrap();
+            let length = snippet.text.chars().count();
+            assert!(
+                (SNIPPET_LENGTH..=SNIPPET_LENGTH + 2).contains(&length),
+                "{length}"
+            );
+            assert_eq!(snippet.ranges.len(), 1, "{asked}");
+        }
     }
 
     #[test]
