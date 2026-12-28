@@ -8,10 +8,16 @@ import {
   GitPullRequestDraft,
   type IconComponent,
   Lock,
+  TriangleAlert,
   UserRound,
   UserX,
 } from '@iii-workers/icons'
-import type { CSSProperties, ReactNode } from 'react'
+import {
+  Children,
+  type CSSProperties,
+  isValidElement,
+  type ReactNode,
+} from 'react'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/shadcn/avatar'
 import { cn } from '@/lib/utils'
 import type { Item, ItemLabel, Person, StateCategory } from '../types'
@@ -78,7 +84,27 @@ export function conflictOf(
     : 'Has conflicts'
 }
 
-/** On a row's state glyph, where a second glyph has no room. */
+export function ConflictGlyph({
+  item,
+  className,
+}: {
+  item: Pick<Item, 'state' | 'merge' | 'branch'>
+  className?: string
+}) {
+  const label = conflictOf(item)
+  if (!label) return null
+  return (
+    <Hint label={label} className="shrink-0">
+      <TriangleAlert
+        role="img"
+        aria-label={label}
+        className={cn('size-4 shrink-0 text-alert', className)}
+      />
+    </Hint>
+  )
+}
+
+/** The same on a row's state glyph, where a second glyph has no room. */
 export function ConflictDot({
   item,
 }: {
@@ -229,5 +255,33 @@ export function PrivateMark({ className }: { className?: string }) {
         className={cn('size-4 shrink-0 text-ink-faint', className)}
       />
     </Hint>
+  )
+}
+
+/** Facts in one line with a dot between them. */
+export function MetaLine({
+  children,
+  className,
+}: {
+  children: ReactNode
+  className?: string
+}) {
+  return (
+    <span className={cn('flex min-w-0 items-center gap-1.5', className)}>
+      {Children.toArray(children).flatMap((part, index) =>
+        index === 0
+          ? part
+          : [
+              <span
+                aria-hidden
+                key={`dot:${isValidElement(part) ? part.key : String(part)}`}
+                className="shrink-0 text-ink-ghost"
+              >
+                ·
+              </span>,
+              part,
+            ],
+      )}
+    </span>
   )
 }

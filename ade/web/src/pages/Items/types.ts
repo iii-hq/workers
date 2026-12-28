@@ -1,7 +1,12 @@
 /**
  * What a worker answers for the two pages, version 1. Any worker may offer
- * `<worker>::items::sources`, `list`, `choices` and the event `on-change`; a page finds them by these names and knows no worker
+ * `<worker>::items::sources`, `list`, `read`, `choices` and the event
+ * `on-change`; a page finds them by these names and knows no worker
  * by its own. A field a service doesn't have is left out, never filled in.
+ * What changes comes as `on-change`. A list is asked for again no sooner than
+ * its `refresh_after_ms`. So is an item while something on it is under way,
+ * which a worker sees later than a person who waits for it wants to, and else
+ * only every few minutes.
  */
 
 export type ItemKind = 'pull_request' | 'issue'
@@ -174,6 +179,112 @@ export interface ListAnswer {
   total?: number | null
   problems: Problem[]
   unsupported?: string[] | null
+  read_at: string
+  late?: Late | null
+  refresh_after_ms: number
+}
+
+export interface ItemText {
+  markup: string
+  value: string
+  /** What a relative link starts from. */
+  base_url?: string | null
+  /**
+   * What a link that begins with `/uploads/` is put behind. Where it is there,
+   * any other that begins with `/` starts from `base_url`, not from the host.
+   */
+  uploads_url?: string | null
+  /** Only the start of a very long one. */
+  cut?: boolean | null
+}
+
+/**
+ * The lines a thread is about: an added line has `new_line`, a removed one
+ * `old_line`, an unchanged one both. `start_…` is the first of several lines;
+ * it may be on the other side.
+ */
+export interface OnLines {
+  path: string
+  old_path?: string | null
+  old_line?: number | null
+  new_line?: number | null
+  start_old_line?: number | null
+  start_new_line?: number | null
+  /** Its lines are gone; the numbers are those it was written on. */
+  outdated?: boolean | null
+  head_sha: string
+  version?: string | null
+}
+
+export interface TalkReply {
+  id: string
+  at: string
+  who?: Person | null
+  body?: ItemText | null
+  hidden?: string | null
+}
+
+/** One entry of the conversation. Its order is the service's: never sort it. */
+export interface Talk {
+  id: string
+  at: string
+  kind: 'comment' | 'review' | 'event' | 'thread' | 'commit'
+  who?: Person | null
+  body?: ItemText | null
+  /** What happened, or how a review ended. */
+  name?: string | null
+  /** Of a commit, whole. */
+  sha?: string | null
+  hidden?: string | null
+  on?: OnLines | null
+  resolved?: boolean | null
+  replies?: TalkReply[] | null
+  more?: number | null
+}
+
+export type CheckState = 'passed' | 'failed' | 'running' | 'waiting' | 'skipped'
+
+export interface Check {
+  id: string
+  name: string
+  group?: string | null
+  state: CheckState
+  name_of_state?: string | null
+  optional?: boolean | null
+  required?: boolean | null
+  url?: string | null
+}
+
+export interface TiedItem {
+  relation:
+    | 'closes'
+    | 'closed_by'
+    | 'blocks'
+    | 'blocked_by'
+    | 'parent'
+    | 'child'
+    | 'relates'
+  item: Pick<Item, 'id' | 'label' | 'url' | 'title'> & Partial<Item>
+}
+
+export interface ItemAnswer {
+  item: Item
+  body: ItemText
+  talk: Talk[]
+  /** Send it back as `before` for the part before this one. */
+  earlier?: string | null
+  checks?: Check[] | null
+  approvals?:
+    | { name?: string | null; needed?: number | null; by: Person[] }[]
+    | null
+  reviewers?: { who: Person; state?: string | null }[] | null
+  ties?: TiedItem[] | null
+  /** What is missing, by name. */
+  unread: string[]
+  /** How many threads are missing. */
+  more?: number | null
+  milestone?: { id: string; title: string } | null
+  problems: Problem[]
   read_at: string
   late?: Late | null
   refresh_after_ms: number
