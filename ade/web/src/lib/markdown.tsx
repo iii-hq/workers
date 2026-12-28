@@ -730,7 +730,8 @@ function MarkdownImage({
     )
   }
   if (!src) return chip
-  const file = openFile && slot === undefined ? parseMarkdownFileLink(src) : null
+  const file =
+    openFile && slot === undefined ? parseMarkdownFileLink(src) : null
   if (file) {
     return (
       <FileReferenceButton
