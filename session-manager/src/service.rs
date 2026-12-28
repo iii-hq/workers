@@ -4871,11 +4871,17 @@ mod tests {
         let (_, service) = two_chats(&dir).await;
 
         let search = |by| service.search(searched_by(by));
-        let (older, other, unnamed, newer) = tokio::join!(
+        // Nobody gets past the first chat before all of them have begun.
+        let building = service.search_building.lock().await;
+        let (older, other, unnamed, newer, ()) = tokio::join!(
             search(Some("box")),
             search(Some("another box")),
             search(None),
             search(Some("box")),
+            async {
+                tokio::task::yield_now().await;
+                drop(building);
+            }
         );
 
         let older = older.expect("search");
