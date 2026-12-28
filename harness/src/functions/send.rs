@@ -1656,11 +1656,12 @@ async fn claim_parked(
 /// delete by the row's own id.
 pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    let Some((row, _guard)) = claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
+    let Some((row, guard)) = claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
     else {
         return Ok(UnqueueResponse { removed: false });
     };
     crate::state::delete_queued(&deps.iii, &req.session_id, &row.id, timeout).await?;
+    drop(guard);
     // An idle chat's other views have nothing else to hear it by.
     deps.events
         .emit_queued(&req.session_id, &row.entry_id, row.queued_at)

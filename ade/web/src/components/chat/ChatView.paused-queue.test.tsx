@@ -307,6 +307,17 @@ it('a held message is shown as sent once, after Resume', async () => {
   expect(strip()).toBeNull()
 })
 
+it('a held message taken out on another device is not shown as sent', async () => {
+  const row = await queueDraft('And the plums')
+  queue = [{ ...row, held: true }]
+  await show('idle')
+  queue = []
+  await act(async () => ring())
+  await pass()
+  expect(strip()).toBeNull()
+  expect(words('user')).toEqual([])
+})
+
 it('a message that is not held is shown as sent, once the queue is read', async () => {
   const row = await queueDraft('And the plums')
   let answer: (rows: Row[]) => void = noop
