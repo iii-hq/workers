@@ -2,7 +2,7 @@
 
 [package]
 name = "acp-client"
-version = "0.3.3"
+version = "0.4.1"
 edition = "2024"
 publish = false
 
@@ -29,8 +29,10 @@ iii-config-client = { path = "../crates/config-client" }
 # Worker-side injectable console UI (content function + one ade::ui::asset
 # observer per asset + hot-reload watcher) — direct link, never published.
 iii-console-ui = { path = "../crates/console-ui" }
-# The `@attachment(id="…")` token a person's message may carry.
-mention-contract = { path = "../crates/mention-contract" }
+# Saves a stored attachment to a file, in pieces.
+iii-attachment-download = { path = "../crates/attachment-download" }
+# How a prompt names the files a message mentions.
+iii-attachment-names = { path = "../crates/attachment-names" }
 # Pictures and attached files travel as base64.
 base64 = "0.22"
 process-wrap = { version = "10", features = ["tokio1"] }
