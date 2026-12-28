@@ -32,6 +32,8 @@ async fn a_released_conversation_starts_a_new_session_and_keeps_what_is_its_own(
         s.children.push(("agent".into(), "child".into()));
         s.deleted_children.push("gone".into());
         s.delegated = true;
+        s.limited = true;
+        s.instructions = Some("Answer briefly.".into());
     });
     assert_eq!(w.on_release("c1").await, Ok(ReleaseResponse::Released));
     assert_eq!(session(&w), (None, None));
@@ -42,9 +44,12 @@ async fn a_released_conversation_starts_a_new_session_and_keeps_what_is_its_own(
             s.children.len(),
             s.deleted_children.len(),
             s.delegated,
+            s.limited,
+            s.instructions.clone(),
         )
     });
-    assert_eq!(kept, Some(("/home/dev/app".into(), 1, 1, true)));
+    let told = Some("Answer briefly.".to_string());
+    assert_eq!(kept, Some(("/home/dev/app".into(), 1, 1, true, true, told)));
     // Claude Code's own transcript is still there.
     let projects = root.path().join("slot/projects");
     let folder = std::fs::read_dir(projects)
