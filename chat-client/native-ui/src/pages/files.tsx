@@ -56,7 +56,15 @@ export function PicturePage(props: { params: JsonObject }) {
         <IconButton testTag="save" icon="download" label="Save" onPress={() => void save(message, f)} />,
       ]}
     >
-      <Image weight={1} zoom fit="contain" file={hostFile(message, f.id)} a11yLabel={f.name} />
+      <Image
+        testTag="photo"
+        weight={1}
+        width={-1}
+        zoom
+        fit="contain"
+        file={hostFile(message, f.id)}
+        a11yLabel={f.name}
+      />
     </Page>
   )
 }

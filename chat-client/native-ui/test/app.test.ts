@@ -237,6 +237,8 @@ describe('a conversation', () => {
     await host.itemEmit('messages', 'a', { type: 'Image' }, 'press', [1, 1])
     await host.tick(20)
     expect(host.prop('picture', 'title')).toBe('tela.png')
+    // Without a width of its own the desktop app takes one from the height, and cuts the picture.
+    expect(host.prop('photo', 'width')).toBe(-1)
     expect(host.find('share')).toBeTruthy()
   })
 

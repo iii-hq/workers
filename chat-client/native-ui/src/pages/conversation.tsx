@@ -35,7 +35,7 @@ export function Closed(props: { conversation: Conversation }) {
               <Column gap={2} weight={1}>
                 <Text role="strong">You are reading #{c().title}</Text>
                 <Text role="small" tone="muted">
-                  Join it to write and to see it among your channels.
+                  Join it to write and to be told of new messages.
                 </Text>
               </Column>
               <Button
@@ -49,7 +49,7 @@ export function Closed(props: { conversation: Conversation }) {
                   })
                 }
               >
-                Join
+                Join channel
               </Button>
             </Row>
           </Card>
@@ -147,6 +147,7 @@ export function ConversationView(props: { id: string }) {
             name={others().length > 1 ? '' : (c()?.title ?? '')}
             icon={others().length > 1 ? 'users' : null}
             size={28}
+            alignSelf="center"
           />
         </Show>
       }

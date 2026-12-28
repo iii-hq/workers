@@ -194,7 +194,7 @@ export const MessageRow = memo(function MessageRow({
               {m.replies.count} {m.replies.count === 1 ? 'reply' : 'replies'}
             </strong>
             {m.replies.unread > 0 ? <Badge variant="accent">{m.replies.unread} new</Badge> : null}
-            <span className="tc-replies__when">Last {when.short(m.replies.last_at)}</span>
+            <span className="tc-replies__when">Last {when.short(m.replies.last_at).replace('Yesterday', 'yesterday')}</span>
           </button>
         ) : null}
       </div>

@@ -507,7 +507,7 @@ export function Machines({ onClose }: { onClose: () => void }) {
               size="sm"
               variant="primary"
             >
-              {busy === ask.id ? 'Letting it in…' : 'The code is the same, let it in'}
+              {busy === ask.id ? 'Letting it in…' : 'Same code, let it in'}
             </Button>
             <Button
               disabled={busy !== null}
