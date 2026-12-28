@@ -392,7 +392,11 @@ async fn a_cut_does_not_say_stopped_while_the_turn_still_runs() {
     talk.harness.seen.lock().unwrap().running = Some("t_1".into());
     talk.microphone.says_something(&talk.harness).await;
     talk.harness.words(0).await;
-    let from = talk.harness.seen.lock().unwrap().sent[0]["options"]["from"].clone();
+    // The words are told before they are sent.
+    let sent = talk
+        .harness
+        .until("the message", |seen| seen.sent.first().cloned());
+    let from = sent.await["options"]["from"].clone();
     assert_eq!(from, json!({ "device": { "form": "phone" } }));
     let app = &talk.microphone.call;
     let call = json!({ "call_id": app["call_id"], "call_token": app["call_token"] });
