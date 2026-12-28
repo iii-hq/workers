@@ -420,6 +420,8 @@ const EACH_TIME: &[&str] = &[
     "tailscale::exit-node::set",
     "tailscale::file::send",
     "tailscale::log*",
+    "tailscale::policy::rollback",
+    "tailscale::policy::set",
     "tailscale::prefs::set",
     "tailscale::serve::add",
     "tailscale::share",
