@@ -4,6 +4,15 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **One set of logos.** A harness, the service behind it and its models show the same logo in the
+  same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
+  blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
+  registry's for other agents; they ship with the console, which never loads one from the internet.
+  In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
+  In a reply's header the model's logo now stands beside the model's name. The console serves
+  their notices at `/NOTICE.txt`.
 - **One picker for the harness, the model and its options.** The composer's model button opens
   T3 Code's model picker, on iii's harnesses and models: favorites and harnesses down the side,
   their models beside them, and the effort, speed and other options of the current model next to
@@ -14,13 +23,6 @@
   settings and adding one. It opens from the picker's +, Settings and ⌘K. A model you never use can be
   hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
   last model lookup stands in xAI's settings.
-- **One set of logos.** A harness, the service behind it and its models show the same logo in the
-  same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
-  blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
-  registry's for other agents; they ship with the console, which never loads one from the internet.
-  In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
-  In a reply's header the model's logo now stands beside the model's name. The console serves
-  their notices at `/NOTICE.txt`.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -30,20 +32,15 @@
 
 ### Added
 
-- **A default model for new chats.** Settings › New chats has the model they start on, with its
-  effort and options, in any harness. A project can have its own. The harness keeps them, so they
-  count on every device and for chats a schedule starts; one on iii also for those of agents and the
-  terminal. Without a default a new chat starts on the model used last, as before. Shows on a
-  harness with `harness::new-chat-model`.
-- **A star on every model.** A click on it makes the model a favorite, or takes that away. There
-  is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
-  already have stay, and are shared by every harness that offers the model.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **A star on every model.** A click on it makes the model a favorite, or takes that away. There
+  is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
+  already have stay, and are shared by every harness that offers the model.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -54,6 +51,11 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **A default model for new chats.** Settings › New chats has the model they start on, with its
+  effort and options, in any harness. A project can have its own. The harness keeps them, so they
+  count on every device and for chats a schedule starts; one on iii also for those of agents and the
+  terminal. Without a default a new chat starts on the model used last, as before. Shows on a
+  harness with `harness::new-chat-model`.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (Providers › Claude Code) has the same switch after
