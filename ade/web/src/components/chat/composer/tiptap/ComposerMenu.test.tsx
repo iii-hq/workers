@@ -288,6 +288,30 @@ it('stays on the command somebody looked at when its name changes', async () => 
   expect(words()).toBe('/kanban:review ')
 })
 
+// Prevents: an unsent message that changes when somebody comes back to send it.
+it('opens nothing on a draft the box opened with, until it is edited', async () => {
+  answers = { [SKILLS]: () => skills('review') }
+  await render(undefined, undefined, { initialText: 'look at /rev' })
+  await act(async () => editor().commands.focus('end'))
+  await settle()
+  expect(rows()).toEqual([])
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('look at /rev')
+  await type('and /rev')
+  expect(rows()).toEqual(['review'])
+})
+
+it('takes the first row with Tab, also one that is only close', async () => {
+  answers = {
+    [SKILLS]: () => skills(),
+    [COMMANDS]: () => commands('template-picker'),
+  }
+  await open('/tmp', 'acp-rich-tab')
+  expect(highlighted()).toBeUndefined()
+  await press('Tab')
+  expect(words()).toBe('/template-picker ')
+})
+
 // Prevents: a command that acts at once and takes the draft with it.
 it('runs a command of the page, and only its letters go', async () => {
   const run = vi.fn()

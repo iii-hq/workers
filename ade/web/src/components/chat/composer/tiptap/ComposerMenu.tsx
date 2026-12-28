@@ -1,4 +1,5 @@
 import type { Editor } from '@tiptap/core'
+import type { EditorState, Transaction } from '@tiptap/pm/state'
 import {
   Fragment,
   type Ref,
@@ -41,6 +42,7 @@ import { FileGlyph, MentionRow, MoreRow } from '../../lexical/MentionRow'
 import { menuSection, renderMentionRow } from '../../lexical/MentionsPlugin'
 import { useFileSearch } from '../../lexical/use-file-search'
 import type { ComposerCommandsHost, ComposerFilesHost } from '../host'
+import { isDraftLoad } from './draft'
 import { MenuFrame } from './MenuFrame'
 import type { MenuContent, MenuItem } from './menu-content'
 import { useHighlight } from './menu-highlight'
@@ -83,12 +85,21 @@ export function ComposerMenu({
   const dismissed = useRef<number | null>(null)
   const ownCommands = Boolean(harness && harness !== DEFAULT_HARNESS_ID)
   const files = search !== undefined
+  // A draft that was put in whole asks for nothing until it is edited.
+  const untouched = useRef<EditorState['doc'] | null>(null)
+  // Also the one the editor opened with, such as an unsent message.
+  useEffect(() => {
+    untouched.current = editor?.state.doc ?? null
+  }, [editor])
   useEffect(() => {
     if (!editor) return
-    const follow = () => {
-      const next = editor.isFocused
-        ? findTrigger(editor.state, { ownCommands, files })
-        : null
+    const follow = ({ transaction }: { transaction?: Transaction }) => {
+      const { doc } = editor.state
+      if (transaction && isDraftLoad(transaction)) untouched.current = doc
+      const next =
+        editor.isFocused && doc !== untouched.current
+          ? findTrigger(editor.state, { ownCommands, files })
+          : null
       if (next?.from !== dismissed.current) dismissed.current = null
       const shown = dismissed.current === null ? next : null
       setTrigger((current) =>
@@ -166,7 +177,8 @@ export function ComposerMenu({
         return true
       }
       if (event.key !== 'Enter' && event.key !== 'Tab') return false
-      const chosen = items[active]
+      // Enter can be the message's; Tab would only leave the box.
+      const chosen = items[event.key === 'Tab' ? Math.max(active, 0) : active]
       if (chosen) pick(chosen)
       return chosen !== undefined
     },
