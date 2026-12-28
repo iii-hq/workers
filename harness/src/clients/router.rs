@@ -37,16 +37,23 @@ use crate::types::model::{AgentFunction, Model, ProviderDefaults, ThinkingLevel}
 /// becomes, in place, its `<attachment>` text block naming
 /// `session::read-attachment` for `session_id`, and `{"type":"image"}` blocks
 /// lose their `attachment_id` link (the inline bytes stay), recursing into
-/// `function_result` blocks. What a person sent also loses its blank text.
-/// The `Value` twin of
+/// `function_result` blocks. What a person sent also loses its blank text,
+/// and gets the names of its files for their tokens. The `Value` twin of
 /// [`crate::types::message::AgentMessage::strip_file_blocks`]: both produce
 /// the same blocks, file for file.
 pub(crate) fn strip_file_blocks(messages: &mut [Value], session_id: Option<&str>) {
     for message in messages.iter_mut() {
-        let sent = matches!(message["role"].as_str(), Some("user" | "custom"));
+        let from_user = message["role"] == "user";
+        let sent = from_user || message["role"] == "custom";
         if let Some(content) = message.get_mut("content") {
             if sent {
                 drop_blank_text(content);
+            }
+            if from_user
+                && let Some(placed) =
+                    crate::types::attachment_names::place_wire(content, session_id)
+            {
+                *content = placed;
             }
             let mut twins = std::collections::HashSet::new();
             collect_image_twins(content, &mut twins);
@@ -1564,7 +1571,7 @@ mod attachment_strip_tests {
     #[test]
     fn typed_strip_on_agent_message_matches_the_wire_strip() {
         let mut typed = user_with_attachment();
-        typed.strip_file_blocks(Some("s_1"));
+        typed.strip_file_blocks(Some("s_1"), &Default::default());
         let mut wire = vec![serde_json::to_value(user_with_attachment()).unwrap()];
         strip_file_blocks(&mut wire, Some("s_1"));
         assert_eq!(serde_json::to_value(&typed).unwrap(), wire[0]);
@@ -1573,6 +1580,43 @@ mod attachment_strip_tests {
         let mut again = wire.clone();
         strip_file_blocks(&mut again, Some("s_1"));
         assert_eq!(again, wire);
+    }
+
+    #[test]
+    fn the_router_names_the_files_in_the_words_as_the_window_does() {
+        let content = json!([
+            { "type": "text", "text": "@attachment(id=\"a_9c1d\") as in @attachment(id=\"a_3f2e\") or @attachment(id=\"a_0\")" },
+            { "type": "file", "attachment_id": "a_9c1d", "name": "my photo.png", "mime": "image/png", "size": 8 },
+            serde_json::to_value(file_block()).unwrap(),
+            { "type": "image", "mime": "image/png", "data": "AAAA" },
+            { "type": "image", "mime": "image/png", "data": "BBBB", "attachment_id": "a_9c1d" }
+        ]);
+        let message = json!({ "role": "user", "content": content, "timestamp": 1 });
+        let mut wire = vec![message.clone()];
+        strip_file_blocks(&mut wire, Some("s_1"));
+        let sent = &wire[0]["content"];
+        assert_eq!(
+            sent[0]["text"],
+            "\"my photo.png\" as in report.pdf or @attachment(id=\"a_0\")"
+        );
+        assert!(
+            sent[3]["text"]
+                .as_str()
+                .unwrap()
+                .contains("name=\"my photo.png\"")
+        );
+        assert_eq!(sent[4]["data"], "BBBB");
+        let mut typed: AgentMessage = serde_json::from_value(message).unwrap();
+        typed.strip_file_blocks(Some("s_1"), &Default::default());
+        assert_eq!(serde_json::to_value(&typed).unwrap(), wire[0]);
+        let mut again = wire.clone();
+        strip_file_blocks(&mut again, Some("s_1"));
+        assert_eq!(again, wire);
+        // Only what a person sent: a reply keeps the token it wrote.
+        let reply = json!({ "role": "assistant", "content": [content[0]] });
+        let mut kept = vec![reply.clone()];
+        strip_file_blocks(&mut kept, Some("s_1"));
+        assert_eq!(kept, [reply]);
     }
 
     #[test]
@@ -1596,7 +1640,7 @@ mod attachment_strip_tests {
         strip_file_blocks(&mut wire, Some("s_1"));
         assert_eq!(wire[0], expected);
         let mut typed = stored;
-        typed.strip_file_blocks(Some("s_1"));
+        typed.strip_file_blocks(Some("s_1"), &Default::default());
         assert_eq!(serde_json::to_value(&typed).unwrap(), expected);
 
         // A message of nothing but blank text keeps it, and an assistant's
