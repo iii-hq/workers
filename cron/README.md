@@ -493,7 +493,9 @@ and one run is made for them.
 
 **An older cron worker** does not read the runs of a schedule that waits. It lists
 that one as `broken` and does not run it; a newer one goes on from there. What
-waits for nothing is read by both.
+waits for nothing is read by both. So before you go back to an older one, `pause`
+and `resume` each schedule that has a `waiting`: that ends the wait, and the run it
+owed is not made.
 
 ### A run that fails before its agent starts
 
