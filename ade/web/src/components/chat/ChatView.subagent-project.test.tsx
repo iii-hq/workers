@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
+import { NO_PROJECT } from '@/lib/backend/projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import type { Conversation } from '@/types/chat'
 
@@ -25,6 +26,7 @@ const mocks = vi.hoisted(() => ({
     >(),
   composerWorkingDir: undefined as string | null | undefined,
   composerModel: undefined as string | null | undefined,
+  composerStop: undefined as undefined | (() => void),
   composerSubmit: undefined as
     | undefined
     | ((payload: { text: string; attachments: [] }) => Promise<void>),
@@ -86,7 +88,9 @@ vi.mock('./Composer', () => ({
     workingDir?: string | null
     model?: string | null
     onSubmit?: typeof mocks.composerSubmit
+    onStop?: () => void
   }) => {
+    mocks.composerStop = props.onStop
     mocks.composerWorkingDir = props.workingDir
     mocks.composerModel = props.model
     mocks.composerSubmit = props.onSubmit
@@ -255,6 +259,32 @@ it('starts a new chat in the default folder, also when it has started meanwhile'
   expect(notice()).toBeNull()
 })
 
+it('sends no first message into a folder it knows is gone', async () => {
+  let created = () => {}
+  mocks.ensureSession = () =>
+    new Promise((resolve) => {
+      created = resolve
+    })
+  await open({ ...conversation(), draft: true, started: undefined })
+  let sent: Promise<void> | undefined
+  await act(async () => {
+    sent = mocks.composerSubmit?.({ text: 'hello', attachments: [] })
+  })
+  // The started chat's check finds out, and the message's own gets no answer.
+  await open(conversation())
+  expect(notice()).not.toBeNull()
+  mocks.activateWorkingDir.mockResolvedValue({
+    status: 'unavailable',
+    path: WORKTREE,
+  })
+  await act(async () => {
+    created()
+    await sent
+  })
+  expect(mocks.stream).not.toHaveBeenCalled()
+  expect(mocks.setDraftText).toHaveBeenCalledWith('root', 'hello')
+})
+
 const notice = () => host.querySelector('[data-missing-folder]')
 const press = (label: string) =>
   act(async () => {
@@ -392,6 +422,63 @@ describe('a chat whose folder is gone', () => {
     expect(notice()).toBeNull()
   })
 
+  it('believes no older check once the folder was picked again', async () => {
+    let answer = (_: object) => {}
+    mocks.picked = WORKTREE
+    await open(conversation())
+    mocks.activateWorkingDir.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    await press('Check again')
+    await press('Choose folder')
+    await press('other')
+    expect(notice()).toBeNull()
+    await act(async () =>
+      answer({ status: 'recovered', path: '/home/default' }),
+    )
+    expect(notice()).toBeNull()
+  })
+
+  describe('while it leaves its project', () => {
+    let settle: { done: () => void; fail: (error: Error) => void }
+    beforeEach(async () => {
+      mocks.moveToProject.mockReturnValue(
+        new Promise<void>((done, fail) => {
+          settle = { done, fail }
+        }),
+      )
+      await open(conversation())
+      await press('Go on without a project')
+    })
+    const said = () => JSON.stringify(onAppendMessage.mock.calls.at(-1)?.[1])
+
+    it('takes no second press, which would find the project gone', async () => {
+      await open({ ...conversation(), projectId: NO_PROJECT })
+      await press('Go on without a project')
+      await act(async () => settle.fail(new Error('no answer')))
+      expect(mocks.moveToProject).toHaveBeenCalledTimes(1)
+      expect(onUpdateWorkingDir).not.toHaveBeenCalled()
+      expect(said()).toContain('no answer')
+    })
+
+    it('keeps its folder when a turn began there, and says so', async () => {
+      await open({ ...conversation(), status: 'working' })
+      await act(async () => settle.done())
+      expect(onUpdateWorkingDir).not.toHaveBeenCalled()
+      expect(said()).toContain('a turn is running there')
+    })
+  })
+
+  it('takes no folder from a list that was open when a turn began', async () => {
+    await open(conversation())
+    await press('Choose folder')
+    await open({ ...conversation(), status: 'working' })
+    await press('other')
+    expect(onUpdateWorkingDir).not.toHaveBeenCalled()
+  })
+
   it('stays in its project when a folder was picked meanwhile', async () => {
     let answer = (_path: string) => {}
     mocks.defaultWorkingDir = new Promise<string>((resolve) => {
@@ -431,6 +518,9 @@ describe('a chat whose folder is gone', () => {
     await open(conversation())
     expect(off()).toEqual([])
     await open({ ...conversation(), status: 'working' })
+    expect(off()).toEqual(['Choose folder', 'Go on without a project'])
+    // Stopped, it still works there until it has ended.
+    await act(async () => mocks.composerStop?.())
     expect(off()).toEqual(['Choose folder', 'Go on without a project'])
     await open({ ...conversation(), status: 'idle' })
     expect(off()).toEqual([])
