@@ -242,8 +242,9 @@ async fn attach_preloaded_skills(
     let mut unavailable = Vec::new();
     let mut switched_off = Vec::new();
     for id in &agent.skills {
-        if let Some(refusal) = policy.switched_off().and_then(|off| off.skill_refusal(id)) {
-            switched_off.push(refusal);
+        let off = policy.switched_off();
+        if off.is_some_and(|off| off.skill_is_off(id)) {
+            switched_off.push(id.clone());
             continue;
         }
         if unknown_skills.contains(id) {
@@ -260,7 +261,12 @@ async fn attach_preloaded_skills(
             })
             .await;
         match response {
-            Ok(value) => match skill_in_get_response(id, &value) {
+            Ok(mut value) => match skill_in_get_response(id, &value) {
+                Some(_)
+                    if off.is_some_and(|off| off.strip(SKILLS_GET_ID, &mut value).is_some()) =>
+                {
+                    switched_off.push(id.clone())
+                }
                 Some(skill) => loaded.push(skill),
                 None => unavailable.push(id.clone()),
             },
@@ -361,9 +367,16 @@ pub(crate) fn render_preloaded_skills(
             ". If the task needs one of them, say so rather than improvising a substitute.",
         );
     }
-    for refusal in switched_off {
+    if !switched_off.is_empty() {
+        let ids: Vec<_> = switched_off.iter().map(|id| format!("`{id}`")).collect();
         body.push_str("\n\nDeclared by the profile, but not loaded: ");
-        body.push_str(refusal);
+        body.push_str(&ids.join(", "));
+        // The prompt stays as it is when the person switches one on.
+        body.push_str(
+            ". A person had switched that off when this conversation began, and only a person can \
+             switch it on. Go on without it. If the task needs it, call \
+             `directory::skills::get`, which says whether it is still off.",
+        );
     }
     body.push_str("\n</preloaded_skills>");
     body
@@ -1261,8 +1274,8 @@ mod tests {
         attach_preloaded_skills(&deps, &mut agent, &policy, &["kits/Review".to_string()]).await;
         assert!(
             agent.prompt.contains(
-                "Declared by the profile, but not loaded: The skill `kits/Review` is switched \
-                 off for this project."
+                "Declared by the profile, but not loaded: `kits/Review`. A person had switched \
+                 that off when this conversation began"
             ),
             "{}",
             agent.prompt
