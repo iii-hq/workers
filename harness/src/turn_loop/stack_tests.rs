@@ -6576,6 +6576,50 @@ async fn a_turn_refuses_a_call_with_a_step_on_a_server_that_is_off() {
     }
 }
 
+/// Prevents: a switch changed by a call that a permitted one makes, now or from
+/// the queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_runs_no_call_that_changes_a_switch_by_one_it_makes() {
+    let set = "harness::chat-settings::set";
+    for changes in [true, false] {
+        let patch = match changes {
+            true => json!({"tools": {"servers": {"linear": true}}}),
+            false => json!({"claude_code": {}}),
+        };
+        let data = json!({"patch": patch});
+        for (id, payload) in [
+            (
+                "fp::batch",
+                json!({"calls": [{"function": set, "payload": data}]}),
+            ),
+            (
+                "engine::queue::enqueue",
+                json!({"function_id": set, "data": data}),
+            ),
+        ] {
+            let mut reply = call_reply(id);
+            reply["content"][0]["arguments"]["payload"] = payload;
+            let (left, calls, _) = run_on_fake_engine(
+                json!({}),
+                json!([]),
+                Some(reply),
+                json!({}),
+                |deps| async move {
+                    let off = json!({"servers": {"linear": false}});
+                    first_step_with(deps.clone(), off).await.unwrap();
+                    deps.cfg().await.tools.servers.clone()
+                },
+            )
+            .await;
+            let ran = calls.iter().any(|(f, _)| f == id);
+            assert_eq!(ran, !changes, "{id}, changes: {changes}");
+            let said = "Only a person switches skills and servers";
+            assert_eq!(appended(&calls, said), changes, "{id}");
+            assert_eq!(left.get("linear"), Some(&false), "{id}");
+        }
+    }
+}
+
 /// Prevents: a skill that is off loaded by its id all the same, and an agent
 /// that goes on following one it had loaded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
