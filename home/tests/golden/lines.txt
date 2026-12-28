@@ -379,7 +379,6 @@ harness::projects::upsert  asks
 harness::retry  each time
 harness::send  never
 harness::session-tree  asks
-harness::set-description  asks
 harness::side-chat::close  each time
 harness::side-chat::consult  each time
 harness::side-chat::digest  each time
