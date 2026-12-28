@@ -127,47 +127,49 @@ export function WorkerSidebar({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="relative shrink-0 px-3 pt-1 pb-2">
-        <SearchBox
-          ref={filterRef}
-          className="wk-search"
-          name="workers-search"
-          aria-label="Filter workers"
-          aria-controls={listId}
-          aria-autocomplete="list"
-          aria-activedescendant={
-            searching && activeHit
-              ? optionId(hits.indexOf(activeHit))
-              : undefined
-          }
-          aria-keyshortcuts="/"
-          placeholder="Search workers"
-          autoComplete="off"
-          spellCheck={false}
-          value={query}
-          onChange={onQueryChange}
-          onKeyDown={(event) => {
-            if (!searching || hits.length === 0) return
-            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-              event.preventDefault()
-              const step = event.key === 'ArrowDown' ? 1 : -1
-              setActive(
-                (current) => (current + step + hits.length) % hits.length,
-              )
-            } else if (event.key === 'Enter' && activeHit) {
-              event.preventDefault()
-              onSelect(activeHit.item.name)
+      <div className="shrink-0 px-3 pt-1 pb-2">
+        <div className="relative">
+          <SearchBox
+            ref={filterRef}
+            className="wk-search"
+            name="workers-search"
+            aria-label="Filter workers"
+            aria-controls={listId}
+            aria-autocomplete="list"
+            aria-activedescendant={
+              searching && activeHit
+                ? optionId(hits.indexOf(activeHit))
+                : undefined
             }
-          }}
-        />
-        {query ? null : (
-          <kbd
-            className="pointer-events-none absolute right-5 top-1/2 flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded border border-border bg-muted px-1 font-inter text-meta text-ink-ghost pointer-coarse:hidden"
-            aria-hidden
-          >
-            /
-          </kbd>
-        )}
+            aria-keyshortcuts="/"
+            placeholder="Search workers"
+            autoComplete="off"
+            spellCheck={false}
+            value={query}
+            onChange={onQueryChange}
+            onKeyDown={(event) => {
+              if (!searching || hits.length === 0) return
+              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault()
+                const step = event.key === 'ArrowDown' ? 1 : -1
+                setActive(
+                  (current) => (current + step + hits.length) % hits.length,
+                )
+              } else if (event.key === 'Enter' && activeHit) {
+                event.preventDefault()
+                onSelect(activeHit.item.name)
+              }
+            }}
+          />
+          {query ? null : (
+            <kbd
+              className="pointer-events-none absolute right-2 top-1/2 flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded border border-border bg-muted px-1 font-inter text-meta text-ink-ghost pointer-coarse:hidden"
+              aria-hidden
+            >
+              /
+            </kbd>
+          )}
+        </div>
       </div>
 
       {!loaded ? (
