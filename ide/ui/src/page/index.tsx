@@ -1781,10 +1781,11 @@ export function ShellExplorerPage({
   const pendingOpenRetryTimerRef = useRef<number | null>(null)
   const [pendingOpenError, setPendingOpenError] = useState<string | null>(null)
   const [openBump, setOpenBump] = useState(0)
-  const requestOpen = useCallback((abs: string, line?: number, endLine?: number, column?: number) => {
+  /** A newer opening takes the place of one that still waits for its folder. */
+  const dropPendingOpen = useCallback(() => {
     if (rootRef.current !== null) rootResolveSeqRef.current += 1
     pendingOpenCaptureSeqRef.current += 1
-    pendingOpenRef.current = { abs, line, endLine, column }
+    pendingOpenRef.current = null
     pendingOpenRootRequestRef.current = null
     pendingOpenWaitingForRetryRef.current = false
     pendingOpenRetryRef.current = 0
@@ -1793,8 +1794,15 @@ export function ShellExplorerPage({
       window.clearTimeout(pendingOpenRetryTimerRef.current)
       pendingOpenRetryTimerRef.current = null
     }
-    setOpenBump((n) => n + 1)
   }, [])
+  const requestOpen = useCallback(
+    (abs: string, line?: number, endLine?: number, column?: number) => {
+      dropPendingOpen()
+      pendingOpenRef.current = { abs, line, endLine, column }
+      setOpenBump((n) => n + 1)
+    },
+    [dropPendingOpen],
+  )
   // biome-ignore lint/correctness/useExhaustiveDependencies: openBump and rootChangeSettledEpoch re-run the pending open
   useEffect(() => {
     const pending = pendingOpenRef.current
@@ -1879,6 +1887,7 @@ export function ShellExplorerPage({
       setSideTab('files')
       if (!uncoverEditor()) setCollapsed(false)
       if (!path.startsWith('/')) {
+        dropPendingOpen()
         openFileTab(path, { pin: true, line, endLine, column })
         return true
       }
@@ -1888,7 +1897,7 @@ export function ShellExplorerPage({
       requestOpen(path, line, endLine, column)
       return true
     },
-    [root, frameEl, openFileTab, requestOpen, uncoverEditor],
+    [root, frameEl, openFileTab, requestOpen, dropPendingOpen, uncoverEditor],
   )
 
   // "Add to Chat" (⌘L): the selection's `#file(path:from-to)` reference goes
@@ -1928,7 +1937,7 @@ export function ShellExplorerPage({
     // root necessarily resolves. Leave file events unapplied until the safe
     // open pipeline can accept them.
     if (context.type === 'file') {
-      if (context.path.startsWith('~/') && !home?.path && home?.askedFor !== panelContext.id) {
+      if (context.homePath !== undefined && !home?.path && home?.askedFor !== panelContext.id) {
         let current = true
         void workspaceHome(host).then((path) => {
           if (current) setHome({ askedFor: panelContext.id, path })
@@ -1937,7 +1946,8 @@ export function ShellExplorerPage({
           current = false
         }
       }
-      if (!openContextFile(expandHome(context.path, home?.path), context.line, context.endLine, context.column)) return
+      const inHome = context.homePath === undefined ? null : expandHome(context.homePath, home?.path)
+      if (!openContextFile(inHome ?? context.path, context.line, context.endLine, context.column)) return
       appliedContextRef.current = panelContext.id
       return
     }

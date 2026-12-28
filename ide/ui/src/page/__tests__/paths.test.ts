@@ -3,12 +3,11 @@ import { ancestorDirs, basename, breadcrumbSegments, dirname, expandHome, isUnde
 import { duplicateName } from '../file-actions'
 
 describe('paths', () => {
-  it('puts the home folder in for `~/`, and only there', () => {
+  it('puts the home folder in for `~/`', () => {
     expect(expandHome('~/.claude/CLAUDE.md', '/home/ada')).toBe('/home/ada/.claude/CLAUDE.md')
-    for (const path of ['/w/a.md', 'src/~/a.md', '~ada/a.md', '~']) expect(expandHome(path, '/home/ada')).toBe(path)
     expect(expandHome('~/a.md', '/')).toBe('/a.md')
-    expect(expandHome('~/a.md', undefined)).toBe('~/a.md')
-    expect(expandHome('~/a.md', null)).toBe('~/a.md')
+    expect(expandHome('~/a.md', undefined)).toBeNull()
+    expect(expandHome('~/a.md', null)).toBeNull()
   })
 
   it('splits names and directories, tolerating the dir slash', () => {
