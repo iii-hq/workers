@@ -19,6 +19,7 @@ use crate::prompt::{self, SystemPromptStrategy};
 use crate::side_chat::HELD_TO_READS;
 use crate::turn_loop;
 use crate::types::attachment_names::words;
+use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, UserMessage, UserRoleTag};
 use crate::types::model::{Model, ProviderDefaults, ThinkingLevel};
 use crate::types::output::OutputContract;
