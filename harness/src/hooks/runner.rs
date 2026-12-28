@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use globset::{Glob, GlobSetBuilder};
+use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
 use iii_sdk::{Call, CallRequest, IIIClient, Observer};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -356,7 +357,10 @@ impl HookRegistry {
         let mut input = self.envelope(point, record, record.step);
         input["switch"] = json!(switch);
         let hooks = self.clone();
-        tokio::spawn(async move { hooks.call_point(point, input).await });
+        // Still part of the turn's trace, as every other hook call is.
+        tokio::spawn(
+            async move { hooks.call_point(point, input).await }.with_context(Context::current()),
+        );
     }
 
     /// `post_session_start`: the messages for the model. It stops nothing.
