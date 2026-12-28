@@ -5,6 +5,22 @@ use crate::functions::types::{
 use crate::jobs::{self, JobStatus};
 
 pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
+    // A job that is about to start has no record yet. Looked for
+    // first: it can only move on into the registry, not back.
+    if let Some(killed) = jobs::stop_waiting(&req.job_id).await {
+        let reason = if killed {
+            "stopped before it started"
+        } else {
+            "not running"
+        };
+        return Ok(KillResponse {
+            job_id: req.job_id,
+            killed,
+            status: JobStatus::Killed,
+            reason: Some(reason.into()),
+        });
+    }
+
     // Return the TYPED ExecError (not its JSON string): main.rs's
     // `.map_err(Error::from)` lifts it to `Error::Remote`, so the S-code
     // lands as the top-level wire `code` and an agent's single shell:: error
@@ -95,9 +111,10 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
 }
 
 /// `shell::kill-session-jobs`: kill every running job the given harness
-/// sessions own, through the same per-job paths as `shell::kill`.
+/// sessions own, through the same per-job paths as `shell::kill`, and those
+/// that still wait to start.
 pub async fn handle_session(req: KillSessionJobsRequest) -> KillSessionJobsResponse {
-    let mut killed = Vec::new();
+    let mut killed = jobs::stop_waiting_owned_by(&req.session_ids).await;
     for job_id in jobs::running_owned_by(&req.session_ids).await {
         // A job that finished or was pruned since the scan has nothing to kill.
         if let Ok(resp) = handle(KillRequest { job_id }).await
