@@ -29,6 +29,12 @@ export interface Draft {
   chat: string
   /** `model:<id>` or `profile:<id>`, for a chat of its own. */
   runsAs: string
+  /** Each run starts a chat, for a schedule that has no chosen one. */
+  newChat: boolean
+  /** A run that finds nothing is left alone; not in a chosen chat. */
+  quiet: boolean
+  /** What runs its chats when that is not iii's own agent. Shown, and not changed here. */
+  harness: string
 }
 
 export const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6]
@@ -77,6 +83,9 @@ export function newDraft(timezone: string, now: number, over: Partial<Draft> = {
     timezone,
     chat: '',
     runsAs: '',
+    newChat: false,
+    quiet: false,
+    harness: '',
     ...over,
   }
 }
@@ -108,6 +117,9 @@ export function draftOf(schedule: Schedule, agent: Json | undefined, now: number
     ...timesOf(schedule.cadence, schedule.timezone),
     chat: text(agent?.session_id),
     runsAs: profile ? `profile:${profile}` : model ? `model:${model}` : '',
+    newChat: agent?.each_run === 'new_chat',
+    quiet: agent?.quiet === true,
+    harness: agent?.harness === 'iii' ? '' : text(agent?.harness),
   })
 }
 
@@ -170,7 +182,10 @@ export function problemOf(
 ): string | null {
   if (!draft.name.trim()) return 'Give it a name.'
   if (startsAgent && !draft.prompt.trim()) return 'Say what the agent should do.'
-  if (startsAgent && !draft.chat && !draft.runsAs) return 'Choose the model a chat of its own runs on.'
+  // Another harness has a default of its own.
+  if (startsAgent && !draft.chat && !draft.harness && !draft.runsAs) return 'Choose the model its chat runs on.'
+  if (startsAgent && !draft.chat && draft.quiet && draft.prompt.trim().startsWith('/'))
+    return 'A prompt that starts with “/” is a command, and its run can’t be a quiet one.'
   if (draft.mode === 'fixed' && !/^\d\d:\d\d$/.test(draft.time)) return 'Choose a time.'
   if (draft.mode === 'fixed' && draft.days.length === 0) return 'Choose at least one day.'
   if (draft.mode !== 'interval' && !isTimezone(draft.timezone))
@@ -183,14 +198,29 @@ export function problemOf(
   return draft.mode === 'expression' ? validateCron(draft.expression) : null
 }
 
-/** The target's agent for a chat chosen, or one of its own on a model or profile. */
-function agentFor(draft: Draft, before: Json = {}): Json {
+/**
+ * The target's agent for a chat chosen, or one of its own on a model or profile.
+ * `saved` is the one it has, which the editor `shown`.
+ */
+function agentFor(draft: Draft, saved: Json = {}, shown?: Draft): Json {
   const prompt = draft.prompt.trim()
   // What else there is says how a chat of its own is made: a chat somebody chooses now has none of it.
   if (draft.chat) return { prompt, session_id: draft.chat }
-  const { chat: _chat, session_id: _session, model: _model, profile: _profile, ...kept } = before
-  const split = draft.runsAs.indexOf(':')
-  return { ...kept, prompt, ...(split > 0 ? { [draft.runsAs.slice(0, split)]: draft.runsAs.slice(split + 1) } : {}) }
+  const { chat: _chat, session_id: _session, each_run: _each, quiet: _quiet, ...kept } = saved
+  // Beside a profile a model may be saved that isn't shown: it stays as long as
+  // nobody chooses another chat, or something else to run as.
+  if (!shown || shown.chat || shown.runsAs !== draft.runsAs) {
+    delete kept.model
+    delete kept.profile
+    const split = draft.runsAs.indexOf(':')
+    if (split > 0) kept[draft.runsAs.slice(0, split)] = draft.runsAs.slice(split + 1)
+  }
+  return {
+    ...kept,
+    prompt,
+    ...(draft.newChat ? { each_run: 'new_chat' } : {}),
+    ...(draft.quiet ? { quiet: true } : {}),
+  }
 }
 
 // The only time must not be lost to a computer that was off, or to a run in progress.
@@ -232,9 +262,11 @@ export function updateRequest(draft: Draft, { schedule, revision, agent, draft: 
     if (draft.mode !== before.mode && (draft.mode === 'once' || before.mode === 'once'))
       Object.assign(changed, draft.mode === 'once' ? FOR_ONCE : FOR_MANY)
   }
-  // A chosen chat keeps its own model.
-  if (agent && (draft.chat !== before.chat || (!draft.chat && draft.runsAs !== before.runsAs))) {
-    changed.target = { agent: agentFor(draft, agent) }
+  // A chosen chat keeps its own model, and has nothing else to choose here.
+  const own =
+    !draft.chat && (draft.runsAs !== before.runsAs || draft.newChat !== before.newChat || draft.quiet !== before.quiet)
+  if (agent && (draft.chat !== before.chat || own)) {
+    changed.target = { agent: agentFor(draft, agent, before) }
   } else if (agent && draft.prompt.trim() !== before.prompt.trim()) {
     const { chat: _chat, ...kept } = agent
     changed.target = { agent: { ...kept, prompt: draft.prompt.trim() } }
@@ -243,17 +275,26 @@ export function updateRequest(draft: Draft, { schedule, revision, agent, draft: 
   return { id: schedule.id, ...(revision === undefined ? {} : { revision }), ...changed }
 }
 
+/** What only a chat of the schedule's own has: whoever changes it means one. */
+const OF_ITS_OWN = ['runsAs', 'newChat', 'quiet'] as const
 const TIMES = ['mode', 'time', 'days', 'minutes', 'runAt', 'expression', 'timezone'] as const
 
 /**
  * The draft on top of a schedule that was changed meanwhile: what was edited
- * stays, and the rest is as it is saved now. The times are one thing.
+ * stays, and the rest is as it is saved now. The times are one thing, and so is
+ * the chat with what it is made with.
  */
 export function rebased(draft: Draft, before: Draft, now: Draft): Draft {
   const edited = (key: keyof Draft) => JSON.stringify(draft[key]) !== JSON.stringify(before[key])
   const mine = (Object.keys(draft) as (keyof Draft)[]).filter(edited)
-  const kept = TIMES.some((key) => mine.includes(key)) ? [...new Set([...mine, ...TIMES])] : mine
-  return { ...now, ...Object.fromEntries(kept.map((key) => [key, draft[key]])) }
+  const kept = new Set(mine)
+  if (TIMES.some((key) => kept.has(key))) for (const key of TIMES) kept.add(key)
+  if (OF_ITS_OWN.some((key) => kept.has(key))) {
+    kept.add('chat')
+    // A chat somebody else chose has no model of its own to take over.
+    if (now.chat !== before.chat) kept.add('runsAs')
+  }
+  return { ...now, ...Object.fromEntries([...kept].map((key) => [key, draft[key]])) }
 }
 
 /** 32 hexadecimal digits: a save asked for twice makes one schedule. */

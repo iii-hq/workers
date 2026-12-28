@@ -603,10 +603,12 @@ While the worker is connected it injects a **cron** page into the console
   latest run went, a switch, and Edit, Run now and Delete. The editor saves a
   prompt with `cron::schedules::create` and `update`, no agent in between: at a
   time on some days, once, at an interval or by an expression, in any timezone,
-  in a chat of its own or in the open one. A single time saved here runs also
-  when the computer was off then (`missed: run_once`, `overlap: queue`), and goes
-  back to `skip` for both when it becomes a repeated one. What else the editor
-  does not show (`max_fires`, `timeout_ms`, …) stays as it is.
+  in a chat of its own, in a new one each run or in the open one, and quiet or
+  not. Of a schedule in another harness it leaves the harness and model alone.
+  A single time saved here runs also when the computer was off then
+  (`missed: run_once`, `overlap: queue`), and goes back to `skip` for both when
+  it becomes a repeated one. What else the editor does not show (`max_fires`,
+  `timeout_ms`, …) stays as it is.
 - **Agent reminders**, what agents set with `harness::observe` on
   `cron::on-tick`: cadence, next UTC run and fire count, and a composer that turns "every weekday at 09:00, summarise
   open PRs" into one.

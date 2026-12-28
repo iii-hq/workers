@@ -284,7 +284,7 @@ function Fields({
       : []),
   ]
   // A profile only says how a chat is made, and its own has been since its first run.
-  const made = own !== undefined && (before?.schedule.fires ?? 0) > 0
+  const made = own !== undefined && !draft.newChat && (before?.schedule.fires ?? 0) > 0
   const offered = made ? choices.groups.filter((group) => group.label !== PROFILES) : choices.groups
   return (
     <>
@@ -307,13 +307,20 @@ function Fields({
             <Selector
               id={`${id}-chat`}
               aria-label="Runs in"
-              value={draft.chat || 'own'}
-              onChange={(chat) => change({ chat: chat === 'own' ? '' : chat })}
+              value={draft.chat || (draft.newChat ? 'new' : 'own')}
+              onChange={(to) =>
+                change(to === 'own' || to === 'new' ? { chat: '', newChat: to === 'new' } : { chat: to })
+              }
               options={[
                 {
                   value: 'own',
                   label: 'A chat of its own',
                   description: 'Made at the first run; every run goes on in it',
+                },
+                {
+                  value: 'new',
+                  label: 'A new chat each run',
+                  description: 'Each run knows nothing of the ones before',
                 },
                 ...chats,
               ]}
@@ -328,6 +335,28 @@ function Fields({
             />
           </Field>
           {draft.chat ? null : (
+            <Field
+              label="Only tell me when it finds something"
+              htmlFor={`${id}-quiet`}
+              hint="A run that finds nothing is only marked “Nothing to report”. Its chat stays."
+            >
+              <Switch
+                id={`${id}-quiet`}
+                checked={draft.quiet}
+                aria-label="Only tell me when it finds something"
+                onChange={(event) => change({ quiet: event.target.checked })}
+              />
+            </Field>
+          )}
+          {draft.chat ? null : draft.harness ? (
+            <p className="cron-saved-none">
+              Its agent is {draft.harness}
+              {draft.runsAs
+                ? `, on ${draft.runsAs.slice(draft.runsAs.indexOf(':') + 1)}`
+                : ', on its own default model'}
+              .
+            </p>
+          ) : (
             <Field label="Runs as" htmlFor={`${id}-as`} hint={choices.error}>
               <Selector
                 id={`${id}-as`}

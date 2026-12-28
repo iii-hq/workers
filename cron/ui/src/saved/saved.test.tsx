@@ -198,6 +198,26 @@ describe('the list of saved schedules', () => {
     expect(openConversation).toHaveBeenCalledWith('cron-a')
   })
 
+  it('says that a run had nothing to report, and leads to the latest of many chats', async () => {
+    schedules = [
+      row('a', {
+        fires: 3,
+        last: { status: 'ok', quiet: true, session_id: 'cron-a-3' },
+        target: { agent: { each_run: 'new_chat' } },
+      }),
+    ]
+    await render()
+    expect(view.textContent).toContain('Nothing to report')
+    await press('Open its latest chat')
+    expect(openConversation).toHaveBeenCalledWith('cron-a-3')
+    // The next one is in progress, and may wait for an answer there.
+    schedules = [{ ...schedules[0], running: 1, running_ids: ['4'] }]
+    await act(async () => root.render(null))
+    await render()
+    await press('Open its latest chat')
+    expect(openConversation).toHaveBeenLastCalledWith('cron-a-4')
+  })
+
   it('offers examples while there is none, and opens the editor on one', async () => {
     await render()
     expect(view.textContent).toContain('Start from an example')
@@ -333,11 +353,11 @@ describe('the editor', () => {
   it('does not offer its own chat, or one that is not there, as a chosen one', async () => {
     schedules = [row('a', { target: { agent: { model: 'm', chat: 'main' } } })]
     await render({ first: { id: 'a' } })
-    expect(field('Runs in').querySelectorAll('option')).toHaveLength(2)
+    expect(field('Runs in').querySelectorAll('option')).toHaveLength(3)
     await act(async () => root.render(null))
     refuse['session::get'] = { message: 'no such chat' }
     await render({ first: {} })
-    expect(field('Runs in').querySelectorAll('option')).toHaveLength(2)
+    expect(field('Runs in').querySelectorAll('option')).toHaveLength(3)
   })
 
   it('can write into the open chat, which keeps its own model', async () => {
@@ -397,6 +417,23 @@ describe('the editor', () => {
     await press('Save')
     expect(sent('cron::schedules::update').at(-1)).toMatchObject({ name: 'Mine' })
     expect(view.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it('can start a new chat for each run and stay quiet', async () => {
+    await render({ first: { from: { name: 'A', prompt: 'Do it' } } })
+    await type('Runs in', 'new')
+    await act(async () => field('Only tell me when it finds something').click())
+    await press('Save')
+    expect(sent('cron::schedules::create')[0]?.target).toEqual({
+      agent: { prompt: 'Do it', model: 'n', each_run: 'new_chat', quiet: true },
+    })
+  })
+
+  it('says which harness runs it instead of offering models of iii', async () => {
+    schedules = [row('a', { target: { agent: { harness: 'claude-code', model: 'opus' } } })]
+    await render({ first: { id: 'a' } })
+    expect(view.querySelector('[role="dialog"]')?.textContent).toContain('Its agent is claude-code, on opus.')
+    expect(view.querySelector('[aria-label="Runs as"]')).toBeNull()
   })
 
   it('shows no prompt for one that calls a function', async () => {

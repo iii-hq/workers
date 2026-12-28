@@ -178,9 +178,59 @@ describe('what is asked of the worker', () => {
       expect(open({}, agent).change({ prompt: 'Do more' })?.target).toEqual({ agent: { ...agent, prompt: 'Do more' } })
   })
 
+  it('keeps it too when a run becomes quiet, or gets a chat of its own', () => {
+    const agent = { prompt: 'Do it', profile: 'ops', model: 'm' }
+    const { change } = open({}, agent)
+    expect(change({ quiet: true })?.target).toEqual({ agent: { ...agent, quiet: true } })
+    expect(change({ newChat: true })?.target).toEqual({ agent: { ...agent, each_run: 'new_chat' } })
+    // Another choice is another model.
+    expect(change({ runsAs: 'profile:dev', quiet: true })?.target).toEqual({
+      agent: { prompt: 'Do it', profile: 'dev', quiet: true },
+    })
+  })
+
+  it('does not lose what only an own chat has to one chosen meanwhile', () => {
+    const before = filled()
+    for (const over of [{ quiet: true }, { newChat: true }, { runsAs: 'model:other' }])
+      expect(rebased({ ...before, ...over }, before, { ...before, chat: 'main', runsAs: '' })).toEqual({
+        ...before,
+        ...over,
+      })
+  })
+
   it('leaves out how a chat of its own is made when a chat is chosen', () => {
     const { change } = open({}, { prompt: 'Do it', model: 'm', each_run: 'new_chat' })
     expect(change({ chat: 'main' })?.target).toEqual({ agent: { prompt: 'Do it', session_id: 'main' } })
+  })
+
+  it('starts a chat for each run, or goes on in one again', () => {
+    expect(createRequest(filled({ newChat: true }), 'i').target).toEqual({
+      agent: { prompt: 'Do it', model: 'm', each_run: 'new_chat' },
+    })
+    const { draft, change } = open({}, { prompt: 'Do it', model: 'm', each_run: 'new_chat' })
+    expect(draft.newChat).toBe(true)
+    expect(change({ newChat: false })?.target).toEqual({ agent: { prompt: 'Do it', model: 'm' } })
+  })
+
+  it('is quiet when asked, and never with a command or in a chosen chat', () => {
+    expect(createRequest(filled({ quiet: true }), 'i').target).toEqual({
+      agent: { prompt: 'Do it', model: 'm', quiet: true },
+    })
+    expect(createRequest(filled({ quiet: true, newChat: true, chat: 'main' }), 'i').target).toEqual({
+      agent: { prompt: 'Do it', session_id: 'main' },
+    })
+    expect(problem({ quiet: true, prompt: ' /compact' })).toContain('command')
+    expect(problem({ quiet: true, prompt: '/compact', chat: 'main' })).toBeNull()
+  })
+
+  it('leaves the harness and its model alone', () => {
+    const agent = { prompt: 'Do it', harness: 'claude-code', model: 'opus' }
+    const { draft, change } = open({}, agent)
+    expect(draft.harness).toBe('claude-code')
+    expect(change({ quiet: true })?.target).toEqual({ agent: { ...agent, quiet: true } })
+    // It has a default model of its own, so none has to be chosen.
+    expect(problem({ harness: 'claude-code', runsAs: '' })).toBeNull()
+    expect(open({}, { prompt: 'Do it', harness: 'iii', model: 'm' }).draft.harness).toBe('')
   })
 
   it('compares the times with what is saved, not with how they are shown', () => {

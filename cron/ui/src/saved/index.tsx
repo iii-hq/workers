@@ -205,7 +205,10 @@ function SavedRow({
   }
   const { broken, last, running } = schedule
   // Its own chat is there from its first run on.
-  const chat = schedule.chatChosen || schedule.fires > 0 ? schedule.chat : undefined
+  // With a new one for each run it is the latest run's, which is named after it.
+  const current = schedule.functionId ? undefined : schedule.runningIds.at(-1)
+  const latest = current ? `cron-${schedule.id}-${current}` : last?.chat
+  const chat = schedule.chatChosen || schedule.fires > 0 ? (schedule.chat ?? latest) : undefined
   const status: RunStatus | undefined = running > 0 ? 'running' : last?.status
   const open = host.chat?.openConversation ?? host.chat?.selectConversation
   return (
@@ -220,12 +223,12 @@ function SavedRow({
           <span className="cron-saved-facts">
             {status && !broken ? (
               <Badge variant={wentWrong(status) ? 'alert' : status === 'ok' ? 'ok' : 'default'}>
-                {RUN_LABELS[status]}
+                {status === 'ok' && last?.quiet ? 'Nothing to report' : RUN_LABELS[status]}
               </Badge>
             ) : null}
             {chat && open ? (
               <button type="button" className="cron-saved-link" onClick={() => open(chat)}>
-                Open its chat
+                {schedule.chat ? 'Open its chat' : 'Open its latest chat'}
               </button>
             ) : null}
           </span>

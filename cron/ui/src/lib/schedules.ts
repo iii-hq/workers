@@ -40,8 +40,10 @@ export interface Schedule {
   nextAt?: number
   /** How many of its runs are in progress. */
   running: number
+  /** The runs in progress, the latest last. */
+  runningIds: string[]
   /** How its latest run went. */
-  last?: { status: RunStatus; error?: string }
+  last?: { status: RunStatus; error?: string; quiet?: boolean; chat?: string }
   /** The chat its prompts go to. One that calls a function has none. */
   chat?: string
   /** Somebody chose that chat; otherwise it is its own, made by its first run. */
@@ -85,7 +87,12 @@ function readLast(value: unknown): Schedule['last'] {
   const raw = asRecord(value)
   const status = asText(raw?.status)
   if (!status || !RUN_STATUSES.includes(status)) return undefined
-  return { status: status as RunStatus, error: asText(raw?.error) }
+  return {
+    status: status as RunStatus,
+    error: asText(raw?.error),
+    quiet: raw?.quiet === true,
+    chat: asText(raw?.session_id),
+  }
 }
 
 /** The saved schedules of a `cron::schedules::list` answer, the next to run first. */
@@ -109,6 +116,7 @@ export function readSchedules(answer: unknown): Schedule[] {
         stopped,
         nextAt: asNumber(row.next_at),
         running: asNumber(row.running) ?? 0,
+        runningIds: asList(row.running_ids).filter((id): id is string => typeof id === 'string'),
         last: readLast(row.last),
         chat: asText(agent?.chat) ?? asText(agent?.session_id),
         chatChosen: asText(agent?.session_id) !== undefined,
@@ -227,6 +235,7 @@ const RUN_WORDS: Record<RunStatus, string> = {
 export function runWords(schedule: Schedule): string {
   if (schedule.running > 0) return RUN_WORDS.running
   if (!schedule.last) return 'Has not run yet'
-  const { status, error } = schedule.last
+  const { status, error, quiet } = schedule.last
+  if (quiet) return 'Last run had nothing to report'
   return error ? `${RUN_WORDS[status]}: ${error}` : RUN_WORDS[status]
 }
