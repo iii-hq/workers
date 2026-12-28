@@ -4,12 +4,8 @@
 
 ### Changed
 
-- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
-  the last one is read again as text arrives.
-- **The console draws less.** It is built with the React Compiler, so most parts draw again only when
-  something they show has changed.
-- **Functions and Observers draw less, and their ages keep counting.** A call on the bus draws the row
-  it belongs to, not the whole list, and "12s ago" or "in 4 min" moves on by itself.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -21,6 +17,12 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **Functions and Observers draw less, and their ages keep counting.** A call on the bus draws the row
+  it belongs to, not the whole list, and "12s ago" or "in 4 min" moves on by itself.
+- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
+  the last one is read again as text arrives.
+- **The console draws less.** It is built with the React Compiler, so most parts draw again only when
+  something they show has changed.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
