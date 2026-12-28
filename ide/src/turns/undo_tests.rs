@@ -534,32 +534,35 @@ async fn a_snapshot_holds_what_is_in_a_file_and_not_what_a_filter_makes_of_it() 
     assert_eq!(turn.read("notes.md").as_deref(), Some("old $Id: 1$\r\n"));
 }
 
-/// Only a folder that is itself of the turn had nothing in it before.
+/// A project is adopted by how its files look, and one that was moved there and then
+/// replaced looks new. So they all stay, also with an older record that says that there
+/// were none, and one saved a moment before the turn.
 #[tokio::test]
-async fn in_a_folder_that_was_there_an_adopted_project_stays() {
-    for made_in_the_turn in [false, true] {
-        let turn = Turn::starts(0, |_| {}).await;
-        let app = turn.root.parent().unwrap().join("app");
-        std::fs::create_dir_all(&app).unwrap();
-        if !made_in_the_turn {
-            // The turn began long after the folder was made.
+async fn the_files_of_an_adopted_project_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("before.md"), "old\n").unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let turn = Turn::starts(0, |_| {}).await;
+    std::fs::write(app.join("config.yml"), "new\n").unwrap();
+    let root = app.to_string_lossy().into_owned();
+    assert_eq!(turn.log.adopt_root("s", "t", &root).await.unwrap(), 2);
+    for older in [false, true] {
+        if older {
+            let missing: PreImage = serde_json::from_value(json!({ "missing": true })).unwrap();
             let update = turn.log.update("s", |record| {
-                record.turns[0].started_at += 60_000;
+                for file in &mut record.turns[0].files {
+                    file.before = Some(missing.clone());
+                }
             });
             update.await.unwrap();
         }
-        let config = app.join("config.yml");
-        std::fs::write(&config, "new\n").unwrap();
-        if !made_in_the_turn {
-            let file = std::fs::File::options().write(true).open(&config).unwrap();
-            let later = std::time::SystemTime::now() + std::time::Duration::from_secs(61);
-            file.set_modified(later).unwrap();
-        }
-        let app = app.to_string_lossy().into_owned();
-        turn.log.adopt_root("s", "t", &app).await.unwrap();
         let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
-        assert_eq!(out.results.len(), 1, "{:?}", out.results);
-        assert_eq!(config.exists(), !made_in_the_turn, "{:?}", out.results);
+        let stays = |name: &str| std::fs::read(app.join(name)).unwrap();
+        assert_eq!(stays("before.md"), b"old\n", "{:?}", out.results);
+        assert_eq!(stays("config.yml"), b"new\n", "{:?}", out.results);
+        assert_eq!(out.failed, 2, "{:?}", out.results);
     }
 }
 

@@ -35,6 +35,15 @@ pub(super) struct Times {
     written: Option<u64>,
 }
 
+/// By how much the clock that stamps files can be behind, ms.
+const TICK: u64 = 20;
+
+/// Whether `at` is known and not from before `since`. No more is allowed for than the
+/// clock: a file somebody saved a second before the turn is theirs.
+fn is_from(at: Option<u64>, since: u64) -> bool {
+    at.is_some_and(|at| at.saturating_add(TICK) >= since)
+}
+
 /// When a tool looked at a file, unix ms, and the times of what was there.
 pub(super) type Look = (u64, Option<Times>);
 
@@ -62,7 +71,7 @@ impl Times {
 
     /// Whether it is known to be from after `since`.
     pub(super) fn is_new(self, since: u64) -> bool {
-        self.born.is_some() && self.written.is_some() && !self.was_there(since)
+        is_from(self.born, since) && is_from(self.written, since)
     }
 }
 

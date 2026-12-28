@@ -507,9 +507,9 @@ fn adoptable_project_path(root: &Path, path: &Path) -> bool {
     )
 }
 
-/// The files of a project that a turn worked on, with their revisions, and of each
-/// whether the turn is known to have made it: the folder is of the turn, and it too.
-fn scan_adopted_project(root: &Path, started_at: u64) -> Vec<(String, String, bool)> {
+/// The files of a project that look new, with their revisions. That is no proof: one
+/// that was moved there and then replaced looks new as well.
+fn scan_adopted_project(root: &Path, started_at: u64) -> Vec<(String, String)> {
     struct Candidate {
         path: PathBuf,
         created_at: Option<u64>,
@@ -553,8 +553,7 @@ fn scan_adopted_project(root: &Path, started_at: u64) -> Vec<(String, String, bo
             });
         }
     }
-    let folder_is_new = recent_enough(root_created_at, started_at);
-    let whole_project_is_new = folder_is_new
+    let whole_project_is_new = recent_enough(root_created_at, started_at)
         || (!candidates.is_empty()
             && candidates
                 .iter()
@@ -567,9 +566,6 @@ fn scan_adopted_project(root: &Path, started_at: u64) -> Vec<(String, String, bo
                 (
                     candidate.path.to_string_lossy().into_owned(),
                     content_revision(&bytes),
-                    folder_is_new
-                        && recent_enough(candidate.created_at, started_at)
-                        && recent_enough(candidate.modified_at, started_at),
                 )
             })
         })
@@ -692,6 +688,10 @@ const OBSERVED: &str = "observed";
 fn is_pointer(body: &[u8]) -> bool {
     body.starts_with(b"version https://git-lfs.github.com/spec/")
 }
+
+/// The cause of a file of an adopted project. Nobody looked before it, though older
+/// records say that there was none.
+const ADOPTED: &str = "ade::working-directory::propose";
 
 /// The one function that says it made a file without a look before.
 const SCAFFOLD: &str = "coder::scaffold-worker";
@@ -1667,18 +1667,18 @@ impl TurnLog {
         let at = now_ms();
         self.update(session_id, |record| {
             let turn = turn_mut(record, turn_id, at);
-            for (path, after_revision, is_new) in files {
+            for (path, after_revision) in files {
                 record_file(
                     turn,
                     FileRecord {
                         path,
                         root: Some(root.clone()),
                         kind: "created".into(),
-                        cause: "ade::working-directory::propose".into(),
+                        cause: ADOPTED.into(),
                         first_seen: at,
                         last_seen: at,
                         from: None,
-                        before: is_new.then_some(MISSING),
+                        before: None,
                         after_revision: Some(after_revision),
                         agent: None,
                         after: None,
@@ -2336,7 +2336,7 @@ pub fn revert_step(file: &FileRecord) -> RevertStep {
         // Only the watcher says so, and it calls a file created that a command
         // deleted and wrote again, as `git checkout` does. Without a snapshot from
         // before the turn nothing says that there was none.
-        "created" if file.before.is_none() => RevertStep::Unavailable(
+        "created" if file.before.is_none() || file.cause == ADOPTED => RevertStep::Unavailable(
             "nothing was kept from before the turn, so the file may have been there already",
         ),
         "created" => RevertStep::Remove,
@@ -3441,11 +3441,7 @@ mod tests {
         let files = &record.turns[0].files;
         assert_eq!(files.len(), 3);
         assert!(files.iter().all(|file| file.kind == "created"));
-        assert!(
-            files
-                .iter()
-                .all(|file| file.before.as_ref().is_some_and(|before| before.missing))
-        );
+        assert!(files.iter().all(|file| file.before.is_none()));
         assert!(
             files
                 .iter()
