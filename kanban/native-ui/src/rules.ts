@@ -84,3 +84,35 @@ export function pickRefusal(
   if (candidate.parent_id) return `already a subtask of ${keys.get(candidate.parent_id) ?? 'another ticket'}`
   return parents.has(candidate.id) ? 'has its own subtasks' : null
 }
+
+/** The lines of a text as the worker keeps them: each on one line, none blank, none twice whatever its case. */
+export function linesOf(text: string): string[] {
+  const lines = new Map<string, string>()
+  for (const line of text.split('\n').map((l) => l.replace(/\s+/g, ' ').trim()))
+    if (line && !lines.has(line.toLowerCase())) lines.set(line.toLowerCase(), line)
+  return [...lines.values()]
+}
+
+/**
+ * A list of lines as it is `now` with what the person did to it since it was `was`: the ones they wrote, reworded,
+ * moved and took out. One that somebody else added meanwhile stays, and one that somebody took out stays out.
+ */
+export function mergeLines(was: readonly string[], mine: readonly string[], now: readonly string[]): string[] {
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+  const has = (lines: readonly string[], line: string) => lines.some((l) => same(l, line))
+  const stays = (line: string) => !has(was, line) || (has(mine, line) && has(now, line))
+  const common = (lines: readonly string[]) => lines.filter((l) => has(was, l) && stays(l)).map((l) => l.toLowerCase())
+  // Who put them in another order has it; else they stand as they do now.
+  const moved = common(mine).join('\n') !== common(was).join('\n')
+  const [first, second] = moved ? [mine, now] : [now, mine]
+  const out = first.filter(stays)
+  second.forEach((line, i) => {
+    if (!stays(line) || has(out, line)) return
+    // After the nearest one before it that is there.
+    const before = second.slice(0, i).reverse()
+    const near = before.find((l) => has(out, l))
+    out.splice(near === undefined ? 0 : out.findIndex((l) => same(l, near)) + 1, 0, line)
+  })
+  // Only the case of a line was changed: as the person wrote it.
+  return out.map((line) => mine.find((l) => same(l, line) && has(was, l) && !was.includes(l)) ?? line)
+}
