@@ -183,7 +183,7 @@ pub struct Filed {
 
 impl Filed {
     /// A line each: out of one, into another.
-    pub fn milestone_changes(&self) -> Vec<Change> {
+    pub fn changes(&self) -> Vec<Change> {
         let out = self
             .out
             .iter()
@@ -351,7 +351,7 @@ pub fn apply(board: &mut Board, ticket_id: &str, filed: &Filed) -> Vec<Change> {
             project_name(board, filed.project_id.as_deref()),
         ));
     }
-    changes.extend(filed.milestone_changes());
+    changes.extend(filed.changes());
     if !changes.is_empty() {
         let ticket = board
             .tickets

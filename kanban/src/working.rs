@@ -393,7 +393,7 @@ impl Watch {
     }
 
     /// After a write of the board, which may change who is on what.
-    pub fn poke(&self) {
+    pub fn after_write(&self) {
         if !lock(&self.sessions).is_empty() || !lock(&self.told).is_empty() {
             self.tell();
         }

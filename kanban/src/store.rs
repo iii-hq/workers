@@ -536,7 +536,7 @@ async fn exists(file: &Path) -> bool {
 }
 
 #[rustfmt::skip]
-async fn file_metadata(file: &Path) -> Io<std::fs::Metadata> {
+async fn metadata(file: &Path) -> Io<std::fs::Metadata> {
     tokio::fs::metadata(file).await.fx::<Read<BoardFolder>>()
 }
 
@@ -714,7 +714,7 @@ async fn swap_in(
         let content = open_to_write(temp).await?;
         content.sync_all().await?;
         // Looked at before the rename, which keeps all of it: afterwards, the name could be another writer's file.
-        let seen = Seen::of_file(temp).await;
+        let seen = Seen::of(temp).await;
         rename_file(temp, file).await?;
         Ok(seen)
     }
@@ -739,10 +739,10 @@ async fn sync_folder(file: &Path) {
 /// Write to a sibling temp file, then rename: a crash mid-write never leaves
 /// a truncated board behind. Returns the file as it was left.
 pub async fn write_board(file: &Path, board: &Board) -> Result<Seen, String> {
-    replace_file(file, board).await
+    replace(file, board).await
 }
 
-async fn replace_file(file: &Path, content: &impl Serialize) -> Result<Seen, String> {
+async fn replace(file: &Path, content: &impl Serialize) -> Result<Seen, String> {
     if let Some(parent) = file.parent() {
         make_dir(parent)
             .await
@@ -792,7 +792,7 @@ struct KeptPlans {
 
 impl KeptPlans {
     async fn read(file: &Path) -> Self {
-        let seen = Seen::of_file(file).await;
+        let seen = Seen::of(file).await;
         let content = match read_file(file).await {
             Ok(raw) => serde_json::from_str(&raw)
                 .map_err(|error| error.to_string())
@@ -825,8 +825,8 @@ pub struct Seen(Option<(std::time::SystemTime, u64, u64)>);
 
 impl Seen {
     /// The file as it is now; a missing one is a state too.
-    async fn of_file(file: &Path) -> Self {
-        Self(file_metadata(file).await.ok().and_then(|found| {
+    async fn of(file: &Path) -> Self {
+        Self(metadata(file).await.ok().and_then(|found| {
             #[cfg(unix)]
             let inode = std::os::unix::fs::MetadataExt::ino(&found);
             #[cfg(not(unix))]
@@ -890,8 +890,8 @@ impl BoardStore {
         let file = config.board_file();
         let plans_file = config.plans_file();
         // Looked at before they are read: a file replaced in between is read again next time.
-        let seen = Seen::of_file(&file).await;
-        let plans_seen = Seen::of_file(&plans_file).await;
+        let seen = Seen::of(&file).await;
+        let plans_seen = Seen::of(&plans_file).await;
         let stages = config.stages();
         let known = self.kept().clone().filter(|kept| kept.file == file);
         let plans = known
@@ -956,7 +956,7 @@ impl BoardStore {
         }
         if let Some(content) = plans {
             kept.plans = KeptPlans {
-                seen: replace_file(&config.plans_file(), &content).await?,
+                seen: replace(&config.plans_file(), &content).await?,
                 content: Ok(content),
             };
         }

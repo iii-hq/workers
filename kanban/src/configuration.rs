@@ -71,7 +71,7 @@ pub async fn refresh(ctx: &Ctx) -> Result<(), String> {
     static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = ONE_AT_A_TIME.lock().await;
     let next = fetch(&ctx.iii).await?;
-    limits::keep(ctx, &config_snapshot(&ctx.config), &next).await;
+    limits::keep_noted(ctx, &config_snapshot(&ctx.config), &next).await;
     *ctx.config.write().unwrap_or_else(|p| p.into_inner()) = next;
     Ok(())
 }

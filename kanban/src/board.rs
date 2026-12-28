@@ -1257,7 +1257,7 @@ pub fn create_ticket(
             created.push(change(field, Value::Null, to));
         }
     }
-    created.extend(filed.milestone_changes());
+    created.extend(filed.changes());
     if !ticket.after_ids.is_empty() {
         let told = after::told(board, &[], &ticket.after_ids);
         created.push(change("after", Value::Null, told.to));

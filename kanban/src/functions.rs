@@ -955,7 +955,7 @@ pub(crate) async fn apply<T>(
     ) {
         ctx.dispatch.poke();
     }
-    ctx.working.poke();
+    ctx.working.after_write();
     Ok(outcome)
 }
 

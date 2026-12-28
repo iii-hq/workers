@@ -89,7 +89,7 @@ impl Calendar {
         });
         let newest = DateTime::from_timestamp_millis(newest.min(LAST_CHANGE)).unwrap_or(self.now);
         let until = newest.checked_add_months(Months::new(12)).unwrap_or(newest);
-        Some(self.offset_changes(oldest, until.timestamp_millis()))
+        Some(self.changes(oldest, until.timestamp_millis()))
     }
 
     /// Every instant in an answer, and both ends of every day in it.
@@ -115,7 +115,7 @@ impl Calendar {
     }
 
     /// The offset at `from`, then each other one up to `until`, both included.
-    fn offset_changes(&self, from: i64, until: i64) -> Vec<Offset> {
+    fn changes(&self, from: i64, until: i64) -> Vec<Offset> {
         const DAY: i64 = 24 * 3_600_000;
         let minutes = |at: i64| {
             let at = DateTime::from_timestamp_millis(at).unwrap_or_default();

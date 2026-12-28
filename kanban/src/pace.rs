@@ -427,8 +427,8 @@ mod tests {
     fn the_state_of_every_kind_of_project() {
         let late = |days: u64| (StateCode::Late, Some(days), None, None);
         let none = |why: Why| (StateCode::None, None, None, Some(why));
-        type Change = fn(&mut Work);
-        let cases: Vec<(&str, Change, _, Option<i64>)> = vec![
+        type Edit = fn(&mut Work);
+        let cases: Vec<(&str, Edit, _, Option<i64>)> = vec![
             ("as it is", |_| {}, late(4), Some(25)),
             (
                 "empty",

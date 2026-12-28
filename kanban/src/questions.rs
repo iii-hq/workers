@@ -670,7 +670,7 @@ async fn persist(
         }
         events::emit_comment(&ctx.iii, &comment).await;
     }
-    ctx.working.poke();
+    ctx.working.after_write();
     Ok(comments)
 }
 
