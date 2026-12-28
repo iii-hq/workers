@@ -434,12 +434,12 @@ pub async fn invoke(
     {
         return call::invocation_error_result(Some("agent_send_unsupported".into()), refusal);
     }
-    if let Some(refusal) = crate::tool_switches::agent_refusal(function_id, arguments) {
-        return call::invocation_error_result(Some("person_only".into()), refusal.into());
+    let runs_in = namespace.unwrap_or(&implicit);
+    if let Some(refusal) = crate::tool_switches::agent_refusal(function_id, runs_in, arguments) {
+        return call::invocation_error_result(Some("person_only".into()), refusal);
     }
     // Checked before the hooks too; here as the call was left by them, or by
     // the hold it was released from.
-    let runs_in = namespace.unwrap_or(&implicit);
     if let Some(off) = policy.switch_refusal(runs_in, function_id, arguments) {
         return call::denied_result_with_hint(function_id, Some(&off), false, None, &[]);
     }

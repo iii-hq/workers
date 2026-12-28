@@ -410,7 +410,7 @@ pub(crate) fn effective_view(
         Some(off) => {
             let skills = snapshot.skills.iter();
             skills
-                .filter(|skill| !off.skill_is_off(&skill.id))
+                .filter(|skill| !off.name_is_off(snapshot.name_of(&skill.id)))
                 .cloned()
                 .collect()
         }
@@ -858,6 +858,26 @@ mod tests {
         let both = json!([{ "name": "review", "by": "project" },
             { "name": "release", "by": "global" }]);
         assert!(matches!(view(both).await, EffectiveView::Removed { .. }));
+
+        // The directory was read again since the policy was made: a skill goes
+        // by the name it has in the list that is shown.
+        let off =
+            serde_json::from_value(json!({ "skills": [{ "name": "audit", "by": "project" }] }));
+        let off = off.unwrap();
+        let policy = crate::tool_switches::policy_with(&deps, Some(&allow), Some(&off)).await;
+        let renamed = json!({"skills": [
+            {"id": "kits/review", "name": "audit", "title": "Audit", "description": "Audits"},
+            {"id": "release", "title": "Release", "description": "Releases"}]});
+        admit(&deps.skills, renamed).await.unwrap();
+        let catalog = deps.skills().await;
+        let view = effective_view(&catalog, None, &policy, &functions(&[SKILLS_GET_ID]));
+        let EffectiveView::Available(shown) = &view else {
+            panic!("one is left: {view:?}");
+        };
+        assert_eq!(
+            listed_ids(&shown.body),
+            Some(Box::new(vec!["release".into()]))
+        );
     }
 
     #[test]

@@ -30,7 +30,7 @@ use crate::hooks::runner::PreCallOutcome;
 use crate::policy::CompiledPolicy;
 use crate::side_chat::consult::judge as consulted;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
-use judged::{Asks, Called, Judged, judged};
+use judged::{Asks, Called, Judged, TooDeep, judged};
 
 pub mod check;
 mod judged;
@@ -172,13 +172,22 @@ pub async fn by_now(deps: &Deps, binding: &Binding) -> Result<Option<FunctionPol
     }
 }
 
-/// The functions a call to `function_id` runs on this engine: its own, and
-/// those of the calls its `payload` names.
-pub(crate) fn functions_run(function_id: &str, namespace: &str, payload: &Value) -> Vec<String> {
-    judged::functions(Called {
+/// The first thing `look` finds in the calls a call to `function_id` runs on
+/// this engine: itself, then those its `payload` names. `look` gets the
+/// function, its payload, and where another step's result lands in that.
+pub(crate) fn find_call<T>(
+    function_id: &str,
+    namespace: &str,
+    payload: &Value,
+    mut look: impl FnMut(&str, &Value, Option<&str>) -> Option<T>,
+) -> Result<Option<T>, TooDeep> {
+    let call = Called {
         function_id,
         namespace,
         payload,
+    };
+    judged::find(call, &mut |call, landing| {
+        look(call.function_id, call.payload, landing)
     })
 }
 
