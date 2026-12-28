@@ -362,6 +362,28 @@ describe("the project's skills and servers", () => {
     expect(section()?.textContent).toContain('Still on everywhere: “linear”.')
   })
 
+  it('another tool chosen then leaves what is still on, the same one settles it', async () => {
+    engine.answers[SET] = () => {
+      throw new Error('The disk is full')
+    }
+    await render()
+    await press('Show')
+    choose('linear', 'only')
+    await press('Save')
+    const still = 'Still on everywhere: “linear”.'
+    expect(section()?.textContent).toContain(still)
+    engine.answers[UPDATE] = () => {
+      throw new Error('No answer')
+    }
+    choose('alpha', 'off')
+    expect(section()?.textContent).toContain(still)
+    await press('Save')
+    expect(sent(UPDATE)).toHaveLength(2)
+    expect(section()?.textContent).toContain(still)
+    choose('linear', 'on')
+    expect(section()?.textContent).not.toContain('Still on everywhere')
+  })
+
   it('stays open, and takes no other choice, until the second write has answered', async () => {
     const second = hold(SET)
     await render()

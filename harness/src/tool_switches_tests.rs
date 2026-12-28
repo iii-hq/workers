@@ -314,6 +314,13 @@ async fn a_call_that_names_a_server_that_is_off_is_refused() {
             "{id}"
         );
     }
+    // Deeper than anybody looks: refused, not passed over.
+    let mut deep = json!({ "function_id": linear });
+    for _ in 0..5 {
+        deep = json!({ "function_id": "engine::queue::enqueue", "data": deep });
+    }
+    let said = policy.switch_refusal("default", "engine::queue::enqueue", &deep);
+    assert_eq!(said.as_deref(), Some(TOO_DEEP));
     let runs = [
         ("fp::batch", batch(json!([step("mcp::github::whoami")]))),
         ("fp::batch", batch(json!([{}]))),
