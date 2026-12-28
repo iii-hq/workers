@@ -1,8 +1,11 @@
 import { errorMessage } from '@iii-dev/console-ui/format'
+import { Download } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
-import { ImageViewer } from '@/components/ui/ImageViewer'
+import { ImageViewer, ImageViewerAction } from '@/components/ui/ImageViewer'
 import { loadAttachment } from '@/lib/attachments/attachment-cache'
+import { base64ToBlob } from '@/lib/attachments/store'
 import { formatSize, isViewable } from '@/lib/attachments/viewable'
+import { saveBlob } from '@/lib/save-blob'
 import type { Attachment } from '@/types/chat'
 
 type Picture = { of: Attachment; src?: string; failed?: string }
@@ -46,6 +49,10 @@ function usePicture(
   return picture?.of === attachment ? picture : {}
 }
 
+function save({ file, name, type }: Attachment, src: string): void {
+  saveBlob(file ?? base64ToBlob(src.slice(src.indexOf(',') + 1), type), name)
+}
+
 /** The pictures attached to a message, in the viewer, one after the other. */
 export function AttachmentViewer({
   pictures: attachments,
@@ -82,6 +89,17 @@ export function AttachmentViewer({
       alt={current.name}
       title={current.name}
       description={`${current.type.replace('image/', '')} · ${formatSize(current.size)}`}
+      actions={
+        <ImageViewerAction
+          label="Download"
+          disabled={!src}
+          onClick={() => {
+            if (src) save(current, src)
+          }}
+        >
+          <Download aria-hidden />
+        </ImageViewerAction>
+      }
       steps={{
         index,
         count: pictures.length,

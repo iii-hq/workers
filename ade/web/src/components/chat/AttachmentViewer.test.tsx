@@ -6,13 +6,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Attachment } from '@/types/chat'
 import { AttachmentChip } from './AttachmentChip'
 
-const { loadAttachment } = vi.hoisted(() => ({
+const { loadAttachment, saveBlob } = vi.hoisted(() => ({
+  saveBlob: vi.fn<(blob: Blob, name: string) => void>(),
   loadAttachment: vi.fn<(session: string, id: string) => Promise<unknown>>(),
 }))
 vi.mock('@/lib/attachments/attachment-cache', () => ({
   loadAttachment,
   peekAttachment: () => undefined,
 }))
+
+vi.mock('@/lib/save-blob', () => ({ saveBlob }))
 
 const picture = (id: string, over: Partial<Attachment> = {}): Attachment => ({
   id,
@@ -110,6 +113,34 @@ describe('the pictures of a message', () => {
     loadAttachment.mockRejectedValue(new Error('gone'))
     await press('Next picture')
     expect(viewer()?.textContent).toContain('could not load the picture: gone')
+  })
+
+  it('downloads the one that is shown', async () => {
+    const file = new File(['new'], 'b.png', { type: 'image/png' })
+    vi.stubGlobal(
+      'URL',
+      Object.assign(URL, {
+        createObjectURL: () => 'blob:b',
+        revokeObjectURL: () => {},
+      }),
+    )
+    await open(
+      [
+        picture('a', { dataUrl: `data:image/png;base64,${btoa('old')}` }),
+        picture('b', { dataUrl: undefined, file }),
+      ],
+      'a.png',
+    )
+    await press('Download')
+    const [blob, name] = saveBlob.mock.calls[0]
+    expect([await blob.text(), blob.type, name]).toEqual([
+      'old',
+      'image/png',
+      'a.png',
+    ])
+    await press('Next picture')
+    await press('Download')
+    expect(saveBlob).toHaveBeenLastCalledWith(file, 'b.png')
   })
 
   it('has no arrows for a single one', async () => {
