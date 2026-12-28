@@ -206,7 +206,10 @@ export function usePastedKeysInDraft({
       enabled && sessionId !== '' ? () => setAdding(sessionId) : undefined,
     names: enabled && sessionId !== '' ? keptNames : [],
     referTo: (name) => {
-      if (kept.has(name)) refer([name], insert)
+      if (!kept.has(name)) return
+      // Picked again it is written again: a message can name one twice.
+      insert(keptReference(name))
+      tellSecretCards(shell.current?.closest('[data-chat-session-id]'))
     },
     capture: { onPasteCapture, onKeyDownCapture },
     holdsSend: () => {

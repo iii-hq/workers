@@ -84,6 +84,7 @@ import {
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
+import { referencesAsNames } from '@/lib/pasted-keys/store'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -303,7 +304,8 @@ const UNTITLED_CHAT = 'New chat'
 /** The ask as typed — its casing too, so `KAN-12`, `API` and file names
  *  keep their meaning and a derived title reads like a renamed one. */
 export function deriveTitle(text: string): string {
-  const clean = fileMentionTitleText(mentionTitleText(text))
+  const named = referencesAsNames(text)
+  const clean = fileMentionTitleText(mentionTitleText(named))
     .replace(/\s+/g, ' ')
     .trim()
   if (!clean) return UNTITLED_CHAT

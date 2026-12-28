@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { deriveTitle } from '@/hooks/use-conversations'
 import { Markdown } from '@/lib/markdown'
 import {
   forgetKept,
@@ -416,4 +417,126 @@ it('draws only the whole sentence as a name', () => {
   ]) {
     expect(html(text), text).not.toContain('data-secret-name')
   }
+})
+
+const nameIt = async (query: string) => {
+  await type(query)
+  await press('Enter')
+}
+const sentText = () => onSubmit.mock.lastCall?.[0].text
+
+it('names one kept secret twice in a message', async () => {
+  keepSecret(CHAT, 'DB_PASSWORD', VALUE)
+  await render()
+  await nameIt('Log in with $db')
+  await nameIt('and test $db')
+  expect(pills()).toEqual(['DB_PASSWORD', 'DB_PASSWORD'])
+})
+
+it('names one saved secret twice in a message', async () => {
+  savesSecrets(async () => ({ secrets: [saved('ACME_TOKEN')] }))
+  await render()
+  await nameIt('Log in with $acme')
+  await nameIt('and test $acme')
+  expect(pills()).toEqual(['ACME_TOKEN', 'ACME_TOKEN'])
+})
+
+it.each([
+  'run `npm publish`',
+  '```\ncode\n```',
+  '- one\n- two',
+  '> quote',
+  'a **bold**',
+])(
+  'puts the name of a kept key behind %j, never into code',
+  async (initialContent) => {
+    await render(true, { initialText: initialContent } as object)
+    await paste(NPM)
+    const keep = [...document.querySelectorAll('button')].find((b) =>
+      /keep/i.test(b.textContent ?? ''),
+    )!
+    await act(async () => keep.click())
+    await settle()
+    expect(pills()).toEqual(['NPM_TOKEN'])
+    expect(document.documentElement.outerHTML).not.toContain(NPM)
+  },
+)
+
+it('takes the chip with one undo and brings it with one redo', async () => {
+  keepSecret(CHAT, 'DB_PASSWORD', VALUE)
+  await render()
+  await nameIt('Log in with $db')
+  await act(async () => void editor().commands.undo())
+  await settle()
+  expect(pills()).toEqual([])
+  expect(editor().state.doc.textContent).toMatch(/^Log in with /)
+  await act(async () => void editor().commands.redo())
+  await settle()
+  expect(pills()).toEqual(['DB_PASSWORD'])
+})
+
+it('leaves the caret behind the chip in the middle of words', async () => {
+  keepSecret(CHAT, 'DB_PASSWORD', VALUE)
+  await render(true, { initialText: 'log in to it' } as object)
+  await act(async () => void editor().commands.setTextSelection(8))
+  await nameIt('$db')
+  await type('X')
+  await press('Enter')
+  expect(sentText()).toBe(`log in ${keptReference('DB_PASSWORD')} Xto it`)
+})
+
+it('picks nothing else when the agent changes under the open menu', async () => {
+  keepSecret(CHAT, 'DB_PASSWORD', VALUE)
+  await render()
+  await type('Log in with $')
+  await press('ArrowDown')
+  await press('ArrowDown')
+  expect(
+    document.querySelector('[role="option"][aria-selected="true"]')
+      ?.textContent,
+  ).toContain('DB_PASSWORD')
+  await render(false)
+  expect(rows()).toEqual(['npm-release'])
+  await press('Enter')
+  expect(pills()).toEqual([])
+  expect(sentText()).toBe('Log in with $')
+})
+
+it('keeps the row somebody stands on when the saved ones come late', async () => {
+  let answer = (_: unknown) => {}
+  savesSecrets(() => new Promise((done) => (answer = done)))
+  await render()
+  await type('Log in with $')
+  await press('ArrowUp')
+  await act(async () => answer({ secrets: [saved('ACME_TOKEN')] }))
+  await settle()
+  expect(rows()).toContain('ACME_TOKEN')
+  await press('Enter')
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+})
+
+it('opens a queued message with its chip and hands it back whole', async () => {
+  const text = `Log in with ${keptReference('DB_PASSWORD')} now`
+  const onEditQueued = vi.fn()
+  const queued = [{ id: 'q1', text, attachments: [] }]
+  const more = {
+    queuedForEdit: queued,
+    onEditQueued,
+    onReserveQueued: async () => true,
+  } as object
+  await render(true, more)
+  await press('ArrowUp')
+  expect(pills()).toEqual(['DB_PASSWORD'])
+  await type('!')
+  await press('Enter')
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(onEditQueued.mock.calls.map(([id, sent]) => [id, sent.text])).toEqual([
+    ['q1', `${text}!`],
+  ])
+})
+
+it('names a new chat by the name, not the sentence', () => {
+  expect(deriveTitle(`Log in with ${keptReference('DB_PASSWORD')} now`)).toBe(
+    'Log in with DB_PASSWORD now',
+  )
 })

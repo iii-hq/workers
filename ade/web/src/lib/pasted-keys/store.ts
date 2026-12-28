@@ -195,3 +195,11 @@ export function keptReferences(text: string): KeptReference[] {
     to: found.index + found[0].length,
   }))
 }
+
+/** `text` with only the name where it refers to a kept secret, as its chip reads. */
+export function referencesAsNames(text: string): string {
+  return keptReferences(text).reduceRight(
+    (rest, { name, from, to }) => rest.slice(0, from) + name + rest.slice(to),
+    text,
+  )
+}
