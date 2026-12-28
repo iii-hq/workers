@@ -1,5 +1,7 @@
 /** The test harness of @iii-dev/native-ui (design §10.5). */
 
+import type { PlacedTile } from '../parts.mjs'
+
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 
 export interface Env {
@@ -284,12 +286,22 @@ export interface TestHost {
    * (0..1), a Meter's segment, a Sentence's slot, a DataGrid's key, a
    * Dial's mark, a Treemap's tile or a Flow's node: `select [value]`. A
    * HeatGrid's row and column, a Timeline's track and mark (none: null):
-   * `select [a, b]`. A Scroll with snap (catalogue 6): the child its content
+   * `select [a, b]`. Of a Timeline's track with spans (catalogue 8), the
+   * track, the span or the mark, and the item: `select [a, b, c]`, null for
+   * each that is left out. A Ring's arc (catalogue 8), null in its middle,
+   * and a block of a Blocks that has an id. A Scroll with snap (catalogue 6): the child its content
    * came to rest at after the person's drag; where the last ones all rest at
    * the end of the content a device says the last (this host has no sizes to
    * tell, so say that one). A Canvas (catalogue 7): the title of a board, or a label, tapped: `select [id]`.
    */
-  select(target: Target, value: number | string, second?: number | string | null): Promise<void>
+  select(
+    target: Target,
+    value: number | string | null,
+    second?: number | string | null,
+    third?: string | null,
+  ): Promise<void>
+  /** The minus (-1) or the plus (1) of a slot of a Sentence tapped (catalogue 8): `change [slot, by]`. Throws at its `min` and its `max`. */
+  step(target: Target, slot: string, by: -1 | 1): Promise<void>
   /** A Slider's thumb or a Dial's hand dragged over `values`, then let go: `change` for each, `commit` with the last. */
   slide(target: Target, values: number | number[]): Promise<void>
   /** A TimePicker settled on `value`, in its kind's form (`09:30`): shown at once, then `change`. */
@@ -391,8 +403,24 @@ export interface TestHost {
   items(target: Target): Json[]
   /** The keys of a List's items, or of a DataGrid's rows, in order. */
   keys(target: Target): (string | number)[]
-  /** A Lanes as the host has it: titles, counts (null for none), the selected lane and the lanes' nodes. */
-  lanes(target: Target): { titles: string[]; counts: (string | null)[]; selected: number; lanes: NodeView[] }
+  /** A Lanes as the host has it: titles, counts (null for none), the selected lane, which are folded and the lanes' nodes. */
+  lanes(target: Target): {
+    titles: string[]
+    counts: (string | null)[]
+    selected: number
+    folded: boolean[]
+    lanes: NodeView[]
+  }
+  /**
+   * The tiles of a Tiles in a box `width` dp wide (catalogue 8): the ones its layout there draws, in its order, each
+   * with its place in dp and its node. This host has no sizes: `heights` says how tall a tile is by itself (0 when it
+   * isn't said), `height` how tall the node is.
+   */
+  tiles(
+    target: Target,
+    width: number,
+    options?: { heights?: Record<string, number>; height?: number },
+  ): (PlacedTile & { node: NodeView })[]
   /**
    * An event of the row `key` of a List: `node` inside its template, or the template's root. For an app of catalogue 6
    * on it throws where `press`, `hold`, `link`, `region` and `time` do; `hold` takes one phase a call.

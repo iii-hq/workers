@@ -6,8 +6,9 @@
  */
 
 import type { Summary } from './api'
+import { movedAt } from './board'
 
-export type UpdatedWindow = 'any' | 'visit' | 'today' | 'week'
+export type UpdatedWindow = 'any' | 'visit' | 'today' | 'week' | 'older'
 
 export interface Filters {
   /** Key (`KAN-12`, `12`, `#12`) or title substring. */
@@ -49,8 +50,9 @@ export const EMPTY_FILTERS: Filters = {
 export const UPDATED_WINDOWS: { id: UpdatedWindow; label: string }[] = [
   { id: 'any', label: 'Any time' },
   { id: 'visit', label: 'Since last visit' },
-  { id: 'today', label: 'Today' },
+  { id: 'today', label: '24 hours' },
   { id: 'week', label: '7 days' },
+  { id: 'older', label: 'Before that' },
 ]
 
 const DAY = 24 * 60 * 60 * 1000
@@ -60,19 +62,24 @@ export function validVisit(raw: unknown): string | null {
   return typeof raw === 'string' && raw && !Number.isNaN(Date.parse(raw)) ? raw : null
 }
 
-/** The cutoff in ms of a window, or null when it filters nothing. */
+/** The last visit read last, so that a board of thousands reads it once. */
+let visit: { raw: string | null; at: number | null } = { raw: null, at: null }
+
+/** The moment in ms a window turns on, or null when it filters nothing. */
 export function updatedSince(window: UpdatedWindow, ctx: MatchContext): number | null {
   switch (window) {
     case 'visit': {
-      const visit = validVisit(ctx.lastVisit)
-      return visit ? Date.parse(visit) : null
+      if (visit.raw !== ctx.lastVisit) {
+        const raw = validVisit(ctx.lastVisit)
+        visit = { raw: ctx.lastVisit, at: raw ? Date.parse(raw) : null }
+      }
+      return visit.at
     }
-    case 'today': {
-      const start = new Date(ctx.now)
-      start.setHours(0, 0, 0, 0)
-      return start.getTime()
-    }
+    // Counted back from now, as the week is: the script has no clock of the person's timezone to start a day by.
+    case 'today':
+      return ctx.now - DAY
     case 'week':
+    case 'older':
       return ctx.now - 7 * DAY
     default:
       return null
@@ -82,17 +89,18 @@ export function updatedSince(window: UpdatedWindow, ctx: MatchContext): number |
 /** The ticket is exactly what this app last wrote; a later edit by someone else is not. */
 function isOwnWrite(ticket: Summary, ctx: MatchContext): boolean {
   const wrote = ctx.own?.get(ticket.id)
-  return wrote !== undefined && Date.parse(wrote) >= Date.parse(ticket.updated_at)
+  return wrote !== undefined && Date.parse(wrote) >= movedAt(ticket)
 }
 
 /** Changed by someone else after the last visit (false on a first visit). */
 export function isChangedSinceVisit(ticket: Summary, ctx: MatchContext): boolean {
   const since = updatedSince('visit', ctx)
-  return since !== null && Date.parse(ticket.updated_at) > since && !isOwnWrite(ticket, ctx)
+  return since !== null && movedAt(ticket) > since && !isOwnWrite(ticket, ctx)
 }
 
 function updatedAfter(ticket: Summary, window: UpdatedWindow, since: number, ctx: MatchContext): boolean {
-  const at = Date.parse(ticket.updated_at)
+  const at = movedAt(ticket)
+  if (window === 'older') return !(at >= since)
   return window === 'visit' ? at > since && !isOwnWrite(ticket, ctx) : at >= since
 }
 
@@ -190,6 +198,9 @@ export function isEmpty(f: Filters): boolean {
     !f.releases.length
   )
 }
+
+/** The filters besides the one project the header names (several projects are a filter like any other). */
+export const withoutScope = (f: Filters): Filters => (f.projects.length === 1 ? { ...f, projects: [] } : f)
 
 /** How many filters are on (the text counts as one). */
 export function activeCount(f: Filters): number {
