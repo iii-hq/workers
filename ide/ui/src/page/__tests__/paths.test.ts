@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { ancestorDirs, basename, breadcrumbSegments, dirname, isUnder, joinRel, validEntryName } from '../paths'
+import { ancestorDirs, basename, breadcrumbSegments, dirname, expandHome, isUnder, joinRel, validEntryName } from '../paths'
 import { duplicateName } from '../file-actions'
 
 describe('paths', () => {
+  it('puts the home folder in for `~/`, and only there', () => {
+    expect(expandHome('~/.claude/CLAUDE.md', '/home/ada')).toBe('/home/ada/.claude/CLAUDE.md')
+    for (const path of ['/w/a.md', 'src/~/a.md', '~ada/a.md', '~']) expect(expandHome(path, '/home/ada')).toBe(path)
+    expect(expandHome('~/a.md', '/')).toBe('/a.md')
+    expect(expandHome('~/a.md', undefined)).toBe('~/a.md')
+    expect(expandHome('~/a.md', null)).toBe('~/a.md')
+  })
+
   it('splits names and directories, tolerating the dir slash', () => {
     expect(basename('a/b/c.ts')).toBe('c.ts')
     expect(basename('a/b/')).toBe('b')

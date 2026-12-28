@@ -74,6 +74,9 @@
 
 ### Fixed
 
+- **A file in the home folder opens from a chat.** `~/.claude/CLAUDE.md` in a reply was looked for
+  inside the chat's folder. It now opens from the home folder of the machine the IDE runs on. Needs
+  the `ide` of this version.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

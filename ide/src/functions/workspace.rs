@@ -1,6 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,6 +15,9 @@ pub struct WorkspaceRootsRequest {}
 #[derive(Debug, Serialize, JsonSchema, PartialEq, Eq)]
 pub struct WorkspaceRootsResponse {
     pub roots: Vec<String>,
+    /// The home folder of the user this worker runs as: what `~/` stands for
+    /// on this machine. Canonical like the roots; `null` when it isn't known.
+    pub home: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -93,9 +97,8 @@ fn workspace_roots(cfg: &ShellConfig) -> WorkspaceRootsResponse {
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd);
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        candidates.push(PathBuf::from(home));
-    }
+    let home = home_folder(std::env::var_os("HOME"));
+    candidates.extend(home.clone());
     candidates.push(PathBuf::from("/"));
 
     let mut roots = BTreeSet::new();
@@ -110,7 +113,18 @@ fn workspace_roots(cfg: &ShellConfig) -> WorkspaceRootsResponse {
     }
     WorkspaceRootsResponse {
         roots: roots.into_iter().collect(),
+        home: home.as_deref().map(path_string),
     }
+}
+
+/// `HOME` as the folder it really is, or none: a relative or missing one says
+/// nothing about where the files are.
+fn home_folder(home: Option<OsString>) -> Option<PathBuf> {
+    let home = PathBuf::from(home?);
+    let canon = home
+        .is_absolute()
+        .then(|| std::fs::canonicalize(home).ok())??;
+    canon.is_dir().then_some(canon)
 }
 
 fn validate_workspace_path(
@@ -255,6 +269,20 @@ mod tests {
             },
             cfg,
         ));
+    }
+
+    #[test]
+    fn home_is_the_folder_a_link_leads_to_or_unknown() {
+        let tmp = tempdir().unwrap();
+        let real = tmp.path().canonicalize().unwrap().join("ada");
+        std::fs::create_dir(&real).unwrap();
+        let link = tmp.path().join("home");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(home_folder(Some(link.into())), Some(real.clone()));
+        assert_eq!(home_folder(Some(real.join("gone").into())), None);
+        assert_eq!(home_folder(Some("ada".into())), None);
+        assert_eq!(home_folder(Some("".into())), None);
+        assert_eq!(home_folder(None), None);
     }
 
     #[test]

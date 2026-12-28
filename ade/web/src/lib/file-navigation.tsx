@@ -84,6 +84,12 @@ export function messageFileDirectories(
   return result
 }
 
+/** A path that needs no folder. What `~/` stands for, only the IDE's worker
+    knows: it may run on another machine than this console. */
+function standsAlone({ path, fromCall }: FileMentionRef): boolean {
+  return path.startsWith('/') || (path.startsWith('~/') && !fromCall)
+}
+
 /** Validate a local path and its coordinates without bypassing worker-side authorization. */
 export function resolveChatFile(
   ref: FileMentionRef,
@@ -114,7 +120,7 @@ export function resolveChatFile(
   ) {
     throw new Error('The file reference has an invalid line range or column.')
   }
-  if (ref.path.startsWith('/')) return ref.path
+  if (standsAlone(ref)) return ref.path
   if (!workingDir?.startsWith('/')) {
     throw new Error(
       'The original folder for this reference is unavailable. Use an absolute file path or select the correct conversation folder and try again.',
@@ -196,7 +202,7 @@ export function ChatFileNavigation({
       }
       const directory = directoryOf(messageId)
       const path = resolveChatFile(ref, directory.path)
-      if (!ref.path.startsWith('/') && !directory.recorded) {
+      if (!standsAlone(ref) && !directory.recorded) {
         const accepted = await confirm({
           title: 'Confirm the folder for this reference',
           description: `This message has no recorded working folder. Open ${path} using the conversation's current folder? The file is the current disk version, not a historical snapshot.`,

@@ -281,6 +281,9 @@
   passed on as well; their messages name the container and, for the second,
   the reserved name. A file that names an `env_file` gets no notice for a
   reserved name: the validator reads that file on the daemon's disk.
+- **A path that begins with `~/` opens.** A file link from a chat opens in the
+  home folder. `shell::workspace::roots`, which the console calls, says where
+  that is (`home`).
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine

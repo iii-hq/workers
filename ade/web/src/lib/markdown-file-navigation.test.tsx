@@ -415,4 +415,22 @@ describe('chat file navigation', () => {
     expectFile('/new/b.ts')
     expect(opened).toHaveBeenCalledTimes(1)
   })
+  it('hands a file in the home folder to the IDE as it is written', async () => {
+    const messages: Message[] = [
+      {
+        id: 'no-folder',
+        role: 'assistant',
+        createdAt: 0,
+        content: '`~/.claude/CLAUDE.md`',
+      },
+    ]
+    await render(
+      <ChatFileNavigation workingDir="/repo" enabled messages={messages}>
+        <MessageList messages={messages} />
+      </ChatFileNavigation>,
+    )
+    await click('button[title^="open ~/.claude/CLAUDE.md"]')
+    // At once: no question about the chat's folder.
+    expectFile('~/.claude/CLAUDE.md')
+  })
 })
