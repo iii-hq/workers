@@ -4,9 +4,8 @@
 
 ### Changed
 
-- **What the agent did reads as quiet lines.** One call is one line without a card around it; several
-  are a line that opens to their list. A long list stays about ten lines high and scrolls by itself.
-  What waits for your approval keeps its card, so it stands out.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -19,6 +18,9 @@
   it, and may name a chat, a file, a worker's page or a web address to click (`link`). A failed call
   whose summary has no line of its own keeps its reason. `@iii-dev/console-ui/row-words` gives a
   worker the state of a call (declined and stopped included) and the sentence for it.
+- **What the agent did reads as quiet lines.** One call is one line without a card around it; several
+  are a line that opens to their list. A long list stays about ten lines high and scrolls by itself.
+  What waits for your approval keeps its card, so it stands out.
 - **A call the turn left without a result no longer wears a green tick.** It says "No result: the
   turn ended first". One that ended while the chat was closed or offline is known to be over and
   loads its result when opened. A refusal by a rule or the chat's policy reads as declined.
