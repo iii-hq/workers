@@ -20,6 +20,10 @@
 
 ### Added
 
+- **A file link in a chat has a menu.** A right click on it offers "Download", which saves the file
+  on the computer the browser runs on, and copies its path, whole or from the chat's folder. On an
+  archive, a disk image or an installer a plain click opens the menu, since the IDE has nothing to
+  show of them. A picture the agent names by its path on the machine is a link of this kind too.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

@@ -9,6 +9,7 @@ import {
 } from 'react'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import type { Message } from '@/types/chat'
+import { type DownloadOptions, downloadFile } from './download-file'
 import type { FileMentionRef } from './file-mention-token'
 import { requestPanelOpen } from './panel-context'
 import { getExtPage } from './ui-slots'
@@ -21,6 +22,29 @@ export const FileNavigationContext = createContext<
   | undefined
 >(undefined)
 export const FileMessageContext = createContext<string | undefined>(undefined)
+
+/** Where a reference points. `relative`: from its message's folder, when the
+    file is in it. */
+export interface FileLinkPlace {
+  path: string
+  relative: string | null
+}
+
+/** What the menu of a file link does besides opening the file. */
+export interface FileLinkActions {
+  /** Throws when the reference names no file, or its folder isn't known. */
+  locate: (ref: FileMentionRef, messageId?: string) => FileLinkPlace
+  /** Saves the file on the computer the browser runs on. */
+  download: (
+    ref: FileMentionRef,
+    messageId?: string,
+    options?: DownloadOptions,
+  ) => Promise<void>
+}
+
+const FileLinkActionsContext = createContext<FileLinkActions | undefined>(
+  undefined,
+)
 
 export interface FileDirectory {
   path: string | null
@@ -101,6 +125,14 @@ export function resolveChatFile(
   return `${workingDir.replace(/\/+$/, '')}/${ref.path}`
 }
 
+function relativePath(path: string, folder: string | null): string | null {
+  const root = folder?.replace(/\/+$/, '')
+  if (!root || !path.startsWith(`${root}/`)) return null
+  const rest = path.slice(root.length + 1).replace(/^(?:\.\/)+/, '')
+  // `..` can lead out of the folder, or through a link anywhere.
+  return rest.split('/').includes('..') ? null : rest
+}
+
 /** The composer and transcript share the same IDE entry point. */
 export function openChatFile(ref: FileMentionRef, workingDir: string | null) {
   latestFileIntent += 1
@@ -144,6 +176,13 @@ export function ChatFileNavigation({
     () => messageFileDirectories(messages ?? [], workingDir, historyComplete),
     [messages, workingDir, historyComplete],
   )
+  const directoryOf = useCallback(
+    (messageId?: string): FileDirectory =>
+      messageId && messages
+        ? (directories.get(messageId) ?? { path: null, recorded: true })
+        : { path: workingDir, recorded: messages === undefined },
+    [directories, messages, workingDir],
+  )
   const open = useCallback(
     async (ref: FileMentionRef, messageId?: string) => {
       const sequence = ++requestSeq.current
@@ -155,10 +194,7 @@ export function ChatFileNavigation({
           'The IDE is not available. Enable or reconnect its worker, then click this reference again.',
         )
       }
-      const directory =
-        messageId && messages
-          ? (directories.get(messageId) ?? { path: null, recorded: true })
-          : { path: workingDir, recorded: messages === undefined }
+      const directory = directoryOf(messageId)
       const path = resolveChatFile(ref, directory.path)
       if (!ref.path.startsWith('/') && !directory.recorded) {
         const accepted = await confirm({
@@ -179,11 +215,43 @@ export function ChatFileNavigation({
       }
       openChatFile(ref, directory.path)
     },
-    [workingDir, enabled, directories, messages, confirm],
+    [enabled, directoryOf, confirm],
   )
+  const actions = useMemo<FileLinkActions>(() => {
+    const locate: FileLinkActions['locate'] = (ref, messageId) => {
+      const directory = directoryOf(messageId)
+      const path = resolveChatFile(ref, directory.path)
+      return { path, relative: relativePath(path, directory.path) }
+    }
+    return {
+      locate,
+      download: async (ref, messageId, options) => {
+        if (!enabled)
+          throw new Error('File navigation is disabled for this conversation.')
+        // Its worker reads the bytes, with the same permissions as for opening.
+        if (!getExtPage('ide')) {
+          throw new Error(
+            'The IDE is not available. Enable or reconnect its worker, then try the download again.',
+          )
+        }
+        const { path } = locate(ref, messageId)
+        if (!ref.path.startsWith('/') && !directoryOf(messageId).recorded) {
+          const accepted = await confirm({
+            title: 'Confirm the folder for this reference',
+            description: `This message has no recorded working folder. Download ${path} using the conversation's current folder? The file is the current disk version, not a historical snapshot.`,
+            confirmLabel: 'Download file',
+          })
+          if (!accepted) return
+        }
+        await downloadFile(path, options)
+      },
+    }
+  }, [enabled, directoryOf, confirm])
   return (
     <FileNavigationContext.Provider value={open}>
-      {children}
+      <FileLinkActionsContext.Provider value={actions}>
+        {children}
+      </FileLinkActionsContext.Provider>
       {dialog}
     </FileNavigationContext.Provider>
   )
@@ -194,4 +262,19 @@ export function useOpenMessageFile() {
   const open = useContext(FileNavigationContext)
   const messageId = useContext(FileMessageContext)
   return open ? (ref: FileMentionRef) => open(ref, messageId) : undefined
+}
+
+/** The menu's actions, for the message the link is in. */
+export function useFileLinkActions() {
+  const actions = useContext(FileLinkActionsContext)
+  const messageId = useContext(FileMessageContext)
+  return useMemo(
+    () =>
+      actions && {
+        locate: (ref: FileMentionRef) => actions.locate(ref, messageId),
+        download: (ref: FileMentionRef, options?: DownloadOptions) =>
+          actions.download(ref, messageId, options),
+      },
+    [actions, messageId],
+  )
 }
