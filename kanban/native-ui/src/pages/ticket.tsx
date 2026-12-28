@@ -1,21 +1,25 @@
 /**
- * The ticket screen (design §6): the root's detail and the `ticket` page. A
- * Page whose body is one List: the ticket's head in its header (the parent
- * strip, the title, the chips, the Done warning, the description in
- * Markdown, the subtasks, the linked tickets) and the activity as its items,
- * comments threaded; the comment composer in the Page's bottom slot.
+ * A ticket: its title, the sentence of its state (each part opens its own
+ * choice), what it asks the person, what it says, what done means, its
+ * subtasks and the conversation, with a line to write to it. On a wide screen
+ * the tickets that wait stand on one side and what it belongs to on the
+ * other; both can be closed. The arrows go through what waits.
  */
 
 import {
+  Avatar,
+  Blocks,
   type Bound,
   Button,
   Card,
+  Checkbox,
   Chip,
   Column,
   createEffect,
   createList,
   createMemo,
   createSignal,
+  Divider,
   EmptyState,
   For,
   Icon,
@@ -26,587 +30,175 @@ import {
   List,
   ListRow,
   Markdown,
-  type MenuAction,
   type NodeRef,
-  on,
   onCleanup,
-  onMount,
   Page,
-  Progress,
+  Pin,
+  Ring,
+  Road,
   Row,
+  Scroll,
   Segmented,
+  Sentence,
   Show,
   Spinner,
   StatusPanel,
+  Steps,
   Text,
   TextField,
+  Timestamp,
+  untrack,
 } from '@iii-dev/native-ui'
-import type { ActivityFilter } from '../activity'
-import { type Brief, kanban, type Summary, type Ticket } from '../api'
-import type { WriteKind } from '../board'
-import {
-  agoLong,
-  hueOf,
-  pillIcon,
-  plural,
-  priorityLabel,
-  STEP_ICON,
-  STEP_TONE,
-  shareText,
-  statusLabel,
-  statusStep,
-} from '../format'
-import { FILTERS, type Item, ticketItems } from '../items'
-import { type LinkedTicket, TICKET_HREF } from '../links'
-import { doneWarning, subtaskDefaults } from '../rules'
-import {
-  agentOf,
-  columns,
-  meta,
-  moveTicket,
-  nameOf,
-  now,
-  OFFLINE,
-  onChange,
-  online,
-  projects,
-  readable,
-  releases,
-  toast,
-  wrote,
-} from '../state'
-import { pick, pickAgent } from './pick'
+import { approve, sendBack, tell } from '../actions'
+import type { Brief, Summary, Ticket } from '../api'
+import { restoreChoices, setOpened, sides, toggleSide } from '../choices'
+import { createOpenRows, forYou, names, rowBase, rowContext } from '../derived'
+import { createDesk, type Desk } from '../desk'
+import { createFeeder } from '../feed'
+import { last, pillIcon, plural, projectHue, statusLabel } from '../format'
+import { isAlone, keep, rooted } from '../ground'
+import { type Item, milestoneItem } from '../items'
+import { milestoneMenu } from '../milestones'
+import type { PlanCount } from '../overview'
+import { when } from '../pulse'
+import { createRowCache, planWords, type TicketRow } from '../rows'
+import { doneWarning } from '../rules'
+import { stateSentence } from '../says'
+import { squareOf } from '../stages'
+import { agentOf, columns, meta, named, nameOf, online, projectOf, summaryOf } from '../state'
+import { Ago, EDGE, Face, isWide, room, Swatch } from '../ui'
+import { QuestionCard } from './question'
+
+/** Below this there is room for one side only: what it belongs to goes with the ticket's own words. */
+const BOTH_SIDES = 1080
+const LEFT = 300
+const RIGHT = 312
+/** The longest line of a ticket's text. */
+const MEASURE = 720
+
+type Queue = 'waits' | 'open'
 
 export function TicketPage(props: { params: JsonObject }) {
-  return <TicketView ticketKey={typeof props.params.key === 'string' ? props.params.key : ''} />
-}
-
-interface LinkRow {
-  ticket: Summary
-  relation: string
-}
-
-/** One row per linked ticket, whichever side of the link it is on. */
-function mergeLinks(mentions: readonly Summary[], mentionedBy: readonly Summary[]): LinkRow[] {
-  const rows = new Map<string, LinkRow>()
-  for (const t of mentions) rows.set(t.id, { ticket: t, relation: 'mentioned here' })
-  for (const t of mentionedBy) rows.set(t.id, { ticket: t, relation: rows.has(t.id) ? 'both ways' : 'mentions this' })
-  return [...rows.values()]
-}
-
-/** Unsent comments by ticket: opening another card in the detail, or a page on top, keeps what was typed. */
-const drafts = new Map<string, string>()
-
-export function TicketView(props: { ticketKey: string }) {
-  const [ticket, setTicket] = createSignal<Ticket | null>(null)
-  const [error, setError] = createSignal<string | null>(null)
-  const [links, setLinks] = createSignal<LinkRow[]>([])
-  const [parentView, setParentView] = createSignal<Ticket | null>(null)
-  const [filter, setFilter] = createSignal<ActivityFilter>('all')
-  const [replyTo, setReplyTo] = createSignal<{ id: string; who: string } | null>(null)
-  const [draft, setDraftSignal] = createSignal(drafts.get(props.ticketKey) ?? '')
-  const setDraft = (next: string | ((now: string) => string)) => {
-    const value = setDraftSignal(next as never) as string
-    if (value) drafts.set(props.ticketKey, value)
-    else drafts.delete(props.ticketKey)
-  }
-  const [sending, setSending] = createSignal(false)
-  const [busy, setBusy] = createSignal(0)
-  const [allSubs, setAllSubs] = createSignal(false)
-  /** Long comments shown whole. */
-  const [expanded, setExpanded] = createSignal<ReadonlySet<string>>(new Set())
-  const rows = createList<Item>({ key: 'key', kind: 'kind' })
-  const timers = new Map<string, number>()
-  let menuButton: NodeRef | undefined
-  let composer: NodeRef | undefined
-  let statusChip: NodeRef | undefined
-  let priorityChip: NodeRef | undefined
-  onCleanup(() => {
-    for (const timer of timers.values()) clearTimeout(timer)
+  const [key, setKey] = createSignal(typeof props.params.key === 'string' ? props.params.key : '')
+  /** The first page of a tab, or over it: one ticket, with nothing beside it to go to. */
+  const alone = createMemo(() => isAlone(props.params))
+  const desk = createMemo(() => {
+    const k = key()
+    return untrack(() => createDesk(k, alone))
   })
-
-  /** Shows `next` unless it is another ticket's or older than what is shown (an event can land first). */
-  const show = (next: Ticket): boolean => {
-    const shown = ticket()
-    if (shown) {
-      const [at, shownAt] = [Date.parse(next.updated_at), Date.parse(shown.updated_at)]
-      if (next.id !== shown.id || at < shownAt || (at === shownAt && next.activity.length < shown.activity.length))
-        return false
-    }
-    setTicket(next)
-    setError(null)
-    return true
-  }
-
-  let asked = 0
-  /** Reads the ticket; a `quiet` read keeps what is shown when it fails. */
-  const read = async (quiet = false) => {
-    const ask = ++asked
-    try {
-      const next = await kanban.ticket(ticket()?.id ?? props.ticketKey)
-      if (ask === asked) show(next)
-    } catch (err) {
-      if (ask === asked && (!quiet || !ticket())) setError(readable(err))
-    }
-  }
-
-  let linksAsked = 0
-  const readLinks = async () => {
-    const ask = ++linksAsked
-    try {
-      const result = await kanban.links(ticket()?.id ?? props.ticketKey)
-      if (ask === linksAsked) setLinks(mergeLinks(result.mentions, result.mentioned_by))
-    } catch {
-      // An older worker has no links: the section stays hidden.
-    }
-  }
-
-  let parentAsked = 0
-  const readParent = async () => {
-    const id = ticket()?.parent_id
-    const ask = ++parentAsked
-    if (!id) return setParentView(null)
-    try {
-      const parent = await kanban.ticket(id)
-      // Never an older version over a newer one (an answer can be overtaken, like the ticket's own in show()).
-      if (ask === parentAsked)
-        setParentView((shown) =>
-          shown && shown.id === parent.id && Date.parse(shown.updated_at) > Date.parse(parent.updated_at)
-            ? shown
-            : parent,
-        )
-    } catch {
-      // The strip shows the parent the ticket carries.
-    }
-  }
-
-  /** A burst of events is one read. */
-  const soon = (name: string, run: () => unknown, ms = 300) => {
-    const timer = timers.get(name)
-    if (timer !== undefined) clearTimeout(timer)
-    timers.set(
-      name,
-      setTimeout(() => {
-        timers.delete(name)
-        void run()
-      }, ms),
-    )
-  }
-
-  onMount(() => {
-    void read()
-    void readLinks()
-  })
-  createEffect(
-    on(
-      () => ticket()?.parent_id,
-      () => void readParent(),
-    ),
-  )
-  // The text of a ticket names other tickets: the links follow each new version.
-  createEffect(
-    on(
-      () => ticket()?.updated_at,
-      (at, before) => {
-        if (at && before) soon('links', readLinks, 500)
-      },
-    ),
-  )
-  // The engine back: what the bus said meanwhile is lost; read again.
-  createEffect(
-    on(
-      () => iii.env.online,
-      (now, before) => {
-        if (now && before === false && iii.env.visible) {
-          void read(true)
-          void readLinks()
-        }
-      },
-    ),
-  )
-  // Back on screen: what changed meanwhile.
-  createEffect(
-    on(
-      () => iii.env.visible,
-      (visible, before) => {
-        if (visible && before === false) {
-          void read(true)
-          void readLinks()
-        }
-      },
-    ),
-  )
-
-  onCleanup(
-    onChange((event) => {
-      const own = ticket()
-      const s = event.ticket
-      if (!s) return soon('self', () => read(true))
-      if (!own) {
-        if (s.key.toLowerCase() === props.ticketKey.toLowerCase()) soon('self', () => read(true))
-        return
-      }
-      // Itself, or one of its subtasks: the list and the progress are the worker's to count.
-      if (s.id === own.id || s.parent_id === own.id || own.children.some((c) => c.id === s.id))
-        soon('self', () => read(true))
-      // Its parent or a sibling: the strip.
-      if (own.parent_id && (s.id === own.parent_id || s.parent_id === own.parent_id)) soon('parent', readParent)
-      // A linked ticket, or a text that may cite this one.
-      if (links().some((l) => l.ticket.id === s.id) || event.event === 'comment.created') soon('links', readLinks, 500)
-    }),
-  )
-
-  const deleted = () => !!ticket()?.deleted_at
-  const editable = () => !!ticket() && !deleted() && online() && busy() === 0
-  const who = { name: nameOf, hue: (id: string) => hueOf(agentOf(id)?.color) }
-
-  /** The tickets the text may link to: the ones the worker says it mentions or is mentioned by. */
-  const linked = createMemo<LinkedTicket[]>(() =>
-    links().map(({ ticket: t }) => ({ key: t.key, title: t.title, status: statusLabel(columns(), t.status) })),
-  )
-
-  // Everything below the head is an item: the host draws only what is on screen (design §6.2).
   createEffect(() => {
-    const t = ticket()
-    if (!t) return rows.set([])
-    const m = meta()
-    rows.set(
-      ticketItems({
-        ticket: t,
-        filter: filter(),
-        columns: columns(),
-        done: m?.done ?? '',
-        canceled: m?.canceled ?? null,
-        who,
-        now: now(),
-        linked: linked(),
-        links: links().filter((l) => l.ticket.id !== t.parent_id && !t.children.some((c) => c.id === l.ticket.id)),
-        expanded: expanded(),
-        allSubtasks: allSubs(),
-        editable: editable(),
-      }),
-    )
+    // The root keeps the board for the pages over it.
+    if (!rooted()) onCleanup(keep())
   })
-  const fold = (item: Item, open: boolean) => {
-    const id = item.comment
-    if (!id) return
-    setExpanded((now) => {
-      const next = new Set(now)
-      if (open) next.add(id)
-      else next.delete(id)
-      return next
-    })
+  if (untrack(alone)) void restoreChoices()
+  let menuButton: NodeRef | undefined
+
+  // ── The tickets it is one of ────────────────────────────────────────────
+
+  const openRows = createOpenRows(() => !alone())
+  const isIn = (rows: readonly Summary[]) => rows.findIndex((t) => t.key === key())
+  const [queue, setQueue] = createSignal<Queue>(isIn(forYou()) >= 0 ? 'waits' : 'open')
+  const rows = () => (alone() ? [] : queue() === 'waits' ? forYou() : openRows())
+  /**
+   * Where it is in the queue. One that left it (it was answered) keeps its place, between the ones it was between:
+   * those can go too.
+   */
+  const place = createMemo<{ at: number; here: boolean; was: string[] }>(
+    (before) => {
+      const keys = rows().map((t) => t.key)
+      const at = keys.indexOf(key())
+      if (at >= 0) return { at, here: true, was: keys }
+      const { was } = before
+      const there = new Map(keys.map((k, i) => [k, i]))
+      const own = was.indexOf(key())
+      const next = was.slice(own + 1).find((k) => there.has(k))
+      const previous = last(was.slice(0, Math.max(0, own)).filter((k) => there.has(k)))
+      return { at: there.get(next ?? '') ?? (there.get(previous ?? '') ?? -1) + 1, here: false, was }
+    },
+    { at: 0, here: false, was: [] },
+  )
+  const nextOf = () => rows()[place().here ? place().at + 1 : place().at]
+  const previousOf = () => rows()[place().at - 1]
+  const go = (t: Summary | undefined) => {
+    if (!t || t.key === key()) return
+    setOpened(t.key)
+    setKey(t.key)
   }
 
-  const follow = (href: string) => {
-    if (href.startsWith(TICKET_HREF)) {
-      const key = href.slice(TICKET_HREF.length)
-      if (linked().some((l) => l.key === key)) void iii.nav.push('ticket', { key })
-      else toast("This link can't be opened here")
-    } else if (/^(https?:\/\/|mailto:)/i.test(href) && !/^https?:\/\/[^/?#]*@/i.test(href)) {
-      // A web address with a user name or password in it (https://user:pw@host) is refused: it hides where it goes.
-      iii.openUrl(href).catch((err: unknown) => toast(readable(err), 'error'))
-    } else toast("This link can't be opened here")
-  }
-  const openTicket = (key: string) => void iii.nav.push('ticket', { key })
+  const left = () => isWide() && room() >= BOTH_SIDES && sides().list && !alone()
+  const right = () => isWide() && sides().about
+  const ticket = () => desk().ticket()
+  const project = () => projectOf(ticket()?.project_id)
 
-  /** One write of this ticket: on screen and on the board when it lands; a failure says why and reads again. */
-  const save = async (
-    work: () => Promise<Ticket | null>,
-    failure = "Couldn't save",
-    kind: WriteKind = {},
-  ): Promise<boolean> => {
-    if (!online()) {
-      toast(OFFLINE, 'error')
-      return false
-    }
-    setBusy((b) => b + 1)
-    try {
-      const next = await work()
-      if (next) {
-        wrote(next, kind)
-        show(next)
-      }
-      return !!next
-    } catch (err) {
-      toast(`${failure}: ${readable(err)}`, 'error')
-      void read(true)
-      return false
-    } finally {
-      setBusy((b) => b - 1)
-    }
-  }
-  const patch = (changes: JsonObject) => {
-    const t = ticket()
-    return t ? save(() => kanban.update(t.id, changes)) : Promise.resolve(false)
-  }
-
-  /** A write on other tickets (subtasks): one after the other; then this ticket is read again either way. */
-  const each = async (children: readonly Brief[], work: (child: Brief) => Promise<Ticket>) => {
-    if (!online()) return toast(OFFLINE, 'error')
-    setBusy((b) => b + 1)
-    try {
-      for (const child of children) wrote(await work(child))
-    } catch (err) {
-      toast(readable(err), 'error')
-    } finally {
-      setBusy((b) => b - 1)
-      void read(true)
-    }
-  }
-  /** Subtasks moved to a column, one after the other, each through its card's queue (moveTicket); stops at a failure. */
-  const moveAll = async (children: readonly Brief[], status: string) => {
-    if (!online()) return toast(OFFLINE, 'error')
-    setBusy((b) => b + 1)
-    try {
-      for (const child of children) if (!(await moveTicket(child.id, status, undefined, child.status))) break
-    } finally {
-      setBusy((b) => b - 1)
-      void read(true)
-    }
-  }
-
-  const changeStatus = async () => {
-    const t = ticket()
-    if (!t) return
-    const cols = columns()
-    const choice = await iii.ui.actionMenu(statusChip ?? null, {
-      title: `Move ${t.key} to`,
-      actions: cols.map((c) => ({ label: c.label, checked: c.id === t.status })),
-    })
-    const column = cols[choice]
-    if (column && column.id !== t.status && editable()) {
-      const next = await moveTicket(t.id, column.id, undefined, t.status)
-      if (next) show(next)
-    }
-  }
-
-  const changePriority = async () => {
-    const t = ticket()
-    const priorities = meta()?.priorities ?? []
-    if (!t) return
-    const values = priorities.includes(t.priority) ? priorities : [...priorities, t.priority]
-    const choice = await iii.ui.actionMenu(priorityChip ?? null, {
-      title: 'Priority',
-      actions: values.map((p) => ({ label: priorityLabel(p), checked: p === t.priority })),
-    })
-    const priority = values[choice]
-    if (priority && priority !== t.priority) await patch({ priority })
-  }
-
-  const changeAssignee = async () => {
-    const t = ticket()
-    if (!t) return
-    const picked = await pickAgent(t.assignee)
-    if (picked !== undefined && picked !== t.assignee) await patch({ assignee: picked })
-  }
-
-  const changeFacet = async (kind: 'project' | 'release') => {
-    const t = ticket()
-    if (!t) return
-    const current = kind === 'project' ? t.project_id : t.release_id
-    const picked = await pick({ kind, current })
-    if (picked && picked.value !== current) await patch({ [kind]: picked.value })
-  }
-
-  const addLabel = async () => {
-    const t = ticket()
-    if (!t) return
-    const picked = await pick({ kind: 'label', exclude: t.labels })
-    if (picked?.value) await patch({ add_labels: [picked.value] })
-  }
-
-  const labelMenu = async (label: string) => {
-    const choice = await iii.ui.actionMenu(null, {
-      title: label,
-      actions: [{ label: `Remove label ${label}`, icon: 'x', destructive: true }],
-    })
-    if (choice === 0) await patch({ remove_labels: [label] })
-  }
-
-  const edit = async (field: 'title' | 'description') => {
-    const t = ticket()
-    if (!online()) return toast(OFFLINE, 'error')
-    if (!t || !editable()) return
-    const result = await iii.nav.push<{ text: string }>('text', {
-      title: field === 'title' ? 'Edit title' : 'Edit description',
-      initial: field === 'title' ? t.title : t.description,
-      multiline: field === 'description',
-    })
-    const text = typeof result?.text === 'string' ? result.text : null
-    if (text === null) return
-    const value = field === 'title' ? text.trim() : text
-    if ((field === 'title' && !value) || value === (field === 'title' ? t.title : t.description)) return
-    await patch({ [field]: value })
-  }
-
-  const addSubtask = async () => {
-    const t = ticket()
-    if (!t) return
-    const defaults = subtaskDefaults(t, projects(), releases(), columns()[0]?.id)
-    const result = await iii.nav.push<{ key: string }>('new', defaults)
-    if (result?.key) {
-      toast(`Created ${result.key}`, 'success')
-      void read(true)
-    }
-  }
-
-  const addExisting = async () => {
-    const t = ticket()
-    if (!t) return
-    const picked = await pick({ kind: 'ticket', mode: 'attach', self: t.id })
-    if (picked?.value) {
-      const child = picked.value
-      if (await save(() => kanban.update(child, { parent: t.key }))) void read(true)
-    }
-  }
-
-  const setParent = async () => {
-    const t = ticket()
-    if (!t) return
-    const picked = await pick({ kind: 'ticket', mode: 'parent', self: t.id })
-    if (picked?.value) await patch({ parent: picked.value })
-  }
-
-  const detach = async () => {
-    const t = ticket()
-    if (!t?.parent) return
-    const ok = await iii.ui.confirm({
-      title: `Detach from ${t.parent.key}?`,
-      message: 'It stays on the board as a ticket of its own, with its own project and release.',
-      confirm: 'Detach',
-    })
-    if (ok) await patch({ parent: null })
-  }
-
-  const toggleDeleted = async () => {
-    const t = ticket()
-    if (!t) return
-    const restoring = !!t.deleted_at
-    const ok = await iii.ui.confirm(
-      restoring
-        ? { title: 'Restore this ticket?', message: 'It returns to its column on the board.', confirm: 'Restore' }
-        : {
-            title: 'Delete this ticket?',
-            message: 'It disappears from the board but stays in the board file, and its comments are kept.',
-            confirm: 'Delete',
-            destructive: true,
-          },
-    )
-    if (!ok) return
-    await save(
-      () => (restoring ? kanban.restore(t.id) : kanban.remove(t.id)),
-      restoring ? "Couldn't restore" : "Couldn't delete",
-      restoring ? { entered: true } : {},
-    )
-  }
-
-  const menu = async () => {
-    const t = ticket()
-    if (!t) return
-    const items: [MenuAction, () => unknown][] = []
-    if (!t.deleted_at) {
-      items.push([{ label: 'Edit title', icon: 'pencil' }, () => edit('title')])
-      items.push([{ label: 'Edit description', icon: 'pencil' }, () => edit('description')])
-      if (!t.parent_id) {
-        items.push([{ label: 'Add subtask', icon: 'circle-plus' }, addSubtask])
-        items.push([{ label: 'Add existing ticket…', icon: 'list-tree' }, addExisting])
-      }
-      if (t.parent) items.push([{ label: `Detach from ${t.parent.key}`, icon: 'list-tree' }, detach])
-      else if (!t.children.length) items.push([{ label: 'Set parent…', icon: 'list-tree' }, setParent])
-    }
-    items.push([
-      { label: 'Copy key', icon: 'copy' },
-      async () => {
-        await iii.clipboard.writeText(t.key)
-        toast(`Copied ${t.key}`)
-      },
-    ])
-    items.push([
-      { label: 'Share', icon: 'share-2' },
-      () => iii.share({ text: shareText(t.key, t.title), title: t.key }),
-    ])
-    items.push([{ label: 'Refresh', icon: 'refresh-cw' }, () => Promise.all([read(), readLinks()])])
-    items.push(
-      t.deleted_at
-        ? [{ label: 'Restore ticket…', icon: 'rotate-ccw' }, toggleDeleted]
-        : [{ label: 'Delete ticket', icon: 'trash', destructive: true }, toggleDeleted],
-    )
-    const choice = await iii.ui.actionMenu(menuButton ?? null, {
-      title: t.key,
-      subtitle: t.title,
-      actions: items.map(([action]) => action),
-    })
-    const run = items[choice]?.[1]
-    if (!run) return
-    try {
-      await run()
-    } catch (err) {
-      toast(readable(err), 'error')
-    }
-  }
-
-  const reply = (item: Item) => {
-    if (!item.canReply || !item.root) return
-    setReplyTo({ id: item.root, who: item.who ?? '' })
-    if (composer) iii.ui.focus(composer)
-  }
-
-  const commentMenu = async (item: Item) => {
-    if (!item.comment) return
-    const choice = await iii.ui.actionMenu(null, {
-      title: item.who,
-      actions: [
-        ...(item.canReply ? [{ label: 'Reply', icon: 'corner-down-right' }] : []),
-        { label: 'Copy text', icon: 'copy' },
-      ],
-    })
-    const body = ticket()?.comments.find((c) => c.id === item.comment)?.body ?? ''
-    if (choice === 0 && item.canReply) reply(item)
-    else if (choice >= 0) {
-      await iii.clipboard.writeText(body)
-      toast('Copied the comment')
-    }
-  }
-
-  const send = async () => {
-    const t = ticket()
-    const sent = draft()
-    const body = sent.trim()
-    if (!t || !body || sending()) return
-    if (!online()) return toast(OFFLINE, 'error')
-    setSending(true)
-    try {
-      const next = await kanban.comment(t.id, body, replyTo()?.id ?? null)
-      wrote(next)
-      show(next)
-      setReplyTo(null)
-      // What was sent leaves the field; what was typed meanwhile stays.
-      setDraft((now) => (now.startsWith(sent) ? now.slice(sent.length).trimStart() : now))
-    } catch (err) {
-      toast(`Couldn't send the comment: ${readable(err)}`, 'error')
-    } finally {
-      setSending(false)
-    }
-  }
-
-  const step = () => {
-    const t = ticket()
-    const m = meta()
-    return t && m ? statusStep(m.columns, t.status, m.done, m.canceled) : 'unknown'
-  }
-  const hiddenChanges = () => {
-    const t = ticket()
-    return t ? t.activity_total - t.activity.length : 0
+  const subtitle = () => {
+    if (desk().deleted()) return 'Deleted'
+    if (isWide()) return null
+    const many = rows().length
+    return place().here && many > 1 ? `${place().at + 1} of ${many} ${queue() === 'waits' ? 'for you' : 'open'}` : null
   }
 
   return (
     <Page
       testTag="ticket"
-      title={ticket()?.key ?? props.ticketKey}
-      subtitle={ticket() ? (deleted() ? 'Deleted' : statusLabel(columns(), ticket()?.status ?? '')) : null}
+      title={ticket()?.key ?? key()}
+      subtitle={subtitle()}
       subtitleMono={false}
-      actions={
+      leading={
+        <Show when={isWide()}>
+          <Row gap={10}>
+            <IconButton
+              testTag="side-list"
+              visible={room() >= BOTH_SIDES && !alone()}
+              icon="panel-left"
+              label={sides().list ? 'Hide the other tickets' : 'Show the other tickets'}
+              active={sides().list}
+              onPress={() => toggleSide('list')}
+            />
+            <Show when={project()}>
+              {(p: () => { name: string; color: string | null }) => (
+                <Row gap={8} width={Math.min(180, 24 + p().name.length * 8)}>
+                  <Swatch block={squareOf(projectHue(p().color))} label="" />
+                  <Text
+                    testTag="its-project"
+                    role="body"
+                    tone="secondary"
+                    maxLines={1}
+                    weight={1}
+                    onPress={alone() ? () => desk().openProject() : undefined}
+                  >
+                    {p().name}
+                  </Text>
+                </Row>
+              )}
+            </Show>
+          </Row>
+        </Show>
+      }
+      actions={[
+        <IconButton
+          testTag="previous"
+          visible={isWide() && !alone()}
+          icon="chevron-up"
+          label="Previous ticket"
+          enabled={!!previousOf()}
+          onPress={() => go(previousOf())}
+        />,
+        <IconButton
+          testTag="next"
+          visible={(isWide() && !alone()) || !!nextOf()}
+          icon={isWide() ? 'chevron-down' : 'chevron-right'}
+          label="Next ticket"
+          enabled={!!nextOf()}
+          onPress={() => go(nextOf())}
+        />,
+        <IconButton
+          testTag="side-about"
+          visible={isWide()}
+          icon="panel-right"
+          label={sides().about ? 'Hide what it belongs to' : 'Show what it belongs to'}
+          active={sides().about}
+          onPress={() => toggleSide('about')}
+        />,
         <IconButton
           testTag="ticket-menu"
           ref={(node) => {
@@ -615,19 +207,29 @@ export function TicketView(props: { ticketKey: string }) {
           visible={!!ticket()}
           icon="ellipsis-vertical"
           label="Ticket menu"
-          onPress={() => void menu()}
-        />
-      }
+          onPress={() => {
+            const back = previousOf()
+            void desk().menu(
+              menuButton ?? null,
+              alone() && project()
+                ? [[{ label: 'Open its project', icon: 'folder' }, () => desk().openProject()]]
+                : !isWide() && back
+                  ? [[{ label: 'Previous ticket', icon: 'arrow-left' }, () => go(back)]]
+                  : [],
+            )
+          }}
+        />,
+      ]}
       top={
-        <Show when={deleted()}>
+        <Show when={desk().deleted()}>
           <StatusPanel
             testTag="deleted"
             variant="warn"
             headline="This ticket was deleted"
-            detail="It is hidden from the board but the row is still in the board file."
-            padding={[8, 12]}
+            detail="It is off the board, and its words and comments are kept."
+            padding={[8, EDGE]}
             action={
-              <Button testTag="restore" small enabled={online() && busy() === 0} onPress={() => void toggleDeleted()}>
+              <Button testTag="restore" small enabled={desk().free()} onPress={() => void desk().toggleDeleted()}>
                 Restore
               </Button>
             }
@@ -635,359 +237,754 @@ export function TicketView(props: { ticketKey: string }) {
         </Show>
       }
       bottom={
-        <Show when={ticket() && !deleted()}>
-          <Column gap={4} padding={[6, 12]}>
-            <Show when={replyTo()}>
-              {(r: () => { id: string; who: string }) => (
-                <Row testTag="replying" gap={8}>
-                  <Icon name="corner-down-right" size={14} tone="muted" />
-                  <Text role="small" tone="muted" weight={1}>{`Replying to ${r().who}`}</Text>
-                  <Button testTag="cancel-reply" small kind="ghost" onPress={() => setReplyTo(null)}>
-                    Cancel
-                  </Button>
-                </Row>
-              )}
-            </Show>
-            <Row gap={8}>
-              <TextField
-                testTag="composer"
-                ref={(node) => {
-                  composer = node
-                }}
-                weight={1}
-                lines={2}
-                value={draft()}
-                onChange={setDraft}
-                placeholder={replyTo() ? 'Write a reply…' : 'Add a comment…'}
-              />
-              <Show when={!sending()} fallback={<Spinner testTag="sending" />}>
-                <IconButton
-                  testTag="send"
-                  icon="send"
-                  label={replyTo() ? 'Reply' : 'Comment'}
-                  tone="accent"
-                  enabled={online() && draft().trim().length > 0}
-                  onPress={() => void send()}
-                />
-              </Show>
-            </Row>
-          </Column>
+        <Show when={!isWide()}>
+          <Composer desk={desk()} />
         </Show>
       }
+      shortcuts={
+        alone()
+          ? []
+          : [
+              { id: 'next', keys: 'j', label: 'Next ticket' },
+              { id: 'previous', keys: 'k', label: 'Previous ticket' },
+            ]
+      }
+      onShortcut={(id: string) => go(id === 'next' ? nextOf() : previousOf())}
     >
-      <Show
-        when={ticket()}
-        fallback={
-          <Show when={error()} fallback={<Spinner testTag="ticket-loading" padding={32} />}>
-            {(message: () => string) => (
-              <EmptyState
-                testTag="ticket-error"
-                icon="triangle-alert"
-                title="That ticket could not be opened"
-                description={message()}
-                actions={
-                  <Button testTag="ticket-retry" enabled={online()} onPress={() => void read()}>
-                    Retry
-                  </Button>
-                }
-              />
+      <Row weight={1} align="stretch">
+        <Show when={left()}>
+          <Others open={openRows()} queue={queue()} onQueue={setQueue} current={key()} onOpen={go} />
+          <Divider vertical />
+        </Show>
+        <Column weight={1}>
+          {/* Keyed: another ticket starts at its top. */}
+          <Show when={desk()} keyed>
+            {(d: Desk) => (
+              <>
+                <Body desk={d} aside={right()} room={room() - (left() ? LEFT : 0) - (right() ? RIGHT : 0)} />
+                <Show when={isWide()}>
+                  <Composer desk={d} room={room() - (left() ? LEFT : 0) - (right() ? RIGHT : 0)} />
+                </Show>
+              </>
             )}
           </Show>
-        }
-      >
-        {(t: () => Ticket) => (
-          <List
-            testTag="activity"
-            weight={1}
-            source={rows}
-            gap={8}
-            contentPadding={[0, 12, 16, 12]}
-            header={
-              <Column gap={12} padding={[12, 4]}>
-                <Show when={t().parent}>
-                  {(p: () => Brief) => {
-                    const progress = () => {
-                      const v = parentView()
-                      return v && v.id === p().id && v.progress.total ? `${v.progress.done}/${v.progress.total}` : ''
-                    }
-                    return (
-                      <Card testTag="parent" gap={4} onPress={() => openTicket(p().key)}>
-                        <Row gap={6}>
-                          <Icon name="corner-down-right" size={14} tone="muted" />
-                          <Text role="small" tone="muted">
-                            Subtask of
-                          </Text>
-                          <Text role="idSmall">{p().key}</Text>
-                          <Text role="small" weight={1} maxLines={1}>
-                            {p().deleted_at ? `${p().title} (deleted)` : p().title}
-                          </Text>
-                          <Text role="small" tone="muted" visible={!!progress()}>
-                            {progress()}
-                          </Text>
-                        </Row>
-                      </Card>
-                    )
-                  }}
-                </Show>
-                <Text testTag="title" role="title" onPress={() => void edit('title')}>
-                  {t().title || t().key}
-                </Text>
-                <Row gap={6} wrap>
-                  <Chip
-                    testTag="status"
-                    ref={(node) => {
-                      statusChip = node
-                    }}
-                    icon={STEP_ICON[step()]}
-                    tone={STEP_TONE[step()]}
-                    text={deleted() ? 'Deleted' : statusLabel(columns(), t().status)}
-                    enabled={editable()}
-                    onPress={() => void changeStatus()}
-                  />
-                  <Chip
-                    testTag="priority"
-                    ref={(node) => {
-                      priorityChip = node
-                    }}
-                    text={priorityLabel(t().priority)}
-                    tone={priorityTone(t().priority, meta()?.priorities ?? [])}
-                    enabled={editable()}
-                    onPress={() => void changePriority()}
-                  />
-                  <Chip
-                    testTag="assignee"
-                    icon={t().assignee ? 'bot' : 'circle-dashed'}
-                    hue={hueOf(agentOf(t().assignee)?.color)}
-                    text={t().assignee ? nameOf(t().assignee as string) : 'Unassigned'}
-                    enabled={editable()}
-                    onPress={() => void changeAssignee()}
-                  />
-                  <Chip
-                    testTag="project"
-                    icon="folder"
-                    hue={hueOf(projects().find((p) => p.id === t().project_id)?.color)}
-                    text={
-                      t().project_id
-                        ? (projects().find((p) => p.id === t().project_id)?.name ?? 'Project')
-                        : 'No project'
-                    }
-                    enabled={editable()}
-                    onPress={() => void changeFacet('project')}
-                  />
-                  <Chip
-                    testTag="release"
-                    icon="rocket"
-                    text={
-                      t().release_id
-                        ? (releases().find((r) => r.id === t().release_id)?.name ?? 'Release')
-                        : 'No release'
-                    }
-                    enabled={editable()}
-                    onPress={() => void changeFacet('release')}
-                  />
-                </Row>
-                <Row gap={6} wrap>
-                  <For each={t().labels}>
-                    {(label) => (
-                      <Chip text={label} selected enabled={editable()} onPress={() => void labelMenu(label)} />
-                    )}
-                  </For>
-                  <Chip
-                    testTag="add-label"
-                    icon="plus"
-                    text="Label"
-                    enabled={editable()}
-                    onPress={() => void addLabel()}
-                  />
-                  <For each={t().pills}>{(pill) => <Chip icon={pillIcon(pill.icon)} text={pill.text} />}</For>
-                </Row>
-                <Text testTag="meta" role="small" tone="muted">
-                  {`Updated ${agoLong(t().updated_at, now())} · Created ${agoLong(t().created_at, now())} by ${nameOf(t().created_by)}`}
-                </Text>
-                <DoneWarning ticket={t()} busy={!editable()} onEach={each} onMoveAll={moveAll} onShow={show} />
-                <Row gap={8}>
-                  <Text role="micro" tone="muted" weight={1}>
-                    Description
-                  </Text>
-                  <Button
-                    testTag="edit-description"
-                    small
-                    kind="ghost"
-                    enabled={editable()}
-                    onPress={() => void edit('description')}
-                  >
-                    Edit
-                  </Button>
-                </Row>
-              </Column>
-            }
-            templates={[
-              (row) => (
-                <Row gap={8} padding={[4, 4]}>
-                  <Icon name={row.icon} size={16} tone="muted" />
-                  <Text role="small" tone="secondary" weight={1} text={row.text} />
-                  <Text role="small" tone="faint" text={row.time} />
-                </Row>
-              ),
-              (row) => (
-                <Row gap={6}>
-                  <Icon name="corner-down-right" size={14} tone="faint" padding={[0, 0, 0, 12]} visible={row.isReply} />
-                  <Column weight={1}>
-                    <CommentCard row={row} onReply={reply} onMenu={commentMenu} onLink={follow} onFold={fold} />
-                  </Column>
-                </Row>
-              ),
-              (row) => (
-                <Markdown
-                  testTag="description"
-                  selectable
-                  padding={[0, 4]}
-                  text={row.text}
-                  onLink={itemHandler((_item: Item, href: string) => follow(href))}
-                />
-              ),
-              (row) => (
-                <Column gap={4} padding={[4, 4, 0, 4]}>
-                  <Row gap={8} visible={row.isHeading}>
-                    <Text role="micro" tone="muted" weight={1} text={row.heading} />
-                    <Text role="small" tone="muted" visible={row.hasCount} text={row.count} />
-                    <Segmented
-                      testTag="activity-filter"
-                      compact
-                      visible={row.isActivity}
-                      options={row.options}
-                      selected={row.selected}
-                      onSelect={itemHandler((_item: Item, i: number) => setFilter(FILTERS[i] ?? 'all'))}
-                    />
-                  </Row>
-                  <Progress tone="success" visible={row.hasProgress} value={row.progress} />
-                  <Text role="small" tone="faint" visible={row.isNote} text={row.note} />
-                  <ListRow
-                    visible={row.isRow}
-                    icon={row.rowIcon}
-                    title={row.rowTitle}
-                    subtitle={row.rowSubtitle}
-                    onPress={(item: Item) => item.open && openTicket(item.open)}
-                  />
-                  <Row gap={8} visible={row.hasButtons}>
-                    <Button
-                      testTag="all-subtasks"
-                      small
-                      kind="ghost"
-                      visible={row.hasAll}
-                      text={row.allText}
-                      onPress={() => setAllSubs(true)}
-                    />
-                    <Button
-                      testTag="add-subtask"
-                      small
-                      kind="ghost"
-                      icon="plus"
-                      visible={row.hasAdd}
-                      onPress={() => void addSubtask()}
-                    >
-                      Add subtask
-                    </Button>
-                  </Row>
-                </Column>
-              ),
-            ]}
-            footer={
-              <Show when={filter() !== 'comments' && hiddenChanges() > 0}>
-                <Text role="small" tone="faint" padding={[8, 4]}>
-                  {`${plural(hiddenChanges(), 'older change')} ${hiddenChanges() === 1 ? 'is' : 'are'} in the console`}
-                </Text>
-              </Show>
-            }
-          />
-        )}
-      </Show>
+        </Column>
+        <Show when={right() && ticket()}>
+          <Divider vertical />
+          <About desk={desk()} />
+        </Show>
+      </Row>
     </Page>
   )
 }
 
-/** The priority chip's tone: the most urgent configured priority (the last) is danger, the next warning. */
-function priorityTone(priority: string, priorities: readonly string[]): 'neutral' | 'warning' | 'danger' {
-  const i = priorities.indexOf(priority)
-  const fromTop = i < 0 ? -1 : priorities.length - 1 - i
-  return fromTop === 0 ? 'danger' : fromTop === 1 ? 'warning' : 'neutral'
+/** The space at the sides of a wide ticket's text, so that its lines stay readable. */
+const margin = (width: number) => Math.max(EDGE, Math.min(200, Math.round((width - 80 - MEASURE) / 2)))
+
+// ── The others ──────────────────────────────────────────────────────────────
+
+/** Beside the ticket: what waits for the person, or everything open. */
+function Others(props: {
+  open: readonly Summary[]
+  queue: Queue
+  onQueue: (queue: Queue) => void
+  current: string
+  onOpen: (t: Summary | undefined) => void
+}) {
+  const source = createList<TicketRow>({ key: 'key', kind: 'kind' })
+  const rowOf = createRowCache()
+  const feed = createFeeder()
+  const rows = () => (props.queue === 'waits' ? forYou() : props.open)
+  createEffect(() => {
+    const ctx = { ...rowContext(), selected: props.current }
+    const base = rowBase()
+    const all = rows()
+    feed(
+      source,
+      all.map((t) => t.id),
+      (i) => rowOf(all[i], ctx, base),
+    )
+  })
+  const open = (item: TicketRow) => props.onOpen(rows().find((t) => t.id === item.key))
+  const Other = (p: { row: Bound<TicketRow> }) => (
+    <ListRow
+      title={p.row.title}
+      titleLines={2}
+      subtitle={p.row.under}
+      subtitleTone={p.row.nowTone}
+      selected={p.row.selected}
+      padding={[4, 14]}
+      onPress={open}
+      leading={<Face row={p.row} size={22} />}
+      trailing={<Ago at={p.row.at} />}
+    />
+  )
+  return (
+    <Column width={LEFT} testTag="others">
+      <Row padding={[10, 12]}>
+        <Segmented
+          testTag="queue"
+          weight={1}
+          options={[`For you ${forYou().length}`, `Open ${props.open.length}`]}
+          selected={props.queue === 'waits' ? 0 : 1}
+          onSelect={(i: number) => props.onQueue(i === 0 ? 'waits' : 'open')}
+        />
+      </Row>
+      <List
+        testTag="others-list"
+        weight={1}
+        source={source}
+        dividers
+        templates={[(row) => <Other row={row} />, (row) => <Other row={row} />]}
+        empty={
+          <Text role="small" tone="muted" padding={[16, 14]}>
+            {props.queue === 'waits' ? 'Nothing waits for you.' : 'Nothing is open.'}
+          </Text>
+        }
+      />
+    </Column>
+  )
 }
 
-/**
- * A comment (template 1; a reply is indented): the author with the agent's
- * color, the time, Reply, the body; a long one shows its start and "Show
- * more" (design §6.3).
- */
-function CommentCard(props: {
-  row: Bound<Item>
-  onReply: (item: Item) => void
-  onMenu: (item: Item) => void
-  onLink: (href: string) => void
-  onFold: (item: Item, open: boolean) => void
-}) {
-  const r = props.row
+// ── What it belongs to ──────────────────────────────────────────────────────
+
+/** Its labels, what an agent put on it, and the project or the release it could have. */
+function Tags(props: { desk: Desk; ticket: Ticket }) {
+  const d = () => props.desk
   return (
-    <Card gap={6} onLongPress={(item: Item) => void props.onMenu(item)}>
+    <Row gap={6} wrap testTag="tags">
+      <For each={props.ticket.labels}>
+        {(label) => <Chip text={label} enabled={d().editable()} onPress={() => void d().labelMenu(label)} />}
+      </For>
+      <For each={props.ticket.pills}>{(pill) => <Chip icon={pillIcon(pill.icon)} text={pill.text} />}</For>
+      <Chip testTag="add-label" icon="plus" text="Label" enabled={d().editable()} onPress={() => void d().addLabel()} />
+      <Chip
+        testTag="add-project"
+        visible={!props.ticket.project_id}
+        icon="plus"
+        text="Project"
+        enabled={d().editable()}
+        onPress={() => void d().change('project', null)}
+      />
+      <Chip
+        testTag="add-milestone"
+        visible={!!props.ticket.project_id && !props.ticket.milestone_ids.length}
+        icon="plus"
+        text="Milestone"
+        enabled={d().editable()}
+        onPress={() => void d().change('milestones', null)}
+      />
+      <Chip
+        testTag="add-release"
+        visible={!props.ticket.release_id}
+        icon="plus"
+        text="Release"
+        enabled={d().editable()}
+        onPress={() => void d().change('release', null)}
+      />
+      <Chip
+        testTag="add-after"
+        visible={!!props.ticket.waited_by}
+        icon="plus"
+        text="After"
+        enabled={d().editable()}
+        onPress={() => void d().addAfter()}
+      />
+    </Row>
+  )
+}
+
+const STEP_STATES = { done: 'done', doing: 'active', waits: 'blocked', todo: 'pending' } as const
+
+/** What happened to it, and when, in the host's words and the person's timezone. */
+const When = (props: { said: string; at: string }) => (
+  <Row gap={12}>
+    <Text role="small" tone="muted" weight={1}>
+      {props.said}
+    </Text>
+    <Timestamp at={Date.parse(props.at) || null} style="relative" role="small" tone="muted" />
+  </Row>
+)
+const Born = (props: { ticket: Ticket }) => (
+  <When
+    said={`Created by ${props.ticket.created_by === 'user' ? 'you' : nameOf(props.ticket.created_by)}`}
+    at={props.ticket.created_at}
+  />
+)
+
+function About(props: { desk: Desk }) {
+  const t = () => props.desk.ticket()
+  /** What it is at, in the agent's words, where they say more than the step. */
+  const doing = () => props.desk.said()?.work?.doing ?? t()?.plan?.doing ?? undefined
+  return (
+    <Column width={RIGHT} testTag="about">
+      <Show when={t()}>
+        {(ticket: () => Ticket) => (
+          <Scroll>
+            <Column gap={24} padding={[18, EDGE]}>
+              <Show when={props.desk.ring()}>
+                {(ring: () => Item) => <Standing row={live(ring)} desk={props.desk} />}
+              </Show>
+              <Show when={props.desk.steps().length > 0}>
+                <Column gap={10}>
+                  <Row gap={8}>
+                    <Text role="smallStrong">Plan</Text>
+                    <Text role="small" tone="muted" weight={1}>
+                      {ticket().plan ? planWords(ticket().plan as PlanCount) : ''}
+                    </Text>
+                  </Row>
+                  <Steps
+                    testTag="plan"
+                    items={props.desk.steps().map((s) => ({
+                      title: s.title,
+                      state: STEP_STATES[s.state],
+                      end: s.end,
+                      ...(s.state === 'doing' && doing() !== s.title && { detail: doing() }),
+                    }))}
+                  />
+                </Column>
+              </Show>
+              <Show when={props.desk.milestones().length > 0}>
+                <Column gap={10}>
+                  <For each={props.desk.milestones()}>
+                    {(m) => (
+                      <Standing
+                        row={live(() => milestoneItem(m, ticket().id, props.desk.hue(), when()))}
+                        desk={props.desk}
+                      />
+                    )}
+                  </For>
+                </Column>
+              </Show>
+              <Column gap={10}>
+                <Text role="smallStrong">Labels</Text>
+                <Tags desk={props.desk} ticket={ticket()} />
+              </Column>
+              <Show when={props.desk.links().length + props.desk.ties().length > 0}>
+                <Column gap={6}>
+                  <Text role="smallStrong">Tied to it</Text>
+                  <For each={props.desk.ties()}>
+                    {(tie) =>
+                      tie.isTie ? (
+                        <TieRow row={live(() => tie)} desk={props.desk} />
+                      ) : (
+                        <Text role="small" tone="faint">
+                          {tie.note}
+                        </Text>
+                      )
+                    }
+                  </For>
+                  <For each={props.desk.links()}>
+                    {(l) => (
+                      <ListRow
+                        testTag={`tied:${l.ticket.key}`}
+                        title={l.ticket.title || l.ticket.key}
+                        titleLines={2}
+                        subtitle={`${l.ticket.key}, ${statusLabel(columns(), l.ticket.status)}, ${l.relation}`}
+                        padding={[4, 0]}
+                        onPress={() => props.desk.open(l.ticket.key)}
+                      />
+                    )}
+                  </For>
+                </Column>
+              </Show>
+              <Column gap={4}>
+                <Born ticket={ticket()} />
+                <When said="Changed" at={ticket().updated_at} />
+              </Column>
+            </Column>
+          </Scroll>
+        )}
+      </Show>
+    </Column>
+  )
+}
+
+// ── The ticket ──────────────────────────────────────────────────────────────
+
+function Body(props: { desk: Desk; aside: boolean; room: number }) {
+  const d = props.desk
+  const rows = createList<Item>({ key: 'key', kind: 'kind' })
+  // Everything below the head is an item: the host draws only what is on screen.
+  createEffect(() => rows.set(d.items(props.aside, isWide())))
+  const pad = () => (isWide() ? margin(props.room) : EDGE)
+
+  return (
+    <Show
+      // Its words are names: they come with it, not after it.
+      when={named() && d.ticket()}
+      fallback={
+        <Show when={d.error()} fallback={<Spinner testTag="ticket-loading" padding={32} />}>
+          {(message: () => string) => (
+            <EmptyState
+              testTag="ticket-error"
+              icon="triangle-alert"
+              title="That ticket could not be opened"
+              description={message()}
+              actions={
+                <Button testTag="ticket-retry" enabled={online()} onPress={() => void d.read()}>
+                  Retry
+                </Button>
+              }
+            />
+          )}
+        </Show>
+      }
+    >
+      {(t: () => Ticket) => (
+        <List
+          testTag="conversation"
+          weight={1}
+          source={rows}
+          gap={8}
+          contentPadding={[0, pad(), 20, pad()]}
+          header={<Head desk={d} ticket={t()} aside={props.aside} />}
+          templates={[
+            (row) => (
+              <Column gap={0}>
+                <Standing row={row} desk={d} />
+                <TieRow row={row} desk={d} />
+              </Column>
+            ),
+            (row) => <CommentRow row={row} desk={d} />,
+            (row) => (
+              <Markdown
+                testTag="description"
+                selectable
+                text={row.text}
+                onLink={itemHandler((_item: Item, href: string) => d.openLink(href))}
+              />
+            ),
+            (row) => <Part row={row} desk={d} />,
+          ]}
+          footer={
+            <Column gap={4} padding={[10, 0]}>
+              <Text role="small" tone="faint" visible={d.hiddenChanges() > 0}>
+                {`${plural(d.hiddenChanges(), 'older change')} ${d.hiddenChanges() === 1 ? 'is' : 'are'} not here`}
+              </Text>
+              <Show when={!props.aside}>
+                <Born ticket={t()} />
+              </Show>
+            </Column>
+          }
+        />
+      )}
+    </Show>
+  )
+}
+
+/** Above the text: whose subtask it is, the title, its state and what it asks. */
+function Head(props: { desk: Desk; ticket: Ticket; aside: boolean }) {
+  const d = () => props.desk
+  const t = () => props.ticket
+  let sentence: NodeRef | undefined
+  const State = () => (
+    <Sentence
+      testTag="state"
+      role="heading"
+      ref={(node) => {
+        sentence = node
+      }}
+      parts={stateSentence(t(), columns(), names, d().deleted(), when().today)}
+      onSelect={(slot: string) => void d().change(slot, sentence ?? null)}
+    />
+  )
+  const Questions = () => (
+    <For
+      each={d()
+        .questions()
+        .map((q) => q.ask.id)}
+    >
+      {(id) => {
+        const question = () =>
+          d()
+            .questions()
+            .find((q) => q.ask.id === id)
+        return (
+          <Show when={question()}>
+            {(q: () => ReturnType<Desk['questions']>[number]) => <QuestionCard question={q()} desk={d()} />}
+          </Show>
+        )
+      }}
+    </For>
+  )
+  return (
+    <Column gap={14} padding={[isWide() ? 24 : 12, 0, 10, 0]}>
+      <Show when={t().parent}>
+        {(p: () => Brief) => (
+          <Row gap={6}>
+            <Icon name="corner-down-right" size={14} tone="muted" />
+            <Text
+              testTag="parent"
+              role="small"
+              tone="secondary"
+              maxLines={1}
+              weight={1}
+              padding={[8, 0]}
+              onPress={() => d().open(p().key)}
+            >
+              {`Part of ${p().key}, ${p().title}${p().deleted_at ? ' (deleted)' : ''}`}
+            </Text>
+            <Text role="small" tone="muted" visible={!!d().parentProgress()}>
+              {d().parentProgress()}
+            </Text>
+          </Row>
+        )}
+      </Show>
+      <Text testTag="title" role="title" size={isWide() ? 28 : 24} onPress={() => void d().edit('title')}>
+        {t().title || t().key}
+      </Text>
+      {/* On a phone what it asks is seen before anything else. */}
+      <Show
+        when={isWide()}
+        fallback={
+          <>
+            <Questions />
+            <State />
+          </>
+        }
+      >
+        <State />
+        <Questions />
+      </Show>
+      <Show when={d().said()?.ready && !d().deleted()}>
+        <Ready desk={d()} ticket={t()} />
+      </Show>
+      <DoneWarning desk={d()} ticket={t()} />
+      <Show when={!props.aside}>
+        <Tags desk={d()} ticket={t()} />
+      </Show>
+    </Column>
+  )
+}
+
+/** Everything it had to be is met: the person says it is done, or what is missing. */
+function Ready(props: { desk: Desk; ticket: Ticket }) {
+  const act = (work: (row: Summary) => Promise<void>) => () => void tell(() => work(summaryOf(props.ticket)))
+  const total = () => props.ticket.met.total
+  return (
+    <Card testTag="ready" tone="attention" gap={12}>
       <Row gap={8}>
-        <Icon name={r.icon} hue={r.hue} size={16} />
-        <Text role="smallStrong" weight={1} text={r.who} />
-        <Text role="small" tone="faint" text={r.time} />
-        <Button small kind="ghost" visible={r.canReply} onPress={(item: Item) => props.onReply(item)}>
-          Reply
+        <Icon name="circle-check" size={16} tone="attention" />
+        <Text role="strong" weight={1}>
+          {`Ready for you. ${total() === 1 ? 'The one point is' : `All ${total()} points are`} met.`}
+        </Text>
+      </Row>
+      <Row gap={8}>
+        <Button testTag="approve" weight={1} kind="primary" enabled={props.desk.free()} onPress={act(approve)}>
+          Approve
+        </Button>
+        <Button testTag="send-back" weight={1} enabled={props.desk.free()} onPress={act(sendBack)}>
+          Send it back
         </Button>
       </Row>
-      <Markdown
-        dense
-        selectable
-        text={r.text}
-        onLink={itemHandler((_item: Item, href: string) => props.onLink(href))}
-      />
-      <Button
-        testTag="show-more"
-        small
-        kind="ghost"
-        visible={r.folded}
-        onPress={(item: Item) => props.onFold(item, true)}
-      >
-        Show more
-      </Button>
-      <Button
-        testTag="show-less"
-        small
-        kind="ghost"
-        visible={r.canFold}
-        onPress={(item: Item) => props.onFold(item, false)}
-      >
-        Show less
-      </Button>
     </Card>
   )
 }
 
-/** Done with open subtasks (design §6.5): the three ways out of the console. */
-function DoneWarning(props: {
-  ticket: Ticket
-  busy: boolean
-  onEach: (children: readonly Brief[], work: (child: Brief) => Promise<Ticket>) => Promise<void>
-  onMoveAll: (children: readonly Brief[], status: string) => Promise<void>
-  onShow: (t: Ticket) => boolean
-}) {
+/** What a template takes, from an item outside a list: each part follows it. */
+const live = (item: () => Item): Bound<Item> =>
+  new Proxy({}, { get: (_, key) => item()[key as keyof Item] }) as Bound<Item>
+
+/** Template 0: how far it is (what done means inside, the plan around it), or a milestone it is in, its own block marked. */
+function Standing(props: { row: Bound<Item>; desk: Desk }) {
+  const r = props.row
+  const alone = untrack(props.desk.alone)
+  /** On its milestone: touched as a row of a list, or beside the ticket on its own, where no item comes with it. */
+  const touch = (go: (id: string) => void) => (item?: Item) => {
+    const id = item ? item.milestone : (untrack(() => r.milestone) as unknown)
+    if (typeof id === 'string' && id) go(id)
+  }
+  const Said = (p: { words: Bound<Item>['inside']; on: Bound<Item>['hasInside']; what: string }) => (
+    <Column gap={0} visible={p.on}>
+      <Text role="smallStrong" text={p.words} />
+      <Text role="small" tone="muted">
+        {p.what}
+      </Text>
+    </Column>
+  )
+  return (
+    <Column gap={0}>
+      <Row testTag="progress" gap={18} padding={[10, 0]} visible={r.isRing}>
+        <Ring
+          size={112}
+          label={r.count}
+          hue={r.hue as never}
+          parts={r.parts as never}
+          total={r.total as never}
+          arcs={r.arcs as never}
+          text={r.text}
+          unit={r.unit}
+        />
+        <Column gap={8} weight={1}>
+          <Said words={r.inside} on={r.hasInside} what="Inside: what done means" />
+          <Said words={r.outside} on={r.hasOutside} what="Outside: the plan" />
+        </Column>
+      </Row>
+      <Card
+        testTag="part-of"
+        gap={10}
+        visible={r.isMilestone}
+        onPress={alone ? touch((id) => props.desk.openProject(id)) : undefined}
+        onLongPress={touch((id) => void milestoneMenu(id, null, alone))}
+      >
+        <Row gap={10}>
+          <Pin n={r.n as never} hue={r.hue as never} />
+          <Text role="strong" maxLines={1} weight={1} text={r.heading} />
+          <Icon name={r.metIcon} size={14} tone={r.metTone} />
+          <Text role="small" tone={r.metTone} maxLines={1} text={r.note} />
+        </Row>
+        <Blocks
+          size="line"
+          hue={r.hue as never}
+          items={r.blocks as never}
+          selected={r.own}
+          label={r.count}
+          visible={r.hasBlocks}
+        />
+        <Road
+          hue={r.hue as never}
+          label={r.roadLabel}
+          words={r.road as never}
+          from={r.from as never}
+          due={r.due as never}
+          lands={r.lands as never}
+          visible={r.hasRoad}
+        />
+      </Card>
+    </Column>
+  )
+}
+
+/** Template 0 too: a ticket this one comes after, which can be taken away, or one that waits for it. */
+function TieRow(props: { row: Bound<Item>; desk: Desk }) {
+  const r = props.row
+  /** Touched as a row of a list, or beside the ticket, where no item comes with it. */
+  const of = (field: 'open' | 'tie', run: (value: string) => unknown) => (item?: Item) => {
+    const value = item ? item[field] : (untrack(() => r[field]) as unknown)
+    if (typeof value === 'string' && value) void run(value)
+  }
+  const away = of('tie', (id) => props.desk.afterMenu(id))
+  return (
+    <ListRow
+      testTag="tie"
+      visible={r.isTie}
+      title={r.heading}
+      subtitle={r.text}
+      padding={[2, 0]}
+      onPress={of('open', (key) => props.desk.open(key))}
+      leading={<Icon name={r.metIcon} size={16} tone={r.metTone} a11yLabel={r.met} />}
+      trailing={
+        <Row gap={4}>
+          <Text role="small" tone="muted" text={r.note} />
+          <IconButton testTag="tie-away" icon="x" label="Take it away" visible={r.hasTie} onPress={away} />
+        </Row>
+      }
+    />
+  )
+}
+
+/** Template 3: a heading, a thing done means, a ticket, a note, the subtasks' buttons, changes on one line. */
+function Part(props: { row: Bound<Item>; desk: Desk }) {
+  const r = props.row
+  /** What proves it, where there is something to open. */
+  const see = (item: Item) => item.link && props.desk.openLink(item.link)
+  return (
+    <Column gap={4}>
+      <Row gap={8} padding={[14, 0, 2, 0]} visible={r.isHeading}>
+        <Text role="smallStrong" text={r.heading} />
+        <Text role="small" tone="muted" weight={1} visible={r.hasCount} text={r.count} />
+        <Button testTag="edit-means" small kind="ghost" visible={r.canEdit} onPress={() => void props.desk.editMeans()}>
+          Edit
+        </Button>
+      </Row>
+      <Row gap={10} padding={[4, 0]} visible={r.isPoint}>
+        <Column gap={2} weight={1}>
+          <Checkbox
+            text={r.criterion}
+            checked={r.checked}
+            enabled={r.free}
+            onChange={itemHandler(
+              (item: Item, on: boolean) => item.point && void tell(() => props.desk.meet(item.point as string, on)),
+            )}
+          />
+          <Text role="small" tone="muted" padding={[6, 0, 6, 30]} text={r.proof} visible={r.isUnder} onPress={see} />
+        </Column>
+        <Text
+          testTag="proof"
+          role="small"
+          tone="muted"
+          padding={[8, 0]}
+          text={r.proof}
+          visible={r.hasProof}
+          onPress={see}
+        />
+      </Row>
+      <Row gap={10} padding={[4, 0]} align="start" visible={r.isCriterion}>
+        <Icon name={r.metIcon} size={18} tone={r.metTone} a11yLabel={r.met} />
+        <Markdown
+          dense
+          weight={1}
+          text={r.criterion}
+          onLink={itemHandler((_item: Item, href: string) => props.desk.openLink(href))}
+        />
+        <Text role="small" tone="muted" text={r.proof} visible={r.hasProof} />
+      </Row>
+      <Text role="small" tone="faint" visible={r.isNote} text={r.note} />
+      <Row gap={8} visible={r.isChange}>
+        <Icon name={r.icon} size={15} tone="faint" />
+        <Text
+          testTag="changes"
+          role="small"
+          tone="muted"
+          weight={1}
+          padding={[6, 0]}
+          text={r.text}
+          onPress={(item: Item) => item.run && props.desk.toggleRun(item.run)}
+        />
+        <Icon name={r.runIcon} size={14} tone="muted" visible={r.isRun} />
+        <Ago at={r.at} visible={r.hasAt} />
+      </Row>
+      <ListRow
+        visible={r.isRow}
+        title={r.rowTitle}
+        tone={r.rowTone}
+        padding={[0, 0]}
+        onPress={(item: Item) => item.open && props.desk.open(item.open)}
+        leading={
+          <Row gap={10}>
+            <Swatch block={r.block} label={r.stage} />
+            <Text role="idSmall" tone="muted" text={r.rowKey} />
+          </Row>
+        }
+        trailing={<Text role="small" tone="muted" text={r.rowNote} />}
+      />
+      <Row gap={8} visible={r.hasButtons}>
+        <Button
+          testTag="all-subtasks"
+          small
+          kind="ghost"
+          visible={r.hasAll}
+          text={r.allText}
+          onPress={() => props.desk.showSubtasks()}
+        />
+        <Button
+          testTag="add-subtask"
+          small
+          kind="ghost"
+          icon="plus"
+          visible={r.hasAdd}
+          onPress={() => void props.desk.addSubtask()}
+        >
+          Add subtask
+        </Button>
+      </Row>
+    </Column>
+  )
+}
+
+/** Template 1: a comment; a reply is indented, a long one shows its start. */
+function CommentRow(props: { row: Bound<Item>; desk: Desk }) {
+  const r = props.row
+  return (
+    <Row gap={6} align="start">
+      <Icon name="corner-down-right" size={14} tone="faint" padding={[14, 0, 0, 12]} visible={r.isReply} />
+      <Card gap={6} weight={1} onLongPress={(item: Item) => void props.desk.commentMenu(item)}>
+        <Row gap={8}>
+          <Avatar name={r.face} icon={r.icon} hue={r.hue} size={22} />
+          <Text role="smallStrong" weight={1} maxLines={1} text={r.who} />
+          <Ago at={r.at} visible={r.hasAt} />
+          <Button small kind="ghost" visible={r.canReply} onPress={(item: Item) => props.desk.reply(item)}>
+            Reply
+          </Button>
+        </Row>
+        <Markdown
+          dense
+          selectable
+          text={r.text}
+          onLink={itemHandler((_item: Item, href: string) => props.desk.openLink(href))}
+        />
+        <Button
+          testTag="show-more"
+          small
+          kind="ghost"
+          visible={r.folded}
+          onPress={(item: Item) => item.comment && props.desk.toggleComment(item.comment)}
+        >
+          Show more
+        </Button>
+        <Button
+          testTag="show-less"
+          small
+          kind="ghost"
+          visible={r.canFold}
+          onPress={(item: Item) => item.comment && props.desk.toggleComment(item.comment)}
+        >
+          Show less
+        </Button>
+      </Card>
+    </Row>
+  )
+}
+
+/** A line to write to the ticket: its agent reads the comments. */
+function Composer(props: { desk: Desk; room?: number }) {
+  const d = () => props.desk
+  const agent = () => agentOf(d().ticket()?.assignee)?.name
+  return (
+    <Show when={d().ticket() && !d().deleted()}>
+      <Column gap={4} padding={[8, props.room ? margin(props.room) : EDGE]}>
+        <Show when={d().replyTo()}>
+          {(r: () => { id: string; who: string }) => (
+            <Row testTag="replying" gap={8}>
+              <Icon name="corner-down-right" size={14} tone="muted" />
+              <Text role="small" tone="muted" weight={1}>{`Replying to ${r().who}`}</Text>
+              <Button testTag="cancel-reply" small kind="ghost" onPress={() => d().cancelReply()}>
+                Cancel
+              </Button>
+            </Row>
+          )}
+        </Show>
+        <Row gap={8}>
+          <TextField
+            testTag="composer"
+            ref={(node) => d().setComposer(node)}
+            weight={1}
+            lines={2}
+            value={d().draft()}
+            onChange={(value: string) => d().setDraft(value)}
+            placeholder={d().replyTo() ? 'Write a reply' : agent() ? `Say something to ${agent()}` : 'Add a comment'}
+          />
+          <Show when={!d().sending()} fallback={<Spinner testTag="sending" />}>
+            <IconButton
+              testTag="send"
+              icon="send"
+              label={d().replyTo() ? 'Reply' : 'Comment'}
+              tone="accent"
+              enabled={online() && d().draft().trim().length > 0}
+              onPress={() => void d().send()}
+            />
+          </Show>
+        </Row>
+      </Column>
+    </Show>
+  )
+}
+
+/** Done with subtasks still open: the three ways out. */
+function DoneWarning(props: { desk: Desk; ticket: Ticket }) {
   const warning = () => {
     const m = meta()
     return m ? doneWarning(props.ticket, m.done, m.canceled, m.columns) : null
   }
   const doneLabel = () => statusLabel(columns(), meta()?.done ?? '')
-  const moveBack = async (back: string) => {
-    const next = await moveTicket(props.ticket.id, back, undefined, props.ticket.status)
-    if (next) props.onShow(next)
-  }
   const closeAll = async (open: readonly Brief[]) => {
     const ok = await iii.ui.confirm({
       title: `Close ${plural(open.length, 'subtask')}?`,
       message: `They move to ${doneLabel()}. ${props.ticket.key} stays where it is.`,
       confirm: `Close ${plural(open.length, 'subtask')}`,
     })
-    if (ok) await props.onMoveAll(open, meta()?.done ?? '')
+    if (ok) await props.desk.moveAll(open, meta()?.done ?? '')
   }
   const detachAll = async (open: readonly Brief[]) => {
     const ok = await iii.ui.confirm({
@@ -995,8 +992,9 @@ function DoneWarning(props: {
       message: `They stop being subtasks of ${props.ticket.key} and stay on the board as tickets of their own.`,
       confirm: `Detach ${plural(open.length, 'subtask')}`,
     })
-    if (ok) await props.onEach(open, (c) => kanban.update(c.id, { parent: null }))
+    if (ok) await props.desk.detachAll(open)
   }
+  const busy = () => !props.desk.editable()
   return (
     <Show when={warning()}>
       {(w: () => { open: Brief[]; back: { id: string; label: string } | null }) => (
@@ -1005,21 +1003,21 @@ function DoneWarning(props: {
             testTag="done-warning"
             variant="warn"
             headline={`${doneLabel()} with ${plural(w().open.length, 'open subtask')}`}
-            detail={`${props.ticket.key} is in ${doneLabel()} while ${w().open.length} of its ${props.ticket.progress.total} subtasks are not. Progress shows ${props.ticket.progress.done} of ${props.ticket.progress.total} because only the ${doneLabel()} column counts.`}
+            detail={`${w().open.length} of its ${props.ticket.progress.total} subtasks ${w().open.length === 1 ? 'is' : 'are'} not in ${doneLabel()} yet.`}
           />
           <Row gap={6} wrap>
             <Show when={w().back}>
               {(back: () => { id: string; label: string }) => (
-                <Button testTag="move-back" small enabled={!props.busy} onPress={() => void moveBack(back().id)}>
+                <Button testTag="move-back" small enabled={!busy()} onPress={() => void props.desk.move(back().id)}>
                   {`Move back to ${back().label}`}
                 </Button>
               )}
             </Show>
-            <Button testTag="close-subtasks" small enabled={!props.busy} onPress={() => void closeAll(w().open)}>
-              {`Close ${plural(w().open.length, 'subtask')}…`}
+            <Button testTag="close-subtasks" small enabled={!busy()} onPress={() => void closeAll(w().open)}>
+              Close the subtasks
             </Button>
-            <Button testTag="detach-subtasks" small enabled={!props.busy} onPress={() => void detachAll(w().open)}>
-              {`Detach ${plural(w().open.length, 'subtask')}…`}
+            <Button testTag="detach-subtasks" small enabled={!busy()} onPress={() => void detachAll(w().open)}>
+              Detach them
             </Button>
           </Row>
         </Column>

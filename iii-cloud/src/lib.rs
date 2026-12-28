@@ -31,6 +31,7 @@ pub mod generate;
 pub mod handoff;
 pub mod history;
 pub mod home;
+pub mod identity;
 pub mod live;
 pub mod local;
 pub mod measure;

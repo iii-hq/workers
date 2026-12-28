@@ -64,6 +64,13 @@
   the apps do, and "built-in account" for `default`. Fields, ids and logs stay, and so does the
   `move_error` of a pinned pane that went along with a switch, whose words the apps look for.
 
+### Fixed
+
+- **A Claude account's reset time holds still.** Claude names the same reset a
+  moment earlier or later in each answer. So the shown time jumped between, say,
+  17:00 and 16:59, and a limit card somebody put away came back. A reset named
+  within two seconds of a whole minute is now that minute.
+
 ## 0.5.0
 
 ### Fixed
