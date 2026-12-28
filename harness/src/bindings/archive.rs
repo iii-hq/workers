@@ -487,7 +487,7 @@ async fn bring_back(deps: &Deps, binding: &Binding) -> Option<Binding> {
         && !deps.observer_handles.contains(&binding.id)
         && let Some(handle) = super::observe_binding(deps, &resumed)
     {
-        super::gc::take_over_held_observer_id(deps, &resumed, handle.clone());
+        super::gc::spawn_take_over(deps, &resumed, handle.clone());
         tokio::spawn(watch_over(deps.clone(), resumed.clone(), handle));
     }
     deps.archive.undone.send_replace(());
@@ -498,7 +498,7 @@ async fn bring_back(deps: &Deps, binding: &Binding) -> Option<Binding> {
 /// and give up on it when its source refuses it. One whose function no worker
 /// has yet stays, as after a restart.
 async fn watch_over(deps: Deps, binding: Binding, handle: ObserverHandle) {
-    super::gc::catch_up_state_observer(&deps, &binding).await;
+    super::gc::catch_up(&deps, &binding).await;
     if handle.ready().await.is_ok() {
         return;
     }
