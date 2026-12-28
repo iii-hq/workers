@@ -26,7 +26,11 @@ export async function describeChanges(
   budget?: number,
 ): Promise<string> {
   const [info, { here }] = await Promise.all([coderInfo(host), whereIs(host, root)])
-  const globs = info.non_accessible_globs ?? []
+  const globs = info.non_accessible_globs
+  // An empty list protects nothing; without one nobody knows what it protects.
+  if (!Array.isArray(globs)) {
+    throw new Error("The ide worker doesn't say which files are protected, so nothing was sent to a model. Update the worker.")
+  }
   // Base paths can lie in one another: a match from any of them counts, and
   // one from the whole path too.
   const bases = [[], ...info.base_paths.map((base) => [base])]
