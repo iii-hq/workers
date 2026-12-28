@@ -2460,8 +2460,9 @@ struct Before {
     started_at: u64,
     ended_at: Option<u64>,
     root: String,
-    /// There is a tree from before the turn, and it can't be read now. What a tool saw
-    /// alone doesn't say what was there: a command can have been there first.
+    /// A tree of the turn can't be read now. What a tool saw alone doesn't say what was
+    /// there before: a command can have been there first. And without the one from after
+    /// it nothing says that a text was not the turn's.
     is_unread: bool,
     /// The git mode each file had, by path.
     modes: HashMap<String, u32>,
@@ -2614,7 +2615,14 @@ impl TurnLog {
                      that may have been there already, so it stays",
                 );
             }
-            let ends_it = matches!(step, RevertStep::Remove | RevertStep::Restore { .. });
+            let ends_it = match &step {
+                RevertStep::Remove | RevertStep::Restore { .. } => true,
+                // What stood there goes with it, unless a tool saw that nothing did.
+                RevertStep::MoveBack { .. } => {
+                    !file.before.as_ref().is_some_and(|before| before.missing)
+                }
+                _ => false,
+            };
             if ends_it && before.is_unread && rel_under(&before.root, &file.path).is_some() {
                 step = RevertStep::Unavailable(
                     "the snapshot from before the turn can't be read now, so the file stays as it is",
@@ -2799,11 +2807,14 @@ impl TurnLog {
         let Some(entries) = repo.entries(&tree).await else {
             return (turn, before);
         };
-        before.is_unread = false;
         let after = match &snapshot.after {
-            Some(after) => repo.entries(after).await.unwrap_or_default(),
+            Some(after) => match repo.entries(after).await {
+                Some(after) => after,
+                None => return (turn, before),
+            },
             None => Default::default(),
         };
+        before.is_unread = false;
         let rels: Vec<(usize, String)> = turn
             .files
             .iter()
@@ -2884,6 +2895,14 @@ impl TurnLog {
                         stored,
                         ..UNKNOWN
                     }
+                }
+                // The tree names it, and its text can't be read: texts are borrowed from the
+                // folder's own repository, which can have dropped one. So it was there,
+                // also when a tool saw no file, after a command.
+                _ if entries.contains_key(rel)
+                    && file.before.as_ref().is_some_and(|before| before.missing) =>
+                {
+                    UNKNOWN
                 }
                 // What somebody saw at the time says more than that it isn't in the tree.
                 _ if file.before.is_some() => continue,

@@ -285,6 +285,27 @@ async fn while_the_snapshot_cant_be_read_nothing_is_undone() {
     assert_eq!(turn.read("notes.md").as_deref(), Some("old\n"));
 }
 
+/// A snapshot borrows the texts that the folder's own repository has. One that is gone
+/// there is still named in the snapshot.
+#[tokio::test]
+async fn a_file_whose_old_text_is_gone_stays() {
+    let turn = Turn::starts(0, |root| repository(root)).await;
+    let blob = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD:notes.md"])
+        .current_dir(&turn.root)
+        .output()
+        .unwrap();
+    let blob = String::from_utf8(blob.stdout).unwrap();
+    // A command deletes it, and a tool makes it again before the watch tells.
+    std::fs::remove_file(turn.root.join("notes.md")).unwrap();
+    turn.tool("notes.md", "new\n").await;
+    let (folder, name) = blob.trim().split_at(2);
+    let object = turn.root.join(".git/objects").join(folder).join(name);
+    std::fs::remove_file(object).unwrap();
+    assert_eq!(turn.undo("notes.md").await, "unavailable");
+    assert_eq!(turn.read("notes.md").as_deref(), Some("new\n"));
+}
+
 /// Too little space on the disk for one.
 #[tokio::test]
 async fn without_a_snapshot_what_may_have_been_there_stays() {

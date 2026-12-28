@@ -731,6 +731,67 @@ async fn an_edit_through_an_old_link_is_said_not_undone() {
     }
 }
 
+/// The one folder in the store of snapshots.
+fn store_of(work: &Work) -> PathBuf {
+    let mut repos = fs::read_dir(work.log.repos_dir()).unwrap();
+    repos.next().unwrap().unwrap().path()
+}
+
+/// Only the snapshot from after the turn says that a text wasn't the turn's.
+#[tokio::test]
+async fn while_the_later_snapshot_cant_be_read_an_edit_since_stays() {
+    let work = Work::new().await;
+    work.write("run.sh", "old\n");
+    work.turn(|| set_mode(&work.at("run.sh"), 0o755), &[]).await;
+    work.write("run.sh", "mine\n");
+    let record = work.log.load("s").await.unwrap();
+    let after = record.turns[0].snapshot.as_ref().unwrap().after.clone();
+    let after = after.expect("a tree from after the turn");
+    let (folder, name) = after.split_at(2);
+    fs::remove_file(store_of(&work).join("objects").join(folder).join(name)).unwrap();
+
+    let out = work.undo(None).await;
+    assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
+    assert_eq!(fs::read_to_string(work.at("run.sh")).unwrap(), "mine\n");
+}
+
+/// Of a file that isn't text only the snapshot has what a tool moved another one over.
+#[tokio::test]
+async fn while_the_snapshot_cant_be_read_a_moved_file_stays_where_it_is() {
+    let work = Work::new().await;
+    let logo = [0u8, 159, 146, 150, 0];
+    fs::write(work.at("logo.png"), logo).unwrap();
+    fs::write(work.at("new.png"), [0u8, 1, 2]).unwrap();
+    work.begin("t").await;
+    let input = || HookInput {
+        call: Some(HookCall {
+            id: "c".into(),
+            function_id: "coder::move".into(),
+            arguments: serde_json::json!({
+                "files": [{ "from": work.at("new.png"), "to": work.at("logo.png") }]
+            }),
+        }),
+        ..turn_hook("s", "t", &work.root())
+    };
+    work.log.on_pre_call(input()).await;
+    fs::rename(work.at("new.png"), work.at("logo.png")).unwrap();
+    work.log.on_post_call(input()).await;
+    work.end("t").await;
+
+    let exclude = store_of(&work).join("info/exclude");
+    fs::remove_file(&exclude).unwrap();
+    fs::create_dir(&exclude).unwrap();
+    let out = work.undo(None).await;
+    assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
+    assert!(!work.at("new.png").exists());
+
+    fs::remove_dir(&exclude).unwrap();
+    let out = work.undo(None).await;
+    assert_eq!((out.reverted, out.failed), (1, 0), "{:?}", out.results);
+    assert_eq!(fs::read(work.at("logo.png")).unwrap(), logo);
+    assert_eq!(fs::read(work.at("new.png")).unwrap(), [0u8, 1, 2]);
+}
+
 /// The turn made the link again as it was: that says nothing of the file behind it, which
 /// it wrote too. Once an undo has brought a link back, there is nothing more to say.
 #[tokio::test]
