@@ -2333,8 +2333,13 @@ pub(crate) async fn stop_with_deadline(
 ) -> Result<Option<StopResponse>, HarnessError> {
     let session_id = req.session_id.as_str();
     // Read before locking: an iii session's stop must not wait on its turn's lock.
-    if get_record(deps, session_id).await?.is_none() {
+    let Some(record) = get_record(deps, session_id).await? else {
         return Ok(None);
+    };
+    // One for a turn that is over stops nothing, not even for a moment. A turn's
+    // id is known only once its record is there.
+    if req.turn_id.as_ref().is_some_and(|id| *id != record.turn_id) {
+        return Ok(Some(StopResponse { stopping: false }));
     }
     // Noted before the wait for the lock, which a turn that starts holds for
     // seconds: a sub-agent on its way to this session must not start meanwhile.
