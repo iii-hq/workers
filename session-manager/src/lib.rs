@@ -37,7 +37,7 @@
 //! - [`reserved`] — the metadata keys only their own functions write.
 //! - [`pagination`] — block segmentation and elision behind the lazy
 //!   transcript readers (`session::messages-tail` / `messages-range`).
-//! - [`functions`] — the 40 `session::*` typed function handlers plus
+//! - [`functions`] — the 45 `session::*` typed function handlers plus
 //!   the internal `session::store::*` protocol.
 //! - [`runtime`] — the hot-swappable storage + event runtime built from
 //!   the `adapter` config, so an adapter change reloads live (no restart).
@@ -53,6 +53,7 @@ pub mod functions;
 pub mod groups;
 pub mod manifest;
 pub mod memory;
+pub mod names;
 pub mod observed;
 pub mod pagination;
 pub mod read_marks;
