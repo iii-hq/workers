@@ -1,6 +1,9 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useContext } from 'react'
 import { Pressable } from '@/components/ui/Pressable'
-import { useOpenMessageFile } from '@/lib/file-navigation'
+import {
+  FileNavigationEnabledContext,
+  useOpenMessageFile,
+} from '@/lib/file-navigation'
 import {
   canOpenMentionSession,
   openMentionSession,
@@ -14,13 +17,14 @@ import type {
 
 /**
  * What a click on the row's named thing does, or null when nothing here can
- * open it (no chat surface, the worker's page is gone): the name then stays
+ * open it (no chat surface, the worker's page or the IDE is gone): the name then stays
  * plain text. Web addresses are links of their own, not actions.
  */
 export function useRowTargetOpener(
   target: FunctionCallRowTarget | undefined,
 ): (() => void | Promise<void>) | null {
   const openFile = useOpenMessageFile()
+  const filesOpen = useContext(FileNavigationEnabledContext)
   if (!target || 'url' in target) return null
   if ('session' in target) {
     return canOpenMentionSession()
@@ -29,7 +33,7 @@ export function useRowTargetOpener(
   }
   if ('file' in target) {
     const { file: path, line } = target
-    return openFile
+    return openFile && filesOpen && getExtPage('ide')
       ? () =>
           openFile({
             path,
