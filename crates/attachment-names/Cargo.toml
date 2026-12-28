@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "iii-attachment-names"
+version = "0.1.0"
+edition = "2024"
+description = "How the name of a file reads where a message mentions it: the one rule of the model's messages and of the agents' prompts"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+publish = false
+
+[dependencies]
+mention-contract = { path = "../mention-contract" }
+serde_json = "1"
+unicode-normalization = "0.1"
