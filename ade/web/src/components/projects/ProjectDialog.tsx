@@ -52,6 +52,7 @@ import {
   stillOnText,
   type ToolDraft,
   type ToolsPatch,
+  withoutName,
 } from '@/lib/tool-switches'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
@@ -248,8 +249,13 @@ export function ProjectDialog({
   const owed = useRef<{
     form: string
     project: ChatProject
-    stillOn: string
+    general: ToolsPatch
+    why: string | null
   } | null>(null)
+  const stillOn = () =>
+    owed.current
+      ? stillOnText(owed.current.general, owed.current.why)
+      : undefined
   const nameRef = useRef<HTMLInputElement>(null)
   const ids = useId()
 
@@ -457,10 +463,14 @@ export function ProjectDialog({
           const why = isCallTimeout(err)
             ? null
             : (parseProjectError(err)?.message ?? errText(err))
-          const stillOn = stillOnText(tools.general, why)
-          owed.current = { form, project: result.project, stillOn }
+          owed.current = {
+            form,
+            project: result.project,
+            general: tools.general,
+            why,
+          }
           setSaved(result.project)
-          setErrors({ stillOn })
+          setErrors({ stillOn: stillOn() })
           return
         }
       }
@@ -469,7 +479,7 @@ export function ProjectDialog({
       if (!stillHere()) return
       const shown = describeProjectError(err, { name, folders: added })
       setErrors({
-        stillOn: owed.current?.stillOn,
+        stillOn: stillOn(),
         [shown.field]: shown.message,
       })
       if (shown.field === 'name') nameRef.current?.focus()
@@ -733,12 +743,14 @@ export function ProjectDialog({
                   ...current,
                   [row.key]: { kind: row.kind, name: row.name, choice },
                 }))
-                owed.current = null
-                setErrors((c) => ({
-                  ...c,
-                  tools: undefined,
-                  stillOn: undefined,
-                }))
+                // Another choice for a name settles what was owed for it alone.
+                const general =
+                  owed.current &&
+                  withoutName(owed.current.general, row.kind, row.name)
+                owed.current =
+                  owed.current && general ? { ...owed.current, general } : null
+                const left = stillOn()
+                setErrors((c) => ({ ...c, tools: undefined, stillOn: left }))
               }}
               general={chatSettings.loaded ? chatSettings.tools : undefined}
               generalFailed={chatSettings.failed}
