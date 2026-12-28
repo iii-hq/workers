@@ -20,6 +20,8 @@
 
 ### Added
 
+- **↑ in an empty box brings back what you sent (rich text composer).** ↑ again goes further back in
+  this chat, ↓ forward, and past the newest the box is empty again.
 - **Put a prompt aside, and get it back in any chat (rich text composer).** ⌘S, or Ctrl+S, keeps the
   draft with its files in this browser; in an empty box it brings it back. A prompt leaves the stash
   only once its chat has saved it.
