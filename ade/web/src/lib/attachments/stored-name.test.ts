@@ -27,7 +27,7 @@ it.each([
 })
 
 it('counts every number of a name to one family', () => {
-  for (const name of [' image.png', 'image-2.png', 'image-2-3.png'])
+  for (const name of [' image.png', 'image-2.png ', 'image-2-3.png'])
     expect(nameFamily(name)).toBe('image.png')
   expect(nameFamily('image-2b.png')).toBe('image-2b.png')
 })

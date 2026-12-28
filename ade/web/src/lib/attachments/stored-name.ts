@@ -24,6 +24,7 @@ export function nameKept(
 /** `name` without any number: the same for all files whose stored names could
  *  be taken for one another's, also for one picked as `image-2.png`. */
 export function nameFamily(name: string): string {
-  const plain = name.replace(NUMBER, '')
-  return plain === name ? clean(name) : nameFamily(plain)
+  const cleaned = clean(name)
+  const plain = cleaned.replace(NUMBER, '')
+  return plain === cleaned ? plain : nameFamily(plain)
 }
