@@ -40,6 +40,8 @@
   messages with an `idempotency_key`: the next one sends what is held. A parent that
   stopped its sub-agent sends a task again that is still wanted; what a caller wants
   to run after a stop, it sends after the stop.
+- **Taking a message out of the queue rings `harness::on-message-queued`**, as editing
+  or moving one does, so that every view of a chat stops showing it.
 - **`/clear` starts a fresh session in the same chat.** The history stays on
   screen, and the agent starts with nothing from before. It works from every
   client, in iii's own loop and in the harnesses that declare `clear`. Before,
