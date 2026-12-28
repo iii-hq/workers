@@ -3906,6 +3906,167 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_talk_goes_to_the_provider_it_names_and_to_no_other() {
+    use futures::StreamExt;
+    use iii_sdk::protocol::ChannelItem;
+    use iii_sdk::{InputStream, OutputStream};
+
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    struct Talk {
+        model: Option<String>,
+        instructions: String,
+        history: Vec<Value>,
+        input: InputStream,
+        output: OutputStream,
+    }
+
+    let engine = engine_or_skip!();
+    let router_iii = register_worker(&engine.url, test_init_options());
+    register_router(router_iii.clone())
+        .await
+        .expect("router boots");
+    let provider = register_worker(&engine.url, test_init_options());
+    // Gives back what it gets, the sound and the messages.
+    provider.register_function(
+        "provider::talker::talk",
+        RegisterFunction::new_async(|talk: Talk| async move {
+            let mut said = talk.input.frames();
+            while let Some(frame) = said.next().await {
+                match frame? {
+                    ChannelItem::Binary(sound) => talk.output.write(&sound).await?,
+                    ChannelItem::Text(text) => {
+                        let message: Value = serde_json::from_str(&text).unwrap();
+                        talk.output.send(&message).await?;
+                    }
+                }
+            }
+            talk.output.close().await?;
+            Ok::<Value, Error>(json!({
+                "model": talk.model.unwrap_or("own-choice".into()),
+                "seconds": 1.5,
+                "reason": format!("{}, {}", talk.instructions, talk.history.len()),
+                "confirmed": true,
+            }))
+        }),
+    );
+    provider.register_function(
+        "provider::talker::talk_options",
+        RegisterFunction::new_async(|asked: Value| async move {
+            Ok::<Value, Error>(json!({
+                "name": "Talker", "state": "ready", "key_name": "TALKER_KEY",
+                "model": asked["model"].as_str().unwrap_or("talk-1"),
+                "models": [{ "id": "talk-1", "name": "Talk 1", "usd_per_minute": 0.05 }],
+                "voice": "ana",
+                "voices": [{ "id": "ana", "name": "Ana", "language": "pt-BR" }],
+            }))
+        }),
+    );
+    // It talks, and cannot say whether it is able to now.
+    provider.register_function(
+        "provider::broken::talk",
+        RegisterFunction::new_async(|_: Value| async move { Ok::<Value, Error>(json!({})) }),
+    );
+    provider.register_function(
+        "provider::mute::speak",
+        RegisterFunction::new_async(|_: Value| async move { Ok::<Value, Error>(json!({})) }),
+    );
+
+    let caller = register_worker(&engine.url, test_init_options());
+    let options = call(
+        &caller,
+        "router::talk::options",
+        json!({ "model": "talk-2" }),
+    )
+    .await
+    .expect("the ones that talk");
+    let providers = options["providers"].as_array().unwrap();
+    let states: Vec<_> = providers
+        .iter()
+        .map(|p| {
+            (
+                p["provider"].as_str().unwrap(),
+                p["state"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(states, [("broken", "unknown"), ("talker", "ready")]);
+    assert_eq!(providers[1]["model"], "talk-2");
+    assert_eq!(providers[1]["models"][0]["usd_per_minute"], 0.05);
+    let only = call(
+        &caller,
+        "router::talk::options",
+        json!({ "provider": "mute" }),
+    )
+    .await
+    .expect("none is an answer");
+    assert_eq!(only, json!({ "providers": [] }));
+
+    let pipe = async || {
+        let made = call(
+            &caller,
+            "engine::channels::create",
+            json!({ "buffer_size": null }),
+        );
+        made.await.expect("a pipe")
+    };
+    let (say, hear) = (pipe().await, pipe().await);
+    let mouth: OutputStream = serde_json::from_value(say["writer"].clone()).unwrap();
+    mouth.bind(&caller);
+    let read = serde_json::from_value(hear["reader"].clone()).unwrap();
+    let mut ear = InputStream::from_ref(read, &caller).unwrap().frames();
+    let payload = json!({ "provider": "talker", "instructions": "Be brief.",
+        "history": [{ "role": "user", "text": "Oi." }],
+        "input": say["reader"], "output": hear["writer"] });
+    let talk = tokio::spawn({
+        let caller = caller.clone();
+        async move { call(&caller, "router::talk", payload).await }
+    });
+    mouth.write(&[1, 2, 3]).await.unwrap();
+    mouth.send(&json!({ "type": "mute" })).await.unwrap();
+    let mut next = async || {
+        let frame = tokio::time::timeout(Duration::from_secs(5), ear.next()).await;
+        frame
+            .expect("while it goes on")
+            .expect("a frame")
+            .expect("readable")
+    };
+    assert_eq!(next().await, ChannelItem::Binary(vec![1, 2, 3]));
+    let ChannelItem::Text(text) = next().await else {
+        panic!("a message")
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        json!({ "type": "mute" })
+    );
+    assert!(!talk.is_finished());
+    mouth.close().await.unwrap();
+    assert_eq!(
+        talk.await.unwrap().expect("its end"),
+        json!({ "provider": "talker", "model": "own-choice", "seconds": 1.5,
+            "reason": "Be brief., 1", "confirmed": true })
+    );
+
+    // Not another in its place, and never one that was not named.
+    for (provider, code) in [
+        (json!("mute"), "router/no_speech_provider"),
+        (json!("talker::talk"), "router/invalid_request"),
+    ] {
+        let refused = call(
+            &caller,
+            "router::talk",
+            json!({ "provider": provider, "instructions": "",
+                "input": say["reader"], "output": hear["writer"] }),
+        )
+        .await
+        .expect_err("it does not talk");
+        assert!(refused.to_string().contains(code), "{refused}");
+    }
+
+    provider.shutdown();
+    router_iii.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_speech_goes_to_its_provider_and_its_text_comes_back_while_it_is_said() {
     use futures::StreamExt;
     use iii_sdk::{InputStream, OutputStream};
