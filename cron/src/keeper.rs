@@ -1416,7 +1416,7 @@ impl Keeper {
                 };
                 if matches!(cause, Cause::Owed) {
                     // A pause ended that wait, which State has not taken in.
-                    if entry.unowed.load(Ordering::SeqCst) {
+                    if !log.holds(&run.id) && entry.unowed.load(Ordering::SeqCst) {
                         return log.waited_in_vain();
                     }
                     return waits::owed(definition, log, &run);
