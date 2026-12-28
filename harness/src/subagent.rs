@@ -701,7 +701,7 @@ async fn seed_child(
     // session that a later call can reuse around the fan-out budget.
     let task = normalize_message(req.task.clone())?;
     let task_text = match &task {
-        AgentMessage::User(user) => ContentBlock::join_text(&user.content),
+        AgentMessage::User(user) => crate::types::attachment_names::words(&user.content),
         _ => String::new(),
     };
     let display = display.or_else(|| named_by_task(&task_text));
