@@ -1,0 +1,120 @@
+//! An isolated engine (`III_ENGINE_BIN`) on a port of its own, for the tests that need the engine's word.
+use std::net::TcpListener;
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+use iii_sdk::errors::Error;
+use iii_sdk::runtime::{IIIConnectionState, WorkerMetadata};
+use iii_sdk::{CallRequest, IIIClient, InitOptions, register_worker};
+use serde_json::{Value, json};
+
+pub struct Engine {
+    child: Child,
+    url: String,
+    _root: tempfile::TempDir,
+}
+
+impl Engine {
+    /// `None` without `III_ENGINE_BIN`: the test may skip.
+    pub async fn start() -> Option<Self> {
+        let binary = std::env::var_os("III_ENGINE_BIN")?;
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("engine.yaml");
+        std::fs::write(
+            &config,
+            format!(
+                "workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: {port}\n"
+            ),
+        )
+        .unwrap();
+        let child = Command::new(binary)
+            .args(["--no-update-check", "--config"])
+            .arg(&config)
+            .current_dir(root.path())
+            // The engine keeps a marker under $HOME.
+            .env("HOME", root.path())
+            .env("III_TELEMETRY_ENABLED", "false")
+            .env("OTEL_ENABLED", "true")
+            .env("OTEL_EXPORTER_TYPE", "memory")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let engine = Self {
+            child,
+            url: format!("ws://127.0.0.1:{port}"),
+            _root: root,
+        };
+        let probe = engine.client("probe", None).await;
+        wait_for(&probe, "engine::functions::list").await;
+        probe.shutdown_async().await;
+        Some(engine)
+    }
+
+    pub async fn client(&self, name: &str, namespace: Option<&str>) -> Arc<IIIClient> {
+        let iii = register_worker(
+            &self.url,
+            InitOptions {
+                namespace: namespace.map(str::to_owned),
+                metadata: Some(WorkerMetadata {
+                    name: name.to_owned(),
+                    ..WorkerMetadata::default()
+                }),
+                ..InitOptions::default()
+            },
+        );
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while iii.get_connection_state() != IIIConnectionState::Connected {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("connected to the engine");
+        Arc::new(iii)
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub async fn call(iii: &IIIClient, function: &str, payload: Value) -> Result<Value, Error> {
+    iii.call(CallRequest {
+        timeout_ms: Some(10_000),
+        ..CallRequest::new(function, payload)
+    })
+    .await
+}
+
+pub fn code(result: Result<Value, Error>) -> String {
+    match result {
+        Err(Error::Remote { code, .. }) => code,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+pub async fn wait_for(iii: &IIIClient, function: &str) {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while call(
+            iii,
+            "engine::functions::info",
+            json!({ "function_id": function }),
+        )
+        .await
+        .is_err()
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the function is registered");
+}

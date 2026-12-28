@@ -1,0 +1,381 @@
+//! The functions on the engine: who may call each, and the two pages iii's http worker serves.
+//!
+//! Payloads are read here and not by the SDK, whose errors quote them.
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use iii_sdk::errors::Error;
+use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction, Source};
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::api::{
+    ChangedEvent, EmptyRequest, GetTokenRequest, ListResponse, LoginRequest, PageRequest,
+    RemoveResponse, SignInStatus, StartResponse, TokenAnswer, TokenKind, TokenRequest, TokenRow,
+    TokenState, ids,
+};
+use crate::callers::{Call, Callers};
+use crate::config::{Grant, Token};
+use crate::error::{OauthError, Res, Trouble};
+use crate::pages::{CALLBACK_PATH, HttpReply, START_PATH};
+use crate::secret::Secret;
+use crate::sign_in::Standing;
+use crate::tokens::{Look, unix_now};
+use crate::worker::Worker;
+
+pub struct Ctx {
+    pub worker: Arc<Worker>,
+    pub callers: Callers,
+    /// The observers through which the http worker calls the two pages.
+    routes: OnceLock<[String; 2]>,
+}
+
+impl Ctx {
+    pub fn new(worker: Arc<Worker>, callers: Callers) -> Arc<Self> {
+        Arc::new(Self {
+            worker,
+            callers,
+            routes: OnceLock::new(),
+        })
+    }
+
+    /// A page is for a browser: only what the http worker calls through this worker's own routes counts.
+    fn only_a_browser(&self) -> Res<()> {
+        let observer = Call::now().observer;
+        match (self.routes.get(), observer) {
+            (Some(routes), Some(observer)) if routes.contains(&observer) => Ok(()),
+            _ => Err(OauthError::invalid("open this address in a browser")),
+        }
+    }
+}
+
+struct About {
+    id: &'static str,
+    /// `None`: the engine's own business, and hidden.
+    title: Option<&'static str>,
+    description: &'static str,
+}
+
+/// Registers every function. The routes come after, with [`serve_pages`].
+pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
+    register_fn::<GetTokenRequest, Option<TokenAnswer>, _, _>(
+        iii,
+        ctx,
+        About {
+            id: ids::GET_TOKEN,
+            title: Some("Get an access token"),
+            description: "A fresh access token for the calling worker, renewed when it ends within two minutes: {type: \"oauth\", access_token, expires_at}, expires_at in Unix seconds. `provider` is the token's name in oauth's settings; null when the settings have no such token. Only the workers that token's `readers` name get it (TOKEN_FORBIDDEN otherwise), never an agent. NEEDS_SIGN_IN: a person has to sign in. PROVIDER_UNREACHABLE: try again later.",
+        },
+        get_token,
+    );
+    register_fn::<EmptyRequest, ListResponse, _, _>(
+        iii,
+        ctx,
+        About {
+            id: ids::LIST,
+            title: Some("List the tokens"),
+            description: "Every token of oauth's settings: its provider, how it stands (works, not_checked, needs_sign_in, unreachable, blocked), when the provider last gave one, its end, its rights and the workers that may read it. Never a value. For a page of iii and the terminal.",
+        },
+        list,
+    );
+    register_fn::<TokenRequest, RemoveResponse, _, _>(
+        iii,
+        ctx,
+        About {
+            id: ids::REMOVE,
+            title: Some("Sign out and delete a token"),
+            description: "End a token at its provider where that is possible, and delete it. Also for one that is no longer in the settings. For a page of iii and the terminal.",
+        },
+        remove,
+    );
+    register_fn::<TokenRequest, StartResponse, _, _>(
+        iii,
+        ctx,
+        About {
+            id: ids::START,
+            title: Some("Start a sign-in"),
+            description: "Start a sign-in for a token and return the address to open in a browser. It works once, for ten minutes, and ends an earlier one for the same token. The stored token stays until the new one is complete. For a page of iii and the terminal.",
+        },
+        start,
+    );
+    register_fn::<LoginRequest, SignInStatus, _, _>(
+        iii,
+        ctx,
+        About {
+            id: ids::STATUS,
+            title: Some("See how a sign-in stands"),
+            description: "How a sign-in stands: waiting, finishing, done (with the rights that are missing), declined, cancelled, replaced, expired or failed (with the reason). For a page of iii and the terminal.",
+        },
+        status,
+    );
+    register_fn::<LoginRequest, SignInStatus, _, _>(
+        iii,
+        ctx,
+        About {
+            id: ids::CANCEL,
+            title: Some("Cancel a sign-in"),
+            description: "Cancel a sign-in that is not over yet; the stored token stays as it was. Answers how it stands. For a page of iii and the terminal.",
+        },
+        cancel,
+    );
+    register_fn::<PageRequest, HttpReply, _, _>(
+        iii,
+        ctx,
+        About {
+            id: ids::START_PAGE,
+            title: None,
+            description: "Internal: the page a sign-in's address opens. Called by the http worker only.",
+        },
+        start_page,
+    );
+    register_fn::<PageRequest, HttpReply, _, _>(
+        iii,
+        ctx,
+        About {
+            id: ids::CALLBACK_PAGE,
+            title: None,
+            description: "Internal: the page a provider sends the browser back to. Called by the http worker only.",
+        },
+        callback_page,
+    );
+    iii.register_function(
+        ids::ON_CHANGED,
+        RegisterFunction::new(|event: ChangedEvent| Ok::<_, Error>(event))
+            .description("Called after somebody signed in, a sign-in ended, or a token was removed, with the token's name; not after a renewal. Observe it, with a filter on input.token, to read that token again. Only the oauth worker calls it.")
+            .metadata(json!({ "title": "A token changed" }))
+            .private(),
+    );
+}
+
+fn register_fn<Req, Resp, F, Fut>(iii: &IIIClient, ctx: &Arc<Ctx>, about: About, handler: F)
+where
+    Req: DeserializeOwned + JsonSchema + Send + 'static,
+    Resp: Serialize + JsonSchema + Send + 'static,
+    F: Fn(Arc<Ctx>, Req) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Res<Resp>> + Send + 'static,
+{
+    let About {
+        id,
+        title,
+        description,
+    } = about;
+    let shared = ctx.clone();
+    let handler = Arc::new(handler);
+    let registration = RegisterFunction::new_async(move |payload: Value| {
+        let (ctx, handler) = (shared.clone(), handler.clone());
+        async move {
+            let request = read_request::<Req>(payload)?;
+            match handler(ctx, request).await {
+                Ok(response) => Ok::<Resp, Error>(response),
+                Err(error) => {
+                    tracing::info!(function = id, code = error.code, "a call was refused");
+                    Err(error.into())
+                }
+            }
+        }
+    })
+    .description(description)
+    .request_format(schema::<Req>())
+    .response_format(schema::<Resp>())
+    .metadata(match title {
+        Some(title) => json!({ "title": title }),
+        None => json!({ "internal": true }),
+    })
+    // An observer gets a copy of the input and the output: a token, a link or a code.
+    .observable(false);
+    iii.register_function(id, registration);
+}
+
+fn schema<T: JsonSchema>() -> Value {
+    serde_json::to_value(schemars::schema_for!(T)).expect("a schema serializes")
+}
+
+/// Never quotes the payload: only a missing field is named.
+fn read_request<T: DeserializeOwned>(payload: Value) -> Res<T> {
+    let payload = match payload {
+        Value::Null => json!({}),
+        payload @ Value::Object(_) => payload,
+        _ => return Err(OauthError::invalid("a request is an object")),
+    };
+    serde_json::from_value(payload).map_err(|error| {
+        let text = error.to_string();
+        let missing = text
+            .strip_prefix("missing field `")
+            .and_then(|rest| rest.split('`').next());
+        OauthError::invalid(match missing {
+            Some(field) => format!("missing field `{field}`"),
+            None => "the request does not match the function's schema".to_owned(),
+        })
+    })
+}
+
+/// Serves the two pages on iii's http worker, for as long as this worker is connected.
+pub fn serve_pages(iii: &IIIClient, ctx: &Arc<Ctx>) {
+    let route = |path: String, target: &str| {
+        let route =
+            Source::function("http::on-request").args(json!({ "method": "GET", "path": path }));
+        iii.observe(route, target)
+    };
+    let pages = [
+        route(format!("{START_PATH}/:link"), ids::START_PAGE),
+        route(format!("{CALLBACK_PATH}/:provider"), ids::CALLBACK_PAGE),
+    ];
+    let _ = ctx
+        .routes
+        .set([pages[0].id().to_owned(), pages[1].id().to_owned()]);
+    tokio::spawn(async move {
+        for page in pages {
+            let ready = tokio::time::timeout(Duration::from_secs(30), page.ready()).await;
+            if !matches!(ready, Ok(Ok(()))) {
+                tracing::warn!(
+                    "the http worker has not taken the sign-in pages, so nobody can sign in yet"
+                );
+                return;
+            }
+        }
+    });
+}
+
+/// Calls `oauth::on-changed`, when anything observes it.
+pub fn tell_changed(iii: &Arc<IIIClient>, token: &str) {
+    if !iii.is_observed(ids::ON_CHANGED) {
+        return;
+    }
+    let iii = iii.clone();
+    let payload = json!({ "token": token });
+    tokio::spawn(async move {
+        let request = CallRequest {
+            action: Some(CallAction::Void),
+            ..CallRequest::new(ids::ON_CHANGED, payload)
+        };
+        if let Err(error) = iii.call(request).await {
+            tracing::warn!(%error, "oauth::on-changed could not be called");
+        }
+    });
+}
+
+async fn get_token(ctx: Arc<Ctx>, request: GetTokenRequest) -> Res<Option<TokenAnswer>> {
+    let reader = ctx.callers.reader(&Call::now()).await?;
+    let access = ctx.worker.token_for(&reader, &request.provider).await?;
+    Ok(access.map(|access| TokenAnswer {
+        kind: TokenKind::Oauth,
+        access_token: access.token,
+        expires_at: access.expires_at,
+    }))
+}
+
+async fn list(ctx: Arc<Ctx>, _: EmptyRequest) -> Res<ListResponse> {
+    ctx.callers.person(&Call::now()).await?;
+    let settings = ctx.worker.live.get();
+    let mut tokens = Vec::new();
+    for token in settings.tokens() {
+        let look = ctx.worker.tokens.look(token).await;
+        tokens.push(row(token, look, unix_now()));
+    }
+    Ok(ListResponse {
+        tokens,
+        settings_problem: ctx.worker.live.problem(),
+    })
+}
+
+/// How a token stands, in the words of the list.
+pub fn row(token: &Token, look: Look, now: i64) -> TokenRow {
+    let person = token.provider.grant == Grant::AuthorizationCode;
+    let held = look.held.as_ref();
+    let cannot_be_renewed = person
+        && held.is_some_and(|held| held.refresh_token.is_none() && held.expires_at.is_some());
+    let state = match (look.trouble, held) {
+        (Some(Trouble::NeedsSignIn), _) => TokenState::NeedsSignIn,
+        (Some(Trouble::Unreachable), _) => TokenState::Unreachable,
+        (Some(_), _) => TokenState::Blocked,
+        (None, Some(held)) if cannot_be_renewed && !held.is_alive(now) => TokenState::NeedsSignIn,
+        (None, Some(_)) => TokenState::Works,
+        (None, None) => TokenState::NotChecked,
+    };
+    let reason = match look.trouble {
+        Some(trouble) if state == TokenState::Blocked => Some(trouble.reason().to_owned()),
+        None if cannot_be_renewed => Some("cannot_be_renewed".to_owned()),
+        _ => None,
+    };
+    TokenRow {
+        name: token.name.clone(),
+        provider: token.provider.name.clone(),
+        state,
+        reason,
+        worked_at: held.map(|held| held.worked_at),
+        expires_at: held.and_then(|held| held.expires_at),
+        rights: held.map(|held| held.rights.clone()),
+        missing: held.map_or_else(Vec::new, |held| held.missing(&token.scopes)),
+        readers: token.readers.clone(),
+    }
+}
+
+async fn remove(ctx: Arc<Ctx>, request: TokenRequest) -> Res<RemoveResponse> {
+    ctx.callers.person(&Call::now()).await?;
+    let ended_at_provider = ctx.worker.remove(&request.token).await?;
+    Ok(RemoveResponse {
+        removed: true,
+        ended_at_provider,
+    })
+}
+
+async fn start(ctx: Arc<Ctx>, request: TokenRequest) -> Res<StartResponse> {
+    ctx.callers.person(&Call::now()).await?;
+    let front = match &ctx.worker.live.get().public_url {
+        Some(url) => url.clone(),
+        None => ctx.callers.http_here().await?,
+    };
+    let begun = ctx.worker.start(&request.token, &front).await?;
+    Ok(StartResponse {
+        login_id: begun.id,
+        url: begun.url,
+        expires_at: begun.expires_at,
+    })
+}
+
+async fn status(ctx: Arc<Ctx>, request: LoginRequest) -> Res<SignInStatus> {
+    ctx.callers.person(&Call::now()).await?;
+    ctx.worker.standing(&request.login_id).map(told)
+}
+
+async fn cancel(ctx: Arc<Ctx>, request: LoginRequest) -> Res<SignInStatus> {
+    ctx.callers.person(&Call::now()).await?;
+    ctx.worker.cancel(&request.login_id).map(told)
+}
+
+fn told(standing: Standing) -> SignInStatus {
+    SignInStatus {
+        login_id: standing.id,
+        token: standing.token,
+        state: standing.state,
+        expires_at: standing.expires_at,
+        missing: standing.missing,
+        reason: standing.trouble.map(|trouble| trouble.reason().to_owned()),
+        message: standing.trouble.map(|trouble| trouble.text().to_owned()),
+    }
+}
+
+async fn start_page(ctx: Arc<Ctx>, request: PageRequest) -> Res<HttpReply> {
+    ctx.only_a_browser()?;
+    let link = request.path_params.get("link").map_or("", String::as_str);
+    Ok(ctx.worker.open(link))
+}
+
+async fn callback_page(ctx: Arc<Ctx>, mut request: PageRequest) -> Res<HttpReply> {
+    ctx.only_a_browser()?;
+    let provider = request.path_params.remove("provider").unwrap_or_default();
+    let cookies = request
+        .headers
+        .into_iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+        .map_or_else(|| Secret::new(""), |(_, value)| Secret::new(value));
+    Ok(ctx
+        .worker
+        .come_back(&provider, request.query_params, &cookies)
+        .await)
+}
+
+#[cfg(test)]
+mod tests;
