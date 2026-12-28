@@ -662,6 +662,7 @@ pub fn record_file(turn: &mut TurnRecord, change: FileRecord) {
         existing.last_seen = change.last_seen;
         // What is known of a file says more than how it looks when its folder is adopted.
         let adopted = change.cause == ADOPTED;
+        let nobody_looked = existing.cause == ADOPTED && !adopted;
         if !adopted {
             existing.cause = change.cause;
         }
@@ -675,6 +676,10 @@ pub fn record_file(turn: &mut TurnRecord, change: FileRecord) {
         };
         if existing.before.is_none() {
             existing.before = change.before;
+        }
+        if nobody_looked {
+            // The cause that says so is gone.
+            existing.before.get_or_insert(UNKNOWN);
         }
         if change.from.is_some() {
             existing.from = change.from;

@@ -628,6 +628,23 @@ async fn adopting_a_folder_makes_no_moved_file_new() {
     assert_eq!(turn.read("app/theirs.md").as_deref(), Some("new\n"));
 }
 
+/// Moved into the folder and replaced there without the watch seeing it. That a file
+/// function edits it later doesn't make it a file of the turn.
+#[tokio::test]
+async fn editing_an_adopted_file_makes_it_no_new_one() {
+    let turn = Turn::starts(0, |root| {
+        std::fs::create_dir_all(root.join("app")).unwrap();
+    })
+    .await;
+    std::fs::write(turn.root.join("app/theirs.md"), "theirs\n").unwrap();
+    let app = turn.path("app");
+    assert_eq!(turn.log.adopt_root("s", "t", &app).await.unwrap(), 1);
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    turn.tool("app/theirs.md", "new\n").await;
+    assert_eq!(turn.undo("app/theirs.md").await, "unavailable");
+    assert_eq!(turn.read("app/theirs.md").as_deref(), Some("new\n"));
+}
+
 /// A new project brings its own ignore file. Everything goes, and what the rules of
 /// before the turn left out stays.
 #[tokio::test]
