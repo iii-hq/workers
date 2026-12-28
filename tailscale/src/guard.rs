@@ -72,7 +72,8 @@ pub struct NodeGuard {
 }
 
 /// Reads `node_guard`: absent or `null` is no guard. Anything else that is not a guard (an
-/// unknown action, a list) allows nothing, so a mistake never opens the node.
+/// unknown action, a list) allows nothing, so a mistake never opens the node. The published
+/// schema accepts any value, or the engine would keep such a mistake from getting here.
 pub fn read_guard<'de, D>(deserializer: D) -> Result<Option<NodeGuard>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -285,6 +286,38 @@ mod tests {
                 allow: vec![NodeAction::ExitNode, NodeAction::FileReceive],
             })
         );
+    }
+
+    #[test]
+    fn a_mistake_in_the_guard_gets_past_the_published_schema_and_allows_nothing() {
+        let schema = WorkerConfig::json_schema();
+        let guard = schema["properties"]["node_guard"].as_object().unwrap();
+        // Nothing but annotations, so nothing that a value could fail.
+        let keywords: Vec<&str> = guard.keys().map(String::as_str).collect();
+        assert_eq!(keywords, ["default", "description"]);
+        // The likeliest mistakes, which a strict schema kept from the worker.
+        for mistake in [
+            json!({"allow": ["exit_node"]}),
+            json!({"allow": ["everything"]}),
+            json!([{"ports": [443]}]),
+            json!("down"),
+            json!({"ports": ["443"]}),
+            json!({"ports": [70000]}),
+        ] {
+            let config = WorkerConfig::from_json(&json!({ "node_guard": mistake })).unwrap();
+            for action in [NodeAction::Down, NodeAction::Logout, NodeAction::Reset] {
+                assert!(allow(&config, action).is_err(), "{mistake}: {action:?}");
+            }
+            assert!(allow_port(&config, 443).is_err(), "{mistake}");
+        }
+        let description = guard["description"].as_str().unwrap();
+        let actions = serde_json::to_value(schemars::schema_for!(NodeAction)).unwrap();
+        let actions = actions["oneOf"].as_array().unwrap();
+        assert_eq!(actions.len(), 16);
+        for action in actions {
+            let name = action["enum"][0].as_str().unwrap();
+            assert!(description.contains(&format!("`{name}`")), "{name}");
+        }
     }
 
     #[test]

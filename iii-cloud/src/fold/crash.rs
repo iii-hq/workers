@@ -21,6 +21,11 @@ pub const WORDS: [&str; 8] = [
 ];
 pub const ASKED: usize = 3;
 
+/// A search for the first words finds this line.
+pub fn asked_for(text: &str) -> bool {
+    word(text).is_some_and(|w| WORDS[..ASKED].contains(&w))
+}
+
 /// Bytes of a message's first line looked at.
 const LOOKED: usize = 1_000;
 

@@ -1,6 +1,7 @@
 //! `git` and `gh` with a time limit, a cap on what they print, and nobody to ask: no terminal, no
 //! password prompt, no window. For what runs on a repository's own content, where a filter, a hook
-//! or a textconv of the repository must not run (worker.md §5). A file of its folder is read the same way.
+//! or a textconv of the repository must not run (worker.md §5). A file of its folder is read the same way, and only a
+//! `.env` may be a pipe (`pipe.rs`).
 
 use std::path::Path;
 use std::process::Stdio;
@@ -10,11 +11,15 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::error::{CloudError, Res, cut};
+use crate::pipe::{self, Look};
 
 /// A plain file of at most `max` bytes, else nothing. The repository may be anybody's: a link is not
 /// followed, and a pipe or a device is neither waited for nor read.
 pub fn file(path: &Path, max: u64) -> Option<Vec<u8>> {
     use std::io::Read;
+    if pipe::is_one(path) {
+        return None;
+    }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -46,6 +51,10 @@ pub const WRITTEN: u64 = 4 << 20;
 pub fn plain(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
     use std::io::{Error, Read};
     let not_plain = || Error::other("it is not a plain file");
+    // To open a pipe takes its text from whoever it is for, and may ask the person.
+    if pipe::is_one(path) {
+        return Err(not_plain());
+    }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -75,6 +84,47 @@ pub fn text(path: &Path, max: u64) -> std::io::Result<String> {
     String::from_utf8(bytes).map_err(|_| std::io::Error::other("it is not text"))
 }
 
+/// The text of a `.env`, for its values: [`text`], and that of a pipe.
+pub fn env(path: &Path, max: u64, look: Look) -> std::io::Result<String> {
+    use std::io::Error;
+    let Some(told) = pipe::read(path, look).filter(|_| pipe::is_one(path)) else {
+        return text(path, max);
+    };
+    match told.now {
+        None => Err(Error::other(NOT_GIVEN)),
+        Some((text, more)) if more || text.len() as u64 > max => {
+            Err(Error::other("it is a pipe, and it was not given whole"))
+        }
+        Some((text, _)) => {
+            String::from_utf8(text.to_vec()).map_err(|_| Error::other("it is not text"))
+        }
+    }
+}
+
+const NOT_GIVEN: &str = "it is a pipe, and the program that fills it (1Password, for one) gave nothing in 2 seconds. Allow it there and try again";
+
+/// The texts of a `.env` that are hidden: what it holds, and what it held before when it is a pipe. `plain`: how one
+/// that isn't a pipe is read.
+pub fn held(
+    path: &Path,
+    max: u64,
+    look: Look,
+    plain: impl FnOnce(&Path, u64) -> Own,
+) -> (Own, Vec<std::sync::Arc<Vec<u8>>>) {
+    let Some(told) = pipe::read(path, look) else {
+        return (plain(path, max), vec![]);
+    };
+    let now = match told.now {
+        _ if !pipe::is_one(path) => plain(path, max),
+        None => Own::Unread,
+        Some((text, more)) => {
+            let max = usize::try_from(max).unwrap_or(usize::MAX).min(text.len());
+            Own::Bytes(text[..max].to_vec(), more || max < text.len())
+        }
+    };
+    (now, told.before)
+}
+
 /// A file of the person's own that is looked in for what must be hidden.
 pub enum Own {
     /// Nothing is there, or a folder.
@@ -92,6 +142,9 @@ pub fn own(path: &Path, max: u64) -> Own {
     let Ok(named) = std::fs::symlink_metadata(path) else {
         return Own::Absent;
     };
+    if pipe::is_one(path) {
+        return Own::Unread;
+    }
     let read = || {
         let mut options = std::fs::OpenOptions::new();
         options.read(true);
