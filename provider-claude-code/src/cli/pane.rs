@@ -17,6 +17,7 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 use serde_json::Value;
 
 use crate::cli::config::{Config, clean_env, home_dir};
+use crate::cli::put_back::backspaces;
 use crate::cli::util::now_ms;
 
 /// The size the daemon gives a background session's terminal.
@@ -126,10 +127,12 @@ impl Pane {
 
     /// The screen as text, one line per row, without trailing blanks.
     pub fn screen(&self) -> String {
-        let Ok(parser) = self.parser.lock() else {
-            return String::new();
-        };
-        screen_text(parser.screen())
+        self.with_screen(screen_text).unwrap_or_default()
+    }
+
+    /// `read` of the screen as it is drawn.
+    pub(crate) fn with_screen<T>(&self, read: impl FnOnce(&vt100::Screen) -> T) -> Option<T> {
+        Some(read(self.parser.lock().ok()?.screen()))
     }
 
     /// Whether Claude Code reads its input now: it turns bracketed paste on
@@ -200,7 +203,10 @@ impl Pane {
         if stopped() {
             // The Stop's single Escape leaves a draft in place, and the next
             // prompt would be typed after it.
-            self.write(&erase_draft(&text))?;
+            // One Backspace takes a long paste, and what the person wrote before
+            // it stays.
+            let keys = self.draft().map(|draft| draft.keys_behind(&text));
+            self.write(&vec![0x7f; keys.unwrap_or_else(|| backspaces(&text))])?;
             return Ok(false);
         }
         self.write(b"\r")?;
@@ -211,7 +217,7 @@ impl Pane {
     /// draws that over the prompt at any time, and an Enter there declines
     /// the message. The draft stays under it. False once `stopped`, with the
     /// dialog still up.
-    async fn held_message_gone(&self, stopped: impl Fn() -> bool) -> Result<bool> {
+    pub(crate) async fn held_message_gone(&self, stopped: impl Fn() -> bool) -> Result<bool> {
         while crate::cli::held::shows(&self.screen()) {
             if !self.alive() {
                 anyhow::bail!("the terminal closed");
@@ -224,24 +230,39 @@ impl Pane {
         Ok(true)
     }
 
-    /// `text` stands in the prompt, and goes before anything else is typed.
-    pub fn leave(&self, text: String) {
+    /// `text` stands in the prompt under a dialog, and goes before anything
+    /// else is typed.
+    fn leave(&self, text: String) {
         if let Ok(mut left) = self.left.lock() {
             *left = Some(text);
         }
     }
 
-    /// Erases what [`Self::leave`] says stands in the prompt, such as the
-    /// draft a stopped [`Self::paste_and_enter`] left under a held message's
-    /// dialog, now that the prompt takes keys again.
+    /// Erases the draft a stopped [`Self::paste_and_enter`] left under a held
+    /// message's dialog, now that the prompt takes keys again. With the
+    /// person's words beside it, it stays.
     pub fn erase_left(&self) -> Result<()> {
+        self.erase_with(|left| {
+            let text = left.take_if(|_| self.draft().is_some())?;
+            self.keys(&[text])
+        })?;
+        Ok(())
+    }
+
+    /// Presses Backspace as often as `keys` says, if it does. What is pasted
+    /// next comes after them. True when they were pressed.
+    pub(crate) fn erase(&self, keys: impl FnOnce() -> Option<usize>) -> Result<bool> {
+        self.erase_with(|_| keys())
+    }
+
+    fn erase_with(&self, keys: impl FnOnce(&mut Option<String>) -> Option<usize>) -> Result<bool> {
         let Ok(mut left) = self.left.lock() else {
-            return Ok(());
+            return Ok(false);
         };
-        // Written with the lock held: what is pasted next comes after it.
-        match left.take() {
-            Some(text) => self.write(&erase_draft(&text)),
-            None => Ok(()),
+        // Written with the lock held: `enter` takes it before it pastes.
+        match keys(&mut left) {
+            Some(keys) => self.write(&vec![0x7f; keys]).map(|()| true),
+            None => Ok(false),
         }
     }
 
@@ -524,14 +545,6 @@ fn shapes(c: char, before: Option<char>, after: Option<char>) -> bool {
         '\u{180b}'..='\u{180f}' => within(before, |c| matches!(c, '\u{1800}'..='\u{18af}')),
         _ => false,
     }
-}
-
-/// The Backspaces that erase a pasted draft: one per character, eight per
-/// tab (which may be drawn as spaces). Extra ones on an empty prompt do
-/// nothing, and a long paste shown as "[Pasted text …]" is shorter still.
-fn erase_draft(text: &str) -> Vec<u8> {
-    let keys: usize = text.chars().map(|c| if c == '\t' { 8 } else { 1 }).sum();
-    vec![0x7f; keys]
 }
 
 /// Claude Code draws its prompt: ready for a message.
@@ -1813,13 +1826,6 @@ pub(crate) mod tests {
             let typed = typed_text(&text);
             assert_eq!(typed_text(&typed), typed, "{text:?}");
         }
-    }
-
-    #[test]
-    fn a_stopped_draft_is_erased_key_by_key() {
-        assert_eq!(erase_draft("olá\nok"), vec![0x7f; 6]);
-        assert_eq!(erase_draft("a\tb").len(), 10);
-        assert!(erase_draft("").is_empty());
     }
 
     #[test]

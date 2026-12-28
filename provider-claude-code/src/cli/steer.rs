@@ -196,10 +196,12 @@ impl Worker {
         };
         let typed = match self.pane(id).filter(|p| p.alive()) {
             Some(p) if !free(&p.screen()) => Err("Claude Code shows a dialog".to_string()),
-            Some(p) => p
-                .paste_and_enter(&text, given_up)
-                .await
-                .map_err(|e| e.to_string()),
+            Some(p) => {
+                self.clear_prompt(id, &p, given_up).await;
+                p.paste_and_enter(&text, given_up)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
             None => Err("no terminal is attached to Claude Code".to_string()),
         };
         let error = match typed {
@@ -501,6 +503,22 @@ fn unwrapped(text: &str) -> Cow<'_, str> {
         Regex::new(r#"(?m)^</?pasted_content id="[0-9a-f]{4}">(?:\n|$)"#).unwrap()
     });
     TAG.replace_all(text, "")
+}
+
+/// Whether `said`, a prompt in the transcript, is `typed` and nothing else.
+pub(crate) fn says(said: &str, typed: &str) -> bool {
+    let typed = normalize(typed);
+    [said, &*unwrapped(said)]
+        .iter()
+        .any(|said| normalize(said) == typed)
+}
+
+/// `text`, a prompt in the transcript, as it was typed, when messages on their
+/// way are all of it.
+pub(crate) fn sent_into_the_turn(steers: &[Steer], text: &str) -> Option<String> {
+    let (taken, rest) = take_matching(&mut steers.to_vec(), text);
+    let whole = !taken.is_empty() && rest.is_empty();
+    whole.then(|| unwrapped(text).trim().to_string())
 }
 
 /// Takes the messages on their way that `text` is, or has: one, or several
