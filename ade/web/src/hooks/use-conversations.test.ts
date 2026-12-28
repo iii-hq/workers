@@ -1419,6 +1419,31 @@ describe('mergeHydratedTranscript', () => {
       }
     })
 
+    it('stays a call of another machine when its entry comes', () => {
+      const away: Message = { ...held, calledNamespace: 'laptop' }
+      const live = applyEntryUpsert([away], call(false), working)
+      for (const window of [[away], live]) {
+        const merged = mergeHydratedTranscript(
+          page([call(false)]),
+          window,
+          [],
+          working,
+        )
+        expect(merged).toHaveLength(1)
+        expect(merged[0]).toMatchObject({ calledNamespace: 'laptop' })
+        // Also once it is over.
+        const over = mergeHydratedTranscript(
+          page([call(false), result(false)]),
+          window,
+          [],
+          working,
+        )
+        expect(over).toHaveLength(1)
+        expect(over[0]).toMatchObject({ calledNamespace: 'laptop' })
+        expect(over[0]).not.toMatchObject({ pendingApproval: true })
+      }
+    })
+
     it('leaves an older call alone that had the same id', () => {
       const older = page([call(false), result(false)])
       const newer = page([{ ...call(false), entry_id: 'e9' }]).map((m) => ({
@@ -1500,14 +1525,14 @@ describe('mergeHydratedTranscript', () => {
   // placeholder `e_a:1`. Matching by segment id re-appended the live card
   // after the final answer (and left the placeholder in place).
   it('replaces an elided page entry with the whole live rows in place', () => {
-    const callItem = (elided: boolean): TranscriptItem => ({
+    const callItem = (elided: boolean, text = 'phase 1'): TranscriptItem => ({
       entry_id: 'e_a',
       ...(elided ? { elided: true } : {}),
       message: {
         role: 'assistant',
         content: [
           ...(elided ? [] : [{ type: 'thinking' as const, text: 'hmm' }]),
-          { type: 'text', text: 'phase 1' },
+          { type: 'text', text },
           {
             type: 'function_call',
             id: 'c1',
@@ -1550,6 +1575,23 @@ describe('mergeHydratedTranscript', () => {
     expect(merged.some((m) => m.role === 'function-call' && m.unloaded)).toBe(
       false,
     )
+
+    // The same when an update brought the call whole during the read: its text
+    // is the newer one, and the result is still this window's.
+    const updated = mergeHydratedTranscript(
+      fetched,
+      live,
+      [{ item: callItem(false, 'phase 1, corrected'), updated: true }],
+      opts,
+    )
+    expect(updated.map((m) => m.id)).toEqual(merged.map((m) => m.id))
+    expect(updated[1]).toMatchObject({ content: 'phase 1, corrected' })
+    expect(updated[2]).toMatchObject({
+      input: { cmd: 'ls' },
+      output: call.role === 'function-call' ? call.output : null,
+      running: false,
+      unloaded: false,
+    })
 
     // The call ended while nobody looked: the page knows, the window does not.
     const running = toMessages([callItem(false)]).map((m) =>

@@ -876,8 +876,20 @@ export function FunctionCallCard({
       : undefined
   // What follows the title lives here, not in the row's text: the toggle that
   // covers a linked row shows the whole of it on hover.
-  const [linkFailure, setLinkFailure] = useState<string | null>(null)
-  const linkError = link ? linkFailure : null
+  // A failure is about the thing that was clicked; the row may name another by
+  // the time it comes, or the same one as plain text. No click clears it there,
+  // so it gives way to what the call itself has to say.
+  const target = summary?.link && JSON.stringify(summary.link.to)
+  const [linkFailure, setLinkFailure] = useState<{
+    target: string | undefined
+    message: string
+  } | null>(null)
+  const linkError =
+    target !== undefined &&
+    linkFailure?.target === target &&
+    (link || subtitle === null)
+      ? linkFailure.message
+      : null
   // A worker's words are followed by the agent's description.
   const intent =
     message.functionId !== OBSERVE_FUNCTION_ID &&
@@ -915,7 +927,15 @@ export function FunctionCallCard({
       link={link}
       onOpenLink={openLink}
       linkFailed={linkError !== null}
-      onLinkError={setLinkFailure}
+      onLinkError={(message) =>
+        setLinkFailure((shown) =>
+          message !== null
+            ? { target, message }
+            : shown?.target === target
+              ? null
+              : shown,
+        )
+      }
       textId={link ? textId : undefined}
       unresolvedTarget={!!message.unresolvedTarget}
     />

@@ -3,6 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FileNavigationEnabledContext } from '@/lib/file-navigation'
 import { setMentionSessionOpener } from '@/lib/mentions/open-session'
 import { subscribePanelOpen } from '@/lib/panel-context'
 import type { RegisteredRenderer } from '@/lib/ui-slots'
@@ -33,18 +34,21 @@ let host: HTMLElement
 function show(
   summary: FunctionCallRowSummary,
   extra: Partial<FunctionCallMessage> = {},
+  filesOpen = true,
 ) {
-  slots.injected.length = 0
-  slots.injected.push({
-    scope: 'demo',
-    path: 'demo/page.js',
-    renderer: {
-      id: 'demo/page.js#test',
-      isMatch: () => true,
-      tryRender: () => null,
-      rowSummary: () => summary,
+  // A new list, as from the registry: the row remembers its words by it.
+  slots.injected = [
+    {
+      scope: 'demo',
+      path: 'demo/page.js',
+      renderer: {
+        id: 'demo/page.js#test',
+        isMatch: () => true,
+        tryRender: () => null,
+        rowSummary: () => summary,
+      },
     },
-  })
+  ]
   const message: FunctionCallMessage = {
     id: 'm1',
     role: 'function-call',
@@ -54,7 +58,13 @@ function show(
     output: { content: [], details: null },
     ...extra,
   }
-  act(() => root.render(<FunctionCallCard message={message} />))
+  act(() =>
+    root.render(
+      <FileNavigationEnabledContext.Provider value={filesOpen}>
+        <FunctionCallCard message={message} />
+      </FileNavigationEnabledContext.Provider>,
+    ),
+  )
 }
 const link = () => host.querySelector<HTMLElement>('.chat-tool-row__link')
 const toggle = () =>
@@ -133,7 +143,69 @@ describe('the link on a row', () => {
     stop()
   })
 
+  it('keeps a failure to the thing that was clicked', async () => {
+    slots.pages.add('ide')
+    const failing: ((cause: Error) => void)[] = []
+    slots.openFile = vi.fn(
+      () => new Promise<void>((_, reject) => failing.push(reject)),
+    )
+    const read = (file: string) =>
+      show({ title: `Read ${file}`, link: { text: file, to: { file } } })
+    const alert = () => host.querySelector('[role="alert"]')?.textContent
+    read('/a')
+    await act(async () => link()?.click())
+    await act(async () => failing[0](new Error('No /a.')))
+    expect(alert()).toBe('No /a.')
+    read('/b')
+    expect(alert()).toBeUndefined()
+    // It comes only after the row went on to another file.
+    read('/a')
+    await act(async () => link()?.click())
+    read('/b')
+    await act(async () => failing[1](new Error('No /a again.')))
+    expect(alert()).toBeUndefined()
+    // The IDE left meanwhile: the name is plain text, and the reason stays.
+    slots.pages.delete('ide')
+    read('/a')
+    expect(link()).toBeNull()
+    expect(alert()).toBe('No /a again.')
+    show(
+      { title: 'Read /a', link: { text: '/a', to: { file: '/a' } } },
+      { output: undefined, pendingApproval: true },
+    )
+    expect(alert()).toBeUndefined()
+    expect(host.textContent).toContain('Waiting for your approval')
+  })
+
+  it("opens a file named by way of the IDE's page as a file", () => {
+    slots.pages.add('ide')
+    slots.openFile = vi.fn(async () => {})
+    const opened = vi.fn()
+    const stop = subscribePanelOpen(opened)
+    const summary = {
+      title: 'Read a.ts',
+      link: {
+        text: 'a.ts',
+        to: {
+          page: 'ide',
+          context: { type: 'file', path: '/repo/a.ts', line: 4 },
+        },
+      },
+    }
+    show(summary)
+    act(() => link()?.click())
+    expect(slots.openFile).toHaveBeenCalledWith({
+      path: '/repo/a.ts',
+      range: { from: 4, to: 4 },
+    })
+    expect(opened).not.toHaveBeenCalled()
+    show(summary, { calledNamespace: 'laptop' })
+    expect(link()).toBeNull()
+    stop()
+  })
+
   it('opens a file at its line, and says why when it cannot', async () => {
+    slots.pages.add('ide')
     slots.openFile = vi.fn(async () => {
       throw new Error('The IDE is not available.')
     })
@@ -154,6 +226,7 @@ describe('the link on a row', () => {
   })
 
   it("has the agent's description in the tooltip of the toggle", () => {
+    slots.pages.add('ide')
     slots.openFile = vi.fn(async () => {})
     const summary = {
       title: 'Read a.ts',
@@ -171,7 +244,23 @@ describe('the link on a row', () => {
     )
   })
 
+  it('names a file as plain text where the chat opens none', () => {
+    slots.openFile = vi.fn(async () => {})
+    const summary = {
+      title: 'Read a.ts',
+      link: { text: 'a.ts', to: { file: '/repo/a.ts' } },
+    }
+    show(summary)
+    expect(link()).toBeNull()
+    slots.pages.add('ide')
+    show(summary, {}, false)
+    expect(link()).toBeNull()
+    show(summary)
+    expect(link()?.textContent).toBe('a.ts')
+  })
+
   it("does not open another machine's file here", () => {
+    slots.pages.add('ide')
     slots.openFile = vi.fn(async () => {})
     const to = { file: '/etc/hosts' }
     show(
