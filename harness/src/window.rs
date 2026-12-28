@@ -355,14 +355,16 @@ pub fn build(
     // every window it is in ([`files_before`]).
     let mut files = known.clone();
     for (id, message) in &mut list {
-        // A notice goes as it was first sent.
-        let Some(logged) = &entries[logged_at[id]].message else {
-            continue;
-        };
-        // Each stored file becomes an <attachment> block that names the read
-        // call; persisted entries keep the refs.
-        message.strip_file_blocks(Some(session_id), &files);
-        files.remember(logged.content());
+        match &entries[logged_at[id]].message {
+            // Each stored file becomes an <attachment> block that names the
+            // read call; persisted entries keep the refs.
+            Some(logged) => {
+                message.strip_file_blocks(Some(session_id), &files);
+                files.remember(logged.content());
+            }
+            // A notice goes as it was first sent. Its files have names too.
+            None => files.remember(message.content()),
+        }
     }
     Window {
         candidate: list,
@@ -388,7 +390,8 @@ pub fn files_before(
     candidate
         .iter()
         .take_while(|(id, _)| Some(id.as_str()) != tail)
-        .filter_map(|(id, _)| logged.get(id.as_str()))
+        // A notice is in the window as it is in the log.
+        .map(|(id, message)| logged.get(id.as_str()).copied().unwrap_or(message))
         .for_each(|message| files.remember(message.content()));
     files
 }
@@ -676,7 +679,7 @@ mod tests {
             "details": null, "is_error": false, "timestamp": 1
         }))
         .unwrap();
-        let notice = json!({ "role": "user", "timestamp": 1, "content": [{ "type": "text", "text": both }] });
+        let notice = sent(both, &[("a_6", "rules.md")]);
         let order = MessageOrder {
             after: "r1".into(),
             moved: vec!["u3".into(), "u4".into()],
@@ -686,7 +689,7 @@ mod tests {
             msg("u1", sent("one", &[("a_1", "image.png")])),
             msg("a1", reply("ok")),
             msg("u2", sent(both, &[("a_2", "image.png")])),
-            custom("n1", MODEL_NOTICE, notice_data("hook", &notice)),
+            custom("n1", MODEL_NOTICE, notice_data("hook", &json!(notice))),
             // Both arrived while a2 generated: the model has them after its result.
             msg(
                 "u3",
@@ -695,7 +698,10 @@ mod tests {
                     &[("a_3", "plan.md")],
                 ),
             ),
-            msg("u4", sent("more", &[("a_5", "Plan.md")])),
+            msg(
+                "u4",
+                sent(r#"by @attachment(id="a_6")"#, &[("a_5", "Rules.md")]),
+            ),
             msg("a2", call("c1")),
             msg("r1", result),
             custom("o1", MESSAGE_ORDER, order.to_data()),
@@ -718,8 +724,9 @@ mod tests {
             words(2),
             r#"fix image.png (a_2) as in image.png (@attachment(id="a_1"))"#
         );
-        assert_eq!(words(3), both, "a notice stays as it was sent");
+        assert_eq!(whole[3].1, notice, "a notice stays as it was sent");
         assert_eq!(words(6), r#"plan.md (a_3) plan.md (@attachment(id="a_4"))"#);
+        assert_eq!(words(7), r#"by rules.md (@attachment(id="a_6"))"#);
         assert_eq!(words(11), both, "forgotten");
 
         // The window that opens at message `tail`, after a compaction of the
