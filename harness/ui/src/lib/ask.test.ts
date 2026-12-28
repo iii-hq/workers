@@ -797,6 +797,11 @@ describe('durable asks', () => {
     await vi.waitFor(() => expect(onFound).toHaveBeenLastCalledWith(expect.objectContaining({ questionId: 'sp_t1_c1' })))
     fire('harness::on-ask', {})
     expect(call).toHaveBeenCalledTimes(2)
+    // Another card's answer is not this one's; its own puts the task back.
+    fire('harness::on-ask-settled', { session_id: 's1', question_id: 'sp_t1_c2' })
+    expect(onFound).toHaveBeenCalledTimes(2)
+    fire('harness::on-ask-settled', { session_id: 's1', question_id: 'sp_t1_c1' })
+    expect(onFound).toHaveBeenLastCalledWith('settled')
     watch.stop()
   })
 

@@ -318,7 +318,8 @@ impl Count {
         next
     }
 
-    /// The calls of a turn that ended wait no more, and start nothing.
+    /// These calls wait no more. A place they have stays theirs: one that
+    /// started counts, however often its answer is delivered.
     fn leave(
         &mut self,
         keys: &BTreeSet<String>,
@@ -329,9 +330,6 @@ impl Count {
         let mut next = Next::default();
         self.asking = self.asking.take().filter(|a| !keys.contains(&a.key()));
         self.waiting.retain(|w| !keys.contains(&w.key()));
-        for key in keys {
-            self.give_back(key);
-        }
         self.go_on(limit, now, stopping, &mut next);
         next
     }
@@ -481,13 +479,20 @@ async fn new_chat(
 
 /// Whether a spawn may start, or waits for the person at the limit. Nothing is
 /// started or asked yet: the caller stores first what becomes of the call.
+/// `held_by`: who released it, for a call that was held.
 pub async fn admit(
     deps: &Deps,
     parent: &TurnRecord,
     call_id: &str,
     arguments: &Value,
-    released_by_gate: bool,
+    held_by: Option<&str>,
 ) -> Result<Admitted, ResultData> {
+    let released_by_gate = held_by.is_some_and(approved_in_gate);
+    let by = if released_by_gate {
+        HOLDER_APPROVED
+    } else {
+        HOLDER
+    };
     let goes = |counted| {
         Ok(Admitted::Goes(Goes {
             counted,
@@ -495,6 +500,17 @@ pub async fn admit(
         }))
     };
     let refused = || Err(is_error(crate::deferred::DENIED, REFUSED.into()));
+    // Before the limit, which may be off by now: a no stays one.
+    if held_by.is_some_and(holds) {
+        match is_refused(deps, parent, call_id).await {
+            Ok(false) => {}
+            Ok(true) => return refused(),
+            Err(error) => {
+                tracing::warn!(session_id = %parent.session_id, %error, "could not read what the person said about a spawn; it waits on");
+                return Ok(Admitted::Held(Held { by, card: None }));
+            }
+        }
+    }
     let cfg = deps.cfg().await;
     let name = match limit(&cfg) {
         Some(_) => new_chat(deps, &cfg, parent, arguments, released_by_gate).await,
@@ -521,11 +537,6 @@ pub async fn admit(
         tracing::warn!(session_id = %call.session_id, %error, "could not count the sub-agents started; the person is asked");
         (Place::Asks, None)
     });
-    let by = if released_by_gate {
-        HOLDER_APPROVED
-    } else {
-        HOLDER
-    };
     match place {
         Place::Taken => goes(Some(call)),
         Place::Refused => refused(),
@@ -549,6 +560,15 @@ pub async fn admit(
             Ok(Admitted::Held(Held { by, card }))
         }
     }
+}
+
+async fn is_refused(deps: &Deps, parent: &TurnRecord, call_id: &str) -> Result<bool, HarnessError> {
+    let own = key(&parent.turn_id, call_id);
+    let root = root_of(deps, &parent.session_id).await?;
+    change(deps, &root, |count, _| {
+        count.refused.iter().any(|no| no.key() == own)
+    })
+    .await
 }
 
 /// [`spawn_from_turn`] of a call [`admit`] let go.
@@ -603,7 +623,17 @@ pub async fn ask(deps: &Deps, held: Held) {
 /// What becomes of the call could not be stored: it has no place, and holds
 /// up no other. The caller holds the session's lock.
 pub async fn forget(deps: &Deps, record: &TurnRecord, call_id: &str) {
+    give_back(deps, &call_in(record, call_id)).await;
     leave(deps, &record.session_id, &record.turn_id, [call_id]).await;
+}
+
+fn call_in(record: &TurnRecord, call_id: &str) -> Call {
+    Call {
+        session_id: record.session_id.clone(),
+        turn_id: record.turn_id.clone(),
+        call_id: call_id.into(),
+        name: String::new(),
+    }
 }
 
 async fn give_back(deps: &Deps, call: &Call) {
@@ -834,6 +864,10 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
         call.state == CallState::Pending && call.held_by.as_deref().is_some_and(holds)
     });
     let ids: Vec<&str> = waiting.map(|(id, _)| id.as_str()).collect();
+    for id in &ids {
+        // One may have its place already, and starts no more.
+        give_back(deps, &call_in(record, id)).await;
+    }
     if !ids.is_empty() {
         leave(deps, &record.session_id, &record.turn_id, ids).await;
     }
@@ -891,14 +925,25 @@ async fn withdraw(deps: &Deps, session_id: &str, question_id: String) {
 
 /// The calls held here that nothing would let go on: a harness that died
 /// between an answer and what follows from it. Each spawn is run again, and
-/// the count says what becomes of it. From `records`, at boot and with the
-/// sweep.
+/// the count says what becomes of it. One that had been let go already is not
+/// run twice: it ends as interrupted ([`crate::deferred::end_interrupted`]).
+/// From `records`, at boot and with the sweep.
 pub(crate) async fn heal(deps: &Deps, records: &[TurnRecord]) {
     for record in records {
         if record.status != TurnStatus::AwaitingFunctions {
             continue;
         }
         for (call_id, call) in &record.calls {
+            if call.state == CallState::Dispatched && call.function_id.as_deref() == Some(SPAWN_ID)
+            {
+                crate::deferred::end_interrupted(
+                    deps,
+                    &record.session_id,
+                    &record.turn_id,
+                    call_id,
+                );
+                continue;
+            }
             if call.state != CallState::Pending || !call.held_by.as_deref().is_some_and(holds) {
                 continue;
             }

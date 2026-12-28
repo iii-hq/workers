@@ -752,13 +752,20 @@ export function createAskRenderer(host: Host): FunctionCallRenderer {
   }
 }
 
+const RUNNING_NOTES = {
+  waits: 'This sub-agent has not started yet.',
+  failed: 'Could not check whether this waits for you.',
+  settled: 'The question is closed.',
+}
+
 /**
- * A spawn that runs: the card it waits on past the day's limit, else its task.
+ * A spawn that runs: the card it waits on past the day's limit until it has its
+ * answer, else its task.
  * The console asks this renderer before its own view, so both are drawn here.
  */
 function RunningSpawn({ host, call, task }: { host: Host; call: SpawnCall; task: string | null }) {
   const { callId, sessionId } = call
-  const [found, setFound] = useState<AskView | 'failed' | null>(null)
+  const [found, setFound] = useState<AskView | 'failed' | 'settled' | null>(null)
   const reread = useRef(() => {})
   useEffect(() => {
     const scope = Math.random().toString(36).slice(2, 10)
@@ -773,7 +780,7 @@ function RunningSpawn({ host, call, task }: { host: Host; call: SpawnCall; task:
       watch.stop()
     }
   }, [host, callId, sessionId])
-  if (found && found !== 'failed') {
+  if (found && typeof found === 'object') {
     return <AskCard key={`${found.sessionId}/${found.questionId}`} host={host} view={found} />
   }
   return (
@@ -781,7 +788,7 @@ function RunningSpawn({ host, call, task }: { host: Host; call: SpawnCall; task:
       {task ? <p className="harness-ui-ask-task">{task}</p> : null}
       <div className="harness-ui-ask-foot">
         <span className="harness-ui-ask-note" role="status">
-          {found === 'failed' ? 'Could not check whether this waits for you.' : 'This sub-agent has not started yet.'}
+          {RUNNING_NOTES[typeof found === 'string' ? found : 'waits']}
         </span>
         {found === 'failed' ? (
           <Button type="button" variant="secondary" size="sm" onClick={() => reread.current()}>

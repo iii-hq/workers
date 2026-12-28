@@ -2296,6 +2296,33 @@ async fn a_released_spawn_whose_hold_is_not_stored_asks_nobody() {
     assert_eq!(call["held_by"], crate::hooks::APPROVAL_GATE_ID);
 }
 
+// Prevents: a tree whose next spawns wait behind a call nobody is asked about,
+// because its hold could not be stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spawn_whose_hold_is_not_stored_leaves_the_count() {
+    let mut hooks = gate_lets_it_through();
+    hooks[day_count::SCOPE] = json!("unreadable");
+    let mut reply = hold_reply()["message"].clone();
+    reply["content"][0]["arguments"] =
+        json!({"function": crate::functions::SPAWN_ID, "payload": {"task": "fix the test"}});
+    let (result, calls, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        Some(reply),
+        hooks,
+        |function, data| stores_a_hold_of_the_count(&(function.into(), data.clone())),
+        step_one,
+    )
+    .await;
+    assert!(result.is_err(), "{result:?}");
+    assert!(!calls.iter().any(opens_a_card), "{calls:?}");
+    let failed = calls.iter().rposition(stores_a_hold_of_the_count).unwrap();
+    let left = calls[failed..]
+        .iter()
+        .any(|(_, data)| data["scope"] == day_count::SCOPE);
+    assert!(left, "{calls:?}");
+}
+
 fn stores_that_it_runs((_, data): &(String, Value)) -> bool {
     data["scope"] == "harness_turn" && data["value"]["calls"]["call_hold"]["state"] == "dispatched"
 }

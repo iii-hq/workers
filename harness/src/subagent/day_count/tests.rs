@@ -121,12 +121,7 @@ fn a_no_does_not_run_out() {
 /// The chat [`MAIN`] in a turn, on an engine with this limit.
 async fn chat(limit: u32) -> (Fake, TurnRecord) {
     let fake = Fake::with_conversation().await;
-    {
-        let mut cell = fake.deps.config.write().await;
-        let mut cfg = (**cell).clone();
-        cfg.max_children_per_day = limit;
-        *cell = Arc::new(cfg);
-    }
+    limit_to(&fake, limit).await;
     let mut turn = main_record();
     turn.status = TurnStatus::Running;
     turn.parent = None;
@@ -137,9 +132,16 @@ async fn chat(limit: u32) -> (Fake, TurnRecord) {
     (fake, turn)
 }
 
+async fn limit_to(fake: &Fake, limit: u32) {
+    let mut cell = fake.deps.config.write().await;
+    let mut cfg = (**cell).clone();
+    cfg.max_children_per_day = limit;
+    *cell = Arc::new(cfg);
+}
+
 /// A spawn as the turn loop runs it: a held one is kept on the turn.
 async fn start(fake: &Fake, turn: &mut TurnRecord, call_id: &str, args: Value) -> Option<ChildIds> {
-    let started = match admit(&fake.deps, turn, call_id, &args, false).await {
+    let started = match admit(&fake.deps, turn, call_id, &args, None).await {
         Ok(Admitted::Goes(goes)) => super::start(&fake.deps, turn, call_id, &args, goes).await,
         Ok(Admitted::Held(held)) => {
             hold(fake, turn, call_id, held.by, args).await;
@@ -247,7 +249,7 @@ async fn the_tree_counts_new_chats_at_its_top_and_then_asks_in_the_chat_that_wan
     assert!(same.reused);
     // This engine makes no session by a given id.
     let fails = json!({ "task": "Fails", "session_id": "s_unknown" });
-    let Ok(Admitted::Goes(goes)) = admit(&fake.deps, &top, "fc_3", &fails, false).await else {
+    let Ok(Admitted::Goes(goes)) = admit(&fake.deps, &top, "fc_3", &fails, None).await else {
         panic!("there is room");
     };
     let failed = super::start(&fake.deps, &top, "fc_3", &fails, goes).await;
@@ -337,7 +339,7 @@ async fn eight_at_once_at_the_last_place_are_one_start_and_one_card() {
         let (deps, turn) = (fake.deps.clone(), turn.clone());
         all.spawn(async move {
             let id = format!("fc_{n}");
-            match admit(&deps, &turn, &id, &task(), false).await {
+            match admit(&deps, &turn, &id, &task(), None).await {
                 Ok(Admitted::Goes(goes)) => {
                     super::start(&deps, &turn, &id, &task(), goes).await.is_ok()
                 }
@@ -424,6 +426,61 @@ async fn a_no_holds_for_all_that_waited_when_the_harness_dies_after_it() {
     let kept = fake.state(SCOPE, MAIN)["refused"].clone();
     assert_eq!(kept.as_array().unwrap().len(), 1, "{kept}");
     assert_eq!(kept[0]["call_id"], "fc_4");
+}
+
+// Prevents: a no that is none any more once the limit is switched off, when
+// the harness died before the calls had it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_no_holds_when_the_limit_is_switched_off_after_it() {
+    let (fake, mut top) = chat(1).await;
+    start(&fake, &mut top, "fc_1", task()).await.unwrap();
+    for id in ["fc_2", "fc_3"] {
+        assert!(start(&fake, &mut top, id, task()).await.is_none());
+    }
+    let asked = call_in(&top, "fc_2");
+    change(&fake.deps, MAIN, |count, now| {
+        count.answer(&asked, Said::No, 1, now, goes_on);
+    })
+    .await
+    .unwrap();
+    limit_to(&fake, 0).await;
+    heal(&fake.deps, std::slice::from_ref(&top)).await;
+    settled(&fake, MAIN, &["fc_2", "fc_3"]).await;
+    assert_eq!(children(&fake), 1);
+    assert_eq!(told(&fake, MAIN, "Work with the sub-agents you have"), 2);
+}
+
+// Prevents: a place that is free again because the answer it was given with is
+// delivered once more after the start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_that_comes_again_gives_no_place_back() {
+    let (fake, mut top) = chat(1).await;
+    start(&fake, &mut top, "fc_1", task()).await.unwrap();
+    assert!(start(&fake, &mut top, "fc_2", task()).await.is_none());
+    let card = open(&fake).await.remove(0);
+    choose(&fake, &card, "Start up to 1 more").await;
+    let mut top = settled(&fake, MAIN, &["fc_2"]).await;
+    assert_eq!(children(&fake), 2);
+
+    let card = cards(&fake).await.remove(0);
+    assert!(!answered(&fake.deps, &card).await.unwrap());
+    assert!(start(&fake, &mut top, "fc_3", task()).await.is_none());
+    assert_eq!(children(&fake), 2);
+}
+
+// Prevents: a turn that waits for good on a spawn that was let go when the
+// harness died, or a second sub-agent for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spawn_that_was_interrupted_ends_and_its_turn_goes_on() {
+    let (fake, mut top) = chat(1).await;
+    hold(&fake, &mut top, "fc_1", HOLDER, task()).await;
+    top.calls.get_mut("fc_1").unwrap().state = CallState::Dispatched;
+    fake.put_turn(&top).await;
+    heal(&fake.deps, std::slice::from_ref(&top)).await;
+    let turn = settled(&fake, MAIN, &["fc_1"]).await;
+    assert_ne!(turn.status, TurnStatus::AwaitingFunctions);
+    assert_eq!(told(&fake, MAIN, "interrupted: executed at most once"), 1);
+    assert_eq!(children(&fake), 0);
 }
 
 // Prevents: a tree that waits behind the card of a call that ended another
@@ -537,13 +594,16 @@ async fn a_card_that_is_cleared_is_a_no() {
 async fn a_call_the_gate_released_stays_allowed_while_it_waits_here() {
     let (fake, mut top) = chat(1).await;
     start(&fake, &mut top, "fc_1", task()).await.unwrap();
-    for (n, released) in [("fc_2", true), ("fc_3", false)] {
-        let admitted = admit(&fake.deps, &top, n, &task(), released).await;
+    for (n, by) in [
+        ("fc_2", Some(crate::hooks::APPROVAL_GATE_ID)),
+        ("fc_3", None),
+    ] {
+        let admitted = admit(&fake.deps, &top, n, &task(), by).await;
         let Ok(Admitted::Held(held)) = admitted else {
             panic!("{n} is not held");
         };
         assert!(holds(held.by));
-        assert_eq!(approved_in_gate(held.by), released);
+        assert_eq!(approved_in_gate(held.by), by.is_some());
     }
 }
 

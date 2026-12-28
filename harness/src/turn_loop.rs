@@ -3149,7 +3149,7 @@ async fn finish_step(
                 // harness needs that where approval-gate runs,
                 // `delegation::admit`).
                 let admitted =
-                    Box::pin(day_count::admit(deps, &record, &call.id, &eff_args, false)).await;
+                    Box::pin(day_count::admit(deps, &record, &call.id, &eff_args, None)).await;
                 let started = match admitted {
                     Ok(Admitted::Goes(goes)) => {
                         Box::pin(day_count::start(deps, &record, &call.id, &eff_args, goes)).await
@@ -3163,7 +3163,13 @@ async fn finish_step(
                             ..Default::default()
                         };
                         checkpoint_pending(&mut record, &call.id, call, &info);
-                        crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                        let stored =
+                            crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+                                .await;
+                        if let Err(error) = stored {
+                            Box::pin(day_count::forget(deps, &record, &call.id)).await;
+                            return Err(error);
+                        }
                         Box::pin(day_count::ask(deps, held)).await;
                         continue;
                     }
@@ -5420,7 +5426,7 @@ fn retryable_function_result_append_error(error: &HarnessError) -> bool {
             || message.contains("timed out"))
 }
 
-fn interrupted_result() -> call::ResultData {
+pub(crate) fn interrupted_result() -> call::ResultData {
     call::ResultData {
         content: vec![ContentBlock::text(
             "interrupted: executed at most once, result unknown (restart during execution)"

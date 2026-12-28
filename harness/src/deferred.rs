@@ -18,7 +18,7 @@ use crate::ids;
 use crate::subagent::day_count::{self, Admitted};
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, FunctionResultMessage, FunctionResultRoleTag};
-use crate::types::turn::{CallState, FunctionContractLedgerEntry, TurnStatus};
+use crate::types::turn::{CallCheckpoint, CallState, FunctionContractLedgerEntry, TurnStatus};
 
 fn apply_deferred_contract_updates_after_append(
     ledger: &mut BTreeMap<String, FunctionContractLedgerEntry>,
@@ -83,6 +83,75 @@ pub(crate) fn decide(
             tracing::error!(session_id, %error, "a call the person decided on could not go on");
         }
     });
+}
+
+/// End a call that was let go in a parked turn and left there: the harness died
+/// before its result was stored, or storing it failed. It is not run again.
+pub(crate) fn end_interrupted(deps: &Deps, session_id: &str, turn_id: &str, call_id: &str) {
+    let deps = deps.clone();
+    let [session_id, turn_id, call_id] = [session_id, turn_id, call_id].map(str::to_string);
+    tokio::spawn(async move {
+        let ended = settle_interrupted(&deps, &session_id, &turn_id, &call_id).await;
+        if let Err(error) = ended {
+            tracing::warn!(session_id, %error, "a spawn that was interrupted still holds up its turn");
+        }
+    });
+}
+
+async fn settle_interrupted(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    call_id: &str,
+) -> Result<(), HarnessError> {
+    // A release holds this lock until the result is stored.
+    let _guard = deps.locks.guard(session_id).await;
+    if crate::functions::delete_session_tree::guard_owner(deps, session_id)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let cfg = deps.cfg().await;
+    let turn = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    let Some(mut record) = turn.filter(|turn| {
+        let left = |call: &CallCheckpoint| call.state == CallState::Dispatched;
+        turn.turn_id == turn_id
+            && turn.status == TurnStatus::AwaitingFunctions
+            && turn.calls.get(call_id).is_some_and(left)
+    }) else {
+        return Ok(());
+    };
+    let data = crate::turn_loop::interrupted_result();
+    let entry_id = ids::function_result_entry_id(turn_id, call_id);
+    let function_id = record.calls[call_id].function_id.clone();
+    let message = AgentMessage::FunctionResult(FunctionResultMessage {
+        role: FunctionResultRoleTag::FunctionResult,
+        function_call_id: call_id.into(),
+        function_id: function_id.unwrap_or_default(),
+        content: data.content,
+        details: data.details,
+        is_error: data.is_error,
+        timestamp: AgentMessage::now_ms(),
+    });
+    let origin = json!({ "turn_id": turn_id });
+    // The result that was stored before the turn could be stays: its id is this one.
+    let session = deps.session().await;
+    session
+        .append(session_id, &message, Some(&entry_id), None, Some(&origin))
+        .await?;
+    apply_deferred_contract_updates_after_append(
+        &mut record.function_contract_ledger,
+        call_id,
+        Vec::new(),
+    );
+    if let Some(cp) = record.calls.get_mut(call_id) {
+        cp.state = CallState::Done;
+        cp.entry_id = Some(entry_id);
+        cp.held_by = None;
+    }
+    persist_and_maybe_resume(deps, &cfg, &mut record).await?;
+    Ok(())
 }
 
 /// Settle a pending call and resume the parked turn.
@@ -352,16 +421,13 @@ pub async fn resolve(
             // approved for another namespace takes the generic path, which
             // refuses it (`observe::invoke`).
             if function_id == crate::functions::SPAWN_ID && namespace == implicit {
-                // Released by the approval gate's hold: the person approved
-                // it. A hold of another hook is no approval of theirs.
-                let released_by_gate = day_count::approved_in_gate(&held_by);
                 let call_id = &req.function_call_id;
                 let admitted = Box::pin(day_count::admit(
                     deps,
                     &record,
                     call_id,
                     &arguments,
-                    released_by_gate,
+                    Some(&held_by),
                 ))
                 .await;
                 // What becomes of the call is persisted BEFORE it happens.
