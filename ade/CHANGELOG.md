@@ -20,6 +20,8 @@
 
 ### Added
 
+- **↑ in an empty box brings back what you sent (rich text composer).** ↑ again goes further back in
+  this chat, ↓ forward, and past the newest the box is empty again.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
