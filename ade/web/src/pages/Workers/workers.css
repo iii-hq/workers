@@ -90,24 +90,11 @@
   color: var(--color-alert-strong);
 }
 
-/* shadcn's Input sets `md:text-sm`; the list face is 13px at any width.
-   When the sidebar is the whole pane (a phone), the box grows to the 36px
-   touch size at 16px so iOS does not zoom into it. */
-.wk-surface .wk-search {
-  height: 2.25rem;
-  font-family: var(--font-inter);
-  font-size: 13px;
-}
-
-.wk-sidebar[data-narrow] .wk-search {
+/* When the sidebar is the whole pane (a phone), its search box grows to the
+   36px touch size at 16px so iOS does not zoom into it. */
+.wk-sidebar[data-narrow] .wk-search input {
   height: var(--spacing-control-lg);
   font-size: 16px;
-}
-
-.wk-surface .wk-search:focus-visible {
-  border-color: var(--color-rule-focus);
-  box-shadow: 0 0 0 3px
-    color-mix(in oklab, var(--color-rule-focus) 25%, transparent);
 }
 
 .wk-body {
@@ -1761,13 +1748,12 @@
 
 /* A plain field keeps 12px of inset; a search box leaves room for its
    magnifier and clear button. */
-.wk-surface [data-slot="input"]:not(.pl-9):not(.wk-search),
+.wk-surface [data-slot="input"]:not(.pl-9),
 .wk-surface .wk-select,
 .wk-surface button[aria-haspopup="listbox"] {
   padding-inline: 0.75rem;
 }
 
-.wk-surface .wk-search,
 .wk-surface [data-slot="input"].pl-9 {
   padding-inline: 2.25rem;
 }
