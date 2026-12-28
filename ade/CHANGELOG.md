@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **The browser's tab says which chat is open.** Its name stands first, then "iii ADE", so tabs and
   the list of windows can be told apart. Without a chat on screen, or before it has a
   name, it is "iii ADE" as before.
