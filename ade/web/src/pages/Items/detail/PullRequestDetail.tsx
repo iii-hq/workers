@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 import type { Problem } from '../types'
 import { ChecksList, ChecksPopover } from './ChecksList'
 import { Composer, type ComposerMode } from './Composer'
-import { Conversation, type Order, OrderButton } from './Conversation'
+import { Conversation, OrderButton } from './Conversation'
 import { Crumbs } from './Crumbs'
 import { Description } from './Description'
 import { useEarlierTalk } from './earlier-talk'
@@ -57,7 +57,6 @@ export function PullRequestDetail({
   // A tab that was open keeps its place.
   const [opened, setOpened] = useState<readonly Tab[]>(['summary'])
   const [composer, setComposer] = useState<ComposerMode | null>(null)
-  const [order, setOrder] = useState<Order>('oldest')
   const talk = useEarlierTalk(worker, answer)
   const { folded, facts, onScroll, fold } = useFoldingHeader()
   const method = useMethod()
@@ -128,7 +127,7 @@ export function PullRequestDetail({
               </TabsTrigger>
             </TabsList>
             {tab === 'timeline' ? (
-              <OrderButton order={order} onChange={setOrder} />
+              <OrderButton />
             ) : tab === 'summary' && checks?.length ? (
               <ChecksPopover checks={checks} unread={answer.unread} />
             ) : null}
@@ -172,7 +171,7 @@ export function PullRequestDetail({
             className="min-h-0 flex-1 overflow-y-auto"
           >
             <div className="pb-16">
-              <TimelineTab talk={talk} order={order} />
+              <TimelineTab talk={talk} />
             </div>
           </TabsContent>
           <TabsContent
