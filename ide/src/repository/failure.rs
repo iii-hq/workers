@@ -11,6 +11,11 @@ pub enum Reason {
     /// There is no such repository, or the login has no right to it. A
     /// service does not say which.
     NotFound,
+    /// The host does not take the login of the account, or lets it do too
+    /// little.
+    LoginRefused,
+    /// The address belongs to another repository than before.
+    OtherRepository,
     /// The server's ssh key is not known on this computer, or another one.
     UnknownHost,
     /// It leads to something else than https or ssh.
@@ -99,6 +104,8 @@ const WORDS: [(Reason, &[&str]); 5] = [
             "not found",
             "could not read Username",
             "could not read Password",
+            // With `credential.interactive=false`, as `guard` sets it.
+            "unable to get password from user",
             "Authentication failed",
             "Permission denied",
             "access denied",
@@ -152,6 +159,7 @@ mod tests {
                 "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
                 Reason::NotFound,
             ),
+            ("fatal: unable to get password from user", Reason::NotFound),
             (
                 "remote: Repository not found.\nfatal: repository 'https://github.com/a/b/' not found",
                 Reason::NotFound,

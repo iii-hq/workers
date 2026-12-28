@@ -6,12 +6,38 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use iii_sdk::errors::Error;
+use serde_json::Value;
+
 use super::clones::Clones;
 use super::event::Feed;
 use super::guard::{Through, set_person};
+use super::relay::Calls;
 use super::status::{CloneRequest, CloneStatus, StatusRequest};
 use crate::config::ShellConfig;
 pub use crate::worktree::testing::{commit, sh, write};
+
+/// No other worker is there.
+struct Nobody;
+
+#[async_trait::async_trait]
+impl Calls for Nobody {
+    async fn call(&self, function: &str, _: Value, _: Duration) -> Result<Value, Error> {
+        Err(remote("function_not_found", function))
+    }
+}
+
+pub fn nobody() -> Arc<dyn Calls> {
+    Arc::new(Nobody)
+}
+
+pub fn remote(code: &str, message: &str) -> Error {
+    Error::Remote {
+        code: code.into(),
+        message: message.into(),
+        stacktrace: None,
+    }
+}
 
 /// What every test clones. Nothing is there: git gets there another way.
 pub const URL: &str = "https://git.test/acme/web";
@@ -30,6 +56,10 @@ pub struct World {
 }
 
 pub fn world() -> World {
+    world_with(nobody())
+}
+
+pub fn world_with(calls: Arc<dyn Calls>) -> World {
     let dir = tempfile::tempdir().unwrap();
     let top = dir.path().canonicalize().unwrap();
     let [source, projects, data] = ["source", "projects", "data"].map(|name| top.join(name));
@@ -38,7 +68,7 @@ pub fn world() -> World {
     sh(&source, &["init", "-q", "-b", "main"]);
     commit(&source, "base.txt", "base");
     World {
-        clones: Clones::new(data.clone(), Feed::new(None)),
+        clones: Clones::new(data.clone(), Feed::new(None), calls),
         _dir: dir,
         top,
         source,

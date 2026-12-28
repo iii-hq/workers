@@ -3,6 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::account::Account;
 use super::failure::Failure;
 use super::progress::{Progress, Stage};
 use super::run::Found;
@@ -87,6 +88,9 @@ pub struct CloneStatus {
     /// The folder. The repository is there once `state` is `done`, not before.
     pub path: String,
     pub older_files_later: bool,
+    /// With whom, for a clone of `shell::repository::clone-with-account`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<Account>,
     pub state: State,
     /// Grows with every change, so that a late event can be told from a new
     /// one.

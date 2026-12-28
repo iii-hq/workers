@@ -13,6 +13,7 @@ use super::note;
 use super::place::{self, Made};
 use super::process::Process;
 use super::progress::{Progress, Stage, step};
+use super::relay::Relay;
 use super::run::{Job, run};
 use super::status::State;
 use crate::config::ShellConfig;
@@ -89,12 +90,13 @@ impl Clones {
             why = stopped(stop) => return Err(why),
             turn = self.0.line.clone().acquire_owned() => turn.map_err(Failure::failed)?,
         };
-        let (target, older_files_later, left) = {
+        let (target, older_files_later, account, left) = {
             let entries = self.entries();
             let entry = entries.get(id).ok_or_else(interrupted)?;
             let status = &entry.record.status;
             let target = PathBuf::from(&status.path);
-            (target, status.older_files_later, entry.record.made.clone())
+            let (later, account) = (status.older_files_later, status.account.clone());
+            (target, later, account, entry.record.made.clone())
         };
         // From the last time, when it could not be deleted.
         if let Some(left) = left {
@@ -130,7 +132,18 @@ impl Clones {
                             cfg,
                             through: through.as_ref(),
                         };
-                        self.fill(id, &job, &target, stop).await
+                        // Only now that it is its turn: a relay nobody uses
+                        // closes soon.
+                        let relay = match account {
+                            Some(account) => {
+                                self.way_in(id, address, account, stop).await.map(Some)
+                            }
+                            None => Ok(None),
+                        };
+                        match relay {
+                            Ok(relay) => self.fill(id, &job, relay, &target, stop).await,
+                            Err(why) => Err(why),
+                        }
                     }
                 }
             }
@@ -153,6 +166,7 @@ impl Clones {
         &self,
         id: &str,
         job: &Job<'_>,
+        relay: Option<Relay>,
         target: &Path,
         stop: &mut Stopped,
     ) -> Result<(), Failure> {
@@ -168,7 +182,7 @@ impl Clones {
                 }
             })
         };
-        let found = run(job, &tell, &note, stop).await?;
+        let found = run(job, relay, &tell, &note, stop).await?;
         // Noted before the rename: a restart right after it finds this.
         self.change(id, How::Noted, |entry| {
             entry.record.status.found = Some(found);

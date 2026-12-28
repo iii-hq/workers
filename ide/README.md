@@ -225,6 +225,7 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::worktree::remove` | *(console only)* Remove one worktree `create` made, with its branch, if nothing gets lost: `{ path, dry_run? }` → `{ path, branch? }`. See [Removing worktrees](#removing-worktrees). |
 | `shell::worktree::sweep` | *(console only)* The same for every such worktree of a repository that nobody used for a while: `{ path, in_use, unused_days, dry_run? }` → `{ removed: [{ path, branch? }], kept: [{ path, why }] }`. See [Removing worktrees](#removing-worktrees). |
 | `shell::repository::clone` | *(internal)* Clone a repository in the background: `{ url, path, key?, older_files_later? }` → `{ clone, created }` at once. See [Cloning](#cloning-a-repository-shellrepository). |
+| `shell::repository::clone-with-account` | *(internal)* The same with the login of the `github` worker, which git does not get to know: also `{ account: "github", repository_id? }`. See [Cloning with an account](#cloning-with-an-account). |
 | `shell::repository::status` | *(internal)* How clones stand: `{ id? }` → `{ clones }`, the newest first. |
 | `shell::repository::stop` | *(internal)* End a clone and delete what it fetched: `{ id }` → its status. |
 | `shell::repository::retry` | *(internal)* Start a clone again that failed, was stopped or interrupted: `{ id }` → its status. |
@@ -467,11 +468,11 @@ With `dry_run: true` both give the same answer and remove nothing.
 | `key` | Any text. A second call with it gives the same clone, whatever became of it (`created: false`). |
 | `older_files_later` | Default `false`. `true` fetches older versions of files when they are needed, which takes the network later. |
 
-A clone's status is `{ id, url, login_removed, path, older_files_later, state, revision, stage?, percent?, received_bytes?, bytes_per_second?, heard_at, started_at, ended_at?, failure?, found? }`:
+A clone's status is `{ id, url, login_removed, path, older_files_later, state, revision, stage?, percent?, received_bytes?, bytes_per_second?, heard_at, started_at, ended_at?, failure?, found?, account? }`:
 
 - `state`: `waiting` (three run at once, the others wait in line), `running`, `done`, `failed`, `stopped`, or `interrupted` when the worker ended in the middle.
 - `stage`, while it runs: `connecting`, `counting`, `receiving`, `resolving`, `checkout`, `finishing`, with `percent` of that stage. `heard_at` is when git last said something; after a while without a word a speed is none any more. Times are in milliseconds since 1970.
-- `failure`: `{ reason, message }`. `message` is for a person. `reason` is `no_network`, `not_found` (or this computer's login cannot see it), `unknown_host`, `address_refused`, `no_room`, `too_large`, `too_slow`, `target_taken`, `stopped`, `interrupted` or `failed`.
+- `failure`: `{ reason, message }`. `message` is for a person. `reason` is `no_network`, `not_found` (or the login cannot see it), `login_refused` and `other_repository` (both only with an account), `unknown_host`, `address_refused`, `no_room`, `too_large`, `too_slow`, `target_taken`, `stopped`, `interrupted` or `failed`.
 - `found`, once it is `done`: `{ branch?, empty, files, submodules, submodule_count, placeholders?, renamed_to? }`. `submodules` names the folders of repositories inside it (up to 100), `placeholders` counts the files Git LFS would have to download, and `renamed_to` is the address the server led to on the same host when the repository has a new name.
 
 **The repository is a stranger's.** Nothing of it runs: hooks, templates and filters are off for the clone, also those the person set up for all repositories. Submodules are not fetched, as the repository chooses their addresses, and Git LFS files stay placeholders. Git only follows `https` and `ssh`, after the person's own `insteadOf` rules too, and a redirect only to another name on the same host: any other host the server names is in the `message`, for the person to clone from there. In names the repository or its server chose, control characters and those nobody sees are replaced in the answer. A repository that claims more files than `repositories.max_files` is refused before one of them is written. It never asks for a password or about an unknown ssh key, but fails. Git 2.31 or newer is needed, as an older one ignores these settings. It uses the login git has on this computer; one in `url` is taken out, not used and not stored (`login_removed`).
@@ -479,6 +480,38 @@ A clone's status is `{ id, url, login_removed, path, older_files_later, state, r
 **The folder.** Git fills a folder `.iii-cloning-…` beside `path`, a new one for each attempt, and that gets its name at the very end, when `path` still is free. After a failure, a stop or a crash that folder is deleted, recognised by its number on the disk, not by its name. A git that outlived a killed worker is ended first, recognised by when it started. What this worker knows of its clones is in `data/shell/clones`; one that ended is forgotten after 30 days.
 
 **Limits.** Before it starts and once a second while it runs, `worktrees.keep_free_mb` has to stay free. `repositories.max_size_mb`, `stall_secs` and `max_secs` end one that is too large or too slow. A counter or a size that moves counts as progress. That includes the server's own counters while it packs, which can take long; for a server that makes them up, `max_secs` is the limit.
+
+### Cloning with an account
+
+`shell::repository::clone-with-account` clones a private repository of github.com with the login the [`github`](../github) worker has. It takes what `clone` takes, and:
+
+| Field | Meaning |
+|-------|---------|
+| `account` | `"github"`, the only one so far. |
+| `repository_id` | Optional: the number the repository has at GitHub, from the `account` of an earlier clone. When another repository has the name by now, nothing is cloned (`other_repository`). |
+
+`older_files_later` is refused: git would have to ask again later, without the login.
+
+**Git never has the login, and neither does this worker.** The github worker opens a relay for this one clone: a port on 127.0.0.1 through which git can fetch this one repository, and which adds the login on its way to GitHub. What opens the relay is a secret that this worker makes anew each time. It goes to git in its environment, not on the command line, and to the github worker only as a SHA-256, so that no trace of the call can open anything. Before git starts, the relay has to prove that it is the one that was opened for this secret, and git has to say that it would really go there, whatever the person's own `insteadOf` rules are. A proxy in the person's settings or environment gets nothing of it, and no credential helper is asked.
+
+The relay closes as soon as git has fetched, and in every other way a clone can end: a failure, a stop, the end of this worker. Only then are the files written, by a git that knows nothing of a relay. The repository keeps its real address. Nothing about the relay is written to disk; `retry` opens a new one, also after a restart.
+
+The status says with whom it was cloned, `account: { worker, login?, repository_id?, full_name?, address? }`:
+
+- `login` is the name of the account, and `repository_id` the number that stays when the repository gets another name. A new name is in `found.renamed_to`. Another try only takes the repository with the same number.
+- `full_name` (`owner/name`) and `address` (`https://github.com/owner/name`) are what GitHub gave with that number, while the status's `url` stays what was asked for. A program that fetches this repository later should go by these and not by the folder's `.git/config`, which anything that works in the folder can change. They are kept for as long as the clone is: until `forget`, or until the first start of this worker 30 days after the clone ended.
+
+When the github worker has no token of its own (its `token` is empty, and gh uses the login of the computer), nothing is cloned (`login_refused`): with this account always means this account. `clone` uses the login git has on this computer.
+
+**Who may call it.** The person, on a screen of iii: the ADE's page or one of the iii apps, by the name the engine knows the connection under and by what it hosts, as `iii-cloud` does: at least one function, and only handlers such a screen has. A call of an agent's, one through an observer and one of any other worker is refused (`S210`), and so is `retry` of such a clone. The rules of `iii-permissions.yaml` deny all of `shell::repository::*` to agents too.
+
+**What it does not do.**
+
+- Both workers have to run on the same computer. If they do not, the relay cannot prove itself and the clone fails before git starts.
+- The github worker opens relays for the worker called `ide` in its own namespace alone. In plain iii any program that reaches the engine can take that name while this worker is away. One that takes the name of a screen and copies its handlers as well passes for a screen.
+- The proof shows that the relay knows the secret's SHA-256, not the secret.
+- Other programs of the same user can read git's environment while it fetches, and with the secret in it fetch the same repository until the relay closes. They can read the cloned folder as well.
+- Later fetches and pushes in the cloned folder use the login git has on this computer. Submodules and Git LFS files are not fetched, as with `clone`.
 
 ## Two surfaces, one contract
 

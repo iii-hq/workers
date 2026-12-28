@@ -10,14 +10,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use iii_sdk::InvocationCtx;
 use tokio::sync::{Semaphore, watch};
 
+use super::account::Account;
 use super::address::Address;
+use super::asker::only_the_person;
 use super::event::Feed;
 use super::follow::Stop;
 use super::guard::Through;
 use super::note::{self, Record};
 use super::place;
+use super::relay::Calls;
 use super::status::{
     CloneRequest, CloneResponse, CloneStatus, ForgetResponse, State, StatusRequest, StatusResponse,
 };
@@ -57,6 +61,7 @@ pub(super) struct Inner {
     entries: Mutex<HashMap<String, Entry>>,
     pub(super) line: Arc<Semaphore>,
     pub(super) feed: Feed,
+    pub(super) calls: Arc<dyn Calls>,
 }
 
 #[derive(Clone)]
@@ -64,13 +69,14 @@ pub struct Clones(pub(super) Arc<Inner>);
 
 impl Clones {
     /// `own` is this worker's data folder.
-    pub fn new(own: PathBuf, feed: Feed) -> Self {
+    pub fn new(own: PathBuf, feed: Feed, calls: Arc<dyn Calls>) -> Self {
         Self(Arc::new(Inner {
             dir: own.join("clones"),
             own,
             entries: Mutex::new(HashMap::new()),
             line: Arc::new(Semaphore::new(AT_ONCE)),
             feed,
+            calls,
         }))
     }
 
@@ -96,6 +102,16 @@ impl Clones {
         cfg: Arc<ShellConfig>,
         through: Option<Through>,
     ) -> Result<CloneResponse, FsError> {
+        self.start_as(req, cfg, through, None).await
+    }
+
+    pub(super) async fn start_as(
+        &self,
+        req: CloneRequest,
+        cfg: Arc<ShellConfig>,
+        through: Option<Through>,
+        account: Option<Account>,
+    ) -> Result<CloneResponse, FsError> {
         let address = Address::parse(&req.url)?;
         // First of all: the folder is taken by the very clone a second call
         // asks for.
@@ -115,6 +131,7 @@ impl Clones {
             login_removed: address.login_removed,
             path: target.to_string_lossy().into_owned(),
             older_files_later: req.older_files_later,
+            account,
             state: State::Waiting,
             revision: 1,
             stage: None,
@@ -206,7 +223,16 @@ impl Clones {
     }
 
     /// `shell::repository::retry`: the same clone once more, from the start.
-    pub async fn retry(&self, id: &str, cfg: Arc<ShellConfig>) -> Result<CloneStatus, FsError> {
+    /// One with an account is for whoever may start such a one.
+    pub async fn retry(
+        &self,
+        id: &str,
+        cfg: Arc<ShellConfig>,
+        call: Option<&InvocationCtx>,
+    ) -> Result<CloneStatus, FsError> {
+        if self.one(id)?.account.is_some() {
+            only_the_person(&*self.0.calls, call).await?;
+        }
         self.retry_through(id, cfg, None).await
     }
 

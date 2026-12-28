@@ -221,6 +221,14 @@ impl Address {
         lower(&self.host) == lower(&other.host) && self.port == other.port
     }
 
+    /// `owner/name`, for a repository of `host`, whichever way it is reached.
+    pub fn owner_and_name(&self, host: &str) -> Option<String> {
+        let path = repository_path(&self.path);
+        let plain = path.split('/').count() == 2 && !path.contains('%');
+        let there = lower(&self.host) == host && self.port.is_none();
+        (there && plain).then(|| path.to_string())
+    }
+
     /// The same repository, whichever way it is reached.
     pub fn same_as(&self, other: &Self) -> bool {
         let id = |address: &Self| (lower(&address.host), lower(repository_path(&address.path)));
@@ -423,6 +431,31 @@ mod tests {
             assert!(!err.message.contains("hunter2"), "{}", err.message);
         }
         assert!(Address::parse("work:web.git").is_ok() && Address::parse("work:team/web").is_ok());
+    }
+
+    #[test]
+    fn a_repository_of_github_has_an_owner_and_a_name() {
+        let of = |text: &str| Address::parse(text).unwrap().owner_and_name("github.com");
+        for text in [
+            "acme/web",
+            "https://GitHub.com/acme/web.git",
+            "https://www.github.com/acme/web/pull/7",
+            "git@github.com:acme/web.git",
+            "ssh://git@github.com/acme/web",
+        ] {
+            assert_eq!(of(text).as_deref(), Some("acme/web"), "{text}");
+        }
+        for text in [
+            "https://github.com:8443/acme/web",
+            "https://github.com.evil.example/acme/web",
+            "https://gist.github.com/acme/web",
+            "https://gitlab.com/acme/web",
+            "https://github.com/acme/web%2e",
+            "git@github.com:web",
+            "git@github.com:a/b/c",
+        ] {
+            assert_eq!(of(text), None, "{text}");
+        }
     }
 
     #[test]

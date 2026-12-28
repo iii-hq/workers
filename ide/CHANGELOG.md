@@ -14,6 +14,16 @@
   Three run at once. New settings `repositories.max_size_mb`, `max_files`,
   `stall_secs` and `max_secs`, new code `S226`. The list of clones follows T3
   Code's (MIT).
+- **A private repository is cloned with the github worker's account:
+  `shell::repository::clone-with-account`.** Git fetches through a relay the
+  github worker opens on this computer for this one repository and this one
+  clone, so neither git, this worker, a page, a log nor an agent has the login.
+  The relay closes before a file is written. The clone's status names the
+  account and the repository's number at GitHub (`account`), and with
+  `repository_id` another repository that took over the name is refused. When
+  the github worker has no login of its own, nothing is cloned. New reasons
+  `login_refused` and `other_repository`. It answers the person's screens
+  alone, and so does `retry` of such a clone.
 - **What a worktree costs is known before.** `shell::worktree::create` works
   out what the new checkout will take and refuses with the new code `S225`
   when less than `worktrees.keep_free_mb` (default 10240, `0` turns it off)

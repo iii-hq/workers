@@ -59,7 +59,7 @@ async fn three_run_and_a_stop_leaves_nothing() {
     assert_eq!(retried.unwrap().failure, None);
     let ended = w.ended(id).await;
     assert_eq!((ended.state, &ended.failure), (State::Done, &None));
-    let twice = w.clones.retry(id, Arc::new(cfg())).await.unwrap_err();
+    let twice = w.clones.retry(id, Arc::new(cfg()), None).await.unwrap_err();
     assert_eq!(twice.code, "S210");
     assert!(w.clones.forget(id).await.unwrap().forgotten);
     assert!(!w.clones.forget(id).await.unwrap().forgotten);
@@ -187,7 +187,7 @@ async fn a_restart_clears_what_was_left_and_offers_another_try() {
     fs::rename(&theirs_made.place, w.top.join("elsewhere")).unwrap();
     write(&theirs_made.place.join("theirs.txt"), "theirs");
 
-    let next = Clones::new(w.data.clone(), Feed::new(None));
+    let next = Clones::new(w.data.clone(), Feed::new(None), nobody());
     let (left, busy) = next.read_back();
     assert!(!busy);
     // Known at once, before anything is deleted.
@@ -219,7 +219,7 @@ async fn a_worker_leaves_the_clones_of_another_alone() {
     let w = world();
     let id = silent_one(&w, "web", cfg()).await;
     w.until(&id, |s| s.state == State::Running).await;
-    let next = Clones::new(w.data.clone(), Feed::new(None));
+    let next = Clones::new(w.data.clone(), Feed::new(None), nobody());
     let (left, busy) = next.read_back();
     assert!(left.is_empty() && busy);
     assert_eq!(w.in_projects().len(), 1);

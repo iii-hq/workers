@@ -18,8 +18,8 @@ use crate::worktree::git::{At, QUICK, command};
 /// Whoever knows `header` may use it, so nothing prints it, and git does not
 /// write it down: the repository keeps the real address.
 ///
-/// Nothing that can be called takes one: a clone with an account is to be a
-/// function of its own, as permissions go by name.
+/// No call can name one: a clone with an account is a function of its own, as
+/// permissions go by name, and opens the relay itself.
 pub struct Through {
     pub(super) address: String,
     pub(super) header: String,
@@ -28,8 +28,6 @@ pub struct Through {
 
 impl Through {
     /// `http` to one port of this very computer, and nothing else.
-    // Nobody opens a relay yet: only the tests go this way.
-    #[allow(dead_code)]
     pub fn relay(address: &str, header: &str) -> Option<Self> {
         let url = Url::parse(address).ok()?;
         let here = matches!(url.host(), Some(Host::Ipv4(ip)) if ip.octets() == [127, 0, 0, 1]);
@@ -142,6 +140,9 @@ impl Guard {
             environment.push(("SSH_AUTH_SOCK", agent));
         }
         if let Some(through) = through {
+            // Nor does the way there lead over a proxy of the environment.
+            environment.push(("no_proxy", "127.0.0.1".into()));
+            environment.push(("NO_PROXY", "127.0.0.1".into()));
             let there = &through.address;
             for (key, value) in [
                 // The whole address, so no shorter rule of the person's counts.

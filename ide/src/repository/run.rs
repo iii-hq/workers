@@ -3,13 +3,15 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::account::in_its_words;
 use super::address::Address;
 use super::failure::{Failure, Reason};
 use super::follow::{Follow, Note, Stopped, Tell};
-use super::guard::{Guard, Through, is_here};
+use super::guard::{Goal, Guard, Through, is_here};
 use super::lines::ADDRESS;
 use super::place::Made;
 use super::progress::{Stage, step};
+use super::relay::Relay;
 use super::text::shown;
 use crate::config::ShellConfig;
 use crate::worktree::git::At;
@@ -59,6 +61,7 @@ pub struct Job<'a> {
 
 pub async fn run(
     job: &Job<'_>,
+    relay: Option<Relay>,
     tell: &Tell<'_>,
     note: &Note<'_>,
     stop: &mut Stopped,
@@ -68,24 +71,18 @@ pub async fn run(
         cfg: job.cfg,
     };
     let mut follow = Follow::new(&job.made.place, job.cfg, stop, note);
-    let guard = Guard::new(at, job.address, job.through).await?;
-    let address = job.address.to_string();
-    let mut args = vec![
-        "clone",
-        "--progress",
-        "--no-checkout",
-        "--no-recurse-submodules",
-        "--template=",
-        "--origin",
-        "origin",
-    ];
-    if job.older_files_later {
-        args.push("--filter=blob:none");
-    }
-    args.extend(["--", &address, "."]);
-    let goal = guard.goal(at, job.address).await;
-    let clone = guard.command(at, &args)?;
-    let led_to = follow.counters(clone, tell, goal.as_ref()).await?;
+    let through = relay.as_ref().map(|relay| &relay.through);
+    let fetched = fetch(job, through.or(job.through), at, &mut follow, tell).await;
+    let mut renamed_to = None;
+    // However it ended, and before anything else runs here.
+    let (led_to, goal) = match relay {
+        Some(relay) => {
+            relay.open.close().await;
+            renamed_to = relay.renamed_to;
+            fetched.map_err(|failure| in_its_words(failure, &relay.login))?
+        }
+        None => fetched?,
+    };
 
     // Anew: the person can have settings for repositories in some folders,
     // which count from now on. And files are written without anything of a
@@ -101,10 +98,10 @@ pub async fn run(
     let head = follow.answer(guard.command(at, &head)?).await?;
     // A mirror's new name says nothing about the address that was asked for.
     let typed = goal.is_some_and(|goal| !goal.rewritten);
-    let renamed_to = led_to
+    let led_to = led_to
         .filter(|new| typed && !new.same_as(job.address))
-        .map(|new| new.to_string())
-        .filter(|new| new.len() <= ADDRESS);
+        .map(|new| new.to_string());
+    let renamed_to = renamed_to.or(led_to).filter(|new| new.len() <= ADDRESS);
     let mut found = Found {
         branch: branch.map(|name| shown(name.trim(), SHOWN)),
         empty: head.is_none(),
@@ -129,6 +126,36 @@ pub async fn run(
     found.placeholders = names(&mut follow, guard.command(at, &large)?).await?;
     follow.whole().await?;
     Ok(found)
+}
+
+/// The first step: everything but the files. Where git was led to, and where
+/// it was to go.
+async fn fetch(
+    job: &Job<'_>,
+    through: Option<&Through>,
+    at: At<'_>,
+    follow: &mut Follow<'_>,
+    tell: &Tell<'_>,
+) -> Result<(Option<Address>, Option<Goal>), Failure> {
+    let guard = Guard::new(at, job.address, through).await?;
+    let address = job.address.to_string();
+    let mut args = vec![
+        "clone",
+        "--progress",
+        "--no-checkout",
+        "--no-recurse-submodules",
+        "--template=",
+        "--origin",
+        "origin",
+    ];
+    if job.older_files_later {
+        args.push("--filter=blob:none");
+    }
+    args.extend(["--", &address, "."]);
+    let goal = guard.goal(at, job.address).await;
+    let clone = guard.command(at, &args)?;
+    let led_to = follow.counters(clone, tell, goal.as_ref()).await?;
+    Ok((led_to, goal))
 }
 
 /// Before any file is written: a few folders that hold each other many times

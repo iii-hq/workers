@@ -5,7 +5,9 @@
 //! but to the address it was given, over https or ssh, and never asks. It all
 //! happens in a folder of its own beside the goal, which gets its name last.
 
+mod account;
 mod address;
+mod asker;
 mod clones;
 mod event;
 mod failure;
@@ -16,6 +18,7 @@ mod note;
 mod place;
 mod process;
 mod progress;
+mod relay;
 mod restart;
 mod run;
 mod status;
@@ -24,10 +27,14 @@ mod testing;
 mod text;
 mod work;
 
+use std::sync::Arc;
+
 use iii_sdk::errors::Error;
-use iii_sdk::{IIIClient, RegisterFunction};
+use iii_sdk::{IIIClient, RegisterFunction, current_invocation};
 use serde_json::json;
 
+#[allow(unused_imports)]
+pub use account::{Account, AccountCloneRequest, AccountWorker};
 #[allow(unused_imports)]
 pub use clones::Clones;
 #[allow(unused_imports)]
@@ -48,6 +55,7 @@ use crate::configuration::AppState;
 use crate::telemetry::record_call;
 
 pub const CLONE_FN_ID: &str = "shell::repository::clone";
+pub const CLONE_WITH_ACCOUNT_FN_ID: &str = "shell::repository::clone-with-account";
 pub const STATUS_FN_ID: &str = "shell::repository::status";
 pub const STOP_FN_ID: &str = "shell::repository::stop";
 pub const RETRY_FN_ID: &str = "shell::repository::retry";
@@ -57,7 +65,8 @@ pub const FORGET_FN_ID: &str = "shell::repository::forget";
 /// before. The clones are to be closed when the worker ends.
 pub fn register(iii: &IIIClient, state: &AppState) -> Clones {
     let own = iii_worker_paths::resolve_path("data/shell");
-    let clones = Clones::new(own, event::Feed::new(Some(iii.clone())));
+    let feed = event::Feed::new(Some(iii.clone()));
+    let clones = Clones::new(own, feed, Arc::new(iii.clone()));
     event::register(iii, &clones);
     let (left, busy) = clones.read_back();
     tokio::spawn(clones.clone().clear(left, busy));
@@ -82,6 +91,28 @@ pub fn register(iii: &IIIClient, state: &AppState) -> Clones {
              files are not fetched, and a login in `url` is not used. S210: not such an address. \
              S213: the folder is not empty. S226: it is this repository already. S225: too \
              little disk space.",
+        )
+        .metadata(internal.clone()),
+    );
+    let (own, st) = (clones.clone(), state.clone());
+    iii.register_function(
+        CLONE_WITH_ACCOUNT_FN_ID,
+        RegisterFunction::new_async(move |req: AccountCloneRequest| {
+            let (clones, st) = (own.clone(), st.clone());
+            record_call(CLONE_WITH_ACCOUNT_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                clones
+                    .start_with_account(req, cfg, current_invocation().as_ref())
+                    .await
+                    .map_err(Error::from)
+            })
+        })
+        .description(
+            "Internal: like shell::repository::clone, for a repository of github.com, with the \
+             login the worker `account` has (`github`), which git does not get to know. It answers \
+             the screens of iii alone (S210 for any other caller). `repository_id`, the number the repository had before, \
+             refuses another one that has its name now. The clone's status names the account and \
+             the number. A worker without a login of its own clones nothing (`login_refused`).",
         )
         .metadata(internal.clone()),
     );
@@ -123,12 +154,16 @@ pub fn register(iii: &IIIClient, state: &AppState) -> Clones {
             let (clones, st) = (own.clone(), st.clone());
             record_call(RETRY_FN_ID, async move {
                 let cfg = { st.runtime.read().await.config.clone() };
-                clones.retry(&req.id, cfg).await.map_err(Error::from)
+                clones
+                    .retry(&req.id, cfg, current_invocation().as_ref())
+                    .await
+                    .map_err(Error::from)
             })
         })
         .description(
             "Internal: start a clone again, from the beginning, that failed, was stopped or was \
-             interrupted by the worker's end. Returns its status.",
+             interrupted by the worker's end. One with an account answers the screens of iii \
+             alone. Returns its status.",
         )
         .metadata(internal.clone()),
     );
