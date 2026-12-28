@@ -44,6 +44,8 @@ Three surfaces, one worker:
    With the clean-up on, the text and the hints leave for that model; the
    sound never does. `cleanup: false` in `voice::dictation::stop` skips it for
    one dictation, and the switch under your choice on **Setup** turns it off.
+   An app that has a dictated text already gets the same from
+   [`voice::cleanup`](#a-text-you-already-have).
 3. **Read aloud.** The voice page reads any text; with `tts.chat_controls`
    on, every chat also gets `Read aloud`, `Read selection` and `Voice chat`
    controls above the composer (off by default).
@@ -137,6 +139,81 @@ options changed because a provider came, went, or got its key, or because a mode
 was removed. A provider that restarts goes and comes: `needs` says so in between,
 and `options` comes again when it is back or gives up.
 
+### The country of the voice
+
+"Portuguese, as in Brazil" is a choice of its own, one for each language:
+
+```bash
+iii call voice::choices::set --json '{"for": "reading", "accents": ["pt-BR"]}'
+```
+
+- What is read in Portuguese then sounds of Brazil, whether the caller says `pt`,
+  `pt-PT` or `pt-BR`. A text in English stays as it is, with a country of its own
+  if `en-GB` is in the list too.
+- **How** depends on who reads. A model of ElevenLabs that takes directions (v3,
+  v4) is told, so a voice you designed, which is from nowhere, has the accent as
+  well. ElevenLabs charges for those words, some 30 characters, with each request:
+  once for a message, and once for each sentence of a talk, where short sentences
+  cost almost twice as much with them. With the other models, Piper and the
+  computer's own voice, the voice alone decides: Piper and the computer read with
+  one from there when it is here, unless the call names another. On a Mac that is
+  the best one that was downloaded, never one of its joke voices.
+  `voice::choices::list` says it by option (`accents`, `countries`) and by model
+  (`accent`: `asked` or `voice`).
+- **The caller says the `language`** of the text. Without one, as the ADE reads
+  today, nobody knows which country to take, and none is.
+- **A region that only comes with a call asks for nothing**, and costs nothing:
+  apps have always sent `pt-BR`. `voice::voices::sample` is the exception, there
+  the region is the one to hear.
+- `voice::voices::list` with a region has the voices from there first, and `from`
+  on each whose country is known.
+- An empty list goes back to each voice as it is.
+- **Going back to a Voice from before this one** needs the countries and the
+  summary cleared first: it refuses the settings it does not know, and does not
+  start.
+
+  ```bash
+  iii call voice::choices::set --json '{"for": "reading", "accents": [],
+    "summary": {"on": false, "model": "", "instructions": ""}}'
+  ```
+
+### A summary before a message is read
+
+An answer with paths, tables and code is long to listen to. A chat model may
+first tell it as a person would:
+
+```bash
+iii call voice::choices::set --json \
+  '{"for": "reading", "summary": {"on": true, "model": "anthropic::<model>"}}'
+iii call voice::speech::summarize --json \
+  '{"text": "<the whole message>", "agreed": ["anthropic"]}'
+```
+
+- It is off, and nobody is chosen for you. `model` is one that llm-router lists:
+  an account of Claude Code or Codex, or a provider with a key. **That one and
+  nobody in its place**: when it fails the message is not sent to another.
+- **The message is never lost.** `text` in the answer is always there to be read:
+  the summary, or the message as it came with `summarized: false` and `why`
+  (`off`, `short`, `too_long`, `nobody`, `not_agreed`, `stays_on_engine`,
+  `timed_out`, `empty`, `longer`, `failed`). Past the time the question is taken
+  back from the model as well. An error of the function means that
+  the call itself was wrong.
+- `instructions` is a prompt of your own, whole, in the place of Voice's; empty
+  goes back to ours, which `voice::choices::list` shows in
+  `summary.default_instructions`. Neither it nor `model` takes a `${NAME}`, also
+  not from the settings: they are shown, and go to a model.
+- **`agreed` is needed**, with the id of who summarizes: the yes of the person to
+  that one, as [below](#who-the-person-said-yes-to). Without it only a model on
+  the engine's own machine does it, and any other answers `not_agreed` with
+  nothing sent. A step of a pipe has only a model of the engine, whatever it
+  says. A summary that is remembered goes only to a call that could have asked
+  for it.
+- The app calls it once with the whole message and reads the answer. The last 32
+  are kept in memory, so the same message is not paid for twice. A message under
+  200 characters is read as it is.
+- **Not in a [talk](#calls-the-live-side-chat)**, where the answer is read while it
+  is still being written.
+
 ### Who the person said yes to
 
 The choice is of the whole engine, and an app asks its own person: "Send what
@@ -151,7 +228,9 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
 - `agreed` is a list of ids: `provider` of an option in `voice::choices::list`,
   such as `elevenlabs`, or `address:<host>` for a server of the person's own.
   `voice::dictation::start`, `voice::transcribe`, `voice::speak` and
-  `voice::call::start` take it.
+  `voice::call::start` take it. So do `voice::dictation::stop` and
+  `voice::cleanup`, for who tidies the text: they refuse nothing, and answer the
+  text as it was with a `cleanup_problem`.
 - **Anybody else gets nothing.** The call is refused with `not_agreed`, the
   `service` that would have got it, and `ways_out: ["agree", "choose"]`: ask the
   person, then make the same call with that id in the list. A model on the
@@ -192,9 +271,10 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
   beside the options that listen is who tidies (`local: true` runs on the
   engine's own machine and needs no yes). Without it neither the text nor the
   `hints` go to them: `text` is what was said, and `cleanup_problem` says why.
-  Its code `stays_on_engine` asks for no yes: a step of a pipe opened or ended
+  Its code `stays_on_engine` asks for no yes: a step of a pipe had a part in
   the dictation, or Voice could not tell who did, and no yes changes that.
-  `stop` without `agreed` goes by the one of `start`.
+  `stop` without `agreed` goes by the one of `start`. `voice::cleanup` takes it
+  for its text, and answers the same.
 - **Absent, nothing is refused**, and every caller of before works as it did.
   A Voice of before ignores the field: `provider` on the options of
   `voice::choices::list` tells that this one looks at it.
@@ -432,6 +512,12 @@ table separators are not pronounced. Links keep their visible label, not the
 hidden URL; image descriptions and inline-code text are kept. Fenced/indented
 code blocks, raw HTML blocks and footnote bodies are omitted. No HTML is
 rendered and no link is fetched during conversion.
+
+A link that is written out is said by its site, and the path of a file by its
+last name: `https://github.com/acme/shop/pull/7` is "github.com", and
+`src/sync/retry.ts` is "retry.ts". `and/or`, `km/h`, `allow/deny` and dates stay whole. The
+rule and its examples are in
+[spoken-examples.json](./tests/fixtures/spoken-examples.json).
 
 For example, `Use **Piper** para *ler*` becomes `Use Piper para ler`. Literal
 punctuation and symbols are preserved rather than deleting all asterisks or
@@ -707,6 +793,31 @@ it speaks the language, else an installed one that does; without one the
 request is refused with the voice to download. `voice` names an installed voice
 by its catalog id. The answer has `duration_secs`, the length of the audio.
 
+### A text you already have
+
+`voice::cleanup` is the clean-up alone, for a text that something else wrote: a
+dictation app, a phone, a gateway.
+
+```bash
+iii call voice::cleanup text="um send it to Ana I mean to Paul today"
+```
+
+```json
+{ "text": "Send it to Paul today.", "raw_text": "um send it to Ana I mean to Paul today",
+  "cleanup_model": "provider::model" }
+```
+
+`hints`, `cleanup` and `agreed` are those of `stop`, and so is the answer, with
+the same settings, model and [comparison](#what-the-clean-up-may-change). `text`
+can always be used: when the clean-up is off, fails, takes too long or is
+refused, and for fewer than four words, it is the text you sent. A text of over
+5952 characters or 3000 words ("5%" is two) is not sent, because its rewrite
+could be cut: `cleanup_error` says so, and you send it in parts. In Chinese,
+Japanese and Thai each character counts as a word, and a model may need more
+room for it: send shorter parts when `cleanup_error` says that the reply was
+cut. A step of `fp::pipe` or `fp::batch` gets a model on the engine's own
+machine only.
+
 ## Calls: the live side chat
 
 A call is a [side chat](../harness/README.md#side-chats) spoken aloud. The app
@@ -821,6 +932,109 @@ iii call voice::call::stop call_id=c_… call_token=…
 Only the app's own function gets the sound. Observers of `voice::on-call` get
 the same events without it.
 
+## Talks: a side chat in real time
+
+The side chat of a Claude Code conversation is a session of iii that
+[consults it](../harness/README.md#side-chats). A talk speaks in it through a
+model that hears and speaks at the same time, OpenAI's GPT-Live, over
+[`router::talk`](../llm-router/README.md). It knows how the conversation began and
+its last messages. What it cannot answer it hands over, and the side chat's own
+agent looks it up, under the conversation's permissions:
+
+```text
+push audio ──▶ router::talk ──▶ its voice, as it comes ──▶ the app
+                 │      ▲
+       "look it up"    the answer, from its first sentence
+                 ▼      │
+     the person's words ──▶ harness::send
+```
+
+```bash
+iii call voice::talk::options session_id=s_…
+iii call voice::talk::start --json '{ "session_id": "s_…", "output_function_id": "my::talk",
+  "language": "pt-BR", "agreed": { "talk": ["openai"], "consult": ["openai"] } }'
+iii call voice::talk::push talk_id=k_… talk_token=… seq=1 pcm16_base64=…
+iii call voice::talk::stop talk_id=k_… talk_token=…
+```
+
+### In a conversation of the person's own
+
+A talk can also be in a conversation itself, whoever runs it: Home's chat of the iii app is one. `options` and `start`
+then take `conversation`, which is all the worker knows of it:
+
+```json
+{ "send": { "session_id": "home-…", "harness": "claude-code", "options": {} },
+  "brief": "Home, revision 12. …", "about": "what Home shows",
+  "name": "Home", "harness_name": "Claude Code", "acts_alone": false }
+```
+
+`send` goes with every request to `harness::send`, with the person's words and a key; `brief` (8 KB at most) and the last
+12 messages are what the voice knows; `about` says in the question what `brief` tells, and with `acts_alone` the question
+says that whoever is near the microphone can ask for things. `consult` asks for no yes, as the agent has the conversation
+already. What differs from a side chat:
+
+- **Only the person starts it**, on a screen of theirs: anybody else gets `only_the_person`. No agent calls
+  `voice::talk::*`, in either kind.
+
+- **Nothing goes before the words are whole.** There is no reading in advance and nothing to take back: a request waits
+  for a second without speaking. What the person says while the agent works joins its turn as another message.
+- **A request that comes back** because a card opened is said to be so (`not_delivered`); it is not sent again after the
+  tap.
+- **What comes after the tap is told as any other answer**, also where it is another turn: Claude Code's ends as its card
+  opens, and iii's when its agent asks something. Until then the voice only says, once, that it waits.
+- The conversation need not be there yet: the first request makes it, or the first words that are only written.
+- `pause_after_secs` of `start` (10 to 600) is how long nobody speaks before it ends, in place of the setting.
+
+It needs the harness of this release (`own` of `harness::side-chat::said`), and does not look for it: with an older one
+the words that were no request are written nowhere, and a request may go past a card that waits. `home::chat::talk` does
+look, and says which worker to update.
+
+### How a talk goes
+
+- **It is charged by the minute**, silence included, on the person's own key,
+  from `start` to `ended`. The key stays in the provider: this worker never gets
+  it. `options` is free. It says whether a talk can start, or what is missing
+  (`talk_no_provider`, `talk_no_key`, `talk_key_refused`, `talk_no_model`,
+  `talk_unknown`, `side_chat_no_model`) with the `ways_out`. Nobody takes the
+  place of a service or a model that cannot.
+- **One talk at a time on an engine.** A new one ends the one that is open, in
+  whatever side chat and app (`replaced`): each is paid by the minute.
+- **Nothing leaves without a yes.** `agreed.talk` names who may hear the person
+  and get the conversation's beginning, last messages and news, and the side
+  chat's own messages; `agreed.consult`
+  whose model may read the conversation, when it is not the one that has it.
+  `question` in `options` is what to ask, with who gets what, word for word and
+  unasked, and the price, and what a yes puts in `agreed`. Show it as it is. `start` refuses
+  `not_agreed` before a link opens or the conversation is read. The yeses of a
+  dictation or a call do not count here.
+- Every step goes to `output_function_id`, and to nobody else: `state`
+  (`connecting`, `listening`, `looking-up`, `speaking`, `needs-tap`, `ended`) and
+  what came with it. `sound_base64` goes at the end of the speaker's queue. A
+  `line` has the words of one of the two so far; the same `id` comes again with
+  more. `look_up` says that a request went to the agent, was taken back, was
+  answered or failed. Order the events by `seq`.
+- **A phrase that goes on is one request.** "At 10… no, at 12": nothing that acts
+  runs, and no card opens, until the person said nothing for a second. What
+  the first half began is taken back, and the whole phrase goes.
+- **Nothing said approves anything.** While something waits for a tap (`approval`)
+  the words reach nobody (`not_delivered`), and the voice only says that it
+  waits.
+- `hush` silences the voice: empty the speaker first, then drop the sound of the
+  events up to `through_seq`. What the agent still writes of that answer is not told,
+  and is on the screen; the look-up goes on. Talking over the voice stops it too.
+- **It ends by itself**: after a minute with nobody speaking and nothing looked up, or
+  five without a sign of the agent that looks it up, whose work goes on without the talk
+  (`idle`), at `talk.limit_minutes`, 30 at first (`time-limit`; `ends_in_secs` comes 5
+  minutes before, and from then on a push with `more: true`, once, gives as long
+  again), and 15 seconds without a push
+  (`app-gone`). `start` with `continues` goes on from there, and its time and
+  price go on adding up. A connection that breaks after a minute or more is
+  opened again with what was said; one that breaks sooner ends the talk (`lost`).
+- `bill` has the seconds and the price. The last one, with `settled: true`, is
+  the service's own count; it comes with the answer of `stop`, or in a second
+  `ended`.
+- What both said is in the side chat, as text. No sound is kept.
+
 ## What leaves the machine
 
 The local backends send nothing: recognition and Piper run here. The clean-up of
@@ -836,9 +1050,28 @@ What it sends is below, and what the engine's traces keep of it is in
   `cleanup: true`), the transcript and the `hints` go to the chat model in
   `stt.cleanup.model`, through llm-router. A call has no clean-up. The text of a
   dictation that a step of `fp::pipe` or `fp::batch` opened or ends goes to a
-  model on the engine's own machine only, whatever the step says.
+  model on the engine's own machine only, whatever the step says. `voice::cleanup`
+  sends its `text` and `hints` to the model in `stt.cleanup.model` too, and when a
+  step calls it, only to one on the engine's own machine.
+- **A summary sends the whole message**, with `tts.summary` on, to the chat model
+  in `tts.summary.model`, through llm-router. It is off by default, and a model
+  outside the engine gets it only with that provider in `agreed`. As `text`
+  goes to `voice::speech::summarize` and comes back, the engine's traces keep it,
+  as they keep the message in the conversation.
 - **A call's words go to the agent**, as messages of the side chat, on the model
   its conversation runs on.
+- **A talk in a conversation of its own** sends the person's voice, silence included, the `brief` that the caller
+  gave, the last 12 messages and the text of the answers, those to what is typed there meanwhile too, to the service
+  that talks. The agent gets what the person asks for, and what was said and not asked beside its next message.
+- **A talk in a side chat sends more**: the person's voice, silence included, the title of the
+  conversation, how it began and its last messages word for word with their
+  commands (up to 18 KB), what is new in it about every 20 seconds, the side chat's
+  own last 12 messages, and the text of the answers, those to what is typed there
+  meanwhile too, all to the service that talks. The harness masks secrets of a known
+  shape in what it gives, which is a help and not a promise. The model that looks
+  things up gets the conversation word for word, the path of its folder, and what
+  the side chat's agent reads to answer. `voice::talk::start` needs
+  [a yes to each](#talks-a-side-chat-in-real-time).
 - **A service or an address you chose gets what it is for**: the sound of a
   dictation, or the text to read aloud. `goes_to` of `voice::choices::list` says
   it before you choose, and [`agreed`](#who-the-person-said-yes-to) holds a call
@@ -870,7 +1103,7 @@ endpointing change reloads the recognizer on next use.
 | `stt.max_utterance_secs` | `20` | Longest utterance, from its first word, before a forced commit. |
 | `stt.openai.base_url`, `api_key`, `model`, `language` | OpenAI defaults | The remote transcription endpoint. `api_key` accepts `${OPENAI_API_KEY}`. |
 | `stt.router.model`, `language` | empty | Router model (`provider::model`) for `voice::transcribe` and for the second pass of every dictated sentence; empty lets the router pick. Keys live in the router's Settings, not here. |
-| `stt.cleanup.enabled` | `true` | Rewrite a finished dictation of four words or more through a chat model (`router::complete`) before `voice::dictation::stop` returns it: grammar, punctuation, misheard words, fillers, self-corrections. Off returns the recognizer's text. |
+| `stt.cleanup.enabled` | `true` | Rewrite a finished dictation of four words or more through a chat model (`router::complete`) before `voice::dictation::stop` returns it, and the text that `voice::cleanup` is given: grammar, punctuation, misheard words, fillers, self-corrections. Off returns the text as it came. The `cleanup` field of either function overrides it. |
 | `stt.cleanup.model` | empty | Chat model as llm-router lists it (`provider::model`). Empty uses the default model of the first configured provider. |
 | `stt.cleanup.timeout_ms` | `12000` | Longest the clean-up may take; past it the raw transcript is returned. |
 | `stt.cleanup.instructions` | empty | Extra guidance for the clean-up: names, product terms, spellings, style. |
@@ -883,10 +1116,15 @@ endpointing change reloads the recognizer on next use.
 | `tts.piper.device` | `auto` | Prefer NVIDIA CUDA, with CPU fallback; `cpu` forces CPU. Requires GPU dependencies in the Piper environment to accelerate. |
 | `tts.piper.command`, `tts.piper.model` | `piper`, `piper-pt-br-faber-medium` | Local neural TTS executable and downloaded voice catalog id. Audio plays in the browser. |
 | `tts.voice`, `tts.rate_wpm` | system default | Host voice and speaking rate. |
+| `tts.accents` | `[]` | [The country](#the-country-of-the-voice) to read each language with, such as `pt-BR`. One for each language, 12 at most. |
+| `tts.summary.enabled`, `model`, `instructions` | `false`, empty, empty | [A summary](#a-summary-before-a-message-is-read) before a message is read: the chat model (`provider::model`) and a prompt of your own (8,000 characters at most, without `${`). |
+| `tts.summary.min_chars`, `timeout_ms` | `200`, `30000` | A message that is shorter to read stays as it is; past the time it is read as it was written. |
 | `tts.max_speak_chars` | `4000` | Longest text one `voice::speak` call reads. |
 | `tts.chat_controls` | `false` | Show `Read aloud`, `Read selection` and `Voice chat` above the chat composer. The voice page reads aloud either way. |
 | `tts.openai.base_url`, `api_key`, `model`, `voice` | OpenAI defaults | The remote speech endpoint. |
 | `tts.router.model`, `voice`, `voice_name`, `format` | empty, empty, empty, `mp3` | Router model, voice id or name, what a screen calls that voice, and container for `voice::speak`. A call's `language` and `speed` go to the router with the text. |
+| `talk.provider`, `talk.model`, `talk.voice` | `openai`, empty, empty | Who [talks](#talks-a-side-chat-in-real-time). Empty: the provider's own model, and a voice of the person's language. |
+| `talk.pause_after_secs`, `talk.limit_minutes` | `60`, `30` | When a talk ends by itself: seconds with nobody speaking and nothing looked up (10 to 600), and minutes in all (1 to 55). |
 | `max_audio_bytes` | `10485760` | Largest inline (`audio_base64`) file for `voice::transcribe`. |
 | `max_sessions` | `8` | Open dictation sessions across all callers, and open calls. |
 | `session_idle_secs` | `120` | Idle time before a session is closed. |
@@ -900,9 +1138,12 @@ the `openai` backend with an empty `api_key`.
 | --- | --- |
 | `voice::transcribe` | A WAV file (path or base64) to text with segments. |
 | `voice::dictation::start` / `push` / `stop` / `list` | Live sessions. `stop` returns the cleaned `text` plus `raw_text` and `cleanup_model` when the clean-up changed it. |
+| `voice::cleanup` | The clean-up of a dictation, for [a text you already have](#a-text-you-already-have). |
 | `voice::call::start` / `push` / `cut` / `stop` | A side chat spoken aloud: see [Calls](#calls-the-live-side-chat). |
-| `voice::speak` | Generate audio for the requesting client to play, and say how long it lasts. `language` (BCP-47) chooses an installed Piper voice; on the `router` backend it and `speed` (0.25 to 4.0, 1.0 is the voice's own pace) reach the provider. |
+| `voice::talk::options` / `start` / `push` / `hush` / `stop` | A side chat in real time, through a service: see [Talks](#talks-a-side-chat-in-real-time). |
+| `voice::speak` | Generate audio for the requesting client to play, and say how long it lasts. `language` (BCP-47) chooses an installed Piper voice, and [the country](#the-country-of-the-voice) that was chosen for it; on the `router` backend it and `speed` (0.25 to 4.0, 1.0 is the voice's own pace) reach the provider. |
 | `voice::speech::prepare` | Prepare a growing Markdown snapshot without audio; returns plain text and the chunk character cap. |
+| `voice::speech::summarize` | [A message as a person would tell it](#a-summary-before-a-message-is-read), by the model that was chosen; else the message as it came, and why. |
 | `voice::speak::stop` | Legacy compatibility: returns `stopped: 0`; browser playback is stopped locally. |
 | `voice::choices::list` / `set` / `check` / `cancel` / `remove` | [Who listens and who reads aloud](#who-listens-and-who-reads-aloud): the options, the choice, and what a key may do. |
 | `voice::voices::list` / `voice::voices::sample` | The voices of an option, by name, and one short sentence with one of them. |
@@ -910,17 +1151,18 @@ the `openai` backend with an empty `api_key`.
 | `voice::models::inspect_custom` | Check a custom Whisper GGML file on the worker and return its name and size. |
 | `voice::doctor` | Backends, model state, the clean-up model, open sessions, and what the engine's traces [keep](#what-the-traces-keep) of a dictation. |
 
-An agent may call `voice::choices::list`, `voice::voices::list` and
-`voice::doctor` freely. The rest waits for the person's yes, as any function
-does. `voice::choices::check` and `voice::voices::sample` can spend from their
-account, so the rules of [iii-permissions.yaml](./iii-permissions.yaml) refuse
-them to an agent; the engine does not read that file by itself, and without its
-rules they wait for a yes too.
+An agent may call `voice::choices::list`, `voice::voices::list` and `voice::doctor`
+freely. The rest waits for the person's yes, as any function does. `voice::choices::check`
+and `voice::voices::sample` can spend from their account, so the rules of
+[iii-permissions.yaml](./iii-permissions.yaml) refuse them to an agent; the engine does
+not read that file by itself, and without its rules they wait for a yes too. A talk is
+charged by the minute and hears the person: the harness refuses all of `voice::talk::*`
+to its agents, whatever the rules say.
 
 **Whoever asks for a download says its size**, so that the question the person
 gets about the call holds the model and what it weighs. The person's own screens
 have it on the button and ask nothing more: Voice knows them by the name of
-their connection, `browser:` for the ADE's page and `ide-` and `iii-desktop-` for
+their connection, `browser:` for the ADE's page and `ide-android-`, `ide-apple-` and `iii-desktop-` for
 the iii app. Everybody else gives `voice::models::download` the `id` and the
 `size` (`download_size` in `voice::models::list`), and `voice::choices::set` the
 `size` with `download: true`: an agent, the `iii` command, which agents use too,
@@ -1055,7 +1297,9 @@ no trace keeps; `sound` stays `true`, for a sentence that goes whole. The words
 are in llm-router's answer either way.
 
 `cleanup` in `voice::dictation::stop` turns the clean-up on or off for that
-dictation alone, whatever `keeps` says. `keeps` speaks of dictations alone. With
+dictation alone, whatever `keeps` says. `keeps` speaks of dictations alone; the
+text of `voice::cleanup` goes through llm-router, which records it, each time it
+is cleaned up, and so does the message of `voice::speech::summarize`. With
 `tts.backend: router`, llm-router gets the text to read aloud and answers its
 sound. A worker that observes `voice::on-transcript` records the words itself,
 and the harness labels every span of an agent's turn with the start of its
@@ -1075,8 +1319,9 @@ A call is not a dictation, and more workers handle it:
 
 ## Events
 
-Functions that carry sound or the token of a call cannot be observed; the
-events tell what comes of them.
+Functions that carry sound or the token of a call cannot be observed, nor can
+`voice::cleanup`, which carries a person's words; the events tell what comes of
+the others.
 
 The worker provides seven event functions. Each is private (only the voice
 worker calls it; anyone may observe it), takes no args, and returns the event
