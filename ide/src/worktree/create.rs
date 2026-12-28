@@ -345,6 +345,14 @@ async fn add(
 ) -> Result<Option<String>, FsError> {
     let path = folder.to_string_lossy();
     let hooks = hooks_of(repo).await?;
+    // The fetch can have taken minutes: whatever is there by now is somebody else's,
+    // and a cancel from here on takes back what is there.
+    if folder.symlink_metadata().is_ok() {
+        return Err(FsError::new("S213", format!("{path} already exists")));
+    }
+    if setup.is_some_and(Setup::is_cancelled) {
+        return Err(cancelled());
+    }
     let mut args = vec!["-c", &hooks, "worktree", "add"];
     match start {
         Some(start) => args.extend(["-b", branch, "--", &path, &start.rev]),

@@ -568,6 +568,34 @@ async fn the_hooks_are_the_main_checkouts_and_not_the_start_branchs() {
     }
 }
 
+/// Somebody can make the folder during the fetch. A call that is cancelled then has
+/// made nothing, and so takes nothing back.
+#[tokio::test]
+async fn a_cancel_before_git_starts_removes_nobodys_worktree() {
+    let r = repos();
+    let folder = r.repo.with_file_name("repo.a");
+    let theirs = folder.to_str().unwrap();
+    sh(&r.repo, &["worktree", "add", "-q", "-b", "a", theirs]);
+    std::fs::write(folder.join("mine.txt"), "not committed").unwrap();
+    let all = crate::worktree::setup::Setups::new(None);
+    let setup = all.begin("chat").unwrap();
+    let cancel = tokio::spawn({
+        let all = all.clone();
+        async move { all.cancel("chat").await }
+    });
+    while !setup.is_cancelled() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let cfg = cfg();
+    let repo = At {
+        dir: &r.repo,
+        cfg: &cfg,
+    };
+    assert!(add(repo, &folder, "a", None, Some(&setup)).await.is_err());
+    assert!(folder.join("mine.txt").exists());
+    cancel.abort();
+}
+
 #[tokio::test]
 async fn a_remote_branch_as_start_point_becomes_the_upstream() {
     let r = repos();
