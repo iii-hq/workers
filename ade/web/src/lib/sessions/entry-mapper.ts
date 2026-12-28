@@ -1355,7 +1355,7 @@ function rowsOfCallId(
   )
 }
 
-const isEntryRow = (m: Message) => m.id.includes(':')
+export const isEntryRow = (m: Message) => m.id.includes(':')
 
 /** Finished, and somebody wrote since: a call of an earlier turn. */
 const isFromBefore = (messages: Message[], row: FunctionCallMessage) =>

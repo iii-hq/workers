@@ -80,6 +80,9 @@
 
 - **A finished call keeps its row when a later one has the same id.** Some models use the ids of an
   earlier turn again. The later call then took the earlier one's row away and showed its result.
+- **A question for your approval stands at its own call.** A call that was approved on another device
+  asked again when the chat was opened. When a model used a call's id again, or a
+  sub-agent's call had the same one, the question could stand at the wrong call or not show at all.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
