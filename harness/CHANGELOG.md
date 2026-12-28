@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **What you might write next.** `harness::next-prompt {session_id}`, internal,
   predicts the person's next message in an open chat with the small writing
   model, once per reply. On by default; `next_prompt: { enabled }` in the Chat
