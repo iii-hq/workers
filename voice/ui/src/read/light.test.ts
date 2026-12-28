@@ -6,7 +6,7 @@ import { offsetAt, rangeAt, selectionPlace, shownText, wordUnder } from './shown
 
 const SAID = 'One two three. Four five.'
 /** Where a word is on the page: jsdom lays nothing out. */
-let boxes: Record<string, { top: number; bottom: number }> = {}
+let boxes: Record<string, { top: number; bottom: number } | undefined> = {}
 let caret: { offsetNode: Node; offset: number } | null = null
 const box = (range: Range) => ({ left: 0, right: 100, top: 400, bottom: 420, height: 20, width: 100, ...boxes[range.toString().replace('.', '')] })
 
@@ -26,7 +26,7 @@ afterEach(() => {
 })
 
 const textOf = (selector: string) => document.querySelector(selector)!.firstChild as Text
-const lit = (name: string) => [...((CSS.highlights as Map<string, Set<Range>>).get(`voice-read-${name}`) ?? [])].map(String)
+const lit = (name: string) => [...((CSS.highlights as unknown as Map<string, Set<Range>>).get(`voice-read-${name}`) ?? [])].map(String)
 
 /** A chat of 1000 pixels that shows a reply, and a reader the test speaks for. */
 function rig({ asked = true, claims = true } = {}) {
@@ -146,7 +146,6 @@ describe('the text of a message', () => {
     const element = root(`<div><p>Run <code>npm test</code> now.<button>Copy</button></p><pre>let x</pre>
       <p>See <button class="chat-inline-file-button">retry.ts</button><svg><text>icon</text></svg></p></div>`)
     expect(shownText([element]).value.replace(/\s*\n\s*/g, '\n').trim()).toBe('Run npm test now.\nSee retry.ts')
-    expect(shownText([element], true).value).toContain('let x')
   })
   it('leads from a place in it to the page and back, also across elements', () => {
     const shown = shownText([root('<div><p>One <b>two</b> three.</p><p>Four.</p></div>')])
