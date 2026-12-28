@@ -109,12 +109,19 @@
   project's file checked and a clean answer, and the agent delivered a file that
   starts nothing. A call that names another file is refused
   (`compose_validate_file_not_read`) and says the file was not read.
-- **An old message closes only the card that must have sent it.** A question from
-  before entries were kept can be answered by a message that names no card. Where
-  another card could have sent it as well, the question stays open now, instead
-  of its answer being refused and lost. `harness::ask::settle` refuses to record a
-  dismissal once the question's answer is given or on its way (`already answered
-  by …`).
+- **A read that fails while the harness starts no longer costs a session its
+  observers.** The startup sweep gave up on it, and nothing observed those
+  bindings again: a parent then heard of its sub-agent's end only at the
+  report's deadline, six hours later. The sweep now runs again, and a list of
+  bindings it cannot read never makes it wait for a worker to connect. A start
+  that finds an observer's id still held reads the binding again before it takes
+  the id over, and leaves alone an observer that a spawn put there meanwhile.
+
+- **A state change missed while the harness was away is delivered after a failed
+  read too.** A one-shot observer of a state key reads that key once it observes
+  again. When that read failed, or the store did, or the session's own harness
+  had not connected yet, the session heard nothing before the observer's
+  deadline. The harness now tries again until then.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
@@ -346,12 +353,6 @@
 
 ### Fixed
 
-- **A question card without a stored entry is answered once.** Its answer went
-  through the chat's composer. While the chat could not send, the card opened
-  again after three seconds and a second click queued a second answer; both
-  went out later. `harness::ask::answer` now takes such a question too: with
-  the new, optional `turn_id` it finds the question in the conversation, and
-  the first answer wins, in every tab.
 - **The end of a turn in another harness is announced when its queue cannot be read.** The end
   reads the session's queued messages after the turn is written as ended, and a read that failed
   there returned its error: no `harness::on-turn-completed` went out, a parent agent was not told
@@ -641,6 +642,18 @@
   reply cut after it wrote text still ends the turn on that text. After a reply kept beside
   `harness::set-description`, a next step cut this way also goes on instead of ending on
   the kept reply, which is still the result if the turn then ends with no text.
+- **A question card without a stored entry is answered once.** Its answer went
+  through the chat's composer. While the chat could not send, the card opened
+  again after three seconds and a second click queued a second answer; both
+  went out later. `harness::ask::answer` now takes such a question too: with
+  the new, optional `turn_id` it finds the question in the conversation, and
+  the first answer wins, in every tab.
+- **An old message closes only the card that must have sent it.** A question from
+  before entries were kept can be answered by a message that names no card. Where
+  another card could have sent it as well, the question stays open now, instead
+  of its answer being refused and lost. `harness::ask::settle` refuses to record a
+  dismissal once the question's answer is given or on its way (`already answered
+  by …`).
 - A call an `agent_call` model made under its target's own name (`coder::read-file` with
   `{description, payload}`, which provider-claude-code models send now and then) ran as the
   wrapper would, but stayed in the transcript as the model wrote it: the Chat cards named the
