@@ -4,14 +4,15 @@
 //!
 //! - The pace is the tickets done in the last 28 days, a week.
 //! - The open tickets are done one after the other, milestone after milestone,
-//!   at that pace from today.
+//!   at that pace from today, times the agents there are now over the ones that
+//!   made it ([`crate::limits::speed`]).
 
 use chrono::{Days, NaiveDate};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Days a pace is measured over.
-const WINDOW: i64 = 28;
+pub const WINDOW: i64 = 28;
 /// Days a young project's pace is measured over at least.
 const LEAST: i64 = 7;
 /// Days without a change after which a project is quiet.
@@ -26,13 +27,18 @@ pub const HIGH: f64 = 1.25;
 /// weeks, or over the days since the first one was done, at least seven, when
 /// that is less. `None` before any was done.
 pub fn rate(done: &[NaiveDate], until: NaiveDate) -> Option<f64> {
-    let first = done.iter().copied().filter(|day| *day <= until).min()?;
-    let days = ((until - first).num_days() + 1).clamp(LEAST, WINDOW);
+    let days = measured(done, until)?;
     let count = done
         .iter()
         .filter(|day| **day <= until && (until - **day).num_days() < WINDOW)
         .count();
     Some(count as f64 / (days as f64 / 7.0))
+}
+
+/// How many days that pace is measured over, `until` the last of them.
+pub fn measured(done: &[NaiveDate], until: NaiveDate) -> Option<i64> {
+    let first = done.iter().copied().filter(|day| *day <= until).min()?;
+    Some(((until - first).num_days() + 1).clamp(LEAST, WINDOW))
 }
 
 /// The day `left` tickets are all done at `pace` a week, from `today`; `None`
@@ -174,8 +180,8 @@ pub struct Forecast {
     pub steps: Vec<Option<NaiveDate>>,
 }
 
-/// `speed` multiplies the pace the landings go by: 1 as things are, 2 for
-/// twice the agents.
+/// `speed` multiplies the pace the landings go by: 1 with the agents that made
+/// it, 2 with twice as many.
 pub fn forecast(work: &Work, today: NaiveDate, speed: f64) -> Forecast {
     let pace = rate(&work.done, today);
     let before = today
