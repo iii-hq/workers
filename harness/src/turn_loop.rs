@@ -3822,6 +3822,7 @@ async fn reseed_after_finalize_drain(
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,
+            fired_observers: record.fired_observers.clone(),
             ..Default::default()
         },
         &lineage,

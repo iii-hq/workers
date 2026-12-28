@@ -4,10 +4,11 @@
 
 use super::decide::{Action, Event, Items, Presence, Run, State, Waiting, decide};
 use super::*;
-use crate::needs_you::ItemKind;
+use crate::needs_you::{ItemKind, Need};
 
 mod asks;
 mod news;
+mod rest;
 mod restarts;
 mod sequences;
 mod silences;
@@ -212,13 +213,19 @@ impl World {
     }
 }
 
+/// Something that waits since `raised_at`, and is what it is since then.
+fn one(kind: ItemKind, raised_at: i64) -> Waiting {
+    Waiting {
+        kind,
+        raised_at,
+        need: Need::new(raised_at),
+    }
+}
+
 fn items(ids: &[&str]) -> Items {
     ids.iter()
         .map(|id| {
-            let waiting = Waiting {
-                kind: ItemKind::Question,
-                raised_at: 123_456_789,
-            };
+            let waiting = one(ItemKind::Question, 123_456_789);
             ((*id).to_owned(), waiting)
         })
         .collect()

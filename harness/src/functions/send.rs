@@ -3328,15 +3328,19 @@ pub(crate) struct Opening {
     /// The send that opens it, for [`TurnRecord::sends`]: the turn has its id
     /// only once it is seeded.
     pub send: Option<IdemRecord>,
+    /// See [`TurnRecord::fired_observers`].
+    pub fired_observers: Vec<String>,
 }
 
 impl Opening {
     fn of(session_id: &str, d: &Delivery<'_>, queued: bool) -> Self {
+        let fired = crate::bindings::fired_observer(d.entry_id.unwrap_or_default(), d.origin);
         Self {
             preview: message_preview(d.message),
             written_at: d.written_at,
             // Whoever takes a queued message off the queue notes its key.
             send: d.idem_record(session_id, "").filter(|_| !queued),
+            fired_observers: fired.map(str::to_owned).into_iter().collect(),
         }
     }
 }
@@ -3440,7 +3444,7 @@ pub(crate) async fn seed_new(
         reseed_queue_id: prior
             .filter(|r| r.continues)
             .and_then(|r| r.reseed_queue_id.clone()),
-        fired_observers: Vec::new(),
+        fired_observers: opening.fired_observers,
         watermark_entry_id: None,
         stream_request_id: None,
         options,

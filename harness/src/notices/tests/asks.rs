@@ -5,13 +5,9 @@ use super::*;
 
 /// What waits in `a`, by id and kind.
 fn waits(w: &mut World, what: &[(&str, ItemKind)]) {
-    let waiting = |kind| Waiting {
-        kind,
-        raised_at: T0,
-    };
     let items = what
         .iter()
-        .map(|(id, kind)| ((*id).to_owned(), waiting(*kind)))
+        .map(|(id, kind)| ((*id).to_owned(), one(*kind, T0)))
         .collect();
     let chat = "a".to_owned();
     w.hear(Event::Waits { chat, items });

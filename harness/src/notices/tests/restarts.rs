@@ -102,7 +102,7 @@ fn an_answer_that_was_not_taken_is_news() {
 fn what_only_the_person_can_do_outlives_a_restart() {
     let kind = ItemKind::Action;
     let raised_at = T0;
-    let mark = Items::from([("m".to_owned(), Waiting { kind, raised_at })]);
+    let mark = Items::from([("m".to_owned(), one(kind, raised_at))]);
     let waits = |items: &Items| Event::Waits {
         chat: "a".into(),
         items: items.clone(),
@@ -136,8 +136,8 @@ fn the_revision_rises_when_the_state_is_lost() {
     w.awake = vec!["mac"];
     w.present("mac", 0, &[]).waits("a", &["q1"]).at(10 * SECOND);
     let before = w.state.revision;
-    let waits = [items(&["q1"])];
-    w.state = State::unknown_past(waits.iter(), T0 + w.now);
+    let (chat, waits) = ("a".to_owned(), items(&["q1"]));
+    w.state = State::unknown_past([(&chat, &waits)].into_iter(), T0 + w.now);
     w.at(11 * SECOND).waits("a", &["q1"]);
     assert!(w.state.revision > before);
     assert_eq!(w.rings().len(), 1);

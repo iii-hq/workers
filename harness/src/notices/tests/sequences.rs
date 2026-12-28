@@ -187,7 +187,7 @@ impl Story {
         let (id, raised_at) = (format!("q{}", self.asked), T0 + self.w.now);
         let kind = if self.plain { as_question(kind) } else { kind };
         let items = self.waits.entry(chat).or_default();
-        items.insert(id, Waiting { kind, raised_at });
+        items.insert(id, one(kind, raised_at));
     }
 
     fn present(&mut self, device: &str, ago: i64, chats: &[&str]) {
@@ -201,7 +201,7 @@ impl Story {
         if self.dice.below(8) == 0 {
             self.latest = self.latest.max(self.w.now) + SECOND;
             self.w.now = self.latest;
-            let index = self.waits.values();
+            let index = waits.iter().map(|(chat, items)| (chat, items));
             self.w.state = State::unknown_past(index, T0 + self.w.now);
         }
         // They ask what is open then.
@@ -346,8 +346,12 @@ impl Story {
             let pause = self.dice.pick(&[25 * SECOND, 45 * SECOND, 125 * SECOND]);
             self.time_passes(pause);
         }
+        // Nor does what only the person can do rest for more than an hour.
+        self.time_passes(HOUR);
         let state = &self.w.state;
         for (chat, items) in &self.waits {
+            let rests = state.rests().any(|(resting, _)| resting.as_str() == *chat);
+            assert!(!rests, "never told: {items:?}");
             let open = state.needs_you(chat).expect("a notice of what waits");
             let is_one = |item: &Waiting| as_question(item.kind) != item.kind;
             let is_to_do = |item: &Waiting| item.kind == ItemKind::Action;
@@ -376,6 +380,7 @@ impl Story {
         let nothing = state.open.is_empty()
             && state.waits.is_empty()
             && state.told.is_empty()
+            && state.actions_told.is_empty()
             && state.patience.is_empty()
             && state.ended.is_empty()
             && state.devices.is_empty();

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::decide::{Action, DAY_MS, Ended, PATIENCE_MS, State, told_as};
+use super::decide::{Action, DAY_MS, Ended, PATIENCE_MS, State};
 use super::{Asks, Kind, Notice};
 use crate::needs_you::ItemKind;
 
@@ -87,6 +87,7 @@ impl Open {
 
 impl State {
     pub(super) fn what_is_due(&mut self, now: i64, actions: &mut Vec<Action>) {
+        self.end_rests(now);
         let due: Vec<(String, i64)> = self
             .patience
             .iter()
@@ -95,7 +96,9 @@ impl State {
             .collect();
         for (chat, due) in due {
             self.patience.remove(&chat);
-            self.tell_items(&chat, now);
+            if let Some(items) = self.waits.get(&chat).cloned() {
+                self.is_told(&chat, &items, now);
+            }
             let open = self.open_for(&chat, Kind::NeedsYou, due - PATIENCE_MS, now, actions);
             self.tell(open, now, actions);
         }
@@ -106,12 +109,6 @@ impl State {
         self.tell_ended(now, actions);
         self.tell_done(now, actions);
         self.go_on(now, actions);
-    }
-
-    fn tell_items(&mut self, chat: &str, now: i64) {
-        for (id, waiting) in self.waits.get(chat).into_iter().flatten() {
-            self.told.insert(told_as(id, waiting), now);
-        }
     }
 
     /// The turns that failed or stand at a limit, each by itself. Where something
@@ -270,7 +267,9 @@ impl State {
     /// now: unless it is settled at once, it is news of its own.
     fn asks(&self, chat: &str, kind: Kind) -> Option<Asks> {
         let items = self.waits.get(chat).filter(|_| kind == Kind::NeedsYou)?;
-        let told = items.iter().filter(|(id, item)| !self.is_new(id, item));
+        let told = items
+            .iter()
+            .filter(|(id, item)| !self.is_new(chat, id, item));
         // What can be allowed comes first, then what can be answered.
         told.map(|(_, item)| match item.kind {
             ItemKind::Approval | ItemKind::Permission | ItemKind::Trust | ItemKind::Message => {
@@ -314,7 +313,12 @@ impl State {
     /// What waited, was told and seemed settled is back: a gate that went away
     /// for a moment, say. It shows again, silently.
     pub(super) fn come_back(&mut self, chat: String, now: i64, actions: &mut Vec<Action>) {
-        let open = self.open_for(&chat, Kind::NeedsYou, now, now, actions);
+        self.show_silently(&chat, now, actions);
+    }
+
+    /// Something waits in `chat`, and nobody is to be rung for it now.
+    pub(super) fn show_silently(&mut self, chat: &str, now: i64, actions: &mut Vec<Action>) {
+        let open = self.open_for(chat, Kind::NeedsYou, now, now, actions);
         let open = &mut self.open[open];
         open.out = true;
         open.rang = true;

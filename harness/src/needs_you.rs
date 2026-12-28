@@ -112,6 +112,29 @@ pub struct ItemRef {
     /// The entries of `harness::waiting::list` that an `action` hangs on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entry_ids: Vec<String>,
+    /// Of an `action`, for the notices.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) need: Need,
+}
+
+/// Which of the things only the person can do an `action` is, as the card keeps its id:
+/// the same one in other words, or the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) struct Need {
+    /// Since when it is this one: what the last one waited for has come, or it was gone.
+    pub since_ms: i64,
+    /// Since when it may be another one, though nobody can say.
+    pub maybe_ms: i64,
+}
+
+impl Need {
+    pub(crate) fn new(now: i64) -> Self {
+        Self {
+            since_ms: now,
+            maybe_ms: now,
+        }
+    }
 }
 
 /// The sub-agent that asks.
@@ -1034,6 +1057,7 @@ pub(crate) async fn set_person(
                 session_id: session_id.to_owned(),
                 reference: ItemRef {
                     entry_ids: mark.entries.clone(),
+                    need: mark.need,
                     ..ItemRef::default()
                 },
                 since_ms: mark.since_ms,

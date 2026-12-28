@@ -86,6 +86,8 @@
   a kind (`needs-you`, `done`, `failed`, `limit`), and in `asks` whether an
   approval, input or something only the person can do is waited for, never a title or a word of the conversation.
   Its `news` is the revision that last brought something new.
+  What only the person can do makes one sound while it waits, whatever words the agent finds for it, and
+  the next in that conversation comes an hour later at the earliest, or when the turn ends.
   Turns that are done together are one notice, a quiet run of a schedule makes
   none, and a restart neither rings again nor forgets.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes

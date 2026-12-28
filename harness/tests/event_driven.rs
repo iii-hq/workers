@@ -742,6 +742,11 @@ async fn a_notified_turn_outlasting_a_failed_retire_ends_the_exchange() {
     assert_eq!(notified.status, harness::types::turn::TurnStatus::Running);
     let turn_id = notified.turn_id.expect("the notified turn");
     assert_ne!(turn_id, "t_parked");
+    // It knows what woke it: `harness::waiting::needs-person` goes by that.
+    assert_eq!(
+        stored_turn(&stack)["fired_observers"],
+        json!(["sub_notify"])
+    );
 
     harness::turn_loop::fail_turn(&stack.deps, "s_owner", &turn_id, "boom")
         .await

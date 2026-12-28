@@ -14,8 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::open::Open;
+use super::rest;
 use super::{Kind, Notice, Shows};
-use crate::needs_you::ItemKind;
+use crate::needs_you::{ItemKind, Need};
 
 /// Something that needs the person and is settled within this is no notice.
 pub(crate) const PATIENCE_MS: i64 = 2_000;
@@ -40,6 +41,9 @@ pub(crate) struct Waiting {
     pub kind: ItemKind,
     /// The Needs-you index's `since_ms`, unchanged.
     pub raised_at: i64,
+    /// Which one it is, of what only the person can do.
+    #[serde(default)]
+    pub need: Need,
 }
 
 /// What waits in one conversation, by item id.
@@ -174,6 +178,8 @@ pub(crate) struct State {
     pub(super) waits: BTreeMap<String, Items>,
     /// The items a notice was made of, and when: they make none again.
     pub(super) told: BTreeMap<String, i64>,
+    /// The same for what only the person can do, by main conversation ([`rest`]).
+    pub(super) actions_told: BTreeMap<String, rest::Told>,
     /// The conversations with something new that waits, and until when a quick
     /// answer still spares the notice.
     pub(super) patience: BTreeMap<String, i64>,
@@ -204,11 +210,10 @@ pub(crate) fn decide(mut state: State, event: Event, now: i64) -> (State, Vec<Ac
 }
 
 /// An item as `told` remembers it. An answer the agent did not take has the
-/// card's id and is news each time; what only the person can do has one id for
-/// the whole conversation, and other words are something else to do.
+/// card's id and is news each time.
 pub(super) fn told_as(id: &str, waiting: &Waiting) -> String {
     match waiting.kind {
-        ItemKind::RelayFailed | ItemKind::Action => format!("{id}!{}", waiting.raised_at),
+        ItemKind::RelayFailed => format!("{id}!{}", waiting.raised_at),
         _ => id.to_owned(),
     }
 }
@@ -216,15 +221,29 @@ pub(super) fn told_as(id: &str, waiting: &Waiting) -> String {
 impl State {
     /// A first start, or a state that was lost: nobody can say what of `waits`
     /// was told, so none of it rings now ([`State::come_back`]).
-    pub(crate) fn unknown_past<'a>(waits: impl Iterator<Item = &'a Items>, now: i64) -> Self {
-        let told = waits
-            .flatten()
-            .map(|(id, waiting)| (told_as(id, waiting), now))
-            .collect();
-        Self {
-            told,
+    pub(crate) fn unknown_past<'a>(
+        waits: impl Iterator<Item = (&'a String, &'a Items)>,
+        now: i64,
+    ) -> Self {
+        let mut state = Self {
             began: now,
             ..Self::default()
+        };
+        for (chat, items) in waits {
+            state.is_told(chat, items, now);
+        }
+        state
+    }
+
+    /// A notice was made of `items`, all that waits in `chat`.
+    pub(super) fn is_told(&mut self, chat: &str, items: &Items, now: i64) {
+        for (id, waiting) in items {
+            match waiting.kind {
+                ItemKind::Action => self.action_is_told(chat, items, now),
+                _ => {
+                    self.told.insert(told_as(id, waiting), now);
+                }
+            }
         }
     }
 
@@ -268,12 +287,17 @@ impl State {
                     .map(|(_, ended)| ended.due),
             )
             .chain(of_open.flatten())
+            .chain(self.rests().map(|(_, until)| until))
             .min()
     }
 
     /// No notice was made of it yet.
-    pub(super) fn is_new(&self, id: &str, waiting: &Waiting) -> bool {
-        waiting.raised_at >= self.began && !self.told.contains_key(&told_as(id, waiting))
+    pub(super) fn is_new(&self, chat: &str, id: &str, waiting: &Waiting) -> bool {
+        waiting.raised_at >= self.began
+            && match waiting.kind {
+                ItemKind::Action => !self.action_is_silent(chat),
+                _ => !self.told.contains_key(&told_as(id, waiting)),
+            }
     }
 
     /// Something waits in the conversation: that it needs the person is told
@@ -295,6 +319,7 @@ impl State {
         let times = self.told.values_mut().chain(self.patience.values_mut());
         let times = times.chain(self.started.values_mut());
         let times = times.chain(self.runs.values_mut().map(|(_, at)| at));
+        let times = times.chain(self.actions_told.values_mut().map(|told| &mut told.at));
         for at in times {
             *at -= by;
         }
@@ -373,6 +398,7 @@ impl State {
                     for (id, waiting) in &before {
                         self.told.remove(&told_as(id, waiting));
                     }
+                    self.action_was_unheard(&chat);
                 }
                 self.close(at, now, actions);
             }
@@ -387,18 +413,27 @@ impl State {
             }
             return;
         }
-        let new = items.iter().any(|(id, waiting)| self.is_new(id, waiting));
+        let before = self.waits.insert(chat.clone(), items.clone());
+        let is_new = |(id, waiting): (&String, &Waiting)| self.is_new(&chat, id, waiting);
+        let new = items.iter().any(is_new);
         // The one the patience began with may be settled by now.
-        let still = self.waits.get(&chat).is_some_and(|before| {
-            before
-                .iter()
-                .any(|(id, waiting)| self.is_new(id, waiting) && items.get(id) == Some(waiting))
-        });
-        self.waits.insert(chat.clone(), items);
+        let still = before
+            .iter()
+            .flatten()
+            .any(|(id, waiting)| items.get(id) == Some(waiting) && self.is_new(&chat, id, waiting));
+        if !new {
+            // Of a time nobody can say anything about, it counts as told.
+            self.action_is_told(&chat, &items, now);
+        }
         self.asks_anew(&chat, now, actions);
         if !new {
             self.patience.remove(&chat);
-            if self.needs_you(&chat).is_none() {
+            if self.needs_you(&chat).is_some() {
+                return;
+            }
+            if self.only_rests(&chat) {
+                self.show_silently(&chat, now, actions);
+            } else {
                 self.come_back(chat, now, actions);
             }
         } else if !still || !self.patience.contains_key(&chat) {
@@ -475,6 +510,7 @@ impl State {
             .collect();
         self.told
             .retain(|item, at| fresh(at) || waiting.contains(item));
+        self.forget_actions();
         self.ended.retain(|_, ended| fresh(&ended.at));
         self.runs.retain(|_, (_, at)| fresh(at));
         self.started.retain(|_, at| fresh(at));

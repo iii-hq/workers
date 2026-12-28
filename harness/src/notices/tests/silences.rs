@@ -221,7 +221,7 @@ fn what_waited_before_a_lost_state_makes_no_sound() {
     w.state = State::unknown_past(std::iter::empty(), T0);
     let approval = |raised_at: i64| {
         let kind = ItemKind::Approval;
-        Items::from([(format!("ny_{raised_at}"), Waiting { kind, raised_at })])
+        Items::from([(format!("ny_{raised_at}"), one(kind, raised_at))])
     };
     w.present("mac", 0, &[]);
     let (chat, items) = ("a".to_owned(), approval(T0 - MINUTE));
@@ -273,11 +273,8 @@ fn every_one_that_waits_has_to_be_shown() {
 }
 
 fn not_taken(raised_at: i64) -> Event {
-    raised(ItemKind::RelayFailed, raised_at)
-}
-
-fn raised(kind: ItemKind, raised_at: i64) -> Event {
-    let waiting = Waiting { kind, raised_at };
+    let kind = ItemKind::RelayFailed;
+    let waiting = one(kind, raised_at);
     Event::Waits {
         chat: "a".into(),
         items: Items::from([("q1".into(), waiting)]),
@@ -294,25 +291,6 @@ fn an_answer_that_is_not_taken_twice_is_news_twice() {
     assert_eq!(w.rings().len(), 1);
     w.hear(not_taken(2)).at(30 * SECOND);
     assert_eq!(w.rings().len(), 2);
-}
-
-/// "Wake your computer", and an hour later "plug the phone in": the same item,
-/// something else to do. Said again in the same words it is the same.
-#[test]
-fn what_else_the_person_has_to_do_is_news() {
-    let to_do = |since| raised(ItemKind::Action, since);
-    let mut w = world();
-    w.awake = vec!["mac"];
-    w.present("mac", 0, &[]).hear(to_do(1)).at(10 * SECOND);
-    w.hear(to_do(1)).at(20 * SECOND);
-    assert_eq!(w.rings().len(), 1);
-    w.hear(to_do(2)).at(30 * SECOND);
-    assert_eq!(w.rings().len(), 2, "in other words");
-    w.waits("a", &[])
-        .at(40 * SECOND)
-        .hear(to_do(3))
-        .at(50 * SECOND);
-    assert_eq!(w.rings().len(), 3, "after the first was done");
 }
 
 /// It went before anybody heard it. Back again, it is as new as it was.

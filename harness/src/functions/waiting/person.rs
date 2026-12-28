@@ -18,7 +18,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use super::{End, Entry, Kind, Part, State, last_turn, read_list};
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::needs_you;
+use crate::needs_you::{self, Need};
 use crate::types::message::AgentMessage;
 
 pub const NEEDS_PERSON_ID: &str = "harness::waiting::needs-person";
@@ -82,10 +82,32 @@ pub(crate) struct Mark {
     /// Those of them that go on after they woke the agent.
     #[serde(default)]
     pub standing: Vec<String>,
+    /// The same entries by what wakes the agent.
+    #[serde(default)]
+    pub hooks: Vec<Hook>,
+    #[serde(default)]
+    pub need: Need,
     /// Since when it has been said in these words, and when it was last said.
     pub since_ms: i64,
     #[serde(default)]
     pub said_at_ms: i64,
+}
+
+/// What an entry wakes the agent by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Hook {
+    /// The entry of its observer; without one, its own.
+    pub by: String,
+    pub wakes: Wakes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Wakes {
+    Once,
+    /// A timer or a schedule: that the time has come says nothing about the person.
+    Clock,
+    Again,
 }
 
 pub async fn needs_person(
@@ -124,6 +146,7 @@ pub async fn needs_person(
     let Hung {
         entries,
         standing,
+        hooks,
         matched,
         unmatched,
     } = hangs_on(&listed.items, &req.ids);
@@ -151,15 +174,25 @@ pub async fn needs_person(
     }
     let before = read(deps, &session_id).await?;
     let now = AgentMessage::now_ms();
+    let (since_ms, need) = match before {
+        Some(before) if before.what == what => (before.since_ms, before.need),
+        Some(before) => {
+            // Unread, nobody can say what fired.
+            let turn = last_turn(deps, &session_id).await.ok().flatten();
+            let fired = turn.map(|turn| turn.fired).unwrap_or_default();
+            (now, need_after(&before, &hooks, &fired, now))
+        }
+        None => (now, Need::new(now)),
+    };
     let mark = Mark {
-        since_ms: before
-            .filter(|before| before.what == what)
-            .map_or(now, |before| before.since_ms),
+        since_ms,
+        need,
         said_at_ms: now,
         session_id: session_id.clone(),
         what,
         entries,
         standing,
+        hooks,
     };
     let value = serde_json::to_value(&mark).map_err(|e| HarnessError::State(e.to_string()))?;
     let timeout = deps.cfg().await.session_timeout_ms;
@@ -234,6 +267,7 @@ fn words(what: &str) -> Result<String, HarnessError> {
 struct Hung {
     entries: Vec<String>,
     standing: Vec<String>,
+    hooks: Vec<Hook>,
     matched: Vec<String>,
     unmatched: Vec<String>,
 }
@@ -284,8 +318,19 @@ fn hangs_on(items: &[Entry], ids: &[String]) -> Hung {
     };
     let standing: Vec<&Entry> = on.iter().copied().filter(goes_on).collect();
     let entries: Vec<String> = of(&on);
+    let hook = |entry: &&Entry| Hook {
+        by: entry.observer.as_ref().unwrap_or(&entry.id).clone(),
+        wakes: if entry.by_clock {
+            Wakes::Clock
+        } else if goes_on(entry) {
+            Wakes::Again
+        } else {
+            Wakes::Once
+        },
+    };
     Hung {
         standing: of(&standing),
+        hooks: on.iter().map(hook).collect(),
         matched: if ids.is_empty() {
             entries.clone()
         } else {
@@ -293,6 +338,41 @@ fn hangs_on(items: &[Entry], ids: &[String]) -> Hung {
         },
         unmatched,
         entries,
+    }
+}
+
+/// Which need it is once the agent says other words than `before` and hangs them on `hooks`,
+/// in a turn that took the events of `fired`. In that turn `before` still stands.
+///
+/// On the same as before, or on less of it, they are other words. It is the next one when
+/// what the last one waited for has come. Else nobody can say: a timer ran out, an observer
+/// expired or was swapped, or something else came and the last one still waits.
+fn need_after(before: &Mark, hooks: &[Hook], fired: &[String], now: i64) -> Need {
+    let is_in = |hooks: &[Hook], hook: &Hook| hooks.iter().any(|other| other.by == hook.by);
+    let maybe = Need {
+        maybe_ms: now,
+        ..before.need
+    };
+    if before.hooks.is_empty() {
+        // Written by a harness that didn't keep them.
+        return maybe;
+    }
+    if hooks.iter().all(|hook| is_in(&before.hooks, hook)) {
+        return before.need;
+    }
+    let mut dropped = before.hooks.iter().filter(|hook| !is_in(hooks, hook));
+    let has_come = dropped.clone().any(|hook| {
+        let id = hook.by.strip_prefix("observer:");
+        hook.wakes != Wakes::Clock && id.is_some_and(|id| fired.iter().any(|by| by == id))
+    });
+    let mut kept = before.hooks.iter().filter(|hook| is_in(hooks, hook));
+    let still_waits = kept.any(|hook| hook.wakes == Wakes::Once);
+    match (has_come, still_waits) {
+        (true, false) => Need::new(now),
+        (true, true) => maybe,
+        (false, true) => before.need,
+        (false, false) if dropped.next().is_some() => maybe,
+        (false, false) => before.need,
     }
 }
 
@@ -343,7 +423,7 @@ async fn look(deps: &Deps, mark: &Mark) -> Look {
         return Look::Unread;
     };
     // A turn that runs can say it again.
-    if turn.is_some_and(|turn| turn.runs) {
+    if turn.as_ref().is_some_and(|turn| turn.runs) {
         return Look::Stands;
     }
     let Ok(listed) = Box::pin(read_list(deps, &mark.session_id, false)).await else {
@@ -554,7 +634,10 @@ mod tests {
             entry("command:other/idle", Kind::Command, State::Running),
             entry("command:dev", Kind::Server, State::Running),
             entry("agent:a", Kind::Subagent, State::Waiting),
-            entry("observer:o2", Kind::Timer, State::Waiting),
+            Entry {
+                by_clock: true,
+                ..entry("observer:o2", Kind::Timer, State::Waiting)
+            },
             standing.clone(),
         ];
         let on = |ids: &[&str]| {
@@ -579,6 +662,17 @@ mod tests {
         for not in ["idle", "dev", "a"] {
             assert_eq!(on(&[not]), (none(), not.into()));
         }
+        // By what wakes the agent, whatever name the entry has.
+        let hooks = hangs_on(&items, &["build".into(), "o2".into(), "o3".into()]).hooks;
+        let hooks: Vec<_> = hooks.iter().map(|hook| (&*hook.by, hook.wakes)).collect();
+        assert_eq!(
+            hooks,
+            [
+                ("observer:o1", Wakes::Once),
+                ("observer:o2", Wakes::Clock),
+                ("observer:o3", Wakes::Again),
+            ]
+        );
         // Only a standing one: it wakes the agent again and again.
         let hung = hangs_on(std::slice::from_ref(&standing), &[]);
         assert_eq!(
@@ -605,6 +699,8 @@ mod tests {
             what: "Wake the Mac".into(),
             entries: entries.iter().map(|id| id.to_string()).collect(),
             standing: standing.iter().map(|id| id.to_string()).collect(),
+            hooks: Vec::new(),
+            need: Need::default(),
             since_ms: 1,
             said_at_ms: 1,
         };
@@ -638,5 +734,61 @@ mod tests {
             judge(&build, &left, &[Part::Observers], false),
             Look::Unread
         );
+    }
+
+    // Prevents: "Plug in the phone" that nobody hears because "Wake the Mac" was there a
+    // moment ago, and an agent that rings by finding other words.
+    #[test]
+    fn it_is_the_next_need_once_what_the_last_one_waited_for_came() {
+        let hooks = |of: &[(&str, Wakes)]| -> Vec<Hook> {
+            let hook = |&(id, wakes): &(&str, Wakes)| Hook {
+                by: format!("observer:{id}"),
+                wakes,
+            };
+            of.iter().map(hook).collect()
+        };
+        let first = Need {
+            since_ms: 1,
+            maybe_ms: 2,
+        };
+        let after = |before: &[(&str, Wakes)], now_on: &[(&str, Wakes)], fired: &[&str]| {
+            let before = Mark {
+                session_id: "s".into(),
+                what: "Wake the Mac".into(),
+                entries: Vec::new(),
+                standing: Vec::new(),
+                hooks: hooks(before),
+                need: first,
+                since_ms: 1,
+                said_at_ms: 1,
+            };
+            let fired: Vec<String> = fired.iter().map(|id| id.to_string()).collect();
+            need_after(&before, &hooks(now_on), &fired, 9)
+        };
+        let next = Need::new(9);
+        let maybe = Need {
+            maybe_ms: 9,
+            ..first
+        };
+        let mac = ("mac", Wakes::Once);
+        let phone = ("phone", Wakes::Once);
+        let build = ("build", Wakes::Once);
+        let timer = ("timer", Wakes::Clock);
+        let later = ("later", Wakes::Clock);
+        let every = ("every", Wakes::Again);
+        assert_eq!(after(&[mac], &[phone], &["mac"]), next);
+        assert_eq!(after(&[mac, timer], &[timer, phone], &["mac"]), next);
+        assert_eq!(after(&[mac, every], &[every, phone], &["mac"]), next);
+        // It expired, or the agent took it away. A timer ran out, and is set again.
+        assert_eq!(after(&[mac], &[phone], &[]), maybe);
+        assert_eq!(after(&[timer], &[later], &["timer"]), maybe);
+        assert_eq!(after(&[], &[phone], &["mac"]), maybe);
+        // A build is done, and the Mac still sleeps.
+        assert_eq!(after(&[mac, build], &[mac, phone], &["build"]), maybe);
+        assert_eq!(after(&[mac, timer], &[mac, later], &["timer"]), first);
+        // On the same, on more of it and on less.
+        for now_on in [&[mac][..], &[mac, phone], &[timer]] {
+            assert_eq!(after(&[mac, timer], now_on, &["mac"]), first);
+        }
     }
 }

@@ -137,6 +137,10 @@ pub struct Entry {
     #[serde(skip)]
     #[schemars(skip)]
     observer: Option<String>,
+    /// An observer of the time, a timer or a schedule's tick.
+    #[serde(skip)]
+    #[schemars(skip)]
+    by_clock: bool,
 }
 
 /// Who ends an entry.
@@ -172,6 +176,7 @@ impl Entry {
             stop_error: None,
             end,
             observer: None,
+            by_clock: false,
         }
     }
 }
@@ -370,10 +375,12 @@ pub(super) async fn running(deps: &Deps, session_id: &str) -> Result<Option<i64>
     Ok(turn.filter(|turn| turn.runs).map(|turn| turn.began_at))
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct LastTurn {
     began_at: i64,
     runs: bool,
+    /// The observers whose event it took. Another harness's turn doesn't say.
+    fired: Vec<String>,
 }
 
 /// The session's last turn, in whichever harness: one that moved has a record of both.
@@ -386,10 +393,12 @@ async fn last_turn(deps: &Deps, session_id: &str) -> Result<Option<LastTurn>, Ha
     let own = own.map(|turn| LastTurn {
         began_at: turn.created_at,
         runs: !turn.status.is_terminal(),
+        fired: turn.fired_observers,
     });
     let foreign = foreign.map(|turn| LastTurn {
         began_at: turn.started_at,
         runs: !turn.status.is_terminal(),
+        fired: Vec::new(),
     });
     let turns = own.into_iter().chain(foreign);
     Ok(turns.max_by_key(|turn| (turn.runs, turn.began_at)))
@@ -434,6 +443,7 @@ fn observers(session_id: &str, bindings: &[Binding], now: i64) -> Vec<Entry> {
             title: (b.event_action().or_else(|| binding_label(b))).map(str::to_string),
             since_ms: Some(b.created_at),
             until_ms,
+            by_clock: is_timer || source.is_some_and(|s| s.function_id == "cron::on-tick"),
             ..Entry::new(observer_entry_id(b), kind, state, end)
         }
     };

@@ -2269,7 +2269,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 session_id: "s".into(),
                 message: AgentMessage::user_text("[notification] fired"),
                 entry_id: "e_fire_sub_1".into(),
-                origin: None,
+                origin: Some(json!({ "binding": "sub" })),
                 channel: None,
                 written_at: None,
                 turn_opts: None,
@@ -2319,6 +2319,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
         turn["turn_id"], "t1",
         "the drained notification reseeds the session"
     );
+    assert_eq!(turn["fired_observers"], json!(["sub"]), "{turn}");
     assert!(turn.get("continues").is_none(), "{turn}");
 }
 

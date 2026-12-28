@@ -3036,12 +3036,11 @@ session's held message), else `input` when one has an answer, else `action`
 (`harness::waiting::needs-person`: something only the person can do). It follows what waits, without a
 sound: when the approval is given and a question is left, the notice gets a new
 `revision` and `on-changed` names nobody. What came less than 2 seconds ago is not
-in it yet.
+in it yet, unless it makes no sound for now (below).
 
 `news` is the `revision` that last brought something new: the notice was made,
 something else needs the person, a turn ended, one more conversation is done, or
-what seemed settled is back. What only the person can do is new in other words, and
-after it was gone: an agent that says it again once the person wrote is heard again.
+what seemed settled is back.
 It stays when `asks` changes, when a conversation
 leaves a bundle, when the next device is asked, and on `take-back`. So a console
 that closed a notice, or rang for it, at revision `r` has done so for as long as
@@ -3059,6 +3058,21 @@ needs the person. Turns that are done within 4 seconds are one notice, with the
 conversations in `chats`, and join an earlier one nobody has noticed yet. A
 schedule's own conversation (`metadata.cron_schedule`) waits up to a minute for
 `cron::on-run`: a quiet run makes none.
+
+**What only the person can do** (`asks: action`) makes one sound per main
+conversation, its sub-agents included, for as long as it waits: an agent that
+puts it in other words makes none. The next one makes its sound an hour after
+the last one at the earliest. Until then it is in the notice and on every
+console at once, silently; settled by then, it makes none. When the turn that
+says it ends within that hour, it makes its sound then, as the end of a turn is
+heard anyway. It is the next one after the last was answered, taken back or
+over. In its place, in other words, it is the next one when it hangs on
+something new instead of an observer that has fired. Where that can't be told
+(it still hangs on another thing the last one did, a timer or a schedule came
+round, an observer expired, a turn of another harness), only the hour counts. In
+the same words, or when it only adds to what the last one hung on, leaves some
+of it out or sets a new timer beside it, it is the same one. Questions,
+approvals and the rest ring as ever.
 
 **Who gets it.** On screen on a device in use (used within the last minute), it
 makes none; if it needs the person and nobody touches that device, it counts as
