@@ -653,6 +653,21 @@ async fn a_new_foreign_session_says_which_worker_started_it() {
     assert_eq!(started_by(None, says).await, Value::Null);
 }
 
+// Prevents: a worker that names itself wrongly starting a chat that looks like
+// a person's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_that_names_itself_wrongly_starts_nothing() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    let send = request(json!({
+        "message": "hello", "harness": "acp-fake",
+        "session": { "metadata": { "started_by": "reports" } }
+    }));
+    let error = Box::pin(handle(&stack.deps, send)).await.unwrap_err();
+    assert_eq!(error.code(), "harness/invalid_request");
+    assert!(stack.calls("session::create").is_empty());
+    assert!(stack.calls("acp-fake::harness::turn").is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_repeated_idempotency_key_answers_the_first_response() {
     let stack = Stack::new().await.with_fake_worker().await;

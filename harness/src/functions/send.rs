@@ -585,6 +585,7 @@ async fn handle_with_delivery_lock(
             Value::Null,
         ));
     }
+    crate::started_by::check(req.session.as_ref())?;
     let mut req = req;
     let behind = crate::started_by::behind(deps, sender.as_ref(), req.session.as_ref()).await;
     // The message says so too: a worker may write into a chat that is there.
