@@ -60,6 +60,45 @@ export interface BuildOptions {
    * bigger. Default limits.bundleFailBytes; at most limits.maxBundleBytes.
    */
   failBytes?: number
+  /**
+   * Leave `testTag` out of the bundle on the SDK's elements that only show
+   * something and listen to nothing (Text, Row, Column…). Default false:
+   * every tag ships. An app's tests build their own bundle without it.
+   * A list does that too, and takes it off the app's own components of these
+   * names: those that hand it on to nothing but such an element.
+   */
+  dropTestTags?: boolean | readonly string[]
+  /**
+   * Write what JSX hands a component in fewer bytes: about 14 for its
+   * children, about 7 for each other prop that is read by a getter. They are
+   * the getters JSX would have, defined as the component is made, which
+   * takes a few percent more time to draw; where a prop is read by a getter
+   * and another isn't, `Object.keys` gives the plain ones first. A choice
+   * between two values written out has no memo around its condition, and
+   * letters outside ASCII are written as themselves (the bundle is UTF-8).
+   * Default false.
+   */
+  shortChildren?: boolean
+  /**
+   * Leave the catalogue's tables (props, slots, what each catalogue added)
+   * of the components that aren't in the bundle out of it: about 200 bytes
+   * each. A component is in it when the app's code
+   * can come to it: in JSX, in a map of components, or any of them through
+   * `import * as Ui`. One that is made by its name alone
+   * (`createElement('Video')` of `@iii-dev/native-ui/renderer`, `<video>`)
+   * fails the build, with that name. Default false.
+   */
+  dropUnusedTypes?: boolean
+  /**
+   * Write a string that is in the bundle many times (`"center"`) once, and
+   * read it by a short name elsewhere, where that saves 100 bytes or more in
+   * all: 15 KiB of an app of 640, whose first start takes 2 % longer. The
+   * build fails if the bundle doesn't read the same, node by node, with each
+   * string back at its place, and where it has a direct `eval` or a `with`.
+   * Not for code that reads a function's own text (`f.toString()`): that is
+   * another one, and the build can't see it. Default false.
+   */
+  shareStrings?: boolean
   /** Keep rebuilding on changes; pairs with the worker's III_<NS>_NATIVE_UI_WATCH poller. */
   watch?: boolean
   log?: Pick<Console, 'info' | 'warn' | 'error'>
@@ -72,8 +111,10 @@ export declare function buildNativeUi(options: BuildOptions): Promise<BuildResul
 /** The size limits and the smoke run on a built bundle; throws when it must not ship. */
 export declare function checkBundle(
   source: string,
-  options?: { ns?: string; smoke?: boolean; failBytes?: number },
+  options?: { ns?: string; smoke?: boolean; failBytes?: number; checkIcons?: boolean },
 ): Promise<{ bytes: number; warnings: string[]; ready: ReadyInfo | null }>
 
 /** The esbuild plugin of the build (JSX through babel-preset-solid, universal). */
-export declare function nativeUiPlugin(): Plugin
+export declare function nativeUiPlugin(
+  options?: Pick<BuildOptions, 'dropTestTags' | 'shortChildren' | 'dropUnusedTypes'>,
+): Plugin

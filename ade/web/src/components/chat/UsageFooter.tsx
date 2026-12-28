@@ -34,7 +34,6 @@ import {
 } from '@/lib/claude-accounts-words'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { requestModelLibrary } from '@/lib/model-library/open'
-import { bundledProviderMark } from '@/lib/provider-marks'
 import { AccountDot } from './AccountCard'
 import {
   type AccountActions,
@@ -145,7 +144,7 @@ function ProviderQuotaRow({ quota }: { quota: ProviderQuota }) {
       className={RINGS_BUTTON}
     >
       <ProviderIcon
-        iconSvg={entry?.icon_svg ?? bundledProviderMark(quota.id)}
+        iconSvg={entry?.icon_svg}
         label={label}
         providerId={quota.id}
         className="size-5"
@@ -207,7 +206,6 @@ export function UsageFooter() {
             className={RINGS_BUTTON}
           >
             <ProviderIcon
-              iconSvg={bundledProviderMark('claude-code')}
               label="Claude Code"
               providerId="claude-code"
               className="size-5"
