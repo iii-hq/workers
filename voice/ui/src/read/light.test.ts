@@ -8,7 +8,7 @@ const SAID = 'One two three. Four five.'
 /** Where a word is on the page: jsdom lays nothing out. */
 let boxes: Record<string, { top: number; bottom: number }> = {}
 let caret: { offsetNode: Node; offset: number } | null = null
-const box = (range: Range) => ({ left: 0, right: 100, top: 400, bottom: 420, height: 20, width: 100, ...boxes[range.toString()] })
+const box = (range: Range) => ({ left: 0, right: 100, top: 400, bottom: 420, height: 20, width: 100, ...boxes[range.toString().replace('.', '')] })
 
 beforeEach(() => {
   boxes = {}
@@ -89,6 +89,7 @@ describe('the light', () => {
   it('leaves the page alone after somebody scrolled, until the word is back in view', () => {
     const { hear, list, scrolled } = rig()
     hear('One')
+    vi.advanceTimersByTime(10)
     list.dispatchEvent(new Event('scroll'))
     boxes.two = { top: 900, bottom: 920 }
     hear('two')
