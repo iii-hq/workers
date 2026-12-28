@@ -23,7 +23,8 @@ const GAPS: [i64; 5] = [2, 5, 15, 30, 60];
 pub(super) enum Held {
     /// The schedule waits already.
     Already,
-    Begins(Wait),
+    /// With the target that was asked about.
+    Begins(Wait, Work),
 }
 
 /// The wait that starts with the fire at `at`, which is not in it yet.
@@ -115,14 +116,44 @@ impl Keeper {
     /// Whether a fire of the schedule has to wait. Asks before the claim, and
     /// leaves the fires of a schedule that waits to its own clock.
     pub(super) async fn held_back(&self, entry: &Entry) -> Option<Held> {
-        let (definition, log) = (entry.definition(), entry.log());
+        if !self.catch_up_on_a_pause(entry).await {
+            return Some(Held::Already);
+        }
+        let log = entry.log();
         if log.waiting.is_some() {
             return Some(Held::Already);
         }
-        match ready::now(self.bus.as_ref(), &definition, &log).await {
-            Answer::Wait(wait) => Some(Held::Begins(wait)),
-            Answer::Ready | Answer::Unknown => None,
+        match self.asked(entry).await {
+            (Answer::Wait(wait), target) => Some(Held::Begins(wait, target)),
+            _ => None,
         }
+    }
+
+    /// Asks whether the schedule's model can work now, and for which target that
+    /// was. One that was changed while it asked is asked about again.
+    async fn asked(&self, entry: &Entry) -> (Answer, Work) {
+        loop {
+            let definition = entry.definition();
+            let answer = ready::now(self.bus.as_ref(), &definition, &entry.log()).await;
+            if entry.definition().target == definition.target {
+                return (answer, definition.target.clone());
+            }
+        }
+    }
+
+    /// Ends a wait that was over with a pause, when State did not take that in.
+    /// `false` when it still does not.
+    async fn catch_up_on_a_pause(&self, entry: &Entry) -> bool {
+        if !entry.unowed.load(Ordering::SeqCst) {
+            return true;
+        }
+        let written = self
+            .write_log(entry, on_disk, |_, log| log.waited_in_vain())
+            .await;
+        if written.is_ok() {
+            entry.unowed.store(false, Ordering::SeqCst);
+        }
+        written.is_ok()
     }
 
     /// Writes down that the fire at `at` waits. `false` when it does not: it is
@@ -139,6 +170,7 @@ impl Keeper {
     ) -> bool {
         let id = new_id();
         let mut retry = Retry::new();
+        let changed = AtomicBool::new(false);
         loop {
             let written = self
                 .write_log(entry, on_disk, |definition, log| {
@@ -149,7 +181,10 @@ impl Keeper {
                     }
                     let begins = match held {
                         Held::Already => None,
-                        Held::Begins(wait) => Some(begins(&id, at, wait, now_ms())),
+                        Held::Begins(wait, target) => {
+                            changed.store(definition.target != *target, Ordering::SeqCst);
+                            Some(begins(&id, at, wait, now_ms()))
+                        }
                     };
                     let next = joined(definition, log, at, begins)?;
                     let skip_past = late.then(|| past_skip(definition, &next, Utc::now()));
@@ -161,8 +196,9 @@ impl Keeper {
                     if written && late {
                         lock(&entry.owed).take();
                     }
-                    // Also after a write whose answer was lost.
-                    self.keep_waiting(entry, false);
+                    // Also after a write whose answer was lost. What was
+                    // answered for another target is asked again at once.
+                    self.keep_waiting(entry, changed.load(Ordering::SeqCst));
                     return written;
                 }
                 Err(error) if Utc::now() >= give_up => {
@@ -267,10 +303,16 @@ impl Keeper {
     /// Makes the run a schedule owes, if its model can work now. `at_once`: not
     /// by its clock, which goes on once `clock` is dropped.
     async fn look(self: &Arc<Self>, entry: &Arc<Entry>, at_once: bool, clock: oneshot::Sender<()>) {
-        // Another one is about to, behind a run in progress perhaps.
-        let Ok(looking) = entry.looking.try_lock() else {
-            return;
+        // Another one is about to, behind a run in progress perhaps. What was
+        // changed meanwhile is looked at after it.
+        let looking = match entry.looking.try_lock() {
+            Ok(looking) => looking,
+            Err(_) if at_once => entry.looking.lock().await,
+            Err(_) => return,
         };
+        if !self.catch_up_on_a_pause(entry).await {
+            return;
+        }
         let over = self
             .write_log(entry, on_disk, |definition, log| {
                 nobody_wants_it(definition, log).then(|| log.waited_in_vain())?
@@ -315,18 +357,22 @@ impl Keeper {
     /// Asks again. Is the limit still used up, the wait goes on as was
     /// answered.
     async fn may_go_on(&self, entry: &Entry) -> bool {
-        let (definition, log) = (entry.definition(), entry.log());
+        let log = entry.log();
         let Some(waiting) = &log.waiting else {
             return false;
         };
-        match ready::now(self.bus.as_ref(), &definition, &log).await {
+        let (answer, target) = self.asked(entry).await;
+        match answer {
             Answer::Ready => true,
             // The time it was told stands: the harness may be restarting too.
             Answer::Unknown => waiting.until.is_none_or(|until| until <= now_ms()),
             Answer::Wait(wait) => {
                 // Not written: it asks again in a minute.
                 let _ = self
-                    .write_log(entry, on_disk, |_, log| {
+                    .write_log(entry, on_disk, |definition, log| {
+                        if definition.target != target {
+                            return None;
+                        }
                         let waiting = put_off(log.waiting.as_ref()?, &wait, now_ms())?;
                         Some(Log {
                             waiting: Some(waiting),

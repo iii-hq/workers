@@ -454,8 +454,10 @@ ordinary one: it hears nothing of the wait.
 **Which limit counts** is the harness's to say. Cron tells it the chat (with
 `each_run: "new_chat"`, that of the latest run since the schedule was changed),
 the harness, the provider and the model as far as the schedule names them, and
-when a run last got an answer: a limit met before that is lifted. The chat's own
-limit counts, unless the schedule names another model by now, and one that another
+when a run last got an answer since the schedule was changed: a limit met before that
+is lifted. The chat's own
+limit counts, unless the schedule names another model by now (a new chat with a
+`profile` and no `model` goes by the one the profile names now), and one that another
 chat met on the same model, when neither names an account or both the same one. Of
 several the latest time counts. With a bare model id instead of `provider::model`,
 others' don't. A chat somebody chose that waits to carry on does that first,
@@ -493,8 +495,8 @@ time does not count for its `timeout_ms`. Fires meanwhile are `skipped` as durin
 any run; with `overlap: "queue"` they do not pile up behind it but wait together,
 and one run is made for them. `cron::schedules::run` has the harness try again
 now and answers with that run, but an agent gets `ALREADY_RUNNING`; `pause` and `delete` end the wait, and the run
-fails. A turn that had written something is not run again by itself: its failure
-is the run's.
+fails. A turn that had written something before its provider went away is not run
+again by itself: its failure is the run's.
 
 **An older cron worker** does not read the runs of a schedule that waits. It lists
 that one as `broken` and does not run it; a newer one goes on from there. What
