@@ -8,7 +8,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use acp_client::history::{
-    FRAMING, History, Loaded, MAX_UPDATE_BYTES, Replay, batches, from_replay, strip_iii,
+    FRAMING, History, Loaded, MAX_UPDATE_BYTES, Replay, SAID_ALOUD, batches, from_replay, strip_iii,
 };
 use acp_client::turn::{
     NOTE_HEAD, NOTE_TAIL, NOTE_TAIL_BEFORE_CONTEXT, iii_cli_note, iii_cli_note_before_context,
@@ -25,7 +25,7 @@ const TRUNCATED: &str = "\n… [truncated]";
 const NO_RESULT: &str = "The agent did not report a result for this call.";
 
 fn note() -> String {
-    iii_cli_note(Duration::from_secs(600))
+    iii_cli_note(Duration::from_secs(600), None)
 }
 
 fn history(updates: Vec<Value>) -> History {
@@ -100,8 +100,8 @@ fn opencode_replay_becomes_the_rows_a_live_turn_writes() {
 #[test]
 fn the_note_constants_are_the_builders_own() {
     let d = Duration::from_secs(600);
-    let plain = iii_cli_note(d);
-    let before = iii_cli_note_before_context(d, None);
+    let plain = iii_cli_note(d, None);
+    let before = iii_cli_note_before_context(d, None, None);
     assert!(plain.starts_with(NOTE_HEAD) && plain.ends_with(NOTE_TAIL));
     assert!(before.starts_with(NOTE_HEAD) && before.ends_with(NOTE_TAIL_BEFORE_CONTEXT));
     let body = plain.strip_suffix(NOTE_TAIL).unwrap();
@@ -162,11 +162,23 @@ fn pi_replay_shows_each_shell_commands_output_and_each_tools_text() {
     );
 }
 
+// Prevents: a record of a voice talk shown as the person's words, in a chat
+// that goes on from the agent's own session.
+#[test]
+fn what_was_said_aloud_is_known_by_the_harnesss_own_words() {
+    let harness = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../harness/src/said.rs"
+    ));
+    let head = format!("const HEAD: &str = \"{SAID_ALOUD}");
+    assert!(harness.contains(&head), "{head}");
+}
+
 #[test]
 fn the_note_and_the_earlier_conversation_are_stripped() {
     let d = Duration::from_secs(600);
-    let plain = iii_cli_note(d);
-    let before = iii_cli_note_before_context(d, None);
+    let plain = iii_cli_note(d, None);
+    let before = iii_cli_note_before_context(d, None, None);
     let context = &format!(
         "{FRAMING}\n<earlier_conversation>\n[person] the old ask\n</earlier_conversation>"
     );
@@ -183,6 +195,7 @@ fn the_note_and_the_earlier_conversation_are_stripped() {
         context.to_string(),
         format!("{context}\n{left_out}"),
         format!("{NOTE_HEAD}\na note cut short"),
+        format!("{SAID_ALOUD}the last message you got.]\nSaid aloud: hi"),
     ] {
         assert_eq!(strip_iii(&only_iii), "");
     }
@@ -204,7 +217,7 @@ fn the_note_and_the_earlier_conversation_are_stripped() {
 #[test]
 fn a_block_without_its_tag_is_stripped_too() {
     // The harness kept nothing of the earlier conversation: framing and the left-out line only.
-    let before = iii_cli_note_before_context(Duration::from_secs(600), None);
+    let before = iii_cli_note_before_context(Duration::from_secs(600), None, None);
     let block = format!("{FRAMING}\nItems left out for size: 3 (entries e_1 to e_3).");
     assert_eq!(strip_iii(&format!("{block}\nhello")), "hello");
     assert_eq!(strip_iii(&format!("{before}\n{block}\nhello")), "hello");
@@ -216,7 +229,7 @@ fn a_block_without_its_tag_is_stripped_too() {
 
 #[test]
 fn a_left_out_line_glued_to_the_persons_text_keeps_the_text() {
-    let before = iii_cli_note_before_context(Duration::from_secs(600), None);
+    let before = iii_cli_note_before_context(Duration::from_secs(600), None, None);
     let left_out = "Items left out for size: 3 (entries e_1 to e_3).";
     let tagged =
         format!("{FRAMING}\n<earlier_conversation>\nx\n</earlier_conversation>\n{left_out}");
@@ -250,7 +263,7 @@ fn a_persons_text_that_mentions_the_block_stays_whole() {
 
 #[test]
 fn an_oversized_persons_chunk_is_stripped_before_it_is_cut() {
-    let before = iii_cli_note_before_context(Duration::from_secs(600), None);
+    let before = iii_cli_note_before_context(Duration::from_secs(600), None, None);
     let body = "x".repeat(300 * 1024);
     let chunk = format!(
         "{before}\n{FRAMING}\n<earlier_conversation>\n{body}\n</earlier_conversation>\nhello"
