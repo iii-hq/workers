@@ -4,6 +4,8 @@
 
 ### Changed
 
+- **The copy button of your own message stands under the bubble.** It lay over the upper edge of
+  the bubble, and on a message of one line it covered the last words. It still shows on hover.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP

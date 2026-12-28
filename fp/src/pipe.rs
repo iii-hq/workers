@@ -452,15 +452,16 @@ fn forbidden_unprefixed_step(
     // Choosing who hears the person writes Voice's settings and may send the
     // microphone to another server; a check that asks the service, a voice that
     // says its sentence and a talk in real time may be paid by the person. All of
-    // it is theirs to allow, one call at a time.
-    if matches!(
-        function_id,
-        "voice::choices::set"
-            | "voice::choices::remove"
-            | "voice::choices::check"
-            | "voice::voices::sample"
-            | "voice::talk::start"
-    ) {
+    // it is theirs to allow, one call at a time; nothing of a talk is an agent's.
+    if function_id.starts_with("voice::talk::")
+        || matches!(
+            function_id,
+            "voice::choices::set"
+                | "voice::choices::remove"
+                | "voice::choices::check"
+                | "voice::voices::sample"
+        )
+    {
         return Some(
             "who hears the person, and what may spend from their voice account, is not \
              supported in a pipe — steps run with worker authority, which would bypass the \
@@ -534,6 +535,25 @@ fn forbidden_unprefixed_step(
             "only what reads a canvas (canvas::list/get/find/look/check/agents, board::read, \
              rounds::list/get, notes::list, agreed::read) is supported in a pipe — a step doesn't \
              say who calls, so canvas would take it for the person: call it from the turn",
+        );
+    }
+    if matches!(
+        function_id,
+        "kanban::milestone::complete"
+            | "kanban::milestone::reopen"
+            | "kanban::milestone::delete"
+            | "kanban::project::agents"
+    ) {
+        return Some(
+            "ending a milestone and how many agents work on a project are the person's, on the \
+             board — a step doesn't say who calls, so kanban would take it for them",
+        );
+    }
+    // What the chat's box lists while the person types, as every mention.
+    if function_id.starts_with("kanban::mention::") {
+        return Some(
+            "kanban's mentions are for the chat's box, not for a step — read the board with \
+             kanban::ticket::list or kanban::overview::get",
         );
     }
     if function_id.starts_with("home::") && !HOME_READS.contains(&function_id) {
@@ -1792,6 +1812,38 @@ mod tests {
     }
 
     #[test]
+    fn what_a_person_ends_on_the_board_never_rides_a_pipe() {
+        for prefix in ["", "laptop::", "a::b::"] {
+            for (id, says) in [
+                ("kanban::milestone::complete", "the person's, on the board"),
+                ("kanban::milestone::reopen", "the person's, on the board"),
+                ("kanban::milestone::delete", "the person's, on the board"),
+                ("kanban::project::agents", "the person's, on the board"),
+                ("kanban::mention::get", "for the chat's box"),
+                ("kanban::mention::milestone::search", "for the chat's box"),
+            ] {
+                let id = format!("{prefix}{id}");
+                for gate in [false, true] {
+                    let reason = forbidden_step(&id, gate).unwrap_or_else(|| panic!("{id}"));
+                    assert!(reason.contains(says), "{id}: {reason}");
+                    let problem = format!("call 12 ({id}): {reason}");
+                    assert!(problem.chars().count() <= MAX_PROBLEM_CHARS, "{problem}");
+                }
+            }
+            // An agent's own work on the board does.
+            for id in [
+                "kanban::overview::get",
+                "kanban::milestone::list",
+                "kanban::milestone::create",
+                "kanban::ticket::plan",
+                "kanban::ticket::criterion",
+            ] {
+                assert_eq!(forbidden_step(&format!("{prefix}{id}"), true), None, "{id}");
+            }
+        }
+    }
+
+    #[test]
     fn of_home_only_reads_ride_a_pipe() {
         for prefix in ["", "laptop::", "a::b::"] {
             for read in HOME_READS {
@@ -1805,6 +1857,9 @@ mod tests {
                 "home::import",
                 "home::here",
                 "home::state::compare-and-set",
+                "home::chat::get",
+                "home::chat::set",
+                "home::chat::talk",
             ] {
                 let id = format!("{prefix}{other}");
                 let reason = forbidden_step(&id, false).unwrap_or_else(|| panic!("{id}"));
@@ -1939,6 +1994,10 @@ mod tests {
             ("voice::choices::check", "hears the person"),
             ("voice::voices::sample", "hears the person"),
             ("voice::talk::start", "hears the person"),
+            ("voice::talk::options", "hears the person"),
+            ("voice::talk::push", "hears the person"),
+            ("harness::limits::always", "turn-control"),
+            ("approval::let-through", "approval functions"),
             ("voice::models::download", "a speech model"),
             ("voice::models::remove", "a speech model"),
         ] {
