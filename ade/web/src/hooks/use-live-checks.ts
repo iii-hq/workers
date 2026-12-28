@@ -69,6 +69,7 @@ export function useLiveChecks({
     let alive = true
     let reading = false
     let rounds = 0
+    let away = false
     const missed = new Map<string, number>()
     /** Rounds since a pull request came into the list. */
     const listed = new Map<string, number>()
@@ -76,7 +77,13 @@ export function useLiveChecks({
       const { open, read, shown } = latest.current
       if (reading || !read) return
       // Out of sight it would only use up the person's GitHub limit.
-      if (!onScreen(shown())) return
+      if (!onScreen(shown())) {
+        away = true
+        return
+      }
+      // What was read before may be old by now: all of them start over.
+      if (away) listed.clear()
+      away = false
       rounds += 1
       const slow = rounds % SLOW_ROUND === 0
       const due = open.filter((row) => {

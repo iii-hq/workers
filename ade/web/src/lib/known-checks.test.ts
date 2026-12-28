@@ -5,6 +5,7 @@ import {
   noteChecks,
   readSharedChecks,
   resetKnownChecksForTests,
+  sharedSource,
   subscribeKnownChecks,
 } from './known-checks'
 import type { CheckBucket, CheckCounts } from './pull-request-checks'
@@ -99,4 +100,18 @@ describe('readSharedChecks', () => {
     await slow
     expect(knownChecks([pr(1)])?.counts.running).toBe(0)
   })
+})
+
+it('a shared source asks for the checks alone, and once', async () => {
+  const checks = vi.fn(async () => [{ bucket: 'pending' }])
+  const source = { list: vi.fn(), view: vi.fn(), checks }
+  await Promise.all([
+    sharedSource(source).checks('o/r', 1),
+    sharedSource(source).checks('O/R', 1),
+  ])
+  expect(checks).toHaveBeenCalledTimes(1)
+  expect(knownChecks([pr(1)])?.counts.running).toBe(1)
+  await sharedSource(source, { fresh: true }).checks('o/r', 1)
+  expect(checks).toHaveBeenCalledTimes(2)
+  expect(sharedSource(source).view).toBe(source.view)
 })

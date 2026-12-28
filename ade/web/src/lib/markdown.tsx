@@ -433,7 +433,7 @@ function LinkTarget({
     <a
       href={href}
       className={cn(linkClassName, className)}
-      title={title ?? item.description}
+      title={[title, item.description].filter(Boolean).join(', ') || undefined}
       target="_blank"
       rel="noopener noreferrer"
     >

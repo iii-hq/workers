@@ -11,7 +11,7 @@ import {
   resetKnownChecksForTests,
 } from '@/lib/known-checks'
 import { FOLLOWED_AT_MOST, useChecks, useFollowChecks } from './use-checks'
-import { LIVE_CHECKS_MS } from './use-live-checks'
+import { LIVE_CHECKS_MS, SLOW_ROUND } from './use-live-checks'
 
 const pr = (number: number): PullRequestRef => ({
   repo: 'o/r',
@@ -109,6 +109,38 @@ describe('checks, the same everywhere', () => {
     expect(renderToStaticMarkup(badge)).toBe('')
     noteChecks(pr(1), { total: 3, passed: 1, failed: 0, running: 2 })
     expect(renderToStaticMarkup(badge)).toContain('2/3')
+  })
+
+  it('goes on reading what runs when the list changes in between', async () => {
+    const badge = <Badge key="badge" addresses={[pr(1).url]} />
+    const show = (open: PullRequestRef[]) =>
+      act(async () => root.render([<Chat key="chat" open={open} />, badge]))
+    await show([pr(1)])
+    // Past the first rounds, in which everything is read.
+    await pass(LIVE_CHECKS_MS * (SLOW_ROUND + 1))
+    await show([pr(1), pr(2)])
+    running = 1
+    await pass(LIVE_CHECKS_MS)
+    expect(box.querySelector('b')?.textContent).toBe('1/3')
+  })
+
+  it('reads again soon when the chat comes back on screen', async () => {
+    running = 0
+    const show = (hidden: boolean) =>
+      act(async () =>
+        root.render([
+          <Chat key="chat" open={[pr(1)]} hidden={hidden} />,
+          <Badge key="badge" addresses={[pr(1).url]} />,
+        ]),
+      )
+    await show(false)
+    await pass(LIVE_CHECKS_MS * SLOW_ROUND)
+    await show(true)
+    await pass(KNOWN_FOR_MS)
+    expect(box.querySelector('b')).toBeNull()
+    await show(false)
+    await pass(LIVE_CHECKS_MS)
+    expect(box.querySelector('b')).not.toBeNull()
   })
 
   it('reads the newest few of many, and none out of sight', async () => {

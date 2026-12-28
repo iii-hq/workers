@@ -35,6 +35,17 @@ describe('findTextRange', () => {
     )
   })
 
+  it('passes over the checks behind a link', () => {
+    const root = prose(
+      '<p>See <a>the fix<span class="chat-link-checks"><span>9/22</span></span></a> now</p>',
+    )
+    const range = findTextRange(root, 'See the fix now')
+    expect([
+      range?.startContainer.textContent,
+      range?.endContainer.textContent,
+    ]).toEqual(['See ', ' now'])
+  })
+
   it('returns null when the text is not there', () => {
     expect(findTextRange(prose('<p>abc</p>'), '**abc**')).toBeNull()
     expect(findTextRange(prose('<p>abc</p>'), '   ')).toBeNull()

@@ -147,7 +147,8 @@ export function splitQuotedMessage(
 
 /**
  * The range of `text` inside `root`'s rendered text, ignoring whitespace (a
- * selection joins blocks with newlines the DOM does not have), or null.
+ * selection joins blocks with newlines the DOM does not have) and the checks
+ * behind a link, which change and are in no selection. Or null.
  */
 export function findTextRange(root: Node, text: string): Range | null {
   const wanted = text.replace(/\s+/g, '')
@@ -157,6 +158,10 @@ export function findTextRange(root: Node, text: string): Range | null {
   const walker = root.ownerDocument?.createTreeWalker(
     root,
     NodeFilter.SHOW_TEXT,
+    (node) =>
+      node.parentElement?.closest('.chat-link-checks')
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT,
   )
   for (let node = walker?.nextNode(); node; node = walker?.nextNode()) {
     const value = (node as Text).data

@@ -141,7 +141,7 @@ import {
 } from '@/lib/context-groups'
 import { openChatFile } from '@/lib/file-navigation'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
-import { noteChecks, readSharedChecks } from '@/lib/known-checks'
+import { sharedSource } from '@/lib/known-checks'
 import {
   githubPullRequest,
   githubPullRequestId,
@@ -651,6 +651,7 @@ export function ChatContextPanel({
   /** The repo and branch whose PRs were read: no Create PR before that. */
   const [prsReadFor, setPrsReadFor] = useState<string | null>(null)
   const [prTick, setPrTick] = useState(0)
+  const seenPrTick = useRef(0)
   /** The branch `pullRequests` was read for. */
   const readTarget = useRef<string | null>(null)
   // biome-ignore lint/correctness/useExhaustiveDependencies: mentionedKey stands for `mentioned`; status and prTick re-read
@@ -661,10 +662,13 @@ export function ChatContextPanel({
       return
     }
     let alive = true
+    // Something was done to a pull request: an answer from before doesn't do.
+    const fresh = prTick !== seenPrTick.current
+    seenPrTick.current = prTick
     void (async () => {
       const gh = await withGh?.()
       const read = gh
-        ? await readPullRequests(ghSource(gh), {
+        ? await readPullRequests(sharedSource(ghSource(gh), { fresh }), {
             repo,
             branch,
             mentioned,
@@ -676,12 +680,8 @@ export function ChatContextPanel({
       const sameBranch = readTarget.current === target
       readTarget.current = target
       // Without any answer (`gh` out of reach) the rows stay as they are.
-      if (read) {
-        for (const row of read.rows) {
-          if (row.checksRead !== false) noteChecks(row, row.counts)
-        }
-        setPullRequests((shown) => keepUnread(read, shown, sameBranch))
-      } else if (!sameBranch) setPullRequests([])
+      if (read) setPullRequests((shown) => keepUnread(read, shown, sameBranch))
+      else if (!sameBranch) setPullRequests([])
       // Only a read that answered for the branch says it has no PR.
       setPrsReadFor(read?.branchListed ? `${repo}@${branch}` : null)
     })()
@@ -748,11 +748,10 @@ export function ChatContextPanel({
     since: `${repo}@${branch} ${conversation.status} ${focusTick}`,
     read:
       active && withGh
-        ? (pr) =>
-            readSharedChecks(pr, async () => {
-              const gh = await withGh?.()
-              return gh && ghSource(gh).checks(pr.repo, pr.number)
-            })
+        ? async (pr) => {
+            const gh = await withGh()
+            return sharedSource(ghSource(gh)).checks(pr.repo, pr.number)
+          }
         : null,
     onCounts: (counts) => setPullRequests((rows) => withCounts(rows, counts)),
     onSettled: () => setPrTick((tick) => tick + 1),

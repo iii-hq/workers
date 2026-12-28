@@ -3,7 +3,6 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
   useSyncExternalStore,
 } from 'react'
 import {
@@ -12,14 +11,14 @@ import {
   type PullRequestRef,
   type PullRequestRow,
   parsePullRequestUrl,
-  withCounts,
 } from '@/lib/chat-aside'
 import {
   type KnownChecks,
   knownChecks,
-  readSharedChecks,
+  sharedSource,
   subscribeKnownChecks,
 } from '@/lib/known-checks'
+import type { CheckCounts } from '@/lib/pull-request-checks'
 import { onScreen, useLiveChecks } from './use-live-checks'
 
 /**
@@ -47,12 +46,15 @@ export function useChecks(addresses: readonly string[]): KnownChecks | null {
     three times a minute, of the 5,000 an hour GitHub gives a person. */
 export const FOLLOWED_AT_MOST = 5
 
-const asRow = (pr: PullRequestRef): PullRequestRow => ({
+const asRow = (
+  pr: PullRequestRef,
+  counts: CheckCounts | null,
+): PullRequestRow => ({
   ...pr,
   title: '',
   state: 'open',
   checks: null,
-  counts: null,
+  counts,
   additions: null,
   deletions: null,
   autoMerge: false,
@@ -80,17 +82,20 @@ export function useFollowChecks({
   shown: () => HTMLElement | null
 }): void {
   const key = JSON.stringify(open.slice(-FOLLOWED_AT_MOST))
-  const start = useMemo<PullRequestRow[]>(
-    () => (JSON.parse(key) as PullRequestRef[]).map(asRow),
-    [key],
-  )
-  const [read, setRead] = useState({ start, rows: start })
-  const rows = read.start === start ? read.rows : start
-  const readOne = (pr: PullRequestRef) =>
-    readSharedChecks(pr, async () => {
-      const runner = await gh?.()
-      return runner ? ghSource(runner).checks(pr.repo, pr.number) : null
-    })
+  const prs = useMemo<PullRequestRef[]>(() => JSON.parse(key), [key])
+  // From the page's store, so a count outlives a change of the list.
+  const read = () =>
+    JSON.stringify(prs.map((pr) => knownChecks([pr])?.counts ?? null))
+  const known = useSyncExternalStore(subscribeKnownChecks, read, read)
+  const rows = useMemo(() => {
+    const counts: (CheckCounts | null)[] = JSON.parse(known)
+    return prs.map((pr, at) => asRow(pr, counts[at]))
+  }, [prs, known])
+  const readOne = async (pr: PullRequestRef) => {
+    const runner = await gh?.()
+    if (!runner) return null
+    return sharedSource(ghSource(runner)).checks(pr.repo, pr.number)
+  }
   const latest = useRef({ readOne, shown })
   useLayoutEffect(() => {
     latest.current = { readOne, shown }
@@ -100,13 +105,14 @@ export function useFollowChecks({
   // biome-ignore lint/correctness/useExhaustiveDependencies: `since` asks again
   useEffect(() => {
     if (!on || !onScreen(latest.current.shown())) return
-    for (const pr of start) void latest.current.readOne(pr)
-  }, [on, start, since])
+    for (const pr of prs) void latest.current.readOne(pr)
+  }, [on, prs, since])
   useLiveChecks({
     rows,
     since,
     read: on ? readOne : null,
-    onCounts: (counts) => setRead({ start, rows: withCounts(rows, counts) }),
+    // The store has them already.
+    onCounts: () => {},
     // Whether it is still open is for the caller to say, through `open`.
     onSettled: () => {},
     shown,

@@ -1,9 +1,9 @@
 /**
  * The checks of pull requests as this page last read them, by pull request.
  * One pull request shows in several places (the Context panel, a link in a
- * reply, the chat's row): one of them reads, all of them say the same.
+ * message): one of them reads, all of them say the same.
  */
-import type { PullRequestRef } from './chat-aside'
+import type { PullRequestRef, PullRequestSource } from './chat-aside'
 import {
   type CheckBucket,
   type CheckCounts,
@@ -80,6 +80,20 @@ export function readSharedChecks(
   asked.set(key, { at: Date.now(), answer })
   return answer
 }
+
+/** `source`, with the checks read once for all who ask. */
+export const sharedSource = (
+  source: PullRequestSource,
+  options?: { fresh?: boolean },
+): PullRequestSource => ({
+  ...source,
+  checks: (repo, number) =>
+    readSharedChecks(
+      { repo, number },
+      () => source.checks(repo, number),
+      options,
+    ),
+})
 
 export interface KnownChecks {
   /** Of all pull requests that were read lately, together. */
