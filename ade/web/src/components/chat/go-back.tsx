@@ -67,13 +67,14 @@ export function EditFromHere({ message }: { message: UserMessage }) {
           <IconButton
             label={label}
             size="sm"
+            data-message-action="edit"
             data-edit-from-here=""
             data-last={goBack.lastId === message.id || undefined}
             // Still reached by keyboard and pointer, so that it can say why.
             aria-disabled={goBack.blocked !== null || undefined}
             className={cn(
-              'chat-user-copy chat-user-edit',
-              goBack.blocked && 'cursor-default text-ink-ghost',
+              'chat-message-action',
+              goBack.blocked && 'cursor-default',
             )}
             onClick={() => {
               if (!goBack.blocked) goBack.edit(message)
@@ -83,7 +84,7 @@ export function EditFromHere({ message }: { message: UserMessage }) {
           </IconButton>
         }
       />
-      <TooltipContent side="top">{label}</TooltipContent>
+      <TooltipContent side="bottom">{label}</TooltipContent>
     </Tooltip>
   )
 }
