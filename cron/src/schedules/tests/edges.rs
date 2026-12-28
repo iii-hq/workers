@@ -415,6 +415,20 @@ fn the_times_that_wait_for_a_limit_did_not_run() {
         "provider_named": true, "tries": 0, "at": at(0), "before": at(1), "passed": 301,
     });
     assert_eq!(ran(Value::Null) - ran(waiting.clone()), 301);
+    // One of them was skipped before: it did not run once, not twice.
+    let short = |runs: Value| {
+        let mut wait = waiting.clone();
+        (wait["since"], wait["passed"]) = (json!(at(5)), json!(6));
+        let planned = of(
+            "*/10 * * * * *",
+            json!({ "enabled": false, "armed_at": at(1000) }),
+            json!({ "last_scheduled_at": at(0), "waiting": wait, "runs": runs }),
+        );
+        last_hours(&planned, 2, 20)["band"]["count"].clone()
+    };
+    let skipped = json!([{ "id": "s", "status": "skipped", "scheduled_at": at(3) }]);
+    assert_eq!(short(json!([])), json!(ran(Value::Null) - 6));
+    assert_eq!(short(skipped), json!(ran(Value::Null) - 6));
 
     let told = |more: Value| {
         let log = json!({ "last_scheduled_at": at(0), "waiting": waiting });
