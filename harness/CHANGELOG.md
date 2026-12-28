@@ -9,6 +9,14 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **A schedule's message survives a provider that is away.** With `options.carry_on` on
+  `harness::send`, a turn that fails at a usage limit, because the provider gives no
+  answer or because it wants a new sign-in runs again by itself, with no second message:
+  after 2, 5, 15 and 30 minutes, then every hour for a day. `harness::status` and
+  `harness::on-turn-completed` say so (`waiting_for_provider`), and
+  `harness::usage-limits::dont-wait` takes `by`. A turn that wrote something before it
+  failed is not run again. An agent that wants a sign-in now gives its turn the failure
+  code `llm.auth_expired`.
 - **Whoever starts chats by the clock can ask first.** `harness::usage-limits::check`
   (internal) says whether a chat, or a new one with a given model, would run into a
   usage limit the harness knows of, and when to ask again.
