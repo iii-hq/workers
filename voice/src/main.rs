@@ -32,6 +32,7 @@ use voice::events::{self, Emitter, IiiDeliverer};
 use voice::functions::{self, AppState};
 use voice::session::Sessions;
 use voice::steps::Steps;
+use voice::talk::driver::Talks;
 use voice::tts::Speaker;
 use voice::{configuration, manifest, ui};
 
@@ -192,6 +193,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         cell.clone(),
     ));
     let calls = Arc::new(Calls::default());
+    let talks = Arc::new(Talks::default());
     let speaker = Arc::new(Speaker::new(emitter.clone()));
     let state = Arc::new(AppState {
         iii: iii.clone(),
@@ -199,6 +201,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         engine: engine.clone(),
         sessions: sessions.clone(),
         calls: calls.clone(),
+        talks: talks.clone(),
         speaker: speaker.clone(),
         emitter,
         steps: Steps::new(iii.clone()),
@@ -206,6 +209,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     });
 
     driver::register(&iii, calls.clone());
+    voice::talk::driver::register(&iii, talks.clone());
     functions::follow_who_comes_and_leaves(&iii, state.steps.clone(), state.desk.clone());
     functions::register_all(&iii, &state);
     ui::register(&iii);
@@ -265,7 +269,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     unload.abort();
     leftovers.abort();
     returns.abort();
-    calls.stop_all().await;
+    tokio::join!(calls.stop_all(), talks.stop_all());
     sessions.stop_all().await;
     speaker.stop(None).await;
     iii.shutdown_async().await;
