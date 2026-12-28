@@ -1260,7 +1260,7 @@ test.describe('sidebar window', () => {
 
   test('a chat changing section keeps its open dialog', async ({ page }) => {
     await openList(page, 300)
-    // 26 hours old: an older bucket, and new activity moves it to Today.
+    // Two days old: an older bucket, and new activity moves it to Today.
     await page.locator(chat(26)).dblclick()
     const dialog = page.getByRole('dialog')
     await expect(dialog).toBeVisible()
