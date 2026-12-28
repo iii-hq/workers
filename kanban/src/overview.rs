@@ -16,7 +16,6 @@ use crate::config::KanbanConfig;
 use crate::days::{Calendar, Offset, instant};
 use crate::for_you::{ForYou, Need, cut, for_you, need};
 use crate::functions::{Ctx, moment};
-use crate::limits::limit_of;
 use crate::milestones::{self, MilestoneRef, MilestoneState, StageCounts};
 use crate::pace::{HIGH, LOW, State, StateCode};
 use crate::progress::{self, PlanCount};
@@ -62,7 +61,7 @@ pub enum ProjectKind {
 /// Tickets done a week.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Pace {
-    /// Over the last four weeks; null before any ticket was done. With `agents`, what it would be.
+    /// What was done over the last four weeks, whoever did it; null before any ticket was done. With `agents`, what it would be with as many.
     pub per_week: Option<f64>,
     /// Over the four weeks before those.
     pub before: Option<f64>,
@@ -76,7 +75,7 @@ pub struct Agents {
     pub limit: Option<u32>,
 }
 
-/// When something lands, epoch ms, each the end of a day.
+/// When something lands with the agents there are now, epoch ms, each the end of a day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Lands {
     pub at: i64,
@@ -397,11 +396,11 @@ impl<'a> Reading<'a> {
         project: &Project,
         tickets: &[&Ticket],
         plan: &Schedule<'_>,
-        limit: Option<u32>,
-        speed: f64,
+        tried: bool,
     ) -> ProjectRow {
         let (calendar, today) = (self.calendar(), self.calendar().today());
         let forecast = &plan.forecast;
+        let speed = if tried { plan.speed } else { 1.0 };
         ProjectRow {
             id: project.id.clone(),
             name: project.name.clone(),
@@ -428,7 +427,7 @@ impl<'a> Reading<'a> {
                     .filter_map(|worker| self.board.tickets.get(&worker.ticket_id))
                     .filter(|ticket| ticket.project_id.as_ref() == Some(&project.id))
                     .count() as u64,
-                limit,
+                limit: plan.limit,
             },
             state: forecast.state,
             due: forecast.due.map(|day| calendar.end(day)),
@@ -585,7 +584,7 @@ impl<'a> Reading<'a> {
             .collect()
     }
 
-    fn burn(&self, tickets: &[&Ticket], plan: &Schedule<'_>, speed: f64) -> Burn {
+    fn burn(&self, tickets: &[&Ticket], plan: &Schedule<'_>) -> Burn {
         let (calendar, today) = (self.calendar(), self.calendar().today());
         let counted = || {
             tickets
@@ -619,16 +618,17 @@ impl<'a> Reading<'a> {
         }
         let (all, so_far) = (counted().count() as f64, plan.done.len() as f64);
         let moving = plan.forecast.state.code != StateCode::Quiet;
-        let pace = plan.forecast.pace.filter(|pace| *pace > 0.0 && moving);
+        let pace = plan.forecast.pace.map(|pace| pace * plan.speed);
+        let pace = pace.filter(|pace| *pace > 0.0 && moving);
         let line = |factor: f64, length: usize| -> Vec<f64> {
-            let a_day = pace.unwrap_or(0.0) * speed * factor / 7.0;
+            let a_day = pace.unwrap_or(0.0) * factor / 7.0;
             (0..length)
                 .map(|day| round((so_far + a_day * day as f64).min(all)))
                 .collect()
         };
         let ahead = match pace {
             Some(pace) if all > so_far => {
-                let days = ((all - so_far) / (pace * speed * LOW / 7.0)).ceil();
+                let days = ((all - so_far) / (pace * LOW / 7.0)).ceil();
                 days.min(AHEAD as f64 - 1.0) as usize + 1
             }
             _ => 0,
@@ -646,11 +646,12 @@ impl<'a> Reading<'a> {
 
 /// The milestones of every project that is not archived, with their dates: what
 /// `kanban::board::get` adds to its projects.
-pub fn milestone_rows(board: &Board, context: &BoardContext, moment: &Moment) -> Vec<MilestoneRow> {
+pub fn milestone_rows(board: &Board, config: &KanbanConfig, moment: &Moment) -> Vec<MilestoneRow> {
     if board.milestones.is_empty() {
         return Vec::new();
     }
-    let reading = reading(board, context, moment, |_| true);
+    let reading = reading(board, &BoardContext::from(config), moment, |_| true);
+    let rules = &config.dispatch;
     let tickets = by_project(board);
     projects(board)
         .into_iter()
@@ -659,7 +660,8 @@ pub fn milestone_rows(board: &Board, context: &BoardContext, moment: &Moment) ->
                 .get(project.id.as_str())
                 .map_or(&[][..], Vec::as_slice);
             let calendar = &moment.calendar;
-            let plan = schedule(board, &project.id, tickets, &reading.stages, calendar, 1.0);
+            let stages = &reading.stages;
+            let plan = schedule(board, &project.id, tickets, stages, calendar, rules, None);
             let rows = plan.entries.iter().map(|entry| reading.milestone(entry));
             rows.collect::<Vec<_>>()
         })
@@ -780,17 +782,13 @@ pub fn overview(
         let tickets = members
             .get(project.id.as_str())
             .map_or(&[][..], Vec::as_slice);
-        let limit = limit_of(board, &config.dispatch, &project.id);
-        let speed = match (input.agents, limit) {
-            (Some(agents), Some(limit)) => f64::from(agents) / f64::from(limit),
-            _ => 1.0,
-        };
-        let stages = &reading.stages;
-        let plan = schedule(board, &project.id, tickets, stages, calendar, speed);
+        let (stages, rules, tried) = (&reading.stages, &config.dispatch, input.agents);
+        let plan = schedule(board, &project.id, tickets, stages, calendar, rules, tried);
         if only.is_some() {
-            burn = Some(reading.burn(tickets, &plan, speed));
+            burn = Some(reading.burn(tickets, &plan));
         }
-        rows.push((reading.project(project, tickets, &plan, limit, speed), plan));
+        let row = reading.project(project, tickets, &plan, tried.is_some());
+        rows.push((row, plan));
     }
     // Work by age; runs the newest first; what is done after what is not.
     let done = |row: &ProjectRow| row.state.code == StateCode::Done;
