@@ -124,15 +124,19 @@ export interface SessionSearchHit {
  */
 export async function searchSessions(
   query: string,
-  options: { limit?: number; timeoutMs?: number } = {},
+  options: { limit?: number; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<SessionSearchHit[]> {
   const client = await getIiiClient()
   try {
-    const resp = await client.call<{ results?: SessionSearchHit[] }>(
-      'session::search',
-      { query, limit: options.limit ?? 20, searcher: client.browserId },
-      { timeoutMs: options.timeoutMs ?? 5_000 },
-    )
+    const ask = () =>
+      client.call<{ results?: SessionSearchHit[]; superseded?: boolean }>(
+        'session::search',
+        { query, limit: options.limit ?? 20, searcher: client.browserId },
+        { timeoutMs: options.timeoutMs ?? 5_000 },
+      )
+    let resp = await ask()
+    // Ended, and still wanted: two searches arrived in the wrong order.
+    if (resp?.superseded && !options.signal?.aborted) resp = await ask()
     return resp?.results ?? []
   } catch (err) {
     if (isMissingFunctionError(err)) return []

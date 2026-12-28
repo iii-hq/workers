@@ -243,9 +243,9 @@ export function PaletteHost({
     [conversations],
   )
   const liveSearch = useCallback<PaletteLiveSearch>(
-    async ({ text }) => {
+    async ({ text, signal }) => {
       if (!live) return []
-      const hits = await searchSessions(text, { limit: 30 })
+      const hits = await searchSessions(text, { limit: 30, signal })
       return chatSearchEntries(hits, searchableChats, openChat)
     },
     [live, searchableChats, openChat],

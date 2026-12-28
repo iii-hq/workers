@@ -226,8 +226,8 @@ words marked (UTF-16 ranges). `kinds` defaults to `["user"]`; `roots: true`
 leaves sub-agents out. A number never matches with a typo. A query is at most 256 characters and 16 words;
 longer is `session/invalid_request`. The per-session text is cached and
 rebuilt when the session's `updated_at` or `message_count` moves or this
-instance writes to its transcript. Searches at the same time build it once
-and share it. A search box that asks on every letter names itself with
+instance writes to its transcript. Searches at the same time share
+what one of them builds. A search box that asks on every letter names itself with
 `searcher`: its newer search then ends the older one, which answers no results
 and `superseded: true`.
 

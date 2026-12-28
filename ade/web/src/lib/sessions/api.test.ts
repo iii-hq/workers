@@ -48,6 +48,22 @@ describe('searchSessions', () => {
       { timeoutMs: 5_000 },
     )
   })
+
+  // Prevents: no hits for what is typed, because the search of the letter
+  // before arrived later and ended this one.
+  it('asks again when it was ended and is still wanted', async () => {
+    const hit = { session_id: 's1' }
+    const call = vi.fn()
+    vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+    const ended = { results: [], superseded: true }
+    call.mockResolvedValueOnce(ended).mockResolvedValueOnce({ results: [hit] })
+    expect(await searchSessions('walrus')).toEqual([hit])
+
+    call.mockClear().mockResolvedValue(ended)
+    const signal = AbortSignal.abort()
+    expect(await searchSessions('walrus', { signal })).toEqual([])
+    expect(call).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('setSessionDraft', () => {

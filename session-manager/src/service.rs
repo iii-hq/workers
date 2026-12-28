@@ -4818,36 +4818,49 @@ mod tests {
         serde_json::from_value(request).expect("request")
     }
 
-    /// Lets every search get as far as the texts it has to build, then lets
-    /// them build.
-    async fn once_all_wait(service: &SessionService) {
-        let building = service.search_building.lock().await;
-        for _ in 0..20 {
-            tokio::task::yield_now().await;
-        }
-        drop(building);
-    }
-
     /// Prevents: every letter typed after a restart reading all chats again
     /// beside the search that reads them already.
     #[tokio::test]
     async fn searches_at_the_same_time_build_a_chats_text_once() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (store, service) = two_chats(&dir).await;
-        let alone = SessionService::new(store.clone(), &WorkerConfig::default());
-        let before = store.reads().1;
-        alone.search(searched_by(None)).await.expect("search");
-        let once = store.reads().1 - before;
-        let before = store.reads().1;
+        let metas = store.list_metas().await.expect("metas");
+        let turn = Searching::begin(&service.searchers, None);
 
-        let search = || service.search(searched_by(None));
-        let ((), first, second) = tokio::join!(once_all_wait(&service), search(), search());
+        let building = service.search_building.lock().await;
+        let doc = || service.search_doc(&metas[0], u64::MAX, &turn);
+        let (first, second, ()) = tokio::join!(doc(), doc(), async {
+            tokio::task::yield_now().await;
+            drop(building);
+        });
 
-        for answer in [first, second] {
-            let answer = answer.expect("search");
-            assert_eq!((answer.results.len(), answer.superseded), (2, false));
-        }
-        assert_eq!(store.reads().1 - before, once);
+        let (first, built) = first.expect("read").expect("newest");
+        let (second, built_again) = second.expect("read").expect("newest");
+        assert_eq!((built, built_again), (true, false));
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    /// Prevents: an ended search still building the text it waited to build.
+    #[tokio::test]
+    async fn a_search_that_was_ended_while_it_waited_builds_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (store, service) = two_chats(&dir).await;
+        let metas = store.list_metas().await.expect("metas");
+        let begin = || Searching::begin(&service.searchers, Some("box".into()));
+        let older = begin();
+
+        let building = service.search_building.lock().await;
+        let (doc, newer) = tokio::join!(service.search_doc(&metas[0], u64::MAX, &older), async {
+            let newer = begin();
+            tokio::task::yield_now().await;
+            drop(building);
+            newer
+        });
+
+        assert!(doc.expect("read").is_none());
+        // The older one's end leaves the newer one in its place.
+        drop(older);
+        assert!(newer.is_newest());
     }
 
     /// Prevents: searches nobody waits for any more going on to their end,
@@ -4858,8 +4871,7 @@ mod tests {
         let (_, service) = two_chats(&dir).await;
 
         let search = |by| service.search(searched_by(by));
-        let ((), older, other, unnamed, newer) = tokio::join!(
-            once_all_wait(&service),
+        let (older, other, unnamed, newer) = tokio::join!(
             search(Some("box")),
             search(Some("another box")),
             search(None),
