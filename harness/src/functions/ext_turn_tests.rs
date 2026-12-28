@@ -37,6 +37,12 @@ pub(crate) struct Data {
     pub(crate) fail_scope: Option<&'static str>,
     /// Writing a chat's wait for its usage limit fails.
     pub(crate) fail_limit_swap: bool,
+    /// One that would undo a turn's start does too.
+    pub(crate) fail_record_undo: bool,
+    /// It lands, but its answer is lost, and from then on (`record_lost`) nobody can
+    /// read the record.
+    pub(crate) lose_record_swap: bool,
+    pub(crate) record_lost: bool,
     /// `session::append` answers an error.
     pub(crate) fail_append: bool,
     /// Only the entry with this id cannot be appended.
@@ -142,6 +148,9 @@ impl Data {
             ),
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
+            "state::get" | "harness::state::get" if self.record_lost && scope == SCOPE => {
+                Err("state unavailable".into())
+            }
             "state::get" | "harness::state::get" | "state::list" | "harness::state::list"
                 if self.fail_scope == Some(scope) =>
             {
@@ -191,12 +200,23 @@ impl Data {
             "harness::state::compare-and-set" if self.fail_record_swap && scope == SCOPE => {
                 Err("state unavailable".into())
             }
+            "harness::state::compare-and-set"
+                if self.fail_record_undo
+                    && scope == SCOPE
+                    && p["expected"]["status"] == "running" =>
+            {
+                Err("state unavailable".into())
+            }
             "harness::state::compare-and-set" => {
                 let old = self.get(scope, key);
                 let swapped = old == p["expected"];
                 if swapped {
                     self.state
                         .insert((scope.into(), key.into()), p["value"].clone());
+                }
+                if self.lose_record_swap && scope == SCOPE {
+                    self.record_lost = true;
+                    return Err("the answer was lost".into());
                 }
                 Ok(json!({"swapped":swapped,"current":old}))
             }

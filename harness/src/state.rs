@@ -1291,6 +1291,17 @@ pub(crate) async fn claim_queued(
     Ok(Some(guard))
 }
 
+/// `row` as the queue has it now, `None` once it left.
+pub(crate) async fn queued_now(
+    iii: &IIIClient,
+    row: &QueuedMessage,
+    timeout_ms: u64,
+) -> Result<Option<QueuedMessage>, HarnessError> {
+    let key = queue_key(&row.session_id, &row.id);
+    let stored = state_get(iii, QUEUE_SCOPE, &key, timeout_ms).await?;
+    Ok(serde_json::from_value(stored).ok())
+}
+
 fn queue_key(session_id: &str, id: &str) -> String {
     format!("{session_id}:{id}")
 }

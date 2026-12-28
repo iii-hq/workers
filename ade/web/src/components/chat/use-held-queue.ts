@@ -81,6 +81,16 @@ export function useHeldQueue({
   const heldRef = useRef(held)
   heldRef.current = held
 
+  /** Held when they were last read. One that is gone since was sent or taken out
+   *  somewhere else, and only the transcript knows which. */
+  const lastHeld = useRef(new Set<string>())
+  useEffect(() => {
+    for (const row of rows) {
+      if (row.held) lastHeld.current.add(row.id)
+      else lastHeld.current.delete(row.id)
+    }
+  }, [rows])
+
   const onRead = useCallback((read: QueuedMessagePreview[]) => {
     setOrder((current) => orderAfterRead(current, read))
     setRows((shown) => (latest.current.running ? read : heldRows(read, shown)))
@@ -94,8 +104,9 @@ export function useHeldQueue({
     [],
   )
 
-  /** A message is out of the queue. Taking one out rings nobody, and a read
-   *  from before it would bring it back: the queue is read again. */
+  /** A message is out of the queue. With an older harness, taking one out
+   *  rings nobody, and a read from before it would bring it back: the queue is read
+   *  again. */
   const drop = useCallback((id: string) => {
     setRows((shown) => shown.filter((row) => row.id !== id))
     setReading((count) => count + 1)
@@ -127,6 +138,8 @@ export function useHeldQueue({
       )
       if (latest.current.conversationId !== conversationId) return
       if (failed) latest.current.warn(failed)
+      // Released here: gone means sent.
+      else lastHeld.current.clear()
       // What was released can be held again by now: nothing counts as sent
       // before the queue is read.
       setReadWith(null)
@@ -149,6 +162,7 @@ export function useHeldQueue({
     drop,
     held,
     isHeld: useCallback((id: string) => heldRef.current.has(id), []),
+    wasHeld: useCallback((id: string) => lastHeld.current.has(id), []),
     order,
     takeOut,
     /** 0: do not read the queue. A new number: read it again. */
