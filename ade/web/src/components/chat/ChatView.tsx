@@ -58,7 +58,10 @@ import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
 import { useWorktreeEvents } from '@/hooks/use-worktree-events'
 import { expandAttachments } from '@/lib/attachments'
-import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
+import {
+  type DraftAttachmentChange,
+  withLateFiles,
+} from '@/lib/attachments/draft-attachments'
 import {
   hydrateDraftAttachments,
   needsHydration,
@@ -2593,13 +2596,23 @@ export function ChatView({
     : conversation.draftAttachments
   const handleComposerAttachmentsChange = useCallback(
     (attachments: Attachment[], change: DraftAttachmentChange) => {
-      conversationsCtx?.setDraftAttachments(
-        conversation.id,
+      if (composerGeneration === composerGenerationRef.current) {
+        conversationsCtx?.setDraftAttachments(
+          conversation.id,
+          attachments,
+          change,
+        )
+        return
+      }
+      const all = withLateFiles(
+        conversationsCtx?.getDraftAttachments(conversation.id) ?? [],
         attachments,
-        change,
       )
+      if (!all) return
+      conversationsCtx?.setDraftAttachments(conversation.id, all, change)
+      for (const refill of composerRefills.get(conversation.id) ?? []) refill()
     },
-    [conversationsCtx, conversation.id],
+    [conversationsCtx, conversation.id, composerGeneration],
   )
   // Chips restored from a parked draft arrive as name/type/size only. Fetch
   // their bytes in the background and rebuild the `File` (and thumbnail) so a
@@ -2610,6 +2623,8 @@ export function ChatView({
   const getDraftAttachments = conversationsCtx?.getDraftAttachments
   const setDraftAttachments = conversationsCtx?.setDraftAttachments
   const hydratingRef = useRef(new Set<string>())
+  // A draft from another browser brings its files while the chat is open.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: composerGeneration changes when the composer is filled anew.
   useEffect(() => {
     if (backend.id !== 'real' || !getDraftAttachments || !setDraftAttachments)
       return
@@ -2634,12 +2649,19 @@ export function ChatView({
         )
       })
       .finally(() => {
-        hydratingRef.current.delete(conversationId)
+        if (!cancelled) hydratingRef.current.delete(conversationId)
       })
     return () => {
       cancelled = true
+      hydratingRef.current.delete(conversationId)
     }
-  }, [backend.id, conversation.id, getDraftAttachments, setDraftAttachments])
+  }, [
+    backend.id,
+    conversation.id,
+    composerGeneration,
+    getDraftAttachments,
+    setDraftAttachments,
+  ])
 
   const importStatusPendingRef = useRef(false)
   // The side chat quote riding on the submit in flight. It is reported sent
