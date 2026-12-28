@@ -189,6 +189,7 @@ rules:
   # is what a `file` block resolves to). get-/list-attachments are reads and
   # stay at the needs_approval default.
   - '!session::put-attachment'
+  - '!session::upload-*'
   - '!session::delete-attachment'
   # The @attachment chat mention provider is console/app plumbing (like
   # database's below); agents read a mentioned or attached file through
