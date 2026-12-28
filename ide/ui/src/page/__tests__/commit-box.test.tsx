@@ -32,7 +32,7 @@ vi.mock('../git-log', () => ({
   gitHeadMessage: async () => null,
   gitRecentMessages: async () => [],
 }))
-vi.mock('../written-texts', () => ({ describeChanges: async () => 'DIFF' }))
+vi.mock('../describe-changes', () => ({ describeChanges: async () => 'DIFF' }))
 const scope = vi.hoisted(() => vi.fn())
 vi.mock('../writing-scope', () => ({ writingScope: scope }))
 vi.stubGlobal('navigator', { platform: 'MacIntel' })

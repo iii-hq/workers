@@ -364,6 +364,8 @@ draft** swaps it with what you had typed before.
   that part is left out. When it can't be read, Generate stops and says why: the
   setting it would miss can name another model. The other ways to write don't
   know a scope, so with `commit_messages.model` set it goes on without one.
+- **Protected files**: of a file `code.non_accessible_globs` protects, the page
+  sends the name and not the content.
 - **Rules**: an imperative summary of at most 72 characters, an optional
   72-column body, in the style of `recent_subjects`. They are the kind `commit` of
   `writing`, so its settings for that kind count too.

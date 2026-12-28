@@ -1,9 +1,9 @@
-/* What reaches the model, asked of a real git: whether a file's content is in
-   a diff is git's decision, not this page's. */
+/* What a stash's message is written from, asked of a real git. What a diff may
+   hold is in describe-changes.git.test.ts. */
 
 import type { Host } from '@iii-dev/console-ui'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { describeChanges, writeStashMessage } from '../written-texts'
+import { writeStashMessage } from '../written-texts'
 
 // Typed by hand: the worker UI tsconfig carries no Node types.
 interface Options {
@@ -19,12 +19,11 @@ const { execFileSync, spawnSync }: {
   execFileSync(command: string, args: string[], options: Options): unknown
   spawnSync(command: string, args: string[], options: Options & { encoding: 'utf8' }): Output
 } = await import('node:child_process' as string)
-const { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync }: {
+const { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync }: {
   mkdirSync(path: string, options: { recursive: true }): void
   mkdtempSync(prefix: string): string
   realpathSync(path: string): string
   rmSync(path: string, options?: { recursive: true; force: true }): void
-  symlinkSync(target: string, path: string): void
   writeFileSync(path: string, text: string): void
 } = await import('node:fs' as string)
 const { tmpdir }: { tmpdir(): string } = await import('node:os' as string)
@@ -63,7 +62,6 @@ const put = (path: string, text: string) => {
   mkdirSync(dirname(join(repo, path)), { recursive: true })
   writeFileSync(join(repo, path), `${text}\n`)
 }
-const modified = (...paths: string[]) => paths.map((path) => ({ path, status: 'modified' as const }))
 
 beforeEach(() => {
   repo = realpathSync(mkdtempSync(join(tmpdir(), 'written-texts-')))
@@ -78,56 +76,6 @@ const commit = () => {
   git('add', '-A', '-f')
   git('commit', '-q', '-m', 'Begin')
 }
-
-it('has the content of a file, and only the name of a protected one', async () => {
-  commit()
-  put('a.ts', 'shown')
-  put('.env', 'HIDDEN')
-  const text = await describeChanges(host, repo, modified('a.ts', '.env'))
-  expect(text).toContain('+shown')
-  expect(text).toContain('- .env')
-  expect(text).not.toContain('HIDDEN')
-})
-
-it('takes the name of a file for a name, not for a pattern', async () => {
-  put('*.txt', 'before')
-  commit()
-  put('*.txt', 'shown')
-  put('secret.txt', 'HIDDEN')
-  const text = await describeChanges(host, repo, modified('*.txt', 'secret.txt'))
-  expect(text).toContain('+shown')
-  expect(text).not.toContain('HIDDEN')
-})
-
-it('leaves a protected file out where a file has become its folder', async () => {
-  commit()
-  rmSync(join(repo, 'a.ts'))
-  put('a.ts/.env', 'HIDDEN')
-  git('add', '-A', '-f')
-  const text = await describeChanges(host, repo, [
-    { path: 'a.ts', status: 'deleted' },
-    { path: 'a.ts/.env', status: 'added' },
-  ])
-  expect(text).not.toContain('HIDDEN')
-})
-
-it('protects what any of the base paths protects, through a link too', async () => {
-  commit()
-  bases = [repo, join(repo, 'app')]
-  put('app/b.ts', 'shown')
-  put('app/secret.txt', 'HIDDEN')
-  const link = `${repo}-link`
-  symlinkSync(join(repo, 'app'), link)
-  try {
-    for (const root of [join(repo, 'app'), link]) {
-      const text = await describeChanges(host, root, modified('b.ts', 'secret.txt'))
-      expect(text).toContain('+shown')
-      expect(text).not.toContain('HIDDEN')
-    }
-  } finally {
-    rmSync(link)
-  }
-})
 
 it('writes about everything a stash takes, also outside the open folder', async () => {
   commit()

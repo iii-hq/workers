@@ -9,9 +9,9 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { describeChanges } from './describe-changes'
 import type { GitComparisonEntry } from './git'
 import { gitRecentSubjects } from './git-log'
-import { describeChanges } from './written-texts'
 import { writingScope } from './writing-scope'
 
 export interface CommitMessageConfig {

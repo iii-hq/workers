@@ -204,8 +204,11 @@
   Undo steps back through the versions to what you had typed.
   `shell::scm::commit-message` takes `previous` and `change` for this.
   The settings `writing` has for the checkout's chat project or for its
-  repository count: the page names both, in the new field `scope`. Of a
-  protected file, such as `.env`, the model gets the name and not the content.
+  repository count: the page names both, in the new field `scope`.
+- **Generate only names protected files.** It leaves out the content of files
+  the IDE keeps protected (`code.non_accessible_globs`), such as `.env`. The page
+  reads these globs as the worker does, with `{a,b}`, `[a-z]` and a `*` that goes
+  across folders, and both run the same test cases.
 - **A `C211` from `coder::*` names where the protected paths are listed.**
   The text a missing path and a protected path share now ends with
   "Protected-path globs are in coder::info non_accessible_globs; if this path
