@@ -503,6 +503,82 @@ describe('the next window', () => {
   })
 })
 
+describe('when the window used last is closed', () => {
+  let now = 0
+  beforeEach(() => {
+    now = 1_000_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+  })
+  /** Two windows on screen, `b` used last, and nobody clicks any more. */
+  const twoOnScreen = async () => {
+    const a = new Window()
+    await a.use()
+    const b = new Window()
+    await b.use(withTab('b-tab', ['workers']))
+    focused = false
+    return [a, b]
+  }
+
+  it('one that is on screen takes its place, and gets what an agent opens', async () => {
+    const [a, b] = await twoOnScreen()
+    now += 60_000
+    expect(a.layout.canFollowClosed()).toBe(false)
+    b.close()
+    now += 3_000
+    expect(a.layout.canFollowClosed()).toBe(true)
+    await a.use()
+    expect(stored?.windowId).toBe(a.layout.windowId)
+    agentOpens('agent', ['ext:ide'], 900)
+    expect(screens(await a.look())).toEqual([HOME, ['ext:ide']])
+  })
+
+  it('the next new window still starts from the closed one', async () => {
+    const [a, b] = await twoOnScreen()
+    const before = b.layout.initial()
+    b.close()
+    now += 3_000
+    await a.use()
+    expect(new Window().layout.initial()).toEqual(before)
+  })
+
+  it('only one of several takes its place, also when both begin at once', async () => {
+    const [a, b] = await twoOnScreen()
+    const c = new Window()
+    b.close()
+    now += 3_000
+    // `c` is done between what `a` reads and what it writes.
+    const rival = c.layout
+    between = () =>
+      store({ ...stored, windowId: rival.windowId, written: undefined })
+    await a.use()
+    expect(stored?.windowId).toBe(rival.windowId)
+    expect(a.layout.isNamed()).toBe(false)
+    expect(a.layout.canFollowClosed()).toBe(false)
+  })
+
+  it('a window that is reloaded keeps its place', async () => {
+    const [a, b] = await twoOnScreen()
+    b.close()
+    now += 1_000
+    // Also when something else makes the other one write meanwhile.
+    await a.use()
+    expect(stored?.windowId).toBe(b.layout.windowId)
+    new Window(b.session)
+    now += 60_000
+    expect(a.layout.canFollowClosed()).toBe(false)
+  })
+
+  it('it stays the place of a window on another device', async () => {
+    const [a, b] = await twoOnScreen()
+    b.close()
+    now += 3_000
+    store({ ...stored, windowId: 'elsewhere' })
+    await a.use()
+    expect(stored?.windowId).toBe('elsewhere')
+    expect(a.layout.canFollowClosed()).toBe(false)
+  })
+})
+
 describe('without the ADE worker', () => {
   it('still follows an agent after a write that failed', async () => {
     const a = new Window()
