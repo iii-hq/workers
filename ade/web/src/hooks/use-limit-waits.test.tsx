@@ -275,6 +275,7 @@ describe('useConversationsWithLimitWaits', () => {
     // Another device started it meanwhile.
     drawnAs.length = 0
     await draw(chat('away', 'error'))
+    expect(drawnAs.at(-1)).toBe('waiting')
     await act(async () => arrive({ waits: [raw('away', 9)] }))
     expect(new Set(drawnAs.slice(1))).toEqual(new Set(['waiting']))
     expect(drawnAs.at(-1)).toBe('waiting')
