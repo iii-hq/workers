@@ -24,6 +24,7 @@ export function useCodeItems({
   read,
   folds,
   hideWhitespace,
+  startsFolded,
   isViewed,
   hasChanged,
 }: {
@@ -35,6 +36,7 @@ export function useCodeItems({
   read: ReadDiff
   folds: Folds
   hideWhitespace: boolean
+  startsFolded: boolean
   isViewed: (file: ChangedFile) => boolean
   hasChanged: (file: ChangedFile) => boolean
 }): {
@@ -92,7 +94,7 @@ export function useCodeItems({
     const viewed = isViewed(listed)
     const changed = hasChanged(listed)
     const loading = whole?.loading ?? false
-    const collapsed = isFolded(folds, listed, viewed)
+    const collapsed = isFolded(folds, listed, viewed, startsFolded)
     const { notes } = placed
     // A folded file would hide what is being written.
     if (!collapsed && notes.some(({ metadata }) => metadata.writing))

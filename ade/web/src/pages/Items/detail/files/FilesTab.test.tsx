@@ -284,6 +284,23 @@ it('reads the patches again when it goes into another branch now', async () => {
   expect(calls.callWorker).toHaveBeenCalledTimes(3)
 })
 
+it('starts with every file folded where somebody has set it so', async () => {
+  localStorage.setItem('iii::diff-prefs', '{"diffFilesCollapsed":true}')
+  calls.callWorker.mockResolvedValue(part([file('a.ts'), file('b.ts')]))
+  await show(answerAt('aaa'))
+  await press('Unfold a.ts')
+  expect(button('Fold a.ts')).toBeTruthy()
+  expect(button('Unfold b.ts')).toBeTruthy()
+  // A tick folds it, and taking it back shows it again.
+  const box = () => place.querySelector<HTMLElement>('[role=checkbox]')
+  await act(async () => box()?.click())
+  await settle()
+  expect(button('Unfold a.ts')).toBeTruthy()
+  await act(async () => box()?.click())
+  await settle()
+  expect(button('Fold a.ts')).toBeTruthy()
+})
+
 it('says what it can’t show, and whitespace only where it is that', async () => {
   localStorage.setItem('iii::diff-prefs', '{"diffIgnoreWhitespace":true}')
   const url = 'https://git.example.com/pier/crane/file'

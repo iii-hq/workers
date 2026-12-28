@@ -253,6 +253,18 @@ describe('folding', () => {
       false,
     )
   })
+
+  it('starts with all of them where somebody has set it so', () => {
+    const file = changed()
+    expect(isFolded(NO_FOLDS, file, false, true)).toBe(true)
+    // What was opened stays open, and "Unfold all" counts for later files too.
+    const opened = withFold(NO_FOLDS, file.path, false)
+    expect(isFolded(opened, file, false, true)).toBe(false)
+    const all = { all: false, own: new Map() }
+    expect(isFolded(all, changed({ path: 'later.ts' }), false, true)).toBe(
+      false,
+    )
+  })
 })
 
 describe('ticks', () => {

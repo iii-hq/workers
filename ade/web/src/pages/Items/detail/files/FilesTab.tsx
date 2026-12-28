@@ -92,6 +92,7 @@ export function FilesTab({
     read,
     folds,
     hideWhitespace,
+    startsFolded: prefs.diffFilesCollapsed,
     isViewed,
     hasChanged,
   })
@@ -166,11 +167,11 @@ export function FilesTab({
     fold,
     tick: (file, viewed) => {
       setNotice(null)
-      // Folds with the tick, unless everything was folded or unfolded.
+      // Folds and unfolds with the tick, also where all of them are folded.
       setFolds((now) => {
         const own = new Map(now.own)
         own.delete(file.path)
-        return now.all === null
+        return now.all === null && !prefs.diffFilesCollapsed
           ? { ...now, own }
           : withFold(now, file.path, viewed)
       })

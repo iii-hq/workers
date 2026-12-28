@@ -27,6 +27,11 @@ const COLORS: { value: DiffColorScheme; label: string }[] = [
   { value: 'blue-orange', label: 'Blue & orange' },
 ]
 
+const FILES: { value: 'expanded' | 'collapsed'; label: string }[] = [
+  { value: 'expanded', label: 'Expanded' },
+  { value: 'collapsed', label: 'Collapsed' },
+]
+
 /** How every diff in the console looks. Rows and words follow T3 Code's. */
 export function DiffsSection() {
   const [prefs, setPrefs] = useDiffPrefs()
@@ -79,6 +84,21 @@ export function DiffsSection() {
               checked={prefs.diffIgnoreWhitespace}
               onCheckedChange={(diffIgnoreWhitespace) =>
                 setPrefs({ diffIgnoreWhitespace })
+              }
+            />
+          }
+        />
+        <SettingsRow
+          id={GENERAL_ANCHOR.diffFiles}
+          label="Default diff file state"
+          description="Start with files expanded or collapsed on the Code tab of a pull request."
+          control={
+            <Choice
+              label="Default diff file state"
+              value={prefs.diffFilesCollapsed ? 'collapsed' : 'expanded'}
+              items={FILES}
+              onChange={(state) =>
+                setPrefs({ diffFilesCollapsed: state === 'collapsed' })
               }
             />
           }

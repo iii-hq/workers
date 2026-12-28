@@ -17,8 +17,14 @@ export function isFolded(
   folds: Folds,
   file: ChangedFile,
   viewed: boolean,
+  /** As somebody has set it for every diff. */
+  startsFolded = false,
 ): boolean {
-  return folds.own.get(file.path) ?? folds.all ?? (viewed || isLong(file))
+  return (
+    folds.own.get(file.path) ??
+    folds.all ??
+    (startsFolded || viewed || isLong(file))
+  )
 }
 
 export function withFold(folds: Folds, path: string, folded: boolean): Folds {
