@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { settled } from '@/pages/Items/api/settled.fixtures'
 import { type Ask, useWriting, type Written } from './use-writing'
 import { type History, NO_HISTORY } from './versions'
 import { WritingRow } from './WritingRow'
@@ -131,7 +132,7 @@ const open = async () => {
       </QueryClientProvider>,
     ),
   )
-  await vi.waitFor(() => act(async () => expect(queries.isFetching()).toBe(0)))
+  await settled(queries)
 }
 
 it('writes when asked, says who, and never sends', async () => {
@@ -143,7 +144,7 @@ it('writes when asked, says who, and never sends', async () => {
   await say('A long answer.\r\nMore.')
   expect(box().value).toBe('A long answer.\nMore.')
   expect(names()).toEqual(['Try again', 'Shorter'])
-  expect(page()).toContain('Written by GPT-6 Luna (Openai)')
+  expect(page()).toContain('Written by GPT-6 Luna (OpenAI)')
   expect(document.activeElement).toBe(box())
   await press('Shorter')
   await say('An answer.')
@@ -290,7 +291,7 @@ it.each([
   [['openai-codex::codex/gpt-6-luna'], 'Goes to GPT-6 Luna (Codex)'],
   [
     ['openai-codex::codex/gpt-6-luna', 'openai::gpt-6-luna'],
-    'Goes to GPT-6 Luna (Codex), or to GPT-6 Luna (Openai) if that one can’t write',
+    'Goes to GPT-6 Luna (Codex), or to GPT-6 Luna (OpenAI) if that one can’t write',
   ],
   [
     ['claude-code::claude-code/claude-haiku-5-5', 'b::two', 'c::three'],
