@@ -9,6 +9,7 @@ import { SteerMark, SteerMarksContext, useSteerMarks } from './steer-mark'
 let root: Root
 let host: HTMLDivElement
 let read: (steered: readonly SteeredMessage[]) => void
+let lost: () => void
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -22,8 +23,9 @@ afterEach(async () => {
 })
 
 function Chat({ session }: { session: string }) {
-  const [marks, onRead] = useSteerMarks(session)
+  const [marks, onRead, onLost] = useSteerMarks(session)
   read = onRead
+  lost = onLost
   return (
     <TooltipProvider>
       <SteerMarksContext.Provider value={marks}>
@@ -63,6 +65,22 @@ it('does not announce a mark that is only shown again', async () => {
   await again('b')
   expect(mark()).not.toBeNull()
   expect(mark()?.getAttribute('role')).toBeNull()
+})
+
+it('announces nothing when a chat is opened whose messages are read', async () => {
+  await show()
+  await says('read')
+  expect(mark()?.getAttribute('role')).toBeNull()
+})
+
+it('keeps what is known when nobody can tell any more, and waits for nothing', async () => {
+  await show()
+  await says('read')
+  await act(async () => lost())
+  expect(mark()).not.toBeNull()
+  await says('waiting')
+  await act(async () => lost())
+  expect(mark()).toBeNull()
 })
 
 it('says when nobody confirmed it', async () => {

@@ -1,5 +1,5 @@
 import { CornerDownRight } from '@iii-workers/icons'
-import { createContext, useCallback, useContext, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useState } from 'react'
 import {
   Tooltip,
   TooltipContent,
@@ -37,9 +37,12 @@ const MARKS: Record<SteeredState, { label: string; hint: string }> = {
  * The marks of a chat, and what takes in a new reading of them. They come with
  * the queue (`listQueued`): the harness answers and rings for both at once.
  */
-export function useSteerMarks(
-  sessionId: string,
-): readonly [SteerMarks, (steered: readonly SteeredMessage[]) => void] {
+export function useSteerMarks(sessionId: string): readonly [
+  SteerMarks,
+  (steered: readonly SteeredMessage[]) => void,
+  /** Nobody can tell any more: what waited is not known, what was read stays. */
+  () => void,
+] {
   const [found, setFound] = useState({ sessionId, marks: NONE })
   const onRead = useCallback(
     (steered: readonly SteeredMessage[]) => {
@@ -52,7 +55,17 @@ export function useSteerMarks(
     },
     [sessionId],
   )
-  return [found.sessionId === sessionId ? found.marks : NONE, onRead]
+  const onLost = useCallback(
+    () =>
+      setFound((was) => {
+        const known = [...was.marks].filter(([, state]) => state !== 'waiting')
+        return known.length === was.marks.size
+          ? was
+          : { ...was, marks: new Map(known) }
+      }),
+    [],
+  )
+  return [found.sessionId === sessionId ? found.marks : NONE, onRead, onLost]
 }
 
 function same(a: SteerMarks, b: SteerMarks): boolean {
@@ -63,7 +76,9 @@ function same(a: SteerMarks, b: SteerMarks): boolean {
 export function SteerMark({ messageId }: { messageId: string }) {
   const state = useContext(SteerMarksContext).get(messageId)
   // Scrolling back mounts old marks again: only a change is news.
-  const first = useRef(state)
+  // One that waits is a live region already when its change comes.
+  const [first, setFirst] = useState(state)
+  if (!first && state) setFirst(state)
   if (!state) return null
   const { label, hint } = MARKS[state]
   return (
@@ -74,7 +89,7 @@ export function SteerMark({ messageId }: { messageId: string }) {
             data-steer-mark={state}
             // Said when it changes, the reason with it: a pointer alone reaches
             // the tooltip.
-            role={state === first.current ? undefined : 'status'}
+            role={state === 'waiting' || state !== first ? 'status' : undefined}
             className="inline-flex items-center gap-1 pe-1 font-sans text-xs text-ink-faint"
           >
             <CornerDownRight aria-hidden className="size-4 shrink-0" />

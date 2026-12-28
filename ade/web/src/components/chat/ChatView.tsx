@@ -1234,7 +1234,7 @@ export function ChatView({
     setStopRequested(false)
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
-  const [steerMarks, onSteered] = useSteerMarks(conversation.id)
+  const [steerMarks, onSteered, onSteeredLost] = useSteerMarks(conversation.id)
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
@@ -1649,8 +1649,7 @@ export function ChatView({
           if (mine !== newest) return
           if (heldQueue.givesUp(failures + 1)) {
             failures = 0
-            // Nobody waits here any more, and what became of them isn't known.
-            onSteered([])
+            onSteeredLost()
             return
           }
           retry = setTimeout(refresh, Math.min(1_000 * 2 ** failures, 30_000))
@@ -1674,6 +1673,7 @@ export function ChatView({
     heldQueue.onRead,
     heldQueue.givesUp,
     onSteered,
+    onSteeredLost,
     backend.listQueued,
     backend.onQueuedMessage,
     conversation.id,
