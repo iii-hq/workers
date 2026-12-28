@@ -26,7 +26,10 @@ const server = vi.hoisted(() => ({
   runAction: vi.fn(),
 }))
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: async () => ({ call: async () => ({ views: [] }) }),
+  getIiiClient: async () => ({
+    call: async () => ({ views: [] }),
+    addConnectionStateListener: () => () => {},
+  }),
 }))
 vi.mock('@/hooks/use-workers-changed', () => ({ useWorkersChanged: () => {} }))
 vi.mock('@/lib/observe-events', () => ({

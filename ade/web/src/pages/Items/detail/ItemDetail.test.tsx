@@ -849,6 +849,51 @@ it('goes on under the new name of an issue that was moved', async () => {
   ).toMatchObject({ item: { key: '7' } })
 })
 
+it('observes an item by its id once its worker says that it watches it', async () => {
+  observed.length = 0
+  answer = answerWith()
+  const { item } = answer
+  const was = { ...item, id: 'pull_request:code.example/old#12' }
+  let say = () => {}
+  let sources: () => Promise<object> = () =>
+    new Promise((resolve) => {
+      say = () => resolve({ sources: [], watches: ['item'] })
+    })
+  calls.callWorker.mockImplementation(async (_, name: string) =>
+    name === 'sources' ? sources() : answer,
+  )
+  const show = (row: typeof item) =>
+    settle(async () =>
+      root.render(
+        <QueryClientProvider client={queries}>
+          <ItemDetail
+            worker="made-up"
+            id={row.id}
+            row={{ ...row, worker: 'made-up' }}
+            visible
+            onClose={() => {}}
+          />
+        </QueryClientProvider>,
+      ),
+    )
+  await show(was)
+  await vi.waitFor(() => expect(text()).toContain(item.title))
+  // Nobody has said yet how: the worker isn't asked to look twice.
+  expect(observed).toEqual([])
+  await settle(async () => say())
+  await wait()
+  // It goes on under its new name, and its accounts can't be read for once.
+  await show(item)
+  sources = async () => {
+    throw new Error('unavailable: Away.')
+  }
+  await settle(() =>
+    queries.invalidateQueries({ queryKey: ['items', 'sources'] }),
+  )
+  await wait()
+  expect(observed.map(({ args }) => args)).toEqual([{ ids: [item.id] }])
+})
+
 it('hears of a change where the item is now, whatever it was opened as', async () => {
   observed.length = 0
   answer = answerWith()

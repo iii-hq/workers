@@ -12,6 +12,7 @@ import {
   useItem,
   useItemSources,
   useItemsChange,
+  useReadItem,
 } from '../api/queries'
 import { SharedHints } from '../list/hint'
 import type { ItemAnswer, ItemRow, Problem } from '../types'
@@ -117,28 +118,43 @@ export function ItemDetail({
   onClose: () => void
 }) {
   const queries = useQueryClient()
+  const known = useReadItem(worker, id) ?? row
+  const kind = known?.kind ?? 'pull_request'
+  const { sources, watching, isPending } = useItemSources(
+    kind,
+    [worker],
+    visible,
+  )
+  const isWatched = watching.item.includes(worker)
+  const heard = useItemsChange(
+    // Before the worker has said what it watches, the clock is enough.
+    known && !isPending
+      ? [
+          {
+            worker,
+            args: isWatched
+              ? { ids: [known.id] }
+              : {
+                  kinds: [kind],
+                  places: [{ host: known.host, scope: known.scope }],
+                },
+          },
+        ]
+      : [],
+    visible,
+    known ? [known.id, id] : [id],
+  )
   const {
     data: latest,
     error,
     isFetching,
     refetch,
-  } = useItem(worker, id, visible)
+  } = useItem(worker, id, visible, isWatched && heard.has(worker))
   const { answer, moved, load } = useSeenCommit(latest)
   useMove(worker, id, latest, onMoved)
   const item = answer?.item ?? row
   // The code tab reads under the name the item has now.
   const now = latest?.item.id ?? id
-  useItemsChange(
-    item?.kind ?? 'pull_request',
-    [worker],
-    visible && !!item,
-    item && { host: item.host, scope: item.scope, ids: [item.id, id] },
-  )
-  const { sources } = useItemSources(
-    item?.kind ?? 'pull_request',
-    [worker],
-    visible,
-  )
   const here = sources.filter(
     ({ host, provider }) => host === item?.host && provider === item.provider,
   )

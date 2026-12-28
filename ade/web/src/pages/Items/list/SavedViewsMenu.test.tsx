@@ -14,6 +14,7 @@ import {
   defaultView,
   filterCount,
   isNarrowed,
+  isTold,
   ownView,
   type View,
   viewOfTheirs,
@@ -204,6 +205,11 @@ it('keeps a filter with the same number on another site apart', () => {
   expect(changedTo(first, other)).toBe(other)
   // Nothing is set in the menu of filters, but it can be taken back.
   expect(filterCount(first)).toBe(0)
+  // Its worker doesn't know what it is about, so it can change unheard.
+  const nothing = { text: '', filters: {}, dropped: [] }
+  expect(isTold(first, nothing)).toBe(false)
+  expect(isTold(usual, nothing)).toBe(true)
+  expect(isTold({ ...usual, state: 'closed' }, nothing)).toBe(true)
   expect(isNarrowed(first)).toBe(true)
   // What is as usual can be chosen too, and gives the filter up.
   expect(changedTo(first, { ...ownView(first), mine: 'any' })).toMatchObject({

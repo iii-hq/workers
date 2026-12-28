@@ -22,8 +22,14 @@ vi.mock('./calls', async (original) => ({
   callWorker: mocks.callWorker,
 }))
 vi.mock('@/lib/observe-events', () => ({
-  subscribeObserved: async (_: string, __: object, tell: typeof mocks.tell) => {
+  subscribeObserved: async (
+    _: string,
+    __: object,
+    tell: typeof mocks.tell,
+    { onState }: { onState: (state: string) => void },
+  ) => {
     mocks.tell = tell
+    onState('active')
     return () => {}
   },
 }))
@@ -57,7 +63,7 @@ let sources: object[]
 const WORKERS = ['a']
 const ASKED = [{ worker: 'a' }]
 function List() {
-  useItemsChange('pull_request', WORKERS, true)
+  useItemsChange([{ worker: 'a', args: { kinds: ['pull_request'] } }], true)
   accounts = useItemSources('pull_request', WORKERS, true)
   list = useItemList({ kind: 'pull_request' }, ASKED, true)
   return null
@@ -238,7 +244,7 @@ it('says that accounts can’t be read, also while it tries again', async () => 
   expect(message()[0]).toContain('Still away.')
 })
 
-it('reads nothing on an event while nobody sees it, and does on coming back', async () => {
+it('hears nothing while nobody sees it, and reads once on coming back', async () => {
   await show()
   mocks.callWorker.mockClear()
   await act(async () => focusManager.setFocused(false))
@@ -248,6 +254,19 @@ it('reads nothing on an event while nobody sees it, and does on coming back', as
   await act(async () => focusManager.setFocused(true))
   await pass(10)
   expect(asked()).toHaveLength(1)
+})
+
+it('reads the later pages again too after a gap, each once', async () => {
+  await show()
+  await act(async () => list.loadMore())
+  await pass(10)
+  expect(keys()).toEqual(['1', '2'])
+  mocks.callWorker.mockClear()
+  await act(async () => focusManager.setFocused(false))
+  await pass(5_000)
+  await act(async () => focusManager.setFocused(true))
+  await pass(1_000)
+  expect(asked().map(({ cursor }) => cursor)).toEqual([undefined, 'p2'])
 })
 
 it('asks the service itself only when somebody presses for it', async () => {

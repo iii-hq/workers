@@ -5,8 +5,8 @@ import { useCallback, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { useRelativeClock } from '@/hooks/use-relative-clock'
 import { lookAgain } from '../api/fresh'
-import { askedFor, isOn } from '../api/places'
-import type { WorkerSource } from '../api/queries'
+import { askedFor, isOn, placeOf } from '../api/places'
+import { useItemsChange, type WorkerSource } from '../api/queries'
 import { useItemList } from '../api/use-item-list'
 import type { ItemKind, ItemRow, Problem } from '../types'
 import { itemAt, type OpenItem } from './address'
@@ -26,6 +26,7 @@ import {
   cleared,
   filtersOf,
   isNarrowed,
+  isTold,
   mineOf,
   needsPlaces,
   requestOf,
@@ -46,12 +47,15 @@ const openRow = (row: ItemRow): OpenItem => ({
   row,
 })
 
+const NOBODY: string[] = []
+
 export function ItemsList({
   kind,
   workers,
   sources,
   sourceProblems,
   readsSources = false,
+  watching = NOBODY,
   visible,
   selected,
   onSelect,
@@ -63,6 +67,8 @@ export function ItemsList({
   sourceProblems: readonly (Problem & { worker: string })[]
   /** The accounts aren't all here yet. */
   readsSources?: boolean
+  /** The workers that look after lists by themselves. */
+  watching?: readonly string[]
   visible: boolean
   selected: OpenItem | null
   onSelect: (item: OpenItem) => void
@@ -91,10 +97,23 @@ export function ItemsList({
   // asked once the words stand still.
   const query = useSettled(view.query, 250)
   const choosesPlaces = needsPlaces(view, typed)
+  const heard = useItemsChange(
+    askedWorkers.map(({ worker, places }) => ({
+      worker,
+      args: {
+        kinds: [kind],
+        ...(places ? { places: places.map(placeOf) } : {}),
+      },
+    })),
+    visible,
+  )
   const list = useItemList(
     requestOf(kind, { ...view, query }, parseQuery(query, kind)),
     askedWorkers,
     visible,
+    isTold(view, typed)
+      ? watching.filter((worker) => heard.has(worker))
+      : NOBODY,
   )
   const { pages, isLoadingMore, moreFailed, hasMore, loadMore } = list
   const isAnswered = !list.isPlaceholderData && query === view.query

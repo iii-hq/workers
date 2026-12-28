@@ -35,9 +35,18 @@ vi.mock('@/lib/observe-events', () => ({
 const { item } = answerWith()
 /** As the page has it: the list's observer, and the open item's. */
 function Page() {
-  useItemsChange('pull_request', ['made-up'], true)
-  const { id, host, scope } = item
-  useItemsChange('pull_request', ['made-up'], true, { host, scope, ids: [id] })
+  const { id, host, scope, kind } = item
+  useItemsChange([{ worker: 'made-up', args: { kinds: [kind] } }], true)
+  useItemsChange(
+    [
+      {
+        worker: 'made-up',
+        args: { kinds: [kind], places: [{ host, scope }] },
+      },
+    ],
+    true,
+    [id],
+  )
   useItem('made-up', item.id, true)
   return null
 }
