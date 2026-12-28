@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
+use std::future::{Future, poll_fn, ready};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration as StdDuration;
 use std::time::Instant;
 
@@ -15,6 +17,7 @@ use serde::Serialize;
 #[cfg(test)]
 use tokio::sync::Notify;
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, RwLock, Semaphore};
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::code::state::ResolverCell;
@@ -628,7 +631,7 @@ impl PtyManager {
                         if let Some((output_function_id, access_key)) =
                             output_target(&session).await
                         {
-                            let waits = flow.waits(&access_key, frame.data.len(), Instant::now());
+                            let asks = flow.asks(&access_key, frame.data.len(), Instant::now());
                             let event = OutputEvent {
                                 session_id: session_id.clone(),
                                 sequence: Some(frame.sequence),
@@ -638,20 +641,19 @@ impl PtyManager {
                                 signal: None,
                                 error: None,
                             };
-                            let delivered = if waits {
-                                let sent = confirm_output(&iii, &output_function_id, event);
-                                tokio::select! {
-                                    answered = sent => if !answered {
-                                        flow.unanswered(Instant::now());
-                                    },
-                                    () = page_left(&session, &access_key) => {}
-                                }
+                            let delivered = if asks {
+                                flow.asked(ask_page(&iii, &output_function_id, event).await);
                                 // Whether the page is still there is not
                                 // decided here: it may only be slow.
                                 true
                             } else {
                                 send_output(&iii, &output_function_id, event, None).await
                             };
+                            tokio::select! {
+                                biased;
+                                () = flow.room() => {}
+                                () = page_left(&session, &access_key) => {}
+                            }
                             if !delivered {
                                 detach_failed_output(&session, &output_function_id, &access_key)
                                     .await;
@@ -1248,15 +1250,23 @@ fn release_session_permit(session: &PtySession) -> Result<(), String> {
     Ok(())
 }
 
-/// Sends output and waits until the page has it, and with it nearly all that
-/// went before. False when no answer came in time, or the page is gone.
-async fn confirm_output(iii: &IIIClient, function_id: &str, event: OutputEvent) -> bool {
+/// Sends output and asks for an answer: true once the page has it, and with it
+/// nearly all that went before, false when none came in time or the page is
+/// gone. The output is in the send queue when this returns, ahead of whatever is
+/// sent next.
+async fn ask_page(iii: &IIIClient, function_id: &str, event: OutputEvent) -> JoinHandle<bool> {
     let iii = iii.clone();
     let function_id = function_id.to_string();
-    // A task of its own: the call ends in order when nobody waits any more.
-    tokio::spawn(async move { send_output(&iii, &function_id, event, Some(CONFIRM_TIMEOUT)).await })
-        .await
-        .unwrap_or(false)
+    let mut call =
+        Box::pin(
+            async move { send_output(&iii, &function_id, event, Some(CONFIRM_TIMEOUT)).await },
+        );
+    // The SDK queues a call when it is first polled; a task of its own may get
+    // to that later than the next output does.
+    match poll_fn(|cx| Poll::Ready(call.as_mut().poll(cx))).await {
+        Poll::Ready(answered) => tokio::spawn(ready(answered)),
+        Poll::Pending => tokio::spawn(call),
+    }
 }
 
 /// Returns once the page that attached with `access_key` no longer shows the
