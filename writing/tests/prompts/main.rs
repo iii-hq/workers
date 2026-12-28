@@ -20,7 +20,7 @@ use writing::draft::{self, Change};
 use writing::draft_prompt::DraftPrompt;
 use writing::error::WritingError;
 use writing::kinds::{CHAT, Registry};
-use writing::router::{COMPLETE_ID, FUNCTIONS_ID, Router};
+use writing::router::{ABORT_ID, COMPLETE_ID, FUNCTIONS_ID, Router};
 use writing::title;
 use writing::title_prompt::{MAX_TITLE_CHARS, title_prompt};
 
@@ -49,6 +49,8 @@ impl Router for Live {
                 }
                 Router::call(&self.iii, id, payload, timeout_ms).await
             }
+            // Or a completion that took too long goes on, and is paid for.
+            ABORT_ID => Router::call(&self.iii, id, payload, timeout_ms).await,
             FUNCTIONS_ID => Ok(json!({ "functions": [cases::commit_kind()] })),
             _ => Ok(json!({ "providers": [], "models": [] })),
         }

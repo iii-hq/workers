@@ -107,8 +107,16 @@ pub fn draft_message(text: &str, previous: Option<&str>, max_input_chars: usize)
 pub fn read_draft(answer: &str, max_chars: Option<usize>) -> Option<String> {
     let start = answer.find(OPEN)? + OPEN.len();
     let text = answer.get(start..answer.rfind(CLOSE)?)?.trim();
-    // A tag named before the draft, or two drafts: which part is it?
-    if text.is_empty() || text.contains(OPEN) || text.contains(CLOSE) {
+    let whole = answer.trim();
+    let clear = if whole.starts_with(OPEN) && whole.ends_with(CLOSE) {
+        // Nothing around it: a tag inside is one the text is about, unless one
+        // draft ends and another begins.
+        !matches!((text.find(CLOSE), text.rfind(OPEN)), (Some(end), Some(next)) if end < next)
+    } else {
+        // A tag named before the draft, or two drafts: which part is it?
+        !text.contains(OPEN) && !text.contains(CLOSE)
+    };
+    if text.is_empty() || !clear {
         return None;
     }
     Some(match max_chars {

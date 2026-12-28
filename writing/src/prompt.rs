@@ -26,7 +26,11 @@ pub fn without_middle(text: &str, max_chars: usize) -> String {
     if count <= max_chars {
         return text.into();
     }
-    let half = max_chars.saturating_sub(CUT.len()) / 2;
+    if max_chars <= CUT.len() {
+        // No room for the mark: it would be all that is left.
+        return text.chars().take(max_chars).collect();
+    }
+    let half = (max_chars - CUT.len()) / 2;
     let head: String = text.chars().take(half).collect();
     let tail: String = text.chars().skip(count - half).collect();
     format!("{head}{CUT}{tail}")
