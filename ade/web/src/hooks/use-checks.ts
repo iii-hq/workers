@@ -35,9 +35,9 @@ export function useChecks(addresses: readonly string[]): KnownChecks | null {
     [joined],
   )
   // As text: the same numbers read again draw nothing again.
-  const text = useSyncExternalStore(subscribeKnownChecks, () =>
-    JSON.stringify(knownChecks(prs)),
-  )
+  const read = () => JSON.stringify(knownChecks(prs))
+  // Twice: Markdown is drawn to a string too.
+  const text = useSyncExternalStore(subscribeKnownChecks, read, read)
   return useMemo(() => JSON.parse(text), [text])
 }
 
