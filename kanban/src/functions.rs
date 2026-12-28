@@ -24,6 +24,7 @@ use crate::board::{
     TicketBrief, TicketFilter, TicketRow, TicketView, UpdatePatch, row, row_at, ticket_view,
     view_of,
 };
+use crate::choices;
 use crate::config::{Column, KanbanConfig};
 use crate::criteria::CriterionInput;
 use crate::days::Offset;
@@ -49,7 +50,7 @@ use crate::store::{
 };
 use crate::working::{AtWork, Moment};
 
-pub const FUNCTION_IDS: [&str; 48] = [
+pub const FUNCTION_IDS: [&str; 50] = [
     "kanban::config::info",
     "kanban::board::get",
     "kanban::overview::get",
@@ -78,6 +79,7 @@ pub const FUNCTION_IDS: [&str; 48] = [
     "kanban::project::archive",
     "kanban::project::restore",
     "kanban::project::agents",
+    choices::PROJECTS_FN,
     "kanban::milestone::list",
     "kanban::milestone::get",
     "kanban::milestone::create",
@@ -85,6 +87,7 @@ pub const FUNCTION_IDS: [&str; 48] = [
     "kanban::milestone::complete",
     "kanban::milestone::reopen",
     "kanban::milestone::delete",
+    choices::MILESTONES_FN,
     "kanban::release::list",
     "kanban::release::create",
     "kanban::release::update",
@@ -2244,6 +2247,20 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "Delete a milestone",
         "Delete a milestone and take its tickets out of it; they stay in the project. A person decides this, never an agent. A completed one is reopened first.",
         said(milestones::milestone_delete),
+    );
+    register_titled(
+        ctx,
+        choices::PROJECTS_FN,
+        "List the projects a widget can show",
+        "Read-only. The projects that are not archived, without the runs of the agent kits, as the choices of a widget's form: { options: [{ value, label, detail? }] }, at most 64, value 'any' first, for every project. kanban::overview::get reads them.",
+        choices::project_options,
+    );
+    register_titled(
+        ctx,
+        choices::MILESTONES_FN,
+        "List the milestones a widget can show",
+        "Read-only. The open milestones of the projects of kanban::project::options as the choices of a widget's form: { options: [{ value, label, detail? }] }, at most 64, value 'any' first, for the next one due; of more, the ones due last are left out. kanban::milestone::list reads them.",
+        choices::milestone_options,
     );
     register(
         ctx,
