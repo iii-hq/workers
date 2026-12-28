@@ -241,7 +241,7 @@ export function ChatFileNavigation({
           )
         }
         const { path } = locate(ref, messageId)
-        if (!ref.path.startsWith('/') && !directoryOf(messageId).recorded) {
+        if (!standsAlone(ref) && !directoryOf(messageId).recorded) {
           const accepted = await confirm({
             title: 'Confirm the folder for this reference',
             description: `This message has no recorded working folder. Download ${path} using the conversation's current folder? The file is the current disk version, not a historical snapshot.`,

@@ -77,6 +77,21 @@ describe('downloadFile', () => {
     expect(call).toHaveBeenCalledTimes(1)
   })
 
+  it('finds a file in the home folder of that machine', async () => {
+    call.mockImplementation(async (id: string) =>
+      id === 'shell::workspace::roots'
+        ? { home: '/home/ada' }
+        : { size: 1, length: 1, content: btoa('a'), mtime: 1 },
+    )
+    await downloadFile('~/out/shots.zip')
+    expect(call.mock.calls[1][1]).toMatchObject({
+      path: '/home/ada/out/shots.zip',
+    })
+    expect(saveBlob.mock.calls[0][1]).toBe('shots.zip')
+    call.mockResolvedValue({ home: null })
+    await expect(downloadFile('~/out/shots.zip')).rejects.toThrow('home folder')
+  })
+
   it('saves an empty file', async () => {
     call.mockResolvedValue({ size: 0, length: 0, content: '', mtime: 1 })
     await downloadFile('/work/empty.zip')

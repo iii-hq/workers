@@ -3,8 +3,9 @@
  * on. They can be two machines, so the bytes come over the engine, one bounded
  * piece after the other, and become a download once they are all here.
  */
-import { getIiiClient } from './iii-client'
+import { getIiiClient, type IiiClient } from './iii-client'
 import { saveBlob } from './save-blob'
+import { WORKSPACE_ROOTS_FUNCTION_ID } from './working-dir'
 
 /** The page holds the whole file until the browser has it. */
 export const DOWNLOAD_MAX_BYTES = 512 * 1024 * 1024
@@ -30,15 +31,28 @@ function decode(content: string): Uint8Array<ArrayBuffer> {
   return bytes
 }
 
+/** What `~/` stands for, only the worker on that machine knows. */
+async function withHome(client: IiiClient, path: string): Promise<string> {
+  if (!path.startsWith('~/')) return path
+  const { home } = await client.call<{ home?: string | null }>(
+    WORKSPACE_ROOTS_FUNCTION_ID,
+    {},
+  )
+  // An IDE from before links to `~/` doesn't say.
+  if (!home) throw new Error('The home folder is not known. Update the IDE.')
+  return home.replace(/\/$/, '') + path.slice(1)
+}
+
 /** Rejects when the file can't be read; resolves without saving when aborted. */
 export async function downloadFile(
   path: string,
   { onProgress, signal }: DownloadOptions = {},
 ): Promise<void> {
   const client = await getIiiClient()
+  const absolute = await withHome(client, path)
   const read = (offset: number) =>
     client.call<Piece>('shell::workspace::read-bytes', {
-      path,
+      path: absolute,
       offset,
       length: PIECE_BYTES,
     })
