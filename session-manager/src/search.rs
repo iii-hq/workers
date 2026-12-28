@@ -277,10 +277,11 @@ impl SearchDocBuilder {
 
 /// `text` with each Markdown link as its words alone: `see [the
 /// plan](https://x.y/1)` reads `see the plan`. A chat shows no more of it, and
-/// a search for `github` would find every chat with a link. A picture keeps its
-/// file name, code its brackets, and an address that stands there itself stays.
+/// a search for `github` would find every chat with a link. Nor does it show a
+/// line that only names an address for later, `[1]: https://x.y`. A picture keeps
+/// its file name, code its brackets, and an address that stands there itself stays.
 fn without_addresses(text: &str) -> Cow<'_, str> {
-    if !text.contains("](") {
+    if !text.contains("](") && !text.contains("]:") {
         return Cow::Borrowed(text);
     }
     let mut hidden: Vec<Range<usize>> = Vec::new();
@@ -288,19 +289,27 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
     let mut fence: Option<(char, usize)> = None;
     // Where the paragraph began: a link may go on over a line's end.
     let mut paragraph = 0;
+    // Indented lines belong to the list's item there, and are code elsewhere.
+    let mut in_list = false;
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
         let quoted = line.trim_start_matches([' ', '\t', '>']);
         let words = after_markers(quoted);
         // A list's marker ends no code block, and begins a paragraph.
         let inner = if fence.is_some() { quoted } else { words };
+        if fence.is_none() {
+            let is_item = words.len() < quoted.len();
+            let ends_it = !line.starts_with([' ', '\t']) && !line.trim().is_empty();
+            in_list = is_item || (in_list && !ends_it);
+        }
         if fence.is_none() && (words.len() < quoted.len() || words.starts_with('#')) {
             hide_addresses(&text[paragraph..offset], paragraph, &mut hidden);
             paragraph = offset;
         }
         let mark = inner.chars().next().filter(|ch| ['`', '~'].contains(ch));
         let run = mark.map_or(0, |mark| inner.chars().take_while(|&ch| ch == mark).count());
-        let mut is_code = fence.is_some();
+        let begins = text[paragraph..offset].is_empty();
+        let mut is_code = fence.is_some() || (begins && !in_list && is_indented(line));
         match (fence, mark) {
             (Some(open), Some(mark)) => {
                 if mark == open.0 && run >= open.1 && inner[run..].trim().is_empty() {
@@ -308,11 +317,17 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
                 }
             }
             // "```a```" is code within a line.
-            (None, Some(mark)) if run >= 3 && !(mark == '`' && inner[run..].contains('`')) => {
+            (None, Some(mark))
+                if !is_code && run >= 3 && !(mark == '`' && inner[run..].contains('`')) =>
+            {
                 fence = Some((mark, run));
                 is_code = true;
             }
             _ => {}
+        }
+        if begins && !is_code && names_an_address(words) {
+            hidden.push(offset..offset + line.len());
+            paragraph = offset + line.len();
         }
         if is_code || line.trim().is_empty() {
             hide_addresses(&text[paragraph..offset], paragraph, &mut hidden);
@@ -330,6 +345,27 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
     }
     out.push_str(&text[from..]);
     Cow::Owned(out)
+}
+
+/// Whether `line` is code by its indentation alone.
+fn is_indented(line: &str) -> bool {
+    let words = line.trim_start_matches([' ', '\t']);
+    let before = &line[..line.len() - words.len()];
+    !words.trim().is_empty() && (before.contains('\t') || before.len() >= 4)
+}
+
+/// Whether `line` only says where the links `[…][name]` lead: `[name]: address`.
+fn names_an_address(line: &str) -> bool {
+    let Some((name, address)) = line.strip_prefix('[').and_then(|rest| rest.split_once("]:"))
+    else {
+        return false;
+    };
+    // A note, `[^1]: words`, is shown. So is a line with more than a title behind it.
+    let mut parts = address.trim().splitn(2, [' ', '\t']);
+    let is_address = parts.next().is_some_and(|first| !first.is_empty());
+    let title = parts.next().unwrap_or_default().trim();
+    let is_name = !name.is_empty() && !name.starts_with('^') && !name.contains(['[', ']']);
+    is_name && is_address && (title.is_empty() || title.starts_with(['"', '\'', '(']))
 }
 
 /// `line` without the markers a list puts before its words.
@@ -356,28 +392,48 @@ fn after_markers(line: &str) -> &str {
 /// to its file.
 fn hide_addresses(text: &str, offset: usize, hidden: &mut Vec<Range<usize>>) {
     let bytes = text.as_bytes();
-    let mut labels: Vec<usize> = Vec::new();
+    let last_ticks = last_ticks(bytes);
+    // Each `[` a link may still come of, and whether it is a picture's.
+    let mut labels: Vec<(usize, bool)> = Vec::new();
+    // How many of the first ones hold a link: none of them is one, as links
+    // hold no links. A picture may hold one.
+    let mut over = 0;
+    // The character that a backslash stands before.
+    let mut escaped = None;
     let mut at = 0;
     while at < bytes.len() {
         match bytes[at] {
-            b'\\' => at += 2,
+            b'\\' => {
+                escaped = Some(at + 1);
+                at += 2;
+            }
             b'`' => {
                 let run = ticks(&bytes[at..]);
-                at += run + code_len(&bytes[at + run..], run).unwrap_or(0);
+                // Looked for only where they are: a text of openers alone is
+                // read once, not once for each.
+                let closes = last_ticks.get(&run).is_some_and(|&last| last > at);
+                at += run;
+                if closes {
+                    at += code_len(&bytes[at..], run).unwrap_or(0);
+                }
             }
             b'[' => {
-                labels.push(at);
+                let before = at.checked_sub(1).filter(|&before| escaped != Some(before));
+                let is_picture = before.is_some_and(|before| bytes[before] == b'!');
+                over = over.min(labels.len());
+                labels.push((at, is_picture));
                 at += 1;
             }
             b']' => {
                 let label = labels.pop();
+                let label = label.filter(|&(_, is_picture)| is_picture || labels.len() >= over);
                 let address = label.and_then(|_| address_len(&text[at + 1..]));
-                let (Some(label), Some(address)) = (label, address) else {
+                let (Some((label, is_picture)), Some(address)) = (label, address) else {
                     at += 1;
                     continue;
                 };
                 let end = at + 1 + address;
-                if label > 0 && bytes[label - 1] == b'!' {
+                if is_picture {
                     hidden.push(offset + label - 1..offset + label + 1);
                     hidden.push(offset + at..offset + at + 1);
                     let file = file_in(&text[at + 2..end - 1]);
@@ -386,12 +442,27 @@ fn hide_addresses(text: &str, offset: usize, hidden: &mut Vec<Range<usize>>) {
                 } else {
                     hidden.push(offset + label..offset + label + 1);
                     hidden.push(offset + at..offset + end);
+                    over = labels.len();
                 }
                 at = end;
             }
             _ => at += 1,
         }
     }
+}
+
+/// Where the last run of backticks of each length begins.
+fn last_ticks(bytes: &[u8]) -> HashMap<usize, usize> {
+    let mut last = HashMap::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let run = ticks(&bytes[at..]);
+        if run > 0 {
+            last.insert(run, at);
+        }
+        at += run.max(1);
+    }
+    last
 }
 
 /// Where the file name stands in a picture's `address "title"`.
@@ -1497,6 +1568,16 @@ mod tests {
             ("[![build](a.svg)](https://x.y)", "build(a.svg)"),
             ("[a](<b c>) [d]( e 'f' )", "a d"),
             ("> - [é](/ü) ö", "> - é ö"),
+            // Links hold no links, and pictures may.
+            ("[a [b](/c)](d)", "[a b](d)"),
+            ("![a [b](/c)](d.png)", "a b(d.png)"),
+            ("![a [b [c](/d)](e)](f.png)", "a [b c](e)(f.png)"),
+            ("[a [b](/c)](d) [e](/f)", "[a b](d) e"),
+            ("\\![a](/b)", "\\!a"),
+            // A line that names an address for later is not shown.
+            ("[a][1] b\n\n[1]: https://x.y/c\n[2]: <d> 'e'\n", "[a][1] b\n\n"),
+            ("- a\n\n    [b](/c)", "- a\n\n    b"),
+            ("a\n    [b](/c)", "a\n    b"),
         ] {
             assert_eq!(without_addresses(text), shown);
         }
@@ -1514,9 +1595,26 @@ mod tests {
             "[a\n\nb](c)",
             "1. ```js\n   run[name](event)\n   ```",
             "- ~~~\n  run[name](event)",
+            "    run[name](event)\n\n    run[name](event)",
+            "- a\n\nb\n\n\trun[name](event)",
+            "    ```\n    [a](b)",
+            "[^1]: a note",
+            "[1]: more than an address",
+            "a\n[1]: https://x.y",
         ] {
             assert_eq!(without_addresses(shown_as_written), shown_as_written);
         }
+        // Prevents: one message that holds up every search. Each of these openers
+        // looked through all that came after it.
+        let openers: String = (1..600).map(|n| "`".repeat(n) + "x").collect();
+        let begun = std::time::Instant::now();
+        let many = format!("{}{}", "[".repeat(200_000), "[a](b)".repeat(20_000));
+        without_addresses(&many);
+        assert_eq!(
+            without_addresses(&format!("{openers}[a](b)")),
+            format!("{openers}a")
+        );
+        assert!(begun.elapsed().as_secs() < 5, "{:?}", begun.elapsed());
         let long = format!("![a](data:image/png;base64,{}) b", "A".repeat(9000));
         assert_eq!(without_addresses(&long), "a() b");
         assert_eq!(
