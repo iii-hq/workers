@@ -4,6 +4,14 @@
 
 ### Added
 
+- **`voice::cleanup`: the clean-up of a dictation, for a text an app already
+  has.** It takes `text`, and `hints`, `agreed` and `cleanup` as
+  `voice::dictation::stop` does, and answers `text`, `raw_text`, `cleanup_model`,
+  `cleanup_error` and `cleanup_problem` with the same meaning. The model, the
+  settings and the comparison with what was said are the same. `text` can always
+  be used: it is the one that was sent when nothing good comes of the clean-up.
+  A text of over 5952 characters or 3000 words is not sent, and `cleanup_error`
+  says so.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what
@@ -13,6 +21,25 @@
   settings: `talk.provider`, `talk.model`, `talk.voice`, `talk.pause_after_secs`
   and `talk.limit_minutes`. It needs llm-router, provider-openai and harness of
   the same release.
+- **A talk in a conversation itself, not only in a side chat.** `voice::talk::options`
+  and `start` take `conversation`: what to send with each request, what the voice knows
+  as it begins and the names for the question. A request goes once the person has
+  stopped speaking, as a message of theirs, whoever runs the conversation. `start`
+  takes `pause_after_secs` for one talk, and with `conversation` it is only for the
+  person's own screens (`only_the_person`).
+- **What that changed in a side chat's talk**, which otherwise goes as it did
+  (`src/talk/machine/side_chat.txt` is the same script of a talk, recorded before):
+  - After "Stop talking" the rest of that answer isn't told: the agent went on writing
+    it, and the voice began again.
+  - `more: true` counts once the talk has said that it ends (`ends_in_secs`), once each
+    time. A push that always asked for more kept a paid talk open for good.
+  - Of two requests in one turn, the second isn't told as "came back without an answer"
+    when the answer to the first was for both; a turn that ends to go on in another is
+    waited for, up to 10 s; and a request that waits in the queue holds no link open.
+  - What the agent does holds the link open for 5 minutes after its last sign, no longer:
+    a harness that went away in the middle kept it open, and paid, until the limit.
+  - Words that could not be written while a turn runs are tried again after 2 s, not at
+    every step, and no more once the side chat was deleted.
 - **The country of the voice that reads.** `voice::choices::set` takes `accents`
   (`["pt-BR"]`), one for each language, with a choice of who reads or alone. A
   model that takes directions is told, so that a voice of no country has the
@@ -94,7 +121,8 @@
 - **A dictation with a step of a pipe in it says why its text stays as it was
   said**: `cleanup_problem` has the code `stays_on_engine` and offers no yes, also
   when `agreed` names nobody. It said `not_agreed`, and a yes would have changed
-  nothing.
+  nothing. Its sentence says that a step "had a part in" the dictation, which is
+  true of `voice::cleanup` too.
 - **`voice::choices::list` with a `language` offers the voice of Piper that reads
   it**, with the sizes of that voice, while something else reads. It was the
   configured one, in Brazilian Portuguese at first. `voice::choices::set` keeps the
@@ -129,6 +157,13 @@
 
 ### Fixed
 
+- **A card in a talk that Claude Code has is said to wait, and what comes after the tap
+  is spoken.** Its turn ends as the card opens, so the voice said "That ended without an
+  answer" over a card that still waited, and nothing of the turn after it. The same when
+  iii's agent asks the person something.
+- **The question before a talk in a conversation itself says what is sent of what is
+  typed there**: the answer, and not the message. It is spoken only where the
+  message joined what was asked aloud.
 - **The clean-up works with a model that must think.** Some refuse a question
   without thinking, though their provider lists them as able to: they are asked
   once more, with little, and at once from then on.
