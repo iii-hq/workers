@@ -292,6 +292,9 @@ pub struct Hour {
     /// The time the runs took, together.
     #[serde(default)]
     pub took_ms: u64,
+    /// When the last of the good ones started that had an agent answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -588,6 +591,8 @@ impl Log {
                 hour.failed += 1;
             } else {
                 hour.ok += 1;
+                let answered = run.started_at.filter(|_| run.session_id.is_some());
+                hour.answered_at = hour.answered_at.max(answered);
                 return;
             }
         }
@@ -647,6 +652,26 @@ mod tests {
             error: status.went_wrong().then(|| "broken".to_string()),
             ..run(id, at)
         }
+    }
+
+    /// What says that a limit is lifted stays when a failure comes after it.
+    #[test]
+    fn an_hour_keeps_when_an_agent_last_answered() {
+        let mut log = Log::of("s1");
+        for (at, status) in [
+            (1000, RunStatus::Ok),
+            (3000, RunStatus::Ok),
+            (4000, RunStatus::Failed),
+        ] {
+            let run = Run {
+                session_id: Some("cron-s1".to_string()),
+                started_at: Some(at),
+                ..ended("r", at, status)
+            };
+            log.end(run, false);
+        }
+        assert_eq!((log.hours[0].ok, log.hours[0].answered_at), (2, Some(3000)));
+        assert_eq!(log.latest.unwrap().status, RunStatus::Failed);
     }
 
     #[test]
@@ -868,6 +893,8 @@ mod tests {
         assert_eq!((log.hours[0].ok, log.hours[0].skipped), (0, 1));
         assert_eq!((log.hours[2].ok, log.hours[2].failed), (356, 4));
         assert_eq!(log.hours[2].took_ms, 360 * 40);
+        // A function answers for no model.
+        assert_eq!(log.hours[2].answered_at, None);
         assert_eq!(log.runs.len(), 8);
         assert_eq!(
             (log.totals.ok, log.totals.failed, log.totals.skipped),
