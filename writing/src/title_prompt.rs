@@ -176,18 +176,22 @@ pub fn read_title(answer: &str, max_chars: usize) -> Option<String> {
 }
 
 /// "I can't help with that" is short enough for a title, but none. "Sorry, I
-/// can't come Friday" is one.
+/// can't come Friday" and "I can't help falling in love" are.
 fn declines(title: &str) -> bool {
     const SORRY: [&str; 4] = ["sorry, but ", "sorry, ", "i'm sorry, but ", "i'm sorry, "];
-    const STARTS: [&str; 12] = [
+    /// None alone or with one of [`WHAT`] behind it.
+    const HELP: [&str; 6] = [
         "i can't help",
         "i cannot help",
         "i can't assist",
         "i cannot assist",
-        "i can't provide",
-        "i cannot provide",
         "i'm unable to help",
         "i'm unable to assist",
+    ];
+    const WHAT: [&str; 3] = ["with", "you", "here"];
+    const STARTS: [&str; 6] = [
+        "i can't provide",
+        "i cannot provide",
         "i'm unable to provide",
         "as an ai assistant",
         "as an ai language model",
@@ -198,7 +202,10 @@ fn declines(title: &str) -> bool {
         .iter()
         .find_map(|sorry| title.strip_prefix(sorry))
         .unwrap_or(&title);
+    let rest = HELP.iter().find_map(|help| said.strip_prefix(help));
+    let next = rest.map(|rest| rest.split_whitespace().next());
     STARTS.iter().any(|start| said.starts_with(start))
+        || next.is_some_and(|word| word.is_none_or(|word| WHAT.contains(&word)))
 }
 
 /// One line without wrapping quotes and a closing period.
