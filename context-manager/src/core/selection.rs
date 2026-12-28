@@ -91,9 +91,9 @@ fn split_turn(messages: &[AgentMessage], prefix: &[u64], turn: Turn, budget: u64
 ///
 /// No turn begins at one of the `notices` ([`turns`]), so the tail keeps the
 /// question a notice came after. `budget` holds as ever: a last turn over it
-/// is cut to the part that fits. When no part fits (a forced compaction's
-/// budget is 0) the turn stays whole up to `ceiling`, the most the caller can
-/// keep; past it, it is cut as if its notices began turns.
+/// is cut to the part that fits, or stays whole when no part does (a forced
+/// compaction's budget is 0). A tail over `ceiling`, the most the caller can
+/// keep, is selected again as if the notices began turns.
 pub fn select(
     messages: &[AgentMessage],
     sizes: &[u64],
@@ -109,7 +109,7 @@ pub fn select(
             .iter()
             .sum();
         let whole = |turn: &Turn| Some(turn.start) == selection.tail_start_index;
-        if tail <= budget || tail <= ceiling && sent.iter().any(whole) {
+        if tail <= ceiling && (tail <= budget || sent.iter().any(whole)) {
             return selection;
         }
     }

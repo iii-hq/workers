@@ -919,8 +919,8 @@ struct InlineCompaction<'a> {
     tail_turns: usize,
     /// Sizes the verbatim tail: the soft threshold.
     tail_budget: u64,
-    /// The largest last turn kept whole when no part of it fits the budget
-    /// and one of its notices could cut it.
+    /// The largest tail kept when a cut at one of the notices could make it
+    /// smaller: half of what the messages can take.
     tail_ceiling: u64,
     /// The messages of the view that begin no turn.
     notices: &'a [usize],
