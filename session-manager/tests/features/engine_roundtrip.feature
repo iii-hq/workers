@@ -177,3 +177,50 @@ Feature: engine roundtrip — every function over the bus, persisted as JSONL
       { "session_id": "definitely-not-a-session" }
       """
     Then the engine call fails with code "session/not_found"
+
+  # Prevents: an upload's functions, or a ranged read, working only when
+  # called in-process.
+  Scenario: a file goes up in parts and reads back in pieces
+    Given the iii engine is reachable
+    When over the engine I call "session::create" with:
+      """
+      { "title": "upload" }
+      """
+    And over the engine I alias the response field "session_id" as "S1"
+    When over the engine I call "session::upload-start" with:
+      """
+      { "session_id": "${S1}", "name": "hello.txt", "mime": "text/plain", "size": 5 }
+      """
+    Then the engine call succeeds
+    And over the engine I alias the response field "upload_id" as "U1"
+    When over the engine I call "session::upload-chunk" with:
+      """
+      { "session_id": "${S1}", "upload_id": "${U1}", "offset": 0, "data": "aGVs" }
+      """
+    Then the engine response field "received" is 3
+    When over the engine I call "session::upload-status" with:
+      """
+      { "session_id": "${S1}", "upload_id": "${U1}" }
+      """
+    Then the engine response field "received" is 3
+    When over the engine I call "session::upload-chunk" with:
+      """
+      { "session_id": "${S1}", "upload_id": "${U1}", "offset": 3, "data": "bG8=" }
+      """
+    And over the engine I call "session::upload-finish" with:
+      """
+      { "session_id": "${S1}", "upload_id": "${U1}" }
+      """
+    Then the engine response field "block.name" is "hello.txt"
+    And over the engine I alias the response field "attachment.attachment_id" as "A1"
+    When over the engine I call "session::get-attachment" with:
+      """
+      { "session_id": "${S1}", "attachment_id": "${A1}", "offset": 3 }
+      """
+    Then the engine response field "data" is "bG8="
+    And the engine response field "offset" is 3
+    When over the engine I call "session::upload-abort" with:
+      """
+      { "session_id": "${S1}", "upload_id": "${U1}" }
+      """
+    Then the engine response field "aborted" is false
