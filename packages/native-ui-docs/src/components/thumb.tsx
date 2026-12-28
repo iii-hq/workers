@@ -66,11 +66,28 @@ export function Thumb({ tree, place, clock, wide }: ThumbProps) {
   return <div className="thumb">{shifted ? <NativeUiStill tree={shifted} calls={calls} ns="docs" /> : null}</div>
 }
 
-/** The tree with every Timestamp moved by `shift` ms, so "5 minutes ago" stays five minutes ago. */
+/** The moments in the props of each type that has them, however deep (a Timeline's in its tracks). */
+const MOMENTS: Record<string, readonly string[]> = {
+  Timestamp: ['at'],
+  Road: ['from', 'due', 'lands'],
+  Timeline: ['from', 'to', 'at', 'due', 'lands'],
+}
+
+function moved(value: unknown, keys: readonly string[], shift: number): unknown {
+  if (Array.isArray(value)) return value.map((v) => moved(v, keys, shift))
+  if (!value || typeof value !== 'object') return value
+  return Object.fromEntries(
+    Object.entries(value).map(([key, v]) => [
+      key,
+      typeof v === 'number' && keys.includes(key) ? v + shift : moved(v, keys, shift),
+    ]),
+  )
+}
+
+/** The tree with every moment in it moved by `shift` ms, so "5 minutes ago" stays five minutes ago, and now is where it was. */
 function rebase(node: NodeView, shift: number): NodeView {
-  const at = node.props?.at
-  const props =
-    node.type === 'Timestamp' && typeof at === 'number' && node.props ? { ...node.props, at: at + shift } : node.props
+  const keys = MOMENTS[node.type]
+  const props = node.props && keys ? (moved(node.props, keys, shift) as NodeView['props']) : node.props
   const slots = node.slots
     ? Object.fromEntries(Object.entries(node.slots).map(([name, list]) => [name, list.map((c) => rebase(c, shift))]))
     : undefined
