@@ -1124,8 +1124,10 @@ fn conversations(chat: &Arc<Chat>) {
             let session = chat.session()?;
             let id = conversation(&session, &input.conversation, false).await?;
             session.change_conversation(&id, Op::Join).await?;
-            // What was said before is there to read, not news.
-            if let Some(last) = session.core().store.last(&id)? {
+            // What was said before is there to read, not news. (Asked on a line of its own: in the `if let` the
+            // core would stay locked, and `mark_read` waits for it.)
+            let last = session.core().store.last(&id)?;
+            if let Some(last) = last {
                 session.mark_read(&id, last.seq)?;
             }
             chat::told(&session).await;

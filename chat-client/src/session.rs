@@ -951,7 +951,8 @@ impl Session {
     /// The key of a private conversation, after making a new one when its people or their machines changed.
     async fn key_to_write(&self, conversation: &Conversation) -> Res<(u32, DataKey)> {
         for last in [false, false, true] {
-            let next = match self.core().current_key(conversation)? {
+            let current = self.core().current_key(conversation)?;
+            let next = match current {
                 Ok(key) => return Ok(key),
                 Err(next) => next,
             };

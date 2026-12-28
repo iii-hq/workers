@@ -6,6 +6,9 @@
 //!   each connection, and the calls that tell the machines what is new.
 //! - [`identity`]: who is on the team, from the `identity` worker.
 
+// A lock taken in the head of an `if let` or a `match` is held to its end: what asks for it inside waits for ever.
+#![warn(clippy::significant_drop_in_scrutinee)]
+
 pub mod config;
 pub mod configuration;
 pub mod door;

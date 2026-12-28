@@ -10,6 +10,9 @@
 //!   see, call and observe.
 //! - [`ui`]: the page in the ADE.
 
+// A lock taken in the head of an `if let` or a `match` is held to its end: what asks for it inside waits for ever.
+#![warn(clippy::significant_drop_in_scrutinee)]
+
 pub mod chat;
 pub mod config;
 pub mod configuration;

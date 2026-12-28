@@ -428,6 +428,18 @@ async fn two_people_on_three_machines_talk_through_a_fourth() {
     })
     .await;
 
+    // Bia comes into a channel where something was said: it is there to read, not news, and the chat goes on.
+    let open = json!({ "name": "design" });
+    ana.get("chat-client::conversation::create", open).await;
+    ana.say("#design", "Primeiro rascunho").await;
+    bia.sees("#design", &["Primeiro rascunho"]).await;
+    let design = json!({ "conversation": "#design" });
+    let joined = bia.get("chat-client::conversation::join", design).await;
+    assert_eq!(joined["member"], true, "{joined:#}");
+    assert_eq!(joined["unread"], 0, "{joined:#}");
+    bia.say("#design", "Entrei").await;
+    ana.sees("#design", &["Primeiro rascunho", "Entrei"]).await;
+
     // An agent's turn writes as Ana, marked as an agent's; her keys and machines are not its to touch.
     let turn = [("iii.session.id", "s_1")];
     let sent = run_with_baggage(&turn, ana.say("#general", "Resumo do dia")).await;
