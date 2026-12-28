@@ -59,6 +59,8 @@ pub(super) fn scenario() -> ScenarioFixture {
             .without_functions(),
     )
     .terminal_turns(4)
+    // The compaction is a call of its own, with no turn and so no trace.
+    .expect_traces(4)
     .probe_after(
         1,
         "harness::send",
