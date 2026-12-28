@@ -37,6 +37,8 @@ export interface CheckCounts {
 export interface Item {
   /** `kind:host/scope#key`, in lower case. */
   id: string
+  /** The service's own lasting id: it stays when the item is moved elsewhere. */
+  ref?: string | null
   kind: ItemKind
   provider: string
   host: string
@@ -198,8 +200,58 @@ export interface ItemText {
   cut?: boolean | null
 }
 
+export interface Need {
+  field: string
+  name: string
+  required: boolean
+  values?: string[] | null
+  /** What it starts with. */
+  value?: unknown
+  /** What is named here is taken away, not added. */
+  removes?: boolean | null
+  /** `text` when missing. The last three are filled from `items::choices`. */
+  of?:
+    | 'text'
+    | 'boolean'
+    | 'number'
+    | 'line'
+    | 'line_comments'
+    | 'people'
+    | 'labels'
+    | 'milestone'
+    | null
+}
+
+/** What this account can do now. What isn't listed can't be done. */
+export interface ItemAction {
+  action: string
+  function_id: string
+  /** The fixed part of the function's input. */
+  input: Record<string, unknown>
+  /** The person is asked first, and only for what they saw. */
+  asks: boolean
+  blocked?: { why: string; name?: string | null } | null
+  /** A merge that only joins the branch's merge queue. */
+  queues?: boolean | null
+  /** What else happens with it, such as a deployment: sentences to show as
+   * they are, before the person decides. */
+  also?: string[] | null
+  choices?:
+    | {
+        id: string
+        name: string
+        /** Its own part of the input; without it the `id` goes into the first
+         * of `needs`. */
+        input?: Record<string, unknown> | null
+        needs?: Need[] | null
+      }[]
+    | null
+  needs?: Need[] | null
+}
+
 /**
- * The lines a thread is about: an added line has `new_line`, a removed one `old_line`, an unchanged
+ * The lines a thread is about, and what a new comment on a line sends back as
+ * it is: an added line has `new_line`, a removed one `old_line`, an unchanged
  * one both. `start_…` is the first of several lines of one hunk; it may be on
  * the other side.
  */
@@ -217,12 +269,19 @@ export interface OnLines {
   version?: string | null
 }
 
+/** One comment on a line; a review sends several. */
+export interface LineComment {
+  on: OnLines
+  body: string
+}
+
 export interface TalkReply {
   id: string
   at: string
   who?: Person | null
   body?: ItemText | null
   hidden?: string | null
+  can?: ItemAction[] | null
 }
 
 /** One entry of the conversation. Its order is the service's: never sort it. */
@@ -241,6 +300,7 @@ export interface Talk {
   resolved?: boolean | null
   replies?: TalkReply[] | null
   more?: number | null
+  can?: ItemAction[] | null
 }
 
 export type CheckState = 'passed' | 'failed' | 'running' | 'waiting' | 'skipped'
@@ -280,6 +340,7 @@ export interface ItemAnswer {
     | null
   reviewers?: { who: Person; state?: string | null }[] | null
   ties?: TiedItem[] | null
+  can: ItemAction[]
   /** What is missing, by name. */
   unread: string[]
   /** How many threads are missing. */
@@ -311,6 +372,7 @@ export interface ChangedFile {
   open_threads?: number | null
   /** The file on the service, at this commit. */
   url?: string | null
+  can?: ItemAction[] | null
 }
 
 export interface FilesAnswer {

@@ -36,6 +36,13 @@
   offers as `<worker>::items::list`; without such a worker they say so. Filters come from a menu or
   are typed (`label:bug author:me -label:later`), and a set of them can be saved under a name, the
   same in every browser. What a service can't filter by is grey and says so.
+- **Doing what a pull request or an issue needs, on its page.** Comment, answer, review, approve,
+  close, change title, text, labels and people, turn auto-merge on or off, and merge: with a second
+  click that names the commit, the branch and the method. Only that commit goes in; when somebody has
+  pushed, nothing is merged. A page shows what your account may do, and says why something is grey.
+  When no answer comes back it says that it may have been done, looks, and never repeats it by
+  itself. A comment, a review or an answer you
+  began is kept on this device until it is sent.
 - **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
   side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
   hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on

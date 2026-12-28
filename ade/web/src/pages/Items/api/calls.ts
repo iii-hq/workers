@@ -1,7 +1,8 @@
 import { fetchFunctionsCatalog } from '@/lib/functions-catalog'
 import { getIiiClient } from '@/lib/iii-client'
+import type { ItemAction } from '../types'
 
-export { problemOf } from './failure'
+export { gotNoAnswer, problemOf } from './failure'
 
 const LIST = '::items::list'
 
@@ -54,4 +55,17 @@ export async function callWorker<Answer>(
       `Its worker answered “${name}” without “${missing.replace('[]', '')}”. It may be older or newer than this page.`,
     )
   return answer
+}
+
+/**
+ * Does what an answer's `can` offers. Never repeated by itself: after a
+ * failure the caller reads the item again and says what became of it.
+ */
+export async function runAction<Answer = unknown>(
+  { function_id, input }: Pick<ItemAction, 'function_id' | 'input'>,
+  extra: Record<string, unknown> = {},
+): Promise<Answer> {
+  const client = await getIiiClient()
+  // The fixed part last: nothing filled in may change what it is about.
+  return client.call<Answer>(function_id, { ...extra, ...input })
 }

@@ -1,5 +1,5 @@
 // From T3 Code (MIT), see ade/NOTICE.
-import { Flag, GitMerge, Tag, Users } from '@iii-workers/icons'
+import { Flag, GitMerge, Tag, UserPlus, Users } from '@iii-workers/icons'
 import { cn } from '@/lib/utils'
 import { Hint } from '../list/hint'
 import {
@@ -9,13 +9,16 @@ import {
   StateGlyph,
 } from '../list/presentation'
 import type { ItemAnswer, TiedItem } from '../types'
+import { isQueued } from './allowed-actions'
 import { useItemActions } from './item-actions'
 import { MetaRow, None, Section } from './Section'
 import { webUrl } from './ServiceLink'
+import { MilestonePicker, SetPicker } from './SetPicker'
 import { verdictOf } from './talk-order'
 
 /** Whether it can go in, never `conflict` while that is being worked out. */
-export function mergeWords({ item }: ItemAnswer): string | null {
+export function mergeWords(answer: ItemAnswer): string | null {
+  const { item } = answer
   const { category } = item.state
   if (!item.merge || (category !== 'open' && category !== 'draft')) return null
   switch (item.merge.state) {
@@ -24,9 +27,7 @@ export function mergeWords({ item }: ItemAnswer): string | null {
     case 'conflict':
       return `Conflicts with ${item.branch?.base ?? 'its base'}`
     case 'waiting':
-      return item.merge.name === 'queued' || item.merge.queue
-        ? 'Waits its turn'
-        : 'Waits for its checks'
+      return isQueued(answer) ? 'Waits its turn' : 'Waits for its checks'
     case 'blocked':
       return "Can't be merged yet"
     case 'unknown':
@@ -65,7 +66,7 @@ function Approvals() {
   )
 }
 
-/** Who and what it belongs to, and whether it can go in. */
+/** Who and what it belongs to, each with its picker where that is allowed. */
 export function Facts() {
   const { answer } = useItemActions()
   const { item, reviewers, milestone } = answer
@@ -98,6 +99,12 @@ export function Facts() {
           })}
           {reviewers?.length ? null : <None />}
           <Approvals />
+          <SetPicker
+            name="reviewers"
+            label="Ask for a review"
+            icon={<UserPlus />}
+            held={reviewers?.map(({ who }) => who) ?? []}
+          />
         </MetaRow>
       ) : null}
       <MetaRow icon={<Tag />} label="Labels">
@@ -105,16 +112,29 @@ export function Facts() {
           <LabelChip key={label.name} label={label} />
         ))}
         {labels.length === 0 ? <None /> : null}
+        <SetPicker
+          name="labels"
+          label="Change labels"
+          icon={<Tag />}
+          held={labels.map((label) => ({ id: label.name, ...label }))}
+        />
       </MetaRow>
       <MetaRow icon={<Users />} label="Assignees">
         {assignees.map((person) => (
           <PersonLabel key={person.id} person={person} />
         ))}
         {assignees.length === 0 ? <None /> : null}
+        <SetPicker
+          name="assignees"
+          label="Change assignees"
+          icon={<UserPlus />}
+          held={assignees}
+        />
       </MetaRow>
-      {milestone ? (
+      {milestone || answer.can.some(({ action }) => action === 'milestone') ? (
         <MetaRow icon={<Flag />} label="Milestone">
-          <span dir="auto">{milestone.title}</span>
+          {milestone ? <span dir="auto">{milestone.title}</span> : <None />}
+          <MilestonePicker />
         </MetaRow>
       ) : null}
       {merge ? (

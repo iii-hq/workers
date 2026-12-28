@@ -6,6 +6,21 @@ import { HeaderFacts } from './HeaderFacts'
 
 const WIDTHS = ['w-2/5', 'w-1/3', 'w-1/2', 'w-1/4']
 
+export function PeopleGhost() {
+  return (
+    <div role="status" aria-label="Loading names" className="space-y-1 p-1">
+      {WIDTHS.map((width) => (
+        <div key={width} className="flex h-7 items-center gap-2 px-1">
+          <Skeleton className="size-4" />
+          <span className={width}>
+            <Skeleton className="h-3 w-full" />
+          </span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function ConversationGhost() {
   return (
     <div className="space-y-4 px-4 py-2">

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { callWorker, problemOf } from '../api/calls'
 import type { ItemAnswer, Problem, Talk } from '../types'
+import { useItemActions } from './item-actions'
+import { useWrites } from './writes'
 
 export interface TalkSoFar {
   talk: Talk[]
@@ -57,6 +59,7 @@ export function useEarlierTalk(
   })
   const [reading, setReading] = useState(false)
   const [problem, setProblem] = useState<Problem | null>(null)
+  const { last } = useWrites(useItemActions().drafts)
   const partsBefore = useRef(0)
   if (answer !== from) {
     setFrom(answer)
@@ -66,7 +69,7 @@ export function useEarlierTalk(
     callWorker<ItemAnswer>(worker, 'read', { id, before })
 
   // An answer edited, resolved or deleted in an earlier part shows only when
-  // that part is read again: once something is said.
+  // that part is read again: once something is said, or was done from here.
   const { talk, earlier } = answer
   const { updated_at } = answer.item
   // biome-ignore lint/correctness/useExhaustiveDependencies: these say when
@@ -86,7 +89,7 @@ export function useEarlierTalk(
     return () => {
       gone = true
     }
-  }, [talk, earlier, updated_at])
+  }, [talk, earlier, updated_at, last])
 
   const readEarlier = async () => {
     if (!held.earlier || reading) return
