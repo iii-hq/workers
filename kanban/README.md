@@ -419,6 +419,7 @@ iii call kanban::label::convert --json '{"label":"signing","into":"milestone","p
 | `kanban::milestone::list` / `get` | Milestones with their counts, state and dates; `get` adds the tickets. | allowed |
 | `kanban::milestone::create` / `update` | Create a milestone; change its name, dates or place. | allowed |
 | `kanban::milestone::complete` / `reopen` / `delete` | Say a milestone is over, open it again, remove it. | denied |
+| `kanban::project::options` / `kanban::milestone::options` | The same as the choices of a widget's form in the iii app: `{ options: [{ value, label, detail? }] }`, at most 64, `any` first. | denied |
 | `kanban::ticket::criterion` | Say a criterion is met, with the proof, or take it back. | allowed |
 | `kanban::ticket::plan` | The steps an agent will take on a ticket and what it is doing now. | allowed |
 | `kanban::release::create` / `update` / `ship` / `reopen` / `delete` | Manage a release. | denied |
@@ -520,10 +521,15 @@ the newest instant of the answer. New York, asked in December 2026:
 ```
 
 - **Pace**: tickets done a week, over the last 28 days, or since the first one
-  was done (at least 7 days) in a younger project.
-- **Landing**: the day the open tickets are done at that pace, milestone after
-  milestone; `low` and `high` are the same at 0.8 and 1.25 of the pace. Canceled
-  tickets count nowhere.
+  was done (at least 7 days) in a younger project. `per_week` is what was done,
+  whoever did it, so another number of agents doesn't change it; only in a trial
+  (`agents`) is it what it would be with as many.
+- **Landing**: the day the open tickets are done, milestone after milestone, at
+  that pace with the agents there are now: times their number over the mean
+  there was while the pace was made. So the day a trial says (`agents`) is the
+  day there is once the number is changed, all that day; then each day more of
+  the pace is of the new number, and after 28 days all of it. `low` and `high`
+  are the same at 0.8 and 1.25 of the pace. Canceled tickets count nowhere.
 - **State**: `late`, `early` or `on_time` against the last milestone with a date
   and tickets left; `done`; `quiet`, when nothing moved in 5 days; else `none`
   with `why`: `no_pace`, `no_milestones`, `no_due`, `no_open_milestone` or
@@ -549,6 +555,15 @@ with `PROJECT_PERSON_ONLY`. The configuration worker
 cannot write only over what was read, so the entry is read right before it is
 written: an edit made to it in that instant, from the settings form or a file,
 is lost, and has to be made again.
+
+Each project keeps, in `board.json`, when its number of agents changed, from how
+many and to how many, for the days a pace is measured over (`agents_changes`; no
+answer has it). A number changed by hand in the configuration counts too, while
+the worker runs, and so does a rule added or taken away while another one names
+the project. Not known are a change made while the worker was stopped, and the
+first rule of a project or its last one going: when the last change kept doesn't
+end at the number there is now, or none is kept, the landing goes by the measured
+pace alone.
 
 ## Questions and decisions
 
@@ -825,13 +840,31 @@ filters, Refresh ticket, Edit description, Write a comment, Back to the board.
 The worker also publishes a native app for the iii app, `kanban::native-ui`:
 a bundle built from [`native-ui/`](native-ui) by `build.rs` (next to the
 console UI), embedded in the binary and served by its hash. It needs
-catalogue 7 of the app's components (an older iii app says it needs a newer
+catalogue 8 of the app's components (an older iii app says it needs a newer
 one). It is for following the agents and answering them, on a phone, a tablet
 or a computer:
 
+- **Pulse** is where it opens. Of every project: what waits for you, a ring for
+  each project with how far it is, its next milestone and whether it lands in
+  time, who is working on what, what just happened, and the tickets done week
+  by week. Of one project: its ring by milestone, a card for each milestone
+  with a block per ticket, the tickets done each week, and when it lands.
+  − and + show when it would land with fewer or more agents at once; nothing
+  changes until the button that says the number is touched and the rules it
+  changes are read. Everything on it is one `kanban::overview::get`, read
+  again after a change; with a worker that lacks that function the app says to
+  update it, and the board and the list still work.
+- **Timeline** is the same work in time. On a wide screen each project is a
+  lane, over a month or a quarter, with a capsule for each milestone: how much
+  of it is done, the diamond of the day it is due, and a dashed tail to the day
+  it lands when that is later. A touch on one opens its project, where each
+  milestone is a lane of blocks, one a ticket, and the milestone picked shows
+  its tickets by state under the lanes. On a phone it is a line down the page:
+  what is over, today, what waits for you, then each milestone at its day.
 - **What waits for you**: a ticket whose agent asked something is amber, with
   the question. One question with up to three short answers is answered on the
-  card itself; any other opens the ticket. On a phone these are the first tab,
+  card itself; any other, or one whose answers don't fit there whole, opens the
+  ticket. On a phone these are the first tab,
   and on a wide screen "Go through" takes them one after the other. An answer
   given somewhere else, or a question taken back, closes the card. When the
   agent had stopped waiting, the answer stays on the ticket and the app says
@@ -842,28 +875,68 @@ or a computer:
   has it, its key, and its priority only when it is high or urgent. Drag a card
   to another column or place, or long-press it for Move to, Assign, Priority,
   Copy key and Share. Long columns load a page at a time (`offset`, `total`).
+  With one project on screen its milestones stand over the columns (a touch on
+  one shows only its tickets), and the columns can be its milestones, or the
+  people, in place of the states: a card dropped on a milestone is put in it.
 - **The list**: a sentence says what it shows, and each part of it opens its
   choice ("Show open tickets of Webhooks v2, with anyone, by what needs me.").
   On a wide screen a mark over each column divides its tickets, and a touch on
-  a part keeps those; J and K move, X chooses, Enter opens. Several chosen
+  a part keeps those; J and K move, X chooses, Enter opens. By milestone, each
+  one stands over its tickets with how it goes. Several chosen
   tickets are moved, assigned, labelled or deleted at once.
 - **The search**: a word narrows what is shown; a ticket's number and Enter
   open that ticket, wherever it is.
 - **A ticket**: its state in a sentence whose parts open their choices, what
   it asks with each option's words, the description in Markdown (ticket keys
-  are links), what done means when the description has a checklist (`- [ ]`,
-  `- [x]`), subtasks, tied tickets, and the conversation, with the changes
-  between two comments on one line. Write a comment or a reply as `user`, edit
+  are links), what done means with the proof of each line that is met (or the
+  checklist of the description, `- [ ]` and `- [x]`, when nothing else says
+  it), a ring with both, the plan of the agent on it, the milestones it is in
+  and the day it is due, subtasks, tied tickets, and the conversation, with the
+  changes between two comments on one line. A ticket whose lines are all met is
+  approved, or sent back with a word, right under its title. Write a comment or a reply as `user`, edit
   the title and the description, delete and restore behind a confirmation. On a
   wide screen the other tickets stand on one side and what this one belongs to
   on the other; both can be closed.
-- **New ticket**, **filters** (text, assignee, priority, labels, project,
-  release, updated) and the **releases** and **projects** to read, each a tap
-  away from its tickets. The view, the project, the filters and the closed
-  sides are kept on the device.
+- **A ticket on its own**: the iii app can open the `ticket` page (params
+  `{ "key": "KAN-12", "alone": true }`) in a tab, with no board under it. It
+  then reads what it needs by itself, has no arrows, no shortcuts to the next
+  ticket and no list of the others, and what is touched there opens over it: a
+  parent, a subtask or a tied ticket as `ticket`, its project or a milestone as
+  `project` (params `{ "project", "milestone"?, "alone": true }`), the project's
+  own page. `alone` is said by whoever makes the tab; a page opened with no root
+  mounted is alone as well.
+- **A milestone** is made and edited on a page of its own: its name, what it
+  is, the day it is due and its place among the others. Completing one asks
+  where its open tickets go; deleting one leaves its tickets where they are.
+- **New ticket**, **new project**, **filters** (text, assignee, priority,
+  labels, project, milestone, release, updated) and the **releases** and **projects** to
+  read, each a tap away from its tickets. The runs of the agent kits stand
+  apart in the project's menu, under Agent runs. The view, the project, the
+  filters and the closed sides are kept on the device.
 
-Amber only means that something waits for you, so a project or an agent whose
-color is amber or green is drawn in another one.
+Six widgets go on the app's Home, each about one project or every project,
+as its form says:
+
+| Widget | Sizes | What it shows |
+|---|---|---|
+| Waits for you | S, M, L | How many wait; the first question with its answers, given right there; the others with the way to each. |
+| How far it is | S, M, L | The project's ring with its milestones and whether they are late, or a ring for each project. |
+| When it lands | M, L, XL | What is due next, with its day; in the widest, the timeline. |
+| A milestone | S, M, L | A block for each ticket, the day it is due and the day it lands, and its open tickets. Its form asks for the milestone; without one it is the next to land. |
+| Tickets done | M | The ones of this week against the last, and each day of 16 weeks. |
+| Working now | M, L | What each agent is doing, on which ticket, how far its plan is, and since when. |
+
+To add one, choose Widget on Home (on a phone, Edit Home and then Add widget).
+A touch on a widget opens the app where it says (the project, its view, the
+milestone, the ticket) as if it had been chosen there; when that project or
+milestone is gone it shows every project, with a line that says so. They read the same
+`kanban::overview::get` as the pages, once for all the widgets about the same
+thing, at most every five seconds and only while Home is seen; when it can't be
+read they keep what they had and say how old it is.
+
+Amber only means that something waits for you or is late, and green that it
+lands in time, so a project or an agent whose color is amber or green is drawn
+in another one.
 
 The app follows the board live by observing `kanban::on-change` (args
 `{ "ticket": "summary" }`) while it is on screen; an open ticket takes what
