@@ -461,21 +461,27 @@ export function hueOfName(name: string): (typeof HUES)[number] | null {
   return HUES[sum % HUES.length]
 }
 
-function Avatar({ p, parent }: NodeProps): ReactNode {
-  const fire = useFire()
-  const name = p.text('name')
-  const size = Math.max(0, p.num('size') ?? 32)
-  const rounded = p.en('shape') === 'rounded'
-  const icon = p.str('icon')
-  const given = p.en('hue')
-  const status = p.en('status')
-  const pressable = subscribed(p, 'press')
-  const src = avatarImage(p.str('image'))
+/** What an Avatar shows inside its shape: an image, an icon, or the initials, in the hue given or the name's own. */
+export function AvatarFace({
+  name,
+  icon,
+  hue: given,
+  image: file,
+  size,
+  radius = size / 2,
+}: {
+  name: string
+  icon?: string | null
+  hue?: string | null
+  image?: string | null
+  size: number
+  radius?: number
+}): ReactNode {
+  const src = avatarImage(file ?? null)
   const [broken, setBroken] = useState<string | null>(null)
   const image = src && src !== broken ? src : null
   const hue = given && given !== 'none' ? given : hueOfName(name)
   const initials = initialsOf(name)
-  const radius = rounded ? size * 0.25 : size / 2
   const tint = hueColor(hue)
   const face: CSSProperties = tint
     ? { background: mix(tint, 16), color: hueText(hue) ?? tint, borderRadius: radius }
@@ -491,12 +497,30 @@ function Avatar({ p, parent }: NodeProps): ReactNode {
       </span>
     )
   else content = <Icon name="user" size={Math.round(size * 0.55)} color="var(--nui-muted)" />
+  return (
+    <span className="nui-avatar-face" style={face}>
+      {content}
+    </span>
+  )
+}
+
+function Avatar({ p, parent }: NodeProps): ReactNode {
+  const fire = useFire()
+  const name = p.text('name')
+  const size = Math.max(0, p.num('size') ?? 32)
+  const status = p.en('status')
+  const pressable = subscribed(p, 'press')
   const dot = Math.max(6, size * 0.28)
   const children = (
     <>
-      <span className="nui-avatar-face" style={face}>
-        {content}
-      </span>
+      <AvatarFace
+        name={name}
+        icon={p.str('icon')}
+        hue={p.en('hue')}
+        image={p.str('image')}
+        size={size}
+        radius={p.en('shape') === 'rounded' ? size * 0.25 : undefined}
+      />
       {status ? (
         <span className="nui-avatar-dot" style={{ width: dot, height: dot, background: dotColor(status) }} />
       ) : null}
