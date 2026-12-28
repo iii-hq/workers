@@ -564,6 +564,71 @@ async fn the_files_of_an_adopted_project_stay() {
         assert_eq!(stays("config.yml"), b"new\n", "{:?}", out.results);
         assert_eq!(out.failed, 2, "{:?}", out.results);
     }
+    // Nor does what comes after such a record make it a proof: the watch calls one
+    // modified, and a file function edits the other.
+    let seen = vec![(
+        app.join("before.md").to_string_lossy().into_owned(),
+        "modified",
+    )];
+    turn.log.fold_observed("s", "t", &root, seen).await;
+    let path = app.join("config.yml").to_string_lossy().into_owned();
+    let call = || {
+        turn.hook(Some(HookCall {
+            id: "c".into(),
+            function_id: "coder::update-file".into(),
+            arguments: json!({ "files": [{ "path": path }] }),
+        }))
+    };
+    turn.log.on_pre_call(call()).await;
+    std::fs::write(&path, "newer\n").unwrap();
+    turn.log.on_post_call(call()).await;
+    let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+    assert_eq!(out.failed, 2, "{:?}", out.results);
+    assert_eq!(std::fs::read(app.join("before.md")).unwrap(), b"old\n");
+    assert_eq!(std::fs::read(&path).unwrap(), b"newer\n");
+}
+
+/// What a file function did before its folder was adopted is still known after it.
+#[tokio::test]
+async fn adopting_a_folder_forgets_nothing_a_file_function_knew() {
+    let turn = Turn::starts(0, |root| {
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/notes.md"), "old\n").unwrap();
+    })
+    .await;
+    turn.tool("app/notes.md", "between\n").await;
+    turn.tool("app/made.md", "new\n").await;
+    let app = turn.path("app");
+    turn.log.adopt_root("s", "t", &app).await.unwrap();
+    turn.tool("app/notes.md", "new\n").await;
+    turn.log.on_post_turn(turn.hook(None)).await;
+    turn.log.on_turn_completed("s", "t").await.unwrap();
+    let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+    assert_eq!(out.failed, 0, "{:?}", out.results);
+    assert_eq!(turn.read("app/notes.md").as_deref(), Some("old\n"));
+    assert_eq!(turn.read("app/made.md"), None);
+}
+
+/// Moved into the folder and replaced there by one command. The watch says "modified",
+/// and that the folder is adopted doesn't make it a new file.
+#[tokio::test]
+async fn adopting_a_folder_makes_no_moved_file_new() {
+    let turn = Turn::starts(0, |root| {
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("../theirs.md"), "old\n").unwrap();
+    })
+    .await;
+    std::fs::rename(
+        turn.root.join("../theirs.md"),
+        turn.root.join("app/theirs.md"),
+    )
+    .unwrap();
+    turn.replace("app/theirs.md", "new\n");
+    turn.seen("app/theirs.md", "modified").await;
+    let app = turn.path("app");
+    turn.log.adopt_root("s", "t", &app).await.unwrap();
+    assert_eq!(turn.undo("app/theirs.md").await, "unavailable");
+    assert_eq!(turn.read("app/theirs.md").as_deref(), Some("new\n"));
 }
 
 /// A new project brings its own ignore file. Everything goes, and what the rules of

@@ -656,12 +656,24 @@ async fn read_revision(path: &str) -> Option<String> {
 pub fn record_file(turn: &mut TurnRecord, change: FileRecord) {
     if let Some(existing) = turn.files.iter_mut().find(|f| f.path == change.path) {
         existing.last_seen = change.last_seen;
-        existing.cause = change.cause;
+        // Older records say of an adopted file that there was none. The cause goes now,
+        // and with it that nobody had looked.
+        if existing.cause == ADOPTED
+            && let Some(before) = existing.before.as_mut().filter(|before| before.missing)
+        {
+            *before = UNKNOWN;
+        }
+        // What is known of a file says more than how it looks when its folder is adopted.
+        let adopted = change.cause == ADOPTED;
+        if !adopted {
+            existing.cause = change.cause;
+        }
         existing.after_revision = change.after_revision;
         existing.kind = match (existing.kind.as_str(), change.kind.as_str()) {
             (_, "deleted") => "deleted".to_string(),
             ("created", _) => "created".to_string(),
             ("deleted", "created") | ("deleted", "modified") => "modified".to_string(),
+            (known, _) if adopted => known.to_string(),
             (_, next) => next.to_string(),
         };
         if existing.before.is_none() {
@@ -2309,7 +2321,8 @@ pub fn revert_step(file: &FileRecord) -> RevertStep {
         .as_ref()
         .filter(|before| before.stored)
         .and_then(|before| before.revision.clone());
-    let missing_before = file.before.as_ref().is_some_and(|before| before.missing);
+    let missing_before =
+        file.cause != ADOPTED && file.before.as_ref().is_some_and(|before| before.missing);
     if let Some(from) = &file.from {
         return RevertStep::MoveBack {
             from: from.clone(),
