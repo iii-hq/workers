@@ -12,6 +12,7 @@ mod ask_ends_turn;
 mod ask_keep_working;
 mod ask_open_answer;
 mod ask_without_entry;
+mod attachment_names;
 mod autocompact_turn_end;
 mod binding_prefix_append_only;
 mod call_argument_contract;
@@ -141,6 +142,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         timer_observer::scenario(),
         todo_after_compaction::scenario(),
         todo_deny_removes_tool::scenario(),
+        attachment_names::scenario(),
         todo_ends_turn::scenario(),
         todo_write_update_status::scenario(),
     ];
@@ -155,7 +157,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 66);
+        assert_eq!(fixtures.len(), 67);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {
