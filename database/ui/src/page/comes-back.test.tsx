@@ -85,8 +85,7 @@ async function close() {
   document.body.replaceChildren()
   mounted.length = 0
 }
-const pick = (name: string) =>
-  act(async () => document.querySelector<HTMLElement>(`[data-table="${name}"]`)?.click())
+const pick = (name: string) => act(async () => document.querySelector<HTMLElement>(`[data-table="${name}"]`)?.click())
 const filter = (filters: FilterSpec[]) =>
   act(async () => panel.onLook({ db: panel.db, table: panel.table, filters, sort: null }))
 
@@ -140,6 +139,34 @@ it('opens the table a key led to without that filter, when it is picked afterwar
   expect(mounted.at(-1)).toEqual({ db: 'shop', table: 'customers', filters: [] })
 })
 
+it('gives the filters to the table they belong to only, and only once', async () => {
+  await open()
+  await pick('orders')
+  await filter(byTotal)
+  await close()
+  await open()
+  await pick('customers')
+  await pick('orders')
+  expect(mounted).toEqual([
+    { db: 'shop', table: 'orders', filters: byTotal },
+    { db: 'shop', table: 'customers', filters: [] },
+    { db: 'shop', table: 'orders', filters: [] },
+  ])
+})
+
+it('stays on its database when a refresh brings one that sorts first', async () => {
+  let commands: { id: string; run: () => void }[] = []
+  const register = (next: typeof commands) => {
+    commands = next
+    return () => {}
+  }
+  await open({ commands: { register } as never })
+  await pick('orders')
+  databases = ['analytics', 'shop']
+  await act(async () => commands.find(({ id }) => id === 'refresh')?.run())
+  expect(mounted.map(({ db }) => db)).toEqual(['shop'])
+})
+
 it('shows the list when the table is gone', async () => {
   await open()
   await pick('orders')
@@ -156,7 +183,7 @@ it('shows the list when the table is gone', async () => {
   expect(window.localStorage.getItem('database:one:view')).toContain('"table":null')
 })
 
-it('stays on its database when another one comes first', async () => {
+it('comes back to its database when another one comes first', async () => {
   await open()
   await pick('orders')
   await close()

@@ -79,7 +79,7 @@ import { ChangesPanel } from './ChangesPanel'
 import { commonSchema, type DbInfo, driverLabel, listDbs, listTables, PAGE_SIZE, quoteTableRef } from './db-data'
 import { ErdPanel } from './ErdPanel'
 import { HealthPanel } from './HealthPanel'
-import { type PanelMode, parsePageView, parseTableLook } from './kept-view'
+import { type PanelMode, parsePageView, parseTableLook, type TableLook } from './kept-view'
 import { parseDatabasePanelContext } from './panel-context'
 import { SchemaTree } from './SchemaTree'
 import { SqlPanel, type SqlPanelHandle } from './SqlPanel'
@@ -157,10 +157,14 @@ export function DatabasePage({
   const [firstLook] = useState(() =>
     left.db && left.table ? parseTableLook(keptLook, left.db, left.table) : undefined,
   )
-  const movedOn = useRef(false)
-  useEffect(() => {
-    if (trail.length > 0 || selectedTable !== left.table) movedOn.current = true
-  }, [trail, selectedTable, left.table])
+  const lookUsed = useRef(false)
+  const onLook = useCallback(
+    (look: TableLook) => {
+      lookUsed.current = true
+      keepLook(look)
+    },
+    [keepLook],
+  )
 
   const { ref: rootRef, narrow } = useContainerNarrow({ below: NARROW_BELOW })
   // Narrow drill-in: false shows the tree, true the active panel. Wide mode
@@ -734,8 +738,12 @@ export function DatabasePage({
                         // worker would ignore `raw` and fail on the empty column.
                         canRawFilter={caps.has(DB.distinctValues)}
                         initialFilters={arrival}
-                        left={movedOn.current || activeDb.name !== left.db ? undefined : firstLook}
-                        onLook={keepLook}
+                        left={
+                          !lookUsed.current && firstLook?.db === activeDb.name && firstLook.table === selectedTable
+                            ? firstLook
+                            : undefined
+                        }
+                        onLook={onLook}
                         onFollow={follow}
                         enabled
                         refreshToken={bump}
