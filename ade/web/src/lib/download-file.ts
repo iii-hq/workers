@@ -3,6 +3,7 @@
  * on. They can be two machines, so the bytes come over the engine, one bounded
  * piece after the other, and become a download once they are all here.
  */
+import { errorMessage } from '@iii-dev/console-ui/format'
 import { getIiiClient, type IiiClient } from './iii-client'
 import { saveBlob } from './save-blob'
 import { WORKSPACE_ROOTS_FUNCTION_ID } from './working-dir'
@@ -51,11 +52,19 @@ export async function downloadFile(
   const client = await getIiiClient()
   const absolute = await withHome(client, path)
   const read = (offset: number) =>
-    client.call<Piece>('shell::workspace::read-bytes', {
-      path: absolute,
-      offset,
-      length: PIECE_BYTES,
-    })
+    client
+      .call<Piece>('shell::workspace::read-bytes', {
+        path: absolute,
+        offset,
+        length: PIECE_BYTES,
+      })
+      .catch((cause: unknown) => {
+        // The worker's own words are advice for an agent.
+        if (!/\bC211\b/.test(errorMessage(cause))) throw cause
+        throw new Error(
+          'This file is not there any more, or iii may not read it.',
+        )
+      })
   const first = await read(0)
   if (first.size > DOWNLOAD_MAX_BYTES) {
     throw new Error('This file is larger than 512 MB, too large to download.')

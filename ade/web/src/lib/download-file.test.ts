@@ -11,7 +11,7 @@ vi.mock('./save-blob', () => ({ saveBlob }))
 const file = Uint8Array.from({ length: 10 }, (_, i) => 250 + i)
 
 /** Answers as the worker does, in pieces of at most four bytes. */
-function serve({ mtime = (_offset: number) => 1 } = {}) {
+function serve(mtime: (offset: number) => number = () => 1) {
   call.mockImplementation(
     async (_id: string, { offset }: { offset: number }) => {
       const bytes = file.slice(offset, offset + 4)
@@ -50,7 +50,7 @@ describe('downloadFile', () => {
   })
 
   it('saves nothing of a file that changed meanwhile', async () => {
-    serve({ mtime: (offset) => (offset > 4 ? 2 : 1) })
+    serve((offset) => (offset > 4 ? 2 : 1))
     await expect(downloadFile('/work/a.zip')).rejects.toThrow('changed')
     expect(saveBlob).not.toHaveBeenCalled()
   })
@@ -90,6 +90,15 @@ describe('downloadFile', () => {
     expect(saveBlob.mock.calls[0][1]).toBe('shots.zip')
     call.mockResolvedValue({ home: null })
     await expect(downloadFile('~/out/shots.zip')).rejects.toThrow('home folder')
+  })
+
+  it('says in plain words that the file is gone', async () => {
+    call.mockRejectedValue(
+      new Error('C211: /work/a.zip: not found or not accessible. Verify …'),
+    )
+    await expect(downloadFile('/work/a.zip')).rejects.toThrow(
+      'This file is not there any more, or iii may not read it.',
+    )
   })
 
   it('saves an empty file', async () => {
