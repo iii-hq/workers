@@ -13,12 +13,11 @@ use std::time::{Duration, Instant};
 
 use acp_client::agent_path::PathSources;
 use acp_client::config::RawConfig;
-use acp_client::cursor::GROK_BUILD;
 use acp_client::manager::{AgentRow, Manager, ManagerOptions};
 use acp_client::probe::ProbeTimings;
 use acp_client::registry::fetch::{Fetch, Seen};
 use acp_client::registry::install::{Latest, Step};
-use acp_client::registry::own::Own;
+use acp_client::registry::own::OWN;
 use acp_client::registry::shelf::{Place, ShowRequest};
 use acp_client::runtime::RunTimings;
 use acp_client::sign_in::{Phase, SignInState, SignInTimings};
@@ -27,7 +26,6 @@ use sha2::{Digest, Sha256};
 use support::{FakeHost, fast_run};
 use tokio::sync::mpsc;
 
-static OWN: &[Own] = std::slice::from_ref(&GROK_BUILD);
 const ID: &str = "grok-build-cursor";
 const AGENT: &str = "reg-grok-build-cursor";
 const HARNESS: &str = "acp-reg-grok-build-cursor";
@@ -575,6 +573,27 @@ async fn a_key_that_could_not_be_kept_is_no_sign_in() {
     assert_eq!(desk.kept(), None);
     assert_eq!(desk.worker.probe(AGENT).await.unwrap().state, "sign_in");
     desk.nowhere(KEY);
+}
+
+/// Whose bill it is, and in which chats it runs, before anything is sent.
+#[tokio::test]
+async fn it_says_whose_account_pays_and_where_it_runs() {
+    let desk = Desk::new().await;
+    let said = desk.worker.describe(AGENT).await.unwrap();
+    let text = said["notice"]["text"].as_str().unwrap();
+    assert!(text.starts_with("Grok Build (Cursor) runs on your Cursor account."));
+    // The harness leaves out a longer one.
+    assert!(text.chars().count() <= 400, "{text}");
+    assert_eq!(said["notice"]["url"], "https://cursor.com/pricing");
+    assert_eq!(said["full_only"], true);
+    assert!(desk.row().await.kept_key);
+
+    // With every request allowed it runs in any chat.
+    let all = RawConfig::from_value(&json!({"auto_allow": true}));
+    desk.worker.apply_config(all).await;
+    let said = desk.worker.describe(AGENT).await.unwrap();
+    assert!(said["notice"].is_object());
+    assert_eq!(said.get("full_only"), None);
 }
 
 #[tokio::test]

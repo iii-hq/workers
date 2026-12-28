@@ -56,6 +56,7 @@ const MADE_UP: Own = Own {
     at: "III_MADE_UP",
     keeps: "III_MADE_UP_KEEPS",
     key: None,
+    before: acp_client::before::Before::NONE,
     notes: &["It has a bill of its own."],
 };
 

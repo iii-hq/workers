@@ -29,9 +29,14 @@ impl Before {
         full_only: false,
     };
 
-    /// What `entry`'s row in `table` says, when `entry` is that built-in: a
-    /// person's own entry may run anything.
+    /// What `entry`'s row in `table` says, when `entry` is that built-in, or
+    /// the agent of iii's own that it runs: a person's own entry may run
+    /// anything.
     pub fn of(table: &[Builtin], entry: &AgentEntry) -> Before {
+        let installed = entry.installed.as_ref();
+        if let Some(adapter) = installed.and_then(|i| i.adapter.as_ref()) {
+            return adapter.before;
+        }
         let row = table.iter().find(|r| entry.builtin && r.key == entry.key);
         row.map_or(Before::NONE, |r| r.before)
     }

@@ -124,14 +124,15 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   program.** The library comes from npm once the person said yes to its page,
   like any agent from npm, and is no part of iii. A program that comes with
   the worker loads it. With no Node or an older one than it needs, the page
-  says so and nothing is downloaded. No such agent is offered yet. The adapter
-  for the first one, Cursor's `@cursor/sdk`, is in `cursor/`: it runs only
-  in chats on Full, offers the models and options of the person's account,
-  takes pictures, and says when a used-up limit resets.
+  says so and nothing is downloaded. The first is
+  Grok Build (Cursor), through Cursor's `@cursor/sdk`: it runs on the person's
+  own Cursor account, which it says before the first message, only in chats on
+  Full, offers the models and options of that account, takes pictures, and says
+  when a used-up limit resets. The program for it is in `cursor/`.
 - **What to know before the first message.** An agent the worker knows can
   describe a `notice`, such as whose account pays for it, and `full_only`,
   for one that can't ask before a step. The console shows both before
-  anything is sent. No agent has either yet.
+  anything is sent. Grok Build (Cursor) has both.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;

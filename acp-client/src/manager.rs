@@ -63,6 +63,9 @@ pub struct AgentRow {
     pub can_sign_in: bool,
     /// Ready, and iii can sign the agent out.
     pub can_sign_out: bool,
+    /// Its sign-in is a key that iii keeps for it, and nothing outside iii has.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub kept_key: bool,
     /// Only in the answer to a sign-out: what the person should know after it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -793,7 +796,10 @@ impl Manager {
         if follows_new_chats(&entry, cache.as_ref(), self.auto_allow()) {
             said["capabilities"]["mode_follows"] = Value::Bool(true);
         }
-        Before::of(self.options.builtins, &entry).tell(&mut said);
+        let mut before = Before::of(self.options.builtins, &entry);
+        // With every request allowed it runs in any chat.
+        before.full_only &= self.auto_allow() != AutoAllow::All;
+        before.tell(&mut said);
         Ok(said)
     }
 
@@ -1081,6 +1087,7 @@ fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> 
         builtin: entry.builtin,
         can_sign_in,
         can_sign_out,
+        kept_key: entry.kept_key().is_some(),
         note: None,
     }
 }

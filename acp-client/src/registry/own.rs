@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 
 use super::npm::env_with;
 use super::{Agent, Package};
+use crate::before::Before;
+use crate::cursor::GROK_BUILD;
 use crate::key::Kept;
 use crate::process::read_output;
 
@@ -43,12 +45,13 @@ pub struct Own {
     pub keeps: &'static str,
     /// Where its key is, when it needs one and can't keep it itself.
     pub key: Option<Kept>,
+    /// What to know before the first message.
+    pub before: Before,
     /// What else to know before a yes, one sentence each.
     pub notes: &'static [&'static str],
 }
 
-/// None yet.
-pub const OWN: &[Own] = &[];
+pub static OWN: &[Own] = std::slice::from_ref(&GROK_BUILD);
 
 pub(super) fn find(own: &'static [Own], id: &str) -> Option<&'static Own> {
     own.iter().find(|own| own.id == id)
@@ -127,6 +130,7 @@ pub(crate) struct Adapter {
     /// Why it can't load the library that is installed, for the person.
     pub(crate) refusal: Option<String>,
     pub(crate) key: Option<&'static Kept>,
+    pub(crate) before: Before,
 }
 
 impl Adapter {
@@ -144,6 +148,7 @@ impl Adapter {
             text: own.adapter,
             refusal,
             key: own.key.as_ref(),
+            before: own.before,
         }
     }
 
@@ -181,6 +186,7 @@ mod tests {
         at: "III_MADE_UP",
         keeps: "III_MADE_UP_KEEPS",
         key: None,
+        before: Before::NONE,
         notes: &[],
     };
     static OLD: Own = MADE_UP;

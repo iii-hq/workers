@@ -2,10 +2,10 @@
 //! speaks ACP for it is in `cursor/`, and part of this worker. The library is
 //! not: iii downloads it from npm once a person said yes to its page.
 
+use crate::before::{Before, Notice};
 use crate::key::Kept;
 use crate::registry::own::Own;
 
-/// Not in [`crate::registry::own::OWN`] yet: the bill isn't told before the first message.
 pub static GROK_BUILD: Own = Own {
     id: "grok-build-cursor",
     name: "Grok Build (Cursor)",
@@ -23,6 +23,13 @@ pub static GROK_BUILD: Own = Own {
         maker: "Cursor",
         page: "https://grok.com/dashboard/api-keys",
     }),
+    before: Before {
+        notice: Some(Notice {
+            text: "Grok Build (Cursor) runs on your Cursor account. Cursor bills it to your plan, separately from an xAI or Grok subscription. Your messages and the code it reads go to Cursor.",
+            url: Some("https://cursor.com/pricing"),
+        }),
+        full_only: true,
+    },
     notes: &[
         "Cursor's terms apply to this library (https://cursor.com/terms-of-service). iii doesn't ship it: npm brings it from Cursor's own release.",
         "It runs on your Cursor account. Cursor bills it to your plan there, separately from an xAI or Grok subscription. Your messages and the code it reads go to Cursor.",
