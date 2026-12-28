@@ -308,13 +308,12 @@ describe('UserMessage with message blocks', () => {
     const host = mount(user(fence('[1]')))
 
     expect(host.querySelector('.chat-user-bubble')).toBeNull()
-    // Under the message, so it never covers the block's header.
-    const copy = host.querySelector(
-      '.chat-user-actions [data-message-action="copy"]',
-    )
-    expect(copy).not.toBeNull()
-    expect(host.querySelector('[data-message-blocks]')?.contains(copy)).toBe(
-      false,
+    expect(
+      host.querySelector('[data-message-blocks] [data-message-action="copy"]'),
+    ).not.toBeNull()
+    // The padding keeps the absolutely placed copy clear of the block's header.
+    expect(host.querySelector('[data-message-blocks]')?.className).toContain(
+      'pt-5',
     )
   })
 
