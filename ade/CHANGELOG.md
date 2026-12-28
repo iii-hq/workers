@@ -4,16 +4,16 @@
 
 ### Changed
 
-- **A line map beside a chat.** One line for each message you sent: hover to read it and the reply to
-  it, click to go there, arrows for the next and the one before. The lines in view are brighter.
-- **A chat opens where you left it.** Also after a reload, and in older messages that aren't loaded
-  yet. A chat left at its end opens at its end. The place is kept in this browser tab only.
-- **The line you read stays where it is** when the pane changes its width, a picture above it
-  arrives or older messages load. New text is followed again once you come back down to the end.
-- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
-  the last one is read again as text arrives.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **The console draws less.** It is built with the React Compiler, so most parts draw again only when
   something they show has changed.
+- **The line you read stays where it is** when the pane changes its width, a picture above it
+  arrives or older messages load. New text is followed again once you come back down to the end.
+- **A chat opens where you left it.** Also after a reload, and in older messages that aren't loaded
+  yet. A chat left at its end opens at its end. The place is kept in this browser tab only.
+- **A line map beside a chat.** One line for each message you sent: hover to read it and the reply to
+  it, click to go there, arrows for the next and the one before. The lines in view are brighter.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -25,6 +25,8 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
+  the last one is read again as text arrives.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
