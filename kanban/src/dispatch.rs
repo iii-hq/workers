@@ -30,7 +30,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::board::{self, UpdatePatch};
+use crate::board::{self, UpdatePatch, same_name};
 use crate::functions::{self, CommentCreateInput, Ctx, Outcome};
 use crate::store::{Board, Pill, Ticket, config_snapshot};
 
@@ -185,6 +185,7 @@ pub fn queued_pill() -> Pill {
     Pill {
         icon: "clock".into(),
         text: "queued".into(),
+        ..Pill::default()
     }
 }
 
@@ -192,6 +193,7 @@ pub fn starting_pill() -> Pill {
     Pill {
         icon: "loader".into(),
         text: "starting".into(),
+        ..Pill::default()
     }
 }
 
@@ -199,6 +201,7 @@ pub fn unfinished_pill() -> Pill {
     Pill {
         icon: "circle-pause".into(),
         text: "unfinished".into(),
+        ..Pill::default()
     }
 }
 
@@ -212,7 +215,7 @@ fn assigned(ticket: &Ticket, assignee: &str) -> bool {
 
 /// A card is the rule's when it is assigned to the rule's assignee, or to its
 /// agent (deepwork rewrites its run ticket's assignee to `deepwork`).
-fn assigned_to_rule(ticket: &Ticket, rule: &DispatchRule) -> bool {
+pub(crate) fn assigned_to_rule(ticket: &Ticket, rule: &DispatchRule) -> bool {
     assigned(ticket, &rule.assignee) || assigned(ticket, rule.agent())
 }
 
@@ -276,7 +279,7 @@ fn orchestrator_session(ticket: &Ticket) -> Option<&str> {
 /// Whether `session` still runs this card under the dispatcher's claim: the
 /// claim is live with its seq, and no other session took the run over (a
 /// resume from the chat rewrites `Orchestrator session:` first).
-fn runs_card(ticket: &Ticket, session: &str, seq: u64) -> bool {
+pub(crate) fn runs_card(ticket: &Ticket, session: &str, seq: u64) -> bool {
     live(ticket)
         && ticket.status == IN_PROGRESS
         && claim_seq(ticket) == Some(seq)
@@ -295,16 +298,38 @@ pub fn parse_session_id(session_id: &str) -> Option<(String, u64)> {
     (!key.is_empty()).then(|| (key.to_ascii_uppercase(), seq))
 }
 
-fn resolve_project<'a>(board: &'a Board, reference: &str) -> Option<&'a str> {
+pub(crate) fn resolve_project<'a>(board: &'a Board, reference: &str) -> Option<&'a str> {
     board
         .projects
         .values()
         .filter(|project| project.archived_at.is_none())
         .find(|project| {
-            project.id.eq_ignore_ascii_case(reference)
-                || project.name.trim().eq_ignore_ascii_case(reference)
+            project.id.eq_ignore_ascii_case(reference) || same_name(&project.name, reference)
         })
         .map(|project| project.id.as_str())
+}
+
+/// A card the rule has in progress.
+pub(crate) fn runs(ticket: &Ticket, rule: &DispatchRule) -> bool {
+    live(ticket)
+        && ticket.parent_id.is_none()
+        && ticket.status == IN_PROGRESS
+        && assigned_to_rule(ticket, rule)
+}
+
+/// A card the rule would start.
+pub(crate) fn waits(ticket: &Ticket, rule: &DispatchRule) -> bool {
+    live(ticket)
+        && ticket.parent_id.is_none()
+        && ticket.status == TODO
+        && assigned_to_rule(ticket, rule)
+        && {
+            let actor = match ticket.assignee.as_deref().map(str::trim) {
+                Some(assignee) => trigger_actor(ticket, assignee),
+                None => ticket.created_by.as_str(),
+            };
+            rule.actors.iter().any(|a| a == actor)
+        }
 }
 
 /// Every action the rules call for on this board, in board order.
@@ -321,13 +346,9 @@ pub fn plan(board: &Board, rules: &[DispatchRule]) -> Vec<Action> {
         let root_of = |project_id: Option<&str>| {
             project_id.and_then(|id| mapped.iter().find(|(pid, _)| *pid == id).map(|(_, p)| *p))
         };
-        let top_level = |ticket: &&Ticket| live(ticket) && ticket.parent_id.is_none();
         let mut running: Vec<(&str, u32)> = Vec::new();
-        for ticket in board.tickets.values().filter(top_level) {
-            if ticket.status == IN_PROGRESS
-                && assigned_to_rule(ticket, rule)
-                && let Some(project) = root_of(ticket.project_id.as_deref())
-            {
+        for ticket in board.tickets.values().filter(|t| runs(t, rule)) {
+            if let Some(project) = root_of(ticket.project_id.as_deref()) {
                 match running.iter_mut().find(|(root, _)| *root == project.root) {
                     Some((_, count)) => *count += 1,
                     None => running.push((project.root.as_str(), 1)),
@@ -337,16 +358,7 @@ pub fn plan(board: &Board, rules: &[DispatchRule]) -> Vec<Action> {
         let mut queue: Vec<&Ticket> = board
             .tickets
             .values()
-            .filter(top_level)
-            .filter(|t| t.status == TODO && assigned_to_rule(t, rule))
-            .filter(|t| root_of(t.project_id.as_deref()).is_some())
-            .filter(|t| {
-                let actor = match t.assignee.as_deref().map(str::trim) {
-                    Some(assignee) => trigger_actor(t, assignee),
-                    None => t.created_by.as_str(),
-                };
-                rule.actors.iter().any(|a| a == actor)
-            })
+            .filter(|t| waits(t, rule) && root_of(t.project_id.as_deref()).is_some())
             .collect();
         queue.sort_by(|a, b| board::by_order(a, b));
         for ticket in queue {
@@ -651,7 +663,7 @@ async fn start(
     send(ctx, rule, &ticket, project_id, root, resume).await;
 }
 
-async fn harness_status(ctx: &Ctx, session: &str) -> Result<Value, Error> {
+pub(crate) async fn harness_status(ctx: &Ctx, session: &str) -> Result<Value, Error> {
     ctx.iii
         .call(CallRequest {
             function_id: "harness::status".into(),
@@ -747,6 +759,7 @@ async fn send(
                 pills: Some(vec![Pill {
                     icon: "ban".into(),
                     text: "blocked".into(),
+                    ..Pill::default()
                 }]),
                 ..UpdatePatch::default()
             };
@@ -977,14 +990,9 @@ mod tests {
         Project {
             id: id.into(),
             name: name.into(),
-            description: String::new(),
-            lead: None,
-            color: None,
-            repos: None,
-            source_label: None,
             created_at: "t".into(),
             updated_at: "t".into(),
-            archived_at: None,
+            ..Project::default()
         }
     }
 
@@ -1001,14 +1009,12 @@ mod tests {
                     .into_iter()
                     .map(|(field, to)| Change {
                         field: field.into(),
-                        from: Value::Null,
                         to,
+                        ..Change::default()
                     })
                     .collect(),
             ),
-            comment_id: None,
-            session_id: None,
-            turn_id: None,
+            ..Activity::default()
         }
     }
 
@@ -1024,27 +1030,21 @@ mod tests {
             id: format!("id-{key}"),
             key: key.into(),
             title: format!("title {key}"),
-            description: String::new(),
             status: status.into(),
             priority: "medium".into(),
             assignee: Some(assignee.into()),
-            labels: Vec::new(),
-            pills: Vec::new(),
-            parent_id: None,
             project_id: project.map(str::to_string),
-            release_id: None,
             order,
             created_at: "t".into(),
             updated_at: "t".into(),
-            deleted_at: None,
             created_by: actor.into(),
-            comments: Vec::new(),
             activity: vec![activity(
                 1,
                 actor,
                 "ticket.created",
                 vec![("status", json!(status))],
             )],
+            ..Ticket::default()
         }
     }
 
