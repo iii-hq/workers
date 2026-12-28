@@ -1400,6 +1400,7 @@ export function carryLiveCall(
     pendingApproval: existing.pendingApproval,
     sessionId: existing.sessionId ?? segment.sessionId,
     namespace: existing.namespace ?? segment.namespace,
+    calledNamespace: existing.calledNamespace ?? segment.calledNamespace,
     filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
     resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
     ...(stillUnloaded ? { unloaded: true } : {}),
