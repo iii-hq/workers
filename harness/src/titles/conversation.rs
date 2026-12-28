@@ -5,6 +5,7 @@
 //! message always, the later ones with an even share, then the latest replies.
 
 use crate::clients::session::LoadedEntry;
+use crate::types::attachment_names::words;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 
@@ -26,7 +27,7 @@ struct Section {
 
 impl Section {
     fn new(prefix: &'static str, content: &[ContentBlock]) -> Option<Self> {
-        let mut text = ContentBlock::join_text(content).trim().to_string();
+        let mut text = words(content).trim().to_string();
         let files: Vec<&str> = content
             .iter()
             .filter_map(|block| match block {
@@ -193,6 +194,16 @@ mod tests {
             Some("USER:\nFix the login\n\nASSISTANT:\nDone.\n\nUSER:\n[Attachments: plan.pdf]")
         );
         assert_eq!(text(vec![said("user", " ")]), None);
+        // Where the words mention a file, they have its name.
+        let mut mention = said("user", "");
+        mention["message"]["content"] = json!([
+            { "type": "text", "text": "Sum up @attachment(id=\"a\")" },
+            { "type": "file", "attachment_id": "a",
+                "name": "plan.pdf", "mime": "application/pdf", "size": 1 }]);
+        assert_eq!(
+            text(vec![mention]).as_deref(),
+            Some("USER:\nSum up plan.pdf\n[Attachments: plan.pdf]")
+        );
     }
 
     #[test]
