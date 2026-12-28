@@ -721,6 +721,7 @@ async fn stop_and_status_after_a_switch_reach_the_new_agent() {
     let status_req = crate::functions::status::StatusRequest {
         session_id: "s1".into(),
         verbose: true,
+        ..Default::default()
     };
     assert!(
         !crate::functions::stop::handle(&stack.deps, stop_req(None))

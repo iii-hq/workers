@@ -715,6 +715,7 @@ async fn a_claude_code_childs_report_never_carries_its_sign_in_words() {
             crate::functions::status::StatusRequest {
                 session_id: child.session_id.clone(),
                 verbose,
+                ..Default::default()
             },
         )
         .await

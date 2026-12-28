@@ -1690,6 +1690,7 @@ async fn status_answers_from_the_record() {
         StatusRequest {
             session_id: "s1".into(),
             verbose: true,
+            ..Default::default()
         },
     )
     .await
@@ -1712,6 +1713,7 @@ async fn status_answers_from_the_record() {
         &StatusRequest {
             session_id: "s1".into(),
             verbose: false,
+            ..Default::default()
         },
     )
     .await
@@ -1744,6 +1746,7 @@ async fn a_new_turn_shows_the_last_context_until_its_first_report() {
         StatusRequest {
             session_id: "s1".into(),
             verbose: true,
+            ..Default::default()
         },
     )
     .await
@@ -1917,6 +1920,7 @@ async fn status_between_turns_keeps_the_last_record() {
         StatusRequest {
             session_id: "s1".into(),
             verbose: false,
+            ..Default::default()
         },
     )
     .await
@@ -1937,6 +1941,7 @@ async fn status_between_turns_keeps_the_last_record() {
             &StatusRequest {
                 session_id: "s-iii".into(),
                 verbose: false,
+                ..Default::default()
             },
         )
         .await
@@ -3226,6 +3231,7 @@ async fn verbose_status(stack: &Stack) -> Value {
         &StatusRequest {
             session_id: "s1".into(),
             verbose: true,
+            ..Default::default()
         },
     )
     .await
@@ -4537,6 +4543,7 @@ async fn only_the_verbose_status_shows_skip_permissions() {
         &StatusRequest {
             session_id: "s1".into(),
             verbose: false,
+            ..Default::default()
         },
     )
     .await

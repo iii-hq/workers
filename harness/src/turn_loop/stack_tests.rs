@@ -3595,6 +3595,7 @@ async fn redeliver_finished(
             let req = crate::functions::status::StatusRequest {
                 session_id: "s".into(),
                 verbose: false,
+                ..Default::default()
             };
             let report = crate::functions::status::handle(&deps, req)
                 .await
@@ -3635,6 +3636,7 @@ async fn the_status_of_a_claude_code_turn_never_carries_its_sign_in_words() {
                 let req = crate::functions::status::StatusRequest {
                     session_id: "s".into(),
                     verbose: true,
+                    ..Default::default()
                 };
                 let report = crate::functions::status::handle(&deps, req)
                     .await
@@ -3684,6 +3686,7 @@ async fn finalize_with_a_queued_notification(
             let req = crate::functions::status::StatusRequest {
                 session_id: "s".into(),
                 verbose: false,
+                ..Default::default()
             };
             crate::functions::status::handle(&deps, req)
                 .await
@@ -3907,6 +3910,7 @@ async fn status_reports_observing_on_a_finished_turn_that_continues() {
                 let req = crate::functions::status::StatusRequest {
                     session_id: "s".into(),
                     verbose: false,
+                    ..Default::default()
                 };
                 let report = crate::functions::status::handle(&deps, req).await.unwrap();
                 expects.push(report.unwrap().observing);
@@ -3942,6 +3946,7 @@ async fn status_does_not_call_final_a_turn_an_observer_replaced_under_the_read()
         let req = crate::functions::status::StatusRequest {
             session_id: "s".into(),
             verbose: false,
+            ..Default::default()
         };
         crate::functions::status::handle(&deps, req)
             .await
@@ -3978,6 +3983,7 @@ async fn status_does_not_call_final_a_turn_a_queue_drain_continued_under_the_rea
         let req = crate::functions::status::StatusRequest {
             session_id: "s".into(),
             verbose: false,
+            ..Default::default()
         };
         crate::functions::status::handle(&deps, req)
             .await
@@ -4024,6 +4030,7 @@ async fn status_keeps_the_first_read_when_the_turn_re_read_fails() {
             let req = crate::functions::status::StatusRequest {
                 session_id: "s".into(),
                 verbose: false,
+                ..Default::default()
             };
             crate::functions::status::handle(&deps, req)
                 .await

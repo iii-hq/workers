@@ -2623,6 +2623,7 @@ pub async fn status(
         armed_wakes: None,
         queued,
         result: None,
+        answer: None,
         // A Claude Code turn's own sign-in words reach no agent (`child_report`).
         result_error: claude_code_text(&record, record.result_error.as_deref()),
         stop_reason: claude_code_text(&record, record.reason.as_deref()),

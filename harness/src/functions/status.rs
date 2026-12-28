@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::turn_answer::TurnAnswer;
 use crate::types::turn::{TurnFailure, TurnRecord, TurnStatus};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -16,6 +17,9 @@ pub struct StatusRequest {
     /// Include the full runtime report and unmodified result.
     #[serde(default)]
     pub verbose: bool,
+    /// Include `answer`, read from the session's messages.
+    #[serde(default)]
+    pub answer: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -91,6 +95,11 @@ pub struct StatusReport {
     /// the transcript when the stream ends.
     pub queued: Option<Vec<crate::state::QueuedMessage>>,
     pub result: Option<Value>,
+    /// With `answer: true`, on a completed turn of any harness: its one answer
+    /// to the one message it took in. Absent when anything else joined the turn,
+    /// when it said more than one thing or was cut off, or when nobody can say.
+    #[serde(default)]
+    pub answer: Option<TurnAnswer>,
     pub result_error: Option<String>,
     /// Why a `completed` turn stopped when the model did not end it itself
     /// (`max_turns`). Present in the lean report too: a poller that reads
@@ -200,6 +209,7 @@ impl Serialize for StatusReport {
             }
         }
 
+        serialize_optional(&mut report, "answer", &self.answer)?;
         if verbose {
             serialize_optional(&mut report, "result_error", &self.result_error)?;
         } else {
@@ -274,9 +284,31 @@ fn lean_result(result: &Value) -> Result<Value, serde_json::Error> {
 pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusReport>, HarnessError> {
     // First: a foreign session has no `TurnRecord`, so the read below would
     // answer null and start the repair.
-    if let Some(report) = super::ext_turn::status(deps, &req).await? {
-        return Ok(Some(report));
+    let report = match super::ext_turn::status(deps, &req).await? {
+        Some(report) => Some(report),
+        None => own_status(deps, &req).await?,
+    };
+    let Some(mut report) = report else {
+        return Ok(None);
+    };
+    // One that ran out of steps did not end on an answer.
+    let ended =
+        report.status == TurnStatus::Completed && !report.observing && report.stop_reason.is_none();
+    if req.answer
+        && ended
+        && let Some(turn_id) = &report.turn_id
+    {
+        let session = deps.session().await;
+        report.answer = crate::turn_answer::read(&session, &report.session_id, turn_id).await;
     }
+    Ok(Some(report))
+}
+
+/// The report of a session that iii's own agent works in.
+async fn own_status(
+    deps: &Deps,
+    req: &StatusRequest,
+) -> Result<Option<StatusReport>, HarnessError> {
     let cfg = deps.cfg().await;
     // A read that observes a terminal or missing record re-derives the
     // session's coarse status in the background (see `session_status`).
@@ -397,6 +429,7 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         children,
         queued,
         result: record.result.clone(),
+        answer: None,
         // A turn on the Claude Code provider: its sign-in errors in words
         // that say where Claude Code's sign-ins are managed (`child_report`).
         result_error: claude_code_text(&record, record.result_error.as_deref()),

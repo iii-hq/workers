@@ -398,7 +398,7 @@ pub fn files_before(
 
 /// The marks in the origin of a user message that a turn wrote to itself: a
 /// skills update, a rejected result's nudge, a cut reply's.
-const OWN_MESSAGE_MARKS: [&str; 3] = ["skill_update", "validation", "resume"];
+pub(crate) const OWN_MESSAGE_MARKS: [&str; 3] = ["skill_update", "validation", "resume"];
 
 /// Where `candidate` has user messages that nobody sent: notices, and what a
 /// turn wrote to itself. Each goes on with the exchange it is in, so no

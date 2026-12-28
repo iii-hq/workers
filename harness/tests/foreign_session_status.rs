@@ -223,6 +223,7 @@ async fn harness_status_on_a_running_agent_child_never_flips_it() {
             StatusRequest {
                 session_id: CLAUDE_CHILD.into(),
                 verbose: false,
+                ..Default::default()
             },
         )
         .await
@@ -431,6 +432,7 @@ async fn harness_status_on_a_running_sub_agent_child_never_ends_it_as_lost() {
             StatusRequest {
                 session_id: SUB_AGENT.into(),
                 verbose: false,
+                ..Default::default()
             },
         )
         .await
