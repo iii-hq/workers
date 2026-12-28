@@ -55,7 +55,7 @@ import {
   uiClasses,
   useConfirm,
 } from '@iii-dev/console-ui'
-import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
+import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import {
   Activity,
   ChevronLeft,
@@ -79,13 +79,12 @@ import { ChangesPanel } from './ChangesPanel'
 import { commonSchema, type DbInfo, driverLabel, listDbs, listTables, PAGE_SIZE, quoteTableRef } from './db-data'
 import { ErdPanel } from './ErdPanel'
 import { HealthPanel } from './HealthPanel'
+import { type PanelMode, parsePageView } from './kept-view'
 import { parseDatabasePanelContext } from './panel-context'
 import { SchemaTree } from './SchemaTree'
 import { SqlPanel, type SqlPanelHandle } from './SqlPanel'
 import { TableDataPanel } from './TableDataPanel'
 import { useDatabaseRead } from './useDatabaseRead'
-
-type PanelMode = 'data' | 'sql' | 'diagram' | 'health' | 'changes'
 
 /**
  * Modes whose function the worker may not have. A panel whose function is
@@ -130,13 +129,17 @@ export function DatabasePage({
   host,
   panelSide = 'left',
   tabId = '',
+  paneId = '',
   onRequestClose,
   panelContext,
   commands,
 }: { host: Host } & Partial<PageRenderProps>) {
-  const [selectedDb, setSelectedDb] = useState<string | undefined>(undefined)
-  const [selectedTable, setSelectedTable] = useState<string | null>(null)
-  const [mode, setMode] = useState<PanelMode>('data')
+  const paneKey = paneId || tabId
+  const [kept, keep] = usePaneState<unknown>(`database:${paneKey}:view`, null)
+  const [left] = useState(() => parsePageView(kept))
+  const [selectedDb, setSelectedDb] = useState(left.db)
+  const [selectedTable, setSelectedTable] = useState(left.table)
+  const [mode, setMode] = useState(left.mode)
   const [seedSql, setSeedSql] = useState<string | undefined>(undefined)
   const [bump, setBump] = useState(0)
   const [caps, setCaps] = useState<Capabilities>(ALL)
@@ -147,7 +150,7 @@ export function DatabasePage({
   const { ref: rootRef, narrow } = useContainerNarrow({ below: NARROW_BELOW })
   // Narrow drill-in: false shows the tree, true the active panel. Wide mode
   // shows both and ignores it.
-  const [drilled, setDrilled] = useState(false)
+  const [drilled, setDrilled] = useState(left.drilled)
   const { confirm, dialog } = useConfirm()
 
   // The SQL panel reports whether it holds a statement worth guarding — a
@@ -254,12 +257,25 @@ export function DatabasePage({
   // rather than letting the highlight imply navigation everywhere.
   const passiveAside = mode === 'sql' || mode === 'health'
 
-  // Keep the selected table valid when the db or its table list changes.
+  // Keep the selected table valid when the db or its table list changes. A
+  // list that is still on its way says nothing about it.
+  const tablesKnown = !!activeDb && tablesRead.data?.db === activeDb.name
   useEffect(() => {
-    if (selectedTable && !tables.some((t) => t.name === selectedTable)) {
+    if (selectedTable && tablesKnown && !tables.some((t) => t.name === selectedTable)) {
       setSelectedTable(null)
     }
-  }, [tables, selectedTable])
+  }, [tables, tablesKnown, selectedTable])
+  // A database that is gone leaves the page on the first one, without the table.
+  useEffect(() => {
+    if (!activeDb || !selectedDb || activeDb.name === selectedDb) return
+    setSelectedDb(undefined)
+    setSelectedTable(null)
+  }, [activeDb, selectedDb])
+
+  useEffect(() => {
+    if (!activeDb) return
+    keep({ db: selectedTable ? activeDb.name : selectedDb, table: selectedTable, mode, drilled })
+  }, [keep, activeDb, selectedDb, selectedTable, mode, drilled])
 
   /**
    * A statement the SQL panel can offer that runs here. Prefers the selected
@@ -302,7 +318,10 @@ export function DatabasePage({
     const targetDb = context.db ?? activeDb?.name
     if (!targetDb) return
     if (targetDb !== activeDb?.name) {
-      if (dbs.some((d) => d.name === targetDb)) setSelectedDb(targetDb)
+      if (dbs.some((d) => d.name === targetDb)) {
+        setSelectedDb(targetDb)
+        setSelectedTable(null)
+      }
       return
     }
     // A connection without a table (a mention, say): showing it is all.
@@ -695,6 +714,7 @@ export function DatabasePage({
                         // worker would ignore `raw` and fail on the empty column.
                         canRawFilter={caps.has(DB.distinctValues)}
                         initialFilters={arrival}
+                        paneKey={paneKey}
                         onFollow={follow}
                         enabled
                         refreshToken={bump}
