@@ -541,6 +541,36 @@ describe('when the window used last is closed', () => {
     expect(new Window().layout.initial()).toEqual(before)
   })
 
+  it('once the person uses the one that took its place, that is the template', async () => {
+    const [a, b] = await twoOnScreen()
+    b.close()
+    now += 3_000
+    await a.use()
+    agentOpens('agent', ['ext:ide'], 900)
+    await a.look()
+    // A click that changes nothing in the layout.
+    focused = true
+    a.layout.wasUsed()
+    expect(screens(new Window().layout.initial() ?? {})).toEqual([
+      HOME,
+      ['ext:ide'],
+    ])
+  })
+
+  it('also when it is closed before the engine answered that it is the one', async () => {
+    const [a, b] = await twoOnScreen()
+    await a.use()
+    focused = true
+    between = () => a.layout.mark(true)
+    a.enter()
+    await a.use()
+    focused = false
+    expect(stored?.windowId).toBe(a.layout.windowId)
+    now += 3_000
+    b.enter()
+    expect(b.layout.canFollowClosed(a.layout.windowId)).toBe(true)
+  })
+
   it('only one of several takes its place, also when both begin at once', async () => {
     const [a, b] = await twoOnScreen()
     const c = new Window()

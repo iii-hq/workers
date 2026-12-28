@@ -190,6 +190,10 @@ export class WindowLayout {
   private knownShown: KnownLayout | undefined
   /** Functions' changes are taken over here, but the stored layout doesn't say so yet. */
   private unconfirmed = false
+  /** The next window should start from this one once the person uses it. */
+  private templateDue = false
+  /** A write that makes the stored layout this window's is on its way. */
+  private claiming = false
   private readonly listeners = new Set<() => void>()
   /** The stored document each base handed to the writer was read from. */
   private readonly readFrom = new WeakMap<
@@ -243,8 +247,14 @@ export class WindowLayout {
       one that only heard of something, or took a closed one's place. */
   private saveForNextWindow(): void {
     if (!this.shown) return
-    if (inUse() || load('localStorage')?.windowId === this.windowId)
-      save('localStorage', STORAGE_KEY, this.state())
+    this.templateDue =
+      !inUse() && load('localStorage')?.windowId !== this.windowId
+    if (!this.templateDue) save('localStorage', STORAGE_KEY, this.state())
+  }
+
+  /** The person came to this window or pressed something in it. */
+  wasUsed(): void {
+    if (this.templateDue && inUse()) this.saveForNextWindow()
   }
 
   /** It was only reloaded: nobody takes its place. */
@@ -255,7 +265,7 @@ export class WindowLayout {
   /** Say whether this window is gone, and its ids are free with it. */
   mark(left: boolean): void {
     if (!left) this.returned()
-    else if (this.named)
+    else if (this.named || this.claiming)
       save('localStorage', CLOSED_KEY, {
         windowId: this.windowId,
         at: Date.now(),
@@ -445,6 +455,7 @@ export class WindowLayout {
       this.onlyHere.add(base)
       return base
     }
+    if (inUse()) this.saveForNextWindow()
     const base = { ...this.takenOver(own, stored) }
     this.readFrom.set(base, stored)
     return base
@@ -467,6 +478,7 @@ export class WindowLayout {
     const { writeId: _before, ...written } = knownLayout(value)
     const writeId = newTabId()
     try {
+      this.claiming = true
       await this.options.writeStored(
         {
           ...value,
@@ -486,13 +498,15 @@ export class WindowLayout {
         this.changed()
       }
       throw error
+    } finally {
+      this.claiming = false
     }
     this.settled = value
     this.known = undefined
     this.unsaved = false
     this.unconfirmed = false
     this.setNamed(true)
-    forgetClosed()
+    if (lastClosed()?.windowId !== this.windowId) forgetClosed()
     this.saveForNextWindow()
   }
 
