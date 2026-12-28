@@ -272,23 +272,18 @@
 
 ### Fixed
 
-- **Rolling back `[id].ts` no longer throws away `i.ts`.** Git read a file
-  name with brackets, like a Next.js route's, as a pattern, so Rollback,
-  Stash, the patch actions and Generate in Source Control also acted on every
-  changed file it matched. They now name exactly the picked files.
-- **Source Control commits no conflict markers and can finish a merge.** A
-  file that a stash, a merge or a rebase left in conflict looked like any
-  other change and was ticked, so Commit staged it with its `<<<<<<<` lines
-  in it and recorded those. Files in conflict now have their own group on top
-  of the list, marked `!`, and start unticked: ticking one says it is
-  resolved, and Commit refuses while its markers are still there, naming the
-  file. During a merge or a cherry-pick, where every commit from the panel
-  failed with git's "cannot do a partial commit", it now commits the merge.
-  When something that belongs to it isn't ticked, or lies outside the opened
-  folder, it names that instead; a revert is no longer committed by halves
-  either. A deletion or a rename made with `git rm` or `git mv` can be
-  committed too,
-  and a ticked `[id].ts` no longer takes `i.ts` along.
+- **A `worker:` written as a bare path, and a reserved `environment` name, get
+  their notice too.** The check of a written `worker-compose.yaml` passed on
+  one validator code, `INVALID_COMPOSE_FILE`. A `worker: ./workers/orders`,
+  which `compose::add` accepts and the file does not, and an
+  `environment: { III_NAMESPACE: ... }` came back with no notice, and the file
+  started nothing. `UNSUPPORTED_WORKER_SOURCE` and `RESERVED_ENV_OVERRIDE` are
+  passed on as well; their messages name the container and, for the second,
+  the reserved name. A file that names an `env_file` gets no notice for a
+  reserved name: the validator reads that file on the daemon's disk.
+- **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
+  console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
+  invisible, the others pale.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine
@@ -391,6 +386,10 @@
   apart by the globs `coder::info` reports: it shows "Protected file" with
   where the list lives (Settings › IDE) and that the terminal can still read
   it, and the tab is no longer struck through as if the file were gone.
+- **Rolling back `[id].ts` no longer throws away `i.ts`.** Git read a file
+  name with brackets, like a Next.js route's, as a pattern, so Rollback,
+  Stash, the patch actions and Generate in Source Control also acted on every
+  changed file it matched. They now name exactly the picked files.
 
 - **Commit, stash and rollback no longer fail with "could not write index".**
   The page re-reads git on every file change, and its `git status` took
@@ -400,6 +399,18 @@
   another editor, a terminal in the same repository) is waited out: the
   command runs again after 150 ms, 300 ms, 600 ms and 1.5 s, and a stash
   only when no new stash entry was stored.
+- **Source Control commits no conflict markers and can finish a merge.** A
+  file that a stash, a merge or a rebase left in conflict looked like any
+  other change and was ticked, so Commit staged it with its `<<<<<<<` lines
+  in it and recorded those. Files in conflict now have their own group on top
+  of the list, marked `!`, and start unticked: ticking one says it is
+  resolved, and Commit refuses while its markers are still there, naming the
+  file. During a merge or a cherry-pick, where every commit from the panel
+  failed with git's "cannot do a partial commit", it now commits the merge.
+  When something that belongs to it isn't ticked, or lies outside the opened
+  folder, it names that instead; a revert is no longer committed by halves
+  either. A deletion or a rename made with `git rm` or `git mv` can be
+  committed too, and a ticked `[id].ts` no longer takes `i.ts` along.
 
 - **A turn waited ~50s on the snapshot of a VM disk image.** The turn
   history photographs the session root before each turn with `git add -A`,
