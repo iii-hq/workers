@@ -23,6 +23,9 @@
 - **A link to a picture opens the picture over the chat.** It has the viewer's zoom, "Download" and
   "Show in IDE", and is read from the disk each time. Before, a click opened it in the IDE beside
   the chat.
+- **Several pictures in one message can be stepped through.** The viewer has arrows, on the keyboard
+  too, and says which of how many it shows. `ImageViewer` takes `steps` for it, and `loading` while a
+  picture is still being fetched.
 - **A file link in a chat has a menu.** A right click on it offers "Download", which saves the file
   on the computer the browser runs on, and copies its path, whole or from the chat's folder. On an
   archive, a disk image or an installer a plain click opens the menu, since the IDE has nothing to

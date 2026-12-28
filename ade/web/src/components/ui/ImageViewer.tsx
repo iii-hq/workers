@@ -1,5 +1,13 @@
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
-import { ImageOff, Maximize, X, ZoomIn, ZoomOut } from '@iii-workers/icons'
+import {
+  ChevronLeft,
+  ChevronRight,
+  ImageOff,
+  Maximize,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from '@iii-workers/icons'
 import * as React from 'react'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
@@ -39,6 +47,16 @@ export interface ImageViewerProps {
   loading?: boolean
   /** Extra controls rendered in the toolbar before Close. */
   actions?: React.ReactNode
+  /** The pictures this one is among: arrows lead to the next, past the last
+      to the first. None for a picture on its own. */
+  steps?: ImageViewerSteps
+}
+
+export interface ImageViewerSteps {
+  /** Counted from 0. */
+  index: number
+  count: number
+  onStep: (index: number) => void
 }
 
 type Phase =
@@ -105,6 +123,7 @@ export function ImageViewer({
   unavailableReason,
   loading,
   actions,
+  steps,
 }: ImageViewerProps) {
   const openerRef = React.useRef<HTMLElement | null>(null)
   const popupRef = React.useRef<HTMLDivElement>(null)
@@ -151,6 +170,7 @@ export function ImageViewer({
               unavailableReason={unavailableReason}
               loading={loading}
               actions={actions}
+              steps={steps}
               onClose={() => onOpenChange(false)}
             />
           </DialogPrimitive.Popup>
@@ -168,6 +188,7 @@ interface StageProps {
   unavailableReason?: string
   loading?: boolean
   actions?: React.ReactNode
+  steps?: ImageViewerSteps
   onClose: () => void
 }
 
@@ -179,6 +200,7 @@ function Stage({
   unavailableReason,
   loading,
   actions,
+  steps,
   onClose,
 }: StageProps) {
   const stageRef = React.useRef<HTMLDivElement>(null)
@@ -439,10 +461,22 @@ function Stage({
     }
   }
 
+  const several = steps && steps.count > 1 ? steps : null
+  const step = (direction: 1 | -1) =>
+    several?.onStep((several.index + direction + several.count) % several.count)
+
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!image) return
     if (event.metaKey || event.ctrlKey || event.altKey) return
     if (isEditable(event.target)) return
+    const sideways = { ArrowLeft: -1, ArrowRight: 1 } as const
+    // A picture wider than the window is moved by the same keys.
+    const wider = image && image.width * viewRef.current.scale > stageSize.width
+    if (several && !wider && event.key in sideways) {
+      step(sideways[event.key as keyof typeof sideways])
+      event.preventDefault()
+      return
+    }
+    if (!image) return
     switch (event.key) {
       case '+':
       case '=':
@@ -537,6 +571,11 @@ function Stage({
           <div className="min-w-0 grow basis-48 px-3 py-2">
             <div className="truncate font-sans text-body font-medium text-ink">
               {title ?? 'Image'}
+              {several ? (
+                <span className="text-ink-faint tabular-nums">
+                  {` (${several.index + 1}/${several.count})`}
+                </span>
+              ) : null}
             </div>
             {description || image ? (
               <div className="truncate font-mono text-meta text-ink-faint tabular-nums">
@@ -618,6 +657,16 @@ function Stage({
         </div>
       </div>
 
+      {several ? (
+        <>
+          <span role="status" className="sr-only">
+            {`${title ?? 'Image'}, ${several.index + 1} of ${several.count}`}
+          </span>
+          <StepButton side="left" onClick={() => step(-1)} />
+          <StepButton side="right" onClick={() => step(1)} />
+        </>
+      ) : null}
+
       {/* biome-ignore lint/a11y/noStaticElementInteractions: pointer surface; the keyboard lives on the root above. */}
       <div
         ref={stageRef}
@@ -693,6 +742,33 @@ function Stage({
         ) : null}
       </div>
     </div>
+  )
+}
+
+function StepButton({
+  side,
+  onClick,
+}: {
+  side: 'left' | 'right'
+  onClick: () => void
+}) {
+  const label = side === 'left' ? 'Previous picture' : 'Next picture'
+  return (
+    <IconButton
+      label={label}
+      tooltip={`${label} (${side === 'left' ? '←' : '→'})`}
+      onClick={onClick}
+      className={cn(
+        'absolute bottom-3 z-10 size-11 bg-panel-raised/95 shadow-floating @2xl:top-1/2 @2xl:bottom-auto @2xl:-translate-y-1/2',
+        side === 'left' ? 'left-3' : 'right-3',
+      )}
+    >
+      {side === 'left' ? (
+        <ChevronLeft aria-hidden />
+      ) : (
+        <ChevronRight aria-hidden />
+      )}
+    </IconButton>
   )
 }
 

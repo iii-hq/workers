@@ -702,6 +702,7 @@ function UserMessage({
                     <AttachmentChip
                       key={a.id}
                       attachment={a}
+                      among={chips}
                       sessionId={sessionId}
                       uploading={message.upload?.pendingIds?.includes(a.id)}
                       className="bg-background"

@@ -1327,8 +1327,13 @@ export interface ImageViewerProps {
   description?: string
   /** Why the source is unavailable, when it is. */
   unavailableReason?: string
+  /** The source is still being fetched: without one it says so. */
+  loading?: boolean
   /** Extra controls rendered in the toolbar before Close. */
   actions?: React.ReactNode
+  /** The pictures this one is among: arrows lead to the next, past the last
+      to the first. None for a picture on its own. */
+  steps?: { index: number; count: number; onStep: (index: number) => void }
 }
 /**
  * Full-screen image viewer: wheel/pinch zoom about the pointer, drag pans,
