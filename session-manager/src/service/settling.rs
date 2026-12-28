@@ -10,41 +10,40 @@ use tokio::sync::OwnedMutexGuard;
 use super::SessionService;
 use super::placement::meta_updated;
 use crate::archive::{self, Forest};
-use crate::error::SessionError;
 use crate::events::{EmittableEvent, SessionEvent, SettledChangedEvent};
 use crate::settled::settled_of;
+use crate::store::StoreError;
 use crate::types::{SessionMeta, SessionStatus};
 
 /// The root of a sub-agent or a side chat, locked while that one changes, so
 /// that of two that end at once one is the last.
 pub(super) struct Above {
     root: SessionMeta,
-    counted: bool,
+    counted: Option<bool>,
     _guard: OwnedMutexGuard<()>,
 }
 
+/// None of this may keep a session from being written, nor take the events of a
+/// write along: what can't be read is a warning, and at most the settled event
+/// is left out.
 impl SessionService {
     /// Whether the root conversation `meta` counts as settled: marked, and
-    /// nothing in its tree works. Reads the other sessions only for a marked one.
-    pub(super) async fn counts_as_settled(&self, meta: &SessionMeta) -> Result<bool, SessionError> {
+    /// nothing in its tree works. Reads the other sessions only for a marked
+    /// one. `None`: they couldn't be read.
+    pub(super) async fn counts_as_settled(&self, meta: &SessionMeta) -> Option<bool> {
         if settled_of(meta).is_none() || meta.status == SessionStatus::Working {
-            return Ok(false);
+            return Some(false);
         }
-        let metas = self.store.list_metas().await?;
         let id = meta.session_id.as_str();
-        let at_work = Forest::new(&metas).ids_with(|session| {
-            session.status == SessionStatus::Working && session.session_id != id
-        });
-        Ok(!at_work.contains(id))
-    }
-
-    /// The same once a change is written. A read that fails then must not take
-    /// the change's own events along: only the settled one is left out.
-    pub(super) async fn counts_now(&self, meta: &SessionMeta) -> Option<bool> {
-        match self.counts_as_settled(meta).await {
-            Ok(counts) => Some(counts),
+        match self.store.list_metas().await {
+            Ok(metas) => {
+                let at_work = Forest::new(&metas).ids_with(|session| {
+                    session.status == SessionStatus::Working && session.session_id != id
+                });
+                Some(!at_work.contains(id))
+            }
             Err(error) => {
-                tracing::warn!(session_id = %meta.session_id, %error, "could not tell whether a conversation counts as settled now");
+                tracing::warn!(session_id = %id, %error, "could not tell whether a conversation counts as settled");
                 None
             }
         }
@@ -54,7 +53,25 @@ impl SessionService {
     /// once it is written. `None` for a root, and for sessions that name each
     /// other as parent: none of them is one, and their locks would wait for
     /// each other.
-    pub(super) async fn above(&self, session_id: &str) -> Result<Option<Above>, SessionError> {
+    pub(super) async fn above(&self, session_id: &str) -> Option<Above> {
+        let root = match self.root_above(session_id).await {
+            Ok(root) => root?,
+            Err(error) => {
+                tracing::warn!(%session_id, %error, "could not read which conversation a session belongs to");
+                return None;
+            }
+        };
+        let guard = self.lock_session(&root).await;
+        let root = self.store.get_meta(&root).await.ok()??;
+        let counted = self.counts_as_settled(&root).await;
+        Some(Above {
+            root,
+            counted,
+            _guard: guard,
+        })
+    }
+
+    async fn root_above(&self, session_id: &str) -> Result<Option<String>, StoreError> {
         let Some(mut at) = self.store.get_meta(session_id).await? else {
             return Ok(None);
         };
@@ -68,19 +85,7 @@ impl SessionService {
             };
             at = meta;
         }
-        if at.session_id == session_id {
-            return Ok(None);
-        }
-        let guard = self.lock_session(&at.session_id).await;
-        let Some(root) = self.store.get_meta(&at.session_id).await? else {
-            return Ok(None);
-        };
-        let counted = self.counts_as_settled(&root).await?;
-        Ok(Some(Above {
-            root,
-            counted,
-            _guard: guard,
-        }))
+        Ok(Some(at.session_id).filter(|root| root != session_id))
     }
 
     /// What the change of a sub-agent or a side chat did to its conversation.
@@ -88,20 +93,26 @@ impl SessionService {
         let Some(above) = above else {
             return Vec::new();
         };
-        let counts = self.counts_now(&above.root).await;
+        let counts = self.counts_as_settled(&above.root).await;
         told(&above.root, above.counted, counts, now)
     }
 }
 
-/// The event of a conversation that counts as settled now, or as open; nothing
-/// when that is as it was, or couldn't be read.
+/// Whether a change of these metadata keys can take a session out of its
+/// conversation: a side chat that is kept is one of its own from then on.
+pub(super) fn names_a_parent<'a>(mut keys: impl Iterator<Item = &'a String>) -> bool {
+    keys.any(|key| archive::PARENT_KEYS.contains(&key.as_str()))
+}
+
+/// The event of a conversation that counts as settled now, or as open. Nothing
+/// when that is as it was; one that couldn't be read before is told of anyway.
 pub(super) fn told(
     root: &SessionMeta,
-    counted: bool,
+    counted: Option<bool>,
     counts: Option<bool>,
     now: i64,
 ) -> Vec<EmittableEvent> {
-    let Some(counts) = counts.filter(|counts| *counts != counted) else {
+    let Some(counts) = counts.filter(|_| counts != counted) else {
         return Vec::new();
     };
     let by = settled_of(root).and_then(|settled| settled.by);
@@ -117,7 +128,7 @@ pub(super) fn told(
 }
 
 /// The mark went off `meta`, which is written: `counted` as it was before.
-pub(super) fn opened(meta: &SessionMeta, counted: bool, now: i64) -> Vec<EmittableEvent> {
+pub(super) fn opened(meta: &SessionMeta, counted: Option<bool>, now: i64) -> Vec<EmittableEvent> {
     let mut events = vec![meta_updated(meta, now)];
     events.extend(told(meta, counted, Some(false), now));
     events
@@ -200,10 +211,12 @@ mod tests {
             matches!(&events[..], [only] if matches!(only.event, SessionEvent::StatusChanged(_)))
         );
 
-        service.reopen(&id).await.unwrap_err();
-        store.fail_lists(false);
-        service.reopen(&id).await.unwrap();
-        store.fail_lists(true);
+        // Nobody can tell what it was before, so it is told that it is open.
+        let (_, events) = service.reopen(&id).await.unwrap();
+        assert!(matches!(
+            &events[..],
+            [_, last] if matches!(&last.event, SessionEvent::SettledChanged(event) if !event.settled)
+        ));
         let ((_, changed), events) = service.settle(&id, None).await.unwrap();
         assert!(changed);
         assert!(

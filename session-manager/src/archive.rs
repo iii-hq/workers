@@ -66,10 +66,13 @@ pub fn is_side_chat(meta: &SessionMeta) -> bool {
     meta_str(meta, "side_chat_of").is_some()
 }
 
+/// The metadata keys that name a session's parent, the first that is set.
+pub const PARENT_KEYS: [&str; 2] = ["parent_session_id", "side_chat_of"];
+
 /// The id of `meta`'s parent: `metadata.parent_session_id`, else
 /// `metadata.side_chat_of` (non-empty strings only).
 pub fn parent_id(meta: &SessionMeta) -> Option<&str> {
-    meta_str(meta, "parent_session_id").or_else(|| meta_str(meta, "side_chat_of"))
+    PARENT_KEYS.iter().find_map(|key| meta_str(meta, key))
 }
 
 /// Every stored session by id, to walk parents without another store read.

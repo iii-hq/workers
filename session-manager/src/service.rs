@@ -928,7 +928,10 @@ impl SessionService {
             )));
         }
         let stored = meta.clone();
-        let counted = archive.is_none() && self.counts_as_settled(&meta).await?;
+        let counted = match archive {
+            None => self.counts_as_settled(&meta).await,
+            Some(_) => Some(false),
+        };
         let metadata = meta.metadata.get_or_insert_with(Default::default);
         let changed = match archive {
             // Somebody wants it back, so it isn't done either.
@@ -959,6 +962,14 @@ impl SessionService {
     }
 
     pub async fn set_meta(&self, req: SetMetaRequest) -> ServiceResult<SetMetaResponse> {
+        // The map replaces the stored one: without a parent in it the session
+        // leaves its conversation.
+        let above = match &req.metadata {
+            Some(metadata) if !settling::names_a_parent(metadata.keys()) => {
+                self.above(&req.session_id).await
+            }
+            _ => None,
+        };
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
@@ -995,7 +1006,9 @@ impl SessionService {
             }),
             session_metadata: meta.metadata.clone(),
         };
-        Ok((SetMetaResponse { meta }, vec![event]))
+        let mut events = vec![event];
+        events.extend(self.told_above(above, now).await);
+        Ok((SetMetaResponse { meta }, events))
     }
 
     /// Merge metadata keys under the session's write lock: each `set` key is
@@ -1012,6 +1025,11 @@ impl SessionService {
             )));
         }
         reserved::refuse_write(set.keys().chain(unset.iter()).map(String::as_str))?;
+        let above = if settling::names_a_parent(set.keys().chain(unset.iter())) {
+            self.above(&req.session_id).await
+        } else {
+            None
+        };
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
@@ -1059,7 +1077,9 @@ impl SessionService {
             }),
             session_metadata: meta.metadata.clone(),
         };
-        Ok((PatchMetaResponse { meta }, vec![event]))
+        let mut events = vec![event];
+        events.extend(self.told_above(above, now).await);
+        Ok((PatchMetaResponse { meta }, events))
     }
 
     /// Store a new harness and remove the `unset` metadata keys in one write
@@ -1072,6 +1092,11 @@ impl SessionService {
         validate_harness_id(&req.harness).map_err(SessionError::InvalidRequest)?;
         let unset = req.unset.unwrap_or_default();
         reserved::refuse_write(unset.iter().map(String::as_str))?;
+        let above = if settling::names_a_parent(unset.iter()) {
+            self.above(&req.session_id).await
+        } else {
+            None
+        };
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
@@ -1106,7 +1131,9 @@ impl SessionService {
             }),
             session_metadata: meta.metadata.clone(),
         };
-        Ok((SetHarnessResponse { meta }, vec![event]))
+        let mut events = vec![event];
+        events.extend(self.told_above(above, now).await);
+        Ok((SetHarnessResponse { meta }, events))
     }
 
     pub async fn set_draft(&self, req: SetDraftRequest) -> ServiceResult<SetDraftResponse> {
@@ -1167,7 +1194,7 @@ impl SessionService {
     }
 
     pub async fn set_status(&self, req: SetStatusRequest) -> ServiceResult<SetStatusResponse> {
-        let above = self.above(&req.session_id).await?;
+        let above = self.above(&req.session_id).await;
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
@@ -1192,7 +1219,7 @@ impl SessionService {
             ));
         }
 
-        let counted = self.counts_as_settled(&meta).await?;
+        let counted = self.counts_as_settled(&meta).await;
         let previous_status = meta.status;
         meta.status = req.status;
         meta.status_reason = new_reason;
@@ -1215,7 +1242,7 @@ impl SessionService {
         if opened {
             events.push(placement::meta_updated(&meta, now));
         }
-        let counts = self.counts_now(&meta).await;
+        let counts = self.counts_as_settled(&meta).await;
         events.extend(settling::told(&meta, counted, counts, now));
         events.extend(self.told_above(above, now).await);
         Ok((
@@ -1228,7 +1255,7 @@ impl SessionService {
     }
 
     pub async fn delete(&self, req: DeleteRequest) -> ServiceResult<DeleteResponse> {
-        let above = self.above(&req.session_id).await?;
+        let above = self.above(&req.session_id).await;
         let _guard = self.lock_session(&req.session_id).await;
         let _search = self.invalidate_search_doc_on_exit(&req.session_id);
 
@@ -1354,7 +1381,7 @@ impl SessionService {
         }
         let mut opened = Vec::new();
         if settled::says_somebody(&entry) && settled::settled_of(&meta).is_some() {
-            let counted = self.counts_as_settled(&meta).await?;
+            let counted = self.counts_as_settled(&meta).await;
             settled::clear(&mut meta);
             self.store.put_meta(&meta).await?;
             opened = settling::opened(&meta, counted, response.timestamp);
@@ -1482,12 +1509,15 @@ impl SessionService {
             .await?;
         meta.message_count += entry_ids.len() as u64;
         meta.updated_at = now;
-        let counted = somebody_wrote && self.counts_as_settled(&meta).await?;
-        let opened = somebody_wrote && settled::clear(&mut meta);
+        let opened = if somebody_wrote && settled::settled_of(&meta).is_some() {
+            let counted = self.counts_as_settled(&meta).await;
+            settled::clear(&mut meta);
+            settling::opened(&meta, counted, now)
+        } else {
+            Vec::new()
+        };
         self.store.put_meta(&meta).await?;
-        if opened {
-            events.extend(settling::opened(&meta, counted, now));
-        }
+        events.extend(opened);
 
         Ok((
             AppendManyResponse {

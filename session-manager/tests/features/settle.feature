@@ -145,6 +145,8 @@ Feature: session::settle and session::reopen
       | session::set-status | { "session_id": "s_002", "status": "done" }  |
       | session::set-status | { "session_id": "s_002", "status": "error" } |
       | session::delete     | { "session_id": "s_002" }                    |
+      | session::set-meta   | { "session_id": "s_002", "metadata": {} }    |
+      | session::patch-meta | { "session_id": "s_002", "unset": ["parent_session_id"] } |
 
   # Prevents: "opened" being told of a conversation that nobody saw as settled.
   Scenario: one that is opened while it works tells of nothing

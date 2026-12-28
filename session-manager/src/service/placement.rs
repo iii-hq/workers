@@ -52,8 +52,8 @@ impl SessionService {
         );
         self.store.put_meta(&meta).await?;
         let mut events = vec![meta_updated(&meta, now)];
-        let counts = self.counts_now(&meta).await;
-        events.extend(settling::told(&meta, false, counts, now));
+        let counts = self.counts_as_settled(&meta).await;
+        events.extend(settling::told(&meta, Some(false), counts, now));
         Ok(((meta, true), events))
     }
 
@@ -62,7 +62,7 @@ impl SessionService {
         let _guard = self.lock_session(session_id).await;
         let mut meta = self.meta_or_not_found(session_id).await?;
         refuse_child(&meta, "reopened")?;
-        let counted = self.counts_as_settled(&meta).await?;
+        let counted = self.counts_as_settled(&meta).await;
         if !settled::clear(&mut meta) {
             return Ok(((meta, false), vec![]));
         }
@@ -90,7 +90,7 @@ impl SessionService {
                 "{session_id} is archived; an archived conversation can't be snoozed"
             )));
         }
-        let counted = self.counts_as_settled(&meta).await?;
+        let counted = self.counts_as_settled(&meta).await;
         settled::clear(&mut meta);
         let snooze = serde_json::json!(Snooze { at: now, until });
         meta.metadata

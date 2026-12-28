@@ -236,7 +236,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         reopen::FUNCTION_ID,
-        "Open a settled root conversation again: remove metadata.settled under the session's write lock without bumping updated_at. Not settled: changed false, no event. Calls session::on-meta-updated and session::on-settled-changed.",
+        "Open a settled root conversation again: remove metadata.settled under the session's write lock without bumping updated_at. Not settled: changed false, no event. Calls session::on-meta-updated, and session::on-settled-changed unless something in it still worked.",
         false,
         |d, r| async move { reopen::handle(&d, r).await },
     );
