@@ -840,13 +840,7 @@ async fn generate_step(
     // What a person switched off, worked out once per turn, so a switch
     // counts from the next one.
     if payload.step == 0 && record.turn_count == 0 {
-        let off = Box::pin(crate::tool_switches::for_turn(deps, &record)).await;
-        // As when a send changes `options.functions`: the functions of a server
-        // that was switched off are not gone from the registry.
-        if off != record.tools_off {
-            record.functions_acknowledged = None;
-        }
-        record.tools_off = off;
+        record.tools_off = Box::pin(crate::tool_switches::for_turn(deps, &record)).await;
     }
 
     // Autocompact (chat-projects phase 3), resolved once per turn next to
@@ -1108,8 +1102,9 @@ async fn generate_step(
         crate::window::latest_notice_text(&entries, &window, PRELOADED_STALE_NOTICE_KIND)
             != Some(text.as_str())
     });
-    // A skill the conversation has loaded and that is switched off since.
-    let skills_off = (payload.step == 0)
+    // A skill the conversation has loaded and that is switched off since. Said
+    // as the turn starts, and again when a compaction cut that away.
+    let skills_off = (payload.step == 0 || skills_off_notice_cut(&anchor, &entries, &window))
         .then(|| {
             let prompt = record.options.system_prompt.as_deref();
             crate::tool_switches::loaded_skills_notice(&policy, prompt, &entries, &window)
@@ -6816,6 +6811,17 @@ fn todo_notice_open(
         && crate::window::latest_notice_text(entries, window, crate::todo::NOTICE_KIND).is_none()
 }
 
+/// A compaction is in effect and the window shows no notice about skills that
+/// are off: a profile's skill still stands in the prompt then.
+fn skills_off_notice_cut(
+    anchor: &CompactionAnchor,
+    entries: &[LoadedEntry],
+    window: &crate::window::Window,
+) -> bool {
+    let kind = crate::tool_switches::SKILLS_OFF_NOTICE_KIND;
+    anchor.summary.is_some() && crate::window::latest_notice_text(entries, window, kind).is_none()
+}
+
 const PRELOADED_STALE_NOTICE_KIND: &str = "preloaded-stale";
 const RUNTIME_CONTEXT_NOTICE_KIND: &str = "runtime-context";
 const HOOK_NOTICE_KIND: &str = "hook";
@@ -6861,7 +6867,8 @@ fn notice_message(text: String) -> Value {
 /// ([`FunctionsSnapshot::permitted_digests`]), or when it is being stamped for
 /// the first time; `Some` only when one it may call changed or left. A function
 /// that only joined the permitted set is no staleness: nothing the session
-/// fetched before describes it. The caller stamps the current digests regardless.
+/// fetched before describes it, and one of an MCP server that a person switched
+/// off has not left. The caller stamps the current digests regardless.
 ///
 /// [`FunctionsSnapshot::permitted_digests`]: crate::discovery::FunctionsSnapshot::permitted_digests
 pub(crate) fn registry_notice(
@@ -6870,9 +6877,13 @@ pub(crate) fn registry_notice(
     policy: &CompiledPolicy,
     snapshot: &crate::discovery::FunctionsSnapshot,
 ) -> Option<String> {
+    let all_on = policy
+        .switched_off()
+        .map(|_| snapshot.permitted_digests(&policy.with_all_switched_on()));
+    let live = all_on.as_deref().unwrap_or(current);
     let stale = acknowledged?
         .iter()
-        .any(|digest| current.binary_search(digest).is_err());
+        .any(|digest| live.binary_search(digest).is_err());
     stale.then(|| {
         format!(
             "{REGISTRY_CHANGED_NOTICE} {}",
@@ -7664,6 +7675,41 @@ mod tests {
             compaction("k2", Value::Null),
             user("u3")
         ]));
+    }
+
+    /// Prevents: a profile's skill that is off followed again in the middle of
+    /// a turn, once a compaction took away what was said about it.
+    #[test]
+    fn a_notice_about_skills_that_are_off_is_due_again_once_it_is_cut() {
+        use super::{LoadedEntry, compaction_anchor, skills_off_notice_cut};
+        use serde_json::json;
+        let row = |value| -> LoadedEntry { serde_json::from_value(value).unwrap() };
+        let user = |id: &str| {
+            row(
+                json!({ "entry_id": id, "message": { "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": id }] } }),
+            )
+        };
+        let notice = || {
+            row(
+                json!({ "entry_id": "n1", "custom": { "custom_type": "model_notice",
+                "data": { "kind": "skills-switched-off", "text": "switched off now" } } }),
+            )
+        };
+        let compaction = || {
+            row(
+                json!({ "entry_id": "k1", "custom": { "custom_type": "compaction",
+                "data": { "summary": "S", "tail_start_entry_id": null } } }),
+            )
+        };
+        let cut = |path: &[LoadedEntry]| {
+            let anchor = compaction_anchor("s", path);
+            let window = crate::window::build("s", path, anchor.window_start, None, None);
+            skills_off_notice_cut(&anchor, path, &window)
+        };
+        assert!(!cut(&[notice(), user("u1")]));
+        assert!(cut(&[notice(), user("u1"), compaction(), user("u2")]));
+        assert!(!cut(&[user("u1"), compaction(), notice(), user("u2")]));
     }
 
     #[test]
@@ -9369,6 +9415,35 @@ mod tests {
         assert!(
             super::registry_notice(Some(&acknowledged), &current, &exec_only, &changed).is_some()
         );
+    }
+
+    /// Prevents: a server a person switched off taken for one that left the
+    /// registry, and a contract that did change in that turn going unsaid.
+    #[tokio::test]
+    async fn a_server_that_is_switched_off_has_not_left_the_registry() {
+        use serde_json::json;
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let functions = crate::types::turn::FunctionPolicy {
+            allow: vec!["*".into()],
+            ..Default::default()
+        };
+        let off = json!({ "servers": [{ "name": "linear", "by": "global" }] });
+        let off = serde_json::from_value(off).unwrap();
+        let before = crate::policy::CompiledPolicy::from(Some(&functions));
+        let policy = crate::tool_switches::policy_with(&deps, Some(&functions), Some(&off)).await;
+        let object = json!({ "type": "object" });
+        let server = || exec_fn("mcp::linear::whoami", object.clone());
+        let at_first = snap(&[exec_fn("task::exec", object.clone()), server()]);
+        let acknowledged = at_first.permitted_digests(&before);
+        let notice = |now: &crate::discovery::FunctionsSnapshot| {
+            let current = now.permitted_digests(&policy);
+            assert_eq!(current.len(), 1, "the server's function is not offered");
+            super::registry_notice(Some(&acknowledged), &current, &policy, now)
+        };
+        assert_eq!(notice(&at_first), None);
+        let changed = json!({ "type": "object", "required": ["command"] });
+        let changed = snap(&[exec_fn("task::exec", changed), server()]);
+        assert!(notice(&changed).is_some());
     }
 
     /// The E2E race behind the notice that survived scoping (kanban_c1, PR
