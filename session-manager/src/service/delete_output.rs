@@ -59,7 +59,8 @@ impl From<StoreError> for Stop {
 impl SessionService {
     /// Go over every chat once and cut the output the rules let go, if the
     /// setting is on and the transcripts take `min_transcript_bytes` in all.
-    /// The one line it logs is also what the report says of it.
+    /// It logs one line for each chat it cut, and the totals, which the report
+    /// says too.
     pub async fn delete_old_tool_output(
         &self,
         others: &dyn Others,
@@ -117,6 +118,14 @@ impl SessionService {
                 continue;
             }
             if let Some(cut) = self.cut_chat(others, &lineage, &waiting).await? {
+                // Which results: each says itself that its output is gone, and
+                // since when.
+                tracing::info!(
+                    session_id = %meta.session_id,
+                    results = cut.results,
+                    bytes = cut.bytes,
+                    "deleted old tool output of a chat"
+                );
                 pass.chats += 1;
                 pass.results += cut.results;
                 pass.bytes += cut.bytes;
