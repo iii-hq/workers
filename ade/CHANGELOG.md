@@ -23,6 +23,11 @@
 - **A page can mark the caret in a chat's draft for text that comes later.** `host.chat.holdPlace()`
   keeps the place while the person types on, sends or opens another chat, and puts the text there in
   one undo step. Voice uses it for dictation. `host.chat.compose` is unchanged.
+- **A new message box to try: Settings › Chat › "Rich text composer".** It shows headings, lists,
+  bold and code as you write, instead of their Markdown. It's off by default and set per browser. Both
+  boxes keep the same draft, so an unsent message and its files stay when you switch. If it can't be
+  loaded, the usual one takes over and says so. A build starts everybody on it with
+  `VITE_ADE_COMPOSER=rich`; a choice made in Settings wins.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -73,6 +78,10 @@
 
 ### Fixed
 
+- **A draft that is only a file stays when you press ↑ or Edit a queued message.** Without words
+  it counted as empty, and the queued message took its place.
+- **A file you take out of a draft and bring back with an undo arrives.** Taking it out had deleted
+  its stored copy, and the message then pointed at a file that was gone. It is stored again now.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

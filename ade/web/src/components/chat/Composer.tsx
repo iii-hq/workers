@@ -36,6 +36,7 @@ import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   type DraftAttachmentChange,
   mergeSyncedAttachments,
+  restoredDraftAttachment,
 } from '@/lib/attachments/draft-attachments'
 import {
   attachmentsFromFiles,
@@ -975,7 +976,12 @@ export function Composer({
           const chip = graveyardRef.current.get(id)
           if (chip) {
             graveyardRef.current.delete(id)
-            restored.push(chip)
+            // A queued message's files are not released: they keep theirs.
+            restored.push(
+              browseIdRef.current === null
+                ? restoredDraftAttachment(chip)
+                : chip,
+            )
           } else if (!pendingPasteRef.current.has(id)) {
             strays.push(key)
           }
