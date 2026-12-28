@@ -58,6 +58,20 @@ async fn with_origin(projects: Vec<Project>, address: Address, until: Instant) -
     found.ok().and_then(Result::ok).flatten()
 }
 
+/// Whether the folder `path` is a clone of what `url` leads to. A clone's
+/// folder gets its name last, so it has all of its files then.
+pub async fn is_there(path: &str, url: &str) -> bool {
+    let Some(address) = Address::read(url) else {
+        return false;
+    };
+    let path = path.to_string();
+    let look = tokio::task::spawn_blocking(move || {
+        origin_of(Path::new(&path)).is_some_and(|origin| origin.same_as(&address))
+    });
+    let found = tokio::time::timeout(SEARCH, look).await;
+    found.is_ok_and(|found| found.unwrap_or(false))
+}
+
 /// Refuses a key that made the project of another repository.
 pub fn check_same_repository(project: &Project, address: &Address) -> Result<(), HarnessError> {
     let url = Repository::of(project).and_then(|repository| repository.url);

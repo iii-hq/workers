@@ -772,6 +772,26 @@ async fn a_lost_clone_with_an_account_never_starts_without_it() {
     assert_eq!(fake.calls(ide::CLONE_FN).len(), before);
 }
 
+/// It got done while the harness was away, and was forgotten since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_clone_whose_files_are_there_is_done() {
+    let fake = Fake::new().await;
+    let folder = fake.dir.path().join("web");
+    let path = folder.to_string_lossy().into_owned();
+    begun_with_account(&fake, "k1", &path, json!({ "worker": "github" }));
+    let ask = json!({ "url": "acme/web", "key": "k1", "path": path });
+    let project = fake.ask(ask).await.unwrap();
+    fake.ide().clones.clear();
+    std::fs::create_dir_all(folder.join(".git")).unwrap();
+    let config = format!("[remote \"origin\"]\n\turl = {ACME}\n");
+    std::fs::write(folder.join(".git/config"), config).unwrap();
+    let there = fake.retry(&project.id).await.unwrap();
+    assert_eq!(there.clone, Value::Null);
+    let kept = &fake.stored()["projects"][0]["repository"];
+    assert_eq!(kept["account"], json!({ "worker": "github" }));
+    assert_eq!(kept.get("clone_id"), None);
+}
+
 /// The harness starts those itself: nobody hands it another one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_clone_without_an_account_is_not_taken_over() {

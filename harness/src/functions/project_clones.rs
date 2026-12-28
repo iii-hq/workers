@@ -20,7 +20,7 @@ use crate::projects::repository::{Added, Adding, Repository, Unfinished, with_ke
 use crate::projects::{self, Project, clones};
 
 use super::projects::{answer, emit_changed};
-use known::{check_same_repository, having};
+use known::{check_same_repository, having, is_there};
 pub use wire::*;
 
 /// Folders tried for a second copy: `web`, `web-2`, …
@@ -323,6 +323,11 @@ pub async fn retry_clone(
 async fn start_anew(deps: &Deps, waiting: &Unfinished) -> Result<(), HarnessError> {
     let repository = &waiting.repository;
     if repository.account.is_some() {
+        let url = repository.url.as_deref().unwrap_or_default();
+        if is_there(repository.path.as_deref().unwrap_or_default(), url).await {
+            clones::finish(deps, waiting, None).await;
+            return Ok(());
+        }
         // Without it, it would be this computer's login.
         return Err(HarnessError::rejected(
             "account_needed",
