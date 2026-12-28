@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { masked } from './mask'
+import { masked, maskedOrNothing } from './mask'
 
 // The cases of `harness/src/side_chat/consult/mask.rs`.
 describe('secrets in what is kept of a chat', () => {
@@ -90,6 +90,26 @@ describe('secrets in what is kept of a chat', () => {
     'src/token.rs:12',
   ])('leaves %j', (text) => {
     expect(masked(text)).toBe(text)
+  })
+
+  it('keeps nothing when it fails', () => {
+    const fails = () => {
+      throw new RangeError('Maximum call stack size exceeded')
+    }
+    expect(maskedOrNothing('password hunter2-PASTED', fails)).toBeUndefined()
+    expect(maskedOrNothing('water the beans')).toBe('water the beans')
+  })
+
+  // As long as a whole chat may be.
+  it.each([
+    ['a key that never ends', '-----BEGIN PRIVATE KEY-----', 'MIIE '],
+    ['a name that never ends', '', 'a_'],
+  ])('is quick on 256 kB of %s', (_name, start, part) => {
+    const text = `${start}${part.repeat(260_000 / part.length)}=`
+    const from = performance.now()
+    const kept = masked(text)
+    expect(performance.now() - from).toBeLessThan(1_000)
+    expect(kept).not.toContain('MIIE')
   })
 
   it.each([

@@ -1,6 +1,6 @@
 /**
- * Secrets with a known shape or name, masked before a chat's text is kept in
- * the browser. A help, never a promise: a secret in another shape passes, and
+ * Secrets with a known shape or name, masked before any text of a chat is kept
+ * in the browser. A help, never a promise: a secret in another shape passes, and
  * nothing on screen may say more than that.
  *
  * The rules and their cases are those of the harness's side chats
@@ -101,4 +101,16 @@ export function masked(text: string): string {
       isSecret(value, name) ? `${name}${MASK}` : found,
     )
   return out
+}
+
+/** `text` as it may be kept, or nothing when its secrets can't be told. */
+export function maskedOrNothing(
+  text: string,
+  mask: typeof masked = masked,
+): string | undefined {
+  try {
+    return mask(text)
+  } catch {
+    return undefined
+  }
 }

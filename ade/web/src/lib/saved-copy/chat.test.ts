@@ -164,6 +164,17 @@ describe('what is kept of a chat', () => {
     expect(texts).toEqual(['use password [masked]', 'Set `KEY=[masked]`.'])
   })
 
+  it('keeps nothing of a message whose secrets cannot be told', () => {
+    // So long that the patterns give up.
+    const endless = `-----BEGIN PRIVATE KEY-----${'MIIE '.repeat(8_000_000)}`
+    const texts = savedMessages([
+      message({ role: 'user', content: 'Water the beans' }),
+      message({ role: 'assistant', content: endless }),
+    ]).map(({ text }) => text)
+    expect(JSON.stringify(texts)).not.toContain('MIIE')
+    expect(texts).toContain('Water the beans')
+  })
+
   it('is the last thirty, in order', () => {
     const all = Array.from({ length: 40 }, (_, n) =>
       message({ role: 'user', content: `line ${n}` }),

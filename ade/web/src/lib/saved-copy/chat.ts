@@ -12,7 +12,7 @@
 import { isSummaryPrompt, SIDE_CHAT_QUESTION_KEY } from '@/lib/chat-aside'
 import { INJECTED_TAGS } from '@/lib/conversation-import'
 import type { Conversation, Message } from '@/types/chat'
-import { masked } from './mask'
+import { maskedOrNothing } from './mask'
 
 /** The last messages of a chat. */
 const MESSAGES = 30
@@ -85,13 +85,15 @@ export function savedMessages(messages: readonly Message[]): SavedMessage[] {
   for (let n = messages.length - 1; n >= 0 && saved.length < MESSAGES; n--) {
     const message = messages[n]
     if (!kept(message)) continue
-    const text =
+    const written =
       message.role === 'user' ? typedText(message.content) : message.content
-    if (!text.trim()) continue
+    if (!written.trim()) continue
+    const text = maskedOrNothing(written.replace(DATA_URL, ''))
+    if (text === undefined) continue
     saved.push({
       id: message.id,
       role: message.role,
-      text: masked(text.replace(DATA_URL, '')),
+      text,
       at: message.createdAt,
     })
   }

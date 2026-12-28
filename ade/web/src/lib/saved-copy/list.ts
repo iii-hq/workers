@@ -5,10 +5,12 @@
  * Left out on purpose: the unsent draft and its attachments, the system
  * prompt and everything else in the metadata, and what a chat was doing. A
  * chat that was working when it was saved must not look busy from a copy.
+ * Secrets with a known shape are masked in the titles.
  */
 
 import type { Conversation } from '@/types/chat'
 import type { SessionKind, SessionMeta } from '../sessions/types'
+import { maskedOrNothing } from './mask'
 
 /** As many as `session::list` brings. */
 const ROWS = 200
@@ -42,7 +44,9 @@ export function savedListRows(
     .filter((conversation) => !conversation.draft)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, ROWS)
-  return rows.map((conversation) => {
+  return rows.flatMap((conversation) => {
+    const title = maskedOrNothing(conversation.title)
+    if (title === undefined) return []
     const metadata: Record<string, unknown> = {}
     for (const key of PLACE) {
       const value = conversation.sessionMetadata?.[key]
@@ -54,7 +58,7 @@ export function savedListRows(
       metadata.fs_scope = { root: conversation.workingDir }
     return {
       session_id: conversation.id,
-      title: conversation.title,
+      title,
       ...(conversation.kind ? { kind: conversation.kind } : {}),
       ...(conversation.harness ? { harness: conversation.harness } : {}),
       created_at: conversation.createdAt,

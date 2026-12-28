@@ -266,6 +266,12 @@ describe('the saved list', () => {
     expect(JSON.stringify(saved)).not.toContain('PRIVATE')
   })
 
+  it('keeps no key that a title begins with', () => {
+    const title = 'Use sk-proj-abcdef0123456789 for the beans'
+    const [saved] = savedListRows([{ ...chat, title }])
+    expect(saved?.title).toBe('Use [masked] for the beans')
+  })
+
   it('leaves out the new chat that nobody has sent', () => {
     expect(savedListRows([{ ...chat, draft: true }])).toEqual([])
   })
