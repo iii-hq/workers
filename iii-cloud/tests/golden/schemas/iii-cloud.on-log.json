@@ -42,6 +42,13 @@
       },
       "type": {
         "$ref": "#/definitions/LogEventType"
+      },
+      "unhidden": {
+        "description": "Why every word of `line` is `[redacted]`, to be shown as it is: a `.env` of the project couldn't be read, and others can observe the screen that follows this log. Without it, `[redacted]` stands for a secret.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
@@ -93,6 +100,13 @@
       },
       "type": {
         "$ref": "#/definitions/LogEventType"
+      },
+      "unhidden": {
+        "description": "Why every word of `line` is `[redacted]`, to be shown as it is: a `.env` of the project couldn't be read, and others can observe the screen that follows this log. Without it, `[redacted]` stands for a secret.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
