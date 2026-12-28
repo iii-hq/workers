@@ -268,7 +268,12 @@ describe('useConversationsWithLimitWaits', () => {
     await act(async () => vi.advanceTimersByTimeAsync(300_000))
     expect(new Set(drawnAs)).toEqual(new Set(['waiting']))
     await harness(false)
-    await act(async () => vi.advanceTimersByTimeAsync(120_000))
+    await act(async () => vi.advanceTimersByTimeAsync(119_000))
+    expect(drawnAs.at(-1)).toBe('waiting')
+    // Back, but it can't be read: that holds no longer than none at all.
+    vi.mocked(getIiiClient).mockRejectedValueOnce(new Error('away'))
+    await harness(true)
+    await act(async () => vi.advanceTimersByTimeAsync(1_000))
     expect(drawnAs.at(-1)).toBe('error')
   })
 

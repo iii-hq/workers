@@ -78,8 +78,9 @@ function set(next: ReadonlyMap<string, LimitWait>, listed = said.listed): void {
   for (const listener of listeners) listener()
 }
 
-/** How long the last answer holds while the harness is away: it restarts within
- *  seconds, and a chat that waits is not "Limited" meanwhile. */
+/** How long the last answer holds while the harness is away, or back and can't
+ *  be read: it restarts within seconds, and a chat that waits is not "Limited"
+ *  meanwhile. */
 const AWAY_MS = 120_000
 let away: ReturnType<typeof setTimeout> | undefined
 
@@ -102,6 +103,7 @@ async function list(client: IiiClient, pause = AGAIN_MS): Promise<void> {
       if (wait) next.set(id, wait)
       else next.delete(id)
     }
+    clearTimeout(away)
     set(next, true)
   } catch {
     // Keep the last answer, and ask again: nothing else would before the next
@@ -131,7 +133,6 @@ function changed(payload: unknown): void {
 function start(): void {
   if (active) return
   active = true
-  clearTimeout(away)
   void (async () => {
     try {
       const client = await getIiiClient()
