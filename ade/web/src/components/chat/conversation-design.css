@@ -65,8 +65,8 @@
   max-width: calc(50% + var(--spacing) * 5.5);
 }
 
-/* The person's message is the bubble; its copy sits on the bubble's top
-   edge, inside the right corner, and shows on hover.
+/* The person's message is the bubble; its copy stands under it and shows
+   on hover.
 
    The row spans the column so the bubble's 80% cap resolves against the
    transcript width. Inside a shrink-to-fit row the percentage resolved
@@ -164,16 +164,15 @@
   z-index: 1;
   display: flex;
   gap: 2px;
-  padding-top: 2px;
 }
 
-/* Low enough for the narrow pane's smaller space. */
+/* As high as the space between two messages of a narrow pane. */
 .chat-message .chat-user-actions .chat-message-action {
   height: 24px;
 }
 
 .chat-user-row:not(:last-child) {
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 
 /* A message without a bubble has its copy above its first block. */
@@ -205,11 +204,16 @@
   .chat-user-copy,
   .chat-user-actions {
     opacity: 0;
-    transform: translateY(2px);
     transition:
       opacity 140ms ease-out,
       transform 140ms ease-out,
       color 140ms ease-out;
+  }
+
+  /* The row under a bubble doesn't rise: at the end of the chat it would make the
+     list longer. */
+  .chat-user-copy {
+    transform: translateY(2px);
   }
 
   .chat-message[data-message-role="user"]:is(:hover, :focus-within)
