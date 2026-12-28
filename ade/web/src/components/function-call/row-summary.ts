@@ -92,6 +92,8 @@ export function resultSummary(output: unknown): string | null {
     arrays.every(([key]) => SIDE_LISTS.has(key))
   ) {
     const status = record.status.trim()
+    // The same for a card without questions, a secret's.
+    if (status === 'awaiting_answer') return null
     return status && status.length <= 24 ? status.replace(/_/g, ' ') : null
   }
 

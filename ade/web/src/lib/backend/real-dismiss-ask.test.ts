@@ -37,6 +37,34 @@ describe('dismissing a question card', () => {
     )
   })
 
+  it('a card for a secret waits until its time is up, a question after it too', async () => {
+    const row = (question_id: string, state: string, more = {}) => ({
+      session_id: 's',
+      question_id,
+      state,
+      ...more,
+    })
+    const secret = { secret: { label: 'npm token' } }
+    call.mockImplementation(async (fn: string) =>
+      fn === 'harness::ask::list'
+        ? {
+            entries: [
+              row('q1', 'expired'),
+              row('q2', 'expired', secret),
+              row('q3', 'open', secret),
+            ],
+          }
+        : { settlements: [] },
+    )
+    expect(await realBackend.askStates?.('s')).toEqual(
+      new Map([
+        ['q1', true],
+        ['q2', false],
+        ['q3', true],
+      ]),
+    )
+  })
+
   it('an entry settled meanwhile is left alone', async () => {
     call.mockResolvedValue(entries(['q1', 'answered']))
     await expect(dismiss('q1')).resolves.toBe('dismissed')

@@ -212,6 +212,7 @@ does not parse, it is over 20 KB or it is still wider than the window.
 | Conversation list | `session::list` and the `session::on-*` lifecycle events |
 | Rename, fork, delete | `session::set-meta`, `session::fork`, `harness::delete-session-tree` |
 | Questions from the agent | `harness::ask` cards, answered as `Header: answer` lines |
+| Secrets the agent asks for | `harness::ask::secret` shows what is asked for; it is entered in the console only |
 | Approvals and permission modes | `approval::on-pending-created`, `approval::list-pending`, `approval::resolve`, `approval::approve-always`, `approval::get-settings`, `approval::set-mode` (need approval-gate) |
 | Queued message edits, observers | `harness::edit_queued`, `harness::observers::list`, `harness::on-observers-changed` |
 | Compaction | `harness::compact` |

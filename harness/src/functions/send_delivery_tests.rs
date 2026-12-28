@@ -429,6 +429,7 @@ async fn ask_idempotency_keys_are_reserved_for_in_process_delivery() {
             Some("ask:ask-target/q"),
             None,
         ),
+        None,
     )
     .await
     .unwrap();
@@ -498,6 +499,7 @@ async fn side_chat_sends_intersect_explicit_and_inherited_policies() {
         allow: vec!["*".into()],
         deny: vec!["memory::recall".into()],
         expose: crate::types::turn::ExposeMode::Native,
+        ..Default::default()
     });
     handle(&stack.deps, req).await.unwrap();
     let mut turn = crate::state::get_turn(&stack.deps.iii, "side", 1000)
@@ -547,6 +549,7 @@ async fn ordinary_sends_keep_the_explicit_function_policy() {
         allow: vec!["*".into()],
         deny: vec![],
         expose: Default::default(),
+        ..Default::default()
     };
     req.options.as_mut().unwrap().functions = Some(functions.clone());
     handle(&stack.deps, req).await.unwrap();
@@ -1424,6 +1427,7 @@ async fn session_deleted_purges_asks_and_queued_answers() {
     handle_ask(
         &stack.deps,
         request("s", "queued answer", Some("ask:s/q"), None),
+        None,
     )
     .await
     .unwrap();
@@ -2190,6 +2194,7 @@ async fn a_spawned_child_inherits_its_parents_extensions_only_with_its_profile()
         allow: vec!["*".into()],
         deny: Vec::new(),
         expose: Default::default(),
+        ..Default::default()
     });
     crate::state::put_turn(&stack.deps.iii, &parent, 1000)
         .await
@@ -4963,6 +4968,64 @@ mod after_a_stop {
             .collect()
     }
 
+    /// A stop closes the card on which the turn asked for a secret, and leaves
+    /// an ordinary question to its answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_closes_the_card_for_a_secret() {
+        for clock_set_back in [false, true] {
+            closes_the_card_for_a_secret(clock_set_back).await;
+        }
+    }
+
+    /// With the clock set back over a restart, the turn's stamps lie ahead of
+    /// the stop.
+    async fn closes_the_card_for_a_secret(clock_set_back: bool) {
+        let stack = running().await;
+        if clock_set_back {
+            let mut ahead = turn(&stack).await;
+            let at = crate::types::message::AgentMessage::now_ms() + 3_600_000;
+            ahead.opened_at = Some(at);
+            ahead.written_at = Some(at);
+            crate::state::put_turn(&stack.deps.iii, &ahead, 1000)
+                .await
+                .unwrap();
+        }
+        let ask = json!({"questions": [{"header": "Builds", "question": "How?",
+            "options": [{"label": "Isolate"}, {"label": "Allow-list"}]}]});
+        let ask = serde_json::from_value(ask).unwrap();
+        let key = |question: &str| {
+            let scope = crate::ask_store::SCOPE.to_string();
+            (scope, format!("s/{question}"))
+        };
+        for question in ["plain", "secret"] {
+            crate::ask_store::accept(&stack.deps, "s", FIRST, question, &ask)
+                .await
+                .unwrap();
+        }
+        let card = json!({"label": "npm token",
+            "reason": "To publish the package.", "reader": "ide", "expires_at": 1,
+            // As it is stored: the swap compares the whole row.
+            "fields": [{"name": "NPM_TOKEN", "label": "npm token",
+                "secret": true, "optional": false}],
+            "call": {"request_id": "0".repeat(32),
+                "command": {"command": "npm", "args": ["publish"], "cwd": "/w"}}});
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.state.get_mut(&key("secret")).unwrap()["secret"] = card;
+        }
+        assert!(stop(&stack).await);
+        let state = |question: &str| {
+            let data = stack.data.lock().unwrap();
+            data.state[&key(question)]["state"].clone()
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        while state("secret") != "withdrawn" {
+            assert!(tokio::time::Instant::now() < deadline, "still open");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(state("plain"), "open");
+    }
+
     /// The last turn ended as stopped before it asked the model anything.
     async fn assert_stopped(stack: &Stack, turn_id: &str) {
         step(stack, turn_id).await;
@@ -5816,5 +5879,131 @@ mod sent_again_after_a_crash {
         assert_eq!(turn(&stack).await.turn_id, again.turn_id);
         assert_eq!(turn(&stack).await.status, TurnStatus::Running);
         assert_eq!(transcript(&stack)[0], TEXT);
+    }
+}
+
+/// The answer to a question its agent kept working beside.
+mod keep_working_answers {
+    use super::after_a_stop::{started, transcript, turn};
+    use super::*;
+
+    const ANSWER: &str = "Builds: Isolate";
+
+    async fn asked(status: TurnStatus) -> Stack {
+        let stack = Stack::new().await;
+        stack.reset("s", status).await;
+        let ask = json!({"questions":[{"header":"Builds","question":"How?",
+            "options":[{"label":"Isolate"},{"label":"Allow-list"}]}], "keep_working": true});
+        let ask = serde_json::from_value(ask).unwrap();
+        crate::ask_store::accept(&stack.deps, "s", "t-s", "q", &ask)
+            .await
+            .unwrap();
+        stack
+    }
+
+    async fn answer(stack: &Stack) {
+        let req = json!({"session_id":"s","question_id":"q","by":{"channel":"chat"},
+            "answers":[{"header":"Builds","choice":"Isolate"}]});
+        let answer = crate::ask_store::answer(&stack.deps, serde_json::from_value(req).unwrap());
+        let closed = Box::pin(answer).await.unwrap();
+        assert_eq!(closed.outcome, Some(crate::ask_store::Outcome::Answered));
+    }
+
+    async fn queued(stack: &Stack) -> usize {
+        let rows = crate::state::list_queued(&stack.deps.iii, "s", 1000);
+        rows.await.unwrap().len()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn it_joins_the_running_turn() {
+        let stack = asked(TurnStatus::Running).await;
+        answer(&stack).await;
+        assert!(started(&stack).is_empty(), "no second turn beside this one");
+        assert_eq!(queued(&stack).await, 1);
+        // What the running turn's next step reads.
+        assert_eq!(stack.drain("s").await, 1);
+        assert_eq!(transcript(&stack), [ANSWER]);
+    }
+
+    /// The files are blocks of the message the answer becomes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn its_files_are_blocks_of_the_message() {
+        let stack = asked(TurnStatus::Completed).await;
+        let file = json!({"type":"file","attachment_id":"a_1","name":"plan.pdf",
+            "mime":"application/pdf","size":12});
+        let picture = json!({"type":"image","mime":"image/png","data":"aGk="});
+        let req = json!({"session_id":"s","question_id":"q","by":{"channel":"chat"},
+            "answers":[{"header":"Builds","attachments":[file, picture]}]});
+        let answer = crate::ask_store::answer(&stack.deps, serde_json::from_value(req).unwrap());
+        Box::pin(answer).await.unwrap();
+        let sent = stack.data.lock().unwrap().messages["s"][0]["message"].clone();
+        assert_eq!(sent["role"], "user");
+        assert_eq!(
+            sent["content"],
+            json!([{"type":"text","text":"Builds: (attached: plan.pdf, image)"}, file, picture])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn it_starts_a_turn_when_the_agent_has_finished() {
+        let stack = asked(TurnStatus::Completed).await;
+        answer(&stack).await;
+        assert_eq!(started(&stack).len(), 1);
+        assert_eq!(turn(&stack).await.turn_id, started(&stack)[0]);
+        assert_eq!(transcript(&stack), [ANSWER]);
+        assert_eq!(queued(&stack).await, 0);
+    }
+
+    /// Its first delivery fails and is tried again: a stop is about it only
+    /// when it came after the answer was given, as for a message.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_late_delivery_keeps_the_time_it_was_given() {
+        for stopped_after in [true, false] {
+            let stack = asked(TurnStatus::Completed).await;
+            let cancels = stack.deps.cancels.clone();
+            let stop = || cancels.note_stop("s", cancels.tick(None));
+            if !stopped_after {
+                stop();
+            }
+            stack.data.lock().unwrap().fail_appends = 1;
+            let req = json!({"session_id":"s","question_id":"q","by":{"channel":"chat"},
+                "answers":[{"header":"Builds","choice":"Isolate"}]});
+            let req = serde_json::from_value(req).unwrap();
+            let given = crate::ask_store::answer(&stack.deps, req);
+            assert!(Box::pin(given).await.is_err());
+            if stopped_after {
+                stop();
+            }
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+            while transcript(&stack).is_empty() || turn(&stack).await.turn_id == "t-s" {
+                assert!(tokio::time::Instant::now() < deadline, "never tried again");
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert_eq!(turn(&stack).await.abort, stopped_after);
+        }
+    }
+
+    /// The turn reads its queue for the last time and ends while the answer,
+    /// meant for it, is being queued.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn it_starts_one_turn_when_it_arrives_as_the_turn_ends() {
+        let stack = asked(TurnStatus::Running).await;
+        let ends = |data: &mut Data| {
+            let key = (crate::state::TURN_SCOPE.to_string(), "s".to_string());
+            data.state.get_mut(&key).unwrap()["status"] = json!("completed");
+        };
+        // The first write of the answer's delivery is its row in the queue.
+        stack.data.lock().unwrap().meanwhile = Some(("state::set", Box::new(ends)));
+        answer(&stack).await;
+        let was_queued = |(function, data): &(String, Value)| {
+            function == "state::set" && data["scope"] == crate::state::QUEUE_SCOPE
+        };
+        assert!(stack.data.lock().unwrap().calls.iter().any(was_queued));
+        assert_eq!(started(&stack).len(), 1);
+        assert_eq!(turn(&stack).await.turn_id, started(&stack)[0]);
+        // What the new turn's first step reads.
+        assert_eq!(stack.drain("s").await, 1);
+        assert_eq!(transcript(&stack), [ANSWER], "told once");
+        assert_eq!(queued(&stack).await, 0);
     }
 }

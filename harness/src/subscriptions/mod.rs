@@ -23,6 +23,11 @@ pub const ON_SESSION_DELETED_ID: &str = "harness::on-session-deleted";
 pub const ON_SESSION_DELETED_DESC: &str =
     "Internal: drop a deleted session's observers. Not called directly.";
 
+/// Internal `session::on-meta-updated` observer id.
+pub const ON_SESSION_ARCHIVED_ID: &str = "harness::on-session-archived";
+pub const ON_SESSION_ARCHIVED_DESC: &str =
+    "Internal: close an archived session's open card for a secret. Not called directly.";
+
 /// Functions the agent may NOT observe, in any shape: the harness's own
 /// functions (turn events, hook points, internal handlers) — all but
 /// `harness::on-timer`, the deadline agents set for themselves. A session

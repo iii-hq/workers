@@ -28,6 +28,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     externalInput: chat.externalInput,
     harness: chat.harness,
     harnessControls: chat.capabilities,
+    keepsKeysOut: chat.keepsKeysOut,
     blocked: chat.blocked,
     blockedPlaceholder: chat.blockedPlaceholder,
     idlePlaceholder: chat.idlePlaceholder,

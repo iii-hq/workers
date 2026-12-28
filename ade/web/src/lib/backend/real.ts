@@ -876,7 +876,12 @@ async function realListWaitingSessions() {
 const AWAITING_ASK_STATES = new Set(['open', 'expired'])
 
 type AskListReply = {
-  entries?: { session_id?: unknown; question_id?: unknown; state?: unknown }[]
+  entries?: {
+    session_id?: unknown
+    question_id?: unknown
+    state?: unknown
+    secret?: unknown
+  }[]
   cursor?: unknown
 } | null
 
@@ -902,7 +907,12 @@ async function readAskEntries(
         typeof entry.question_id === 'string' &&
         typeof entry.state === 'string'
       ) {
-        states.set(entry.question_id, AWAITING_ASK_STATES.has(entry.state))
+        // A question can still be answered after its time, a secret can't.
+        const over = entry.state === 'expired' && entry.secret != null
+        states.set(
+          entry.question_id,
+          AWAITING_ASK_STATES.has(entry.state) && !over,
+        )
       }
     }
     cursor =

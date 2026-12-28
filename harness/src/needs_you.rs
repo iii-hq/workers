@@ -341,6 +341,14 @@ pub(crate) fn ask_draft(entry: &Entry, agent: Option<&str>) -> Option<Draft> {
     if !waiting {
         return None;
     }
+    if let Some(secret) = &entry.secret {
+        return Some(base(
+            ItemKind::Question,
+            format!("Needs a secret from you: {}", secret.label),
+            Risk::High,
+            entry.asked_at,
+        ));
+    }
     let card = &entry.card;
     if card.terminal.is_some() {
         return Some(base(

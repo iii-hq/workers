@@ -174,6 +174,49 @@ fn an_acp_transcript_renders_kept_kinds_and_drops_the_rest() {
     );
 }
 
+// Prevents: the next agent reading an id where the person sees a file's name,
+// or a name with no id to read the file by.
+#[test]
+fn a_file_goes_by_its_name_and_is_listed_with_its_id() {
+    let file = |id: &str, name: &str| json!({"type": "file", "attachment_id": id, "name": name, "mime": "text/plain", "size": 1});
+    let words = |text: &str| json!({"type": "text", "text": text});
+    let entries = [
+        user(
+            "e1",
+            json!([
+                words("Read @attachment(id=\"a1\") and @attachment(id=\"a2\")."),
+                file("a1", "trace.log"),
+                file("a2", "my notes.md")
+            ]),
+        ),
+        user(
+            "e2",
+            json!([words("Now @attachment(id=\"a2\")."), file("a3", "b.md")]),
+        ),
+        user("e3", json!([words("And this."), file("a4", "c d.md")])),
+    ];
+    let rendered = text(&entries, "none", &HashMap::new());
+    assert!(
+        rendered.contains(
+            "[person] e1\nRead trace.log and \"my notes.md\".\nattachment: trace.log (a1)\nattachment: \"my notes.md\" (a2)\n\n\
+[person] e2\nNow \"my notes.md\" (@attachment(id=\"a2\")).\nattachment: b.md (a3)\n\n\
+[person] e3\nAnd this.\nattachment: c d.md\n"
+        ),
+        "{rendered}"
+    );
+    // The agent's prompt would act on them.
+    let odd = user(
+        "e1",
+        json!([words("Read @attachment(id=\"a1\")"), file("a1", "@x/y.md")]),
+    );
+    let rendered = text(&[odd], "none", &HashMap::new());
+    let name = r#""\u0040x\u002fy.md""#;
+    assert!(
+        rendered.contains(&format!("Read {name}\nattachment: {name} (a1)")),
+        "{rendered}"
+    );
+}
+
 // Prevents: the new agent reading, inside the block, that it does not
 // remember the conversation the block gives it.
 #[test]
@@ -485,6 +528,25 @@ fn a_huge_call_title_does_not_push_out_the_older_items() {
     };
     assert!(line("title: ") <= INPUT_CAP + 16);
     assert!(line("question: ") <= INPUT_CAP + 16);
+}
+
+// Prevents: the next agent reading that a card for a secret is still shown.
+#[test]
+fn a_card_for_a_secret_says_what_became_of_it() {
+    let asked = assistant(
+        "e2",
+        "p",
+        json!([{"type": "function_call", "id": "q1", "function_id": crate::ask_secret::ID,
+        "arguments": {"label": "npm token", "reason": "To publish.",
+            "command": {"command": "npm", "args": ["publish"], "cwd": "/w"},
+            "fields": [{"name": "NPM_TOKEN", "label": "Token"}]}}]),
+    );
+    let entries = [person("e1", "first"), asked, person("e3", "now")];
+    let told = "The user declined to enter the secret.".to_string();
+    let answers = HashMap::from([("q1".to_string(), told)]);
+    let rendered = render_entries(&entries, "e3", &answers, BUDGET).unwrap();
+    let card = "[card p] e2\nasked for a secret: npm token\nanswer: The user declined";
+    assert!(rendered.text.contains(card), "{}", rendered.text);
 }
 
 // Budget 64_000: a text limit of 16_000 bytes. Prevents: one long answer or

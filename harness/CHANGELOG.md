@@ -4,6 +4,108 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
+- **An agent can ask for a secret that one command needs.**
+  `harness::ask::secret {label, reason, command, fields, url?, timeout_min?,
+  keep_working?}` opens a card; what the user types goes to the `secrets` worker
+  and the agent gets a `secret://` reference for that exact `shell::exec` call.
+  The agent isn't given the value; the command can still show it.
+  `harness::ask::answer` takes `secret: {saved: true}`, which the harness checks
+  with the `secrets` worker, and refuses any other answer to such a card.
+  The entry carries the card as `secret`, without its command and
+  the id to save under: the console asks for those with
+  `harness::ask::secret-card {session_id, question_id}` while the card is open.
+  The card closes when its chat is stopped, archived or deleted, or after
+  `timeout_min`. Needs a `secrets` worker with `secrets::once::*` and a
+  `shell::exec` with `secret_env`.
+  Before going back to an earlier harness, save or decline every open card for a
+  secret: that harness can't close a card with a field it doesn't know, and
+  deleting the chat there doesn't finish. Starting this version again puts it
+  right.
+- **A private card for a secret.** The card of `harness::ask::secret` shows who
+  asks and in what words, the one command the value is for, its folder and the
+  variable each value goes into. The page gives what is typed straight to the
+  `secrets` worker and tells the harness only that it is saved. The value is for
+  one use, within an hour. The agent isn't shown it. But it can change what the
+  command runs, and the command, or another one the agent runs meanwhile, can
+  show it the value; the card says so. A key of several lines keeps its line
+  breaks, and a known kind of key pasted into the message while the card is open
+  goes into the card. A key the person kept out of the message is filled in by
+  itself when a hidden field has its name, and the card says so. The card is T3
+  Code's; its notice is in `NOTICE`.
+- **An answer can carry files.** A row of `harness::ask::answer`'s `answers`
+  takes `attachments`, the `image` and `file` blocks of a user message; they
+  arrive as blocks of the message the answer becomes. A harness worker says
+  `takes_files: true` in `harness::ask::open` when its agent gets them; without
+  it an answer with files is refused and the card stays open.
+  Before going back to an earlier harness, answer or dismiss every open question
+  of another harness's agent that takes files (`takes_files` on its entry): that
+  harness can't close a card with a field it doesn't know. A question answered
+  with files is missing from its lists, and its entry stays when the chat is
+  deleted there. Starting this version again puts both right.
+- **A question can leave the agent working.** `harness::ask` takes
+  `keep_working: true`: the turn goes on, and the answer joins it or starts a
+  new one. The entry and the result details carry it. A chat message with a line
+  for each question of such a card closes only the open card it fits best; when
+  two fit alike, all stay open. A turn that finishes with a question still open
+  now reads `awaiting answer`, and withdrawing the last open question clears
+  that. What the model reads about an ask now says, for each mode, whether its
+  turn ends. The entry keeps when its answer was given
+  (`answered_at`), so a Stop pressed after it still holds when the delivery is
+  late, for an hour and until the harness restarts.
+  Before going back to an earlier harness, answer or dismiss every open question
+  with `keep_working`, and let a given answer arrive: that harness can't close
+  such a card, deleting the chat there doesn't finish, and neither does its start
+  while an answer is under way. Starting this version again puts it right.
+- **An option of a question can carry a preview.** `harness::ask` and
+  `harness::ask::open` take `preview` on an option: markdown of up to 4,000
+  characters that a client may show under it. The entry carries it while the
+  question is open, the result details for good.
+  Before going back to an earlier harness, answer or dismiss every open question
+  with a preview: that harness can't close its card, and deleting the chat there
+  doesn't finish. Starting this version again puts it right.
+- **A conversation can ask the person first** (chat-harnesses Part 9).
+  `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
+  call only they reach waits for a permission card in the conversation, which
+  any device answers; only that answer runs it (`harness::function::resolve` does
+  not). A card of `ask` offers "Always allow this here", for that function in that
+  conversation. A policy that asks stays with its conversation
+  whatever policy a later client sends, and its sub-agents are held to it; `rev`
+  numbers a client's editions of it, so that a message sent under an older one does
+  not bring that back. After the `pre_call` hooks, which are told of it
+  (`limited: true`), so a yes given on approval-gate's card is enough. A pipe, a
+  batch, a schedule, a queued message, a bridge or a command of iii's shell is judged
+  as the strictest of the calls it names. An observer that stays is not told of what
+  such a conversation did itself, so that it can't notify itself in a loop. An older
+  harness refuses what only the new lists reach. No agent calls or observes
+  `approval::*`, in any conversation.
+- **Another harness's conversation can be told what it is for, and held to such a
+  policy.** `capabilities.instructions`: the turn carries the send's
+  `options.system_prompt` as `instructions`. `capabilities.limits`: the turn
+  carries `limited: true`, with `person: true` when a person wrote its message, and
+  the worker asks `harness::limits::check` about each shell command, which reads an
+  `iii call` as the function it names, and leaves alone what a commit message, a
+  search or a note says of iii. A worker that takes no turn may say why
+  (`{ accepted: false, reason }`), and the person reads it. New,
+  internal: `harness::limits::check`, `::always`, `::get`, `::forget`. Such a
+  conversation doesn't switch harness. One that doesn't declare `limits` gets no
+  message under such a policy (`limits_not_held`), unless the policy says that the
+  person knows: `unheld: true`, which its turns carry too. A worker may say why it
+  holds nobody to one now (`limits_detail` of its description, in
+  `harness::harnesses::list` and in the refusal).
+- **A voice call in any conversation, not only in a side chat** (home-views H60–H64).
+  `options.voice.returnable` gives words said aloud back in every conversation when
+  something waits for a tap. `harness::side-chat::said` takes `own: true`: what a call
+  heard and said is written there, and an agent that keeps a conversation of its own
+  gets it once, beside its next message (`said` of a turn and of a steer, for a harness
+  with `capabilities.said`; at the head of the message for any other).
+  `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
+  conversation with limits iii is told that a card, not words, takes the yes. No agent
+  calls `voice::talk::*`.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
@@ -50,6 +152,28 @@
 
 ### Fixed
 
+- **A compaction keeps the last question when the harness wrote after it.** A notice to
+  the model (the session context changed, a skills update, what a hook adds, a rejected
+  result, a reply that was cut) is a user message, so a compaction took the newest one for
+  the start of the last exchange, and a forced `/compact` summarised the question it came
+  after. The harness now tells context-manager which messages nobody sent
+  (`options.notice_indices`), in a compaction of any kind. A message of the person's, a
+  steer, another agent's message, a sub-agent's report and an observer's notification still
+  begin an exchange. A last exchange too large to keep whole is cut as before. A forced
+  `/compact` of a conversation with one exchange answers that there is nothing to compact,
+  notices or not. An older context-manager ignores the list and cuts as before.
+- **`compose::validate` no longer answers about another file than the one
+  named.** Every `compose::*` call of a turn is pinned to the project's compose
+  file, so a `compose::validate` that named a file the agent had written got the
+  project's file checked and a clean answer, and the agent delivered a file that
+  starts nothing. A call that names another file is refused
+  (`compose_validate_file_not_read`) and says the file was not read.
+- **An old message closes only the card that must have sent it.** A question from
+  before entries were kept can be answered by a message that names no card. Where
+  another card could have sent it as well, the question stays open now, instead
+  of its answer being refused and lost. `harness::ask::settle` refuses to record a
+  dismissal once the question's answer is given or on its way (`already answered
+  by …`).
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
@@ -57,6 +181,20 @@
   a card of the same worker waits in the session, its last turn takes the next one.
 
 ### Changed
+
+- **The model reads a file's name where the message mentions it.** A user message's
+  `@attachment(id="a_…")` tokens reach the model as the names of their files (`compare
+  report.pdf with login.png`), with the id beside a name that two files share, and with the
+  token kept beside the name of an earlier message's file. In a message that names a file it
+  carries, the `<attachment>` note of each picture stands right before the picture and tells
+  which of the message's pictures it is. A compaction record keeps the names of the files
+  before the tail it leaves (`file_names`, up to 16 KiB, the oldest forgotten first), so that
+  the kept messages are sent as they were. Titles, previews, side chats, memory queries and the
+  context given to another harness's agent get the names as well. The transcript keeps the
+  tokens, and a message without them is sent byte for byte as before. A conversation that
+  already has such messages is read anew once, on its first turn after the update: its cached
+  prefix changes, and a model whose reasoning is bound to that prefix loses the earlier
+  reasoning.
 
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was
@@ -267,6 +405,12 @@
 
 ### Fixed
 
+- **A question card without a stored entry is answered once.** Its answer went
+  through the chat's composer. While the chat could not send, the card opened
+  again after three seconds and a second click queued a second answer; both
+  went out later. `harness::ask::answer` now takes such a question too: with
+  the new, optional `turn_id` it finds the question in the conversation, and
+  the first answer wins, in every tab.
 - **The end of a turn in another harness is announced when its queue cannot be read.** The end
   reads the session's queued messages after the turn is written as ended, and a read that failed
   there returned its error: no `harness::on-turn-completed` went out, a parent agent was not told

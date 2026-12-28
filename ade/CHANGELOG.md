@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- **A pasted API key stays out of the message.** A key pasted into the draft, alone or as
+  `NAME=value`, one per line, becomes a chip above it. "Keep out of the chat" puts only its name into
+  the message. When the agent asks for that secret with `harness::ask::secret`, the card shows the
+  command and has the key filled in; Save stays the person's. The key is only in the memory of that
+  browser tab: a chip until you decide, a kept key for up to an hour. A reload forgets both, and the
+  card then asks for it. "Paste as is" and ⌘⇧V / Ctrl+Shift+V put the key into the draft as before. For chats with iii's own agent,
+  where the harness has `harness::ask::secret` and `secrets` has `secrets::once::set`.
+- **Add a secret to a message on purpose.** `/secret` in the message box opens a dialog for a value of
+  any kind and its name. It goes the way of a pasted key: only the name is in the message, and the
+  card of `harness::ask::secret` has the value filled in.
+
 ### Changed
 
 - **The `/` menu lists everything at once, best match first.** In a chat with Claude Code, Codex or
@@ -64,6 +77,12 @@
   that has a `/side` or `/btw` of its own keeps it. `/model` takes the place of an agent's own, such
   as Claude Code's, which the console doesn't follow; an agent that chooses its model itself keeps its
   own.
+- **A chat that waits for a secret says so.** The harness's private card for a key or a password
+  (`harness::ask::secret`) counts as a question: the chat reads "waiting for your answer", the
+  notice above the composer names it and jumps to it, and the card stays open while you scroll, with
+  what you typed in it. Once its time is up it no longer counts.
+- **A chat whose agent goes on beside its question reads as working.** A card with
+  `keep_working` no longer makes it say "waiting for your answer" while the agent works.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

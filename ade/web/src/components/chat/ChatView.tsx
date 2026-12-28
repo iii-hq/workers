@@ -179,6 +179,7 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
+import { canAskForSecrets } from '@/lib/pasted-keys/card'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { createPullRequestSearch } from '@/lib/pull-request-search'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
@@ -677,6 +678,12 @@ export function ChatView({
       (conversation.draft ? harnessCatalog.default : DEFAULT_HARNESS_ID))
     : DEFAULT_HARNESS_ID
   const harness = harnessEntry(harnessCatalog, harnessId)
+  const keepsKeysOut = canAskForSecrets({
+    ownHarness: harnessId === DEFAULT_HARNESS_ID,
+    side: Boolean(side),
+    onlyReads: conversation.sessionMetadata?.held_to_reads === conversation.id,
+    functions: functionEntries,
+  })
   const harnessControls = harnessUi
     ? harness.capabilities
     : ALL_HARNESS_CAPABILITIES
@@ -4959,6 +4966,7 @@ export function ChatView({
       externalInput: !side,
       harness: harnessUi ? harnessId : undefined,
       capabilities: harnessControls,
+      keepsKeysOut,
       blocked: harnessBlocked,
       blockedPlaceholder: conversationsCtx
         ? harnessComposerPlaceholder(conversationsCtx.harnessStatus)

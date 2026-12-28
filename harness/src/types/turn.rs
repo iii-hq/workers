@@ -60,14 +60,68 @@ pub enum ExposeMode {
 
 /// The fail-closed dispatch policy (harness.md § Functions). Absent on the
 /// send => every call denied (a plain chat loop).
+///
+/// A call is judged in this order: `deny` refuses it, `ask_each` asks for it,
+/// `allow` runs it, `ask` asks for it, and a function no list reaches is
+/// refused.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FunctionPolicy {
     #[serde(default)]
     pub allow: Vec<String>,
     #[serde(default)]
     pub deny: Vec<String>,
+    /// Functions that run only after the person says yes on a card. The card
+    /// may offer to always allow that function in the conversation. A policy
+    /// that has this list, even an empty one, stays with the conversation: a
+    /// later send without it does not replace it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Vec<String>>,
+    /// Functions reached by `allow` or `ask` that ask at every call, with no
+    /// way to always allow them. It grants nothing by itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ask_each: Vec<String>,
+    /// Which edition of the policy this is, for a sender that changes it while
+    /// messages sent under an earlier one are still on their way: over a
+    /// conversation's that asks and has a number, one with a lower number, or
+    /// with none, changes nothing. It is a small counter of whoever owns the
+    /// policy, from 1 on, and never a clock: any other sender's would be behind
+    /// it for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u64>,
+    /// Whoever sends this knows that the conversation's harness may not hold it
+    /// to a policy that asks, and has the message go there all the same.
+    /// Without it, a harness that does not declare `limits` gets no message
+    /// under such a policy (`limits_not_held`). To say only where the person
+    /// was told so. iii holds every policy, whatever this says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unheld: bool,
     #[serde(default)]
     pub expose: ExposeMode,
+}
+
+impl FunctionPolicy {
+    /// Whether some call waits for the person under this policy: it is then
+    /// the conversation's own ([`TurnOptions::keep_asking_as`]).
+    pub fn asks(&self) -> bool {
+        self.ask.is_some() || !self.ask_each.is_empty()
+    }
+
+    /// Whether a message that brings this takes `kept`, the conversation's,
+    /// away from it.
+    pub fn replaces(&self, kept: &Self) -> bool {
+        // `None` is below every number.
+        !kept.asks() || self.asks() && self.rev >= kept.rev
+    }
+
+    /// The globs that wait for a yes.
+    pub fn asked(&self) -> &[String] {
+        self.ask.as_deref().unwrap_or_default()
+    }
+
+    /// Every glob a call may match, whether it runs or asks.
+    pub fn reach(&self) -> Vec<String> {
+        [self.allow.as_slice(), self.asked()].concat()
+    }
 }
 
 /// What holds a session to its folder: the folder, and what it could call.
@@ -333,6 +387,18 @@ impl TurnOptions {
     pub fn stay_held_as(&mut self, prior: &TurnOptions) {
         if let Some(hold) = prior.hold() {
             self.stay_held_by(&hold);
+        }
+    }
+
+    /// A policy that asks ([`FunctionPolicy::asks`]) stays with its
+    /// conversation: a client sends `functions: { allow: ["*"] }` with every
+    /// message, which would otherwise undo it. Only another that asks
+    /// replaces it, and not an older one ([`FunctionPolicy::replaces`]).
+    pub fn keep_asking_as(&mut self, prior: Option<&FunctionPolicy>) {
+        if let Some(prior) = prior.filter(|prior| prior.asks())
+            && !(self.functions.as_ref()).is_some_and(|sent| sent.replaces(prior))
+        {
+            self.functions = Some(prior.clone());
         }
     }
 
@@ -745,9 +811,11 @@ pub struct TurnRecord {
     /// is retried that way at most once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_json_refused: bool,
-    /// The step whose `harness::ask` was accepted (its card is shown). Read
-    /// back to end the turn on the question, also when the step is
-    /// redelivered after a crash.
+    /// The step whose `harness::ask` was accepted (its card is shown) and ends
+    /// the turn. Read back to end the turn on the question, also when the step
+    /// is redelivered after a crash. An ask with `keep_working` does not set
+    /// it; a turn that completes with a question still open sets it to its
+    /// last step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_step: Option<u64>,
     /// The step in which a `harness::ask` was last decided, accepted OR
@@ -849,13 +917,19 @@ impl TurnRecord {
 
     /// Drop what only a running turn reads, before the terminal write: done
     /// calls without a child, the per-turn failure counts, the steering
-    /// watermark and the stream id. Open calls stay (deletion refuses a
-    /// `Dispatched` one; verbose status lists pending ids) and so do calls with
+    /// watermark and the stream id. A question cut off while it was asked goes
+    /// too: nothing outside the harness ran. Other open calls stay (deletion
+    /// refuses a `Dispatched` one; verbose status lists pending ids) and so do calls with
     /// a child (status children, stop cascade). `seed_new` resets all of these
     /// for the next turn.
     pub(crate) fn slim_finished(&mut self) {
         self.calls.retain(|_, c| {
-            c.state != CallState::Done || c.child_session_id.is_some() || c.child_turn_id.is_some()
+            let asking = c.state == CallState::Dispatched
+                && c.function_id
+                    .as_deref()
+                    .is_some_and(|id| crate::ask::is_own_ask(id, c.namespace.as_deref()));
+            let done = c.state == CallState::Done;
+            !asking && !done || c.child_session_id.is_some() || c.child_turn_id.is_some()
         });
         self.failed_calls.clear();
         self.watermark_entry_id = None;
@@ -1286,6 +1360,10 @@ pub(crate) mod tests {
         r.stream_request_id = Some("req_1".into());
         let children = r.spawned_children();
         let pending = r.pending_call_ids();
+        // A question cut off while it was asked is no open call.
+        let mut asking = cp(CallState::Dispatched, None, false);
+        asking.function_id = Some(crate::functions::ASK_ID.into());
+        r.calls.insert("asking".into(), asking);
 
         r.slim_finished();
 
@@ -1392,6 +1470,7 @@ pub(crate) mod tests {
                 allow: vec!["state::get".into()],
                 deny: vec!["shell::*".into()],
                 expose: ExposeMode::AgentCall,
+                ..Default::default()
             }),
         });
         let back: TurnRecord = serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();

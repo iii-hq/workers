@@ -172,6 +172,7 @@ pub fn title(call: &CallView, cwd: &str) -> (String, String) {
                 .unwrap_or_default();
             ("Ask", headers.join(" · "))
         }
+        "harness::ask::secret" => ("Ask for a secret", str_at(args, "label").to_string()),
         "harness::observe" => ("Observe", str_at(args, "function_id").to_string()),
         "harness::unobserve" | "harness::observers::dispose" => {
             ("Unobserve", str_at(args, "id").to_string())
@@ -399,6 +400,11 @@ pub fn outcome(call: &CallView) -> (String, Kind) {
             format!("{} for you", plural(n, "question", "questions")),
             Kind::Muted,
         );
+    }
+    if call.function_id == "harness::ask::secret" {
+        // Entered on its card only: a terminal shows what is typed.
+        let open = "open this chat in the console to enter it";
+        return (open.to_string(), Kind::Muted);
     }
     let value: Option<Value> = serde_json::from_str(&result.text).ok();
     let function = call.function_id.as_str();
@@ -663,6 +669,35 @@ mod tests {
             title(&c, "/repo"),
             ("Read".to_string(), "src/app.rs".to_string())
         );
+    }
+
+    /// A secret is entered in the console: here the row says so, whatever the
+    /// model was told, and no question waits for an answer.
+    #[test]
+    fn a_request_for_a_secret_points_to_the_console() {
+        let mut c = call(
+            "harness::ask::secret",
+            json!({ "label": "npm token", "reason": "To publish.",
+                "command": { "command": "npm", "args": ["publish"], "cwd": "/w" },
+                "fields": [{ "name": "NPM_TOKEN", "label": "Token" }] }),
+        );
+        assert_eq!(
+            title(&c, "/repo"),
+            ("Ask for a secret".to_string(), "npm token".to_string())
+        );
+        c.result = Some(crate::model::CallResult {
+            entry_id: "r".to_string(),
+            is_error: false,
+            text: "The card is now shown to the user.".to_string(),
+            details: Value::Null,
+            elided: false,
+        });
+        assert_eq!(
+            outcome(&c).0,
+            "open this chat in the console to enter it".to_string()
+        );
+        let items = [crate::model::Item::Call(Box::new(c))];
+        assert_eq!(crate::model::pending_ask(&items), None);
     }
 
     #[test]

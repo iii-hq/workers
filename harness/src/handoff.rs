@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::types::attachment_names::{FileNames, Reader, listed};
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, FunctionResultMessage};
 
@@ -25,7 +26,6 @@ pub const SWITCH_ENTRY: &str = "harness_switch";
 pub const KEPT_CUSTOM_TYPES: [&str; 3] = ["notice", "error", SWITCH_ENTRY];
 
 const ESCAPED_CLOSE_TAG: &str = "<\\/earlier_conversation>";
-const ASK_FUNCTION: &str = "harness::ask";
 /// The most bytes of a call's compact JSON input, its title or a card
 /// question that are rendered.
 const INPUT_CAP: usize = 1024;
@@ -221,6 +221,7 @@ fn items(
         })
         .collect();
     let mut items = Vec::new();
+    let mut files = FileNames::default();
     for entry in entries
         .iter()
         .take_while(|entry| entry.entry_id != before_entry_id)
@@ -241,15 +242,17 @@ fn items(
                     Some(_) => "teammate message",
                 };
                 let mut lines = vec![format!("[{kind}] {id}")];
-                let body = ContentBlock::join_text(&user.content);
+                let content = listed(&user.content, &files, Reader::Agent);
+                let body = ContentBlock::join_text(&content);
                 if !body.is_empty() {
                     lines.push(cut(&body, limits.text));
                 }
-                for block in &user.content {
+                for block in content.iter() {
                     if let ContentBlock::File { name, .. } = block {
                         lines.push(format!("attachment: {name}"));
                     }
                 }
+                files.remember(&user.content);
                 push(lines.join("\n"), entry.origin.is_none());
             }
             (Some(AgentMessage::Assistant(assistant)), _) if !assistant.streaming => {
@@ -268,7 +271,7 @@ fn items(
                     else {
                         continue;
                     };
-                    let text = if function_id == ASK_FUNCTION {
+                    let text = if crate::ask::shows_card(function_id) {
                         card(provider, id, call_id, arguments, answers, limits)
                     } else {
                         let result = results.get(call_id.as_str()).copied();
@@ -322,6 +325,9 @@ fn card(
     for question in arguments["questions"].as_array().into_iter().flatten() {
         let question = question["question"].as_str().unwrap_or_default();
         lines.push(format!("question: {}", capped(question)));
+    }
+    if let Some(label) = arguments["label"].as_str() {
+        lines.push(format!("asked for a secret: {}", capped(label)));
     }
     let answer = answers
         .get(call_id)

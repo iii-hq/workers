@@ -121,8 +121,11 @@ Consumer-facing:
   through `agent_call`) and answered by the turn loop itself: the turn ends
   on the question and the answer arrives as the user's next message, one
   `Header: answer` line per question (`(skipped)` for a question the user
-  passed on; a dismissed card sends a notice instead). Refused in
+  passed on; a dismissed card sends a notice instead). With `keep_working:
+  true` the turn goes on, and the answer joins it or starts a new one. Refused in
   sub-agents, structured-output turns, and for a second ask in one step.
+- `harness::ask::secret` — ask the user for a password, a key or a token that
+  one `shell::exec` call needs, instead of asking in the chat.
 - `harness::set-description` — keep the conversation's one-line description
   (and, once, its name) up to date. Offered as a function of its own in every turn
   while the Chat setting `descriptions.agent_writes` is on; answered by the
@@ -259,6 +262,26 @@ temporary folder outside the working folder for other functions to work on (unzi
 archive, run a script over data), or the worker to install when one is
 missing. When the message also carries the file's picture, the block says so
 before the call. The persisted transcript keeps the `file` block.
+
+The model reads a file's name where a user message's text has its token:
+
+- `compare @attachment(id="a_1") with @attachment(id="a_2")` reads
+  `compare report.pdf with "login page.png"`. A name that is not one plain
+  word, or that touches other letters, is quoted as a JSON string.
+- Two files of one name read `image.png (a_1)` and `image.png (a_2)`.
+- A file of an earlier message keeps the token, whose id reads it:
+  `report.pdf (@attachment(id="a_1"))`; one with no known name is the token
+  alone. A token in code stays as written. A compaction keeps the names of the
+  files it summarises (the last 16 KiB of ids and names, `file_names` of its
+  record), so the messages after it read as they did.
+- When the text names a file the message carries, the block of each picture
+  stands right before the picture and says which it is: `The picture is number
+  1 of the 2 in this message`. That holds for a provider that sends the
+  pictures after the text.
+
+A message with no token is sent as it always was. Titles, previews, a side
+chat's view of its conversation, a memory query and the context of another
+harness's agent get the names too.
 
 ## Turn events
 
@@ -409,7 +432,8 @@ See `architecture/reactive-observers.md` for the full payload.
 
 ## Hooks (policy siblings only)
 
-The harness hosts six synchronous, in-path hook functions:
+The harness hosts synchronous, in-path hook functions (`harness::hooks::list` names each with what an
+observer may answer):
 `harness::hook::on-pre-turn`, `harness::hook::on-pre-generate`,
 `harness::hook::on-post-generate`, `harness::hook::on-pre-call`,
 `harness::hook::on-post-call`, and `harness::hook::on-post-turn`. A sibling
