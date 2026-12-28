@@ -120,6 +120,8 @@ import {
   $fillPromptWithChips,
   $insertPromptWithChips,
 } from './lexical/paste-prompt'
+import type { ProviderOptionSelection } from './model-picker/lib/types'
+import type { HarnessChoice } from './model-picker/types'
 import {
   type HistoryTarget,
   nextHistoryTarget,
@@ -174,7 +176,7 @@ function ComposerActionsSlot({
   )
   if (!children) return null
   const visible = wide ? layout === 'wide' : layout === 'narrow'
-  return visible ? <>{children}</> : null
+  return visible ? children : null
 }
 
 /** Round icon action button (send / queue / stop) at the composer's edge. */
@@ -216,7 +218,9 @@ interface ComposerProps {
   catalogLoading?: boolean
   /** Increment to open the visible model picker from an external CTA. */
   modelPickerOpenRequest?: number
-  /** Agent profile owns model + effort for this session. */
+  /** What the picker then searches for (`/model opus`). */
+  modelPickerOpenQuery?: string
+  /** The model can't be changed now: a switch or the first read is under way. */
   modelLocked?: boolean
   /**
    * A side chat's lock (chat-projects §2.3.2): the model label with a lock
@@ -241,6 +245,10 @@ interface ComposerProps {
   speed?: SpeedLevel
   /** Absent hides the Speed switch. */
   onSpeedChange?: (next: SpeedLevel) => void
+  /** See `ComposerModelsHost.modelOptions`; `modelOptions` here is the catalog. */
+  modelOptionChoices?: ProviderOptionSelection[]
+  onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
+  modelOptionsError?: string | null
   /** Show the per-session working-directory picker (real backend only). */
   showWorkingDir?: boolean
   /** The working-directory picker's worker is still being probed: hold the
@@ -391,14 +399,15 @@ interface ComposerProps {
    */
   composerActions?: ReactNode
   agentPicker?: ReactNode
-  /**
-   * The Harness chip (chat harnesses M2), first in the bar: who runs this
-   * conversation. Absent on an engine without the harness catalogue.
-   */
-  harnessPicker?: ReactNode
+  /** Every harness, for the model picker (`ComposerModelsHost`). */
+  harnessChoice?: HarnessChoice
+  /** An agent profile sets model, effort and speed: the picker says so. */
+  modelLockedReason?: string | null
+  /** See `ComposerModelsHost.switching`. */
+  modelSwitching?: boolean
   /**
    * The controls the conversation's harness takes (D10): without `model`
-   * there is no model picker, without `effort` no effort slider, without
+   * there is no model picker (unless another harness can be picked in it), without `effort` no effort slider, without
    * `attachments` no attach button. Absent = every control.
    */
   harnessControls?: HarnessCapabilities
@@ -525,6 +534,7 @@ export function Composer({
   modelOptions,
   catalogLoading,
   modelPickerOpenRequest,
+  modelPickerOpenQuery,
   modelLocked,
   lockedModel,
   permissionMode,
@@ -533,6 +543,9 @@ export function Composer({
   thinkingLevel,
   speed,
   onSpeedChange,
+  modelOptionChoices,
+  onModelOptionsChange,
+  modelOptionsError,
   showWorkingDir,
   workingDirPending = false,
   workingDirNoProject,
@@ -577,7 +590,9 @@ export function Composer({
   syncedAttachments,
   composerActions,
   agentPicker,
-  harnessPicker,
+  harnessChoice,
+  modelLockedReason,
+  modelSwitching,
   harnessControls = ALL_HARNESS_CAPABILITIES,
   harness,
   modelProviders,
@@ -815,6 +830,12 @@ export function Composer({
   // Turn options are frozen on the running turn; changing them mid-stream
   // would silently not apply, so the pickers stay locked while streaming.
   const optionsDisabled = isStreaming || blocked
+  // With harnesses to look at the picker opens during a turn too, and says
+  // why nothing in it can be changed.
+  const modelPaused =
+    isStreaming && !blocked && harnessChoice
+      ? 'Wait for the current turn to finish.'
+      : null
 
   const handleSubmit = useCallback(() => {
     if (submitDisabled) {
@@ -1242,6 +1263,9 @@ export function Composer({
     [attachments],
   )
 
+  const modelFixed = Boolean(
+    modelLocked || modelSwitching || lockedModel || modelLockedReason,
+  )
   useModelChords(
     shell,
     {
@@ -1251,9 +1275,11 @@ export function Composer({
       onThinkingLevelChange,
       speed,
       onSpeedChange,
+      modelOptions: modelOptionChoices,
+      onModelOptionsChange,
     },
     {
-      enabled: !(optionsDisabled || modelLocked || lockedModel),
+      enabled: !(optionsDisabled || modelFixed),
       effort: harnessControls.model && harnessControls.effort,
     },
   )
@@ -1322,12 +1348,18 @@ export function Composer({
     <ComposerModelPicker
       layout={layout}
       capabilities={harnessControls}
-      disabled={optionsDisabled}
+      disabled={optionsDisabled && !modelPaused}
+      pausedReason={modelPaused}
       selected={model}
       options={modelOptions}
+      harness={harness}
+      harnesses={harnessChoice}
+      lockedReason={modelLockedReason}
+      switching={modelSwitching}
       loading={catalogLoading}
       providers={modelProviders}
       openRequest={modelPickerOpenRequest}
+      openQuery={modelPickerOpenQuery}
       locked={!!modelLocked}
       fixed={lockedModel}
       onSelect={onModelChange}
@@ -1335,6 +1367,9 @@ export function Composer({
       onThinkingLevelChange={onThinkingLevelChange}
       speed={speed}
       onSpeedChange={onSpeedChange}
+      modelOptions={modelOptionChoices}
+      onModelOptionsChange={onModelOptionsChange}
+      optionsError={modelOptionsError}
     />
   )
 
@@ -1421,13 +1456,6 @@ export function Composer({
               </>
             }
           </div>
-          {/* Who answers sits at the tray's right end, opposite where the
-              message runs; the card's own row keeps only the model. */}
-          {harnessPicker ? (
-            <div className="flex shrink-0 items-center [&_button]:h-7 [&_button]:text-sm">
-              {harnessPicker}
-            </div>
-          ) : null}
         </div>
       ) : null}
       <div
@@ -1507,7 +1535,12 @@ export function Composer({
  thumb lands. */}
               <div
                 className="composer-mobile-toolbar flex min-w-0 flex-nowrap items-center gap-2 px-2 pb-2 sm:hidden"
-                onPointerDown={(event) => event.preventDefault()}
+                onPointerDown={(event) => {
+                  // Not for what a popup of these buttons sends up here: its
+                  // search could never be tapped.
+                  if (event.currentTarget.contains(event.target as Node))
+                    event.preventDefault()
+                }}
               >
                 {/* The desktop's outlined +, as big as send beside it. */}
                 <Button
@@ -1519,7 +1552,6 @@ export function Composer({
                 >
                   <Plus className="size-4 shrink-0" aria-hidden />
                 </Button>
-                {showTray ? null : harnessPicker}
                 <ComposerActionsSlot layout="narrow">
                   {agentPicker}
                 </ComposerActionsSlot>
@@ -1626,7 +1658,6 @@ export function Composer({
               ) : null}
             </div>
             <div className="flex min-w-0 items-center justify-end gap-1">
-              {showTray ? null : harnessPicker}
               {renderModelPicker('wide')}
               <ComposerActionsSlot layout="wide">
                 {composerActions}
@@ -1668,6 +1699,12 @@ export function Composer({
         onOpenChange={setMobileSettingsOpen}
         model={model}
         modelOptions={modelOptions}
+        harness={harness}
+        harnessChoice={harnessChoice}
+        modelLockedReason={modelLockedReason ?? modelPaused}
+        modelSwitching={modelSwitching}
+        modelProviders={modelProviders}
+        showReasoningEffort={harnessControls.effort}
         catalogLoading={catalogLoading}
         permissionMode={permissionMode}
         permissionModeLoading={permissionModeLoading}
@@ -1675,6 +1712,9 @@ export function Composer({
         thinkingLevel={thinkingLevel}
         speed={speed}
         onSpeedChange={onSpeedChange}
+        modelOptionChoices={modelOptionChoices}
+        onModelOptionsChange={onModelOptionsChange}
+        modelOptionsError={modelOptionsError}
         showWorkingDir={showWorkingDir}
         workingDir={workingDir}
         showMemoryBank={showMemoryBank}
@@ -1685,7 +1725,9 @@ export function Composer({
         worktreePicker={worktreePicker}
         disabled={optionsDisabled}
         modelDisabled={
-          modelLocked || lockedModel !== undefined || !harnessControls.model
+          modelLocked ||
+          lockedModel !== undefined ||
+          (!harnessControls.model && !harnessChoice)
         }
         onModelChange={onModelChange}
         onMemoryBankChange={onMemoryBankChange}

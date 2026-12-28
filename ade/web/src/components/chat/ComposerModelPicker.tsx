@@ -3,11 +3,14 @@ import type { HarnessCapabilities } from '@/lib/harnesses'
 import type { ComposerModelsHost } from './composer/host'
 import { ModelPicker } from './ModelPicker'
 
-interface ComposerModelPickerProps
-  extends Omit<ComposerModelsHost, 'harnessPicker'> {
-  /** What the conversation's harness takes: no `model`, no picker. */
+interface ComposerModelPickerProps extends ComposerModelsHost {
+  /** The conversation's harness; absent while there is no harness catalogue. */
+  harness?: string
+  /** What the conversation's harness takes. */
   capabilities: HarnessCapabilities
   disabled?: boolean
+  /** Why nothing can be changed for the moment: a turn runs. */
+  pausedReason?: string | null
   /** Which of the composer's two toolbars it sits in (CSS hides one). */
   layout: 'narrow' | 'wide'
 }
@@ -16,9 +19,11 @@ interface ComposerModelPickerProps
 export function ComposerModelPicker({
   selected,
   options,
+  harness,
   loading,
   providers,
   openRequest,
+  openQuery,
   locked,
   fixed,
   onSelect,
@@ -26,11 +31,19 @@ export function ComposerModelPicker({
   onThinkingLevelChange,
   speed,
   onSpeedChange,
+  modelOptions,
+  onModelOptionsChange,
+  optionsError,
+  harnesses,
+  lockedReason,
+  switching,
+  pausedReason,
   capabilities,
   disabled,
   layout,
 }: ComposerModelPickerProps) {
-  if (!capabilities.model) return null
+  // Without a model to pick, the harness is still a choice.
+  if (!capabilities.model && !harnesses) return null
   const narrow = layout === 'narrow'
   if (fixed) {
     const label = (
@@ -52,16 +65,25 @@ export function ComposerModelPicker({
     <ModelPicker
       value={selected}
       options={options}
+      harness={harness}
+      choice={harnesses}
+      lockedReason={lockedReason}
+      switching={switching}
+      pausedReason={pausedReason}
       openRequest={openRequest}
+      openQuery={openQuery}
       thinkingLevel={thinkingLevel}
       onChange={onSelect}
       onThinkingLevelChange={onThinkingLevelChange}
       speed={speed}
       onSpeedChange={onSpeedChange}
+      modelOptions={modelOptions}
+      onModelOptionsChange={onModelOptionsChange}
+      optionsError={optionsError}
       disabled={disabled || locked}
       loading={loading}
       showRefresh={false}
-      showReasoningEffort={capabilities.effort}
+      takesEffort={capabilities.effort}
       providers={providers}
       showProviderConfiguration={providers === undefined}
       triggerAppearance="subtle"

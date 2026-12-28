@@ -4,11 +4,18 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ModelOption } from '@/types/chat'
 import { Composer } from './Composer'
+import { CYCLE_EFFORT_BINDING } from './speed'
 
 const OPUS = 'claude-code::claude-code/claude-opus-5-5'
 const SONNET = 'claude-code::claude-code/claude-sonnet-5-5'
 const OPTIONS: ModelOption[] = [
-  { id: OPUS, label: 'claude opus 5.5', speeds: [{ speed: 'fast' }] },
+  {
+    id: OPUS,
+    label: 'claude opus 5.5',
+    speeds: [{ speed: 'fast' }],
+    supportsThinking: true,
+    reasoningEfforts: [{ effort: 'low' }, { effort: 'high' }],
+  },
   { id: SONNET, label: 'claude sonnet 5.5' },
 ]
 
@@ -37,7 +44,13 @@ afterEach(async () => {
 })
 
 /** A workspace pane holding a transcript area and a composer. */
-async function pane(id: string, model: string, onSpeedChange = vi.fn()) {
+async function pane(
+  id: string,
+  model: string,
+  onSpeedChange = vi.fn(),
+  modelLockedReason?: string,
+) {
+  const onThinkingLevelChange = vi.fn()
   const section = document.createElement('section')
   section.dataset.workspacePaneId = id
   section.tabIndex = -1
@@ -58,19 +71,20 @@ async function pane(id: string, model: string, onSpeedChange = vi.fn()) {
         speed="standard"
         onSpeedChange={onSpeedChange}
         onModelChange={vi.fn()}
-        onThinkingLevelChange={vi.fn()}
+        onThinkingLevelChange={onThinkingLevelChange}
+        modelLockedReason={modelLockedReason}
         onPermissionModeChange={vi.fn()}
         onSubmit={vi.fn()}
       />,
     ),
   )
-  return { section, transcript, onSpeedChange }
+  return { section, transcript, onSpeedChange, onThinkingLevelChange }
 }
 
-function chord(target: Element) {
+function chord(target: Element, key = 'E', code = 'KeyE') {
   const event = new KeyboardEvent('keydown', {
-    key: 'E',
-    code: 'KeyE',
+    key,
+    code,
     metaKey: true,
     shiftKey: true,
     bubbles: true,
@@ -101,6 +115,18 @@ describe('⌘⇧E toggles Fast', () => {
     const event = chord(transcript)
     expect(onSpeedChange).not.toHaveBeenCalled()
     expect(event.defaultPrevented).toBe(false)
+  })
+
+  it('leaves speed and effort to the agent profile that sets the model', async () => {
+    expect(CYCLE_EFFORT_BINDING).toBe('Mod+Shift+/')
+    const free = await pane('free', OPUS)
+    chord(free.transcript, '?', 'Slash')
+    expect(free.onThinkingLevelChange).toHaveBeenCalledOnce()
+    const locked = await pane('locked', OPUS, vi.fn(), 'A profile sets it.')
+    chord(locked.transcript, '?', 'Slash')
+    chord(locked.transcript)
+    expect(locked.onThinkingLevelChange).not.toHaveBeenCalled()
+    expect(locked.onSpeedChange).not.toHaveBeenCalled()
   })
 
   it('ignores the chord outside any pane', async () => {

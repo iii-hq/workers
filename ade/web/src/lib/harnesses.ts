@@ -7,7 +7,8 @@
  * with iii as the only harness on a real engine.
  *
  * An engine without the catalogue (`harness::harnesses::list` absent) has iii
- * alone: no chip, no marks, no Settings section, and the composer keeps every
+ * alone: no choice in the model picker, no marks, no Settings section, and the
+ * composer keeps every
  * control (`useChatCapabilities().harnesses`).
  *
  * One store for the whole tab. The catalogue is read when the engine has it,

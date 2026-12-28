@@ -41,26 +41,20 @@ const COPY: Record<Exclude<DiscoveryOutcome, 'success'>, [string, string]> = {
   ],
 }
 
-/** One body shared by the desktop popover and the existing phone sheet. */
+/** What the last look for xAI's models found, in the provider's settings. */
 export function XaiDiscoveryStatus({
   status,
   onRetry,
   unavailable,
-  flat = false,
 }: {
   status: DiscoveryStatus
   onRetry?: () => Promise<void>
   unavailable?: boolean
-  /** In a flat search list: no provider section holds xAI's rows, so a
-   *  successful re-check focuses the first xAI model in the whole list. */
-  flat?: boolean
 }) {
   const [pending, setPending] = useState(false)
   const [retryFailed, setRetryFailed] = useState(false)
   const { announcement, announce } = useLiveAnnouncer()
-  const container = useRef<HTMLDivElement>(null)
   const previousOutcome = useRef(status.outcome)
-  const retryOrigin = useRef(false)
   useEffect(() => {
     if (
       previousOutcome.current !== status.outcome &&
@@ -71,25 +65,12 @@ export function XaiDiscoveryStatus({
           ? 'xAI models updated.'
           : 'xAI lookup complete: no chat models available.',
       )
-      if (retryOrigin.current && status.outcome === 'success') {
-        const scope = flat
-          ? container.current?.closest('[role="menu"], [role="dialog"]')
-          : container.current?.closest('section')
-        scope
-          ?.querySelector<HTMLButtonElement>(
-            flat
-              ? '[data-model-option^="xai::"]:not(:disabled)'
-              : '[data-model-option]:not(:disabled)',
-          )
-          ?.focus()
-      }
     }
     previousOutcome.current = status.outcome
-  }, [status.outcome, announce, flat])
+  }, [status.outcome, announce])
 
   async function retry() {
     if (pending || !onRetry) return
-    retryOrigin.current = true
     setPending(true)
     setRetryFailed(false)
     announce('Checking xAI models.')
@@ -107,7 +88,7 @@ export function XaiDiscoveryStatus({
 
   const copy = status.outcome === 'success' ? null : COPY[status.outcome]
   return (
-    <div ref={container}>
+    <div>
       <LiveRegion announcement={announcement} />
       {copy ? (
         <StatusPanel

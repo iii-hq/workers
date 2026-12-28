@@ -45,6 +45,24 @@ describe('harness::send names the conversation’s harness (chat harnesses M2)',
     })
     expect(sent()).not.toHaveProperty('harness')
   })
+
+  it('names the model’s options once the chat chose one, an empty list too', async () => {
+    const options = async (
+      modelOptions?: Array<{ id: string; value: string | boolean }>,
+    ) => {
+      call.mockClear()
+      await realBackend.queueMessage?.('hi', 'anthropic::claude-x' as never, {
+        sessionId: 's-1',
+        messageId: 'm-1',
+        modelOptions,
+      })
+      return sent().options as Record<string, unknown>
+    }
+    const chosen = [{ id: 'ultracode', value: true }]
+    expect((await options(chosen)).model_options).toEqual(chosen)
+    expect((await options([])).model_options).toEqual([])
+    expect(await options()).not.toHaveProperty('model_options')
+  })
 })
 
 describe('harness::switch', () => {

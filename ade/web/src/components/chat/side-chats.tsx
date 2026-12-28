@@ -33,8 +33,8 @@ import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 import type { ModelOption } from '@/types/chat'
 import { CATALOG_MODEL_KEY_SEP } from '@/types/chat'
+import { choiceLabel } from './model-picker/lib/iii-models'
 import { formatModelLabel, modelFamily } from './model-picker-presentation'
-import { effortStopLabel } from './ReasoningEffortSlider'
 
 /**
  * The engine side chat's pieces (chat-projects §2.3.2): the pane header, the
@@ -91,10 +91,10 @@ export function lockPresentation(
       ? `Claude ${shortName}`
       : shortName
   // Always named (D97). A lock without `thinking_level` ran at the model's
-  // default effort, which the composer's model menu and effort slider call
-  // "Default" (`effortStopLabel`); the same word is used here.
+  // default effort, which the composer's model picker calls "Default"
+  // (`choiceLabel`); the same word is used here.
   const level = lock ? lock.thinkingLevel : fallback.thinkingLevel
-  const effort = effortStopLabel(level ? level : 'default')
+  const effort = choiceLabel(level ? level : 'default')
   const label = `${name} · ${effort}`
   const short = `${shortName} · ${effort}`
   const meta = lock?.account ? `${label} · ${lock.account}` : label
