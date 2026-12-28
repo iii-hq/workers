@@ -1133,6 +1133,7 @@ async fn a_task_that_meets_the_limit_is_refused() {
             inherits_prompt: false,
             budget_ledger: None,
             voice: None,
+            spoken: false,
             hold_on_restart: false,
         },
     )
