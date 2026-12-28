@@ -289,7 +289,7 @@ async fn while_the_snapshot_cant_be_read_nothing_is_undone() {
 /// there is still named in the snapshot.
 #[tokio::test]
 async fn a_file_whose_old_text_is_gone_stays() {
-    let turn = Turn::starts(0, |root| repository(root)).await;
+    let turn = Turn::starts(0, repository).await;
     let blob = std::process::Command::new("git")
         .args(["rev-parse", "HEAD:notes.md"])
         .current_dir(&turn.root)
