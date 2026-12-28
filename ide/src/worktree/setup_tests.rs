@@ -400,3 +400,46 @@ async fn cancelling_a_call_that_waits_for_another_leaves_that_ones_worktree() {
     assert_eq!(sh(&repo, &["worktree", "list"]).lines().count(), 2);
     assert!(all.cancel("first").await.cancelled);
 }
+
+/// What a person does in a worktree they were given stays, whatever happens to
+/// the call that made it.
+#[cfg(unix)]
+#[tokio::test]
+async fn work_in_a_worktree_a_second_call_was_given_outlives_a_cancel_of_the_first() {
+    let (_dir, repo) = cloned();
+    endless_checkout(&repo);
+    let all = Setups::new(None);
+    let start = |id: &'static str| {
+        let (all, repo) = (all.clone(), repo.clone());
+        tokio::spawn(async move { make(&all, &repo, id, "a").await })
+    };
+    let first = start("first");
+    let folder = repo.with_file_name("repo.a");
+    for _ in 0..500 {
+        if folder.join("base.txt").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut second = start("second");
+    // Given at once, or only when the first one has ended.
+    let early = tokio::time::timeout(Duration::from_secs(2), &mut second).await;
+    let work = folder.join("work.txt");
+    if early.is_ok() {
+        std::fs::write(&work, "an hour of work").unwrap();
+    }
+    std::fs::remove_file(repo.join(".git/hooks/post-checkout")).unwrap();
+    assert!(all.cancel("first").await.cancelled);
+    assert!(first.await.unwrap().is_err());
+    let given = match early {
+        Ok(given) => given,
+        Err(_) => {
+            let given = second.await;
+            std::fs::write(&work, "an hour of work").unwrap();
+            given
+        }
+    };
+    let given = given.unwrap().unwrap();
+    assert_eq!(Path::new(&given.path), folder);
+    assert!(work.exists(), "the cancel deleted the second call's work");
+}
