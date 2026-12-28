@@ -105,8 +105,6 @@ agents, pair with the `skills` worker.
   host-only override fields — `stdin` (string piped to the program's stdin, then
   EOF), plus `cwd`/`env` — are rejected with `S210` when supplied on a sandbox
   target, because the sandbox exec protocol does not forward them.
-  For a command that needs a credential, ask the user with
-  `harness::ask::secret` and pass the reference it gives in `secret_env`.
 - `shell::exec_bg`: spawn a command as a background job and return
   a `job_id` immediately. Host-targeted jobs run until they exit, `shell::kill`
   terminates them, or `harness::stop` stops the session that started them — unbounded by default, capped only when the operator sets a

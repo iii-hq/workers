@@ -14,6 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::exec::ExecOutcome;
+use crate::exec::missing_secret::MissingSecrets;
 use crate::fs::FsScope;
 use crate::jobs::{JobRecord, JobStatus};
 use crate::target::Target;
@@ -256,10 +257,14 @@ pub struct ExecResponse {
     /// process that must stay up belongs in shell::exec_bg.
     /// Host target only: a sandbox target does not report it (always false).
     pub output_open: bool,
+    /// Credentials the output of a failed command says aren't set, and the
+    /// command it was. Only for an agent's call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_secrets: Option<MissingSecrets>,
 }
 
 // `ExecOutcome` (backend-side) and `ExecResponse` (wire-side) hold the
-// same 8 fields; the conversion is a structural copy. Going through
+// same 8 fields, and `missing_secrets` is the handler's; the conversion is a structural copy. Going through
 // `From` instead of an inline manual copy in handlers means a future
 // field added to one but not the other surfaces as a compile error
 // rather than a silent drop.
@@ -274,6 +279,7 @@ impl From<ExecOutcome> for ExecResponse {
             stdout_truncated: o.stdout_truncated,
             stderr_truncated: o.stderr_truncated,
             output_open: o.output_open,
+            missing_secrets: None,
         }
     }
 }

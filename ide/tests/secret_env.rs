@@ -205,10 +205,10 @@ async fn the_program_gets_the_value_and_the_caller_its_name() {
     assert_eq!(out.exit_code, Some(0));
 }
 
-// Prevents: an agent that stops at "the token is not set", or asks for it in the
-// chat, because nothing told it of the card.
+// Prevents: a failed command that doesn't say which credential it lacked, or
+// names a call that wasn't the one that ran.
 #[tokio::test]
-async fn an_agent_whose_command_lacks_a_secret_gets_the_call_that_asks_for_it() {
+async fn an_agents_failed_command_names_the_secret_it_lacks() {
     let secrets = Secrets::new(&[(ONCE, Ok(VALUE))]);
     let says = "echo 'SHOP_TOKEN is not set'; printf oops >&2; exit 2";
     let agents = |changes: Value| {
@@ -223,9 +223,12 @@ async fn an_agent_whose_command_lacks_a_secret_gets_the_call_that_asks_for_it() 
     };
     let out = run(&secrets, agents(json!({}))).await.unwrap();
     assert_eq!(out.stdout, "SHOP_TOKEN is not set\n");
-    let note = out.stderr.strip_prefix("oops\n").unwrap();
-    let asked = json!({ "command": "sh", "args": ["-c", says], "cwd": "/" });
-    assert!(note.contains(&asked.to_string()), "{note}");
+    assert_eq!(out.stderr, "oops");
+    let missing = serde_json::to_value(out.missing_secrets).unwrap();
+    assert_eq!(
+        missing,
+        json!({ "names": ["SHOP_TOKEN"], "command": "sh", "args": ["-c", says], "cwd": "/" })
+    );
     // Without a folder of its own it ran in the chat's, which the card names.
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -233,10 +236,8 @@ async fn an_agent_whose_command_lacks_a_secret_gets_the_call_that_asks_for_it() 
     let out = run(&secrets, agents(json!({ "cwd": null, "fs_scope": scope })))
         .await
         .unwrap();
-    let there = json!({ "cwd": root }).to_string();
-    let there = there.trim_matches(['{', '}']);
-    assert!(out.stderr.contains(there), "{}", out.stderr);
-    // Not an agent, or a call the card can't be for: only what the program said.
+    assert_eq!(out.missing_secrets.unwrap().cwd, root.to_str().unwrap());
+    // Not an agent, or a call the card can't be for.
     for changes in [
         json!({ "fs_scope": null }),
         json!({ "env": { "SHOP": "pears" } }),
@@ -246,7 +247,9 @@ async fn an_agent_whose_command_lacks_a_secret_gets_the_call_that_asks_for_it() 
     ] {
         let secrets = Secrets::new(&[(ONCE, Ok(VALUE))]);
         let out = run(&secrets, agents(changes.clone())).await.unwrap();
-        assert_eq!(out.stderr, "oops", "{changes}");
+        assert_eq!(out.missing_secrets, None, "{changes}");
+        let sent = serde_json::to_value(out).unwrap();
+        assert!(sent.get("missing_secrets").is_none(), "{sent}");
     }
 }
 

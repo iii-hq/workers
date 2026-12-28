@@ -107,6 +107,7 @@ pub async fn handle_with(
     };
     let mut out = ran.map_err(iii_sdk::errors::Error::from)?;
 
+    let mut missing_secrets = None;
     if out.timed_out {
         append_note(&mut out.stderr, &timeout_note(requested, timeout));
     } else if may_ask
@@ -115,14 +116,16 @@ pub async fn handle_with(
             .map(PathBuf::from)
             .filter(|cwd| cwd.is_absolute())
             .or_else(|| overrides.cwd.clone())
-        && let Some(note) = missing_secret::note(&argv, &cwd, &out, |name| {
-            has_variable(&argv, &ran_with, &overrides, name)
-        })
     {
-        append_note(&mut out.stderr, &note);
+        missing_secrets = missing_secret::find(&argv, &cwd, &out, |name| {
+            has_variable(&argv, &ran_with, &overrides, name)
+        });
     }
 
-    Ok(ExecResponse::from(out))
+    Ok(ExecResponse {
+        missing_secrets,
+        ..ExecResponse::from(out)
+    })
 }
 
 /// Adds a note; never discards what the command printed.
