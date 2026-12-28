@@ -613,6 +613,10 @@ struct Index {
     /// Approvals resolved, by when: a created event that arrives after its
     /// resolved one (delivery is unordered) sets nothing.
     resolved: HashMap<String, Resolved>,
+    /// Approvals that a whole list of the gate's no longer had, by when they were held:
+    /// their created event can still be on its way. It says nothing against a later list,
+    /// since a gate that is away for a moment lists nothing either.
+    unlisted: HashMap<String, Resolved>,
     /// The trees of items, by item id, from lookups that answered.
     trees: HashMap<String, Tree>,
     /// The revision's high-water mark to keep in state, and the one kept.
@@ -646,6 +650,7 @@ impl NeedsYou {
                 generation: 0,
                 touched: HashMap::new(),
                 resolved: HashMap::new(),
+                unlisted: HashMap::new(),
                 trees: HashMap::new(),
                 reserved: 0,
                 written: 0,
@@ -791,7 +796,7 @@ impl NeedsYou {
         if current.is_some_and(|current| current.since_ms > item.since_ms) {
             return Vec::new();
         }
-        if index.resolved_after(&item) {
+        if index.resolved_after(&item) || is_over(&index.unlisted, &item) {
             index.trees.remove(&item.id);
             return Vec::new();
         }
@@ -864,7 +869,17 @@ impl NeedsYou {
             {
                 continue;
             }
-            events.extend(apply_locked(&mut index, &id, pending.get(&id).cloned()));
+            let listed = pending.get(&id).cloned();
+            if listed.is_none()
+                && let Some(gone) = index.items.get(&id)
+            {
+                let gone = Resolved {
+                    resolved_at: gone.since_ms,
+                    heard_at: now_ms,
+                };
+                index.unlisted.insert(id.clone(), gone);
+            }
+            events.extend(apply_locked(&mut index, &id, listed));
         }
         index.touched.retain(|_, at| *at > started);
         let Index { trees, items, .. } = &mut *index;
@@ -876,15 +891,15 @@ impl NeedsYou {
 impl Index {
     /// Whether the call of `item` was resolved since it was held.
     fn resolved_after(&self, item: &Item) -> bool {
-        let resolved = self.resolved.get(&item.id);
-        resolved.is_some_and(|resolved| item.since_ms <= resolved.resolved_at)
+        is_over(&self.resolved, item)
     }
 
     /// Drop the resolved approvals older than [`RESOLVED_MEMORY_MS`]: a
     /// created event or a gate listing after that is the truth again.
     fn forget_resolved(&mut self, now_ms: i64) {
-        self.resolved
-            .retain(|_, resolved| now_ms.saturating_sub(resolved.heard_at) < RESOLVED_MEMORY_MS);
+        for over in [&mut self.resolved, &mut self.unlisted] {
+            over.retain(|_, one| now_ms.saturating_sub(one.heard_at) < RESOLVED_MEMORY_MS);
+        }
     }
 
     /// The revision moved on: keep the high-water mark well ahead of it.
@@ -893,6 +908,11 @@ impl Index {
             self.reserved = self.revision.saturating_add(REVISION_RESERVE);
         }
     }
+}
+
+fn is_over(over: &HashMap<String, Resolved>, item: &Item) -> bool {
+    over.get(&item.id)
+        .is_some_and(|one| item.since_ms <= one.resolved_at)
 }
 
 /// Set `id` to `item` (`None` clears it): one change, one revision. The

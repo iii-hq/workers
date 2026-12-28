@@ -514,6 +514,37 @@ fn a_resolved_call_is_remembered_for_a_while_only() {
     );
 }
 
+// Prevents: a card back in the list because the created event of a call came after a list
+// that no longer had it; and one hidden that the gate, away for a moment, lists again.
+#[test]
+fn a_call_the_gate_no_longer_lists_comes_back_only_with_a_list() {
+    let index = NeedsYou::starting_at(0);
+    let id = approval_item_id("s", "call_0");
+    let second = || Item {
+        since_ms: 30,
+        ..held("call_0")
+    };
+    let list = |items: Vec<Item>| {
+        let items = items.into_iter().map(|item| (item.id.clone(), item));
+        index.reconcile_approvals(index.generation(), items.collect(), true, 100)
+    };
+    index.approval_resolved(&id, 20, 100);
+    assert_eq!(list(vec![second()]).len(), 1);
+    assert_eq!(list(vec![]).len(), 1);
+
+    assert_eq!(index.approval_created(second(), 100), []);
+    assert!(ids(&index).is_empty());
+
+    assert_eq!(list(vec![second()]).len(), 1);
+    assert_eq!(ids(&index), std::slice::from_ref(&id));
+    list(vec![]);
+    let third = Item {
+        since_ms: 31,
+        ..held("call_0")
+    };
+    assert_eq!(index.approval_created(third, 100).len(), 1);
+}
+
 // Prevents: a gate list cut at its page cap clearing every held call
 // beyond the pages read.
 #[test]
