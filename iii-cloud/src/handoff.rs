@@ -1796,7 +1796,9 @@ fn take_back(ctx: &Ctx, id: &str, why: &str) -> Option<String> {
 
 /// The console's own floor (ade `FALLBACK_FUNCTION_POLICY`), and `fp::*` for a read-only turn: its
 /// steps run with the worker's authority, past the turn's deny list.
-const DENY: [&str; 4] = [
+const DENY: [&str; 5] = [
+    // Who the person is, as a token (`identity.rs`): the identity worker's alone.
+    "identity-iii-cloud::*",
     "approval::*",
     "configuration::register",
     "configuration::ensure",
