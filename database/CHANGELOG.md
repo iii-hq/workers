@@ -4,11 +4,10 @@
 
 ### Changed
 
-- The Database page comes back the way you left it: the table, the panel, the
-  filters and the sort. After a reload, when you go from the SQL panel back to
-  the data, and, for a panel that belongs to a chat, when you come back to that
-  chat. The browser keeps this for each panel. A SQL statement that you did not
-  run is not kept.
+- The Database page comes back the way you left it after a reload, or when you
+  come back to its workspace tab: the table, the panel, the filters and the
+  sort. The browser keeps this for each panel, not the rows. A SQL statement
+  that you did not run is not kept.
 
 ## 0.6.13
 

@@ -29,7 +29,6 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { copyText } from '@iii-dev/console-ui/format'
-import { usePaneState } from '@iii-dev/console-ui/hooks'
 import {
   ArrowDown,
   ArrowUp,
@@ -53,7 +52,7 @@ import { CellInspector } from './CellInspector'
 import { ColumnStatsPanel } from './ColumnStatsPanel'
 import { browseTableRef, type DbDriver, distinctValuesRef, type TableSort, tableColumns } from './db-data'
 import { FilterBar, type SuggestFn } from './FilterBar'
-import { parseTableLook } from './kept-view'
+import type { TableLook } from './kept-view'
 import { NewRowDialog } from './NewRowDialog'
 import { Pagination } from './pagination'
 import { RowDetail } from './RowDetail'
@@ -92,8 +91,10 @@ interface TableDataPanelProps {
   canRawFilter?: boolean
   /** `database::distinctValues` is registered. */
   canSuggest?: boolean
-  /** The pane the filters and the sort are kept for. */
-  paneKey: string
+  /** How the table was left, when the page comes back to it. */
+  left?: TableLook
+  /** Its filters and sort, after every change. */
+  onLook?: (look: TableLook) => void
 }
 
 type InspectorTab = 'row' | 'cell' | 'stats'
@@ -118,11 +119,9 @@ export function TableDataPanel({
   canInsert,
   canRawFilter,
   canSuggest,
-  paneKey,
+  left,
+  onLook,
 }: TableDataPanelProps) {
-  const [kept, keep] = usePaneState<unknown>(`database:${paneKey}:table`, null)
-  // Filters the page was asked to open with come before the ones it was left with.
-  const [left] = useState(() => (initialFilters ? undefined : parseTableLook(kept, db, table)))
   const [page, setPage] = useState(0)
   const [newRowOpen, setNewRowOpen] = useState(false)
   const [insertedNote, setInsertedNote] = useState<string | null>(null)
@@ -137,7 +136,7 @@ export function TableDataPanel({
   const [filters, setFilters] = useState<FilterSpec[]>(initialFilters ?? left?.filters ?? [])
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('row')
 
-  useEffect(() => keep({ db, table, filters, sort }), [keep, db, table, filters, sort])
+  useEffect(() => onLook?.({ db, table, filters, sort }), [onLook, db, table, filters, sort])
 
   // Only complete, enabled chips are sent. Serialising them into the fetcher's
   // dependency key means a half-typed value does not trigger a read, and the
