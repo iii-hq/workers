@@ -36,9 +36,18 @@ pub fn requested() -> bool {
 
 /// The guard's whole life.
 pub fn run() {
-    for pid in left_running(std::io::stdin().lock()) {
+    let left = left_running(std::io::stdin().lock());
+    for pid in &left {
         // It was the job's process a moment ago, and leads its group.
-        crate::exec::host::kill_process_group(Some(pid));
+        crate::exec::host::kill_process_group(Some(*pid));
+    }
+    // Only now: nobody may read this any more, and then it can block or fail.
+    let mut log = std::io::stderr();
+    for pid in &left {
+        let _ = writeln!(
+            log,
+            "ide job-guard: the worker is gone, so its background job with process {pid} was ended"
+        );
     }
 }
 
@@ -57,7 +66,8 @@ pub fn start() {
             .current_dir("/")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            // The worker's own: what the guard ended is said where its log goes.
+            .stderr(Stdio::inherit())
             // Ctrl+C and Compose signal the worker's group, and this one stays.
             .process_group(0)
             .spawn()

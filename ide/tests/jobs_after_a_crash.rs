@@ -96,7 +96,7 @@ impl Worker {
             .env("HOME", dir.path())
             .env_remove("III_COMPOSE_DIR")
             .stdout(std::fs::File::create(dir.path().join("log")).unwrap())
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(dir.path().join("errors")).unwrap())
             // As Compose starts it.
             .process_group(0)
             .spawn()
@@ -286,4 +286,11 @@ async fn a_killed_workers_jobs_end_and_nothing_else_does() {
         others.runs() && others_member.runs(),
         "another worker's job"
     );
+    let said = until("the job it ended is named", || {
+        let said = std::fs::read_to_string(killed.file("errors")).ok()?;
+        said.ends_with('\n').then_some(said)
+    })
+    .await;
+    assert_eq!(said.matches("ide job-guard:").count(), 1, "{said}");
+    assert!(said.contains(&format!("process {} ", leader.pid)), "{said}");
 }
