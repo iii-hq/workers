@@ -283,7 +283,7 @@ export function QueuedStrip({
                       >
                         <ArrowUp aria-hidden className="size-4" />
                         Send now
-                        {first ? (
+                        {first && !row.unconfirmed ? (
                           <KbdGroup
                             aria-hidden
                             className="pointer-coarse:hidden"

@@ -5290,11 +5290,13 @@ export function ChatView({
       }
       event.preventDefault()
       event.stopPropagation()
-      const { id, held } = visibleQueued[0]
+      const { id, held, unconfirmed } = visibleQueued[0]
       const delivering = drainingQueue && !held
       if (
         !event.repeat &&
         !delivering &&
+        // The agent may have it: sent twice only by its own button.
+        !unconfirmed &&
         id !== browsedQueuedId &&
         canSendQueuedNow(id)
       ) {

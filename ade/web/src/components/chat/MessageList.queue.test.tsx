@@ -29,6 +29,7 @@ const show = (messages: Message[], isThinking = false) =>
       <MessageList
         messages={messages}
         isThinking={isThinking}
+        turnVisualPhase={isThinking ? 'waiting' : 'idle'}
         queue={<p id="queue">waits</p>}
         queuedCount={1}
       />,
@@ -48,7 +49,7 @@ it('stays when no transcript could be read', async () => {
   expect(queue()?.textContent).toBe('waits')
 })
 
-it('stands at the edge while the chat follows its end, else in its place', async () => {
+it('stands at the edge while a reply comes in, else in its place', async () => {
   // More than fits, or there is nowhere to scroll.
   vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(2000)
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400)
@@ -56,6 +57,9 @@ it('stands at the edge while the chat follows its end, else in its place', async
   const stuck = () =>
     host.querySelector('[data-queue]')?.classList.contains('sticky')
   expect(stuck()).toBe(true)
+  await show([{ id: 'm1', role: 'user', content: 'Go', createdAt: 1 }])
+  expect(stuck()).toBe(false)
+  await show([{ id: 'm1', role: 'user', content: 'Go', createdAt: 1 }], true)
   // The reader scrolls up.
   await act(async () => {
     host

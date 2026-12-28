@@ -1959,14 +1959,17 @@ export function MessageList({
             </div>
           ) : null}
           {queue ? (
-            // Following the end, the chat glides after what a reply adds, and
+            // While a reply comes in, the chat glides after what a reply adds, and
             // the queue's buttons would move away from the pointer. Stuck to
             // the edge they stand where they end up, and the text comes out
-            // from behind them. Scrolled up, it is in its place in the chat.
+            // from behind them. Otherwise, and scrolled up, it is in its place in
+            // the chat: what somebody looks for there is not covered.
             <div
               data-queue=""
               className={cn(
-                tailState !== 'paused' && 'sticky bottom-0 z-1 bg-panel',
+                turnVisualPhase !== 'idle' &&
+                  tailState !== 'paused' &&
+                  'sticky bottom-0 z-1 bg-panel',
               )}
             >
               {queue}

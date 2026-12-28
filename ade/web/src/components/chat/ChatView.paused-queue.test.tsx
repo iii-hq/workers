@@ -58,6 +58,7 @@ type Row = {
   id: string
   text: string
   held?: true
+  unconfirmed?: boolean
   plain?: boolean
   canHold?: boolean
   channel?: string
@@ -1010,6 +1011,17 @@ describe("the queue's keys", () => {
     await press('Enter', sendFirst)
     expect(sendQueued).toHaveBeenCalledExactlyOnceWith('s-1', queue[0].id)
     expect(queueMessage).not.toHaveBeenCalled()
+  })
+
+  it('does not send one again that the agent may have', async () => {
+    queue = [
+      plums({ held: true, unconfirmed: true, plain: true }),
+      { id: `e_idem_pears-${count}`, text: 'Pears', held: true, plain: true },
+    ]
+    await show('idle')
+    expect(await press('Enter', sendFirst)).toBe(true)
+    expect(sendQueued).not.toHaveBeenCalled()
+    expect(strip()?.querySelector('kbd')).toBeNull()
   })
 
   it('opens the latest one beside a draft', async () => {
