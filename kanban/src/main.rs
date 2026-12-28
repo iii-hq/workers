@@ -98,7 +98,7 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("registering kanban configuration schema")?;
-    let reload = configuration::observe_reload(&iii, config.clone());
+    let reload = configuration::observe_reload(&ctx);
     // Closes the boot gap: fetch the authoritative value through the same
     // serialized path every later update takes.
     reload.run().await;
