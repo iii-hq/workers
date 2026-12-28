@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::elicitation::{MAX_DESCRIPTION_CHARS, MAX_WHY_CHARS};
+use crate::rpc::Inbound;
 use crate::wire;
 
 pub const ASK_OPEN_FN: &str = "harness::ask::open";
@@ -28,6 +29,9 @@ const MAX_QUESTION_CHARS: usize = 20_000;
 /// Of what a line in the transcript names, its start and its end each.
 const BRIEF_CHARS: usize = 300;
 
+/// The agent's session and the id of the tool call it asked about.
+pub(crate) type Asker = [Value; 2];
+
 /// The card for one request, and the ACP option each label stands for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
@@ -37,6 +41,8 @@ pub struct Card {
     pub labels: Vec<(String, String)>,
     /// The option ids that allow, for once or for good.
     yes: Vec<String>,
+    /// What the request is about.
+    of: Asker,
     /// The label that is the harness's own "always" (`limits.rs`), and what
     /// the harness keeps when the person picks it.
     here: Option<(String, Value)>,
@@ -69,10 +75,11 @@ impl Card {
         self.here = Some((label.to_string(), keep));
     }
 
-    /// Whether `outcome`, the answer to the agent, turns the request down.
-    pub(crate) fn declined(&self, outcome: &Value) -> bool {
+    /// What `outcome`, the answer to the agent, says no to, if it is a no.
+    pub(crate) fn declined(&self, outcome: &Value) -> Option<Asker> {
         let id = outcome.pointer("/outcome/optionId");
-        !self.yes.iter().any(|yes| id == Some(&json!(yes)))
+        let yes = self.yes.iter().any(|yes| id == Some(&json!(yes)));
+        (!yes).then(|| self.of.clone())
     }
 
     /// What the harness keeps, when `answer` picks its own "always".
@@ -193,8 +200,31 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
         request,
         labels,
         yes,
+        of: asker(params),
         here: None,
     })
+}
+
+/// Whose request `params` is, and about which call.
+fn asker(params: &Value) -> Asker {
+    ["/sessionId", "/toolCall/toolCallId"].map(|at| params.pointer(at).cloned().unwrap_or_default())
+}
+
+/// Whether `message` begins something new after the no to `no`: a tool call or
+/// a request of the same session or of the conversation's own, `own`. A
+/// sub-agent that works on beside it, and the declined call itself, don't.
+pub(crate) fn goes_on(message: &Inbound, own: &str, no: &Asker) -> bool {
+    let now = match message {
+        Inbound::Request { params, .. } => asker(params),
+        Inbound::Notification { params, .. }
+            if params.pointer("/update/sessionUpdate") == Some(&json!("tool_call")) =>
+        {
+            ["/sessionId", "/update/toolCallId"]
+                .map(|at| params.pointer(at).cloned().unwrap_or_default())
+        }
+        _ => return false,
+    };
+    (now[0] == no[0] || now[0] == own) && now != *no
 }
 
 /// The title of the tool call the agent asks about, when it has one.
@@ -694,5 +724,38 @@ mod tests {
         let other = answered(json!({"header": "Permission", "other": "maybe"}), false);
         assert_eq!(outcome_for(&card, reject, &other), selected("reject"));
         assert_eq!(outcome_for(&card, None, &other), cancelled());
+    }
+
+    #[test]
+    fn only_something_new_of_the_same_or_the_own_session_goes_on_after_a_no() {
+        let call = |session: &str, kind: &str, id: &str| Inbound::Notification {
+            method: "session/update".into(),
+            params: json!({"sessionId": session, "update": {"sessionUpdate": kind, "toolCallId": id}}),
+        };
+        let asks = |session: &str, id: &str| Inbound::Request {
+            id: json!(1),
+            method: "session/request_permission".into(),
+            params: json!({"sessionId": session, "toolCall": {"toolCallId": id}}),
+        };
+        let no = |session: &str| [json!(session), json!("t1")];
+        let cases = [
+            ("own", call("own", "tool_call", "t2"), true),
+            ("own", asks("own", "t2"), true),
+            ("child", call("child", "tool_call", "t2"), true),
+            ("child", call("own", "tool_call", "t1"), true),
+            // The declined call itself, and one that works on beside it.
+            ("own", call("own", "tool_call", "t1"), false),
+            ("own", call("own", "tool_call_update", "t2"), false),
+            ("own", call("child", "tool_call", "t2"), false),
+            ("own", asks("child", "t2"), false),
+            ("own", Inbound::Fence(1), false),
+        ];
+        for (declined, message, goes) in cases {
+            assert_eq!(
+                goes_on(&message, "own", &no(declined)),
+                goes,
+                "{declined} {message:?}"
+            );
+        }
     }
 }

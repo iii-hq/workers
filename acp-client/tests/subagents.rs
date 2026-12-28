@@ -551,24 +551,27 @@ async fn a_turn_that_ends_at_a_no_stops_the_child_of_its_call() {
         {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]);
     let permission =
         json!({"toolCall": {"toolCallId": "p1", "title": "Run ls"}, "options": options});
-    let step =
-        json!({"updates": launch("c1"), "permission": permission, "stop_reason": "cancelled"});
-    let s = start(json!({"prompts": [step]}), fast_run()).await;
-    ask_open_echo(&s.host);
-    s.turn("s1", "t1", json!({})).await.unwrap();
-    let id = child("call:t1:c1");
-    let no = json!({"session_id": "s1", "turn_id": "t1", "question_id": "q_t1_1",
-        "answers": [{"header": "Permission", "choice": "Reject"}]});
-    eventually("the no is taken", || async {
-        let answer = s.host.invoke("acp-fake::harness::answer", no.clone()).await;
-        answer.is_ok_and(|answer| answer["delivered"] == true)
-    })
-    .await;
-    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
-    assert_eq!(
-        statuses(&s, &id),
-        [working(), ("done".into(), Some("stopped".into()))]
-    );
+    // Begun before the no, and after it: then the no isn't what ends the turn.
+    for (when, status) in [("updates", "completed"), ("answered", "cancelled")] {
+        let mut step = json!({"permission": permission, "stop_reason": "cancelled"});
+        step[when] = json!(launch("c1"));
+        let s = start(json!({"prompts": [step]}), fast_run()).await;
+        ask_open_echo(&s.host);
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        let no = json!({"session_id": "s1", "turn_id": "t1", "question_id": "q_t1_1",
+            "answers": [{"header": "Permission", "choice": "Reject"}]});
+        eventually("the no is taken", || async {
+            let answer = s.host.invoke("acp-fake::harness::answer", no.clone()).await;
+            answer.is_ok_and(|answer| answer["delivered"] == true)
+        })
+        .await;
+        assert_eq!(s.completed("s1", "t1").await["status"], status, "{when}");
+        assert_eq!(
+            statuses(&s, &child("call:t1:c1")),
+            [working(), ("done".into(), Some("stopped".into()))],
+            "{when}"
+        );
+    }
 }
 
 #[tokio::test]
