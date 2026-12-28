@@ -556,6 +556,15 @@ fn forbidden_unprefixed_step(
              kanban::ticket::list or kanban::overview::get",
         );
     }
+    if matches!(
+        function_id,
+        "kanban::project::options" | "kanban::milestone::options"
+    ) {
+        return Some(
+            "these are the choices of a widget's form in the iii app — kanban::project::list and \
+             kanban::milestone::list say the same, whole",
+        );
+    }
     if function_id.starts_with("home::") && !HOME_READS.contains(&function_id) {
         return Some(
             "only home::get and home::look are supported in a pipe — a step doesn't say who \
@@ -1821,6 +1830,8 @@ mod tests {
                 ("kanban::project::agents", "the person's, on the board"),
                 ("kanban::mention::get", "for the chat's box"),
                 ("kanban::mention::milestone::search", "for the chat's box"),
+                ("kanban::project::options", "a widget's form"),
+                ("kanban::milestone::options", "a widget's form"),
             ] {
                 let id = format!("{prefix}{id}");
                 for gate in [false, true] {
