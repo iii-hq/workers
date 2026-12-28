@@ -115,6 +115,12 @@ impl World {
         Some(world)
     }
 
+    /// Where the engine listens.
+    #[allow(dead_code)] // Not every test makes a connection by hand.
+    pub fn url(&self) -> &str {
+        &self.engine.url
+    }
+
     /// Somebody else on the same engine, by this name.
     pub fn join(&self, name: &str) -> IIIClient {
         connect(&self.engine.url, name)

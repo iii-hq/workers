@@ -63,29 +63,46 @@ pub(crate) fn is_relay(name: &str) -> bool {
 
 /// How often the engine is asked for a name it did not put on the call yet, and
 /// how long between: a call sent the moment its connection opened can get here
-/// first.
-const TRIES: u32 = 4;
+/// first, and on a busy machine by a good while.
+const TRIES: u32 = 10;
 const WAIT: Duration = Duration::from_millis(50);
 
-/// The name of the connection `worker_id` in what `workers` answers.
-async fn late_name<F>(worker_id: &str, workers: impl Fn() -> F) -> Option<String>
+/// The name of the connection `worker_id`, as soon as the engine says one. Its
+/// list of workers has the programs, by their process ids; a page or an app gives
+/// none, and is named beside the observers it set up.
+async fn late_name<F>(worker_id: &str, engine: impl Fn(CallRequest) -> F) -> Option<String>
 where
     F: Future<Output = Option<Value>>,
 {
+    let text = |value: &Value, name: &str| Some(value.get(name)?.as_str()?.to_string());
     for attempt in 0..TRIES {
         if attempt > 0 {
             tokio::time::sleep(WAIT).await;
         }
-        let list = workers().await?;
-        let name = list
-            .get("workers")
-            .and_then(Value::as_array)?
-            .iter()
-            .find(|worker| worker.get("id").and_then(Value::as_str) == Some(worker_id))
-            .and_then(|worker| worker.get("name").and_then(Value::as_str))
-            .filter(|name| !name.trim().is_empty());
-        if let Some(name) = name {
-            return Some(name.to_string());
+        let programs = engine(CallRequest::new("engine::workers::list", json!({}))).await;
+        // `worker` may also be somebody's name, so the id is looked at again.
+        let of_it = json!({ "worker": worker_id });
+        let observers = engine(CallRequest::new("engine::observers::list", of_it)).await;
+        if programs.is_none() && observers.is_none() {
+            return None;
+        }
+        let rows = |answer: &Option<Value>, list: &str| -> Vec<Value> {
+            let rows = answer.as_ref().and_then(|a| a.get(list)?.as_array());
+            rows.cloned().unwrap_or_default()
+        };
+        let programs = rows(&programs, "workers")
+            .into_iter()
+            .map(|program| (text(&program, "id"), text(&program, "name")));
+        let observers = rows(&observers, "observers")
+            .into_iter()
+            .filter_map(|observer| observer.get("worker").cloned())
+            .map(|worker| (text(&worker, "worker_id"), text(&worker, "worker_name")));
+        let name = programs
+            .chain(observers)
+            .filter(|(id, _)| id.as_deref() == Some(worker_id))
+            .find_map(|(_, name)| name.filter(|name| !name.trim().is_empty()));
+        if name.is_some() {
+            return name;
         }
     }
     None
@@ -136,7 +153,7 @@ impl Asking {
         })
     }
 
-    async fn ask<F>(&self, workers: impl Fn() -> F) -> Caller
+    async fn ask<F>(&self, engine: impl Fn(CallRequest) -> F) -> Caller
     where
         F: Future<Output = Option<Value>>,
     {
@@ -150,7 +167,7 @@ impl Asking {
                 .and_then(|call| call.caller.as_ref()?.worker_id.as_deref())
                 .filter(|id| !id.is_empty());
             let name = match id {
-                Some(id) => late_name(id, workers).await,
+                Some(id) => late_name(id, engine).await,
                 None => None,
             };
             name.as_deref()
@@ -163,12 +180,8 @@ impl Asking {
     /// Who the call is from. The engine is asked for a missing name, once, so
     /// this is only for where it matters.
     pub async fn caller(&self, iii: &IIIClient) -> Caller {
-        self.ask(|| async {
-            iii.call(CallRequest::new("engine::workers::list", json!({})))
-                .await
-                .ok()
-        })
-        .await
+        self.ask(|request| async move { iii.call(request).await.ok() })
+            .await
     }
 
     /// Whether the call is an agent's or made for others: what is closed to
@@ -226,21 +239,51 @@ mod tests {
         }
     }
 
-    /// Answers with the name from the `known`th question on, and counts them.
-    async fn asked(asking: &Asking, name: &str, known: u32) -> (Caller, u32) {
-        let questions = Cell::new(0);
+    /// The engine lists the caller among the programs, or it is a page.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        Program,
+        Page,
+    }
+
+    /// Answers with the name from the `known`th try on, and counts them.
+    async fn asked_of(kind: Kind, asking: &Asking, name: &str, known: u32) -> (Caller, u32) {
+        let tries = Cell::new(0);
         let caller = asking
-            .ask(|| {
-                questions.set(questions.get() + 1);
-                let name = if questions.get() >= known { name } else { "" };
-                let list = json!({ "workers": [
-                    { "id": "w-0", "name": "queue" },
-                    { "id": "w-1", "name": name }
-                ] });
-                async move { Some(list) }
+            .ask(|request| {
+                let answer = if request.function_id == "engine::workers::list" {
+                    tries.set(tries.get() + 1);
+                    let mut programs = vec![json!({ "id": "w-0", "name": "queue" })];
+                    if kind == Kind::Program {
+                        let name = if tries.get() >= known { name } else { "" };
+                        programs.push(json!({ "id": "w-1", "name": name }));
+                    }
+                    json!({ "workers": programs })
+                } else {
+                    assert_eq!(request.function_id, "engine::observers::list");
+                    assert_eq!(request.payload, json!({ "worker": "w-1" }));
+                    // Somebody who calls itself by the id of another connection.
+                    let mut observers = vec![json!({
+                        "worker": { "worker_id": "w-2", "worker_name": "w-1" }
+                    })];
+                    if kind == Kind::Page {
+                        observers.push(json!({ "worker": { "worker_id": "w-1" } }));
+                        if tries.get() >= known {
+                            observers.push(json!({
+                                "worker": { "worker_id": "w-1", "worker_name": name }
+                            }));
+                        }
+                    }
+                    json!({ "observers": observers })
+                };
+                async move { Some(answer) }
             })
             .await;
-        (caller, questions.get())
+        (caller, tries.get())
+    }
+
+    async fn asked(asking: &Asking, name: &str, known: u32) -> (Caller, u32) {
+        asked_of(Kind::Program, asking, name, known).await
     }
 
     #[tokio::test]
@@ -275,33 +318,37 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_name_that_comes_late_counts_like_one_on_the_call() {
         for missing in [None, Some(""), Some("  ")] {
-            let page = asking(Some(call(missing)));
-            assert!(!page.says_it_is_not());
-            assert_eq!(
-                asked(&page, "browser:0a1b2c3d", 3).await,
-                (Caller::Other, 3)
-            );
-            // It is asked for once.
-            assert_eq!(asked(&page, "", 1).await, (Caller::Other, 0));
+            for kind in [Kind::Program, Kind::Page] {
+                let person = asking(Some(call(missing)));
+                assert!(!person.says_it_is_not());
+                let known = asked_of(kind, &person, "browser:0a1b2c3d", 3).await;
+                assert_eq!(known, (Caller::Other, 3));
+                // It is asked for once.
+                assert_eq!(asked(&person, "", 1).await, (Caller::Other, 0));
 
-            let relay = asking(Some(call(missing)));
-            assert_eq!(asked(&relay, "code-runner", 2).await, (Caller::Relay, 2));
+                let relay = asking(Some(call(missing)));
+                let known = asked_of(kind, &relay, "code-runner", 2).await;
+                assert_eq!(known, (Caller::Relay, 2));
+            }
         }
     }
 
     #[tokio::test(start_paused = true)]
     async fn without_any_name_a_call_is_nobodys() {
-        let nameless = asking(Some(call(None)));
-        assert_eq!(asked(&nameless, "", 1).await, (Caller::Nameless, TRIES));
+        for kind in [Kind::Program, Kind::Page] {
+            let nameless = asking(Some(call(None)));
+            let known = asked_of(kind, &nameless, "", 1).await;
+            assert_eq!(known, (Caller::Nameless, TRIES));
+        }
         // An engine that says nothing is asked no further.
         let questions = Cell::new(0);
         let silent = asking(Some(call(None)))
-            .ask(|| {
+            .ask(|_| {
                 questions.set(questions.get() + 1);
                 async { None }
             })
             .await;
-        assert_eq!((silent, questions.get()), (Caller::Nameless, 1));
+        assert_eq!((silent, questions.get()), (Caller::Nameless, 2));
         // Nor is there anybody to ask about.
         let mut unsigned = call(None);
         unsigned.caller = None;
