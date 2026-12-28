@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **An agent can ask for a secret that one command needs.**
   `harness::ask::secret {label, reason, command, fields, url?, timeout_min?,
   keep_working?}` opens a card; what the user types goes to the `secrets` worker
