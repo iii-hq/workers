@@ -231,9 +231,9 @@ impl CheckoutCache {
         let (version, refs, settings, system, global) = tokio::join!(
             git(worktree, &["version"], None, None),
             git(worktree, &refs, None, None),
-            git(worktree, &settings, None, None),
-            git(worktree, &["var", "GIT_ATTR_SYSTEM"], None, None),
-            git(worktree, &["var", "GIT_ATTR_GLOBAL"], None, None),
+            asked(worktree, &settings),
+            asked(worktree, &["var", "GIT_ATTR_SYSTEM"]),
+            asked(worktree, &["var", "GIT_ATTR_GLOBAL"]),
         );
         if !new_enough(&String::from_utf8_lossy(&version?)) {
             return None;
@@ -248,15 +248,14 @@ impl CheckoutCache {
         if !is_hex(&tree, 40) || hook.exists() {
             return None;
         }
-        // Nothing set at all is an error to git.
-        let settings = settings.unwrap_or_default();
+        let settings = settings?.unwrap_or_default();
         if !reproducible(&settings) {
             return None;
         }
         let common = common.canonicalize().ok()?;
 
         let mut attributes = vec![common.join("info/attributes")];
-        for file in [system, global].into_iter().flatten() {
+        for file in [system?, global?].into_iter().flatten() {
             let file = os_path(file.trim_ascii_end());
             // Read from each checkout, so it is another file in each.
             if !file.is_absolute() {
@@ -444,6 +443,26 @@ async fn git<S: AsRef<OsStr>>(
     index: Option<&Path>,
     input: Option<&[u8]>,
 ) -> Option<Vec<u8>> {
+    let (code, answer) = run(at, args, index, input).await?;
+    (code == 0).then_some(answer)
+}
+
+/// For a question that git may have no answer to, which it says with 1:
+/// `Some(None)`. `None` when it could not be asked.
+async fn asked(at: At<'_>, args: &[&str]) -> Option<Option<Vec<u8>>> {
+    match run(at, args, None, None).await? {
+        (0, answer) => Some(Some(answer)),
+        (1, _) => Some(None),
+        _ => None,
+    }
+}
+
+async fn run<S: AsRef<OsStr>>(
+    at: At<'_>,
+    args: &[S],
+    index: Option<&Path>,
+    input: Option<&[u8]>,
+) -> Option<(i32, Vec<u8>)> {
     let mut command = command(at).ok()?;
     command
         .args(args)
@@ -463,9 +482,9 @@ async fn git<S: AsRef<OsStr>>(
             let _ = stdin.write_all(input).await;
         }
     };
-    let run = async { tokio::join!(feed, child.wait_with_output()).1 };
-    let out = tokio::time::timeout(GIT_LIMIT, run).await.ok()?.ok()?;
-    out.status.success().then_some(out.stdout)
+    let ended = async { tokio::join!(feed, child.wait_with_output()).1 };
+    let out = tokio::time::timeout(GIT_LIMIT, ended).await.ok()?.ok()?;
+    Some((out.status.code()?, out.stdout))
 }
 
 #[cfg(test)]

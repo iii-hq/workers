@@ -7,7 +7,7 @@
 use std::io::ErrorKind;
 use std::path::Path;
 
-use super::elsewhere::{Remotes, left_behind, only_here, stash};
+use super::elsewhere::{Known, left_behind, only_here, stash};
 use super::git::{At, LOOK_LIMIT, QUICK, git};
 use super::ignored::ignored;
 use super::list::{Listed, gone, real};
@@ -48,7 +48,7 @@ pub async fn losses(
     all: &[Listed],
     wt: &Listed,
     admin: &Path,
-    remotes: &Remotes,
+    remotes: &Known<'_>,
 ) -> Result<Vec<String>, FsError> {
     let folder = real(&wt.path);
     let mut lost = Vec::new();
@@ -84,12 +84,31 @@ pub async fn losses(
         };
         lost.extend(in_folder(worktree, repo.dir, admin).await?);
     }
-    match only_here(repo, head, remotes).await? {
-        0 => {}
-        1 => lost.push("has a commit that is neither on a remote nor on the default branch".into()),
-        n => lost.push(format!(
-            "has {n} commits that are neither on a remote nor on the default branch"
-        )),
+    let commits = match only_here(repo, head, remotes).await? {
+        0 => None,
+        1 => Some("a commit that is".to_string()),
+        n => Some(format!("{n} commits that are")),
+    };
+    if let Some(commits) = commits {
+        let mut asides = Vec::new();
+        for (names, why) in [
+            (remotes.silent(repo).await?, "did not answer"),
+            (
+                remotes.not_asked(repo).await?,
+                "not asked, as this worktree was made without them or with another address",
+            ),
+        ] {
+            if !names.is_empty() {
+                asides.push(format!("{why}: {}", names.join(", ")));
+            }
+        }
+        let not_asked = match asides.is_empty() {
+            true => String::new(),
+            false => format!(" ({})", asides.join("; ")),
+        };
+        lost.push(format!(
+            "has {commits} neither on a remote{not_asked} nor on the default branch"
+        ));
     }
     lost.extend(left_behind(repo, admin, remotes).await?);
     lost.extend(stash(repo, wt.branch.as_deref(), remotes).await?);
@@ -103,6 +122,7 @@ pub async fn last_look(
     wt: &Listed,
     admin: &Path,
     place: &Path,
+    remotes: &Known<'_>,
 ) -> Result<Vec<String>, FsError> {
     let worktree = At { dir: place, ..repo };
     let mut lost = at_work(admin);
@@ -111,6 +131,8 @@ pub async fn last_look(
     if head.line() != wt.head.as_deref() {
         lost.push("has another commit checked out than a moment ago".into());
     }
+    // Or had one meanwhile, that only its log knows now.
+    lost.extend(left_behind(repo, admin, remotes).await?);
     Ok(lost)
 }
 

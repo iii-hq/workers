@@ -3,6 +3,7 @@
 //! so git deletes it together with the worktree. Only a worktree that has one
 //! of this very worker's is ever removed here.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -29,13 +30,18 @@ pub struct Mark {
     /// else's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner: Option<String>,
+    /// The remotes it was made with, by name: a digest of each one's address,
+    /// which can hold a password.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub remotes: BTreeMap<String, String>,
 }
 
 impl Mark {
-    pub fn new(branch: String, start: Option<String>) -> Self {
+    pub fn new(branch: String, start: Option<String>, remotes: BTreeMap<String, String>) -> Self {
         Self {
             branch,
             start,
+            remotes,
             owner: Some(owner().to_string()),
         }
     }

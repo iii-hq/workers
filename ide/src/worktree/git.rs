@@ -105,6 +105,8 @@ pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, F
     match tokio::time::timeout(limit, child.wait()).await {
         Err(_) => {
             kill_group(pid);
+            // Where there are no groups, at least git itself.
+            let _ = child.start_kill();
             let _ = child.wait().await;
             Ok(Output {
                 whole: false,
@@ -124,6 +126,17 @@ pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, F
             })
         }
     }
+}
+
+/// The setting that makes git take its hooks from `repo`, the main checkout,
+/// also for what it does in a worktree. `core.hooksPath` is often a folder in
+/// the repository itself: git looks a relative one up in the checkout it works
+/// in, so a new worktree's would come from the branch it starts from.
+pub async fn hooks_of(repo: At<'_>) -> Result<String, FsError> {
+    let args = ["rev-parse", "--path-format=absolute", "--git-path", "hooks"];
+    let out = git(repo, &args, QUICK).await?;
+    let folder = out.line().ok_or_else(|| out.failure())?;
+    Ok(format!("core.hooksPath={folder}"))
 }
 
 /// What git printed. A hook can leave a process behind that holds the pipe
@@ -155,8 +168,8 @@ impl Pipe {
     }
 
     /// And whether that is all of it.
-    async fn text(self) -> (String, bool) {
-        let ended = tokio::time::timeout(LAST_WORDS, self.task).await;
+    async fn text(mut self) -> (String, bool) {
+        let ended = tokio::time::timeout(LAST_WORDS, &mut self.task).await;
         let whole = matches!(ended, Ok(Ok(())));
         let bytes = self
             .read
@@ -165,6 +178,13 @@ impl Pipe {
             .take()
             .unwrap_or_default();
         (String::from_utf8_lossy(&bytes).into_owned(), whole)
+    }
+}
+
+/// Nobody reads on: what still comes is dropped, not kept.
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        *self.read.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 

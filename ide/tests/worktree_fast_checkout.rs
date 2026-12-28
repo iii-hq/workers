@@ -24,7 +24,14 @@ fn cfg() -> ShellConfig {
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn git(cwd: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let mut git = Command::new("git");
+    // A hook that starts these tests has some, and they name its repository.
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            git.env_remove(name);
+        }
+    }
+    let out = git
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
         .args(["-c", "commit.gpgsign=false"])
         .args(args)

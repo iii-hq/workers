@@ -138,6 +138,8 @@ pub(crate) async fn spawn_host_job(
         Some(dir) => Some(dir.to_path_buf()),
         None => std::env::current_dir().ok(),
     };
+    // Where a link leads now, not later.
+    let cwd = cwd.map(|dir| dir.canonicalize().unwrap_or(dir));
     let record = JobRecord {
         id: id.clone(),
         argv: argv.clone(),
