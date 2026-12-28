@@ -39,7 +39,7 @@ const CLEAN = { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1'
 
 let repo: string
 let bases: string[]
-let globs: string[]
+let globs: string[] | undefined
 
 const host = {
   iii: {
@@ -137,4 +137,13 @@ it('names a file that was or becomes a protected one, and shows neither side', a
 it('has nothing to say where nothing has changed after all', async () => {
   commit()
   await expect(describeChanges(host, repo, modified('a.ts'))).rejects.toThrow('no changes')
+})
+
+it('writes from nothing when the worker names no list, and from everything when the list is empty', async () => {
+  commit()
+  put('.env', 'after')
+  globs = undefined
+  await expect(describeChanges(host, repo, modified('.env'))).rejects.toThrow("doesn't say which files are protected")
+  globs = []
+  expect(await describeChanges(host, repo, modified('.env'))).toContain('+after')
 })
