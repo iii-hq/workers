@@ -723,6 +723,11 @@ describe('the hub keeps what a page that is gone cannot', () => {
     await flush()
     expect(reads()).toBe(before + 1)
     expect(hub.get().status?.deploys[0].log_tail).toEqual(lines)
+    // Some of a line only.
+    await act(async () => send({ ...whole, unhidden: undefined, log_tail: ['the bank refused [redacted]'] }))
+    await flush()
+    expect(reads()).toBe(before + 2)
+    expect(hub.get().status?.deploys[0].log_tail).toEqual(lines)
     off()
   })
 
