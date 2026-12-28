@@ -463,6 +463,12 @@ async fn a_moved_folder_goes_back_with_what_was_edited_in_it() {
     work.saw(&[("old", "deleted")]).await;
     work.end("t").await;
 
+    // Chosen alone, the old name isn't undone: what was in it stays where it was moved.
+    let old = work.at("old").to_string_lossy().into_owned();
+    let out = work.undo(Some(&[old])).await;
+    assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
+    assert!(work.at("new/y.rs").exists());
+
     let out = work.undo(None).await;
     assert_eq!(out.failed, 0, "{:?}", out.results);
     assert_eq!(fs::read_to_string(work.at("old/x.rs")).unwrap(), "x\n");

@@ -2460,6 +2460,9 @@ struct Before {
     started_at: u64,
     ended_at: Option<u64>,
     root: String,
+    /// There is a tree from before the turn, and it can't be read now. What a tool saw
+    /// alone doesn't say what was there: a command can have been there first.
+    is_unread: bool,
     /// The git mode each file had, by path.
     modes: HashMap<String, u32>,
     /// The files git holds as the same before and after the turn, and whether they run
@@ -2555,12 +2558,12 @@ impl TurnLog {
             .into_iter()
             .find(|turn| turn.turn_id == turn_id)
             .ok_or_else(|| Error::Handler("turn is not present in session history".into()))?;
-        let (turn, mut before) = self.seed_before_from_tree(turn).await;
-        let since = turn.since();
-        let knows_before = turn.knows_before;
         let wanted: Option<HashSet<&str>> =
             only.map(|paths| paths.iter().map(String::as_str).collect());
         let is_wanted = |path: &str| wanted.as_ref().is_none_or(|set| set.contains(path));
+        let (turn, mut before) = self.seed_before_from_tree(turn, &is_wanted).await;
+        let since = turn.since();
+        let knows_before = turn.knows_before;
         before.files.retain(|path| is_wanted(path));
         for file in &turn.files {
             for path in std::iter::once(&file.path).chain(&file.from) {
@@ -2609,6 +2612,12 @@ impl TurnLog {
                 step = RevertStep::Unavailable(
                     "the turn was recorded by an older version, which took files for new \
                      that may have been there already, so it stays",
+                );
+            }
+            let ends_it = matches!(step, RevertStep::Remove | RevertStep::Restore { .. });
+            if ends_it && before.is_unread && rel_under(&before.root, &file.path).is_some() {
+                step = RevertStep::Unavailable(
+                    "the snapshot from before the turn can't be read now, so the file stays as it is",
                 );
             }
             if is_moved(&file) {
@@ -2757,7 +2766,12 @@ impl TurnLog {
     /// not. Put the bodies into the blob store so the plan finds them under
     /// a stored revision like any hook-kept pre-image. It knows too which were links
     /// and which ran, and what wasn't there and may be the new name of another file.
-    async fn seed_before_from_tree(&self, mut turn: TurnRecord) -> (TurnRecord, Before) {
+    /// `is_wanted`: whether a path is undone now.
+    async fn seed_before_from_tree(
+        &self,
+        mut turn: TurnRecord,
+        is_wanted: &(dyn Fn(&str) -> bool + Sync),
+    ) -> (TurnRecord, Before) {
         let mut before = Before {
             started_at: turn.started_at,
             ended_at: turn.ended_at,
@@ -2775,6 +2789,8 @@ impl TurnLog {
         before.files = turn.files.iter().map(|file| file.path.clone()).collect();
         let left_out = snapshot.before_left_out.clone();
         let root = snapshot.root.clone();
+        before.root = root.clone();
+        before.is_unread = true;
         let Some(repo) =
             SnapshotRepo::open(&self.repos_dir(), Path::new(&root), &self.store.dir).await
         else {
@@ -2783,6 +2799,7 @@ impl TurnLog {
         let Some(entries) = repo.entries(&tree).await else {
             return (turn, before);
         };
+        before.is_unread = false;
         let after = match &snapshot.after {
             Some(after) => repo.entries(after).await.unwrap_or_default(),
             None => Default::default(),
@@ -2833,9 +2850,12 @@ impl TurnLog {
         let since = turn.since();
         // It held a file that isn't on the turn's list, so nobody brings that one back.
         // What a tool moved goes back with all that is in it.
-        let from = turn.files.iter().filter_map(|file| file.from.as_deref());
+        let undone = || turn.files.iter().filter(|file| is_wanted(&file.path));
+        let from = undone().filter_map(|file| file.from.as_deref());
         let moved: HashSet<String> = from.filter_map(|path| rel_under(&root, path)).collect();
-        let listed: HashSet<&String> = paths.iter().collect();
+        let listed: HashSet<String> = undone()
+            .filter_map(|file| rel_under(&root, &file.path))
+            .collect();
         let comes_back = |path: &String| {
             let mut above = Path::new(path).ancestors();
             listed.contains(path) || above.any(|at| moved.contains(at.to_string_lossy().as_ref()))
@@ -2928,7 +2948,6 @@ impl TurnLog {
             .filter(|file| file.kind != "deleted" && has_no_text(file.before.as_ref()))
             .map(|file| file.path.clone())
             .collect();
-        before.root = root;
         (turn, before)
     }
 

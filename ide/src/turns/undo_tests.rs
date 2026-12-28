@@ -253,6 +253,38 @@ async fn a_file_that_was_too_large_before_the_turn_stays() {
     assert_eq!(turn.read("big.log"), Some(old.clone()), "by a tool");
 }
 
+/// What a tool saw doesn't say what was there before the turn: a command can have been
+/// there first, and only the snapshot knows.
+#[tokio::test]
+async fn while_the_snapshot_cant_be_read_nothing_is_undone() {
+    let turn = Turn::starts(0, |root| {
+        std::fs::write(root.join("notes.md"), "old\n").unwrap();
+    })
+    .await;
+    // The tool finds no file, as a command has deleted it and the watch is late.
+    std::fs::remove_file(turn.root.join("notes.md")).unwrap();
+    turn.tool("notes.md", "new\n").await;
+    turn.log.on_post_turn(turn.hook(None)).await;
+    turn.log.on_turn_completed("s", "t").await.unwrap();
+    let undo = async || {
+        let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+        assert_eq!(out.results.len(), 1, "{:?}", out.results);
+        out.results[0].action.clone()
+    };
+
+    // As after an update of the store's rules that can't be written.
+    let mut repos = std::fs::read_dir(turn.log.repos_dir()).unwrap();
+    let info = repos.next().unwrap().unwrap().path().join("info");
+    std::fs::remove_file(info.join("exclude")).unwrap();
+    std::fs::create_dir(info.join("exclude")).unwrap();
+    assert_eq!(undo().await, "unavailable");
+    assert_eq!(turn.read("notes.md").as_deref(), Some("new\n"));
+
+    std::fs::remove_dir(info.join("exclude")).unwrap();
+    assert_eq!(undo().await, "restored");
+    assert_eq!(turn.read("notes.md").as_deref(), Some("old\n"));
+}
+
 /// Too little space on the disk for one.
 #[tokio::test]
 async fn without_a_snapshot_what_may_have_been_there_stays() {
