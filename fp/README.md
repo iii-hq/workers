@@ -173,7 +173,8 @@ fp::batch { calls: [
   fp another name, and workers go by who calls them), nested pipes, and every class the
   agent policy hard-denies — session writes and `session::store::*`,
   `approval::*`, `configuration::*`/`oauth::*` and `secrets::*` except the
-  metadata reads `list`/`get`/`status`/`detect` (credentials),
+  metadata reads `list`/`get`/`status`/`detect` (credentials), `identity::*`
+  except `team::get` and `servers::list` (who is on a team is a person's to say),
   `router::*`/`provider::*` (model spend; the catalog reads
   `router::models::list`/`get`/`budget`/`supports` and `router::provider::list`
   spend nothing and are allowed), `harness::*`/`run::*` (turn
@@ -182,9 +183,12 @@ fp::batch { calls: [
   `cron::schedules::delete` (cron answers with what the calling conversation may read, and a step's call names none),
   `cron::state::*` and `cron::schedules::options` (the cron worker's own), every `canvas::*` that does more than read
   (canvas tells an agent from a person by the mark of the call, and a step's carries none; `list`/`get`/`find`/`look`/`check`/
-  `agents`, `board::read`, `rounds::list`/`get`, `notes::list` and `agreed::read` are allowed), event hooks
-  (any id whose last segment starts `on-` or `on_`), `voice::choices::set`/`remove`/`check` and
-  `voice::voices::sample` (who hears the person, and what may spend from their account),
+  `agents`, `board::read`, `rounds::list`/`get`, `notes::list` and `agreed::read` are allowed), every `home::*` but `get` and
+  `look` (as with canvas), `kanban::milestone::complete`/`reopen`/`delete` and `kanban::project::agents` (the person's,
+  as with canvas), `kanban::mention::*` (the chat's box), `kanban::project::options` and
+  `kanban::milestone::options` (a widget's form), event hooks
+  (any id whose last segment starts `on-` or `on_`), `voice::choices::set`/`remove`/`check`,
+  `voice::voices::sample` and `voice::talk::*` (who hears the person, and what may spend from their account),
   `voice::models::download`/`remove`, terminals and console UI
   plumbing, and every other call the root `iii-permissions.yaml` denies — because
   steps run with worker authority and must not ride past those denies. A test
