@@ -369,7 +369,8 @@ iii call kanban::ticket::update --json '{"id":"KAN-67","after":["KAN-58"]}'
 ```
 
 - Refused, saying why: a ticket that isn't there or is deleted, the ticket
-  itself, one that already comes after it (through others too), and more than 10.
+  itself, one that already comes after it (through others too), a blank entry,
+  and more than 10.
 - A whole ticket lists them in `after`, each `{ id, key, title, done, status,
   stage }`; a card and a milestone's ticket in `kanban::overview::get` have
   `{ id, key, title, done }`, and leave an empty list out. `done` means that
