@@ -125,6 +125,7 @@ impl Store {
             "session::get" => Ok(Value::Null),
             "session::ensure" => Ok(json!({ "created": false, "meta": self.meta(session_id) })),
             "session::append" => Ok(json!({ "entry_id": data["entry_id"] })),
+            "session::get-message" => Ok(json!({ "entry": null })),
             "session::set-status" => Ok(json!({})),
             "session::list" => Ok(json!({ "sessions": [] })),
             DESCRIBE => Ok(json!({
