@@ -594,20 +594,28 @@ fn kanban_ticket_links_is_allowed() {
 }
 
 /// The kanban reads and the ticket working loop are allowed, including the
-/// project and release lists agents use to file a ticket.
+/// project, milestone and release lists agents use to file a ticket, and the
+/// plan, the proofs and the milestones they write.
 #[test]
 fn kanban_reads_and_the_ticket_loop_are_allowed() {
     let permissions = repository_permissions();
     for id in [
         "kanban::config::info",
         "kanban::board::get",
+        "kanban::overview::get",
         "kanban::ticket::list",
         "kanban::ticket::get",
         "kanban::ticket::links",
         "kanban::ticket::create",
         "kanban::ticket::update",
         "kanban::ticket::move",
+        "kanban::ticket::criterion",
+        "kanban::ticket::plan",
         "kanban::project::list",
+        "kanban::milestone::list",
+        "kanban::milestone::get",
+        "kanban::milestone::create",
+        "kanban::milestone::update",
         "kanban::release::list",
         "kanban::comment::create",
         "kanban::comment::list",
@@ -654,9 +662,11 @@ fn only_a_kit_run_project_create_is_allowed() {
     }
 }
 
-/// Planning (projects, releases, label conversion) and ticket deletion are the
-/// human's call from the console; agents are denied, as in kanban's own policy.
-/// Project creation is the one scoped exception (above).
+/// Planning (projects and how many agents one has, releases, the end of a
+/// milestone, label conversion) and ticket deletion are the human's call from
+/// the console; agents are denied, as in kanban's own policy. Project creation
+/// is the one scoped exception (above). Nor do they call what only the console,
+/// the app or the engine does.
 #[test]
 fn kanban_planning_and_ticket_deletion_are_denied() {
     let permissions = repository_permissions();
@@ -666,12 +676,24 @@ fn kanban_planning_and_ticket_deletion_are_denied() {
         "kanban::project::update",
         "kanban::project::archive",
         "kanban::project::restore",
+        "kanban::project::agents",
+        "kanban::milestone::complete",
+        "kanban::milestone::reopen",
+        "kanban::milestone::delete",
         "kanban::release::create",
         "kanban::release::update",
         "kanban::release::ship",
         "kanban::release::reopen",
         "kanban::release::delete",
         "kanban::label::convert",
+        "kanban::mention::search",
+        "kanban::mention::get",
+        "kanban::mention::project::search",
+        "kanban::mention::project::get",
+        "kanban::mention::milestone::search",
+        "kanban::mention::milestone::get",
+        "kanban::working::on-status-changed",
+        "kanban::working::on-turn-completed",
     ] {
         assert!(
             matches!(
