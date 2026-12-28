@@ -97,7 +97,13 @@ export function FiltersMenu({
     )
   const places = placesToChoose(seen, sources, view.places)
   // With places chosen only their hosts are asked, and only theirs are offered.
-  const asked = view.places.length > 0 ? view.places : sources
+  // Not those of a service that is left out: its places stay chosen.
+  const asked =
+    view.places.length > 0
+      ? view.places.filter((place) =>
+          sources.some((source) => isOn(source, place)),
+        )
+      : sources
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
