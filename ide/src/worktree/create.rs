@@ -175,7 +175,7 @@ pub async fn create(
         }
     }
     let folder = folder_for(repo.dir, &branch);
-    let _one_at_a_time = hold(&folder).await;
+    let _one_at_a_time = hold(&real(&folder)).await;
     if folder.symlink_metadata().is_ok() {
         return Err(FsError::new(
             "S213",
