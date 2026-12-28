@@ -18,6 +18,7 @@ mod index_stat;
 pub(crate) mod list;
 mod losses;
 mod mark;
+mod named;
 mod overview;
 pub(crate) mod processes;
 mod remove;
