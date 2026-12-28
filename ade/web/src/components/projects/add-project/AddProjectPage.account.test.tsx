@@ -238,12 +238,18 @@ it('starts a new clone in the place of one the `ide` worker has lost', async () 
   const lost = project('prj_clone', '/home/ada/web', {
     clone: parseProjectClone(wire),
   })
-  engine.answers['shell::repository::retry'] = () => refusal('S211', 'no c1')
+  engine.answers['shell::repository::retry'] = () => {
+    throw refusal('S211', 'no c1')
+  }
   engine.answers[WITH] = () => ({ clone: { id: 'c2' }, created: true })
-  engine.answers['harness::projects::retry-clone'] = (asked) => {
-    const { clone_id } = asked as { clone_id?: string }
-    if (!clone_id) return refusal('account_needed', 'Only the person.')
-    return { project: { ...PROJECT, clone: { id: clone_id, state: 'running' } } }
+  engine.answers['harness::projects::retry-clone'] = ({
+    clone_id: id,
+  }: {
+    clone_id?: string
+  }) => {
+    if (!id) throw refusal('account_needed', 'Only the person can.')
+    const clone = { id, state: 'running' } as never
+    return { project: project('prj_clone', '/home/ada/web', { clone }) }
   }
   const again = await retryProjectClone(lost)
   expect(callsOf(WITH)).toEqual([

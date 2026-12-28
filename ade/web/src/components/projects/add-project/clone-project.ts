@@ -3,7 +3,7 @@ import { applyProject, refreshChatProjects } from '@/hooks/use-chat-projects'
 import {
   AccountCloneError,
   accountIsLetIn,
-  missesParent,
+  isUnknown,
   startAccountClone,
   takeBackClone,
 } from '@/lib/backend/account-clones'
@@ -62,7 +62,7 @@ async function cloneIntoFolder(attempt: CloneAttempt): Promise<ChatProject> {
     return await start()
   } catch (error) {
     const parent = getBrowseParentPath(attempt.path)
-    if (!missesParent(error) || !parent) throw error
+    if (!isUnknown(error) || !parent) throw error
     await readyFolder(normalizeProjectPathForDispatch(parent))
     return await start()
   }
