@@ -1,11 +1,20 @@
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { afterWriting, type Earlier, kept, stepBack } from './versions'
+import {
+  afterWriting,
+  type History,
+  isOwn,
+  NO_HISTORY,
+  ownWords,
+  stepBack,
+  stepsBack,
+} from './versions'
 
-/** A text that was written before, and what to do with it. */
-export interface Revision {
-  previous: string
-  change: 'shorter' | 'again'
+export interface Ask {
+  /** The person's own words, also when a written text stands there now. */
+  own: string
+  /** The text to change, and how. Without it a new one is written. */
+  revision?: { previous: string; change: 'shorter' | 'again' }
 }
 
 export interface Written {
@@ -14,8 +23,10 @@ export interface Written {
   model: string
 }
 
-/** Writes a text, or changes `revision`. An error's message is for the person. */
-export type Write = (revision?: Revision) => Promise<Written>
+/** Writes a text. An error's message is for the person. */
+export type Write = (ask: Ask) => Promise<Written>
+
+type Change = NonNullable<Ask['revision']>['change']
 
 export interface Writing {
   isWriting: boolean
@@ -29,11 +40,15 @@ export interface Writing {
   /** What happened to the text, for a screen reader. */
   said: string
   /** Whether a text was written. */
-  generate: (change?: Revision['change']) => Promise<boolean>
+  generate: (change?: Change) => Promise<boolean>
   stop: () => void
   /** Whether there is more to undo. */
   undo: () => boolean
 }
+
+/** A worker's code in front of its sentence says nothing to a person. */
+const sentence = (failure: unknown) =>
+  errorMessage(failure).replace(/^[A-Z][A-Z_]+(?: \([^)]*\))?: /, '')
 
 /**
  * Has a text written into a box whose text lives somewhere else, such as in a
@@ -44,30 +59,38 @@ export interface Writing {
 export function useWriting({
   value,
   onChange,
+  read,
   locked = false,
   write,
+  history: kept,
+  onHistory,
 }: {
   value: string
   onChange: (text: string) => void
+  /** The text as it is kept right now: another window may have changed it, and this one not drawn that yet. */
+  read?: () => string
   /** While the text is being sent. */
   locked?: boolean
   write: Write
+  /**
+   * What Undo needs, kept where the text is, so that it outlives the box. Forget
+   * it when the text is sent. Without these it lives as long as the box.
+   */
+  history?: History
+  onHistory?: (history: History) => void
 }): Writing {
-  const [written, setWritten] = useState<Written | null>(null)
-  const [earlier, setEarlier] = useState<Earlier>([])
+  const [own, setOwn] = useState(NO_HISTORY)
+  const history = kept ?? own
+  const setHistory = onHistory ?? setOwn
   const [isWriting, setIsWriting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [said, setSaid] = useState('')
   // An answer counts only while nothing newer was asked, stopped or closed.
   const asked = useRef(0)
-  const latest = useRef({ value, locked })
+  const latest = useRef({ value, locked, history, read })
   useEffect(() => {
-    latest.current = { value, locked }
-  }, [value, locked])
-
-  const own = written?.text !== value
-  const now = { text: value, own }
-  const before = kept(earlier, now)
+    latest.current = { value, locked, history, read }
+  })
 
   const stop = useCallback(() => {
     asked.current += 1
@@ -79,20 +102,19 @@ export function useWriting({
     },
     [],
   )
-  // Sent texts are no drafts to come back to.
+  // A text that was sent is no draft to come back to.
   const wasLocked = useRef(locked)
   useEffect(() => {
     if (locked) stop()
     else if (wasLocked.current && value.trim() === '') {
-      setWritten(null)
-      setEarlier([])
+      setHistory(NO_HISTORY)
       setSaid('')
       setError(null)
     }
     wasLocked.current = locked
-  }, [locked, value, stop])
+  }, [locked, value, stop, setHistory])
 
-  const generate = async (change?: Revision['change']) => {
+  const generate = async (change?: Change) => {
     if (isWriting || locked) return false
     const mine = ++asked.current
     const start = value
@@ -100,52 +122,52 @@ export function useWriting({
     setError(null)
     setSaid('')
     try {
-      const answer = await write(
-        change && start.trim() !== '' ? { previous: start, change } : undefined,
-      )
-      // As a text field gives it back.
-      const next = { ...answer, text: answer.text.replaceAll('\r\n', '\n') }
+      const answer = await write({
+        own: ownWords(history, start),
+        ...(change && start.trim() !== ''
+          ? { revision: { previous: start, change } }
+          : {}),
+      })
       if (asked.current !== mine) return false
       setIsWriting(false)
-      if (latest.current.value !== start || latest.current.locked) {
+      const { current } = latest
+      if ((current.read?.() ?? current.value) !== start || current.locked) {
         setError('The text has changed meanwhile, so nothing was put in.')
         return false
       }
-      // The same words stay whose they were.
-      if (next.text !== start) {
-        setEarlier(afterWriting(before, now))
-        setWritten(next)
-        onChange(next.text)
-      }
+      // As a text field gives it back.
+      const text = answer.text.replaceAll('\r\n', '\n')
+      setHistory(
+        afterWriting(current.history, start, { text, model: answer.model }),
+      )
+      if (text !== start) onChange(text)
       setSaid('Text written')
       return true
     } catch (failure) {
       if (asked.current !== mine) return false
-      setError(errorMessage(failure))
+      setError(sentence(failure))
       setIsWriting(false)
       return false
     }
   }
 
   const undo = () => {
-    const back = isWriting || locked ? null : stepBack(before, now)
+    const back = isWriting || locked ? null : stepBack(history, value)
     if (!back) return false
-    setEarlier(back.earlier)
-    setWritten(back.now.own ? null : { text: back.now.text, model: '' })
+    setHistory(back.history)
     setError(null)
-    setSaid(
-      back.now.own ? 'Your own text is back' : 'The earlier version is back',
-    )
-    onChange(back.now.text)
-    return back.earlier.length > 0
+    setSaid(back.own ? 'Your own text is back' : 'The earlier version is back')
+    onChange(back.text)
+    return stepsBack(back.history, back.text).length > 0
   }
 
+  const isWritten = !isOwn(history, value)
   return {
     isWriting,
     isLocked: locked,
-    isWritten: !own,
-    canUndo: before.length > 0,
-    model: own ? null : written?.model || null,
+    isWritten,
+    canUndo: stepsBack(history, value).length > 0,
+    model: isWritten ? history.written?.model || null : null,
     error,
     said,
     generate,

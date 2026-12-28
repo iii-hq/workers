@@ -46,7 +46,7 @@ static KINDS: [Kind; 4] = [
         rules: "The description of the issue in Markdown, without its title.
 Say what is wrong or wanted, how to see it and what should happen instead, as far as the material says so. Never fill a gap with a guess: leave it out.
 Keep every fact of what is written so far.
-When the material has the repository's template, keep its headings and fill in its sections. Leave out its HTML comments.",
+When the material has the repository's template, keep its headings and fill in the sections the material speaks to. Leave the others empty, never tick a box, and leave out its HTML comments.",
         max_input_chars: 30_000,
     },
     Kind {
@@ -65,13 +65,13 @@ Short: a few sentences. No greeting, no thanks for the sake of it.",
     Kind {
         function: "ade::texts::review",
         description: "Console-only: write the summary of a review from `text`: the pull request's \
-                      title and description, the person's comments on lines and the names of the \
-                      changed files. Returns { text, model }.",
+                      title and description, the person's comments on lines, the names of the \
+                      changed files, and what the person has written so far. Returns { text, model }.",
         id: "review",
         label: "Review",
         rules: "The summary of the person's review, in Markdown, for the author of the change.
-Sum up the comments the person has written, the most important first. They are the only findings: never add one, and never judge what they don't mention.
-Say whether something has to change only when the person's own words do.
+What the person has written so far is their verdict: keep its meaning and every point of it, and word it well. Then sum up their comments on lines, the most important first.
+These are the only findings: never add one, and never judge what the person doesn't mention. Say whether something has to change only when the person's own words do.
 At most five sentences or a short list.",
         max_input_chars: 40_000,
     },
@@ -85,8 +85,8 @@ At most five sentences or a short list.",
         label: "Pull request",
         rules: "First line: the title alone, at most 72 characters, concise and specific, without Markdown.
 Then a blank line and the description in Markdown.
-When the material has the repository's template, keep its headings and fill in its sections for this change. Leave out its HTML comments.
-Without a template, use the headings '## Summary', with short bullet points, and '## Testing', with the checks the material names, or 'Not run'.
+When the material has the repository's template, keep its headings and fill in the sections the material speaks to. Leave the others empty, never tick a box, and leave out its HTML comments.
+Without a template, use the heading '## Summary' with short bullet points, and '## Testing' only when the material says which checks were run.
 Describe the change, not the files one by one.",
         max_input_chars: 60_000,
     },

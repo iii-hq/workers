@@ -4,12 +4,19 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { type Revision, useWriting, type Written } from './use-writing'
+import { type Ask, useWriting, type Written } from './use-writing'
+import { type History, NO_HISTORY } from './versions'
 import { WritingRow } from './WritingRow'
 
 const call = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: async () => ({ call }) }))
-vi.mock('@/hooks/use-workers-changed', () => ({ useWorkersChanged: () => {} }))
+const changes = vi.hoisted(() => new Set<() => void>())
+vi.mock('@/lib/observe-events', () => ({
+  subscribeObserved: async (_: string, __: object, tell: () => void) => {
+    changes.add(tell)
+    return () => changes.delete(tell)
+  },
+}))
 
 const SCOPE = ['repo:ada/shop']
 /** What the worker says about the kinds, with the models it may ask. */
@@ -17,23 +24,60 @@ const kinds = (asks?: string[] | null) =>
   call.mockResolvedValue({ kinds: [{ id: 'comment', asks }] })
 
 let root: Root
-let asked: (Revision | undefined)[]
+let asked: Ask[]
 let answer: { resolve(written: Written): void; reject(error: Error): void }
-let set: { value: (text: string) => void; locked: (is: boolean) => void }
+let set: { value: (text: string) => void; open: (is: boolean) => void }
+let lock: (is: boolean) => void
 const submitted = vi.fn()
 
-const write = (revision?: Revision) => {
-  asked.push(revision)
+const write = (ask: Ask) => {
+  asked.push(ask)
   return new Promise<Written>((resolve, reject) => {
     answer = { resolve, reject }
   })
 }
 
+/** What another window has written, before this one has drawn it. */
+let elsewhere: string | null
+/** Whether the history is kept outside, like the text. */
+let shared: boolean
+
 function Box() {
   const [value, setValue] = useState('')
+  const [history, setHistory] = useState<History>(NO_HISTORY)
+  const [isOpen, setIsOpen] = useState(true)
+  set = { value: setValue, open: setIsOpen }
+  return isOpen ? (
+    <Form
+      value={value}
+      setValue={setValue}
+      history={history}
+      setHistory={setHistory}
+    />
+  ) : null
+}
+
+function Form({
+  value,
+  setValue,
+  history,
+  setHistory,
+}: {
+  value: string
+  setValue: (text: string) => void
+  history: History
+  setHistory: (history: History) => void
+}) {
   const [locked, setLocked] = useState(false)
-  set = { value: setValue, locked: setLocked }
-  const writing = useWriting({ value, onChange: setValue, locked, write })
+  lock = setLocked
+  const writing = useWriting({
+    value,
+    onChange: setValue,
+    read: () => elsewhere ?? value,
+    locked,
+    write,
+    ...(shared && { history, onHistory: setHistory }),
+  })
   return (
     <form onSubmit={submitted}>
       <textarea
@@ -66,6 +110,9 @@ const page = () => document.body.textContent ?? ''
 
 beforeEach(async () => {
   asked = []
+  elsewhere = null
+  shared = false
+  changes.clear()
   submitted.mockClear()
   call.mockReset()
   kinds()
@@ -89,20 +136,23 @@ const open = async () => {
 
 it('writes when asked, says who, and never sends', async () => {
   expect(names()).toEqual(['Generate'])
-  expect(page()).toContain('Goes to your Writing model')
+  expect(page()).toContain('Goes to the model your Writing settings lead to')
   expect(asked).toEqual([])
   await press('Generate')
   expect(names()).toEqual(['Stop'])
   await say('A long answer.\r\nMore.')
   expect(box().value).toBe('A long answer.\nMore.')
   expect(names()).toEqual(['Try again', 'Shorter'])
-  expect(page()).toContain('Written by')
+  expect(page()).toContain('Written by GPT-6 Luna (Openai)')
   expect(document.activeElement).toBe(box())
   await press('Shorter')
   await say('An answer.')
   expect(asked).toEqual([
-    undefined,
-    { previous: 'A long answer.\nMore.', change: 'shorter' },
+    { own: '' },
+    {
+      own: '',
+      revision: { previous: 'A long answer.\nMore.', change: 'shorter' },
+    },
   ])
   expect(document.activeElement).toBe(box())
   await press('Undo')
@@ -125,10 +175,11 @@ it('makes a changed text the person’s own, with the draft still there', async 
   await press('Generate')
   await say('written')
   await press('Try again')
+  expect(asked[1]?.own).toBe('my own words')
   await say('written again')
   await act(async () => set.value('written again, by me'))
   expect(names()).toEqual(['Generate', 'Restore draft'])
-  expect(page()).toContain('Goes to your Writing model')
+  expect(page()).toContain('Goes to the model your Writing settings lead to')
   await press('Restore draft')
   expect(box().value).toBe('my own words')
   await press('Restore draft')
@@ -150,7 +201,7 @@ it('drops an answer after Stop and while the text is sent', async () => {
   expect(box().value).toBe('')
   await act(async () => set.value('mine'))
   await press('Generate')
-  await act(async () => set.locked(true))
+  await act(async () => lock(true))
   expect(button('Generate').disabled).toBe(true)
   await say('late')
   expect(box().value).toBe('mine')
@@ -160,18 +211,20 @@ it('keeps nothing of a text that was sent', async () => {
   await act(async () => set.value('mine'))
   await press('Generate')
   await say('written')
-  await act(async () => set.locked(true))
+  await act(async () => lock(true))
   await act(async () => set.value(''))
-  await act(async () => set.locked(false))
+  await act(async () => lock(false))
   expect(names()).toEqual(['Generate'])
 })
 
 it('says why nothing was written and leaves the text alone', async () => {
   await act(async () => set.value('mine'))
   await press('Generate')
-  await act(async () => answer.reject(new Error('No model can write')))
+  await act(async () =>
+    answer.reject(new Error('NO_MODEL: No model can write')),
+  )
   expect(box().value).toBe('mine')
-  expect(document.querySelector('[role=alert]')?.textContent).toContain(
+  expect(document.querySelector('[role=alert]')?.textContent).toBe(
     'No model can write',
   )
 })
@@ -195,14 +248,53 @@ it('has no row without a worker that writes', async () => {
   expect(names()).toEqual([])
 })
 
+it('drops an answer another window was faster than', async () => {
+  await act(async () => set.value('mine'))
+  await press('Generate')
+  elsewhere = 'theirs'
+  await say('late')
+  expect(box().value).toBe('mine')
+  expect(page()).toContain('has changed meanwhile')
+})
+
+it('keeps the way back while the box is closed, when it is kept with the text', async () => {
+  shared = true
+  await reopen()
+  await act(async () => set.value('mine'))
+  await press('Generate')
+  await say('written')
+  await act(async () => set.open(false))
+  await act(async () => set.open(true))
+  await vi.waitFor(() => act(async () => button('Undo')))
+  await press('Undo')
+  expect(box().value).toBe('mine')
+})
+
+it('keeps the way back when the worker goes away', async () => {
+  await act(async () => set.value('mine'))
+  await press('Generate')
+  await say('written')
+  call.mockRejectedValue({ code: 'function_not_found', message: 'none' })
+  await act(async () => {
+    for (const tell of changes) tell()
+  })
+  await vi.waitFor(() => act(async () => expect(names()).toEqual(['Undo'])))
+  await press('Undo')
+  expect(box().value).toBe('mine')
+  expect(names()).toEqual([])
+})
+
 it.each([
-  [null, 'Goes to your Writing model'],
+  [null, 'Goes to the model your Writing settings lead to'],
   [[], 'No model can write right now'],
-  [['a::one'], 'Goes to One'],
-  [['a::one', 'b::two'], 'Goes to One, or to Two if One can’t write'],
+  [['openai-codex::codex/gpt-6-luna'], 'Goes to GPT-6 Luna (Codex)'],
   [
-    ['a::one', 'b::two', 'c::three'],
-    'Goes to One, or to Two or 1 more if One can’t write',
+    ['openai-codex::codex/gpt-6-luna', 'openai::gpt-6-luna'],
+    'Goes to GPT-6 Luna (Codex), or to GPT-6 Luna (Openai) if that one can’t write',
+  ],
+  [
+    ['claude-code::claude-code/claude-haiku-5-5', 'b::two', 'c::three'],
+    'Goes to Haiku 5.5 (Claude Code), or to Two (B) or 1 more if that one can’t write',
   ],
 ])(
   'says before the first press where the text goes: %j',

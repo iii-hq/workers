@@ -1,11 +1,10 @@
-import { modelNameFromId } from '@/components/chat/model-picker-presentation'
 import { Button } from '@/components/shadcn/button'
-import { goesTo, useWriter } from './use-writer'
-import type { Revision, Writing } from './use-writing'
+import { goesTo, useWriter, writerName } from './use-writer'
+import type { Writing } from './use-writing'
 
 /**
  * Under a box, inside its form: has a text written into it, changes a written
- * one and takes it back. Without the worker that writes there is no row.
+ * one and takes it back. Without the worker that writes only the way back stays.
  */
 export function WritingRow({
   writing,
@@ -18,39 +17,40 @@ export function WritingRow({
   scope?: readonly string[]
 }) {
   const writer = useWriter(kind, scope)
-  if (!writer) return null
   const { canUndo, error, isLocked, isWriting, isWritten, model } = writing
+  if (!writer && !canUndo && !error && !isWriting) return null
 
   /** Back to the box once a text is there. Not from somewhere the person has gone meanwhile. */
   const ask = async (
     button: HTMLButtonElement,
-    change?: Revision['change'],
+    change?: 'shorter' | 'again',
   ) => {
     const isDone = await writing.generate(change)
-    // A button that was greyed out meanwhile has lost the focus to the page.
-    const { activeElement, body } = button.ownerDocument
-    if (isDone && (activeElement === button || activeElement === body))
+    if (isDone && button.ownerDocument.activeElement === button)
       boxOf(button)?.focus()
   }
   return (
     <div className="space-y-1">
       <div className="flex flex-wrap items-center gap-1">
         {/* One button in three states, so that it keeps the focus. */}
-        <Button
-          size="xs"
-          variant="quiet"
-          disabled={isLocked}
-          onClick={({ currentTarget }) => {
-            if (isWriting) writing.stop()
-            else void ask(currentTarget, isWritten ? 'again' : undefined)
-          }}
-        >
-          {isWriting ? 'Stop' : isWritten ? 'Try again' : 'Generate'}
-        </Button>
-        {isWritten ? (
+        {writer || isWriting ? (
           <Button
             size="xs"
             variant="quiet"
+            disabled={isLocked}
+            onClick={({ currentTarget }) => {
+              if (isWriting) writing.stop()
+              else void ask(currentTarget, isWritten ? 'again' : undefined)
+            }}
+          >
+            {isWriting ? 'Stop' : isWritten ? 'Try again' : 'Generate'}
+          </Button>
+        ) : null}
+        {writer && isWritten ? (
+          <Button
+            size="xs"
+            variant="quiet"
+            focusableWhenDisabled
             disabled={isLocked || isWriting}
             onClick={({ currentTarget }) => void ask(currentTarget, 'shorter')}
           >
@@ -61,6 +61,7 @@ export function WritingRow({
           <Button
             size="xs"
             variant="quiet"
+            focusableWhenDisabled
             disabled={isLocked || isWriting}
             onClick={({ currentTarget }) => {
               const box = boxOf(currentTarget)
@@ -73,13 +74,13 @@ export function WritingRow({
         ) : null}
         <span
           className="text-xs text-ink-faint"
-          title={isWritten ? (model ?? undefined) : writer.asks?.join(', ')}
+          title={isWritten ? (model ?? undefined) : writer?.asks?.join(', ')}
         >
           {isWriting
             ? 'Writing…'
             : model
-              ? `Written by ${modelNameFromId(model)}`
-              : isWritten
+              ? `Written by ${writerName(model)}`
+              : isWritten || !writer
                 ? null
                 : goesTo(writer)}
         </span>
