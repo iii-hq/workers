@@ -65,8 +65,8 @@ pub const USAGE_DESC: &str = "Internal control-plane: tokens and cost over a win
      providers: [{ provider, ..., models: [{ model: \"<provider>::<id>\", ... }] }], conversations (root \
      conversations, highest cost first, at most 50, sub-agents included and given apart as subagents { \
      count, cost_usd }), conversations_truncated, side_chats { count, cost_usd }, projects: [{ project_id \
-     (null: no project), name, conversations, cost_usd }], days (with by_day: true, every day since the \
-     ledger's first: [{ day, complete, models }]) }. Every counter row is { turns (root turns), \
+     (null: no project), name, conversations, cost_usd }], days (with by_day: true, every day of the \
+     window from the ledger's first to today: [{ day, complete, models }]) }. Every counter row is { turns (root turns), \
      input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd }. `complete` is false \
      when the window starts before the ledger's first day or a provider or another harness left a cost or tokens unreported (counted 0). \
      A window over 366 days is refused (invalid_request).";
@@ -627,7 +627,7 @@ pub struct UsageResponseV1 {
     /// `name: "No project"`).
     pub projects: Vec<ProjectUsageV1>,
     /// With `by_day`: every UTC day of the window from the ledger's first day
-    /// on, in order. A day before that is not listed: nobody counted.
+    /// to today, in order. A day before that is not listed: nobody counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub days: Option<Vec<DayUsageV1>>,
 }
@@ -786,6 +786,7 @@ pub async fn usage(deps: &Deps, req: UsageRequestV1) -> Result<UsageResponseV1, 
         .unwrap_or_default();
     let started = ledger_started(first_day, from_ms);
     let first = first_day.map(|day| day.max(first));
+    let last = last.min(AgentMessage::now_ms().div_euclid(DAY_MS));
     let days = req
         .by_day
         .then(|| first.map_or_else(Vec::new, |first| by_day::days(first, last, &rows, &unread)));

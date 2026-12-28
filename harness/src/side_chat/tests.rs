@@ -2330,6 +2330,7 @@ async fn usage_ledger_counts_a_conversation_its_subagent_and_side_chat() {
             .await
             .unwrap();
     assert!(!answer.complete, "the ledger starts today");
+    assert!(json!(answer).get("days").is_none(), "nobody asked by_day");
     assert_eq!(answer.totals.turns, 1);
     assert_eq!(answer.totals.input_tokens, 3_000);
     assert!((answer.totals.cost_usd - 0.016).abs() < 1e-9);
@@ -2352,13 +2353,23 @@ async fn usage_ledger_counts_a_conversation_its_subagent_and_side_chat() {
         &fake.deps,
         crate::usage_daily::UsageRequestV1 {
             from_ms: Some(day_start),
-            to_ms: None,
-            by_day: true,
+            ..Default::default()
         },
     )
     .await
     .unwrap();
     assert!(answer.complete);
+    // By day: none before the ledger's first, and none that is to come.
+    let answer = crate::usage_daily::usage(
+        &fake.deps,
+        crate::usage_daily::UsageRequestV1 {
+            from_ms: Some(day_start - 10 * 86_400_000),
+            to_ms: Some(day_start + 5 * 86_400_000),
+            by_day: true,
+        },
+    )
+    .await
+    .unwrap();
     let days = answer.days.unwrap();
     assert_eq!(days.len(), 1);
     let cost: f64 = days[0].models.iter().map(|m| m.counters.cost_usd).sum();
@@ -2369,7 +2380,7 @@ async fn usage_ledger_counts_a_conversation_its_subagent_and_side_chat() {
         crate::usage_daily::UsageRequestV1 {
             from_ms: Some(day_start - 10 * 86_400_000),
             to_ms: Some(day_start - 5 * 86_400_000),
-            ..Default::default()
+            by_day: true,
         },
     )
     .await
@@ -2379,6 +2390,7 @@ async fn usage_ledger_counts_a_conversation_its_subagent_and_side_chat() {
         crate::usage_daily::UsageCountersV1::default()
     );
     assert!(!answer.complete);
+    assert_eq!(answer.days, Some(Vec::new()));
 }
 
 /// While a conversation and its subagents are idle and unchanged, a second

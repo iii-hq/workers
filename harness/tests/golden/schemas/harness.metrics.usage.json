@@ -135,7 +135,7 @@
             "type": "string"
           },
           "models": {
-            "description": "Every model used that day, highest cost first; none: no usage.",
+            "description": "Every model used that day, highest cost first. None, on a day that is `complete`: no usage.",
             "items": {
               "$ref": "#/definitions/ModelUsageRowV1"
             },
@@ -349,7 +349,7 @@
         "type": "integer"
       },
       "days": {
-        "description": "With `by_day`: every UTC day of the window from the ledger's first day on, in order. A day before that is not listed: nobody counted.",
+        "description": "With `by_day`: every UTC day of the window from the ledger's first day to today, in order. A day before that is not listed: nobody counted.",
         "items": {
           "$ref": "#/definitions/DayUsageV1"
         },

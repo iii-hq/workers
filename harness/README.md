@@ -2480,9 +2480,10 @@ one is refused with `invalid_request`.
   harness's agent used after a conversation's last turn, nor of the turns other
   harnesses ran before the harness version that counts them.
 - With `by_day: true` the answer also has `days`, one entry per UTC day of the
-  window from the ledger's first day on: `{ day: "2026-12-28", complete, models }`,
-  side chats included. A day with no `models` had no usage; a day before the
-  ledger's first is not listed. Today's entry is what it has so far.
+  window from the ledger's first day to today: `{ day: "2026-12-28", complete,
+  models }`, side chats included. A `complete` day with no `models` had no usage;
+  a day before the ledger's first is not listed. Today's entry is what it has so
+  far.
 - Titles are read with one `session::list` of the newest root sessions (up to
   500); a conversation not among them, deleted or older, has `title: null`.
 

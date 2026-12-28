@@ -16,7 +16,8 @@ pub struct DayUsageV1 {
     /// unreported that day (counted 0), or a ledger row of it could not be
     /// read.
     pub complete: bool,
-    /// Every model used that day, highest cost first; none: no usage.
+    /// Every model used that day, highest cost first. None, on a day that is
+    /// `complete`: no usage.
     pub models: Vec<ModelUsageRowV1>,
 }
 
