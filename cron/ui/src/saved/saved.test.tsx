@@ -429,19 +429,33 @@ describe('the editor', () => {
     expect(sent('cron::schedules::update').at(-1)).toEqual({ id: 'a', revision: 8, name: 'Mine' })
   })
 
+  it('takes no change while a save is on its way, which would be lost', async () => {
+    schedules = [row('a')]
+    await render({ first: { id: 'a' } })
+    await type('Name', 'Mine')
+    let answered = () => {}
+    asked.mockImplementationOnce(() => new Promise((resolve) => (answered = () => resolve({}))))
+    await press('Save')
+    await type('Name', 'Later')
+    expect(field('Name').value).toBe('Mine')
+    await act(async () => answered())
+    expect(sent('cron::schedules::update')).toEqual([{ id: 'a', revision: 7, name: 'Mine' }])
+    expect(view.querySelector('[role="dialog"]')).toBeNull()
+  })
+
   it('keeps what was typed when it was changed somewhere else', async () => {
     schedules = [row('a')]
     await render({ first: { id: 'a' } })
     refuse['cron::schedules::update'] = { code: 'REVISION_CONFLICT', message: 'revision 8' }
+    schedules = [row('a', { revision: 8, name: 'Theirs' })]
     await type('Name', 'Mine')
     await press('Save')
     expect(view.textContent).toContain('changed somewhere else')
     expect(field('Name').value).toBe('Mine')
     // Again, it goes on top of what is there by now.
     delete refuse['cron::schedules::update']
-    schedules = [row('a', { revision: 8, name: 'Theirs' })]
     await press('Save')
-    expect(sent('cron::schedules::update').at(-1)).toMatchObject({ name: 'Mine' })
+    expect(sent('cron::schedules::update').at(-1)).toEqual({ id: 'a', revision: 8, name: 'Mine' })
     expect(view.querySelector('[role="dialog"]')).toBeNull()
   })
 

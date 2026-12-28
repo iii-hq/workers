@@ -162,6 +162,7 @@ describe('the second line', () => {
     expect(nextOf(one({ waiting: { ...waiting, provider_named: false } }))).toBeUndefined()
     expect(nextOf(one({ waiting, expires_at: NOW + 60 * MINUTE }))).toBeUndefined()
     expect(nextOf(one({ waiting, enabled: false }))).toBeUndefined()
+    expect(nextOf({ ...one({ waiting }), stopped: true })).toBeUndefined()
   })
 
   it('counts down', () => {

@@ -294,6 +294,8 @@ export function rebased(draft: Draft, before: Draft, now: Draft): Draft {
     // A chat somebody else chose has no model of its own to take over.
     if (now.chat !== before.chat) kept.add('runsAs')
   }
+  // A model or a profile is of the harness it was chosen for.
+  if (now.harness !== before.harness) kept.delete('runsAs')
   return { ...now, ...Object.fromEntries([...kept].map((key) => [key, draft[key]])) }
 }
 

@@ -318,7 +318,7 @@ fn a_ticket_changes_when_its_plan_does() {
     let ticket = find_ticket(&board, "KAN-1").unwrap();
     assert_eq!(ticket.updated_at, before, "the ticket itself is as it was");
 
-    let summary = summarize(ticket, board.plans.get(&ticket.id));
+    let summary = summarize(ticket, board.plans.get(&ticket.id), Vec::new());
     assert_eq!(summary.updated_at, at(9));
     let row = serde_json::to_value(&summary).unwrap();
     assert_eq!(
@@ -326,7 +326,7 @@ fn a_ticket_changes_when_its_plan_does() {
         json!({ "done": 0, "total": 2, "doing": "Reading" })
     );
     assert_eq!(row["criteria"], json!({ "met": 0, "total": 2 }));
-    let view = view_of(&board, &ticket.id, "done", None).unwrap();
+    let view = view_of(&board, &ticket.id, &context()).unwrap();
     assert_eq!(view.ticket.updated_at, at(9));
     assert_eq!(view.plan.unwrap().steps.len(), 2);
     assert_eq!(newest_write(&board), at(9));
@@ -350,15 +350,19 @@ fn a_ticket_changes_when_its_plan_does() {
     };
     assert_eq!(list_tickets(&board, &since).len(), 1);
     let ticket = find_ticket(&board, "KAN-1").unwrap();
-    let row = summarize(ticket, board.plans.get(&ticket.id));
+    let row = summarize(ticket, board.plans.get(&ticket.id), Vec::new());
     assert_eq!((row.plan, row.updated_at), (None, at(10)));
-    let view = view_of(&board, &ticket.id, "done", None).unwrap();
+    let view = view_of(&board, &ticket.id, &context()).unwrap();
     assert_eq!((view.plan, view.ticket.updated_at), (None, at(10)));
     assert!(!clear(&mut board, 11), "there is none to clear");
     assert_eq!(newest_write(&board), at(10));
 
-    let bare =
-        serde_json::to_value(summarize(find_ticket(&board, "KAN-2").unwrap(), None)).unwrap();
+    let bare = serde_json::to_value(summarize(
+        find_ticket(&board, "KAN-2").unwrap(),
+        None,
+        Vec::new(),
+    ))
+    .unwrap();
     assert_eq!(bare["plan"], Value::Null);
 }
 
