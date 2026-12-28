@@ -17,13 +17,13 @@ import {
   onCleanup,
   onMount,
 } from '@iii-dev/native-ui'
-import { tell } from './actions'
+import { setMilestone, tell } from './actions'
 import type { Who } from './activity'
 import {
   type AskAnswer,
   type Brief,
   type ChangeEvent,
-  type Comment,
+  type Criterion,
   kanban,
   type OpenAsk,
   type Outcome,
@@ -32,15 +32,21 @@ import {
   type Ticket,
 } from './api'
 import { answersOf, EMPTY_PICK, endOf, endWords, type Pick } from './asks'
-import { allRows, isOlder, subtaskStats, type WriteKind } from './board'
-import { scene } from './derived'
+import { allRows, findRow, isOlder, subtaskStats, type WriteKind } from './board'
+import { asksOf, isReady, scene, toldOf, workOf } from './derived'
 import { type Around, follow } from './follow'
 import { cut, mark, priorityLabel, shareText, statusLabel } from './format'
-import { type Item, type TicketLink, ticketItems } from './items'
+import { onward } from './ground'
+import { type Item, ringItem, stepsSaid, type TicketLink, ticketItems, tieItems } from './items'
 import { type LinkedTicket, TICKET_HREF } from './links'
 import { faceHue } from './look'
-import { pick, pickAgent } from './pages/pick'
-import { subtaskDefaults } from './rules'
+import { pickDay } from './pages/day'
+import { pick, pickAfter, pickAgent } from './pages/pick'
+import { hueOfProject } from './progress'
+import { followProject, projectAt, subject, when } from './pulse'
+import { shared } from './read'
+import { linesOf, mergeLines, subtaskDefaults } from './rules'
+import { arrived, type Doubt, doubtOf } from './said'
 import {
   agentOf,
   columns,
@@ -54,6 +60,7 @@ import {
   projects,
   readable,
   releases,
+  summaryOf,
   toast,
   unsure,
   wrote,
@@ -68,20 +75,6 @@ function mergeLinks(mentions: readonly Summary[], mentionedBy: readonly Summary[
   return [...rows.values()]
 }
 
-/** A comment sent and never answered for: it may be on the ticket, or land on it later. */
-interface Doubt {
-  /** The field as it was sent. */
-  sent: string
-  body: string
-  parent: string | null
-  /** The comments there were, and when the ticket had changed last, by the worker's clock. */
-  before: ReadonlySet<string>
-  since: number
-  /** When it was sent, by this device's. */
-  at: number
-}
-/** A comment that went out arrives in this time or not at all: the same words later are somebody's own. */
-const ARRIVES_WITHIN = 10 * 60_000
 const ARRIVED = 'Your comment arrived'
 
 /**
@@ -92,7 +85,9 @@ const fields = new Map<string, ReturnType<typeof newField>>()
 function newField() {
   const [draft, setDraft] = createSignal('')
   const [sending, setSending] = createSignal(false)
-  return { draft, setDraft, sending, setSending, doubt: null as Doubt | null }
+  /** The comment nobody answered for, and the field as it was sent. */
+  const doubt = null as (Doubt & { sent: string }) | null
+  return { draft, setDraft, sending, setSending, doubt }
 }
 function fieldOf(key: string) {
   const field = fields.get(key) ?? newField()
@@ -124,7 +119,25 @@ interface Answered extends Given {
 
 export type Desk = ReturnType<typeof createDesk>
 
-export function createDesk(key: string) {
+/** What the person wrote and isn't saved yet, by ticket and field, over what was there as they began. */
+const unsaved = new Map<string, { was: string; text: string }>()
+
+/** Things that are met stop being it, and the proof somebody gave for each goes: the person says whether that is meant. */
+const losesProof = (of: readonly Criterion[]): Promise<boolean> => {
+  const [one] = of
+  const proofs = of.map((c) => c.proof?.text).join('; ')
+  return iii.ui.confirm({
+    title: of.length > 1 ? 'Take them back?' : 'Take it back?',
+    message:
+      of.length > 1
+        ? `${of.length} things aren't met any more, and their proofs go: ${cut(proofs, 200)}.`
+        : `${cut(one.text, 120)}. It isn't met any more, and its proof goes: ${proofs}.`,
+    confirm: of.length > 1 ? 'Take them back' : 'Take it back',
+  })
+}
+
+/** `alone`: the page has no root under it, so it reads what the root would have, and what it opens stays in its tab. */
+export function createDesk(key: string, alone: () => boolean = () => false) {
   const [ticket, setTicket] = createSignal<Ticket | null>(null)
   const [error, setError] = createSignal<string | null>(null)
   const [allLinks, setLinks] = createSignal<TicketLink[]>([])
@@ -163,6 +176,12 @@ export function createDesk(key: string) {
     setError(null)
   }
 
+  /** A write's answer, which doesn't say who waits for the ticket: only one that is read does. */
+  const showWritten = (next: Ticket): void => {
+    const { waited_by = null, waited_more = 0 } = ticket() ?? {}
+    show(next.waited_by ? next : { ...next, waited_by, waited_more })
+  }
+
   /** What is heard while a ticket is read, with whether it was late: the worker may have answered before it. */
   let meanwhile: [event: ChangeEvent, late: boolean][] = []
   let reading = 0
@@ -171,8 +190,13 @@ export function createDesk(key: string) {
     const from = meanwhile.length
     reading += 1
     try {
-      const read = await kanban.ticket(id)
-      return meanwhile.slice(from).reduce((t, [event, late]) => follow(t, event, around(), late).ticket, read)
+      let t = await kanban.ticket(id)
+      for (const [event, late] of meanwhile.slice(from)) {
+        const { ticket: next, missing } = follow(t, event, around(), late)
+        t = next
+        if (missing) soon('self', () => read(true))
+      }
+      return t
     } finally {
       reading -= 1
       if (!reading) meanwhile = []
@@ -252,7 +276,8 @@ export function createDesk(key: string) {
   const around = (): Around => ({
     done: meta()?.done ?? '',
     canceled: meta()?.canceled ?? null,
-    card: (id) => allRows(lanes()).find((r) => r.id === id),
+    stages: scene().stages,
+    card: (id) => findRow(lanes(), id),
   })
 
   onCleanup(
@@ -297,13 +322,17 @@ export function createDesk(key: string) {
   const linked = createMemo<LinkedTicket[]>(() =>
     allLinks().map(({ ticket: t }) => ({ key: t.key, title: t.title, status: statusLabel(columns(), t.status) })),
   )
-  /** Without the parent and the subtasks, which have their places. */
+  /** Without the parent, the subtasks and what comes before or after it, which have their places. */
   const links = createMemo(() => {
     const t = ticket()
-    return t
-      ? allLinks().filter((l) => l.ticket.id !== t.parent_id && !t.children.some((c) => c.id === l.ticket.id))
-      : []
+    if (!t) return []
+    const placed = new Set([t.parent_id, ...[...t.children, ...t.after, ...(t.waited_by ?? [])].map((x) => x.id)])
+    return allLinks().filter((l) => !placed.has(l.ticket.id))
   })
+  const ties = createMemo((before: Item[]) => {
+    const t = ticket()
+    return shared(before, t ? tieItems(t, scene().stages, columns(), editable()) : [])
+  }, [])
   /** `2 of 5` of the parent's subtasks, or nothing. */
   const parentProgress = createMemo(() => {
     const id = ticket()?.parent_id
@@ -319,7 +348,37 @@ export function createDesk(key: string) {
     return p?.total ? `${p.done} of ${p.total}` : ''
   })
 
-  const items = (withLinks: boolean): Item[] => {
+  // ── What it is part of ────────────────────────────────────────────────────
+
+  const projectId = createMemo(() => ticket()?.project_id ?? '')
+  // How its milestones go: said by the worker for the whole project.
+  createEffect(() => {
+    const id = projectId()
+    // With no root, it also says who works on it, what waits, and what day it is.
+    if (alone() ? ticket() : id && ticket()?.milestone_ids.length && id !== subject()) followProject(id)
+  })
+  const said = createMemo(() => {
+    const t = ticket()
+    if (!t) return null
+    return alone() ? toldOf(t) : { ready: isReady(t.id), work: workOf(t.id) }
+  })
+  const hue = () => hueOfProject(projectAt(projectId()))
+  const milestones = createMemo(() => {
+    const ids = ticket()?.milestone_ids ?? []
+    return projectAt(projectId())?.milestones.filter((m) => ids.includes(m.id)) ?? []
+  })
+  const steps = createMemo(() => {
+    const t = ticket()
+    return t ? stepsSaid(t, !!asksOf().get(t.id)?.length || t.open_questions > 0, when()) : []
+  })
+
+  const ring = createMemo(() => {
+    const t = ticket()
+    return t ? ringItem(t, steps(), hue()) : null
+  })
+
+  /** `aside`: a side of the page shows what it is part of. */
+  const items = (aside: boolean, wide: boolean): Item[] => {
     const t = ticket()
     const m = meta()
     if (!t) return []
@@ -331,7 +390,14 @@ export function createDesk(key: string) {
       canceled: m?.canceled ?? null,
       who,
       linked: linked(),
-      links: withLinks ? links() : [],
+      links: aside ? [] : links(),
+      ties: aside ? [] : ties(),
+      steps: aside ? [] : steps(),
+      milestones: aside ? [] : milestones(),
+      ring: aside ? null : ring(),
+      hue: hue(),
+      when: when(),
+      wide,
       expanded: expanded(),
       unfolded: unfolded(),
       allSubtasks: allSubtasks(),
@@ -430,11 +496,14 @@ export function createDesk(key: string) {
       const next = await work()
       if (next) {
         wrote(next, kind)
-        show(next)
+        showWritten(next)
       }
       return !!next
     } catch (err) {
-      toast(`${failure}: ${readable(err)}`, 'error')
+      toast(
+        unsure(err) ? `It isn't known whether it was saved. ${readable(err)}` : `${failure}: ${readable(err)}`,
+        'error',
+      )
       void read(true)
       return false
     } finally {
@@ -477,7 +546,7 @@ export function createDesk(key: string) {
   const move = async (status: string) => {
     const t = ticket()
     const next = t && (await moveTicket(t.id, status, undefined, t.status))
-    if (next) show(next)
+    if (next) showWritten(next)
   }
 
   const changeStatus = async (anchor: NodeRef | null) => {
@@ -520,6 +589,94 @@ export function createDesk(key: string) {
     if (picked && picked.value !== current) await patch({ [kind]: picked.value })
   }
 
+  const changeMilestones = async () => {
+    const t = ticket()
+    // The ticket as it is when its turn to be written comes.
+    if (t && (await setMilestone([summaryOf(t)], () => summaryOf(ticket() ?? t)))) void read(true)
+  }
+
+  const changeDue = async () => {
+    const t = ticket()
+    const day = t && (await pickDay(`${t.key} is due`, t.due_at))
+    if (t && day !== undefined && day !== t.due_at) await patch({ due_at: day })
+  }
+
+  /**
+   * The ticket as it is after the person wrote for a while. Null when it can't be read, and that is said: with what was
+   * here before, theirs could go over somebody else's without a word.
+   */
+  const latest = async (): Promise<Ticket | null> => {
+    try {
+      const next = await fetch(ticket()?.id ?? key)
+      show(next)
+      return next
+    } catch (err) {
+      const kept = 'Your words are kept for the next try'
+      toast(
+        `Nothing was saved: it couldn't be checked whether it changed meanwhile. ${kept}. ${readable(err)}`,
+        'error',
+      )
+      return null
+    }
+  }
+
+  /**
+   * What done means, a line for each: a line left as it was keeps its proof, and what somebody else did to the list
+   * while the person wrote stays done.
+   */
+  const editMeans = async () => {
+    const t = ticket()
+    if (!online()) return toast(OFFLINE, 'error')
+    if (!t || !editable()) return
+    const slot = `${t.id}/criteria`
+    const before = unsaved.get(slot)
+    const was = before?.was ?? t.criteria.map((c) => c.text).join('\n')
+    let text = before?.text ?? was
+    for (;;) {
+      const said = await iii.nav.push<{ text: string }>('text', {
+        title: 'What done means',
+        initial: text,
+        multiline: true,
+        plain: true,
+        placeholder: 'One thing that has to be true on each line',
+      })
+      if (typeof said?.text !== 'string') break
+      text = said.text
+      const [from, mine] = [linesOf(was), linesOf(text)]
+      if (mine.join('\n') === from.join('\n')) break
+      unsaved.set(slot, { was, text })
+      const now = await latest()
+      if (!now) return
+      const lines = now.criteria.map((c) => c.text)
+      const criteria = mergeLines(from, mine, lines)
+      if (criteria.join('\n') === lines.join('\n')) break
+      const kept = new Set(criteria.map((c) => c.toLowerCase()))
+      const go = now.criteria.filter((c) => c.met && c.proof && !kept.has(c.text.toLowerCase()))
+      if (go.length && !(await losesProof(go))) continue
+      if (await patch({ criteria })) break
+      return
+    }
+    unsaved.delete(slot)
+  }
+
+  /** The person says a thing is met, or takes it back: the proof somebody gave for it goes then. */
+  const meet = async (id: string, met: boolean): Promise<void> => {
+    const t = ticket()
+    const c = t?.criteria.find((x) => x.id === id)
+    if (!t || !c || c.met === met) return
+    if (!online()) return toast(OFFLINE, 'error')
+    if (!met && c.proof && !(await losesProof([c]))) return
+    setBusy((b) => b + 1)
+    try {
+      await kanban.criterion(t.id, id, met)
+    } catch (err) {
+      toast(`Couldn't save: ${readable(err)}`, 'error')
+    } finally {
+      setBusy((b) => b - 1)
+      await read(true)
+    }
+  }
+
   /** A slot of the sentence of its state. */
   const change = (slot: string, anchor: NodeRef | null) =>
     tell(() => {
@@ -528,6 +685,8 @@ export function createDesk(key: string) {
       if (slot === 'status') return changeStatus(anchor)
       if (slot === 'priority') return changePriority(anchor)
       if (slot === 'who') return changeAssignee()
+      if (slot === 'milestones') return changeMilestones()
+      if (slot === 'due') return changeDue()
       return changeFacet(slot === 'project' ? 'project' : 'release')
     })
 
@@ -546,20 +705,60 @@ export function createDesk(key: string) {
     if (choice === 0) await patch({ remove_labels: [label] })
   }
 
+  /** What it comes after, all of it chosen at once. The picker saves it: a refusal is said there. */
+  const addAfter = async () => {
+    const t = ticket()
+    if (t && (await pickAfter(t))) void read(true)
+  }
+  const afterMenu = async (id: string) => {
+    const tie = ticket()?.after.find((a) => a.id === id)
+    if (!tie) return
+    const words = `After ${tie.key}`
+    const choice = await iii.ui.actionMenu(null, {
+      title: words,
+      subtitle: tie.title,
+      actions: [{ label: `Remove “${words}”`, icon: 'x', destructive: true }],
+    })
+    if (choice === 0) await patch({ remove_after: [id] })
+  }
+
   const edit = async (field: 'title' | 'description') => {
     const t = ticket()
     if (!online()) return toast(OFFLINE, 'error')
     if (!t || !editable()) return
-    const result = await iii.nav.push<{ text: string }>('text', {
-      title: field === 'title' ? 'Edit title' : 'Edit description',
-      initial: field === 'title' ? t.title : t.description,
-      multiline: field === 'description',
-    })
-    const text = typeof result?.text === 'string' ? result.text : null
-    if (text === null) return
-    const value = field === 'title' ? text.trim() : text
-    if ((field === 'title' && !value) || value === (field === 'title' ? t.title : t.description)) return
-    await patch({ [field]: value })
+    const slot = `${t.id}/${field}`
+    const before = unsaved.get(slot)
+    let was = before?.was ?? t[field]
+    let text = before?.text ?? was
+    for (;;) {
+      const result = await iii.nav.push<{ text: string }>('text', {
+        title: field === 'title' ? 'Edit title' : 'Edit description',
+        initial: text,
+        multiline: field === 'description',
+      })
+      if (typeof result?.text !== 'string') break
+      text = field === 'title' ? result.text.trim() : result.text
+      if ((!text && field === 'title') || text === was) break
+      unsaved.set(slot, { was, text })
+      const now = (await latest())?.[field]
+      if (now === undefined) return
+      if (text === now) break
+      // Written by somebody else since: whose stays is the person's to say, and what they wrote is still there.
+      const over =
+        now === was ||
+        (await iii.ui.confirm({
+          title: `Somebody changed the ${field}`,
+          message: `It changed while you were writing. Saving puts yours in its place; Cancel takes you back to your text. It says now: ${cut(now, 200) || 'nothing'}`,
+          confirm: 'Save mine',
+          destructive: true,
+        }))
+      if (over) {
+        if (await patch({ [field]: text })) break
+        return
+      }
+      was = now
+    }
+    unsaved.delete(slot)
   }
 
   const addSubtask = async () => {
@@ -631,6 +830,9 @@ export function createDesk(key: string) {
     if (!t.deleted_at) {
       entries.push([{ label: 'Edit title', icon: 'pencil' }, () => edit('title')])
       entries.push([{ label: 'Edit description', icon: 'pencil' }, () => edit('description')])
+      entries.push([{ label: 'What done means…', icon: 'list-checks' }, editMeans])
+      if (t.project_id) entries.push([{ label: 'Milestones…', icon: 'milestone' }, changeMilestones])
+      entries.push([{ label: 'Due date…', icon: 'calendar' }, changeDue])
       if (!t.parent_id) {
         entries.push([{ label: 'Add subtask', icon: 'circle-plus' }, addSubtask])
         entries.push([{ label: 'Add existing ticket…', icon: 'list-tree' }, addExisting])
@@ -697,22 +899,9 @@ export function createDesk(key: string) {
     if (replyTo()?.id === sent.parent) setReplyTo(null)
     if (draft().startsWith(sent.sent)) setDraft(draft().slice(sent.sent.length).trimStart())
   }
-  /**
-   * Whether `t` has the comment nobody knew about. The same words by somebody else in the minutes after it would pass
-   * for it. Read here in that time, or written in it: either clock may be wrong.
-   */
+  /** Whether `t` has the comment nobody knew about. */
   const heard = (t: Ticket): boolean => {
-    const d = field.doubt
-    if (!d) return false
-    const inTime = Date.now() - d.at <= ARRIVES_WITHIN
-    const mine = (c: Comment) =>
-      c.author === 'user' &&
-      c.body === d.body &&
-      c.parent_id === d.parent &&
-      !d.before.has(c.id) &&
-      !(Date.parse(c.created_at) < d.since) &&
-      (inTime || Date.parse(c.created_at) - d.at <= ARRIVES_WITHIN)
-    if (!t.comments.some(mine)) return false
+    if (!field.doubt || !arrived(t, field.doubt)) return false
     settled()
     return true
   }
@@ -745,19 +934,11 @@ export function createDesk(key: string) {
         }
       }
       const body = sent.trim()
-      const there = ticket() ?? t
-      field.doubt = {
-        sent,
-        body,
-        parent,
-        before: new Set(there.comments.map((c) => c.id)),
-        since: Date.parse(there.updated_at),
-        at: Date.now(),
-      }
+      field.doubt = { sent, ...doubtOf(ticket() ?? t, body, parent) }
       const next = await kanban.comment(t.id, body, parent)
       settled()
       wrote(next)
-      show(next)
+      showWritten(next)
     } catch (err) {
       if (!unsure(err)) {
         field.doubt = earlier
@@ -773,10 +954,17 @@ export function createDesk(key: string) {
     }
   }
 
+  const open = (to: string) => void iii.nav.push('ticket', { key: to, ...onward(alone()) })
+  /** Its project, or the one of its milestones that was touched, on a page of this tab. */
+  const openProject = (milestone?: string) => {
+    if (projectId())
+      void iii.nav.push('project', { project: projectId(), ...(milestone && { milestone }), ...onward(true) })
+  }
+
   const openLink = (href: string) => {
     if (href.startsWith(TICKET_HREF)) {
       const to = href.slice(TICKET_HREF.length)
-      if (linked().some((l) => l.key === to)) void iii.nav.push('ticket', { key: to })
+      if (linked().some((l) => l.key === to)) open(to)
       else toast("This link can't be opened here")
     } else if (/^(https?:\/\/|mailto:)/i.test(href) && !/^https?:\/\/[^/?#]*@/i.test(href)) {
       // A web address with a user name or password in it (https://user:pw@host) is refused: it hides where it goes.
@@ -795,8 +983,19 @@ export function createDesk(key: string) {
     free: () => online() && busy() === 0,
     who,
     links,
+    ties,
     parentProgress,
     items,
+    ring,
+    steps,
+    milestones,
+    hue,
+    said,
+    alone,
+    open,
+    openProject,
+    meet,
+    editMeans,
     showSubtasks: () => setAllSubtasks(true),
     toggleComment: (id: string) => setExpanded(flip(expanded(), id)),
     toggleRun: (id: string) => setUnfolded(flip(unfolded(), id)),
@@ -831,6 +1030,8 @@ export function createDesk(key: string) {
     change,
     addLabel,
     labelMenu,
+    addAfter,
+    afterMenu,
     edit,
     addSubtask,
     toggleDeleted,
