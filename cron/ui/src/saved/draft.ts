@@ -228,7 +228,7 @@ const FOR_ONCE = { missed: 'run_once', overlap: 'queue' }
 const FOR_MANY = { missed: 'skip', overlap: 'skip' }
 
 /** `0 0 9 30 12 * 2026`: one time, written as an expression. */
-const ONE_TIME = /^\d+ \d+ \d+ \d+ (\d+|[a-z]{3}) [*?] \d{4}$/i
+const ONE_TIME = /^\d+ \d+ \d+ \d+ (\d+|[a-z]+) \S+ \d{4}$/i
 const isOnce = (draft: Draft): boolean =>
   draft.mode === 'once' ||
   (draft.mode === 'expression' && ONE_TIME.test(draft.expression.trim().split(/\s+/).join(' ')))
@@ -301,6 +301,8 @@ export function rebased(draft: Draft, before: Draft, now: Draft): Draft {
     // A chat somebody else chose has no model of its own to take over.
     if (now.chat !== before.chat) kept.add('runsAs')
   }
+  // Taken out of a chat somebody chose, it is made as shown here: that chat has nothing of it.
+  if (kept.has('chat') && !draft.chat && now.chat) for (const key of OF_ITS_OWN) kept.add(key)
   // A model or a profile is of the harness it was chosen for.
   if (now.harness !== before.harness) kept.delete('runsAs')
   return { ...now, ...Object.fromEntries([...kept].map((key) => [key, draft[key]])) }
