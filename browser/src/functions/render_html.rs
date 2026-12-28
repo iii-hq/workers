@@ -163,9 +163,13 @@ pub enum PageErrorKind {
     /// An address the page or its workers asked for, or tried to go to, and
     /// didn't get.
     Refused,
+    /// The page was given an `app` call and didn't take it in time: the
+    /// picture shows it without.
+    App,
 }
 
-/// Something that went wrong in the page. The words are the page's own.
+/// Something that went wrong in the page. The words are the page's own, but
+/// for `app`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct PageError {
     pub kind: PageErrorKind,

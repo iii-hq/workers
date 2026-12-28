@@ -12,8 +12,8 @@ use tokio::sync::watch;
 use super::Rendered;
 use super::sealed::Sealed;
 use crate::functions::render_html::{
-    Job, MAX_DATA_BYTES, MAX_MEASURED_BYTES, PageErrorKind, PageErrors, PageSize, PictureFormat,
-    QUALITY, picture_size,
+    Job, MAX_DATA_BYTES, MAX_ERRORS, MAX_MEASURED_BYTES, PageError, PageErrorKind, PageErrors,
+    PageSize, PictureFormat, QUALITY, picture_size,
 };
 use crate::scrapling::cdp::{CdpError, CdpEvent, CdpSession};
 
@@ -143,10 +143,11 @@ pub(super) async fn draw(browser: &Sealed, context: &str, job: &Job) -> Result<R
             why
         }
     })?;
-    Ok(Rendered {
-        errors: page.errors.into_vec(),
-        ..drawn
-    })
+    // The worker's own word comes first, so no page can push it off the list.
+    let mut errors = drawn.errors;
+    errors.extend(page.errors.into_vec());
+    errors.truncate(MAX_ERRORS);
+    Ok(Rendered { errors, ..drawn })
 }
 
 struct Page<'a> {
@@ -477,6 +478,7 @@ async fn work(
     run(READY, json!([{ "value": PATIENCE.as_millis() as u64 }]))
         .await?
         .map_err(|why| format!("{REFUSED}{why}"))?;
+    let mut errors = Vec::new();
     if job.app.is_some() {
         // The page can break this promise, or hold it for ever. Then it is
         // drawn as it is.
@@ -487,7 +489,18 @@ async fn work(
                 "awaitPromise": true,
             }),
         );
-        let _ = tokio::time::timeout(APP_PATIENCE, has_it).await;
+        let took = tokio::time::timeout(APP_PATIENCE, has_it).await;
+        if !matches!(took, Ok(Ok(answer)) if thrown(&answer).is_none()) {
+            errors.push(PageError {
+                kind: PageErrorKind::App,
+                text: format!(
+                    "the page didn't take its call within {} s, so it is drawn without: it isn't \
+                     an MCP App, or it is a slow one",
+                    APP_PATIENCE.as_secs()
+                ),
+                line: None,
+            });
+        }
         let quiet = json!([
             { "value": APP_STILL.as_millis() as u64 },
             { "value": APP_DRAWS.as_millis() as u64 },
@@ -585,7 +598,7 @@ async fn work(
         height,
         page,
         measured,
-        errors: Vec::new(),
+        errors,
     })
 }
 

@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use browser::config::WorkerConfig;
-use browser::functions::render_html::{Job, RenderHtmlInput};
+use browser::functions::render_html::{Job, PageErrorKind, RenderHtmlInput};
 use browser::html_render::{Rendered, Renderer};
 use outside::{NetLog, Outside, UNTIL_DONE};
 use serde_json::{Value, json};
@@ -224,7 +224,11 @@ async fn a_page_that_asks_for_nothing_is_drawn_as_it_is() {
     ] {
         let from = std::time::Instant::now();
         let drawn = draw(&renderer, page, json!({ "app": garden() })).await;
-        assert_eq!(drawn.unwrap().measured.unwrap(), "Three beds");
+        let drawn = drawn.unwrap();
+        assert_eq!(drawn.measured.unwrap(), "Three beds");
+        // The caller hears that the page never had its call.
+        let first = drawn.errors.first().expect("it is told");
+        assert_eq!(first.kind, PageErrorKind::App, "{page}");
         assert!(from.elapsed() < Duration::from_secs(15));
     }
     // One that goes elsewhere is no picture of the app.

@@ -684,7 +684,8 @@ draws nothing until the chat around it says which call it shows. `app` says it:
 - The picture is taken once nothing has changed in the document for 200 ms, 3 s
   at most after the result. What is drawn in a canvas or inside a shadow root is
   no change of the document: give such an app time with `wait_ms`. An app that
-  doesn't ask for its call within 3 s is drawn as it is.
+  doesn't ask for its call within 3 s is drawn without it, and `errors` says so with
+  an entry of the kind `app`.
 - It has no origin, so nothing it keeps lasts: `localStorage`, `sessionStorage`
   and cookies are there and empty each time.
 - It is a picture: calling a tool, opening a link or sending a message is

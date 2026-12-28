@@ -236,7 +236,7 @@
     },
     "definitions": {
       "PageError": {
-        "description": "Something that went wrong in the page. The words are the page's own.",
+        "description": "Something that went wrong in the page. The words are the page's own, but for `app`.",
         "type": "object",
         "required": [
           "kind",
@@ -275,6 +275,13 @@
             "type": "string",
             "enum": [
               "refused"
+            ]
+          },
+          {
+            "description": "The page was given an `app` call and didn't take it in time: the picture shows it without.",
+            "type": "string",
+            "enum": [
+              "app"
             ]
           }
         ]
