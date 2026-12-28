@@ -45,6 +45,7 @@ export function RepositoryRow({
   reset,
   differing,
   onOpenProject,
+  layout,
 }: {
   id: string
   label: string
@@ -55,10 +56,13 @@ export function RepositoryRow({
   /** The projects that say something else, and what. */
   differing: readonly { project: ChatProject; value: string }[]
   onOpenProject: (project: ChatProject) => void
+  /** `inline` for a switch: it stays beside its text on a phone. */
+  layout?: 'inline'
 }) {
   return (
     <SettingsRow
       id={id}
+      layout={layout}
       label={
         <span className="flex min-w-0 items-center gap-1">
           {label}
@@ -147,6 +151,7 @@ export function RepositoriesSection({
       <SettingsList>
         <RepositoryRow
           id={GENERAL_ANCHOR.agentCredits}
+          layout="inline"
           label="Remove agent credits when merging"
           description="Takes the lines agents put about themselves out of merge and squash messages, also with auto-merge. People stay as co-authors. Not in merge queues, nor in commits that are there already."
           reset={

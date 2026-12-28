@@ -444,6 +444,37 @@ it('offers only the people of the places that are chosen', async () => {
   expect(row('Bo')).toBeUndefined()
 })
 
+it('offers no people of a chosen place whose service is left out', async () => {
+  const by = (host: string, name: string) =>
+    answer({
+      items: [item('1', { id: host, host, author: { id: '1', name } })],
+    })
+  keep({
+    places: ['harbor.example.com', 'pier.example.com'].map((host) => ({
+      host,
+      scope: 'quay/tide',
+    })),
+  })
+  await show(
+    {
+      harbor: () => by('harbor.example.com', 'Bo'),
+      pier: () => by('pier.example.com', 'Ida'),
+    },
+    [source('harbor', 'Harbor'), source('pier', 'Pier')],
+  )
+  await act(async () =>
+    host.querySelector<HTMLElement>('[aria-label^="Service:"]')?.click(),
+  )
+  await settle()
+  await act(async () => row('Harbor')?.click())
+  await settle()
+  await press('Filters')
+  await act(async () => row('Author')?.click())
+  await settle()
+  expect(row('Bo')).toBeTruthy()
+  expect(row('Ida')).toBeUndefined()
+})
+
 it('clears what was typed as a filter, and keeps the words', async () => {
   keep({ query: 'author:bo tide' })
   await show({ harbor: () => answer({ items: [item('1')] }) })
