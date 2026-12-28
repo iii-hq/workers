@@ -3,13 +3,13 @@
 //! The browser has no process environment, so `GET /runtime` carries what
 //! posthog-js needs: whether it may run at all, and which PostHog person its
 //! events belong to. The engine decides: `iii-telemetry::settings` returns
-//! the result of its own opt-out check, which also sees the engine config
-//! (`enabled: false` on the telemetry worker), and the engine's `device_id`,
-//! so console events join the same person as the engine and harness events.
+//! the result of its own opt-out check and the engine's `device_id`, so
+//! console events join the same person as the engine and harness events.
 //!
 //! An engine without that function gets the local check below, which mirrors
 //! the engine's environment checks (see
-//! `engine/src/workers/telemetry/environment.rs`) but cannot see its config.
+//! `engine/src/workers/telemetry/environment.rs`) but in the console's own
+//! environment, not the engine's.
 
 use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
