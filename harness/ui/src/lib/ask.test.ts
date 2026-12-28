@@ -822,7 +822,7 @@ describe('durable asks', () => {
     ]) {
       const { iii, fire } = fakeIii()
       let reply = (_: unknown) => {}
-      const call = vi.fn(() => new Promise((resolve) => (reply = resolve)))
+      const call = vi.fn().mockImplementation(() => new Promise((resolve) => (reply = resolve)))
       const onFound = vi.fn()
       const watch = watchHeldSpawn({ ...iii, call }, { callId: 'c1', sessionId: 's1' }, 'x', onFound)
       fire('harness::on-ask-settled', { session_id: 's1', question_id: settled })
