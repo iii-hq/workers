@@ -21,6 +21,7 @@ use crate::clients::session::{LoadedEntry, SessionClient, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::send::{self, SendRequest};
+use crate::types::attachment_names::words;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 
@@ -416,7 +417,8 @@ fn read(entry: &LoadedEntry, message: &AgentMessage) -> Option<TranscriptMessage
             // it has for the person. One that has the person's words in it
             // is those words. The whole of either goes behind.
             let origin = entry.origin.as_ref();
-            let whole = ContentBlock::join_text(&user.content);
+            // A file it mentions goes by its name, as the agent reads it too.
+            let whole = words(&user.content);
             let said = iii_activity::said_by_a_worker(origin).map(|says| ("system", says));
             let typed = || Some(("person", iii_activity::words_of_the_person(origin)?));
             let (role, text, told) = match said.or_else(typed) {
@@ -571,6 +573,18 @@ mod tests {
         assert_eq!(said.told.as_deref(), Some(whole));
         let as_typed = page_of(&[entry("e1", user("Fix it", 1), None)], None);
         assert_eq!(as_typed.messages[0].told, None);
+    }
+
+    /// What the person wrote around a file reads with the file's name, not with
+    /// the token that stands for it.
+    #[test]
+    fn a_file_the_person_mentions_goes_by_its_name() {
+        let sent = json!({ "role": "user", "timestamp": 1, "content": [
+            { "type": "text", "text": "Read @attachment(id=\"a_1\") first" },
+            { "type": "file", "attachment_id": "a_1", "name": "plan.md", "mime": "text/markdown", "size": 1 }
+        ] });
+        let page = page_of(&[entry("e1", sent, None)], None);
+        assert_eq!(page.messages[0].text, "Read plan.md first");
     }
 
     #[test]
