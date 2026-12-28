@@ -210,6 +210,7 @@ import {
   observerTrigger,
 } from './ObserverDetailDialog'
 import { ReorderHandle, type ReorderTarget } from './ReorderHandle'
+import { WorktreeOf } from './WorktreeOf'
 
 /**
  * Coloured trailing text is a plain span: the tree recipe's `__meta` class
@@ -636,6 +637,7 @@ export function ChatContextPanel({
   const mentionedKey = mentioned.map((pr) => `${pr.repo}#${pr.number}`).join()
   const repo = summary?.repo ?? null
   const branch = summary?.branch ?? null
+  const worktreeOf = summary?.worktreeOf ?? null
   // `gh` for reads and actions.
   const withGh = useGhRunner({ githubAvailable, shellAvailable, workingDir })
   const readPullRequest = useCallback<ReadPullRequest>(
@@ -1231,7 +1233,10 @@ export function ChatContextPanel({
                   suffix={parentDir(workingDir)}
                   suffixIsPath
                   title={workingDir}
-                  ariaLabel={`Folder ${workingDir}`}
+                  description={
+                    worktreeOf ? <WorktreeOf checkout={worktreeOf} /> : null
+                  }
+                  ariaLabel={`Folder ${workingDir}${worktreeOf ? `, worktree of ${worktreeOf}` : ''}`}
                   meta={<ChevronDown aria-hidden className="size-4" />}
                 />
               </DropdownMenuTrigger>
@@ -2857,7 +2862,7 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
       </span>
       {description ? (
         <span className="flex min-w-0 flex-1 flex-col">
-          {labelNode}
+          {pathLabelNode ?? labelNode}
           <span className="flex min-w-0 items-center gap-1.5 truncate text-meta font-normal text-ink-faint">
             {description}
           </span>
