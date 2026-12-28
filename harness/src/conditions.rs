@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::bindings::Binding;
 use crate::deps::Deps;
 use crate::policy::CompiledPolicy;
+use crate::types::turn::FunctionPolicy;
 
 /// Why a fire did not deliver. Carried onto the delivery record so "it never
 /// fired" is always answerable.
@@ -95,8 +96,18 @@ pub fn parse_decision(raw: &Value) -> Result<Decision, String> {
 pub async fn evaluate(deps: &Deps, binding: &Binding, event: Value) -> Result<Value, Skip> {
     let mut event = event;
     let policy = CompiledPolicy::from(binding.capability.as_ref());
+    let now = match binding.conditions.is_empty() {
+        true => None,
+        // Boxed: a delivery's future is deep already.
+        false => Box::pin(crate::limits::by_now(deps, binding))
+            .await
+            .map_err(|e| Skip::new("condition-policy", e, false))?,
+    };
     for condition in &binding.conditions {
-        if let Err(e) = condition_allowed(&policy, &condition.function_id) {
+        let allowed = condition_allowed(&policy, &condition.function_id).and_then(|()| {
+            crate::limits::still_runs(now.as_ref(), &condition.function_id, &Value::Null)
+        });
+        if let Err(e) = allowed {
             return Err(Skip::new(
                 "condition-policy",
                 format!("`{}`: {e}", condition.function_id),
@@ -114,6 +125,7 @@ pub async fn evaluate(deps: &Deps, binding: &Binding, event: Value) -> Result<Va
             &condition.function_id,
             &binding.owner.session_id,
             &payload,
+            now.as_ref().is_some_and(FunctionPolicy::asks),
         )
         .await
         {
@@ -186,7 +198,6 @@ fn condition_allowed(policy: &CompiledPolicy, target: &str) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::turn::FunctionPolicy;
 
     #[test]
     fn decisions_parse_from_the_typed_shape_and_bare_booleans() {
@@ -240,6 +251,7 @@ mod tests {
             allow: vec!["state::*".into(), "harness::*".into()],
             deny: vec!["state::delete".into()],
             expose: Default::default(),
+            ..Default::default()
         }));
 
         assert!(condition_allowed(&policy, "state::get").is_ok());
