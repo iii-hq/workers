@@ -125,6 +125,8 @@ export function ScheduleEditor({
 
   const startsAgent = id === undefined || before?.agent !== undefined
   const change = (over: Partial<Draft>) => {
+    // What is typed now would not be in the save, which closes the editor.
+    if (saving) return
     setProblem(undefined)
     setDraft((current) => current && { ...current, ...over })
   }
@@ -194,6 +196,7 @@ export function ScheduleEditor({
         {draft ? (
           <form
             className="cron-edit-form"
+            aria-busy={saving || undefined}
             onSubmit={(event) => {
               event.preventDefault()
               void save()
