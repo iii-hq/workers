@@ -55,6 +55,7 @@ const MADE_UP: Own = Own {
     adapter: "// iii's own program\n",
     at: "III_MADE_UP",
     keeps: "III_MADE_UP_KEEPS",
+    key: None,
     notes: &["It has a bill of its own."],
 };
 

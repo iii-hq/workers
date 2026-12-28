@@ -133,7 +133,8 @@ In every reply, link each file you name by its absolute path, with the line if y
 
 /// Why a turn ended before the agent answered its prompt.
 enum Failure {
-    SignIn,
+    /// With the agent's own sentence.
+    SignIn(String),
     /// Text a person reads.
     Other(String),
     /// The agent has no such method: text a person reads.
@@ -189,7 +190,10 @@ impl From<RpcError> for Failure {
         if let Some(sentence) = error.in_use() {
             Failure::InUse(sentence)
         } else if error.is_auth_required() {
-            Failure::SignIn
+            let RpcError::Remote { message, .. } = error else {
+                unreachable!("only an answer asks for a sign-in");
+            };
+            Failure::SignIn(message)
         } else if error.is_unknown_method() {
             Failure::NoMethod(error.to_string())
         } else {
@@ -688,7 +692,7 @@ impl Turn {
             env.insert(variable.to_string(), folder.clone());
         }
         // Once: a second try with another version starts the same files.
-        let checked = match Checked::of(&self.entry).await {
+        let checked = match Checked::of(&self.entry, self.manager.host().as_ref()).await {
             Ok(checked) => checked,
             Err(why) => {
                 // Settings say so too, as after a probe.
@@ -1117,7 +1121,7 @@ impl Turn {
                 }
                 // The agent exited: the session it may still remember is kept.
                 Err(failure) if process.rpc.is_closed() => return Err(failure),
-                Err(failure @ (Failure::SignIn | Failure::InUse(_) | Failure::Agent { .. })) => {
+                Err(failure @ (Failure::SignIn(_) | Failure::InUse(_) | Failure::Agent { .. })) => {
                     return Err(failure);
                 }
                 Err(Failure::Other(error) | Failure::NoMethod(error)) => {
@@ -3093,7 +3097,7 @@ impl Turn {
             Ok(stop) => (End::Stop(stop), Completed, None, None),
             // An added account that isn't signed in says nothing of the
             // agent's own sign-in, which the harness's state shows (D470).
-            Err(Failure::SignIn) if self.placed.added() => {
+            Err(Failure::SignIn(_)) if self.placed.added() => {
                 let name = &self.entry.name;
                 let account = self.placed.account.as_ref().map_or("", |a| a.named());
                 let text = format!(
@@ -3102,12 +3106,11 @@ impl Turn {
                 let kind = Some(ErrorKind::AuthRequired);
                 (End::Error(text.clone()), Failed, Some(text), kind)
             }
-            Err(Failure::SignIn) => {
+            Err(Failure::SignIn(said)) => {
                 let key = &self.entry.key;
                 let cache = self.manager.cache(key).await;
-                let text = cache
-                    .unwrap_or_else(|| AgentCache::new(""))
-                    .sign_in_detail(&self.entry.command, &self.entry.args);
+                let cache = cache.unwrap_or_else(|| AgentCache::new(""));
+                let text = crate::sign_in::needed(&self.entry, &cache, Some(&said));
                 let detail = text.clone();
                 self.manager
                     .record_outcome(&self.origin(), move |c| {

@@ -100,6 +100,21 @@ export const Agent = {
 }
 
 export const Cursor = {
+  auth: {
+    async login({ onLoginUrl, signal, ...options }) {
+      record('login', { options })
+      onLoginUrl('https://cursor.example/login?one=time')
+      const stopped = new Promise((_, no) => {
+        const stop = () => {
+          record('login stopped')
+          no(new AuthenticationError('Login was cancelled'))
+        }
+        if (signal.aborted) stop()
+        signal.addEventListener('abort', stop)
+      })
+      return Promise.race([script.login({ errors }), stopped])
+    },
+  },
   models: {
     async list({ apiKey }) {
       record('models', { key: hashOf(apiKey) })

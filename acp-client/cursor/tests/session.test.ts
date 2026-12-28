@@ -25,7 +25,10 @@ test('initialize says what the adapter can do', async () => {
     protocolVersion: 1,
     agentInfo: { name: 'grok-build-cursor', title: 'Grok Build (Cursor)', version: '1.7.0' },
     agentCapabilities: { promptCapabilities: { image: true }, sessionCapabilities: { resume: {}, close: {} } },
-    authMethods: [{ id: 'api-key', name: 'Cursor key', _meta: { 'api-key': {} } }],
+    authMethods: [
+      { id: 'cursor', name: 'Cursor', description: 'Sign in to Cursor in your browser' },
+      { id: 'api-key', name: 'Cursor key', _meta: { 'api-key': {} } },
+    ],
   })
 })
 

@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::npm::env_with;
 use super::{Agent, Package};
+use crate::key::Kept;
 use crate::process::read_output;
 
 /// The folder for the adapters, beside those of the agents. No agent's id
@@ -40,6 +41,8 @@ pub struct Own {
     /// The variable that names a folder for the chats. It outlives the
     /// library's versions, and the adapter makes it.
     pub keeps: &'static str,
+    /// Where its key is, when it needs one and can't keep it itself.
+    pub key: Option<Kept>,
     /// What else to know before a yes, one sentence each.
     pub notes: &'static [&'static str],
 }
@@ -123,6 +126,7 @@ pub(crate) struct Adapter {
     text: &'static str,
     /// Why it can't load the library that is installed, for the person.
     pub(crate) refusal: Option<String>,
+    pub(crate) key: Option<&'static Kept>,
 }
 
 impl Adapter {
@@ -139,6 +143,7 @@ impl Adapter {
             at: (agents.join(ADAPTERS)).join(format!("{}-{}.mjs", own.id, &sum[..12])),
             text: own.adapter,
             refusal,
+            key: own.key.as_ref(),
         }
     }
 
@@ -175,6 +180,7 @@ mod tests {
         adapter: "// iii's\n",
         at: "III_MADE_UP",
         keeps: "III_MADE_UP_KEEPS",
+        key: None,
         notes: &[],
     };
     static OLD: Own = MADE_UP;

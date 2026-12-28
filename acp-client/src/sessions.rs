@@ -120,7 +120,7 @@ impl Manager {
             },
         };
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(&entry));
-        let checked = match Checked::of(&entry).await {
+        let checked = match Checked::of(&entry, self.host().as_ref()).await {
             Ok(checked) => checked,
             Err(e) => return Ok(failed(e)),
         };
@@ -173,8 +173,8 @@ impl Manager {
         };
         let answer = match outcome {
             Ok(answer) => answer,
-            Err(Failure::SignIn) => SessionsResponse::SignIn {
-                message: cache.sign_in_detail(&entry.command, &entry.args),
+            Err(Failure::SignIn(said)) => SessionsResponse::SignIn {
+                message: crate::sign_in::needed(&entry, &cache, said.as_deref()),
             },
             Err(Failure::Other(e)) => {
                 let detail = with_stderr(&mut agent, e, stop_grace).await;

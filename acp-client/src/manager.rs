@@ -60,8 +60,11 @@ pub struct AgentRow {
     pub builtin: bool,
     /// Signed out, and its last `initialize` listed a method the app can run.
     pub can_sign_in: bool,
-    /// Ready, and the agent can sign out over ACP.
+    /// Ready, and iii can sign the agent out.
     pub can_sign_out: bool,
+    /// Only in the answer to a sign-out: what the person should know after it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -570,6 +573,7 @@ impl Manager {
             },
             None => {
                 probe(
+                    self.host().as_ref(),
                     &entry,
                     engine_url.as_deref(),
                     iii_cli_env(self.options.builtins, &entry),
@@ -1060,7 +1064,8 @@ fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> 
                     || !crate::sign_in::usable(std::slice::from_ref(m), &[]).is_empty()
             })
         });
-    let can_sign_out = state == "ready" && cache.is_some_and(crate::sign_in::signs_out);
+    let signs_out = entry.kept_key().is_some() || cache.is_some_and(crate::sign_in::signs_out);
+    let can_sign_out = state == "ready" && signs_out;
     AgentRow {
         agent: entry.key.clone(),
         harness: entry.harness_id(),
@@ -1074,6 +1079,7 @@ fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> 
         builtin: entry.builtin,
         can_sign_in,
         can_sign_out,
+        note: None,
     }
 }
 

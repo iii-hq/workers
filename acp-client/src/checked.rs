@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 
 use crate::config::AgentEntry;
+use crate::host::Host;
+use crate::key::Key;
 use crate::registry::own::Adapter;
 use crate::registry::seal::Seal;
 
@@ -16,18 +18,34 @@ pub(crate) struct Installed {
 }
 
 /// Leave to start an agent's program. A `SpawnSpec` asks for one, and only
-/// [`Checked::of`] gives it, so that no place that starts an agent can leave
-/// the look at its files out.
+/// this module gives it, so that no place that starts an agent can leave
+/// the look at its files out, or its key.
 #[derive(Debug)]
-pub struct Checked(());
+pub struct Checked {
+    /// What the process is given right after its `initialize`.
+    pub(crate) key: Option<Key>,
+}
 
 impl Checked {
+    /// [`Checked::without_key`], with the key of an agent that needs one. One
+    /// nobody signed in to starts without, and says so itself.
+    pub(crate) async fn of(entry: &AgentEntry, host: &dyn Host) -> Result<Checked, String> {
+        let checked = Checked::without_key(entry).await?;
+        let Some(kept) = entry.kept_key() else {
+            return Ok(checked);
+        };
+        match kept.read(host).await {
+            Ok(key) => Ok(Checked { key }),
+            Err(why) => Err(format!("{} wasn't started. {why}", entry.name)),
+        }
+    }
+
     /// At once for a program the person has of their own: iii doesn't know
     /// what it should look like. One iii installed has to be as it was then;
     /// the error is a sentence for the person.
-    pub(crate) async fn of(entry: &AgentEntry) -> Result<Checked, String> {
+    pub(crate) async fn without_key(entry: &AgentEntry) -> Result<Checked, String> {
         let Some(installed) = entry.installed.clone() else {
-            return Ok(Checked(()));
+            return Ok(Checked { key: None });
         };
         let name = &entry.name;
         let adapter = installed.adapter.as_ref();
@@ -43,7 +61,7 @@ impl Checked {
         });
         let held = held.await;
         match held.map_err(std::io::Error::other).flatten() {
-            Ok(true) => Ok(Checked(())),
+            Ok(true) => Ok(Checked { key: None }),
             Ok(false) => Err(format!(
                 "The files of {name} aren't the ones that were installed any more, so it wasn't started. They may be damaged, or {name} updated itself. Install it again to go on."
             )),
@@ -56,7 +74,7 @@ impl Checked {
     /// For tests that start a program of their own.
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn unlooked() -> Checked {
-        Checked(())
+        Checked { key: None }
     }
 }
 
@@ -76,7 +94,7 @@ mod tests {
 
     #[tokio::test]
     async fn only_an_installed_agent_as_it_was_gets_leave() {
-        assert!(Checked::of(&entry(None)).await.is_ok());
+        assert!(Checked::without_key(&entry(None)).await.is_ok());
 
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("files");
@@ -88,17 +106,17 @@ mod tests {
             seal,
             adapter: None,
         }));
-        assert!(Checked::of(&entry).await.is_ok());
+        assert!(Checked::without_key(&entry).await.is_ok());
 
         // Older Linux kernels count the time of a change in steps.
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(folder.join("agent"), "two").unwrap();
-        let changed = Checked::of(&entry).await.unwrap_err();
+        let changed = Checked::without_key(&entry).await.unwrap_err();
         assert!(changed.contains("Made Up updated itself"), "{changed}");
         assert!(changed.ends_with("Install it again to go on."), "{changed}");
 
         std::fs::remove_dir_all(&folder).unwrap();
-        let gone = Checked::of(&entry).await.unwrap_err();
+        let gone = Checked::without_key(&entry).await.unwrap_err();
         assert!(gone.contains("can't be read"), "{gone}");
         assert!(gone.ends_with("Install it again to go on."), "{gone}");
     }

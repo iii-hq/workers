@@ -398,6 +398,9 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
     let ring = Arc::new(Mutex::new(StderrRing::default()));
     let stderr_task = tokio::spawn(read_stderr(stderr, ring.clone(), secrets));
     let (rpc, inbound) = RpcClient::start(stdout, stdin, MAX_FRAME_BYTES);
+    if let Some(key) = &spec.checked.key {
+        rpc.hands_over(key.clone());
+    }
     let process = AgentProcess {
         rpc,
         child: ChildGuard {

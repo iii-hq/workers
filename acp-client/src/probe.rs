@@ -18,9 +18,10 @@ use crate::checked::Checked;
 use crate::config::AgentEntry;
 use crate::elicitation;
 use crate::habits::Habits;
+use crate::host::Host;
 use crate::model_lists::open_models;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
-use crate::rpc::Inbound;
+use crate::rpc::{Inbound, RpcError};
 use crate::wire::{self, Wire};
 
 pub(crate) const MAX_DETAIL_CHARS: usize = 200;
@@ -72,13 +73,16 @@ pub fn initialize_params() -> Value {
 }
 
 pub(crate) enum Failure {
-    SignIn,
+    /// With the agent's own sentence, when it said one.
+    SignIn(Option<String>),
     Other(String),
 }
 
 /// `engine_url` is set as the agent's `III_URL` with `iii_env`, and
-/// `agent_path` as its `PATH` (under the entry's own `env`), as for a turn.
+/// `agent_path` as its `PATH` (under the entry's own `env`), as for a turn;
+/// `host` has the key of an agent that needs one.
 pub async fn probe(
+    host: &dyn Host,
     entry: &AgentEntry,
     engine_url: Option<&str>,
     iii_env: &[(&str, &str)],
@@ -89,6 +93,7 @@ pub async fn probe(
     let (status, detail) = match temp_folder() {
         Ok(tmp) => {
             run(
+                host,
                 entry,
                 engine_url,
                 iii_env,
@@ -115,7 +120,9 @@ pub async fn probe(
     cache
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
+    host: &dyn Host,
     entry: &AgentEntry,
     engine_url: Option<&str>,
     iii_env: &[(&str, &str)],
@@ -124,7 +131,7 @@ async fn run(
     cwd: &Path,
     cache: &mut AgentCache,
 ) -> (ProbeStatus, Option<String>) {
-    let checked = match Checked::of(entry).await {
+    let checked = match Checked::of(entry, host).await {
         Ok(checked) => checked,
         Err(e) => return (ProbeStatus::Failed, Some(e)),
     };
@@ -160,9 +167,9 @@ async fn run(
         }
         let result = match outcome {
             Ok(()) => (ProbeStatus::Ready, None),
-            Err(Failure::SignIn) => (
+            Err(Failure::SignIn(said)) => (
                 ProbeStatus::SignIn,
-                Some(cache.sign_in_detail(&entry.command, &entry.args)),
+                Some(crate::sign_in::needed(entry, cache, said.as_deref())),
             ),
             Err(Failure::Other(error)) => (
                 ProbeStatus::Failed,
@@ -219,7 +226,9 @@ async fn talk(
             agent.rpc.request("auth/status", json!({})),
         );
         let reason = match asked.await {
-            Ok(Ok(answer)) if answer["state"] == "unauthenticated" => return Err(Failure::SignIn),
+            Ok(Ok(answer)) if answer["state"] == "unauthenticated" => {
+                return Err(Failure::SignIn(None));
+            }
             Ok(Ok(answer)) => format!("it answered state {}", answer["state"]),
             Ok(Err(e)) => format!("it failed: {e}"),
             Err(_) => format!("it got no answer in {}s", timings.auth_status.as_secs_f32()),
@@ -236,7 +245,11 @@ async fn talk(
             while let Ok(message) = inbound.try_recv() {
                 sign_in = signed_out(agent, message, asked).unwrap_or(sign_in);
             }
-            return Err(if sign_in { Failure::SignIn } else { failure });
+            return Err(if sign_in {
+                Failure::SignIn(None)
+            } else {
+                failure
+            });
         }
     };
     cache.absorb_session(&session);
@@ -279,7 +292,7 @@ async fn talk(
             && let Err(failure) = call(agent, "session/delete", params, timings.close).await
         {
             let error = match failure {
-                Failure::SignIn => "session/delete asked for sign-in".to_string(),
+                Failure::SignIn(_) => "session/delete asked for sign-in".to_string(),
                 Failure::Other(error) => error,
             };
             tracing::debug!(agent = %entry.key, %error, "the probe could not delete its session");
@@ -301,13 +314,13 @@ async fn talk(
     }
     if let Some(Err(failure)) = closed {
         let error = match failure {
-            Failure::SignIn => "session/close asked for sign-in".to_string(),
+            Failure::SignIn(_) => "session/close asked for sign-in".to_string(),
             Failure::Other(error) => error,
         };
         tracing::warn!(agent = %entry.key, %error, "the probe could not close its session");
     }
     match sign_in {
-        true => Err(Failure::SignIn),
+        true => Err(Failure::SignIn(None)),
         false => Ok(()),
     }
 }
@@ -345,7 +358,9 @@ pub(crate) async fn call(
 ) -> Result<Value, Failure> {
     match timeout(limit, agent.rpc.request(method, params)).await {
         Ok(Ok(result)) => Ok(result),
-        Ok(Err(e)) if e.is_auth_required() => Err(Failure::SignIn),
+        Ok(Err(RpcError::Remote { code, message, .. })) if code == RpcError::AUTH_REQUIRED => {
+            Err(Failure::SignIn(Some(message)))
+        }
         Ok(Err(e)) => Err(Failure::Other(format!("{method} failed: {e}"))),
         Err(_) => Err(no_answer(
             agent,

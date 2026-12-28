@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { agent, methods, ndJsonStream, type RequestError } from '@agentclientprotocol/sdk'
 import { Adapter } from './adapter.ts'
@@ -8,14 +9,18 @@ import { claimOutput } from './output.ts'
 const output = claimOutput()
 const input = Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>
 
-const adapter: Adapter = new Adapter((update) => connection.client.notify(methods.client.session.update, update))
+const adapter: Adapter = new Adapter(
+  (update) => connection.client.notify(methods.client.session.update, update),
+  async (url, message, requestId) => {
+    const link = { mode: 'url' as const, requestId, elicitationId: randomUUID(), url, message }
+    const answer = await connection.client.request<{ action: string }>(methods.client.elicitation.create, link)
+    return answer.action === 'accept'
+  },
+)
 
 const connection = agent({ name: 'grok-build-cursor' })
-  .onRequest(methods.agent.initialize, () => adapter.initialize())
-  .onRequest(methods.agent.authenticate, ({ params }) => {
-    adapter.authenticate(params)
-    return {}
-  })
+  .onRequest(methods.agent.initialize, ({ params }) => adapter.initialize(params))
+  .onRequest(methods.agent.authenticate, ({ params, requestId }) => adapter.authenticate(params, requestId))
   .onRequest(methods.agent.session.new, ({ params }) => adapter.open(params))
   .onRequest(methods.agent.session.resume, async ({ params }) => {
     const { configOptions } = await adapter.open(params, params.sessionId)

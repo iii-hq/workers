@@ -116,15 +116,18 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   that list is what gets installed, but for optional packages for other
   systems. npm runs none of their scripts, sees none
   of the person's settings, and reaches only its public registry.
+- **iii keeps the key of an agent of its own that needs one.** Sign in shows
+  the maker's link, and the key it gives goes to the `secrets` worker, for
+  acp-client alone. Without that worker the sign-in says to add it. Sign out
+  deletes the key, and its answer has a `note` for the person.
 - **iii can have agents of its own whose maker has a library instead of a
   program.** The library comes from npm once the person said yes to its page,
   like any agent from npm, and is no part of iii. A program that comes with
   the worker loads it. With no Node or an older one than it needs, the page
-  says so and nothing is downloaded. There is no such agent yet. The adapter
+  says so and nothing is downloaded. No such agent is offered yet. The adapter
   for the first one, Cursor's `@cursor/sdk`, is in `cursor/`: it runs only
   in chats on Full, offers the models and options of the person's account,
-  takes pictures, and says when a used-up limit resets. Nobody can sign in
-  to it yet.
+  takes pictures, and says when a used-up limit resets.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;

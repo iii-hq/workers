@@ -557,7 +557,7 @@ impl Manager {
         let timings = &self.options.probe;
         let deadline = Instant::now() + timings.history;
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(entry));
-        let checked = match Checked::of(entry).await {
+        let checked = match Checked::of(entry, self.host().as_ref()).await {
             Ok(checked) => checked,
             Err(e) => return Loaded::Failed(e),
         };

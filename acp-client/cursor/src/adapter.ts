@@ -5,6 +5,8 @@ import { isAbsolute, join } from 'node:path'
 import { setImmediate, setTimeout as wait } from 'node:timers/promises'
 import type {
   AuthenticateRequest,
+  AuthenticateResponse,
+  InitializeRequest,
   InitializeResponse,
   NewSessionRequest,
   NewSessionResponse,
@@ -16,8 +18,9 @@ import type {
   SetSessionConfigOptionRequest,
   SetSessionConfigOptionResponse,
 } from '@agentclientprotocol/sdk'
-import { fromCursor, refused, SIGN_IN, signInNeeded, unknownSession } from './errors.ts'
+import { failed, fromCursor, refused, SIGN_IN, signInNeeded, unknownSession } from './errors.ts'
 import { findLibrary, loadLibrary, SDK_VERSION, stateFolder } from './library.ts'
+import { signIn } from './login.ts'
 import { messageOf } from './message.ts'
 import { type Model, readModels, Selection } from './models.ts'
 import { hideKey } from './output.ts'
@@ -33,6 +36,9 @@ const SETTINGS = ['project', 'user', 'team', 'mdm', 'plugins']
 const MODELS_MS = 4000
 /** `authenticate` with this method takes the key from `_meta["api-key"].apiKey`. */
 const KEY_METHOD = 'api-key'
+/** With this one the person signs in in a browser, and the answer has the key in the same place. */
+const BROWSER_METHOD = 'cursor'
+const USABLE_KEY = /^[\x21-\x7e]{8,}$/
 /** The worker stops the process 3 s after it asked it to end. */
 const CLOSE_MS = 2500
 
@@ -63,27 +69,62 @@ export class Adapter {
   private models: Promise<Model[]> | undefined
   /** Where probes are kept, until the process ends. */
   private probes: string | undefined
+  /** Whether the client can show a link. */
+  private links = false
+  /** A sign-in that runs, or ran: this process does nothing else then. */
+  private login: AbortController | undefined
 
-  constructor(private readonly notify: (update: SessionNotification) => Promise<void>) {}
+  constructor(
+    private readonly notify: (update: SessionNotification) => Promise<void>,
+    /** Hands a link to the person, and says whether it was taken. */
+    private readonly showLink: (url: string, message: string, requestId: string | number | null) => Promise<boolean>,
+  ) {}
 
-  initialize(): InitializeResponse {
+  initialize({ clientCapabilities }: InitializeRequest): InitializeResponse {
     findLibrary()
+    this.links = Boolean(clientCapabilities?.elicitation?.url)
     return {
       protocolVersion: 1,
       agentInfo: { name: 'grok-build-cursor', title: NAME, version: SDK_VERSION },
       agentCapabilities: { promptCapabilities: { image: true }, sessionCapabilities: { resume: {}, close: {} } },
-      authMethods: [{ id: KEY_METHOD, name: 'Cursor key', _meta: { [KEY_METHOD]: {} } }],
+      authMethods: [
+        { id: BROWSER_METHOD, name: 'Cursor', description: 'Sign in to Cursor in your browser' },
+        { id: KEY_METHOD, name: 'Cursor key', _meta: { [KEY_METHOD]: {} } },
+      ],
     }
   }
 
-  authenticate({ methodId, _meta }: AuthenticateRequest): void {
+  async authenticate(
+    { methodId, _meta }: AuthenticateRequest,
+    requestId: string | number | null,
+  ): Promise<AuthenticateResponse> {
+    if (this.key !== undefined || this.login) {
+      throw refused(`${NAME} already has a key. Start it again to use another one.`)
+    }
+    if (methodId === BROWSER_METHOD) return this.signIn(requestId)
     const key = metaField(_meta, KEY_METHOD, 'apiKey')
-    if (methodId !== KEY_METHOD || typeof key !== 'string' || !/^[\x21-\x7e]{8,}$/.test(key)) {
+    if (methodId !== KEY_METHOD || typeof key !== 'string' || !USABLE_KEY.test(key)) {
       throw refused(`${NAME} got no usable key.`)
     }
-    if (this.key !== undefined) throw refused(`${NAME} already has a key. Start it again to use another one.`)
     this.key = key
-    hideKey(key)
+    hideKey(key, { answers: true })
+    return {}
+  }
+
+  /** The key goes to the client, which keeps it. This process doesn't use it. */
+  private async signIn(requestId: string | number | null): Promise<AuthenticateResponse> {
+    if (!this.links) throw refused(`${NAME} signs in with a link, and this client can't show one.`)
+    this.login = new AbortController()
+    const message = `Sign in to Cursor with this link, on any device. Cursor then makes a key for iii, which you find as "iii" in your dashboard there.`
+    try {
+      const { Cursor } = await loadLibrary()
+      const key = await signIn(Cursor, (url) => this.showLink(url, message, requestId), this.login.signal)
+      if (typeof key !== 'string' || !USABLE_KEY.test(key)) throw failed('Cursor gave no usable key.')
+      hideKey(key, { answers: false })
+      return { _meta: { [KEY_METHOD]: { apiKey: key } } }
+    } catch (error) {
+      throw fromCursor(error)
+    }
   }
 
   /** A new session, or the one with `id` from an earlier process, with every option given again. */
@@ -197,6 +238,7 @@ export class Adapter {
 
   /** Ends every agent, and with it the commands it left running. */
   async closeAll(reason?: RequestError): Promise<void> {
+    this.login?.abort()
     await inTime(
       (async () => {
         await Promise.all([...this.sessions.keys()].map((id) => this.close(id, reason)))

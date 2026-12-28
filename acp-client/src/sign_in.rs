@@ -21,6 +21,7 @@ use crate::cache::AgentCache;
 use crate::checked::Checked;
 use crate::config::AgentEntry;
 use crate::elicitation;
+use crate::key::Key;
 use crate::manager::{AgentRow, Manager, STOPPING};
 use crate::permission::single_line;
 use crate::probe::{self, Failure};
@@ -683,6 +684,10 @@ async fn work(
 ) -> Result<(), String> {
     let key = &entry.key;
     let grace = manager.options.probe.stop_grace;
+    // First: nobody should sign in for a key that then has no place.
+    if let Some(kept) = entry.kept_key() {
+        kept.can_keep(manager.host().as_ref(), &entry.name).await?;
+    }
     let folder =
         probe::temp_folder().map_err(|e| format!("Could not make a temporary folder: {e}"))?;
     let tmp_path = held.tmp.insert(folder).path().to_path_buf();
@@ -721,7 +726,13 @@ async fn work(
         }
         _ => {
             tracing::info!(agent = %key, method = %method.id, "the sign-in asks the agent to sign in");
-            by_link(entry, tx, &method.id, other_ways, inbound, held, grace).await?
+            match by_link(entry, tx, &method.id, other_ways, inbound, held, grace).await? {
+                Answered::Exited(why) => Some(why),
+                Answered::Yes(answer) => {
+                    keep_key(manager, entry, tx, &answer, held).await?;
+                    None
+                }
+            }
         }
     };
 
@@ -756,8 +767,41 @@ async fn work(
     }
 }
 
+/// Keeps the key in the agent's `answer`, for one whose key iii keeps. It is
+/// kept before the count: a process that starts after the count has it.
+async fn keep_key(
+    manager: &Manager,
+    entry: &AgentEntry,
+    tx: &watch::Sender<SignInState>,
+    answer: &Value,
+    held: &mut Held,
+) -> Result<(), String> {
+    let Some(kept) = entry.kept_key() else {
+        return Ok(());
+    };
+    let maker = kept.maker;
+    let Some(key) = Key::of_answer(answer) else {
+        held.unanswered = false;
+        return Err(format!("{maker} gave no key, so you aren't signed in."));
+    };
+    // The person is through: neither a cancel nor the time limit ends it now.
+    to(tx, Phase::Checking, |_| {});
+    // A failed write leaves `unanswered`: it may have come through.
+    let done = kept.keep(manager.host().as_ref(), &key).await;
+    done.map_err(|why| {
+        format!("{maker} signed you in, but iii couldn't keep the key, so you aren't signed in here. {why}")
+    })
+}
+
+/// How an agent took a sign-in.
+enum Answered {
+    Yes(Value),
+    /// It exited without an answer: why.
+    Exited(String),
+}
+
 /// Asks the agent to sign in with `method` and shows the link it sends,
-/// until it answers; gives why when it exited without an answer.
+/// until it answers.
 async fn by_link(
     entry: &AgentEntry,
     tx: &watch::Sender<SignInState>,
@@ -766,7 +810,7 @@ async fn by_link(
     mut inbound: mpsc::UnboundedReceiver<Inbound>,
     held: &mut Held,
     grace: Duration,
-) -> Result<Option<String>, String> {
+) -> Result<Answered, String> {
     let no_display = cfg!(target_os = "linux") && !has_display(entry);
     to(tx, Phase::Waiting, |s| {
         s.no_display = no_display;
@@ -826,14 +870,15 @@ async fn by_link(
         }
     };
     match answer {
-        Ok(_) => Ok(None),
+        Ok(answer) => Ok(Answered::Yes(answer)),
         Err(RpcError::Remote { message, .. }) => {
             held.unanswered = false;
             Err(message)
         }
         Err(RpcError::Closed) => {
             let error = "The agent exited".to_string();
-            Ok(Some(probe::with_stderr(process, error, grace).await))
+            let why = probe::with_stderr(process, error, grace).await;
+            Ok(Answered::Exited(why))
         }
     }
 }
@@ -861,7 +906,7 @@ async fn by_command(
     env.extend(login.env.clone());
     let (engine_url, path) = (manager.iii_url(), manager.agent_path_for(entry));
     let cwd = held.tmp.as_ref().expect("the folder was made").path();
-    let checked = Checked::of(entry).await?;
+    let checked = Checked::without_key(entry).await?;
     let spec = SpawnSpec {
         command: &entry.command,
         args: &args,
@@ -1019,7 +1064,11 @@ async fn start(
 ) -> Result<(Value, mpsc::UnboundedReceiver<Inbound>), String> {
     let grace = manager.options.probe.stop_grace;
     let (engine_url, path) = (manager.iii_url(), manager.agent_path_for(entry));
-    let checked = Checked::of(entry).await?;
+    // The process that gets a new key has no use for the one before.
+    let checked = match links {
+        true => Checked::without_key(entry).await?,
+        false => Checked::of(entry, manager.host().as_ref()).await?,
+    };
     let spec = SpawnSpec {
         command: &entry.command,
         args: &entry.args,
@@ -1062,13 +1111,29 @@ async fn start(
             }
             Err(failure) => {
                 let error = match failure {
-                    Failure::SignIn => "initialize asked for a sign-in".to_string(),
+                    Failure::SignIn(_) => "initialize asked for a sign-in".to_string(),
                     Failure::Other(error) => error,
                 };
                 return Err(probe::with_stderr(started, error, grace).await);
             }
         }
     }
+}
+
+/// What a person reads where an agent needs a sign-in. What the agent `said`
+/// comes first for one of iii's own, whose sentences are made for them.
+pub(crate) fn needed(entry: &AgentEntry, cache: &AgentCache, said: Option<&str>) -> String {
+    let how = cache.sign_in_detail(&entry.command, &entry.args);
+    let said = said.filter(|said| entry.kept_key().is_some() && !said.trim().is_empty());
+    let Some(said) = said.map(|said| single_line(said, MAX_TEXT_CHARS)) else {
+        return how;
+    };
+    let dot = if said.ends_with(['.', '!', '?', '…']) {
+        ""
+    } else {
+        "."
+    };
+    format!("{said}{dot} {how}")
 }
 
 /// Whether the agent of `cache` can sign out over ACP: `auth.logout` on
@@ -1098,6 +1163,19 @@ impl Manager {
         let Some(signing_out) = self.sign_ins.sign_out(key) else {
             return Err(format!("A sign-in to {name} is running. Cancel it first."));
         };
+        if let Some(kept) = entry.kept_key() {
+            let gone = kept.forget(self.host().as_ref()).await;
+            // Also when it failed: the key may be gone without a word of it.
+            self.sign_ins.raise(key);
+            drop(signing_out);
+            let row = self.probe_row(key).await;
+            gone.map_err(|why| format!("{name} did not sign out. {why}"))?;
+            tracing::info!(agent = %key, "the agent's key is deleted");
+            return Ok(AgentRow {
+                note: Some(kept.still_valid()),
+                ..row?
+            });
+        }
         let grace = self.options.probe.stop_grace;
         let did_not = || format!("{name} did not sign out.");
         let tmp = probe::temp_folder().map_err(|_| did_not())?;

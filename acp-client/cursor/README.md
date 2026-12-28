@@ -11,10 +11,15 @@ The SDK is not part of it and in no `package.json` here: it is loaded from a fol
 | The folder that holds `node_modules/@cursor/sdk` | `III_CURSOR_SDK`, a full path |
 | The folder the SDK keeps the chats in, made when missing | `III_CURSOR_STATE`, a full path |
 | The key, once, after `initialize` | `authenticate` with `methodId: "api-key"` and `_meta: {"api-key": {"apiKey": "…"}}` |
+| Or a sign-in in the browser, in a process that does nothing else | `authenticate` with `methodId: "cursor"`, from a client with `clientCapabilities.elicitation.url` |
 | That the chat is on Full | `_meta: {"iii": {"mode": "full"}}` in `session/new` and `session/resume` |
 | That a session is only to be asked what it offers | `_meta: {"iii": {"probe": true}}` in `session/new`, in place of the mode |
 
 It never reads a key from anywhere else, and takes the key out of each line it prints. A key that Cursor's agent itself says in pieces, over two updates, it wouldn't notice.
+
+## Signing in
+
+`authenticate` with `methodId: "cursor"` runs Cursor's own sign-in. The page's address goes to the client as `elicitation/create` with `mode: "url"`; a person opens it on any device. Once they said yes there, Cursor makes a key named "iii" and the time, which its dashboard lists, and the answer has it in `_meta["api-key"].apiKey`. The SDK is told to keep nothing, and the client keeps the key. The end of standard input or SIGTERM ends a sign-in that waits.
 
 ## What it answers
 

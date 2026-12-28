@@ -18,6 +18,7 @@ mod habits;
 pub mod handoff;
 pub mod history;
 pub mod host;
+pub mod key;
 pub mod launch;
 mod limits;
 pub mod manager;

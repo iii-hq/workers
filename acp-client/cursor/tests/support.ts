@@ -94,7 +94,8 @@ export class Running {
     createInterface({ input: this.child.stdout! }).on('line', (line) => {
       this.lines.push(line)
       const message = JSON.parse(line)
-      this.waiting.get(message.id)?.(message)
+      // A question of the adapter's own has ids of its own.
+      if (message.method === undefined) this.waiting.get(message.id)?.(message)
       for (const look of this.watching) look()
     })
   }
@@ -141,6 +142,12 @@ export class Running {
   updates(): Json[] {
     const messages = this.lines.map((line) => JSON.parse(line))
     return messages.filter(({ method }) => method === 'session/update').map(({ params }) => params.update)
+  }
+
+  /** What the adapter asks, and hasn't been answered here. */
+  questions(): Json[] {
+    const messages = this.lines.map((line) => JSON.parse(line))
+    return messages.filter(({ method, id }) => method !== undefined && id !== undefined)
   }
 
   /** Resolves once `seen` holds after some output. */

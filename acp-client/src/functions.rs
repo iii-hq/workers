@@ -620,7 +620,7 @@ fn register_sign_in(iii: &IIIClient, manager: &Arc<Manager>) {
             }
         })
         .description(
-            "Sign the agent out over ACP, then probe it; answers its row as acp-client::agents::list does. Refused while a sign-in to it runs.",
+            "Sign the agent out over ACP, or delete the key iii keeps for it, then probe it; answers its row as acp-client::agents::list does, with a note where the person should know more. Refused while a sign-in to it runs.",
         )
         .metadata(internal())
         .observable(false),

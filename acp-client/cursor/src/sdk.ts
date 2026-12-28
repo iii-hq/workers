@@ -81,6 +81,16 @@ export interface Sdk {
     resume(agentId: string, options: AgentOptions): Promise<CursorAgent>
   }
   Cursor: {
+    auth: {
+      login(options: {
+        openBrowser: false
+        onLoginUrl: (url: string) => void
+        signal: AbortSignal
+        /** Null: the key is only given back, and kept nowhere. */
+        store: null
+        apiKeyName: string
+      }): Promise<{ apiKey: string }>
+    }
     models: { list(options: { apiKey: string }): Promise<ModelListItem[]> }
   }
 }

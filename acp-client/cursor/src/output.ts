@@ -5,10 +5,17 @@
 
 const HIDDEN = '[key]'
 let forms: string[] = []
+/** Whether it is taken out of ACP's lines as well. */
+let answersToo = true
 
-/** From now on `key` is in nothing this process prints, as it is or inside JSON. */
-export function hideKey(key: string): void {
+/**
+ * From now on `key` is in nothing this process prints, as it is or inside
+ * JSON. `answers: false` leaves ACP's lines alone, for the process that signs
+ * in: it says the key once, and runs no agent.
+ */
+export function hideKey(key: string, { answers }: { answers: boolean }): void {
   forms = [JSON.stringify(key).slice(1, -1), key]
+  answersToo = answers
 }
 
 function withoutKey(text: string): string {
@@ -35,7 +42,8 @@ export function claimOutput(): WritableStream<Uint8Array> {
   return new WritableStream({
     write: (line) =>
       new Promise((resolve, reject) => {
-        out(withoutKey(decoder.decode(line)), (error) => (error ? reject(error) : resolve()))
+        const text = decoder.decode(line)
+        out(answersToo ? withoutKey(text) : text, (error) => (error ? reject(error) : resolve()))
       }),
   })
 }
