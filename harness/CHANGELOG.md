@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
@@ -42,43 +47,6 @@
   `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
   conversation with limits iii is told that a card, not words, takes the yes. No agent
   calls `voice::talk::*`.
-- **A chat that moves to another agent says how that went.** The
-  `harness_switch` entry of `harness::switch` names both agents with their
-  model, and the account where there are several. It says "handing over" until
-  the new agent has read the earlier messages, then "handed over" with how many
-  messages and calls it got and how many were left out, or that it failed, why,
-  and who has the chat. It also is a plain sentence, for a client that knows
-  nothing of it. A line that could not be written comes with the next message.
-  `metadata.earlier_harnesses` lists the agents that had the chat.
-  `harness::turn::report` takes `model` and `earlier` for it, and
-  `harness::handoff::render` answers `messages` and `calls`.
-- **A chat can leave an agent whose worker is gone.** `harness::switch` refused
-  with `release_failed` and `worker_gone: true` can be repeated with
-  `anyway: true`.
-- **A message remembers which chat sent it.** When a chat's agent calls
-  `harness::send`, the message carries `sender { kind: "session", session_id,
-  title }`: in the transcript entry, on `harness::status` as
-  `queued[].sender`, and on a send to the agent's own chat. The harness fills
-  it in from the call and drops what the request says; it counts only on a call
-  the agent made itself, from the harness's own connection as the engine names
-  it, so another client cannot pass for a chat, not through
-  `harness::function::call` either. A person who edits a queued message makes it
-  theirs. `title` is the title at that moment, for a chat that
-  is gone. It is not part of `origin`: memory, search, titles and
-  question cards treat the message as before. A message without a `sender` is
-  not proof that a person wrote it. Needs a session-manager that keeps the
-  field; an older one drops it.
-- **A run remembers which chat stopped it.** `stopped_by`, the same shape and
-  known in the same way, on `harness::status`, on
-  `harness::on-turn-completed` and on every turn of the tree that was stopped
-  with it, in iii and in other harnesses. The first stop decides. The
-  transcript gets one `turn_stopped` entry (`{ turn_id, stopped_by }`); a
-  person's stop writes none.
-- **An agent is told that another chat wrote to it, not the user.** A message
-  with a `sender` opens with one line in the model's request that says so and
-  names the chat. The transcript and pre-generate hooks do not get it. Other
-  harnesses' workers get it in the message they are handed, except before a
-  command or skill.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
@@ -141,16 +109,19 @@
   project's file checked and a clean answer, and the agent delivered a file that
   starts nothing. A call that names another file is refused
   (`compose_validate_file_not_read`) and says the file was not read.
-- **A refused switch says what really holds the chat.** A sub-agent that has not
-  reported back was called an observer to remove, and removing it lost its
-  result. An open card is named as a question or a permission, also while its
-  turn runs. An archived chat is refused.
-- **The next agent gets the chat as the person sees it.** The harness's own notes
-  to its model went along as the person's words. They stay behind now, and so
-  does any kind of entry the renderer does not know. A message another chat sent
-  is marked as that chat's. Pictures, the agents' own too, go by name; a message
-  with only a picture arrived empty. A reply whose worker stopped halfway goes
-  along, marked as cut off.
+- **A read that fails while the harness starts no longer costs a session its
+  observers.** The startup sweep gave up on it, and nothing observed those
+  bindings again: a parent then heard of its sub-agent's end only at the
+  report's deadline, six hours later. The sweep now runs again, and a list of
+  bindings it cannot read never makes it wait for a worker to connect. A start
+  that finds an observer's id still held reads the binding again before it takes
+  the id over, and leaves alone an observer that a spawn put there meanwhile.
+
+- **A state change missed while the harness was away is delivered after a failed
+  read too.** A one-shot observer of a state key reads that key once it observes
+  again. When that read failed, or the store did, or the session's own harness
+  had not connected yet, the session heard nothing before the observer's
+  deadline. The harness now tries again until then.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
@@ -231,6 +202,11 @@
   (`{ turn_id?, entry_id?, summary?, items? }`), kept in the side chat's
   `side_chat_summary_items`. A side chat in which the person sent nothing answers
   `{ items: [] }` and asks no model. Without them both answer as before.
+- **An agent is told that another chat wrote to it, not the user.** A message
+  with a `sender` opens with one line in the model's request that says so and
+  names the chat. The transcript and pre-generate hooks do not get it. Other
+  harnesses' workers get it in the message they are handed, except before a
+  command or skill.
 - **A worker's question card takes a free-text question, a longer list and a choice with no
   free text.** In the `request` of `harness::ask::open`, a question with no `options` is one
   the person types the answer to, a question may have up to 12 options (it was 4), and
@@ -270,6 +246,12 @@
   run on it. Errors are one JSON object with a `code`. The event is a hint to read again, carries no link or code, and has the
   harness observe `tmux::on-changed` only while something observes it. A row of
   `harness::harnesses::list` names its family in `account_family`.
+- **A run remembers which chat stopped it.** `stopped_by`, the same shape and
+  known in the same way, on `harness::status`, on
+  `harness::on-turn-completed` and on every turn of the tree that was stopped
+  with it, in iii and in other harnesses. The first stop decides. The
+  transcript gets one `turn_stopped` entry (`{ turn_id, stopped_by }`); a
+  person's stop writes none.
 - `harness::accounts::*` serves every family a worker holds (harness-hub F3, F4): a worker with
   `<prefix>::accounts::describe` is found by it, and its families are listed, signed in, changed
   and removed through its own functions. Today those are `codex` (provider-openai-codex) and
@@ -287,10 +269,23 @@
   another account or shape it is `invalid_input`.
 - A sign-in with `make_default` whose account didn't become the default ends `done` with the
   problem `default_unchanged` and why; `result.default` is what tmux says, or said last.
+- **A chat that moves to another agent says how that went.** The
+  `harness_switch` entry of `harness::switch` names both agents with their
+  model, and the account where there are several. It says "handing over" until
+  the new agent has read the earlier messages, then "handed over" with how many
+  messages and calls it got and how many were left out, or that it failed, why,
+  and who has the chat. It also is a plain sentence, for a client that knows
+  nothing of it. A line that could not be written comes with the next message.
+  `metadata.earlier_harnesses` lists the agents that had the chat.
+  `harness::turn::report` takes `model` and `earlier` for it, and
+  `harness::handoff::render` answers `messages` and `calls`.
 - `harness::accounts::resolve` answers the default account for a pin whose account is gone.
 - A turn on an account whose removal tmux never answered says that tmux isn't answering.
 - Permissions: agents may call those three reads; sign-ins, `set_default`, pins, edits, removals
   and rules need the person's approval, as `tmux::accounts::*` do; `resolve` is denied.
+- **A chat can leave an agent whose worker is gone.** `harness::switch` refused
+  with `release_failed` and `worker_gone: true` can be repeated with
+  `anyway: true`.
 - Skipping Claude Code's permission prompts (claude-code-skip-permissions §1-§3). The Chat
   settings gain `claude_code: { skip_permissions }` (`false` by default, always in
   `harness::chat-settings::get` and `on-changed`; `set` takes `true`, `false` or `null`, refuses
@@ -344,6 +339,19 @@
   reaches the parent quoted between `<sub_agent_reply>` lines, framed as the sub-agent's output;
   a failure held for the person's retry is no ending (`terminal: false`), so the parent is notified
   once, when the retry ends.
+- **A message remembers which chat sent it.** When a chat's agent calls
+  `harness::send`, the message carries `sender { kind: "session", session_id,
+  title }`: in the transcript entry, on `harness::status` as
+  `queued[].sender`, and on a send to the agent's own chat. The harness fills
+  it in from the call and drops what the request says; it counts only on a call
+  the agent made itself, from the harness's own connection as the engine names
+  it, so another client cannot pass for a chat, not through
+  `harness::function::call` either. A person who edits a queued message makes it
+  theirs. `title` is the title at that moment, for a chat that
+  is gone. It is not part of `origin`: memory, search, titles and
+  question cards treat the message as before. A message without a `sender` is
+  not proof that a person wrote it. Needs a session-manager that keeps the
+  field; an older one drops it.
 - Permission cards v2, relay states and the Needs-you index (tech-specs/2026-12-chat-harnesses
   H27–H30; the ide project permission-requests). `harness::ask::open`'s request may carry one
   `permission`, `trust` or `terminal` object (at most 16 KiB as JSON), kept as given in the
@@ -655,6 +663,16 @@
   A sub-agent already left in `error` stays so until it finishes (`done`), unless the
   provider-claude-code with the matching fix writes `working` back on its next transcript
   line.
+- **A refused switch says what really holds the chat.** A sub-agent that has not
+  reported back was called an observer to remove, and removing it lost its
+  result. An open card is named as a question or a permission, also while its
+  turn runs. An archived chat is refused.
+- **The next agent gets the chat as the person sees it.** The harness's own notes
+  to its model went along as the person's words. They stay behind now, and so
+  does any kind of entry the renderer does not know. A message another chat sent
+  is marked as that chat's. Pictures, the agents' own too, go by name; a message
+  with only a picture arrived empty. A reply whose worker stopped halfway goes
+  along, marked as cut off.
 - A turn that names only a model (`claude-code/…`, `codex/…`, a bare id the router
   resolves) no longer stores its replies with an empty `provider`. The final write records
   the provider that served the reply, so `harness::metrics` `by_model` and the
