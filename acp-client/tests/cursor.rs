@@ -50,7 +50,8 @@ const check = ({ errors, apiKey }) => {
 }
 export const models = (given) => {
   check(given)
-  return [{ id: 'auto', displayName: 'Auto' }]
+  if (read('down')) throw new given.errors.NetworkError('Service unavailable')
+  return [{ id: 'auto', displayName: 'Auto' }, { id: 'big-1', displayName: 'Big' }]
 }
 export const login = async ({ errors }) => {
   const said = await until('go')
@@ -296,12 +297,19 @@ impl Desk {
     }
 
     async fn send(&self, turn: &str, text: &str) {
-        let payload = json!({
+        self.send_in(turn, text, None).await;
+    }
+
+    async fn send_in(&self, turn: &str, text: &str, model: Option<&str>) {
+        let mut payload = json!({
             "session_id": "s1", "turn_id": turn, "harness": HARNESS,
             "cwd": self.data.path().display().to_string(),
             "message": {"role": "user", "content": [{"type": "text", "text": text}], "timestamp": 0},
             "user_entry_id": format!("e_{turn}_user"),
         });
+        if let Some(model) = model {
+            payload["model"] = json!(model);
+        }
         let id = format!("{HARNESS}::harness::turn");
         self.host.invoke(&id, payload).await.unwrap();
     }
@@ -735,6 +743,25 @@ async fn a_secrets_worker_that_starts_later_is_waited_for() {
     });
     desk.send("t1", "hi").await;
     assert_eq!(desk.end("t1").await["status"], "completed");
+}
+
+/// The adapter asks for the list once: sent again, the message has another.
+#[tokio::test]
+async fn a_picked_model_is_there_again_after_a_list_that_failed_once() {
+    let desk = Desk::new().await;
+    desk.takes(&[KEY]);
+    desk.sign_in(KEY).await;
+    desk.says("down", "now");
+    desk.send_in("t1", "hi", Some("big-1")).await;
+    let end = desk.end("t1").await;
+    assert_eq!(end["status"], "failed", "{end}");
+    let reason = end["reason"].as_str().unwrap();
+    assert!(reason.ends_with("Send it again, or pick Auto."), "{reason}");
+    assert!(desk.asked("send").is_empty());
+    std::fs::remove_file(desk.away.path().join("down")).unwrap();
+    desk.send_in("t2", "hi", Some("big-1")).await;
+    assert_eq!(desk.end("t2").await["status"], "completed");
+    assert_eq!(desk.asked("send")[0]["send"]["model"]["id"], "big-1");
 }
 
 /// The write came through, and only its answer was lost.

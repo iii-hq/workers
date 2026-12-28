@@ -1132,12 +1132,7 @@ pub(crate) fn needed(entry: &AgentEntry, cache: &AgentCache, said: Option<&str>)
     let Some(said) = said.map(|said| single_line(said, MAX_TEXT_CHARS)) else {
         return how;
     };
-    let dot = if said.ends_with(['.', '!', '?', '…']) {
-        ""
-    } else {
-        "."
-    };
-    format!("{said}{dot} {how}")
+    format!("{} {how}", crate::quota::sentence(&said))
 }
 
 /// Whether the agent of `cache` can sign out over ACP: `auth.logout` on
