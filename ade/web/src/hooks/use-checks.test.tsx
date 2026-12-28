@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { act, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChecksMark, checksWords } from '@/components/chat/ChecksMark'
 import type { GhRunner, PullRequestRef } from '@/lib/chat-aside'
-import { KNOWN_FOR_MS, resetKnownChecksForTests } from '@/lib/known-checks'
+import {
+  KNOWN_FOR_MS,
+  noteChecks,
+  resetKnownChecksForTests,
+} from '@/lib/known-checks'
 import { FOLLOWED_AT_MOST, useChecks, useFollowChecks } from './use-checks'
 import { LIVE_CHECKS_MS } from './use-live-checks'
 
@@ -99,6 +104,13 @@ describe('checks, the same everywhere', () => {
     await act(async () => root.render([badge]))
     await pass(KNOWN_FOR_MS)
     expect(box.querySelector('b')).toBeNull()
+  })
+
+  it('is drawn to a string as well', () => {
+    const badge = <Badge addresses={[pr(1).url]} />
+    expect(renderToStaticMarkup(badge)).toBe('')
+    noteChecks(pr(1), { total: 3, passed: 1, failed: 0, running: 2 })
+    expect(renderToStaticMarkup(badge)).toContain('2/3')
   })
 
   it('reads the newest few of many, and none out of sight', async () => {
