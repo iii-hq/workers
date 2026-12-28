@@ -4339,6 +4339,7 @@ export function ChatView({
   // and the next new chat that asks has it marked. A chat that has started
   // keeps its folder controls as they are.
   const chooseNoProject = conversationsCtx?.chooseNoProject
+  const moveToProject = conversationsCtx?.moveToProject
   const workingDirNoProject = useMemo(
     () =>
       conversation.draft && !readOnly && chooseNoProject
@@ -4346,6 +4347,14 @@ export function ChatView({
             selected: conversation.noProject === true,
             onSelect: () => {
               saveNewChatNoProject(true)
+              // A project it was put in by name holds without its folder too.
+              if (
+                conversation.projectId !== undefined &&
+                conversation.projectId !== NO_PROJECT
+              )
+                void moveToProject?.(conversation.id, NO_PROJECT).catch(
+                  () => undefined,
+                )
               chooseNoProject(conversation.id)
             },
           }
@@ -4354,8 +4363,10 @@ export function ChatView({
       conversation.draft,
       conversation.noProject,
       conversation.id,
+      conversation.projectId,
       readOnly,
       chooseNoProject,
+      moveToProject,
     ],
   )
 

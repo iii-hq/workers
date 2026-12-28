@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { hoverTitle } from '@/lib/keybindings/registry'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
 
 // The picker reads the folders when it mounts; nothing may still be on its
@@ -81,6 +82,10 @@ describe('EmptyState', () => {
     )
     const [picker, without] = host.querySelectorAll('button')
     expect(without.textContent).toBe('or start without a project')
+    expect(without.title).toBe(
+      hoverTitle('Start without a project', 'chat.newWithoutProject'),
+    )
+    expect(without.title).toMatch(/\(.+\)$/)
     await act(async () => without.click())
     expect(onSelect).toHaveBeenCalledOnce()
     expect(document.activeElement).toBe(picker)

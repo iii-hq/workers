@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/Button'
 import { CommandCard } from '@/components/ui/CommandCard'
 import { Pressable } from '@/components/ui/Pressable'
 import type { HarnessAction } from '@/hooks/use-harness-status'
+import { hoverTitle } from '@/lib/keybindings/registry'
 import { cn } from '@/lib/utils'
 import { DirectoryPicker, type DirectoryPickerProps } from './DirectoryPicker'
 import { basename } from './FolderBrowser'
@@ -320,6 +321,10 @@ function WelcomeHeadline({
           {named ? (
             <Pressable
               className="rounded-sm text-sm text-ink-faint underline-offset-2 transition-colors hover:text-ink hover:underline pointer-coarse:min-h-11 pointer-coarse:px-2"
+              title={hoverTitle(
+                'Start without a project',
+                'chat.newWithoutProject',
+              )}
               onClick={() => {
                 workingDirNoProject.onSelect()
                 // This button goes; the picker now says "No project".
