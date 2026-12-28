@@ -21,6 +21,7 @@ mod child_discovery_granted;
 mod child_failure_notifies_barrier_parent;
 mod child_report_notifies_parent;
 mod compaction_anchor;
+mod compaction_keeps_question;
 mod condition_failure_notice;
 mod console_account_usage_limit;
 mod console_set_description;
@@ -141,6 +142,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         todo_after_compaction::scenario(),
         todo_deny_removes_tool::scenario(),
         attachment_names::scenario(),
+        compaction_keeps_question::scenario(),
         todo_ends_turn::scenario(),
         todo_write_update_status::scenario(),
     ];
