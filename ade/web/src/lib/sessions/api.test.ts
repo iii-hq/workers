@@ -8,6 +8,7 @@ import {
   isInvalidCursorError,
   isMissingFunctionError,
   listSessions,
+  searchSessions,
   sessionListHasMore,
   setSessionDraft,
 } from './api'
@@ -31,6 +32,21 @@ describe('listSessions', () => {
     call.mockResolvedValueOnce({ sessions: [], next_cursor: null })
     await listSessions()
     expect(sessionListHasMore()).toBe(false)
+  })
+})
+
+describe('searchSessions', () => {
+  // Without it every letter's search runs to its end beside the next one's.
+  it('says which window searches', async () => {
+    const call = vi.fn().mockResolvedValue({ results: [] })
+    const client = { call, browserId: 'b1' }
+    vi.mocked(getIiiClient).mockResolvedValue(client as never)
+    await searchSessions('walrus')
+    expect(call).toHaveBeenCalledWith(
+      'session::search',
+      { query: 'walrus', limit: 20, searcher: 'b1' },
+      { timeoutMs: 5_000 },
+    )
   })
 })
 
