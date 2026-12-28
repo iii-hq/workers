@@ -292,6 +292,18 @@ impl CompiledPolicy {
         self.switched_off()?.server_refusal(function_id)
     }
 
+    /// Why this call is refused, when it reaches an MCP server that is off:
+    /// by its own function, or by a call that its payload names.
+    pub(crate) fn switch_refusal(
+        &self,
+        namespace: &str,
+        function_id: &str,
+        payload: &Value,
+    ) -> Option<String> {
+        self.switched_off()?
+            .call_refusal(namespace, function_id, payload)
+    }
+
     /// [`FunctionPolicy::asks`].
     pub fn asks(&self) -> bool {
         self.asks
