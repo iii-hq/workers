@@ -1057,6 +1057,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         instructions: None,
         limits: None,
         person: false,
+        unheld_since: None,
     };
     assert!(
         swap_record(&stack.deps, None, Some(&finished))
@@ -1195,6 +1196,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         instructions: None,
         limits: None,
         person: false,
+        unheld_since: None,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
     assert_eq!(
