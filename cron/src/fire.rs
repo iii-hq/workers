@@ -33,8 +33,7 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often an agent's turn is looked at.
 const FOLLOW_EVERY: Duration = Duration::from_secs(5);
-/// How often a waiting prompt is asked back when nobody answers: a start may
-/// keep the harness from it for half a minute.
+/// How often a waiting prompt is asked back when nobody answers.
 const TAKE_BACK_TRIES: u32 = 3;
 /// How often a target that is not there yet is looked for.
 const LOOK_EVERY: Duration = Duration::from_millis(500);
