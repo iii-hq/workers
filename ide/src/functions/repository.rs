@@ -130,6 +130,9 @@ mod tests {
             "C:/ada/app",
             "https://github.com/app",
             "https://github.com/ada/app?token=made-up",
+            "https://ada:made/up@github.com/ada/app.git",
+            "ada:made-up@github.com:ada/app.git",
+            "ext::sh -c x",
         ] {
             assert_eq!(repository_of(address), None, "{address}");
         }
