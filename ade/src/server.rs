@@ -477,8 +477,8 @@ pub async fn bind_listener(http_port: u16) -> anyhow::Result<TcpListener> {
         .with_context(|| format!("binding TCP listener on {addr}"))
 }
 
-/// Sends small messages at once. Otherwise the system holds one back until the
-/// last is acknowledged, about 40 ms for an answer on `/ws`.
+/// Sends small messages at once. Otherwise the system may hold one back until
+/// the last is acknowledged, about 40 ms on Linux.
 fn unheld(listener: TcpListener) -> impl Listener<Io = tokio::net::TcpStream, Addr = SocketAddr> {
     listener.tap_io(|stream| {
         if let Err(error) = stream.set_nodelay(true) {
