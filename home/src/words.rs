@@ -18,6 +18,12 @@ pub fn line(text: &str, most: usize) -> String {
     format!("{}…", start.trim_end())
 }
 
+/// [`line`], for between two `"`: it has none of its own, so it ends where it
+/// says it does.
+pub fn unquoted(text: &str, most: usize) -> String {
+    line(text, most).replace('"', "’")
+}
+
 /// `text` without the characters that show nothing. The ones that join the
 /// letters of some scripts, and the parts of an emoji, stay where they do.
 fn seen(text: &str) -> String {
