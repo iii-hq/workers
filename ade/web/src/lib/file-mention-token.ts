@@ -26,8 +26,9 @@ export interface FileMentionRef {
   range?: LineRange
   /** Optional column for Markdown filename:line:column references. */
   column?: number
-  /** The path a tool call took: there, `~/` names a folder like any other. */
-  fromCall?: boolean
+  /** The path a tool call took, or one picked from the chat's folder: there,
+      `~/` names a folder like any other. */
+  inFolder?: boolean
 }
 
 /** Path may contain spaces but not `)` — see file-search (paren paths dropped). */

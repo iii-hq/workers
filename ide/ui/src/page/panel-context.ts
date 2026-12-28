@@ -7,8 +7,10 @@ export type ShellPanelContext =
       path: string
       canViewFile: boolean
     }
-  /** Open a file; `line`..`endLine` (1-based) selects the referenced lines. */
-  | { type: 'file'; path: string; line?: number; endLine?: number; column?: number }
+  /** Open a file; `line`..`endLine` (1-based) selects the referenced lines.
+      `homePath` (`~/…`) is the one that is meant; `path` is for when the home
+      folder isn't known. */
+  | { type: 'file'; path: string; homePath?: string; line?: number; endLine?: number; column?: number }
   /** Open a terminal on the directory an agent worked in, ready for its CLI. */
   | { type: 'agent-terminal'; cwd: string; command: string }
   /** Browse `cwd` with the source-control view showing its changes. */
@@ -64,6 +66,7 @@ export function parseShellPanelContext(value: JsonValue): ShellPanelContext | nu
     return {
       type: 'file',
       path: record.path,
+      ...(typeof record.homePath === 'string' && record.homePath.startsWith('~/') ? { homePath: record.homePath } : {}),
       ...(line !== undefined ? { line } : {}),
       ...(endLine !== undefined ? { endLine } : {}),
       ...(column !== undefined ? { column } : {}),

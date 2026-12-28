@@ -1080,7 +1080,7 @@ function ReplyFooter({
   const foldedAdditions = folded.reduce((n, f) => n + f.additions, 0)
   const foldedDeletions = folded.reduce((n, f) => n + f.deletions, 0)
   const open = openFile
-    ? (path: string) => void openFile({ path, fromCall: true })
+    ? (path: string) => void openFile({ path, inFolder: true })
     : undefined
   return (
     <footer className="chat-reply-footer" data-reply-footer="">

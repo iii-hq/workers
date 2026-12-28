@@ -35,6 +35,14 @@ describe('parseShellPanelContext', () => {
     expect(parseShellPanelContext({ type: 'file', path: 'a.ts', endLine: 3 })).toEqual({ type: 'file', path: 'a.ts' })
   })
 
+  it('carries a path in the home folder beside the one for want of it', () => {
+    const file = { type: 'file', path: '/repo/~/a.md', homePath: '~/a.md' }
+    expect(parseShellPanelContext(file)).toEqual(file)
+    for (const homePath of ['/etc/a.md', '~ada/a.md', '~', 7]) {
+      expect(parseShellPanelContext({ ...file, homePath })).toEqual({ type: 'file', path: '/repo/~/a.md' })
+    }
+  })
+
   it('rejects malformed or worker-foreign context', () => {
     expect(parseShellPanelContext(null)).toBeNull()
     expect(parseShellPanelContext({ type: 'file', path: '' })).toBeNull()
