@@ -398,3 +398,34 @@ it('goes on with a worker that was away at first', async () => {
   expect(keys().sort()).toEqual(['a1', 'a2', 'b1', 'b2'])
   expect(list.hasMore).toBe(false)
 })
+
+it('carries no rows over to another worker’s source with the same id', async () => {
+  const One = ({ worker }: { worker: string }) => {
+    list = useItemList(
+      { kind: 'pull_request', sources: ['1'] },
+      [{ worker }],
+      true,
+    )
+    return null
+  }
+  const showOf = async (worker: string) => {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={queries}>
+          <One worker={worker} />
+        </QueryClientProvider>,
+      ),
+    )
+    await pass(10)
+  }
+  mocks.callWorker.mockImplementation((worker) =>
+    worker === 'a'
+      ? Promise.resolve(answer({ items: [item('1')] }))
+      : new Promise(() => {}),
+  )
+  await showOf('a')
+  expect(keys()).toEqual(['1'])
+  await showOf('b')
+  expect(keys()).toEqual([])
+  expect(list.isPending).toBe(true)
+})

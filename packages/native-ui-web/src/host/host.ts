@@ -31,6 +31,9 @@ export interface Env {
   locale: string
   online: boolean
   timeZone?: string
+  /** The box the pages are drawn in, in px. NativeUiPreview measures its own; 0 for a host that says none. */
+  width?: number
+  height?: number
   /** Where the screen bends, for a preview of a foldable (with `posture: 'book'`). */
   hinge?: { at: number; size: number } | null
 }
@@ -226,7 +229,7 @@ export const HOST_VERSION = '0.1.0'
  * The catalogue this host runs, which `init` says: catalog.json may be newer. A bundle that needs more
  * fails to load as on an older iii app ("Needs a newer iii app").
  */
-export const HOST_CATALOG = 7
+export const HOST_CATALOG = 8
 const LEVELS = ['debug', 'info', 'warn', 'error'] as const
 const URL_SCHEMES = /^(https?|mailto):/i
 /** The requests that ask the person something: Home draws none, so no widget may (catalog.json › confirm). */

@@ -28,13 +28,21 @@ const NO_PAGES: Cursors[] = []
 type Request = Omit<ListRequest, 'cursor' | 'fresh' | 'limit' | 'places'>
 
 /** The page can narrow the rows of one to the other while it waits. */
-function isNear(list: unknown, { mine, sources, view }: Request): boolean {
+function isNear(
+  list: unknown,
+  { mine, sources, view }: Request,
+  asked: readonly Asked[],
+): boolean {
   if (typeof list !== 'string') return false
-  const [before]: [Request] = JSON.parse(list)
+  const [before, askedBefore]: [Request, Asked[]] = JSON.parse(list)
+  const workers = (of: readonly Asked[]) =>
+    of.map(({ worker }) => worker).join()
   return (
     before.mine === mine &&
     before.view === view &&
-    before.sources?.join('\n') === sources?.join('\n')
+    before.sources?.join('\n') === sources?.join('\n') &&
+    // A source has its id from its worker: another one can have the same.
+    (!sources || workers(askedBefore) === workers(asked))
   )
 }
 
@@ -85,7 +93,7 @@ export function useItemList(
     // Where nobody is asked, the last answer isn't one to wait with.
     // Nor are rows of another service or of other people.
     placeholderData: (before: ListPage | undefined, query) =>
-      asked.length > 0 && isNear(query?.queryKey[2], request)
+      asked.length > 0 && isNear(query?.queryKey[2], request, asked)
         ? before
         : undefined,
     refetchInterval: ({ state }) =>
