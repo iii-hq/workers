@@ -1420,7 +1420,9 @@ pub(crate) mod tests_support {
     pub fn turn_reports(w: &Worker) -> Vec<(String, String)> {
         calls(w)
             .into_iter()
-            .filter(|(function, _)| function == "harness::turn::report")
+            .filter(|(function, payload)| {
+                function == "harness::turn::report" && payload["kind"] == "completed"
+            })
             .map(|(_, payload)| {
                 (
                     payload["turn_id"].as_str().unwrap_or_default().to_string(),
@@ -1529,6 +1531,13 @@ mod tests {
         // The one taken while away is gone; the untyped one stays for the
         // start to say it was lost.
         assert_eq!(left(&again), ["e1", "e3"]);
+        // The harness hears that it was read, on the next tick.
+        let owed = again.with("s1", |s| s.due.clone()).unwrap();
+        assert_eq!(owed.len(), 1);
+        assert_eq!(
+            (&owed[0].payload["read"], owed[0].next_ms),
+            (&json!(["e2"]), 0)
+        );
         // The start (the harness runs no turn here: its answers are `{}`).
         super::tests_support::record_calls(&again);
         again.resume_turns().await;

@@ -1448,9 +1448,21 @@ async fn known_send(
         return Ok(noted);
     };
     let entry_id = ids::idem_user_entry_id(key);
-    let turn = get_record(deps, session_id).await?;
-    let taken = turn.and_then(|turn| turn.taken());
-    Ok(taken.filter(|send| send.entry_id == entry_id))
+    let Some(turn) = get_record(deps, session_id).await? else {
+        return Ok(None);
+    };
+    if let Some(send) = turn.taken().filter(|send| send.entry_id == entry_id) {
+        return Ok(Some(send));
+    }
+    // It joined a running turn, whose worker has it.
+    let joined = crate::steered::turn_of(deps, session_id, &entry_id).await?;
+    Ok(joined.map(|turn_id| IdemRecord {
+        session_id: session_id.to_string(),
+        turn_id,
+        entry_id,
+        ts: turn.started_at,
+        person: false,
+    }))
 }
 
 /// The `harness_idem` key of a launched notification, apart from send keys.
@@ -1964,6 +1976,9 @@ pub struct TurnReportRequest {
     /// from a report on a turn that is over.
     #[serde(default)]
     pub read: Vec<String>,
+    /// The ones it took and could not hand to the agent after all. `read` counts over it.
+    #[serde(default)]
+    pub lost: Vec<String>,
     /// The account the turn runs on, when the worker put it on another than
     /// the turn's `account`: the family's built-in one, as the owner named
     /// no folder for it (harness-hub W8, D479). The record and
@@ -2046,8 +2061,8 @@ pub async fn report(
         return Ok(TurnReportResponse::stale(None));
     };
     // Best effort: a mark in the chat never costs a turn its end.
-    if let Err(error) = crate::steered::read(deps, session_id, &req.read).await {
-        tracing::warn!(session_id, %error, "could not note what the agent has read");
+    if let Err(error) = crate::steered::told(deps, session_id, &req.read, &req.lost).await {
+        tracing::warn!(session_id, %error, "could not note what became of the messages sent into a turn");
     }
     let live = (record.status == TurnStatus::Running).then(|| record.turn_id.clone());
     if live.as_deref() != Some(req.turn_id.as_str()) {
@@ -2694,6 +2709,7 @@ async fn settle(
             waiting_for_limit.as_ref(),
         )
         .await;
+    crate::steered::turn_over(deps, session_id, turn_id).await;
     // A sub-agent's end for good notifies its parent (chat-harnesses H32); a
     // failure held for its retry notifies it when the retry ends.
     crate::child_report::on_foreign_completed(deps, &done, terminal);
@@ -3320,7 +3336,7 @@ pub async fn status(
     };
     let steered = if req.verbose {
         let running = (record.status == TurnStatus::Running).then_some(record.turn_id.as_str());
-        Some(crate::steered::list(deps, &record.session_id, running).await?)
+        Some(crate::steered::list(deps, &record.session_id, running).await)
     } else {
         None
     };

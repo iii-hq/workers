@@ -383,6 +383,44 @@ async fn a_message_sent_into_the_turn_says_whether_the_agent_has_read_it() {
     );
 }
 
+// Prevents: "waiting to be read" beside the worker's own words that the message is lost, and a
+// mark that waits for ever because the next turn began at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_the_worker_could_not_hand_over_says_so_at_once() {
+    let stack = steering_harness().await;
+    stack.data.lock().unwrap().steer = json!({ "accepted": true, "confirms_read": true });
+    let turn = send_text(&stack, "read the files", "k1").await.turn_id;
+    send_text(&stack, "end with BANANA", "k2").await;
+    let mark = |state: &str| json!([{ "entry_id": "e_idem_k2", "state": state }]);
+
+    let lost = json!({ "lost": ["e_idem_k2"] });
+    assert!(reports(&stack, &turn, lost.clone()).await.ok);
+    assert_eq!(marks(&stack).await, mark("unconfirmed"));
+    // It got there after all, and that stands.
+    reports(&stack, &turn, json!({ "read": ["e_idem_k2"] })).await;
+    reports(&stack, &turn, lost).await;
+    assert_eq!(marks(&stack).await, mark("read"));
+}
+
+// Prevents: a message in the agent's hands twice, because the harness went down between
+// handing it over and noting the send, and the page sent it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_that_joined_the_turn_is_known_again_without_its_note() {
+    let stack = steering_harness().await;
+    let turn = send_text(&stack, "read the files", "k1").await.turn_id;
+    send_text(&stack, "end with BANANA", "k2").await;
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .put("harness_idem", "k2", Value::Null);
+
+    let again = send_text(&stack, "end with BANANA", "k2").await;
+
+    assert_eq!((again.deduplicated, again.turn_id), (Some(true), turn));
+    assert_eq!(stack.calls(STEER).len(), 1);
+}
+
 // Prevents: "waiting to be read" for ever, from a worker that never tells.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_is_claimed_for_a_worker_that_does_not_tell() {

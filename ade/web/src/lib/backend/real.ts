@@ -86,6 +86,7 @@ import type {
   ResumeOptions,
   ResumeState,
   SentNow,
+  SteeredMessage,
   SteeredState,
   StreamEvent,
 } from './types'
@@ -590,9 +591,11 @@ async function* realStream(
  */
 async function realListQueued(
   sessionId: string,
+  onSteered?: (steered: SteeredMessage[]) => void,
 ): Promise<QueuedMessagePreview[]> {
   const client = await getIiiClient()
   const status = await getTurnStatus(client, sessionId)
+  onSteered?.(steeredOf(status))
   return (status?.queued ?? []).map((row) => ({
     id: row.entry_id,
     text: (row.message.content ?? [])
@@ -621,12 +624,8 @@ const STEERED: ReadonlySet<string> = new Set<SteeredState>([
   'unconfirmed',
 ])
 
-async function realListSteered(
-  sessionId: string,
-): Promise<{ id: string; state: SteeredState }[]> {
-  const client = await getIiiClient()
-  const status = await getTurnStatus(client, sessionId)
-  // A state of a newer harness is no mark.
+/** A state of a newer harness is no mark. */
+function steeredOf(status: HarnessStatusReport | null): SteeredMessage[] {
   return (status?.steered ?? [])
     .filter((row) => STEERED.has(row.state))
     .map((row) => ({ id: row.entry_id, state: row.state as SteeredState }))
@@ -1442,7 +1441,6 @@ export const realBackend: ChatBackend = {
   stream: realStream,
   queueMessage: realQueueMessage,
   listQueued: realListQueued,
-  listSteered: realListSteered,
   resumeQueued: realResumeQueued,
   resumeState: realResumeState,
   onResumeChanged: realOnResumeChanged,

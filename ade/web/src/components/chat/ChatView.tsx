@@ -1234,13 +1234,7 @@ export function ChatView({
     setStopRequested(false)
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
-  const steerMarks = useSteerMarks({
-    sessionId: conversation.id,
-    enabled: harnessId !== DEFAULT_HARNESS_ID && !conversation.draft,
-    running: isStreaming || serverWorking,
-    listSteered: backend.listSteered,
-    onQueuedMessage: backend.onQueuedMessage,
-  })
+  const [steerMarks, onSteered] = useSteerMarks(conversation.id)
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
@@ -1642,7 +1636,9 @@ export function ChatView({
       clearTimeout(retry)
       const mine = ++newest
       queueKnownRef.current = false
-      listQueued(conversation.id).then(
+      listQueued(conversation.id, (steered) => {
+        if (mine === newest) onSteered(steered)
+      }).then(
         (rows) => {
           if (mine !== newest) return
           failures = 0
@@ -1675,6 +1671,7 @@ export function ChatView({
     heldQueue.reads,
     heldQueue.onRead,
     heldQueue.givesUp,
+    onSteered,
     backend.listQueued,
     backend.onQueuedMessage,
     conversation.id,

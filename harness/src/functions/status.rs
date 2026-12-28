@@ -430,11 +430,8 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         skip_permissions: None,
         children,
         queued,
-        // Of the turns another harness ran before the chat moved here.
-        steered: match req.verbose {
-            true => Some(crate::steered::list(deps, &record.session_id, None).await?),
-            false => None,
-        },
+        // In iii's own loop a message waits in the queue until a turn reads it.
+        steered: None,
         result: record.result.clone(),
         // A turn on the Claude Code provider: its sign-in errors in words
         // that say where Claude Code's sign-ins are managed (`child_report`).

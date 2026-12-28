@@ -1,11 +1,11 @@
 import { CornerDownRight } from '@iii-workers/icons'
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useState } from 'react'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
-import type { ChatBackend, SteeredState } from '@/lib/backend/types'
+import type { SteeredMessage, SteeredState } from '@/lib/backend/types'
 
 /** What the agent has read of the messages sent while it worked, by message id. */
 export type SteerMarks = ReadonlyMap<string, SteeredState>
@@ -34,53 +34,25 @@ const MARKS: Record<SteeredState, { label: string; hint: string }> = {
 }
 
 /**
- * The marks of a chat another harness runs. In iii's own a message is in the
- * queue until the turn reads it, so there is nothing to tell and nothing to ask.
+ * The marks of a chat, and what takes in a new reading of them. They come with
+ * the queue (`listQueued`): the harness answers and rings for both at once.
  */
-export function useSteerMarks({
-  sessionId,
-  enabled,
-  running,
-  listSteered,
-  onQueuedMessage,
-}: {
-  sessionId: string
-  enabled: boolean
-  /** Read again when a turn starts or ends: what still waited is then unconfirmed. */
-  running: boolean
-  listSteered: ChatBackend['listSteered']
-  onQueuedMessage: ChatBackend['onQueuedMessage']
-}): SteerMarks {
+export function useSteerMarks(
+  sessionId: string,
+): readonly [SteerMarks, (steered: readonly SteeredMessage[]) => void] {
   const [found, setFound] = useState({ sessionId, marks: NONE })
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `running` is the signal to read again
-  useEffect(() => {
-    if (!enabled || !listSteered) return
-    // Only the newest read counts. One that fails leaves what is shown: the
-    // next signal, or the next connection, reads again.
-    let newest = 0
-    const refresh = () => {
-      const mine = ++newest
-      listSteered(sessionId).then(
-        (rows) => {
-          if (mine !== newest) return
-          const marks = new Map(rows.map((row) => [row.id, row.state]))
-          setFound((was) =>
-            was.sessionId === sessionId && same(was.marks, marks)
-              ? was
-              : { sessionId, marks },
-          )
-        },
-        () => {},
+  const onRead = useCallback(
+    (steered: readonly SteeredMessage[]) => {
+      const marks = new Map(steered.map((row) => [row.id, row.state]))
+      setFound((was) =>
+        was.sessionId === sessionId && same(was.marks, marks)
+          ? was
+          : { sessionId, marks },
       )
-    }
-    refresh()
-    const off = onQueuedMessage?.(sessionId, refresh)
-    return () => {
-      newest += 1
-      off?.()
-    }
-  }, [sessionId, enabled, running, listSteered, onQueuedMessage])
-  return enabled && found.sessionId === sessionId ? found.marks : NONE
+    },
+    [sessionId],
+  )
+  return [found.sessionId === sessionId ? found.marks : NONE, onRead]
 }
 
 function same(a: SteerMarks, b: SteerMarks): boolean {
@@ -98,10 +70,14 @@ export function SteerMark({ messageId }: { messageId: string }) {
         render={
           <span
             data-steer-mark={state}
+            // Said when it changes, the reason with it: a pointer alone reaches
+            // the tooltip.
+            role="status"
             className="inline-flex items-center gap-1 pe-1 font-sans text-xs text-ink-faint"
           >
             <CornerDownRight aria-hidden className="size-4 shrink-0" />
             {label}
+            <span className="sr-only">. {hint}</span>
           </span>
         }
       />

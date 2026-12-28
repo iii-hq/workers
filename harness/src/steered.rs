@@ -8,7 +8,10 @@
 //!
 //! iii's own loop needs none of this: a message is in the transcript once the turn reads it,
 //! and in the queue until then.
+//!
+//! What the turn and the status run hands out its own box: they stand deep in the stack.
 
+use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +32,9 @@ struct Row {
     /// Absent when the worker does not tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     read: Option<bool>,
+    /// The worker says that the agent never got it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    lost: bool,
 }
 
 /// A message sent into a running turn, as `harness::status` tells it.
@@ -48,7 +54,8 @@ pub enum SteeredState {
     Waiting,
     /// The agent has read it.
     Read,
-    /// The turn ended before the agent confirmed reading it: it may not have got it.
+    /// The turn ended before the agent confirmed reading it, or its worker could not hand it
+    /// over: the agent may not have got it.
     Unconfirmed,
 }
 
@@ -66,80 +73,131 @@ async fn store(deps: &Deps, session_id: &str, rows: &[Row]) -> Result<(), Harnes
     crate::state::state_set(&deps.iii, SCOPE, session_id, value, timeout).await
 }
 
-/// The running turn's worker took the message. Best effort: the agent gets it either way. The
-/// caller holds the session lock.
-pub(crate) async fn taken(
-    deps: &Deps,
-    session_id: &str,
-    turn_id: &str,
-    entry_id: &str,
-    confirms_read: bool,
-) {
-    let noted = async {
-        let mut rows = rows(deps, session_id).await?;
-        rows.retain(|row| row.entry_id != entry_id);
-        rows.push(Row {
-            entry_id: entry_id.into(),
-            turn_id: turn_id.into(),
-            read: confirms_read.then_some(false),
-        });
-        let over = rows.len().saturating_sub(MAX);
-        rows.drain(..over);
-        store(deps, session_id, &rows).await
-    };
-    if let Err(error) = noted.await {
-        tracing::warn!(session_id, entry_id, %error, "a message sent into the turn has no mark");
-        return;
-    }
-    ring(deps, session_id, entry_id).await;
-}
-
 /// `harness::on-message-queued` points at `harness::status`, which has the marks too.
 async fn ring(deps: &Deps, session_id: &str, entry_id: &str) {
     let now = AgentMessage::now_ms();
     deps.events.emit_queued(session_id, entry_id, now).await;
 }
 
-/// The agent has read these. A turn may be over by then: an agent that was stopped can still
-/// read what was typed for it. Ids that were not sent into a turn of this session are passed
-/// over. The caller holds the session lock.
-pub(crate) async fn read(
-    deps: &Deps,
-    session_id: &str,
-    entry_ids: &[String],
-) -> Result<(), HarnessError> {
-    if entry_ids.is_empty() {
-        return Ok(());
-    }
-    let mut rows = rows(deps, session_id).await?;
-    let mut changed = None;
-    for row in &mut rows {
-        if row.read != Some(true) && entry_ids.contains(&row.entry_id) {
-            row.read = Some(true);
-            changed = Some(row.entry_id.clone());
+/// The running turn's worker took the message. Best effort: the agent gets it either way. The
+/// caller holds the session lock.
+pub(crate) fn taken<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    turn_id: &'a str,
+    entry_id: &'a str,
+    confirms_read: bool,
+) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        let noted = async {
+            let mut rows = rows(deps, session_id).await?;
+            rows.retain(|row| row.entry_id != entry_id);
+            rows.push(Row {
+                entry_id: entry_id.into(),
+                turn_id: turn_id.into(),
+                read: confirms_read.then_some(false),
+                lost: false,
+            });
+            let over = rows.len().saturating_sub(MAX);
+            rows.drain(..over);
+            store(deps, session_id, &rows).await
+        };
+        if let Err(error) = noted.await {
+            tracing::warn!(session_id, entry_id, %error, "a message sent into the turn has no mark");
+            return;
         }
-    }
-    if let Some(entry_id) = changed {
-        store(deps, session_id, &rows).await?;
-        ring(deps, session_id, &entry_id).await;
-    }
-    Ok(())
+        ring(deps, session_id, entry_id).await;
+    })
 }
 
-/// The session's marks, oldest first. `running` is its running turn.
-pub(crate) async fn list(
-    deps: &Deps,
-    session_id: &str,
-    running: Option<&str>,
-) -> Result<Vec<SteeredMessage>, HarnessError> {
-    let rows = rows(deps, session_id).await?;
-    Ok(rows.into_iter().map(|row| told(row, running)).collect())
+/// What the worker says of messages it took: the agent has read them, or never got them. Their
+/// turn may be over by then: an agent that was stopped can still read what was typed for it.
+/// Ids that were not sent into a turn of this session are passed over. The caller holds the
+/// session lock.
+pub(crate) fn told<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    read: &'a [String],
+    lost: &'a [String],
+) -> BoxFuture<'a, Result<(), HarnessError>> {
+    Box::pin(async move {
+        if read.is_empty() && lost.is_empty() {
+            return Ok(());
+        }
+        let mut rows = rows(deps, session_id).await?;
+        let mut changed = None;
+        for row in &mut rows {
+            let was = (row.read, row.lost);
+            if read.contains(&row.entry_id) {
+                row.read = Some(true);
+            } else if row.read != Some(true) && lost.contains(&row.entry_id) {
+                row.lost = true;
+            }
+            if was != (row.read, row.lost) {
+                changed = Some(row.entry_id.clone());
+            }
+        }
+        if let Some(entry_id) = changed {
+            store(deps, session_id, &rows).await?;
+            ring(deps, session_id, &entry_id).await;
+        }
+        Ok(())
+    })
 }
 
-fn told(row: Row, running: Option<&str>) -> SteeredMessage {
+/// The turn is over, and its record says so: a message it left unread is not waited for any
+/// more. Whoever shows the marks hears of it, also when the next turn begins at once.
+pub(crate) fn turn_over<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    turn_id: &'a str,
+) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        let rows = rows(deps, session_id).await.unwrap_or_default();
+        let unread = |row: &&Row| row.turn_id == turn_id && row.read == Some(false);
+        if let Some(row) = rows.iter().find(unread) {
+            ring(deps, session_id, &row.entry_id).await;
+        }
+    })
+}
+
+/// The turn that took the message `entry_id`, for a send that is made again because nobody
+/// answered the first one.
+pub(crate) fn turn_of<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    entry_id: &'a str,
+) -> BoxFuture<'a, Result<Option<String>, HarnessError>> {
+    Box::pin(async move {
+        let rows = rows(deps, session_id).await?;
+        let row = rows.into_iter().find(|row| row.entry_id == entry_id);
+        Ok(row.map(|row| row.turn_id))
+    })
+}
+
+/// The session's marks, oldest first; none when they can't be read, which is no reason to say
+/// nothing of the session. `running` is its running turn.
+pub(crate) fn list<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    running: Option<&'a str>,
+) -> BoxFuture<'a, Vec<SteeredMessage>> {
+    Box::pin(async move {
+        match rows(deps, session_id).await {
+            Ok(rows) => rows.into_iter().map(|row| shown(row, running)).collect(),
+            Err(error) => {
+                tracing::warn!(session_id, %error, "could not read which messages the agent has read");
+                Vec::new()
+            }
+        }
+    })
+}
+
+fn shown(row: Row, running: Option<&str>) -> SteeredMessage {
     let state = match row.read {
-        None => SteeredState::Joined,
         Some(true) => SteeredState::Read,
+        _ if row.lost => SteeredState::Unconfirmed,
+        None => SteeredState::Joined,
         Some(false) if running == Some(row.turn_id.as_str()) => SteeredState::Waiting,
         Some(false) => SteeredState::Unconfirmed,
     };

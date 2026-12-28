@@ -44,10 +44,18 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
     settleUnsentMessage: () => {},
   }),
 }))
-vi.mock('./MessageList', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  MessageList: ({ queue }: { queue?: ReactNode }) => queue ?? null,
-}))
+vi.mock('./MessageList', async (importOriginal) => {
+  const { SteerMark } = await import('./steer-mark')
+  return {
+    ...(await importOriginal<object>()),
+    MessageList: ({ queue }: { queue?: ReactNode }) => (
+      <>
+        {queue}
+        <SteerMark messageId="m1" />
+      </>
+    ),
+  }
+})
 
 import { reloadReady } from '@/lib/reload-hold'
 import { ChatView } from './ChatView'
@@ -342,6 +350,23 @@ it.each([
   expect(reload).not.toHaveBeenCalled()
   await act(async () => stopped())
   expect(reload).toHaveBeenCalledOnce()
+})
+
+it('says with the newest reading whether the agent has read a message', async () => {
+  const told = (reading: number, state: string) =>
+    act(async () => listQueued.mock.calls[reading][1]([{ id: 'm1', state }]))
+  const mark = () =>
+    host.querySelector('[data-steer-mark]')?.getAttribute('data-steer-mark')
+  await open()
+  await told(0, 'waiting')
+  await read([])
+  expect(mark()).toBe('waiting')
+  await act(async () => ring())
+  await act(async () => ring())
+  expect(listQueued).toHaveBeenCalledTimes(3)
+  await told(2, 'read')
+  await told(1, 'waiting')
+  expect(mark()).toBe('read')
 })
 
 it('Stop does not read a queue it knows', async () => {
