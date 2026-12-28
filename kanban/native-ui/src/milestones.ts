@@ -3,7 +3,7 @@
 import { iii, type JsonObject, type NodeRef } from '@iii-dev/native-ui'
 import { tell } from './actions'
 import { kanban } from './api'
-import { setView, showLane, view } from './choices'
+import { setView, showColumn, view } from './choices'
 import { cut, numbered, plural } from './format'
 import type { Milestone } from './overview'
 import { readAgain } from './pulse'
@@ -42,10 +42,10 @@ export const onlyMilestone = (id: string): void =>
 export const showOnBoard = (project: string, id: string): void => {
   setFilters({ ...filters(), projects: [project], milestones: [id] })
   setView('board')
-  // Nothing of it is open: a phone shows one column at a time, so the one that has its tickets.
+  // Nothing of it is open: by milestone and by person the board has only what is, and a phone shows one column at a time.
   const m = milestoneOf(id)
   const done = meta()?.done
-  if (done && m?.counts.total && m.counts.done === m.counts.total) showLane(done)
+  if (done && m?.counts.total && m.counts.done === m.counts.total) showColumn(done)
   // From the page of a ticket, the board is under it.
   iii.nav.popToRoot()
 }

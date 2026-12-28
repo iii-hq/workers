@@ -170,13 +170,15 @@ export function reader(
   wait: () => number = () => (watching() ? 400 : 1200),
 ) {
   let turn = 0
+  /** The last read of its own that failed: what was asked for before it says nothing of it. */
+  let lost = 0
   /** What is being read; null: nothing is. */
   const [reading, setReading] = createSignal<string | null>(null)
   const busy = () => untrack(reading) !== null
   let again = false
   let timer: number | undefined
   const heardOf = (key: string, answer: Overview, its: number) => {
-    if (untrack(keyOf) === key) came(key, answer, its)
+    if (untrack(keyOf) === key && its > lost) came(key, answer, its)
   }
   readers.add(heardOf)
   const read = async (): Promise<void> => {
@@ -202,7 +204,10 @@ export function reader(
           for (const hears of readers) if (hears !== heardOf) hears(key, answer, mine)
         })
     } catch (err) {
-      if (mine === turn && mine > (readOf.get(key) ?? 0)) not(err, key)
+      if (mine === turn && mine > (readOf.get(key) ?? 0)) {
+        lost = mine
+        not(err, key)
+      }
     } finally {
       if (mine === turn) {
         setReading(null)

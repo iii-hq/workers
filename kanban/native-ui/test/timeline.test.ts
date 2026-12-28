@@ -18,7 +18,7 @@ import {
   projectHeadline,
   projectTracks,
 } from '../src/timeline'
-import { callsOf, type Payload, sentenceOf, shown, start, topCard } from './fake'
+import { callsOf, countOf, type Payload, sentenceOf, shown, start, topCard } from './fake'
 import { NOW, overviewOf, programme } from './world'
 
 const WIDE = { windowClass: 'wide', width: 1320, height: 860, platform: 'macos' } as const
@@ -316,8 +316,25 @@ describe('down the page, on a phone', () => {
     // All of it is done: the board opens at the column that has it, and not at an empty one.
     const { titles, selected } = host.lanes('lanes')
     expect(titles[selected]).toBe('Done')
-    // Nobody chose that column, so it isn't where the board opens the next time.
+    // Nobody chose that column, so it isn't where the board opens the next time; chosen then, it is.
     expect(host.storage.get('lane')).toBeUndefined()
+    await host.select('lanes', selected)
+    await host.tick(1_000)
+    expect(host.storage.get('lane')).toBe('done')
+  })
+
+  it.each([
+    'milestone',
+    'who',
+  ])('and the board shows it by state when it stood by %s, where only open ones are', async (group) => {
+    const { host } = await open({ storage: { ...ONE, group } })
+    await host.select('lanes', 'rp')
+    await host.press('open-board')
+    await host.settle()
+    expect(host.lanes('lanes').titles).toContain('Done')
+    expect(countOf(host, 'done')).toBe('14')
+    await host.tick(1_000)
+    expect(host.storage.get('group')).toBe(group)
   })
 
   it('from the line of every project, one that is over is there with its tickets', async () => {

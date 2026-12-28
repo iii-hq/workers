@@ -5,7 +5,7 @@ import { openTicket } from '../actions'
 import type { Overview } from '../overview'
 import { Heat } from '../pages/pulse'
 import { nameOfPerson } from '../pieces'
-import { hueOfProject } from '../progress'
+import { hueOfProject, whenOf } from '../progress'
 import { planBlocks, planWords } from '../rows'
 import { Ago } from '../ui'
 import { ABOUT, at, Frame, listOf, Say, useHome } from './frame'
@@ -52,7 +52,7 @@ export const done = defineWidget({
             </Column>
             <Heat
               byDay={o().by_day}
-              today={home.seen.when().today}
+              today={whenOf(o()).today}
               cell={Math.max(10, Math.min(14, Math.floor((grid() + 4) / WEEKS) - 4))}
             />
           </Row>

@@ -88,6 +88,23 @@ describe('an answer two of them stand on', () => {
   })
 })
 
+describe('a project that went meanwhile', () => {
+  it('stays gone when an answer from before comes last', async () => {
+    const { fake } = await begin(programme(), { storage: { view: 'pulse', filters: { projects: ['webhooks'] } } })
+    fake.hold('overview::get')
+    await host.mount('root')
+    await host.mountWidget('far', W, { size: 'M', w: 392, h: 102 })
+    await host.tick(50)
+    const [first, second] = fake.waiting('overview::get').filter((h) => h.payload.project === 'webhooks')
+    second.reject(new HostError('invocation_failed', 'handler error: project not found: webhooks'))
+    await host.settle()
+    expect(words()).toContain('This project is gone')
+    first.resolve(fake.answer('kanban::overview::get', W))
+    await host.settle()
+    expect(words()).toContain('This project is gone')
+  })
+})
+
 describe('what was missed while nobody looked', () => {
   /** Changed with nobody told. */
   const quietly = (fake: FakeKanban, name: string) => {
@@ -177,6 +194,30 @@ describe('the days', () => {
     await host.tick(10 * 60_000)
     await host.settle()
     expect(words()).toContain('due tomorrow')
+  })
+})
+
+describe('the tickets done day by day', () => {
+  it('stay on their days when a new one begins and nothing can be read', async () => {
+    const fake = programme()
+    const { overview } = fake
+    let now = Date.UTC(2026, 11, 15, 23, 55)
+    fake.overview = (p) => ({ ...(overview?.(p) as Payload), now, done: { by_day: [...Array(111).fill(0), 3] } })
+    await begin(fake, { now })
+    await widget('done', { project: 'any' })
+    await host.mount('root')
+    await host.settle()
+    const days = () =>
+      host
+        .findAll('heat')
+        .map((n) => (n.props?.cells as Payload[]).filter((c) => c.label.endsWith('3 done')).map((c) => [c.r, c.c]))
+    const before = days()
+    expect(before).toEqual([[[1, 15]], [[1, 15]]])
+    fake.overrides['overview::get'] = late
+    now += 10 * 60_000
+    await host.tick(10 * 60_000)
+    await host.settle()
+    expect(days()).toEqual(before)
   })
 })
 

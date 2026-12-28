@@ -84,11 +84,13 @@ export function setGroup(next: Group): void {
   keep('group', next)
 }
 
-/** Goes to a lane nobody chose: not kept, so the next time the board opens where the person had it. */
-export const showLane = (id: string): void => void setLaneSignal(id)
+/** Goes to a column nobody chose: not kept, so the next time the board opens as the person had it. */
+export function showColumn(id: string): void {
+  setGroupSignal('state')
+  setLaneSignal(id)
+}
 
 export function setLane(id: string): void {
-  if (lane() === id) return
   setLaneSignal(id)
   keep('lane', id)
 }

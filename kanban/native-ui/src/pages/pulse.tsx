@@ -55,6 +55,7 @@ import {
   needWords,
   projectHealth,
   weekWords,
+  whenOf,
 } from '../progress'
 import { asksFirst, failed, OwnProject, older, overview, projectRow, subject, when } from '../pulse'
 import { filters } from '../state'
@@ -602,6 +603,7 @@ export function heatOf(byDay: readonly number[], today: number) {
 
 export function Heat(props: {
   byDay: readonly number[]
+  /** The day the last of them is about. */
   today: number
   /** How large a day is, 14 unless there is less room for the 16 weeks. */
   cell?: number
@@ -627,10 +629,12 @@ export function Heat(props: {
 
 function Week() {
   const o = () => overview() as Overview
+  /** The last of the days it counts: the answer's own, also when a new one began since. */
+  const last = createMemo(() => whenOf(o()).today)
   const [cell, setCell] = createSignal<[number, number] | undefined>()
   const picked = () => {
     const at = cell()
-    return at && heatOf(o().by_day, when().today)[at[1] * 7 + at[0]]?.label
+    return at && heatOf(o().by_day, last())[at[1] * 7 + at[0]]?.label
   }
   const numbers = () => (
     <Column gap={0} width={isWide() ? 114 : undefined}>
@@ -648,7 +652,7 @@ function Week() {
       <Title note={picked() ?? `${WEEKS} weeks`}>Tickets done</Title>
       <Heat
         byDay={o().by_day}
-        today={when().today}
+        today={last()}
         selected={cell()}
         onSelect={(r, c) => {
           const at = cell()
