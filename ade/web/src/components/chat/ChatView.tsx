@@ -1418,7 +1418,11 @@ export function ChatView({
     warn: (text) =>
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
   })
-  const { rows: serverQueued, setRows: setServerQueued } = heldQueue
+  const {
+    rows: serverQueued,
+    setRows: setServerQueued,
+    drop: dropQueued,
+  } = heldQueue
   const serverQueuedRef = useRef(serverQueued)
   serverQueuedRef.current = serverQueued
   const storedOriginal = useCallback((id: string) => {
@@ -1805,7 +1809,7 @@ export function ChatView({
       }
       if (removed) {
         setQueuedDrafts((drafts) => drafts.filter((d) => d.id !== id))
-        setServerQueued((rows) => rows.filter((row) => row.id !== id))
+        dropQueued(id)
       } else {
         onAppendMessage(
           conversationId,
@@ -1817,7 +1821,7 @@ export function ChatView({
       }
       settle()
     },
-    [backend.removeQueued, conversation.id, onAppendMessage, setServerQueued],
+    [backend.removeQueued, conversation.id, onAppendMessage, dropQueued],
   )
 
   // What a Stop takes back out of the queue (`stop-queued`): the person's
