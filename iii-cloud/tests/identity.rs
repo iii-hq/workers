@@ -179,14 +179,25 @@ async fn who_has_no_token_is_told_what_to_do() {
         1,
     )
     .await;
+    // An iii cloud from before these tokens.
+    let no_route = json!({"code": "NOT_FOUND", "message": "No such API endpoint."});
+    answers(
+        &cloud,
+        "old.iii.cloud",
+        ResponseTemplate::new(404).set_body_json(no_route),
+        1,
+    )
+    .await;
     let h = signed_in(&cloud).await;
     let provider = Provider::new(h.ctx.clone());
     let error = provider.token(of(BOX)).await.err().unwrap();
     assert_eq!(error.code, "NOT_A_MEMBER");
     assert!(error.message.contains(BOX), "{}", error.message);
     // Nobody can say now, which is no answer about the person.
-    let error = provider.token(of("off.iii.cloud")).await.err().unwrap();
-    assert_eq!(error.code, "CLOUD_ERROR");
+    for audience in ["off.iii.cloud", "old.iii.cloud"] {
+        let error = provider.token(of(audience)).await.err().unwrap();
+        assert_eq!(error.code, "CLOUD_ERROR", "{audience}");
+    }
 
     // Nobody signed in, and a key, which is no person: iii cloud is not asked.
     let nobody = harness(&cloud.uri(), Arc::new(Fake::default()));
@@ -326,17 +337,18 @@ async fn a_new_key_is_read_and_a_forged_one_does_not_make_the_server_ask_each_ti
     assert!(verify(&provider, &by_old, BOX).await.is_ok());
     for _ in 0..5 {
         let answer = verify(&provider, &by_new, BOX).await;
-        assert_eq!(answer.unwrap_err(), "NOT_A_MEMBER");
+        assert_eq!(answer.unwrap_err(), "UNKNOWN_KEY");
     }
     assert_eq!(requests(&cloud, "/.well-known/jwks.json").await, 2);
-    // The key changes: the next token of the new one is read, and none of the old one is any more.
+    // The key changes: the next token of the new one is read, and none of the old one is any more. Its person was not
+    // turned away: their machine asks for another soon.
     cloud.reset().await;
     publish(&cloud, &[&new]).await;
     rest().await;
     assert!(verify(&provider, &by_new, BOX).await.is_ok());
     assert_eq!(
         verify(&provider, &by_old, BOX).await.unwrap_err(),
-        "NOT_A_MEMBER"
+        "UNKNOWN_KEY"
     );
 }
 

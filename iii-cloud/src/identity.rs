@@ -8,7 +8,9 @@
 //! - **On the server**, [`VERIFY_ID`] reads the token with the keys iii cloud publishes. It needs no sign-in, and asks
 //!   iii cloud for nothing but the keys.
 //!
-//! Only the worker `identity` is answered: a token is the person's, and `identity::token` decides who gets it.
+//! Only the worker `identity` is answered here: `identity::token` decides which workers get a token. That keeps them
+//! from workers that have no use for one. It is no wall against a worker that means harm: whoever may call
+//! `iii-cloud::api::write` acts as the person at iii cloud already, this route included.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -40,6 +42,8 @@ const IDENTITY: &str = "identity";
 
 /// iii cloud looked, and the answer is no.
 pub const REFUSED: &str = "NOT_A_MEMBER";
+/// What an iii cloud from before these tokens says of the route, with the status and code of an address nobody can open.
+const NO_ROUTE: &str = "No such API endpoint.";
 /// The person of this machine has to sign in to iii cloud.
 pub const SIGN_IN_REQUIRED: &str = "SIGN_IN_REQUIRED";
 
@@ -191,6 +195,11 @@ impl Provider {
             ))
             .await
             .map_err(|error| match error.status {
+                // That says nothing about the person.
+                Some(404) if error.message.contains(NO_ROUTE) => CloudError::new(
+                    "CLOUD_ERROR",
+                    "This iii cloud does not say who its people are to a computer yet.",
+                ),
                 Some(404) => refused(format!(
                     "This iii cloud account can open no computer at {audience}. Ask who made it to share it with the team, or an admin of this team for an invite."
                 )),
@@ -239,7 +248,7 @@ impl Provider {
         };
         let signature = URL_SAFE_NO_PAD.decode(signature).map_err(|_| not_one())?;
         let cloud_url = self.ctx.config().await.cloud_url.clone();
-        let key = self.key(&cloud_url, kid).await?.ok_or_else(not_one)?;
+        let key = self.key(&cloud_url, kid).await?;
         UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, key)
             .verify(input.as_bytes(), &signature)
             .map_err(|_| not_one())?;
@@ -275,8 +284,9 @@ impl Provider {
         })
     }
 
-    /// The key `kid`, `None` when iii cloud has no such key. An error when iii cloud can't be asked.
-    async fn key(&self, cloud_url: &str, kid: &str) -> Res<Option<Vec<u8>>> {
+    /// The key `kid`. That iii cloud does not list it is no answer about the person: after a change of the key, their
+    /// machine holds a token of the old one until it renews it.
+    async fn key(&self, cloud_url: &str, kid: &str) -> Res<Vec<u8>> {
         let mut keys = self.keys.lock().await;
         if keys.cloud_url != cloud_url {
             *keys = Keys {
@@ -298,8 +308,11 @@ impl Provider {
             }
         }
         match keys.by_id.get(kid) {
-            Some(key) => Ok(Some(key.clone())),
-            None if keys.asked_at.is_some_and(|(_, came)| came) => Ok(None),
+            Some(key) => Ok(key.clone()),
+            None if keys.asked_at.is_some_and(|(_, came)| came) => Err(CloudError::new(
+                "UNKNOWN_KEY",
+                "iii cloud does not list the key this token is signed with. If it changed its key, the machine that sent it has a new token in a few minutes.",
+            )),
             None => Err(CloudError::new(
                 "CLOUD_UNREACHABLE",
                 "iii cloud did not say which keys it signs with.",

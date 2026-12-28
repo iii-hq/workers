@@ -704,6 +704,10 @@
     "message": "iii cloud is unreachable: connection refused"
   },
   {
+    "code": "UNKNOWN_KEY",
+    "message": "iii cloud does not list the key this token is signed with. If it changed its key, the machine that sent it has a new token in a few minutes."
+  },
+  {
     "code": "VAULT_UNAVAILABLE",
     "message": "the vault did not answer"
   },
