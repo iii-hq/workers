@@ -4,9 +4,8 @@
 
 ### Changed
 
-- **Tables, documents, slides, notebooks and e-books named in a reply open with a click.** A name
-  in backticks such as `data/orders.csv` or `plan.docx` had no mark and stayed plain code. An
-  ending alone, as in "export it as `.csv`", is no longer taken for a file.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -18,6 +17,9 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **Tables, documents, slides, notebooks and e-books named in a reply open with a click.** A name
+  in backticks such as `data/orders.csv` or `plan.docx` had no mark and stayed plain code. An
+  ending alone, as in "export it as `.csv`", is no longer taken for a file.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
