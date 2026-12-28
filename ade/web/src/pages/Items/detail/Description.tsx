@@ -1,16 +1,20 @@
 // From T3 Code (MIT), see ade/NOTICE.
 import { EditButton } from './EditButton'
-import { DESCRIPTION, useEdit } from './edits'
+import { DESCRIPTION, readEdit, useEdit } from './edits'
 import { descriptionField, editOf } from './files/actions'
+import { ofEdit } from './files/review-drafts'
 import { useItemActions } from './item-actions'
 import { isBlank, SaidText } from './SaidText'
 import { Section } from './Section'
 import { TextEditor } from './TextEditor'
+import { forIssue, forPullRequest, withoutTitle } from './writing/material'
+import { WritingHelp } from './writing/WritingHelp'
 
 /** Can be changed only where `edit` names it: never after a cut text. */
 export function Description() {
-  const { answer, drafts, run } = useItemActions()
-  const { body, can } = answer
+  const { answer, busy, drafts, run } = useItemActions()
+  const { body, can, item } = answer
+  const isIssue = item.kind === 'issue'
   const { edit: typed, ...typing } = useEdit(drafts, DESCRIPTION)
   const edit = editOf(can, 'text')
   const field = edit && descriptionField(edit)
@@ -24,6 +28,24 @@ export function Description() {
           now={body}
           edit={offered ? edit : undefined}
           allowEmpty
+          help={
+            <WritingHelp
+              kind={isIssue ? 'issue' : 'pull-request'}
+              name={ofEdit(DESCRIPTION)}
+              value={typed.text}
+              read={readEdit(drafts, DESCRIPTION, typed.from)}
+              locked={!!busy}
+              from={typed.from}
+              isRewrite={typed.isRewrite}
+              material={(own, files) =>
+                isIssue
+                  ? forIssue(answer, own)
+                  : forPullRequest(answer, files, own)
+              }
+              onChange={typing.write}
+              finish={isIssue ? undefined : withoutTitle}
+            />
+          }
           onChange={typing.write}
           onCancel={typing.cancel}
           onSave={(edit, text) =>

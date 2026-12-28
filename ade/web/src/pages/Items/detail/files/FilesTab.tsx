@@ -32,9 +32,9 @@ import { LostThreads } from './LostThreads'
 import { oldTextOf, onOf } from './lines'
 import { ReviewBar } from './ReviewBar'
 import {
-  changeDrafts,
   NO_DRAFTS,
   type ReadDiff,
+  setWriting,
   useDrafts,
 } from './review-drafts'
 import { useCodeFiles } from './use-code-files'
@@ -198,11 +198,7 @@ export function FilesTab({
         ? null
         : 'A comment goes on lines of one changed part, not around it.',
     )
-    if (found)
-      changeDrafts(drafts, (now) => ({
-        ...now,
-        writing: { ...found, body: '' },
-      }))
+    if (found) setWriting(drafts, { ...found, body: '' })
   }
   const loadLines = async (diff: FileDiffMetadata) => {
     try {

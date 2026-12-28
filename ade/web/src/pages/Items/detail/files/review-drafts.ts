@@ -1,5 +1,6 @@
 // From T3 Code (MIT), see ade/NOTICE.
 import { createPrefStore } from '@iii-workers/editor-prefs'
+import { type History, NO_HISTORY } from '@/components/writing/versions'
 import type { Item, LineComment, OnLines } from '../../types'
 
 export interface DraftComment extends LineComment {
@@ -19,6 +20,8 @@ export interface Edit {
   /** What it said when it was opened. */
   from: string
   text: string
+  /** There was a text once: `from` can be empty by now. */
+  isRewrite?: boolean
 }
 
 /** What somebody has written on one item and not sent. */
@@ -30,7 +33,18 @@ export interface ReviewDrafts {
   answers: Record<string, string>
   /** By the id of the comment, or a name from `edits.ts`. */
   edits?: Record<string, Edit>
+  /**
+   * What stood in a box before a text was written into it, by the name of the
+   * box: that of its answer, `ON_LINE`, or `ofEdit`. It goes when the text is
+   * sent or thrown away; an empty box can still have its text back.
+   */
+  written?: Record<string, History>
 }
+
+/** The comment being written on a line. */
+export const ON_LINE = ':line'
+/** A thread and its first comment can have the same id. */
+export const ofEdit = (name: string) => `:edit ${name}`
 
 export const NO_DRAFTS: ReviewDrafts = { comments: [], answers: {} }
 
@@ -41,6 +55,20 @@ const isEdit = (value: unknown): value is Edit =>
   isObject(value) &&
   typeof value.from === 'string' &&
   typeof value.text === 'string'
+
+const isHistory = (value: unknown): value is History =>
+  isObject(value) &&
+  (value.written === null ||
+    (isObject(value.written) &&
+      typeof value.written.text === 'string' &&
+      typeof value.written.model === 'string')) &&
+  Array.isArray(value.earlier) &&
+  value.earlier.every(
+    (one) =>
+      isObject(one) &&
+      typeof one.text === 'string' &&
+      typeof one.own === 'boolean',
+  )
 
 const isComment = (value: unknown): value is LineComment =>
   isObject(value) &&
@@ -57,6 +85,9 @@ function parse(value: Record<string, unknown>): Record<string, ReviewDrafts> {
       const edits = Object.entries(
         isObject(drafts.edits) ? drafts.edits : {},
       ).filter((entry): entry is [string, Edit] => isEdit(entry[1]))
+      const written = Object.entries(
+        isObject(drafts.written) ? drafts.written : {},
+      ).filter((entry): entry is [string, History] => isHistory(entry[1]))
       const kept: ReviewDrafts = {
         comments: (Array.isArray(comments) ? comments : []).filter(
           (one): one is DraftComment =>
@@ -72,11 +103,13 @@ function parse(value: Record<string, unknown>): Record<string, ReviewDrafts> {
             )
           : {},
         ...(edits.length > 0 ? { edits: Object.fromEntries(edits) } : {}),
+        ...(written.length > 0 ? { written: Object.fromEntries(written) } : {}),
       }
       const empty =
         kept.comments.length === 0 &&
         !kept.writing &&
         !kept.edits &&
+        !kept.written &&
         Object.keys(kept.answers).length === 0
       return empty ? [] : [[key, kept]]
     }),
@@ -108,6 +141,17 @@ export function useDrafts(key: string): ReviewDrafts {
   return store.use()[0][key] ?? NO_DRAFTS
 }
 
+/** The text of this box is sent or thrown away, and what stood there with it. */
+export function withoutHistory(
+  { written, ...drafts }: ReviewDrafts,
+  name: string,
+): ReviewDrafts {
+  const { [name]: _, ...others } = written ?? {}
+  return Object.keys(others).length > 0
+    ? { ...drafts, written: others }
+    : drafts
+}
+
 /** Reads afresh, so that what another tab or a running send did stays. */
 export function changeDrafts(
   key: string,
@@ -116,13 +160,28 @@ export function changeDrafts(
   store.write({ [key]: change(readDrafts(key)) })
 }
 
+export function setHistory(key: string, name: string, history: History): void {
+  changeDrafts(key, (drafts) => {
+    const others = withoutHistory(drafts, name)
+    return !history.written && history.earlier.length === 0
+      ? others
+      : { ...others, written: { ...others.written, [name]: history } }
+  })
+}
+
+export const historyIn = ({ written }: ReviewDrafts, name: string): History =>
+  written?.[name] ?? NO_HISTORY
+
 /** Moves the comment being written to those that wait for the review. */
 export function keepComment(key: string): void {
   changeDrafts(key, ({ writing, ...drafts }) => {
     const body = writing?.body.trim()
     if (!writing || !body) return drafts
     const comment = { ...writing, id: crypto.randomUUID(), body }
-    return { ...drafts, comments: [...drafts.comments, comment] }
+    return withoutHistory(
+      { ...drafts, comments: [...drafts.comments, comment] },
+      ON_LINE,
+    )
   })
 }
 
@@ -167,4 +226,22 @@ export function setAnswer(key: string, thread: string, body: string): void {
     ...drafts,
     answers: { ...drafts.answers, [thread]: body },
   }))
+}
+
+/** Throws away what was begun. */
+export function dropAnswer(key: string, name: string): void {
+  changeDrafts(key, (drafts) => {
+    const { [name]: _, ...answers } = drafts.answers
+    return withoutHistory({ ...drafts, answers }, name)
+  })
+}
+
+/** Begins a comment on lines, or throws the one that was begun away. */
+export function setWriting(
+  key: string,
+  next: ReviewDrafts['writing'] | null,
+): void {
+  changeDrafts(key, ({ writing: _, ...drafts }) =>
+    withoutHistory(next ? { ...drafts, writing: next } : drafts, ON_LINE),
+  )
 }

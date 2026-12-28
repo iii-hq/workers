@@ -10,12 +10,15 @@ import { Ago } from './Ago'
 import { findAction } from './allowed-actions'
 import { CommentBody } from './CommentBody'
 import { EditButton } from './EditButton'
-import { useEdit } from './edits'
+import { readEdit, useEdit } from './edits'
 import { textField } from './files/actions'
+import { ofEdit } from './files/review-drafts'
 import { InternalMark } from './InternalMark'
 import { useItemActions } from './item-actions'
 import { TextEditor } from './TextEditor'
 import { placeOf, verdictOf } from './talk-order'
+import { forComment } from './writing/material'
+import { WritingHelp } from './writing/WritingHelp'
 
 /** Whose it is, and from when. */
 export function SaidHead({
@@ -61,7 +64,7 @@ export function SaidBody({
   entry: Talk | TalkReply
   className?: string
 }) {
-  const { busy, drafts, run, ask } = useItemActions()
+  const { answer, busy, drafts, run, ask } = useItemActions()
   const { edit: typed, ...typing } = useEdit(drafts, entry.id)
   // Saving a cut text would lose its rest; other markup would open raw.
   const edit =
@@ -78,6 +81,19 @@ export function SaidBody({
           label="Edit the comment"
           now={entry.body}
           edit={edit}
+          help={
+            <WritingHelp
+              kind="comment"
+              name={ofEdit(entry.id)}
+              value={typed.text}
+              read={readEdit(drafts, entry.id, typed.from)}
+              locked={!!busy}
+              from={typed.from}
+              isRewrite={typed.isRewrite}
+              material={(own) => forComment(answer, own)}
+              onChange={typing.write}
+            />
+          }
           onChange={typing.write}
           onCancel={typing.cancel}
           onSave={(edit, text) =>

@@ -15,9 +15,11 @@ const attribute = (tag: string, name: string) => {
   return found?.[1] ?? found?.[2] ?? ''
 }
 
+const COMMENT = /<!--[\s\S]*?-->/g
+
 function withoutTags(text: string): string {
   return text
-    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(COMMENT, '')
     .replace(/<img\s[^<>]*>/gi, (tag) => {
       const src = attribute(tag, 'src').replace(/[<>\s]/g, encodeURIComponent)
       const alt = attribute(tag, 'alt').replace(/[[\]\\]/g, '\\$&')
@@ -41,13 +43,19 @@ function withoutTags(text: string): string {
  */
 export function readableMarkdown(source: string): string {
   if (!source.includes('<')) return source
-  // Each piece of code comes with its fence as a part of its own.
-  return source
+  return inProse(source, withoutTags)
+}
+
+/** Outside of code; each piece of it comes with its fence as a part of its own. */
+const inProse = (source: string, change: (part: string) => string) =>
+  source
     .split(CODE)
     .filter((_, index) => index % 3 !== 2)
-    .map((part, index) => (index % 2 === 1 ? part : withoutTags(part)))
+    .map((part, index) => (index % 2 === 1 ? part : change(part)))
     .join('')
-}
+
+export const withoutComments = (source: string): string =>
+  inProse(source, (part) => part.replace(COMMENT, ''))
 
 const BLOCKS = new Set([
   'paragraph',

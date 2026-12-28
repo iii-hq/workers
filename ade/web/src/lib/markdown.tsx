@@ -1079,6 +1079,33 @@ export function markdownTree(source: string, keep: boolean): ReactElement {
   return tree
 }
 
+interface MarkdownNode {
+  type: string
+  position?: { start: { offset?: number }; end: { offset?: number } }
+  children?: MarkdownNode[]
+}
+
+/**
+ * Where a text defines addresses for its links, `[x]: address "title"`, in its
+ * order. They are drawn nowhere, though they can say anything.
+ */
+export function definitionsIn(source: string): [start: number, end: number][] {
+  const found: [number, number][] = []
+  const look = ({ type, position, children = [] }: MarkdownNode): void => {
+    const start = position?.start.offset
+    const end = position?.end.offset
+    if (type === 'definition' && start !== undefined && end !== undefined)
+      found.push([start, end])
+    children.forEach(look)
+  }
+  renderMarkdownTree({
+    children: source,
+    urlTransform,
+    remarkPlugins: [() => (root: MarkdownNode) => look(root), ...remarkPlugins],
+  })
+  return found
+}
+
 /**
  * Draws a text that never was Markdown, but comes as a tree: `root` is one of
  * mdast's. Its words stay as they are, nothing in them is read as Markdown.

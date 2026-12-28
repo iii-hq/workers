@@ -106,17 +106,19 @@ export function useWriting({
     },
     [],
   )
-  // A text that was sent is no draft to come back to.
+  // A text that was sent is no draft to come back to. Where the history is kept
+  // outside, that is for who keeps it: an empty box can still get its text back.
+  const isKept = onHistory !== undefined
   const wasLocked = useRef(locked)
   useEffect(() => {
     if (locked) stop()
     else if (wasLocked.current && value.trim() === '') {
-      setHistory(NO_HISTORY)
+      if (!isKept) setHistory(NO_HISTORY)
       setSaid('')
       setError(null)
     }
     wasLocked.current = locked
-  }, [locked, value, stop, setHistory])
+  }, [locked, value, stop, setHistory, isKept])
 
   const generate = async (change?: Change) => {
     if (isWriting || locked) return false

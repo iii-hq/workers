@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Textarea } from '@/components/shadcn/textarea'
 import type { ItemAction, ItemText } from '../types'
@@ -15,10 +15,12 @@ const plain = (text: string) => lines(text).trimEnd()
 export function TextEditor({
   from,
   text,
+  isUntouched,
   label,
   now,
   edit,
   allowEmpty = false,
+  help,
   onChange,
   onSave,
   onCancel,
@@ -26,12 +28,16 @@ export function TextEditor({
   /** What it said when it was opened, and what is typed now. */
   from: string
   text: string
+  /** Nothing is lost when it is closed. */
+  isUntouched: boolean
   label: string
   /** What it says by now, also when somebody else has changed it. */
   now: ItemText | null | undefined
   /** `undefined` when it can't be changed any more. */
   edit: ItemAction | undefined
   allowEmpty?: boolean
+  /** Below the field, while it can be saved. */
+  help?: ReactNode
   onChange: (text: string) => void
   onSave: (edit: ItemAction, text: string) => void
   onCancel: () => void
@@ -64,7 +70,7 @@ export function TextEditor({
     >
       <Textarea
         // Not when it comes back with what was typed before.
-        autoFocus={text === from}
+        autoFocus={isUntouched}
         dir="auto"
         aria-label={label}
         className="max-h-96 min-h-24"
@@ -72,11 +78,12 @@ export function TextEditor({
         value={text}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key !== 'Escape' || text !== from) return
+          if (event.key !== 'Escape' || !isUntouched) return
           event.stopPropagation()
           onCancel()
         }}
       />
+      {why ? null : help}
       {isChanged ? (
         <div className="space-y-1 text-xs">
           <p role="status" className="text-warn-strong">

@@ -9,6 +9,8 @@ import { textField } from './files/actions'
 import { readDrafts } from './files/review-drafts'
 import { type Extra, useItemActions } from './item-actions'
 import { NOTE } from './said-since'
+import { forComment } from './writing/material'
+import { readAnswer, WritingHelp } from './writing/WritingHelp'
 
 /** Says something, or closes and reopens with a word on it. */
 export function CommentForm({
@@ -73,6 +75,17 @@ export function CommentForm({
           if (!event.repeat) void send()
         }}
       />
+      {why ? null : (
+        <WritingHelp
+          kind="comment"
+          name={COMMENT}
+          value={text}
+          read={readAnswer(drafts, COMMENT)}
+          locked={!!busy}
+          material={(own) => forComment(answer, own)}
+          onChange={setText}
+        />
+      )}
       {others.map((need) => (
         <ActionField
           key={need.field}

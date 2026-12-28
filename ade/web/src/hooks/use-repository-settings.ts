@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { queryOptions, useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
@@ -21,43 +21,70 @@ const TIMEOUT_MS = 4_000
 /** Repositories looked for below a folder that is none itself. */
 const MOST_BELOW = 40
 
-/** What a command printed, or `null` when it failed. */
-async function printed(
+interface Ran {
+  exit_code: number | null
+  stdout: string
+  stderr: string
+}
+
+/** What a command did, or `null` when the folder is gone. */
+async function runIn(
   client: IiiClient,
   cwd: string,
   command: string,
   args: string[],
-): Promise<string | null> {
+): Promise<Ran | null> {
   try {
-    const { exit_code, stdout } = await client.call<{
-      exit_code: number | null
-      stdout: string
-    }>('shell::exec', { command, args, cwd, timeout_ms: TIMEOUT_MS })
-    return exit_code === 0 ? stdout : null
+    const ran = await client.call<Ran>('shell::exec', {
+      command,
+      args,
+      cwd,
+      // Its messages are read below.
+      env: { LC_ALL: 'C' },
+      timeout_ms: TIMEOUT_MS,
+    })
+    if (ran.exit_code === null) throw new Error(`${command} took too long.`)
+    return ran
   } catch (error) {
-    // The shell has looked: the folder is gone, or it may not go there.
-    if (/\bS21\d\b/.test(errText(error))) return null
+    // Not one it may not enter, which has the same code.
+    if (/\bS211\b.*(?:No such file|os error 2\b)/.test(errText(error)))
+      return null
     throw error
   }
 }
 
-/** Where the remotes of a folder lead, or those of the checkouts in it. */
-async function placesIn(
+/** `null` where there is no repository. Fails when git can't say. */
+async function remotesIn(
   client: IiiClient,
-  folder: string,
-): Promise<RemotePlace[]> {
-  const remotes = (cwd: string) =>
-    // fsmonitor off: a repository's own config must not run a hook here.
-    printed(client, cwd, 'git', [
-      '--no-optional-locks',
-      '-c',
-      'core.fsmonitor=false',
-      'remote',
-      '-v',
-    ])
-  const own = await remotes(folder)
-  if (own !== null) return remotePlaces(own)
-  const below = await printed(client, folder, 'find', [
+  cwd: string,
+): Promise<RemotePlace[] | null> {
+  // fsmonitor off: a repository's own config must not run a hook here.
+  const ran = await runIn(client, cwd, 'git', [
+    '--no-optional-locks',
+    '-c',
+    'core.fsmonitor=false',
+    'remote',
+    '-v',
+  ])
+  if (!ran) return null
+  if (ran.exit_code === 0) return remotePlaces(ran.stdout)
+  if (/not a git repository/i.test(ran.stderr)) return null
+  throw new Error(`git can't read ${cwd}.`)
+}
+
+interface Below {
+  places: RemotePlace[]
+  /** Some of it couldn't be read. */
+  isPart: boolean
+}
+
+/** Where the remotes of a folder lead, or those of the checkouts in it. */
+async function placesIn(client: IiiClient, folder: string): Promise<Below> {
+  const own = await remotesIn(client, folder)
+  if (own) return { places: own, isPart: false }
+  // It ends with 1 for folders below that nobody here can enter: whoever
+  // works in one of those doesn't do it from here.
+  const below = await runIn(client, folder, 'find', [
     '.',
     '-maxdepth',
     '3',
@@ -72,24 +99,30 @@ async function placesIn(
     '-prune',
     '-print',
   ])
-  const checkouts = (below ?? '')
+  const checkouts = (below?.stdout ?? '')
     .split('\n')
     .filter(Boolean)
-    .slice(0, MOST_BELOW)
     .map(
       (path) =>
         `${folder}/${path.replace(/^\.\//, '').replace(/\/?\.git$/, '')}`,
     )
-  const each = await Promise.allSettled(checkouts.map(remotes))
-  return each.flatMap((one) =>
-    one.status === 'fulfilled' && one.value ? remotePlaces(one.value) : [],
+  const each = await Promise.allSettled(
+    checkouts.slice(0, MOST_BELOW).map((path) => remotesIn(client, path)),
   )
+  return {
+    places: each.flatMap((one) =>
+      one.status === 'fulfilled' ? (one.value ?? []) : [],
+    ),
+    isPart:
+      checkouts.length > MOST_BELOW ||
+      each.some((one) => one.status === 'rejected'),
+  }
 }
 
 interface Found {
   places: { id: string; places: RemotePlace[] }[]
-  /** Some folders couldn't be read. */
-  isPart: boolean
+  /** The folders that couldn't be read, or not whole. */
+  unread: string[]
 }
 
 async function placesOf(projects: readonly ChatProject[]): Promise<Found> {
@@ -111,12 +144,28 @@ async function placesOf(projects: readonly ChatProject[]): Promise<Found> {
   return {
     places: read.flatMap((one, index) =>
       one.status === 'fulfilled'
-        ? [{ id: folders[index].id, places: one.value }]
+        ? [{ id: folders[index].id, places: one.value.places }]
         : [],
     ),
-    isPart: read.some((one) => one.status === 'rejected'),
+    unread: read.flatMap((one, index) =>
+      one.status === 'rejected' || one.value.isPart
+        ? [folders[index].folder]
+        : [],
+    ),
   }
 }
+
+/** Where the checkouts of these projects come from. */
+export const projectPlaces = (projects: readonly ChatProject[]) =>
+  queryOptions({
+    queryKey: [
+      'project-places',
+      projects.map(({ id, folders }) => [id, folders]),
+    ],
+    queryFn: () => placesOf(projects),
+    staleTime: ({ state }) => (state.data?.unread.length ? 30_000 : 5 * 60_000),
+    retry: false,
+  })
 
 /** So long a merge waits for what is set, then it goes on without. */
 const PATIENCE_MS = 5_000
@@ -163,11 +212,8 @@ export function useRepositorySettings(
     (project) => Object.keys(ownSettings(project)).length > 0,
   )
   const { data, isPending, isError } = useQuery({
-    queryKey: ['project-places', own.map(({ id, folders }) => [id, folders])],
-    queryFn: () => placesOf(own),
+    ...projectPlaces(own),
     enabled: all !== null && own.length > 0,
-    staleTime: ({ state }) => (state.data?.isPart ? 30_000 : 5 * 60_000),
-    retry: false,
   })
   const isUnread =
     isReal &&
@@ -195,6 +241,6 @@ export function useRepositorySettings(
     isReading: isUnread && !isTooLong,
     isUnsure:
       isTooLong ||
-      (own.length > 0 && ids.size === 0 && (isError || data?.isPart === true)),
+      (own.length > 0 && ids.size === 0 && (isError || !!data?.unread.length)),
   }
 }

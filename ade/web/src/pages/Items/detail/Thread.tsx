@@ -7,11 +7,13 @@ import type { Talk } from '../types'
 import { findAction } from './allowed-actions'
 import { clearDraft, useDraft } from './drafts'
 import { textField } from './files/actions'
-import { readDrafts, useDrafts } from './files/review-drafts'
+import { dropAnswer, readDrafts, useDrafts } from './files/review-drafts'
 import { useItemActions } from './item-actions'
 import { SaidBody, SaidHead } from './Said'
 import { ServiceLink } from './ServiceLink'
 import { hiddenAs } from './talk-order'
+import { forAnswer } from './writing/material'
+import { readAnswer, WritingHelp } from './writing/WritingHelp'
 
 /** Resolves a thread, or opens it again. */
 export function ResolveButton({ thread }: { thread: Talk }) {
@@ -36,7 +38,7 @@ export function ResolveButton({ thread }: { thread: Talk }) {
 }
 
 function AnswerForm({ thread }: { thread: Talk }) {
-  const { drafts, busy, run } = useItemActions()
+  const { answer: item, drafts, busy, run } = useItemActions()
   const [text, setText] = useDraft(drafts, thread.id)
   const [opened, setOpened] = useState(false)
   const answer = findAction(thread.can, 'comment')
@@ -89,13 +91,24 @@ function AnswerForm({ thread }: { thread: Talk }) {
           if (!event.repeat) void send()
         }}
       />
+      {why ? null : (
+        <WritingHelp
+          kind="comment"
+          name={thread.id}
+          value={text}
+          read={readAnswer(drafts, thread.id)}
+          locked={!!busy}
+          material={(own) => forAnswer(item, thread, own)}
+          onChange={setText}
+        />
+      )}
       <div className="flex justify-end gap-2">
         <Button
           size="xs"
           variant="ghost"
           disabled={!!busy}
           onClick={() => {
-            setText('')
+            dropAnswer(drafts, thread.id)
             setOpened(false)
           }}
         >

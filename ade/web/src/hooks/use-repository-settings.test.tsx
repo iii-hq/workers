@@ -65,9 +65,18 @@ beforeEach(() => {
   mocks.call
     .mockReset()
     .mockImplementation(async (_: string, { cwd, command }: Command) => {
-      if (cwd === '/gone') throw new Error('S211: not found')
+      if (cwd === '/gone')
+        throw new Error(
+          'S211: cwd not found: /gone: No such file or directory (os error 2)',
+        )
       if (cwd === '/away') throw new Error('Nobody runs commands here.')
-      const failed = { exit_code: 128, stdout: '' }
+      const failed = {
+        exit_code: 128,
+        stdout: '',
+        stderr: 'fatal: not a git repository',
+      }
+      if (cwd.endsWith('/odd'))
+        return { ...failed, stderr: 'fatal: detected dubious ownership' }
       if (cwd === '/work')
         return command === 'find'
           ? { exit_code: 0, stdout: './api/.git\n./web/.git\n' }
@@ -144,6 +153,12 @@ it('says that it isn’t sure when nobody could look, and asks again', async () 
   mocks.projects = [{ id: 'p1', folders: ['/gone'], ...rebase }]
   await show('quay/ferry')
   expect(choice.isUnsure).toBe(false)
+})
+
+it('isn’t sure where git can’t read a checkout', async () => {
+  mocks.projects = [{ id: 'p1', folders: ['/odd'], ...rebase }]
+  await show('quay/ferry')
+  expect(choice.isUnsure).toBe(true)
 })
 
 it('knows nothing on a harness without these settings', async () => {

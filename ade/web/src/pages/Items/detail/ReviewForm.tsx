@@ -16,6 +16,8 @@ import { type DraftComment, readDrafts } from './files/review-drafts'
 import { useItemActions } from './item-actions'
 import { reviewSteps, verdictsOf } from './review-steps'
 import { useSendReview } from './use-send-review'
+import { forReview } from './writing/material'
+import { readAnswer, WritingHelp } from './writing/WritingHelp'
 
 /** A review of the commit on the screen, with the comments on its lines. */
 export function ReviewForm({
@@ -84,6 +86,19 @@ export function ReviewForm({
           if (!event.repeat) void submit()
         }}
       />
+      {why || !wordsGo ? null : (
+        <WritingHelp
+          kind="review"
+          name={REVIEW}
+          value={text}
+          read={readAnswer(drafts, REVIEW)}
+          locked={!!busy}
+          material={(own, files) =>
+            forReview(answer, linesGo ? comments : [], files, own)
+          }
+          onChange={setText}
+        />
+      )}
       <p className="text-xs text-ink-faint">
         {linesGo
           ? `With ${comments.length === 1 ? '1 comment' : `${comments.length} comments`} on lines. `

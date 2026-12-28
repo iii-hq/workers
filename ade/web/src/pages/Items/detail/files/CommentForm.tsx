@@ -1,5 +1,5 @@
 // From T3 Code (MIT), see ade/NOTICE.
-import { useId, useState } from 'react'
+import { type ReactNode, useId, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Textarea } from '@/components/shadcn/textarea'
 import { KeyCombo } from '@/components/ui/KeyCombo'
@@ -12,6 +12,7 @@ export function CommentForm({
   submit,
   why,
   discards = false,
+  help,
   onSubmit,
   onCancel,
 }: {
@@ -24,6 +25,8 @@ export function CommentForm({
   why?: string
   /** Cancelling throws the text away: Escape then only leaves the field. */
   discards?: boolean
+  /** Below the field. */
+  help?: ReactNode
   /** While a promise runs, nothing can be sent a second time. */
   onSubmit: () => void | Promise<void>
   onCancel: () => void
@@ -41,7 +44,10 @@ export function CommentForm({
     }
   }
   return (
-    <div className="flex flex-col gap-1.5">
+    <form
+      className="flex flex-col gap-1.5"
+      onSubmit={(event) => event.preventDefault()}
+    >
       <Textarea
         autoFocus
         value={text}
@@ -66,6 +72,7 @@ export function CommentForm({
           }
         }}
       />
+      {help}
       <div className="flex flex-wrap items-center justify-end gap-1.5">
         <span className="mr-auto text-meta text-ink-ghost">
           {waits ? (
@@ -88,6 +95,6 @@ export function CommentForm({
           {sending ? 'Sending…' : submit}
         </Button>
       </div>
-    </div>
+    </form>
   )
 }

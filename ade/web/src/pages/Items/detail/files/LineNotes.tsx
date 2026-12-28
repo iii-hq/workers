@@ -3,6 +3,9 @@ import { MessageSquare, Trash2, TriangleAlert } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
+import { useItemActions } from '../item-actions'
+import { forLines } from '../writing/material'
+import { WritingHelp } from '../writing/WritingHelp'
 import { CommentForm } from './CommentForm'
 import { type CodeItem, useCode } from './code-context'
 import { lineWords } from './lines'
@@ -14,6 +17,9 @@ import {
   isOld,
   keepComment,
   moveComment,
+  ON_LINE,
+  readDrafts,
+  setWriting,
   useDrafts,
 } from './review-drafts'
 import { CARD, ThreadCard } from './ThreadCard'
@@ -114,8 +120,13 @@ export function DraftCard({
 /** The comment being written, on its line or, without one, in the review. */
 export function Writing() {
   const { drafts, read } = useCode()
+  const { answer } = useItemActions()
   const { writing } = useDrafts(drafts)
   if (!writing) return null
+  const write = (body: string) =>
+    changeDrafts(drafts, (now) =>
+      now.writing ? { ...now, writing: { ...now.writing, body } } : now,
+    )
   const place = `${writing.on.path}, ${lineWords(writing.on)}`
   return (
     <div className={CARD}>
@@ -125,13 +136,20 @@ export function Writing() {
         submit="Add to review"
         text={writing.body}
         discards
-        onText={(body) =>
-          changeDrafts(drafts, (now) =>
-            now.writing ? { ...now, writing: { ...now.writing, body } } : now,
-          )
+        onText={write}
+        help={
+          <WritingHelp
+            kind="comment"
+            name={ON_LINE}
+            value={writing.body}
+            read={() => readDrafts(drafts).writing?.body ?? ''}
+            locked={false}
+            material={(own) => forLines(answer, writing, own)}
+            onChange={write}
+          />
         }
         onSubmit={() => keepComment(drafts)}
-        onCancel={() => changeDrafts(drafts, ({ writing: _, ...rest }) => rest)}
+        onCancel={() => setWriting(drafts, null)}
       />
       {isOld(writing.on, read) ? (
         <Earlier>. These lines may have changed.</Earlier>

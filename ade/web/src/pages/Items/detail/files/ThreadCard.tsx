@@ -10,6 +10,8 @@ import { InternalMark } from '../InternalMark'
 import { useItemActions } from '../item-actions'
 import { SaidText } from '../SaidText'
 import { hiddenAs } from '../talk-order'
+import { forAnswer } from '../writing/material'
+import { readAnswer, WritingHelp } from '../writing/WritingHelp'
 import { STILL_SENDING, textField } from './actions'
 import { CommentForm } from './CommentForm'
 import { OpenThere } from './OpenThere'
@@ -21,7 +23,7 @@ export const CARD =
 
 /** One conversation: under its line, or in the list of those without one. */
 export function ThreadCard({ thread }: { thread: Talk }) {
-  const { drafts, busy, run, start } = useItemActions()
+  const { answer: item, drafts, busy, run, start } = useItemActions()
   const [written, setWritten] = useDraft(drafts, thread.id)
   const [open, setOpen] = useState(!thread.resolved)
   const [writing, setWriting] = useState(written !== '')
@@ -100,6 +102,19 @@ export function ThreadCard({ thread }: { thread: Talk }) {
               text={written}
               onText={setWritten}
               why={reply.blocked?.why ?? waits}
+              help={
+                reply.blocked ? null : (
+                  <WritingHelp
+                    kind="comment"
+                    name={thread.id}
+                    value={written}
+                    read={readAnswer(drafts, thread.id)}
+                    locked={!!busy}
+                    material={(own) => forAnswer(item, thread, own)}
+                    onChange={setWritten}
+                  />
+                )
+              }
               onCancel={() => setWriting(false)}
               onSubmit={() => void answer(reply)}
             />

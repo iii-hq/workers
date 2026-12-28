@@ -54,6 +54,10 @@
 - **A default merge method** in Settings, under "Repositories": merge, squash, rebase, or the one you
   selected last on this device. A project can have its own, in its dialog; the row names the projects
   that differ. A method the repository doesn't allow is never offered.
+- **A text in the box, written for you.** Under each box of a pull request or an issue: Generate, then
+  Shorter, Try again and Undo. The model you chose for writing gets what the page shows and your own
+  words, and the row names it before you press. Nothing is sent by itself, and without the `writing`
+  worker there is no row.
 - **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
   side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
   hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on

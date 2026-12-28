@@ -35,6 +35,11 @@ const usual = vi.hoisted(() => ({
   isReading: false,
   isUnsure: false,
 }))
+// It has tests of its own, and would ask who writes.
+vi.mock('./writing/WritingHelp', () => ({
+  WritingHelp: () => null,
+  readAnswer: () => () => '',
+}))
 vi.mock('@/hooks/use-repository-settings', () => ({
   useRepositorySettings: () => ({ ...usual }),
 }))

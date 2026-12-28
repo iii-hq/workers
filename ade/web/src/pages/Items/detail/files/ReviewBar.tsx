@@ -8,10 +8,12 @@ import { clearDraft, REVIEW, useDraft } from '../drafts'
 import { useItemActions } from '../item-actions'
 import { commentSteps } from '../review-steps'
 import { useSendReview } from '../use-send-review'
+import { forReview } from '../writing/material'
+import { readAnswer, WritingHelp } from '../writing/WritingHelp'
 import { STILL_SENDING, textField, type Way } from './actions'
 import { DraftCard, Writing } from './LineNotes'
 import { ReasonButton } from './ReasonButton'
-import { readDrafts, useDrafts } from './review-drafts'
+import { type DraftComment, readDrafts, useDrafts } from './review-drafts'
 
 const comments = (count: number) =>
   `${count} ${count === 1 ? 'comment' : 'comments'}`
@@ -91,7 +93,7 @@ export function ReviewBar({
           ) : ready.length > 0 ? (
             <SendForm
               way={way}
-              count={ready.length}
+              comments={ready}
               sending={busy === way.action}
               onSend={(choice) => void submit(way, choice)}
             />
@@ -104,16 +106,16 @@ export function ReviewBar({
 
 function SendForm({
   way: { action, together },
-  count,
+  comments: mine,
   sending,
   onSend,
 }: {
   way: Way
-  count: number
+  comments: readonly DraftComment[]
   sending: boolean
   onSend: (choice: Record<string, unknown>) => void
 }) {
-  const { drafts, busy } = useItemActions()
+  const { answer, drafts, busy } = useItemActions()
   const [text, setText] = useDraft(drafts, REVIEW)
   // Such as whether the review only comments or asks for changes.
   const choice = together
@@ -124,7 +126,10 @@ function SendForm({
   const why =
     action.blocked?.why ?? (busy && !sending ? STILL_SENDING : undefined)
   return (
-    <div className="flex flex-col gap-2 px-3">
+    <form
+      className="flex flex-col gap-2 px-3"
+      onSubmit={(event) => event.preventDefault()}
+    >
       {together ? (
         <Textarea
           value={text}
@@ -132,6 +137,17 @@ function SendForm({
           placeholder="Summary, if you like"
           dir="auto"
           onChange={(event) => setText(event.currentTarget.value)}
+        />
+      ) : null}
+      {together && !action.blocked ? (
+        <WritingHelp
+          kind="review"
+          name={REVIEW}
+          value={text}
+          read={readAnswer(drafts, REVIEW)}
+          locked={!!busy}
+          material={(own, files) => forReview(answer, mine, files, own)}
+          onChange={setText}
         />
       ) : null}
       {choice && values.length > 1 ? (
@@ -159,9 +175,9 @@ function SendForm({
           why={why}
           onClick={() => onSend(choice ? { [choice.field]: picked } : {})}
         >
-          {sending ? 'Sending…' : `Send ${comments(count)}`}
+          {sending ? 'Sending…' : `Send ${comments(mine.length)}`}
         </ReasonButton>
       </div>
-    </div>
+    </form>
   )
 }

@@ -2,9 +2,11 @@ import type { ItemAction } from '../types'
 import { dropEdit, editSent } from './edits'
 import {
   changeDrafts,
+  dropAnswer,
   readDrafts,
   setAnswer,
   useDrafts,
+  withoutHistory,
 } from './files/review-drafts'
 import type { From } from './open-writes'
 import { saidWith } from './said-since'
@@ -24,11 +26,7 @@ export function useDraft(
 
 /** Only what was sent goes: something written meanwhile stays. */
 export function clearDraft(key: string, name: string, sent: string): void {
-  if (readDrafts(key).answers[name] !== sent) return
-  changeDrafts(key, (drafts) => {
-    const { [name]: _, ...answers } = drafts.answers
-    return { ...drafts, answers }
-  })
+  if ((readDrafts(key).answers[name] ?? '') === sent) dropAnswer(key, name)
 }
 
 interface Sent {
@@ -65,7 +63,8 @@ export function dropSent(key: string, sent: Sent): void {
     } else if (own && there.endsWith(`\n\n${own}`)) {
       answers = { ...answers, [name]: there.slice(0, -own.length).trimEnd() }
     }
-    return { ...drafts, answers, comments }
+    const next = { ...drafts, answers, comments }
+    return own && !answers[name] ? withoutHistory(next, name) : next
   })
 }
 

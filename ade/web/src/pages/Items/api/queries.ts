@@ -187,6 +187,12 @@ export function useItem(worker: string, id: string, visible: boolean) {
   })
 }
 
+export const itemFilesKey = (
+  worker: string,
+  id: string,
+  headSha: string | undefined,
+) => [ROOT, 'files', worker, id, headSha]
+
 /** The changed files with their patches, for one commit. */
 export function useItemFiles(
   worker: string,
@@ -195,7 +201,7 @@ export function useItemFiles(
   visible: boolean,
 ) {
   return useInfiniteQuery({
-    queryKey: [ROOT, 'files', worker, id, headSha],
+    queryKey: itemFilesKey(worker, id, headSha),
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) =>
       callWorker<FilesAnswer>(worker, 'files', {
