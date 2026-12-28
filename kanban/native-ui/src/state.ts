@@ -81,7 +81,7 @@ export const unsure = (err: unknown): boolean =>
     // The worker's own call to the harness ends the same way, inside another error.
     (err.code === 'timeout' || err.code === 'connection_lost' || /\btimed out\b/i.test(err.message)))
 
-const CODE = /^(Error|IiiError|[a-z]+(_[a-z]+)+|[a-z_-]+\/[a-z_-]+):\s*/
+const CODE = /^(Error|IiiError|(handler|runtime) error|remote error \([^()]*\)|[a-z]+(_[a-z]+)+|[a-z_-]+\/[a-z_-]+):\s*/
 
 function clean(message: string): string {
   const text = message.trim()
@@ -94,8 +94,8 @@ function clean(message: string): string {
       // Not JSON after all.
     }
   }
-  // `invocation_failed: harness/invalid_request: already answered`: the codes, one per worker it came through, are
-  // for programs.
+  // `handler error: remote error (invocation_failed): harness/invalid_request: already answered`: what the SDK and
+  // each worker it came through put before the words is for programs.
   const rest = text.replace(CODE, '')
   return rest === text ? text : clean(rest)
 }

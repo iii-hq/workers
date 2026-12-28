@@ -411,11 +411,20 @@ export class FakeKanban {
         if (this.holding.has(fn)) {
           return new Promise((resolve, reject) => {
             const list = this.held.get(fn) ?? []
-            list.push({ resolve, reject, payload: p })
+            list.push({ resolve, reject: (err) => reject(asSent(err)), payload: p })
             this.held.set(fn, list)
           })
         }
-        return this.answer(fn, p)
+        try {
+          const said = this.answer(fn, p)
+          return said instanceof Promise
+            ? said.catch((err) => {
+                throw asSent(err)
+              })
+            : said
+        } catch (err) {
+          throw asSent(err as Error)
+        }
       }
     }
     return out
@@ -1028,6 +1037,12 @@ export function cards(host: TestHost, lane: string): Payload[] {
 }
 
 export const keysOf = (host: TestHost, lane: string) => cards(host, lane).map((c) => c.ticketKey)
+
+/** A worker's own words as they arrive: its SDK puts this before them. */
+const asSent = (err: Error & { code?: string }): Error =>
+  err.code && err.code !== 'invocation_failed'
+    ? err
+    : new HostError('invocation_failed', `handler error: ${err.message}`)
 
 /** A call the engine never answered: the write may have been made (`did`), or not. */
 export const unanswered = (code: 'timeout' | 'connection_lost' = 'timeout') =>

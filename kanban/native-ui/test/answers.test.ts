@@ -109,7 +109,10 @@ describe('a card that waits', () => {
   it('the codes of the workers a refusal came through are not words for a person', async () => {
     const { fake } = asked()
     fake.overrides['question::answer'] = () => {
-      throw new HostError('invocation_failed', 'invocation_failed: harness/invalid_request: Not this one: it is over')
+      throw new HostError(
+        'invocation_failed',
+        'remote error (invocation_failed): handler error: harness/invalid_request: Not this one: it is over',
+      )
     }
     const { host } = await start({ fake })
     await touch(host, 0)
