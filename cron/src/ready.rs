@@ -198,6 +198,7 @@ fn understood(agent: &AgentWork, answer: &Value, now: i64) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::definition::Wanted;
     use crate::log::Run;
 
     const NOW: i64 = 1_000_000_000;
