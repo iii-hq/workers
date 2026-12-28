@@ -3,7 +3,7 @@
 // uses the same library's `CodeView`, which draws only the lines near the view.
 import { useDiffPrefs } from '@iii-workers/editor-prefs'
 import type { FileDiffMetadata, SelectedLineRange } from '@pierre/diffs'
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Button } from '@/components/shadcn/button'
 import { Skeleton } from '@/components/shadcn/skeleton'
@@ -23,7 +23,7 @@ import { wayToComment } from './actions'
 import { CodeToolbar } from './CodeToolbar'
 import { CodeUnavailable } from './CodeUnavailable'
 import { CommitMenu, commitsOf } from './CommitMenu'
-import { isCounted } from './change-kinds'
+import { isCounted, isTestChangedFile } from './change-kinds'
 import { type Code, CodeContext } from './code-context'
 import { DiffView, type DiffViewHandle } from './DiffView'
 import { FileTree } from './FileTree'
@@ -64,7 +64,7 @@ export function FilesTab({
   const { item } = answer
   const { moved, drafts } = useItemActions()
   const head = item.branch?.head_sha
-  const [prefs] = useDiffPrefs()
+  const [prefs, setPrefs] = useDiffPrefs()
   const [placeRef, narrow] = useContainerNarrow(TREE_MIN_WIDTH)
   const [treeOpen, setTreeOpen] = useState(true)
   const [folds, setFolds] = useState(NO_FOLDS)
@@ -96,6 +96,28 @@ export function FilesTab({
     isViewed,
     hasChanged,
   })
+
+  // One with a conversation or words of one's own is never out of sight, and
+  // doesn't go while somebody reads it: a comment that was sent takes a moment.
+  const [stay] = useState(() => new Set<string>())
+  for (const { id, file, annotations } of items)
+    if (
+      file.open_threads ||
+      annotations?.some(({ metadata }) => metadata.why === undefined)
+    )
+      stay.add(id)
+  // Also one whose line a push took away.
+  for (const { on } of written.comments) stay.add(on.path)
+  const tests = useMemo(
+    () =>
+      new Set(
+        files.map(({ path }) => path).filter((path) => isTestChangedFile(path)),
+      ),
+    [files],
+  )
+  const isShown = ({ path }: ChangedFile) =>
+    !prefs.diffHideTestFiles || !tests.has(path) || stay.has(path)
+  const shown = files.filter(isShown)
 
   const commitMenu = (
     <CommitMenu
@@ -228,24 +250,27 @@ export function FilesTab({
   }
 
   const tree = {
-    files,
-    current: inView ?? files[0]?.path ?? null,
+    files: shown,
+    current: inView ?? shown[0]?.path ?? null,
     isViewed,
     onSelect: select,
   }
   // Not when only the next part failed: that is said at the end.
   const isOldCode = problem !== null && !query.isFetchNextPageError
   const hasTicks = files.some((file) => findAction(file.can, 'view_file'))
-  const allFolded = items.every(({ collapsed }) => collapsed)
+  const shownItems = items.filter(({ file }) => isShown(file))
+  const allFolded =
+    shownItems.length > 0 && shownItems.every(({ collapsed }) => collapsed)
   return (
     <CodeContext value={context}>
       <div ref={placeRef} className="flex h-full min-h-0 flex-1 flex-col">
         <CodeToolbar
           tree={tree}
+          files={files}
           commits={commitMenu}
           total={knownTotal(query.data?.pages ?? [], files.length)}
           size={(commit ? null : item.size) ?? sizeOf(files)}
-          viewed={hasTicks ? files.filter(isViewed).length : null}
+          viewed={hasTicks ? shown.filter(isViewed).length : null}
           narrow={narrow}
           treeOpen={treeOpen}
           onTreeOpen={setTreeOpen}
@@ -288,15 +313,26 @@ export function FilesTab({
         />
         <LostThreads threads={lost} missing={said.missing} />
         <div className="flex min-h-0 flex-1">
-          <DiffView
-            ref={view}
-            items={items}
-            wrap={wrap}
-            canComment={context.canComment}
-            onComment={comment}
-            onInView={setInView}
-            loadLines={commit ? null : loadLines}
-          />
+          {shown.length === 0 && files.length > 0 && !query.hasNextPage ? (
+            <EmptyState
+              title="Only test files have changed"
+              description="They are hidden."
+              action={{
+                label: 'Show test files',
+                onClick: () => setPrefs({ diffHideTestFiles: false }),
+              }}
+            />
+          ) : (
+            <DiffView
+              ref={view}
+              items={shownItems}
+              wrap={wrap}
+              canComment={context.canComment}
+              onComment={comment}
+              onInView={setInView}
+              loadLines={commit ? null : loadLines}
+            />
+          )}
           {treeOpen && !narrow ? (
             <div className="w-72 shrink-0 overflow-y-auto border-l border-border p-1.5">
               <FileTree {...tree} />

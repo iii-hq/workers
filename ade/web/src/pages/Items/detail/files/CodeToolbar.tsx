@@ -24,7 +24,7 @@ import { Hint } from '../../list/hint'
 import { MetaLine, SizeStat } from '../../list/presentation'
 import type { ChangedFile } from '../../types'
 import { ChangeBreakdownGrid } from './ChangeBreakdownGrid'
-import { isCounted } from './change-kinds'
+import { isCounted, isTestChangedFile } from './change-kinds'
 import { FileTree } from './FileTree'
 import { matchesSearch } from './tree'
 
@@ -37,6 +37,7 @@ export interface TreeProps {
 
 export function CodeToolbar({
   tree,
+  files,
   commits,
   total,
   size,
@@ -52,6 +53,8 @@ export function CodeToolbar({
   onHideWhitespace,
 }: {
   tree: TreeProps
+  /** All that were read, also those the tree leaves out. */
+  files: readonly ChangedFile[]
   /** Which commit is shown. */
   commits: ReactNode
   /** All files, also those not read yet. */
@@ -70,8 +73,8 @@ export function CodeToolbar({
   hideWhitespace: boolean
   onHideWhitespace: (hide: boolean) => void
 }) {
-  const [{ diffLayout }, setPrefs] = useDiffPrefs()
-  const { files } = tree
+  const [{ diffLayout, diffHideTestFiles }, setPrefs] = useDiffPrefs()
+  const hidden = files.length - tree.files.length
   return (
     <div className="flex min-h-10 shrink-0 items-center gap-1 border-b border-border px-3 text-xs text-ink-faint">
       {commits}
@@ -81,6 +84,9 @@ export function CodeToolbar({
             ? `${files.length} files so far`
             : `${files.length < total ? `${files.length} of ` : ''}${total} ${total === 1 ? 'file' : 'files'}`}
         </span>
+        {hidden > 0 ? (
+          <span className="shrink-0 tabular-nums">{hidden} hidden</span>
+        ) : null}
         {size && files.every(isCounted) ? (
           <Hint label={<ChangeBreakdownGrid files={files} />}>
             <SizeStat size={size} />
@@ -90,7 +96,11 @@ export function CodeToolbar({
         ) : null}
         {viewed === null ? null : (
           <span className="truncate tabular-nums">
-            {viewed} / {total ?? files.length} viewed
+            {viewed} /{' '}
+            {hidden > 0
+              ? `${tree.files.length}${files.length === total ? '' : '+'}`
+              : (total ?? files.length)}{' '}
+            viewed
           </span>
         )}
       </MetaLine>
@@ -120,6 +130,14 @@ export function CodeToolbar({
           >
             Hide whitespace changes
           </DropdownMenuCheckboxItem>
+          {files.some(({ path }) => isTestChangedFile(path)) ? (
+            <DropdownMenuCheckboxItem
+              checked={diffHideTestFiles}
+              onCheckedChange={(hide) => setPrefs({ diffHideTestFiles: hide })}
+            >
+              Hide test files
+            </DropdownMenuCheckboxItem>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
       <IconButton

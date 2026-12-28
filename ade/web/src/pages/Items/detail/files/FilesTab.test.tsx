@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { writeDiffPrefs } from '@iii-workers/editor-prefs'
 import { QueryClient } from '@tanstack/react-query'
 import { act } from 'react'
 import { expect, it } from 'vitest'
@@ -299,6 +300,79 @@ it('starts with every file folded where somebody has set it so', async () => {
   await act(async () => box()?.click())
   await settle()
   expect(button('Fold a.ts')).toBeTruthy()
+})
+
+const shown = () =>
+  [...place.querySelectorAll('[data-file]')].map((one) =>
+    one.getAttribute('data-file'),
+  )
+
+it('shows the code before its tests, each part by itself', async () => {
+  calls.callWorker
+    .mockResolvedValueOnce(
+      part([file('pnpm-lock.yaml'), file('a.test.ts'), file('a.ts')], {
+        total: 5,
+        next: 'p2',
+      }),
+    )
+    .mockResolvedValueOnce(
+      part([file('b.test.ts'), file('b.ts')], { total: 5 }),
+    )
+  await show(answerAt('aaa'))
+  const first = ['a.ts', 'a.test.ts', 'pnpm-lock.yaml']
+  expect(shown()).toEqual(first)
+  await act(async () => nearTheEnd())
+  await settle()
+  // Nothing moves above somebody who reads the end of the first part.
+  expect(shown()).toEqual([...first, 'b.ts', 'b.test.ts'])
+})
+
+it('leaves tests out where somebody wants that, but none that is talked about', async () => {
+  const talk: Talk = {
+    id: 't1',
+    at: '2026-12-01T00:00:00Z',
+    kind: 'thread',
+    on: { path: 'said.test.ts', new_line: 2, head_sha: 'aaa' },
+  }
+  calls.callWorker.mockResolvedValue(
+    part(
+      [
+        file('a.ts', { viewed: true }),
+        file('a.test.ts'),
+        file('own.test.ts'),
+        file('said.test.ts'),
+      ],
+      { threads: [talk] },
+    ),
+  )
+  await show(answerAt('aaa'))
+  await act(async () => calls.comment('own.test.ts', 2))
+  await write('Half a sen')
+  await act(async () => writeDiffPrefs({ diffHideTestFiles: true }))
+  expect(shown()).toEqual(['a.ts', 'own.test.ts', 'said.test.ts'])
+  expect(place.textContent).toContain('4 files')
+  expect(place.textContent).toContain('1 hidden')
+  expect(place.textContent).toContain('1 / 3 viewed')
+  // It doesn't go from under somebody's hands either.
+  await write('')
+  expect(shown()).toContain('own.test.ts')
+})
+
+it('says it where only tests have changed, and shows them again', async () => {
+  localStorage.setItem('iii::diff-prefs', '{"diffHideTestFiles":true}')
+  calls.callWorker.mockResolvedValue(part([file('a.test.ts')]))
+  await show(answerAt('aaa'))
+  expect(shown()).toEqual([])
+  await press('Show test files')
+  expect(shown()).toEqual(['a.test.ts'])
+})
+
+it('doesn’t look empty when only tests have changed', async () => {
+  localStorage.setItem('iii::diff-prefs', '{"diffHideTestFiles":true}')
+  calls.callWorker.mockResolvedValue(part([file('src/a.test.ts')]))
+  await show(answerAt('aaa'))
+  await press('Show test files')
+  expect(place.querySelector('[data-file="src/a.test.ts"]')).not.toBeNull()
 })
 
 it('says what it can’t show, and whitespace only where it is that', async () => {

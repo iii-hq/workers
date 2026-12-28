@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { callWorker, problemOf } from '../../api/calls'
 import { useItemFiles, useItemThreads } from '../../api/queries'
 import type { ChangedFile, FilesAnswer, Problem, Talk } from '../../types'
+import { orderDiffFilesForReview } from './file-order'
 import { createKeeper } from './keep'
 
 const NO_FILES: ChangedFile[] = []
@@ -90,9 +91,13 @@ export function useCodeFiles(
     const seen = new Set<string>()
     const now = new Map(said?.files.map((file) => [file.path, file]))
     // Between two pages a file can shift: the second time it is left out.
+    // Each part is ordered by itself: a later one never moves what is read.
     const each = (pages ?? []).flatMap((page) =>
-      page.files.filter(
-        ({ path }) => !seen.has(path) && Boolean(seen.add(path)),
+      orderDiffFilesForReview(
+        page.files.filter(
+          ({ path }) => !seen.has(path) && Boolean(seen.add(path)),
+        ),
+        ({ path }) => path,
       ),
     )
     return each.length > 0

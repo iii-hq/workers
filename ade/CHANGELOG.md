@@ -53,6 +53,9 @@
   and in GitLab, and no longer folded away.
 - **Files can start collapsed** in the Code tab of a pull request: "Default diff file state" in
   Settings, with the other diff settings.
+- **The code of a pull request without its tests.** "Hide test files" in the Code tab leaves out
+  tests, mocks and fixtures and says how many; one with an open conversation stays. The files come in
+  the order of a review: source, then tests, then lock files and what else is generated.
 - **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
   side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
   hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
