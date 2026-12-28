@@ -304,6 +304,10 @@
 
 ### Fixed
 
+- **A program left behind by a command that ended at once is found again.** The
+  worker asked the terminal for its process group right after the start. A
+  command that had ended by then has none in front, so what it left running was
+  forgotten: closing the terminal didn't end it.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine

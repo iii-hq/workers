@@ -214,8 +214,11 @@ impl PtyManager {
         let access_key = control.access_key().to_string();
         let reconnect_token = control.reconnect_token().to_string();
         let pid = spawned.child.process_id();
+        // The program leads a group of its own number. The terminal can't be asked
+        // for it: a program that has ended by now has left no group in front, and
+        // what it left behind would be forgotten.
         #[cfg(unix)]
-        let process_group = spawned.master.process_group_leader();
+        let process_group = pid.and_then(|pid| libc::pid_t::try_from(pid).ok());
         let killer = spawned.child.clone_killer();
         let SpawnedPty {
             master,
