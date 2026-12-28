@@ -376,10 +376,10 @@ harness::projects::delete  each time
 harness::projects::list  read
 harness::projects::update  asks
 harness::projects::upsert  asks
+harness::regenerate-title  asks
 harness::retry  each time
 harness::send  never
 harness::session-tree  asks
-harness::set-description  asks
 harness::side-chat::close  each time
 harness::side-chat::consult  each time
 harness::side-chat::digest  each time
