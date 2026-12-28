@@ -332,7 +332,11 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
         }
         let is_alone = !is_code && (is_heading || is_rule(words));
         if is_code || is_alone || line.trim().is_empty() {
-            let end = if is_alone { offset + line.len() } else { offset };
+            let end = if is_alone {
+                offset + line.len()
+            } else {
+                offset
+            };
             hide_addresses(&text[paragraph..end], paragraph, &mut hidden);
             paragraph = offset + line.len();
         }
