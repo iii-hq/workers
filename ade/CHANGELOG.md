@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **"Hide whitespace" means what it means in git.** Spaces, tabs and line ends don't count wherever
   they stand in a line, so `foo(a,b)` and `foo(a, b)` are the same; a hard space still counts.
   It only looked past the start and the end of a line before.
@@ -24,6 +26,31 @@
 
 ### Added
 
+- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
+  words stay as its title only until then (`title_by: "client"`).
+- **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
+  was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
+  Open a new chat to change things." (session metadata `held_to_reads`, the
+  chat's own id, so a fork doesn't say it).
+- **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
+  side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
+  hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
+  this device, like the theme. A diff in a narrow place is stacked either way, and so is a new or a
+  deleted file.
+- **An ACP agent's mode and its other options in the composer.** For a harness that serves
+  acp-client's options functions, a pill after the memory picker names the mode the agent is in
+  ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
+  other lists and its switches. The choice belongs to the chat; picking the mode it is already in
+  counts as a pick. A line says what happens to permission requests ("acp-client allows every
+  request in this chat. Pick a mode to be asked." or "This chat shows you each request."), and
+  while a turn runs that a change takes effect with the next message. "Use the settings' default"
+  shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
+  On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
+  icon in a narrow composer and stays usable while a turn runs.
+- **Comments on the lines of a pull request, sent as one review.** Choose lines with the pointer or
+  the keyboard; they wait until you send them. After a push they stay, say that they were written on
+  an earlier commit, and go to the same lines again while those say the same. Answer and resolve
+  conversations where they stand, and tick files as viewed, on the service as well.
 - **Two pages: Pull requests and Issues.** What you wrote, what waits for your review and what is
   assigned to you, on every connected service, in one list: grouped, searchable, in the order you
   choose, with one word for what holds a pull request up. A service that can't be read says why above
@@ -43,39 +70,6 @@
   When no answer comes back it says that it may have been done, looks, and never repeats it by
   itself. A comment, a review or an answer you
   began is kept on this device until it is sent.
-- **Comments on the lines of a pull request, sent as one review.** Choose lines with the pointer or
-  the keyboard; they wait until you send them. After a push they stay, say that they were written on
-  an earlier commit, and go to the same lines again while those say the same. Answer and resolve
-  conversations where they stand, and tick files as viewed, on the service as well.
-- **The issues page reads Jira.** An issue looks as it was written there, and the filters you saved in
-  Jira stand among your saved views. An issue that is moved to another project stays open under its
-  new key, with what you had begun. A comment only the team may read is marked "Internal", in Jira
-  and in GitLab, and no longer folded away.
-- **The artifacts of a pull request** have a tab beside its code: who attached what, how many commits
-  came since, and the text of a report. It is there where the service has some.
-- **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
-  side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
-  hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
-  this device, like the theme. A diff in a narrow place is stacked either way, and so is a new or a
-  deleted file.
-- **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
-  ends changed. A screen reader hears "Added" and "Removed" with each changed line.
-- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
-  words stay as its title only until then (`title_by: "client"`).
-- **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
-  was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
-  Open a new chat to change things." (session metadata `held_to_reads`, the
-  chat's own id, so a fork doesn't say it).
-- **An ACP agent's mode and its other options in the composer.** For a harness that serves
-  acp-client's options functions, a pill after the memory picker names the mode the agent is in
-  ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
-  other lists and its switches. The choice belongs to the chat; picking the mode it is already in
-  counts as a pick. A line says what happens to permission requests ("acp-client allows every
-  request in this chat. Pick a mode to be asked." or "This chat shows you each request."), and
-  while a turn runs that a change takes effect with the next message. "Use the settings' default"
-  shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
-  On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
-  icon in a narrow composer and stays usable while a turn runs.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -96,6 +90,14 @@
   in settings search.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **The issues page reads Jira.** An issue looks as it was written there, and the filters you saved in
+  Jira stand among your saved views. An issue that is moved to another project stays open under its
+  new key, with what you had begun. A comment only the team may read is marked "Internal", in Jira
+  and in GitLab, and no longer folded away.
+- **The artifacts of a pull request** have a tab beside its code: who attached what, how many commits
+  came since, and the text of a report. It is there where the service has some.
+- **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
+  ends changed. A screen reader hears "Added" and "Removed" with each changed line.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -110,16 +112,6 @@
 
 ### Fixed
 
-- **A file that changed in nearly every line no longer freezes the console.** Its diff compared each
-  old line with each new one: 3,000 re-indented lines took two seconds, 6,000 ten, 20,000 minutes,
-  with the whole page standing still, in the chat, the IDE and every worker page. After 1,000 edits
-  only the lines both sides have are compared, which is quick and gives as good a diff. What still
-  needs more than 3,000, like a long file sorted anew, is shown as removed, then added.
-  Above some 6,000 changed lines, or 25 of 1,000 characters each, the changed words aren't marked.
-  A line above the diff says so. In a file with many long lines those have no code colours. A file
-  that is this slow to compare is edited above its diff instead of in it.
-- **Hide whitespace changes the diff that is open.** It kept showing the old one until it was
-  opened again.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -148,7 +140,17 @@
   `/login`; an older acp-client, or a command whose screen does not change, still needs it.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
+- **Hide whitespace changes the diff that is open.** It kept showing the old one until it was
+  opened again.
 - The context pane names a sub-agent once when its title is its display name.
+- **A file that changed in nearly every line no longer freezes the console.** Its diff compared each
+  old line with each new one: 3,000 re-indented lines took two seconds, 6,000 ten, 20,000 minutes,
+  with the whole page standing still, in the chat, the IDE and every worker page. After 1,000 edits
+  only the lines both sides have are compared, which is quick and gives as good a diff. What still
+  needs more than 3,000, like a long file sorted anew, is shown as removed, then added.
+  Above some 6,000 changed lines, or 25 of 1,000 characters each, the changed words aren't marked.
+  A line above the diff says so. In a file with many long lines those have no code colours. A file
+  that is this slow to compare is edited above its diff instead of in it.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
