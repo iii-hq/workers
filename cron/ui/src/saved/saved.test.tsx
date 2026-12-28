@@ -336,18 +336,55 @@ describe('the editor', () => {
     expect(second).toEqual(first)
   })
 
-  it('changes the one a lost save made, when the draft was corrected since', async () => {
-    await render({ first: { from: { name: 'A', prompt: 'Look at it', time: '09:00', days: [0, 1, 2, 3, 4, 5, 6] } } })
+  /** A new one whose answer was lost, and which the worker has all the same. */
+  const lost = async (over: Record<string, unknown> = {}) => {
+    await render({
+      first: { from: { name: 'Before', prompt: 'Look at it', time: '09:00', days: [0, 1, 2, 3, 4, 5, 6] } },
+    })
     await type('Timezone', 'Asia/Tokyo')
-    refuse['cron::schedules::create'] = { code: 'ALREADY_EXISTS', message: 'another one has that id' }
+    refuse['cron::schedules::create'] = { message: 'no answer' }
     await press('Save')
-    // The stand-in worker has none of that id yet: what it says is shown.
-    expect(view.querySelector('[role="alert"]')?.textContent).toContain('could not be read')
     const id = sent('cron::schedules::create')[0]?.id as string
-    schedules = [row(id, { name: 'Before', target: { agent: { model: 'n' } } })]
+    refuse['cron::schedules::create'] = { code: 'ALREADY_EXISTS', message: 'another one has that id' }
+    schedules = [row(id, { name: 'Before', target: { agent: { model: 'n' } }, ...over })]
+    return id
+  }
+
+  it('changes the one a lost save made, when the draft was corrected since', async () => {
+    const id = await lost()
+    await type('Name', 'A')
     await press('Save')
     expect(sent('cron::schedules::update')).toEqual([{ id, revision: 7, name: 'A' }])
     expect(view.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it('keeps what was typed when a try in between was refused', async () => {
+    const id = await lost()
+    const exists = refuse['cron::schedules::create']
+    refuse['cron::schedules::create'] = { code: 'INVALID_EXPRESSION', message: 'no such time' }
+    await type('Name', 'A')
+    await press('Save')
+    refuse['cron::schedules::create'] = exists
+    await press('Save')
+    expect(sent('cron::schedules::update')).toEqual([{ id, revision: 7, name: 'A' }])
+  })
+
+  it('does not take back what somebody else did to the one a lost save made', async () => {
+    await lost({ revision: 8, enabled: false })
+    await press('Save')
+    expect(sent('cron::schedules::update')).toEqual([])
+    expect(view.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it('shows what somebody else did to it before it saves what was typed since', async () => {
+    const id = await lost({ revision: 8, enabled: false })
+    await type('Name', 'A')
+    await press('Save')
+    expect(view.textContent).toContain('changed somewhere else')
+    expect(field('Enabled').checked).toBe(false)
+    expect(sent('cron::schedules::update')).toEqual([])
+    await press('Save')
+    expect(sent('cron::schedules::update')).toEqual([{ id, revision: 8, name: 'A' }])
   })
 
   it('asks before it throws away what was typed, and not for a stray press', async () => {
