@@ -335,6 +335,7 @@ describe('git parsing', () => {
       removed: 1,
       repo: 'o/r',
       root: '/repo',
+      worktreeOf: null,
       files: [
         { path: 'a.ts', status: 'modified', added: 5, removed: 1 },
         { path: 'b.ts', status: 'created', added: null, removed: null },
