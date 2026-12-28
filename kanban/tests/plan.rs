@@ -2737,6 +2737,7 @@ fn every_ticket_serializes_as_a_view_with_the_contract_field_names() {
             "children",
             "progress",
             "open_questions",
+            "after",
         ])
     );
     assert_eq!(parent["progress"], json!({ "done": 0, "total": 1 }));
