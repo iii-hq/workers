@@ -25,7 +25,7 @@
   over both. Two skills under one name share a row that names both places. A switched name that is
   no longer installed stays listed until its switch is removed. A server turned off on the MCP
   client page is shown off, with a link there. The row is absent on a harness that doesn't know the
-  switches. Only iii's own agent goes by them so far, and the page says so.
+  switches. The page names the installed agents that don't go by them yet.
   The project dialog (new and edit) has the same table with a choice per name: as everywhere (it
   says whether that is on or off), on here, off here, or only in this project, which also switches
   the name off in general.

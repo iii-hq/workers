@@ -1532,7 +1532,8 @@ stays off, beside what is off in general, and the turn runs. For iii's own agent
 This is no lock on a skill's file: an agent that may read files can read it.
 Another harness's worker gets the names with each turn (`<namespace>::harness::turn`,
 `tools_off: { skills: [...], servers: [...] }`, also when both are empty; no
-key: an older harness) and has to apply them itself. The verbose
+key: an older harness) and has to apply them itself. One that does declares
+`capabilities.tools_off`, which `harness::harnesses::list` passes on. The verbose
 `harness::status` shows them for the last turn with who switched each,
 `tools_off: { skills: [{ name, by: "project" | "global" }], servers: [...] }`.
 

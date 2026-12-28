@@ -100,6 +100,11 @@
             "default": false,
             "description": "A chat that runs in another harness can move to this one between turns (`harness::switch`).",
             "type": "boolean"
+          },
+          "tools_off": {
+            "default": false,
+            "description": "Its agent goes by a turn's `tools_off`: the skills and MCP servers a person switched off for the conversation's project. Without it they stay on there, and a client says so.",
+            "type": "boolean"
           }
         },
         "type": "object"

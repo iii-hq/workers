@@ -7,6 +7,7 @@
  */
 import type { SkillEntry } from '@/lib/backend/directory-prompts'
 import type { McpServerEntry } from '@/lib/backend/mcp-servers'
+import { DEFAULT_HARNESS_ID, type HarnessCatalog } from '@/lib/harnesses'
 
 export type ToolKind = 'skills' | 'servers'
 export const TOOL_KINDS: readonly ToolKind[] = ['skills', 'servers']
@@ -275,8 +276,25 @@ export function draftPatches(draft: ToolDraft): {
 
 export const TOOLS_TITLE = 'Skills and servers'
 export const EVERYWHERE_LABEL = 'On in every project'
-export const WHO_OBEYS =
-  "Only iii's own agent goes by this so far. Claude Code, Codex and other agents don't yet."
+
+const NAMED = 3
+/**
+ * Which agents a switch reaches. iii's own always; of the others those that
+ * say so. The ones that are not installed don't matter. Null: iii is alone.
+ */
+export function whoObeys({ harnesses }: HarnessCatalog): string | null {
+  const others = harnesses.filter(
+    ({ id, state }) =>
+      id !== DEFAULT_HARNESS_ID && state !== 'install' && state !== 'soon',
+  )
+  if (others.length === 0) return null
+  const not = others.filter(({ capabilities }) => !capabilities.tools_off)
+  if (not.length === 0) return 'Every agent here goes by this.'
+  const names = not.slice(0, NAMED).map(({ name }) => name)
+  if (not.length > NAMED) names.push(`${not.length - NAMED} more`)
+  const list = new Intl.ListFormat('en').format(names)
+  return `${list} ${not.length === 1 ? "doesn't" : "don't"} go by this yet.`
+}
 
 /** "2 skills and 1 MCP server"; empty for none. */
 function countText(skills: number, servers: number): string {

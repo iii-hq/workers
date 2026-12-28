@@ -77,6 +77,9 @@ test('lists every name once, and switches one off by keyboard', async ({
     'From the kit iii/base and your home folder',
   )
   await expect(item(page, 'skills:old-notes')).toContainText('Not installed')
+  await expect(dialog(page)).toContainText(
+    "Other Agent doesn't go by this yet.",
+  )
   // Off for all of iii: its switch says so, and can't be moved.
   const files = item(page, 'servers:files')
   await expect(files).toContainText(

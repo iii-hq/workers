@@ -55,6 +55,9 @@ export interface HarnessCapabilities {
    * chips and the monitor cards, when the engine has those four functions.
    */
   background: boolean
+  /** Its agent goes by the skills and MCP servers a person switched off;
+   *  absent when it doesn't say so. */
+  tools_off?: true
 }
 
 export interface HarnessEntry {
@@ -148,6 +151,7 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     switch_from: row.switch_from === true,
     switch_to: row.switch_to === true,
     background: row.background === true,
+    ...(row.tools_off === true ? { tools_off: true } : {}),
   }
 }
 

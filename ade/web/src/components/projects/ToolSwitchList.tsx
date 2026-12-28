@@ -8,6 +8,8 @@ import {
   type ToolListState,
   useToolCatalog,
 } from '@/hooks/use-tool-catalog'
+import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { useHarnessCatalog } from '@/lib/harnesses'
 import {
   filterToolRows,
   placesLine,
@@ -16,7 +18,7 @@ import {
   type ToolRow,
   type ToolSwitches,
   toolRows,
-  WHO_OBEYS,
+  whoObeys,
 } from '@/lib/tool-switches'
 import { cn } from '@/lib/utils'
 
@@ -73,6 +75,7 @@ export function ToolSwitchList({
 }) {
   const ids = useId()
   const catalog = useToolCatalog(true)
+  const who = whoObeys(useHarnessCatalog(useChatCapabilities().harnesses))
   const [query, setQuery] = useState('')
   const rows = useMemo(() => {
     const of = (kind: ToolKind, listed: ToolList['rows']) => {
@@ -86,7 +89,7 @@ export function ToolSwitchList({
   }, [catalog.skills.rows, catalog.servers.rows, switched, kept, inForm])
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <p className="text-xs leading-5 text-ink-faint">{WHO_OBEYS}</p>
+      {who ? <p className="text-xs leading-5 text-ink-faint">{who}</p> : null}
       <SearchField
         value={query}
         onChange={setQuery}

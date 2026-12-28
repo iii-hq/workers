@@ -10,6 +10,7 @@ import {
   seedChatSettingsForTests,
 } from '@/hooks/use-chat-settings'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { parseHarnessCatalog, setHarnessCatalogForTests } from '@/lib/harnesses'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -114,7 +115,16 @@ beforeEach(() => {
     'directory::skills::list': () => ({ skills: SKILLS }),
     'mcp-client::servers::list': () => ({ servers: SERVERS }),
   }
-  setChatCapabilitiesForTests({ projects: true, chatSettings: true })
+  setChatCapabilitiesForTests({
+    projects: true,
+    chatSettings: true,
+    harnesses: true,
+  })
+  setHarnessCatalogForTests(
+    parseHarnessCatalog({
+      harnesses: [{ id: 'iii' }, { id: 'x', name: 'Made up', state: 'ready' }],
+    }),
+  )
   seedChatProjectsForTests([], 1, ['skills', 'servers'])
   seedChatSettingsForTests(settings())
 })
@@ -125,6 +135,7 @@ afterEach(() => {
   root = null
   vi.useRealTimers()
   setChatCapabilitiesForTests(null)
+  setHarnessCatalogForTests(null)
   seedChatProjectsForTests(null)
   resetChatSettingsForTests()
 })
@@ -140,9 +151,7 @@ describe('Settings › Chat › Skills and servers', () => {
     seedChatSettingsForTests(settings({ skills: { Review: false } }))
     await open()
     expect(row()?.textContent).toContain('Off: 1 skill.')
-    expect(dialog()?.textContent).toContain(
-      "Only iii's own agent goes by this so far.",
-    )
+    expect(dialog()?.textContent).toContain("Made up doesn't go by this yet.")
     expect(item('skills:review')?.textContent).toContain(
       'From the kit iii/base',
     )

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SkillEntry } from '@/lib/backend/directory-prompts'
+import { parseHarnessCatalog } from '@/lib/harnesses'
 import {
   draftPatches,
   filterToolRows,
@@ -12,6 +13,7 @@ import {
   type ToolDraft,
   toolRows,
   toolsRowText,
+  whoObeys,
 } from './tool-switches'
 
 const NONE = parseToolSwitches(null)
@@ -219,6 +221,26 @@ describe("a project's draft", () => {
       "The project is saved. It isn't certain that “b” is off everywhere else.",
     )
   })
+})
+
+// Prevents: the page says a skill is off while an agent still uses it.
+it('names the agents that do not go by the switches', () => {
+  const agent = (name: string, off: boolean, state = 'ready') => ({
+    id: name.toLowerCase(),
+    name,
+    state,
+    capabilities: { tools_off: off },
+  })
+  const says = (...agents: object[]) =>
+    whoObeys(parseHarnessCatalog({ harnesses: [{ id: 'iii' }, ...agents] }))
+  expect(says()).toBeNull()
+  expect(says(agent('Gemini', false, 'install'))).toBeNull()
+  expect(says(agent('Codex', true))).toBe('Every agent here goes by this.')
+  expect(says(agent('Codex', true), agent('Kiro', false, 'sign_in'))).toBe(
+    "Kiro doesn't go by this yet.",
+  )
+  const many = ['A', 'B', 'C', 'D', 'E'].map((name) => agent(name, false))
+  expect(says(...many)).toBe("A, B, C, and 2 more don't go by this yet.")
 })
 
 describe('toolsRowText', () => {

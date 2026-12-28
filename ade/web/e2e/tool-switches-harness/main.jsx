@@ -9,6 +9,7 @@ import { ProjectDialog } from '@/components/projects/ProjectDialog'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { parseHarnessCatalog, setHarnessCatalogForTests } from '@/lib/harnesses'
 import {
   SettingsList,
   SettingsPageBody,
@@ -19,7 +20,25 @@ import '@/index.css'
 
 const parameters = new URLSearchParams(location.search)
 document.documentElement.dataset.theme = parameters.get('theme') ?? 'dark'
-setChatCapabilitiesForTests({ projects: true, chatSettings: true })
+setChatCapabilitiesForTests({
+  projects: true,
+  chatSettings: true,
+  harnesses: true,
+})
+setHarnessCatalogForTests(
+  parseHarnessCatalog({
+    harnesses: [
+      { id: 'iii', name: 'iii', state: 'ready' },
+      {
+        id: 'acme',
+        name: 'Acme Code',
+        state: 'ready',
+        capabilities: { tools_off: true },
+      },
+      { id: 'other', name: 'Other Agent', state: 'ready' },
+    ],
+  }),
+)
 
 function Project({ mode }) {
   const { loaded, projects } = useChatProjects()

@@ -15,7 +15,8 @@
   `mcp::<server>::*` function of a server that is off is denied and not offered.
   A switch counts from the next turn, which also tells the agent not to follow a
   skill it had loaded. Other harnesses get `tools_off: { skills, servers }` with
-  each turn; no worker reads it yet. The verbose `harness::status` shows
+  each turn; one that goes by it declares `capabilities.tools_off`, which
+  `harness::harnesses::list` passes on. The verbose `harness::status` shows
   `tools_off` with who switched each name. `harness::projects::list` answers
   `tool_switches`: without it the harness is older and drops `tools`. Skill names
   come from `directory::skills::list` (iii-directory's new `name`), else from the
