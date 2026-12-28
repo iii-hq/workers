@@ -9,6 +9,7 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::time::Duration;
 
+use iii_helpers::observability::opentelemetry::{self, trace::FutureExt as _};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
@@ -2228,9 +2229,11 @@ impl Turn {
         let report = (live.calls).report(&self.req.session_id, &live.acp_session_id, &params);
         let host = self.manager.host().clone();
         let restart = self.timings().hooks_restart;
-        let said = tokio::spawn(async move {
+        let asked = async move {
             iii_hooks::judge(host.as_ref(), report, iii_hooks::IN_A_TURN, restart).await
-        });
+        };
+        // In the turn's trace, as the calls it makes itself are.
+        let said = tokio::spawn(asked.with_context(opentelemetry::Context::current()));
         self.judging.push_back(Judging {
             id,
             params,
