@@ -12,7 +12,11 @@ vi.mock('react', () => ({
     hooks.effects.push(effect)
   },
   useMemo: (factory: () => unknown) => factory(),
-  useReducer: (_reducer: unknown, arg: unknown, init: (arg: unknown) => unknown) => [init(arg), () => undefined],
+  useReducer: (
+    _reducer: unknown,
+    arg: unknown,
+    init: (arg: unknown) => unknown,
+  ) => [init(arg), () => undefined],
   useRef: (current: unknown) => ({ current }),
   useState: (initial: unknown) => {
     const set = vi.fn()
@@ -20,7 +24,8 @@ vi.mock('react', () => ({
     if (initial === 0) hooks.restart = set
     return [initial, set]
   },
-  useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
+  useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) =>
+    snapshot(),
 }))
 
 vi.mock('@iii-dev/console-ui', () => ({ components: {} }))
@@ -80,16 +85,24 @@ async function attachedPane(storageKey: string) {
     router: createTerminalOutputRouter(host),
     leaseStore: null,
     storageKey,
-    connectionCoordinator: createTerminalConnectionCoordinator(() => 'request-1'),
+    connectionCoordinator: createTerminalConnectionCoordinator(
+      () => 'request-1',
+    ),
   })
   const cleanups = hooks.effects.map((effect) => effect())
   await vi.advanceTimersByTimeAsync(0)
   return {
     output: (sequence: number) =>
-      deliver({ session_id: 'session-1', sequence, data: btoa(`${sequence}`), eof: false }),
+      deliver({
+        session_id: 'session-1',
+        sequence,
+        data: btoa(`${sequence}`),
+        eof: false,
+      }),
     attachesAgain: () => hooks.restart?.mock.calls.length ?? 0,
     leave: () => {
-      for (const cleanup of cleanups) if (typeof cleanup === 'function') cleanup()
+      for (const cleanup of cleanups)
+        if (typeof cleanup === 'function') cleanup()
     },
   }
 }
