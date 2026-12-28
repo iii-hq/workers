@@ -1781,6 +1781,7 @@ impl Worker {
             return;
         }
         let mut prompt = text.clone();
+        let files = crate::cli::attachments::attaches(message);
         let trimmed = text.trim();
         if trimmed.starts_with('/')
             && trimmed
@@ -1802,10 +1803,14 @@ impl Worker {
             self.watch_slash(id, &turn_id);
         }
         let typed = match self.pane(id) {
-            Some(pane) => pane
-                .paste_and_enter(&prompt, || !self.turn_runs(id, &turn_id))
-                .await
-                .map_err(|e| e.to_string()),
+            Some(pane) => {
+                let stopped = || !self.turn_runs(id, &turn_id);
+                let entered = match files {
+                    true => pane.paste_command_and_enter(&prompt, stopped).await,
+                    false => pane.paste_and_enter(&prompt, stopped).await,
+                };
+                entered.map_err(|e| e.to_string())
+            }
             None => Err("no terminal attached".to_string()),
         };
         match typed {
