@@ -4,10 +4,8 @@
 
 ### Changed
 
-- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
-  the last one is read again as text arrives.
-- **The console draws less.** It is built with the React Compiler, so most parts draw again only when
-  something they show has changed.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -19,23 +17,27 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
+  the last one is read again as text arrives.
+- **The console draws less.** It is built with the React Compiler, so most parts draw again only when
+  something they show has changed.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
 ### Added
 
+- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
+  words stay as its title only until then (`title_by: "client"`).
+- **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
+  (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
+  wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
+  has a reset. Nothing changes until something is chosen.
 - **Formulas in replies.** Settings, Appearance has "Math formulas", off until you turn it on for
   this device: `$x^2$`, `$$…$$`, `\(…\)`, `\[…\]` and a `math` block are then drawn as formulas
   in the assistant's replies. Prices such as "$5 and $10", `$HOME` and code stay as they are.
   Copying and quoting give what was written, a screen reader reads the formula, and one that is
   broken or not finished yet shows its text. Approvals, questions, the messages you send and worker
   pages show what was written. While it is off nothing of it is loaded.
-- **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
-  (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
-  wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
-  has a reset. Nothing changes until something is chosen.
-- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
-  words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
