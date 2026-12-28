@@ -420,6 +420,37 @@ it.each([
   },
 )
 
+it('an Enter waits for the harness to answer the Stop', async () => {
+  let stopped: () => void = () => {}
+  abortRun.mockReturnValue(
+    new Promise<void>((resolve) => {
+      stopped = resolve
+    }),
+  )
+  await open('No, the pears')
+  await read([])
+  await pressStop()
+  await pass()
+  expect(abortRun).toHaveBeenCalledOnce()
+  await enter()
+  expect(queueMessage).not.toHaveBeenCalled()
+  await act(async () => stopped())
+  await pass()
+  expect(queueMessage).toHaveBeenCalledOnce()
+})
+
+it('a Stop nobody answers does not hold back what is written for good', async () => {
+  abortRun.mockReturnValue(new Promise<void>(noop))
+  await open('No, the pears')
+  await read([])
+  await pressStop()
+  await enter()
+  await pass(29_000)
+  expect(queueMessage).not.toHaveBeenCalled()
+  await pass(1_000)
+  expect(queueMessage).toHaveBeenCalledOnce()
+})
+
 it('a Stop pressed while the connection is down waits for the queue until it is back', async () => {
   await open()
   await read([])

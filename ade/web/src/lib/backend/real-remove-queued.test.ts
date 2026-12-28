@@ -16,9 +16,12 @@ let fates: Record<string, Fate[]>
 let connected: boolean
 let listeners: Set<(state: string) => void>
 let calls: string[]
+/** So often the message is just being moved or edited when it is to be taken out. */
+let busy: number
 
 const answers: Record<string, (payload: Record<string, unknown>) => unknown> = {
   'harness::unqueue': ({ entry_id }) => {
+    if (busy-- > 0) return { removed: false }
     const removed = queue.includes(entry_id as string)
     queue = queue.filter((id) => id !== entry_id)
     return { removed }
@@ -39,6 +42,7 @@ beforeEach(() => {
   chat = []
   fates = {}
   calls = []
+  busy = 0
   connected = true
   listeners = new Set()
   vi.mocked(getIiiClient).mockResolvedValue({
@@ -98,7 +102,20 @@ it('says whether the message was still waiting', async () => {
   const second = takeOut()
   await pass(0)
   expect(second()).toBe(false)
-  expect(calls).toEqual(['harness::unqueue', 'harness::unqueue'])
+  expect(calls.filter((fn) => fn === 'harness::unqueue')).toHaveLength(2)
+})
+
+it('it still waits after a no: it is tried again, and never called sent', async () => {
+  busy = 1
+  const once = takeOut()
+  await pass(2_000)
+  expect(once()).toBe(true)
+  queue = [ID]
+  busy = 9
+  const always = takeOut()
+  await pass(10_000)
+  expect(always()).toBe('cannot tell')
+  expect(queue).toEqual([ID])
 })
 
 it('the harness took it out and only the answer was lost: it was taken out', async () => {

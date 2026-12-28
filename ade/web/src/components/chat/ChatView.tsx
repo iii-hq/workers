@@ -515,6 +515,8 @@ const removals = new Map<string, Promise<unknown>>()
 const STOP_READS_QUEUE_MS = 2_000
 /** How long it waits for the draft to be saved. */
 const STOP_SAVES_DRAFT_MS = 2_000
+/** So long what is written during a Stop waits for the harness's answer to it. */
+const STOP_ANSWERS_MS = 30_000
 /** A save that failed is made again after this long, so many times. */
 const SAVE_AGAIN_MS = 500
 const SAVE_TRIES = 30
@@ -3925,14 +3927,22 @@ export function ChatView({
     // Re-enable the button if the stop RPC fails while the server still
     // reports working — otherwise `stopping` never clears (the reset
     // effect waits on the indicator) and the user can't retry.
-    const stopServer = () => {
+    // A message sent before the harness has the stop would be stopped with the rest.
+    const stopServer = async () => {
       const stopped = backend.abortRun?.(sessionId).catch(() => {
         stopRequestedRef.current = false
         setStopping(false)
         setStopRequested(false)
       })
-      // A reload before the harness has it would let the reply run on.
-      if (stopped) holdReload(stopped)
+      if (stopped) {
+        // A reload before the harness has it would let the reply run on.
+        holdReload(stopped)
+        await Promise.race([
+          stopped,
+          new Promise((resolve) => setTimeout(resolve, STOP_ANSWERS_MS)),
+        ])
+      }
+      endStop(conversation.id)
     }
     // Stop means stop: what the person queued is not sent on its own after
     // it, so it comes back to the composer (`stop-queued`). It has to leave
@@ -3950,7 +3960,8 @@ export function ChatView({
       !conversationsCtx ||
       (inStrip.length === 0 && !listQueued)
     ) {
-      stopServer()
+      beginStop(conversation.id)
+      void stopServer()
       return
     }
     const conversationId = conversation.id
@@ -4086,8 +4097,7 @@ export function ChatView({
       })
       .finally(async () => {
         await Promise.allSettled(removing)
-        stopServer()
-        endStop(conversationId)
+        void stopServer()
       })
     // And the draft as it is then: with what was typed meanwhile, and without
     // what had gone to the agent after all.
@@ -5581,7 +5591,9 @@ export function ChatView({
                   rows={visibleQueued}
                   draining={drainingQueue}
                   onResume={heldQueue.resume}
-                  resuming={heldQueue.resuming || !!browsedQueuedId}
+                  resuming={
+                    heldQueue.resuming || !!browsedQueuedId || stopGoingOut
+                  }
                   canEdit={(id) =>
                     !!backend.removeQueued &&
                     queuedForEdit.some((m) => m.id === id)
