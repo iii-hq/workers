@@ -270,7 +270,7 @@ pub fn encode_session_id(id: &str) -> String {
 /// The name of a folder of a session's own: [`encode_session_id`], but `.`
 /// and `..`, which as a folder are another one, are encoded whole. Deleting
 /// the session removes the folder.
-fn session_folder(id: &str) -> String {
+pub(super) fn session_folder(id: &str) -> String {
     match id {
         "." | ".." => id.replace('.', "%2E"),
         _ => encode_session_id(id),

@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use sha2::{Digest, Sha256};
 
 use super::fs::{
-    attachment_metas, encode_session_id, read_attachment_meta, write_atomically,
+    attachment_metas, encode_session_id, read_attachment_meta, session_folder, write_atomically,
     write_attachment_meta,
 };
 use super::{AppendedUpload, FinishedUpload, StagedUpload, StartedUpload, StoreError};
@@ -186,7 +186,7 @@ impl Uploads {
     }
 
     fn folder(&self, session_id: &str) -> PathBuf {
-        self.root.join(encode_session_id(session_id))
+        self.root.join(session_folder(session_id))
     }
 
     /// The session's folder, made when it has none.
@@ -616,6 +616,35 @@ impl Entry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An upload lies in the folder of its session's attachments, which for
+    /// these two ids is not the id itself: that would be another folder.
+    #[test]
+    fn an_upload_of_a_session_named_dot_or_dot_dot_stays_in_its_own_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("attachments");
+        for (session_id, id, folder) in [(".", "u_1", "%2E"), ("..", "u_2", "%2E%2E")] {
+            let uploads = Uploads::new(root.clone());
+            let upload = StagedUpload {
+                upload_id: id.into(),
+                session_id: session_id.into(),
+                attachment_id: "a_1".into(),
+                name: "n.txt".into(),
+                asked_name: "n.txt".into(),
+                client_key: None,
+                mime: "text/plain".into(),
+                size: 4,
+                received: 0,
+                touched_at: 1,
+                finished: false,
+            };
+            uploads.create(&upload).unwrap();
+            assert!(root.join(folder).join(format!("{id}.upload")).is_file());
+            // Found again by who starts anew on the same folder.
+            let restarted = Uploads::new(root.clone());
+            assert!(restarted.find(session_id, id).unwrap().is_some());
+        }
+    }
 
     /// A call that found the upload just before its session was deleted, and
     /// waited its turn, must not write into the removed folder.
