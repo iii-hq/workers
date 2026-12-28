@@ -17,6 +17,7 @@ mod index_stat;
 mod list;
 mod losses;
 mod mark;
+mod named;
 mod processes;
 mod remove;
 mod running;

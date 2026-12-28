@@ -9,14 +9,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::aside::{UNDER_WAY, is_under_way};
+use super::create::allowed;
 use super::elsewhere::Remotes;
 use super::git::{At, hold};
-use super::list::{cannot, listed, real, refuse};
+use super::list::{listed, real, refuse};
 use super::mark;
+use super::named::{Named, named};
 use super::remove::{Fate, Order, Removed, set_right, take_away};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
-use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
 use crate::pty::PtyManager;
 
 pub const SWEEP_FN_ID: &str = "shell::worktree::sweep";
@@ -90,14 +91,11 @@ async fn sweep_at(
         terminals,
         dry_run: req.dry_run,
     };
-    let request = WorkspaceValidateRequest { path: req.path };
-    let from = PathBuf::from(handle_validate(request, cfg.clone()).await?.path);
-    let at = |dir| At { dir, cfg: &cfg };
-    let all = listed(at(&from)).await?;
-    let main = all
-        .first()
-        .ok_or_else(|| cannot(format!("{} is not in a git repository", from.display())))?;
-    let repo = at(&main.path);
+    let Named { main, all, .. } = named(&req.path, &cfg).await?;
+    let repo = At {
+        dir: &main,
+        cfg: &cfg,
+    };
     let common = mark::common_dir(repo).await?;
 
     let mut answer = SweepResponse::default();
@@ -135,6 +133,7 @@ async fn look_at(
     let (Some(wt), Some(marked)) = (found, mark::of(common, folder)) else {
         return Ok(None);
     };
+    allowed(folder, repo.cfg)?;
     if !rule.dry_run {
         set_right(folder, &marked)?;
     } else if is_under_way(&marked.admin) {
