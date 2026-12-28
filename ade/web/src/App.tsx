@@ -657,7 +657,6 @@ export function App({
           onThemeChange={setThemePreference}
         />
         <ConnectionNotice />
-        <TitleNotice />
         <WorkspacePanes
           workspace={workspace}
           commandsRef={panelCommandsRef}
@@ -669,6 +668,7 @@ export function App({
             decisionCaller.current = { tabId: activeTabId, paneId }
           }}
         />
+        <TitleNotice />
         <ExtOverlays />
         <EngineDisconnectOverlay />
         <EngineHost />
