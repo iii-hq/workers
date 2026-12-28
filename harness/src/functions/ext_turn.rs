@@ -1562,6 +1562,8 @@ pub(crate) async fn offer(
         "turn_id": record.turn_id,
         "harness": record.harness,
         "user_entry_id": entry_id,
+        // A worker that tells what became of it needs no notice of its own for that.
+        "confirm_read": true,
     });
     let said = crate::said::put(deps, &record.session_id, message, record.said, &mut payload).await;
     if person && record.limits.is_some() {

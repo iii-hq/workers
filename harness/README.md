@@ -2851,11 +2851,12 @@ A send while such a turn runs is queued for after it (`queued: true`),
 unless the harness declared `steer` when the turn started: then it goes into
 the running turn, as a send into an iii turn does (chat-harnesses H24). The
 harness calls `<namespace>::harness::steer { session_id, turn_id, harness,
-message, user_entry_id }` (internal) with a 3 s timeout, under the session's
+message, user_entry_id, confirm_read }` (internal) with a 3 s timeout, under the session's
 lock and before anything is appended; when the worker answers
 `{ accepted: true }` the message is appended and the send answers
 `merged: true` with the running `turn_id`, like iii's steering. The agent reads it only
-between two steps: a worker that can tell when answers `confirms_read: true` too, and names
+between two steps. `confirm_read: true` says that this harness takes the news of that (an older
+one does not send it): a worker that can tell when answers `confirms_read: true` too, and names
 the message in `harness::turn::report { read }` once the agent has it. `harness::status`
 (verbose) lists such messages as `steered[] { entry_id, state }`: `waiting`, `read`,
 `unconfirmed` when the turn ended first or the worker reported it `lost`, `joined` when the worker does not tell. A refusal, an
