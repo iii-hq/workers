@@ -246,6 +246,21 @@ it('starts a new chat in the default folder, also when it has started meanwhile'
   expect(notice()).toBeNull()
 })
 
+it('asks for a new chat too when there is no default folder', async () => {
+  mocks.activateWorkingDir.mockResolvedValue({
+    status: 'recovered',
+    path: null,
+  })
+  await open({ ...conversation(), draft: true, started: undefined })
+  await act(async () => {
+    await mocks.composerSubmit?.({ text: 'hello', attachments: [] })
+  })
+  expect(mocks.stream).not.toHaveBeenCalled()
+  expect(mocks.setDraftText).toHaveBeenCalledWith('root', 'hello')
+  expect(onUpdateWorkingDir).not.toHaveBeenCalled()
+  expect(notice()?.textContent).toContain('Choose folder')
+})
+
 it('sends no first message into a folder it knows is gone', async () => {
   let created = () => {}
   mocks.ensureSession = () =>
@@ -406,12 +421,39 @@ describe('a chat whose folder is gone', () => {
       expect(said()).toContain('no answer')
     })
 
+    it('keeps its folder when that is back, and says so', async () => {
+      back()
+      await press('Check again')
+      await act(async () => settle.done())
+      expect(onUpdateWorkingDir).not.toHaveBeenCalled()
+      expect(said()).toContain('it is there again')
+    })
+
     it('keeps its folder when a turn began there, and says so', async () => {
       await open({ ...conversation(), status: 'working' })
       await act(async () => settle.done())
       expect(onUpdateWorkingDir).not.toHaveBeenCalled()
       expect(said()).toContain('a turn is running there')
     })
+  })
+
+  it('stays in the same folder when that is picked while it leaves its project', async () => {
+    let done = () => {}
+    mocks.moveToProject.mockReturnValue(
+      new Promise<void>((resolve) => {
+        done = resolve
+      }),
+    )
+    mocks.picked = WORKTREE
+    await open(conversation())
+    // The list is open before the buttons go off.
+    await press('Choose folder')
+    await press('Go on without a project')
+    await press('other')
+    await act(async () => done())
+    expect(onUpdateWorkingDir.mock.calls).toEqual([['root', WORKTREE]])
+    const said = JSON.stringify(onAppendMessage.mock.calls.at(-1)?.[1])
+    expect(said).toContain('chosen meanwhile')
   })
 
   it('takes no folder from a list that was open when a turn began', async () => {
