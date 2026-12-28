@@ -1,35 +1,22 @@
 ---
 name: reader
 description: >-
-  Lets web::fetch read PDFs and office files. Read it when web::fetch answers with reader_error, a timeout that says
-  the read goes on, or a page_reader: true answer you want to read to its end.
+  Lets web::fetch read PDFs and office files. Read it when an answer of web::fetch has a `reader` object and you want
+  to use its text.
 ---
 
 # reader
 
-The reader worker stands behind `web::fetch`. When `page_reader: reader` is set
-in web's settings, `web::fetch` with `format: "markdown"` or `"text"` asks the
-reader about a link first. The reader finds out what the link is by its bytes,
-and has the `pdf` or `document` worker read it. Web pages, images, plain text
-and JSON are passed back to `web`.
-
-There is nothing to call for a read: use `web::fetch` as always. The answer
-carries `page_reader: true` and a `reader` object when the text came from here.
+With this worker behind it, `web::fetch` answers the text of a PDF or an office
+file. There is nothing to call: use `web::fetch` as always.
 
 ## When to Use
 
-- `web::fetch` answered `error: "timeout"` and says that the read goes on: call
-  it again with the same url. It joins the read, nothing starts over.
-- The answer has a `next_offset`: pass it as `offset` for the next window. Start
-  with `offset: 0`.
-- `reader.complete` is `false`: `reader.warnings` says what is missing, such as
-  the pages of a PDF that need OCR. Say so instead of treating the text as whole.
-- A link may have changed since you read it: pass `fresh: true` once.
+- `reader.complete` is `false`: something of the file is missing, and
+  `reader.warnings` says what. Tell the person, and don't treat the text as the
+  whole file. Pages that need OCR can be read from a file you have, with
+  `document::ocr`.
 
 ## Boundaries
 
-- Never call `reader::web::fetch`; it is for `web` alone.
-- For a file on disk or in memory, use `pdf` or `document` directly.
-- It signs in nowhere. A link that needs one fails with `sign_in_required`.
-- It doesn't do OCR. `document::ocr` does, for a file you have.
-- It doesn't run a page's scripts.
+- It signs in nowhere. If a link needs a sign-in, ask the person for the file.
