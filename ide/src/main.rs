@@ -664,6 +664,30 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
     {
         let st = state.clone();
         iii.register_function(
+            functions::repository::REPOSITORY_FN_ID,
+            RegisterFunction::new_async(move |req: functions::repository::RepositoryRequest| {
+                let st = st.clone();
+                telemetry::record_call(functions::repository::REPOSITORY_FN_ID, async move {
+                    let cfg = { st.runtime.read().await.config.clone() };
+                    let folder = functions::workspace::WorkspaceValidateRequest { path: req.path };
+                    let folder = functions::workspace::handle_validate(folder, cfg)
+                        .await
+                        .map_err(Error::from)?;
+                    functions::repository::repository(std::path::Path::new(&folder.path)).await
+                })
+            })
+            .description(
+                "Console-only: the repository of the folder `path`, as `owner/name` of its git \
+                 remote `origin`. Returns { repository }, null without one. The remote's address \
+                 is never returned, because it can hold a password. GIT_FAILED: git couldn't be \
+                 asked.",
+            )
+            .metadata(serde_json::json!({ "internal": true })),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
             functions::scm::CONFIG_FN_ID,
             RegisterFunction::new_async(move |_req: functions::scm::CommitMessageConfigRequest| {
                 let st = st.clone();

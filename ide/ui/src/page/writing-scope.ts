@@ -26,15 +26,6 @@ export function projectAt(projects: readonly Project[], path: string): string | 
   return best?.id ?? null
 }
 
-/** `owner/name` of a remote's address, with every group for GitLab. Nothing
-    else of it: an address can hold a password. Null for a local folder. */
-export function repositoryOf(address: string): string | null {
-  const url = /^(?:https?|ssh|git):\/\/[^/]+\/(.+)$/i.exec(address)
-  const short = /^(?:[^/:@]+@)?[^/:@]{2,}:(?!\/\/|\\)(.+)$/.exec(address)
-  const path = (url ?? short)?.[1].replace(/^\/+|\/+$/g, '').replace(/\.git$/, '')
-  return path !== undefined && /^[\w.~-]+(?:\/[\w.~-]+)+$/.test(path) ? path : null
-}
-
 /** The same folder in the main checkout, for a worktree made elsewhere.
     `paths` is what `rev-parse` prints: the top of the checkout and its git
     dir, which for a worktree lies in the main one's `.git/worktrees`. */
@@ -74,31 +65,26 @@ async function projectScope(host: Host, root: string): Promise<string[]> {
   if (projects.length === 0) return []
   const own = projectAt(projects, root)
   if (own !== null) return [`project:${own}`]
-  const paths = await read(host, root, "this folder's project", [
-    'rev-parse',
-    '--show-toplevel',
-    '--absolute-git-dir',
-  ])
+  const what = "this folder's project"
+  const paths = await git(host, root, [READ_ONLY, 'rev-parse', '--show-toplevel', '--absolute-git-dir'], TIMEOUT_MS).catch(
+    (error: unknown) => {
+      throw unread(what, errorMessage(error))
+    },
+  )
+  if (paths.exit_code !== 0) throw unread(what, paths.timed_out ? 'git took too long' : `git ended with ${paths.exit_code}`)
   const main = inMainCheckout(root, paths.stdout)
   const id = main === null ? null : projectAt(projects, main)
   return id === null ? [] : [`project:${id}`]
 }
 
 async function repositoryScope(host: Host, root: string): Promise<string[]> {
-  // It ends with 1 when there is no such remote.
-  const out = await read(host, root, "this folder's repository", ['config', '--get', 'remote.origin.url'], [0, 1])
-  const repository = repositoryOf(out.stdout.trim())
+  // The worker reads the remote's address: it can hold a password, and stays there.
+  const { repository } = await host.iii
+    .call<{ repository: string | null }>('shell::scm::repository', { path: root }, { timeoutMs: TIMEOUT_MS })
+    .catch((error: unknown) => {
+      throw unread("this folder's repository", errorMessage(error))
+    })
   return repository === null ? [] : [`repo:${repository}`]
-}
-
-async function read(host: Host, root: string, what: string, args: string[], fine: readonly number[] = [0]) {
-  const out = await git(host, root, [READ_ONLY, ...args], TIMEOUT_MS).catch((error: unknown) => {
-    throw unread(what, errorMessage(error))
-  })
-  if (out.exit_code === null || !fine.includes(out.exit_code)) {
-    throw unread(what, out.timed_out ? 'git took too long' : `git ended with ${out.exit_code}`)
-  }
-  return out
 }
 
 /** Empty only where there is no project and no repository. When that can't be
