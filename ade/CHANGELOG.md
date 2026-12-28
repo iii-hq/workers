@@ -4,14 +4,10 @@
 
 ### Changed
 
-- **A chat opens where you left it.** Also after a reload, and in older messages that aren't loaded
-  yet. A chat left at its end opens at its end. The place is kept in this browser tab only.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **The line you read stays where it is** when the pane changes its width, a picture above it
   arrives or older messages load. New text is followed again once you come back down to the end.
-- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
-  the last one is read again as text arrives.
-- **The console draws less.** It is built with the React Compiler, so most parts draw again only when
-  something they show has changed.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -23,22 +19,28 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **The console draws less.** It is built with the React Compiler, so most parts draw again only when
+  something they show has changed.
+- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
+  the last one is read again as text arrives.
+- **A chat opens where you left it.** Also after a reload, and in older messages that aren't loaded
+  yet. A chat left at its end opens at its end. The place is kept in this browser tab only.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
 ### Added
 
-- **Find in a chat.** ⌘F (Ctrl+F) in a chat searches your messages and the replies, also those
-  that aren't loaded: how many there are, next and previous with Enter and Shift+Enter or, in
-  the search bar, ⌘G and ⇧⌘G (Ctrl+G), and Escape goes back to where you were. Pressed again, ⌘F is
-  the browser's own search. Older messages need a session-manager with `session::find`; without it
-  the bar says that they aren't searched.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **Find in a chat.** ⌘F (Ctrl+F) in a chat searches your messages and the replies, also those
+  that aren't loaded: how many there are, next and previous with Enter and Shift+Enter or, in
+  the search bar, ⌘G and ⇧⌘G (Ctrl+G), and Escape goes back to where you were. Pressed again, ⌘F is
+  the browser's own search. Older messages need a session-manager with `session::find`; without it
+  the bar says that they aren't searched.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its

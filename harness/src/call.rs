@@ -747,6 +747,11 @@ pub(crate) async fn invoke_target_classified(
     if let Some(denied) = project_wide_compose_denial(function_id, &arguments) {
         return (denied, false);
     }
+    if let Some(denied) =
+        compose_validate_other_file_denial(function_id, &arguments, engine.compose_file())
+    {
+        return (denied, false);
+    }
     let requests = match namespace {
         None if function_id == "engine::functions::info" => info_requests(&arguments),
         _ => None,
@@ -988,6 +993,36 @@ pub(crate) fn project_wide_compose_denial(
     ))
 }
 
+/// The `is_error` result for a `compose::validate` that names a file by
+/// anything but this project's pinned path. Every `compose::*` call of a turn is pinned to the
+/// supervised project's file before it leaves (`ComposeScope::prepare`), so
+/// the daemon would check that file, and the model would read its answer as a
+/// verdict on the file it named: a hand-written `worker-compose.yaml` that
+/// starts nothing came back valid that way.
+pub(crate) fn compose_validate_other_file_denial(
+    function_id: &str,
+    arguments: &Value,
+    project_file: Option<&str>,
+) -> Option<ResultData> {
+    let project_file = project_file?;
+    if function_id != "compose::validate" {
+        return None;
+    }
+    // `path` is no field of the call: a model that sends it means `file`.
+    let named = ["file", "path"]
+        .iter()
+        .filter_map(|field| arguments.get(field)?.as_str())
+        .map(str::trim)
+        .find(|named| !named.is_empty() && *named != project_file)?;
+    Some(invocation_error_result(
+        Some("compose_validate_file_not_read".to_string()),
+        format!(
+            "compose::validate here checks only this project's own compose file: {named} was \
+             not read and is not verified. Call it with no arguments to check the project."
+        ),
+    ))
+}
+
 /// What the turn does with a `coder::scaffold-worker` call, whose `start`
 /// (default true) has the ide run compose::add under its own permissions,
 /// in its own stack.
@@ -1085,7 +1120,7 @@ pub(crate) fn invocation_error_result(code: Option<String>, message: String) -> 
 /// the model can pair every requested id with an outcome. Each entry is
 /// judged in the namespace it names.
 fn post_filter_info(value: &mut Value, policy: &CompiledPolicy) {
-    let keep = |item: &Value, id: &str| policy.allows_in(row_namespace(item), id);
+    let keep = |item: &Value, id: &str| policy.offers_in(row_namespace(item), id);
     if let Some(items) = value.get_mut("functions").and_then(Value::as_array_mut) {
         for item in items.iter_mut() {
             let id = item
@@ -1274,7 +1309,7 @@ pub fn closest_permitted(
         .iter()
         .filter(|f| f.namespace == namespace)
         .map(|f| f.function_id.as_str())
-        .filter(|id| policy.allows_in(namespace, id))
+        .filter(|id| policy.offers_in(namespace, id))
         .map(|id| {
             let distance = edit_distance(function_id, id).min(edit_distance(&unwired, id));
             (distance, id)
@@ -1293,7 +1328,7 @@ pub fn permitted_namespaces(
     let namespaces: BTreeSet<&str> = snapshot
         .functions
         .iter()
-        .filter(|f| f.function_id == function_id && policy.allows_in(&f.namespace, function_id))
+        .filter(|f| f.function_id == function_id && policy.offers_in(&f.namespace, function_id))
         .map(|f| f.namespace.as_str())
         .collect();
     namespaces.into_iter().map(str::to_string).collect()
@@ -1509,7 +1544,7 @@ fn post_filter_discovery(value: &mut Value, policy: &CompiledPolicy) {
                 .or_else(|| f.get("id"))
                 .or_else(|| f.get("name"))
                 .and_then(Value::as_str)
-                .is_some_and(|id| policy.allows_in(row_namespace(f), id))
+                .is_some_and(|id| policy.offers_in(row_namespace(f), id))
         });
         for item in arr.iter_mut() {
             let id = item
@@ -1595,6 +1630,7 @@ mod tests {
             allow: allow.iter().map(|s| s.to_string()).collect(),
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         }))
     }
 
@@ -1698,6 +1734,52 @@ mod tests {
             }
         }
         assert!(project_wide_compose_denial("compose::update", &json!({})).is_some());
+    }
+
+    #[test]
+    fn a_validate_that_names_another_file_is_refused_before_dispatch() {
+        use serde_json::json;
+        let project = Some("/srv/app/worker-compose.yaml");
+        for args in [
+            json!({ "file": "/srv/app/lookout/worker-compose.yaml" }),
+            // Not a field of the call, and sent for `file` all the same.
+            json!({ "path": "/srv/app/lookout/worker-compose.yaml" }),
+            // Read against the daemon's folder, it could be any file.
+            json!({ "file": "worker-compose.yaml" }),
+        ] {
+            let denied = compose_validate_other_file_denial("compose::validate", &args, project)
+                .unwrap_or_else(|| panic!("{args} must be refused"));
+            assert!(denied.is_error);
+            assert_eq!(
+                denied.details["error"]["code"],
+                "compose_validate_file_not_read"
+            );
+            let text = serde_json::to_string(&denied.content).unwrap();
+            let named = args["file"].as_str().or(args["path"].as_str()).unwrap();
+            assert!(
+                text.contains(named),
+                "names the file it did not read: {text}"
+            );
+            assert!(text.contains("was not read and is not verified"), "{text}");
+            assert!(text.contains("with no arguments"), "names the fix: {text}");
+        }
+        // The project's own file, no file, and a harness no Compose started pass.
+        for args in [
+            json!({}),
+            json!(null),
+            json!({ "file": "" }),
+            json!({ "file": "/srv/app/worker-compose.yaml" }),
+        ] {
+            assert!(
+                compose_validate_other_file_denial("compose::validate", &args, project).is_none(),
+                "{args}"
+            );
+        }
+        let other = json!({ "file": "/tmp/other.yaml" });
+        assert!(compose_validate_other_file_denial("compose::validate", &other, None).is_none());
+        // Every other compose call keeps the pin it had: only validate answers about a file.
+        assert!(compose_validate_other_file_denial("compose::add", &other, project).is_none());
+        assert!(compose_validate_other_file_denial("compose::status", &other, project).is_none());
     }
 
     #[test]
@@ -3285,6 +3367,7 @@ mod tests {
                     allow: vec!["*".into()],
                     deny: vec!["harness::*".into()],
                     expose,
+                    ..Default::default()
                 }),
                 Some(FunctionPolicy::default()),
             ] {
