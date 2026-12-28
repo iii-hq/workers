@@ -4,18 +4,26 @@
 
 ### Changed
 
-- **The new message box shows only what still has to be decided.** One button, "Chat options", lists
-  the chat's agent and memory with their values, and the folder and branch while the Context pane
-  is closed, shows a side chat or doesn't have them. It leads into each and back, and is there only
-  while it has something to list. A
-  button of its own is left for the memory while a bank is set, and for the agent while a new chat
-  has more than one to choose from or the chat runs another than the default. What can't be changed
-  while the agent works is off there and says why. The palette opens it as "Chat options". On a
-  phone the "+" sheet is this menu. This is for Settings › Chat › "Rich text composer" only.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **One set of logos.** A harness, the service behind it and its models show the same logo in the
+  same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
+  blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
+  registry's for other agents; they ship with the console, which never loads one from the internet.
+  In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
+  In a reply's header the model's logo now stands beside the model's name. The console serves
+  their notices at `/NOTICE.txt`.
+- **The model's name stays readable in a narrow composer.** In the message box itself the harness
+  is only its logo (its name is in the tooltip), and the decision model and memory are icons. The
+  permissions, the agent and the effort fold earlier than before, one after the other.
 - **The permissions are in sight on a phone too.** They stood only inside the "+" sheet. An icon
   beside the "+" now shows the mode, and a tap opens the choice. Each mode has an icon of its own,
   also where a narrow composer on a desktop shows nothing else: a lock for Manual, a shield for
   Auto, a crossed-out shield for Full.
+- **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
+  worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
+  `secrets` worker from before the token gets the calls unchanged. Update the ADE before
+  `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
 - **The composer says what really holds for permissions.** A chat on Claude Code showed iii's
   "Manual", "Auto" or "Full", which have no effect there: Claude Code has a mode of its own. The
   composer now names that mode in its place, "Skips prompts" when Claude Code asks for nothing. A
@@ -30,20 +38,14 @@
   instead. A narrow composer leaves it out where the pane has the folder.
   To keep the row as it was: Settings › Chat › "Keep folder and branch above the composer", or
   "Always show above the composer" in the pane's folder menu.
-- **The model's name stays readable in a narrow composer.** In the message box itself the harness
-  is only its logo (its name is in the tooltip), and the decision model and memory are icons. The
-  permissions, the agent and the effort fold earlier than before, one after the other.
-- **One set of logos.** A harness, the service behind it and its models show the same logo in the
-  same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
-  blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
-  registry's for other agents; they ship with the console, which never loads one from the internet.
-  In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
-  In a reply's header the model's logo now stands beside the model's name. The console serves
-  their notices at `/NOTICE.txt`.
-- **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
-  worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
-  `secrets` worker from before the token gets the calls unchanged. Update the ADE before
-  `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **The new message box shows only what still has to be decided.** One button, "Chat options", lists
+  the chat's agent and memory with their values, and the folder and branch while the Context pane
+  is closed, shows a side chat or doesn't have them. It leads into each and back, and is there only
+  while it has something to list. A
+  button of its own is left for the memory while a bank is set, and for the agent while a new chat
+  has more than one to choose from or the chat runs another than the default. What can't be changed
+  while the agent works is off there and says why. The palette opens it as "Chat options". On a
+  phone the "+" sheet is this menu. This is for Settings › Chat › "Rich text composer" only.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
