@@ -452,7 +452,8 @@ that run is an ordinary one: it hears nothing of the wait.
 
 **The limit is its own** when the chat it writes to stands at it (with
 `each_run: "new_chat"`, the chat of its last run or one in progress), unless the
-schedule names another model by now, or another harness for its new chats. A chat
+schedule names another model by now, or another harness for its new chats. A new
+chat with a `profile` and no `model` goes by the model the profile names now. A chat
 somebody chose that waits to carry on does that first, whatever model the schedule
 names. It is also its own when any chat of the same harness met it on the same
 provider and model, `target.agent.model` names both (`provider::model`), and the

@@ -292,6 +292,8 @@ struct Entry {
     waits: Mutex<Clock>,
     /// Held by a look at whether it still has to, until its run is claimed.
     looking: tokio::sync::Mutex<()>,
+    /// A pause ended its wait, and State has not taken that in.
+    unowed: AtomicBool,
     /// Runs this process started and has not written the end of.
     alive: Mutex<HashSet<String>>,
     /// Held by a run from its claim to its target's answer: one at a time.
@@ -331,6 +333,7 @@ impl Entry {
             timer: Mutex::default(),
             waits: Mutex::default(),
             looking: tokio::sync::Mutex::default(),
+            unowed: AtomicBool::new(false),
             alive: Mutex::default(),
             turn: tokio::sync::Mutex::default(),
             due: Mutex::default(),
@@ -1745,10 +1748,11 @@ impl Keeper {
                 self.write_off_late(&no_claim, &entry, &before).await;
             }
             if owes_nothing {
-                // Not written: the next look does it.
-                let _ = self
+                let written = self
                     .write_log_under(&no_claim, &entry, on_disk, |_, log| log.waited_in_vain())
                     .await;
+                // Not written: the next look does it, also after a resume.
+                entry.unowed.store(written.is_err(), Ordering::SeqCst);
             }
             self.keep_time(&entry);
             self.keep_waiting(&entry, true);
