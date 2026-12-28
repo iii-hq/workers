@@ -452,7 +452,7 @@ async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, par
     let name = manager.snapshot(&live.key).map(|(entry, _)| entry.name);
     let name = name.unwrap_or_else(|_| live.key.clone());
     let what = permission::title(params)
-        .map(|title| format!(" to “{title}”"))
+        .map(|title| format!(" to “{}”", permission::brief(title)))
         .unwrap_or_default();
     let message =
         format!("{name} asked for permission{what} while no turn ran, so it was cancelled.");
