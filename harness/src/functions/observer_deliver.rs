@@ -1350,6 +1350,7 @@ mod tests {
         };
         let call = |session: Option<&str>| Origin {
             function_id: "shop::restock".into(),
+            started_at_ms: 0,
             worker_name: Some("shop".into()),
             session: session.map(str::to_string),
         };
