@@ -139,14 +139,16 @@ fn holds(request: &[serde_json::Value], head: &[AgentMessage]) -> bool {
         .filter_map(|block| block["text"].as_str())
         .collect();
     head.iter().all(|message| match message {
-        AgentMessage::User(user) => user.content.iter().all(|block| match block {
+        AgentMessage::User { content, .. } => content.iter().all(|block| match block {
             ContentBlock::Text { text } => {
                 let text = text.trim();
                 text.is_empty() || said.iter().any(|said| said.contains(text))
             }
             _ => true,
         }),
-        AgentMessage::FunctionResult(result) => results.contains(result.function_call_id.as_str()),
+        AgentMessage::FunctionResult {
+            function_call_id, ..
+        } => results.contains(function_call_id.as_str()),
         _ => true,
     })
 }
