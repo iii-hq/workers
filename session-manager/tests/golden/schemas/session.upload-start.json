@@ -1,0 +1,79 @@
+{
+  "function_id": "session::upload-start",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "client_key": {
+        "default": null,
+        "description": "Always send one: a string of the client's own for this file, 1 to 128 bytes, a new one (a UUID) each time a file is picked. A start sent again with it, and with the same name, mime and size, answers the upload already there with what it has `received`, a finished one too; with another file it is `session/invalid_request`. Without a key, an upload whose answer was lost keeps its name taken for 24 hours.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "mime": {
+        "description": "MIME type; pass `application/octet-stream` when unknown.",
+        "type": "string"
+      },
+      "name": {
+        "description": "Original filename (non-empty). When the session already has a file or an open upload with it, the answer's `name` is numbered.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "size": {
+        "description": "The whole file's size in bytes, at most the configured `max_upload_bytes`.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "mime",
+      "name",
+      "session_id",
+      "size"
+    ],
+    "title": "UploadStartRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "chunk_bytes": {
+        "description": "The most bytes one `session::upload-chunk` takes, before base64.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "expires_at": {
+        "description": "When the upload is removed if no byte arrives before, in milliseconds since epoch.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "name": {
+        "description": "The name the attachment will have, the session's only one.",
+        "type": "string"
+      },
+      "received": {
+        "description": "Bytes held so far: where the next chunk starts. Equal to `size`, only `session::upload-finish` is left.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "upload_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "chunk_bytes",
+      "expires_at",
+      "name",
+      "received",
+      "upload_id"
+    ],
+    "title": "UploadStartResponse",
+    "type": "object"
+  }
+}
