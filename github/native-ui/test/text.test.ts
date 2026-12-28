@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { partsOf, placeOf, rowsOf } from '../src/model/diff'
 import { dueText, opinionText, why } from '../src/model/say'
-import { blocks, framesOf, imagesIn, isReadable, quoted, sizesIn, target } from '../src/model/text'
+import { blocks, fileOf, framesOf, imagesIn, isFixed, isReadable, quoted, sizesIn, target } from '../src/model/text'
 
 const SHOT = 'https://github.com/user-attachments/assets/1c6a8b63-0a2d-4e1f-9b44-62b2a1d4e202'
 const OTHER = 'https://github.com/user-attachments/assets/2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303'
@@ -196,4 +196,39 @@ describe('who said what about it', () => {
       'Waits for acme/people-who-review',
     )
   })
+})
+
+it('the device keeps what never changes, for one who is known', () => {
+  const ASSETS = 'https://github.com/user-attachments/assets/'
+  const at = { repo: 'acme/shop', number: 482 }
+  const sha = '9f2c1ab0'.repeat(5)
+  for (const [url, fixed] of [
+    [`${ASSETS}0b5f7a52`, true],
+    ['https://github.com/acme/shop/assets/1/2-3', true],
+    ['https://user-images.githubusercontent.com/1/2.png', true],
+    [`https://github.com/acme/shop/blob/${sha}/a.png`, true],
+    [`https://github.com/acme/shop/raw/${sha}/docs/a.png?raw=true`, true],
+    [`https://raw.githubusercontent.com/acme/shop/${sha}/a.png`, true],
+    [`https://raw.githubusercontent.com/acme/shop/${sha.slice(0, 7)}/a.png`, false],
+    [`https://raw.githubusercontent.com/acme/shop/${sha}/../main/a.png`, false],
+    [`https://raw.githubusercontent.com/acme/shop/${sha}/%2E%2e/main/a.png`, false],
+    ['https://raw.githubusercontent.com/acme/shop/main/a.png', false],
+    [`https://github.com/acme/shop/raw/main/${sha}/a.png`, false],
+    ['https://github.com/acme/shop/raw/x/assets/1/a.png', false],
+    ['https://private-user-images.githubusercontent.com/1/2.png?jwt=a', false],
+    [`https://evil.test/${ASSETS}1`, false],
+  ] as const) {
+    expect(isFixed(url), url).toBe(fixed)
+    expect(fileOf(at, url, 'ana').key, url).toBe(fixed ? 'ana' : undefined)
+    expect(fileOf(at, url).key, url).toBeUndefined()
+  }
+  expect(fileOf(at, `${ASSETS}1`, 'ana', 384)).toEqual({
+    fn: 'github::pr::artifact-media',
+    payload: { ...at, url: `${ASSETS}1`, width: 384, login: 'ana' },
+    key: 'ana',
+  })
+  // Two people never share a file, however it is told apart.
+  const [ana, leo] = ['ana', 'leo'].map((who) => fileOf(at, `${ASSETS}1`, who))
+  expect(ana.key).not.toBe(leo.key)
+  expect(ana.payload).not.toEqual(leo.payload)
 })

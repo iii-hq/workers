@@ -4,9 +4,11 @@
  * there, and refuses when somebody changed it since.
  */
 
-import { iii, type JsonObject } from '@iii-dev/native-ui'
+import { batch, iii, type JsonObject } from '@iii-dev/native-ui'
 import { type Memory, readMemory, WEEK_TAG } from './model/api'
-import { FN, follow, load, place, put, toast, why } from './store'
+import { FN, load, place, put, readings, toast, why } from './store'
+import { goes, told, type Who, whoOf } from './who'
+import { dropOf } from './writing'
 
 /** One record a change wrote, and the revision it had before: null when the change made it. */
 export interface Written {
@@ -33,7 +35,11 @@ async function act(what: string, fn: string, payload: JsonObject, again = false)
     let lasts = again
     if (iii.env.online) {
       try {
-        return await iii.call<JsonObject>(fn, payload)
+        const before = readings()
+        const answer = await iii.call<JsonObject>(fn, payload)
+        // All of it was being read meanwhile, and the answer may say what is older: read again, once it is shown.
+        if (readings() !== before) setTimeout(() => void load(), 0)
+        return answer
       } catch (e) {
         const changed = /changed since/.test((e as Error).message ?? '')
         said = changed ? CHANGED : `Couldn’t ${what}: ${why(e)}`
@@ -71,16 +77,36 @@ export interface Saying {
   undone?: () => void
 }
 
+/**
+ * Shows a memory with other words, or in another place, and takes along what has it, in one step: it is never gone.
+ * Gives the way back.
+ */
+function become(who: Who, left: Memory, to: Memory, then?: (after: Memory) => void): Back {
+  // An answer that comes late can be of what is no more: it went on from there.
+  const isNow = (m: Memory) => told(m.key)?.revision === m.revision
+  batch(() => {
+    put(left, to)
+    if (isNow(to)) goes(who, to)
+    then?.(to)
+  })
+  return (were) => {
+    const old = were.find((m) => m.key === left.key)
+    if (old && isNow(old)) goes(who, old)
+  }
+}
+/** What goes back with a change that is taken back, in the same step: the memories are as they were. */
+type Back = (were: readonly Memory[]) => void
+
 /** Says it is done and offers the way back. Gives the changes, for a screen that keeps them. */
-function done(text: string, changes: Written[], undone?: () => void): Written[] {
-  void iii.ui.toast(text, { kind: 'success', action: 'Undo' }).then(async (back) => {
-    if (back && (await undo(changes, true))) undone?.()
+function done(text: string, changes: Written[], undone?: () => void, back?: Back): Written[] {
+  void iii.ui.toast(text, { kind: 'success', action: 'Undo' }).then(async (pressed) => {
+    if (pressed && (await undo(changes, true, back))) undone?.()
   })
   return changes
 }
 
 /** Takes a change back; false when it was not. The same one asked for again finishes one that stopped half way. */
-export async function undo(changes: readonly Written[], again = false): Promise<boolean> {
+export async function undo(changes: readonly Written[], again = false, back?: Back): Promise<boolean> {
   const memories = changes.map(({ to, ...c }) => (to === null ? c : { ...c, to })) as unknown as JsonObject[]
   const answer = await act('undo', FN.restore, { memories }, again)
   if (!answer) return false
@@ -88,8 +114,12 @@ export async function undo(changes: readonly Written[], again = false): Promise<
     refused(answer.skipped)
     return false
   }
-  const back = Array.isArray(answer.memories) ? answer.memories : []
-  put(...changes.map((c, i) => readMemory(back[i], c.bank)).filter((m): m is Memory => m !== null))
+  const all = Array.isArray(answer.memories) ? answer.memories : []
+  const were = changes.map((c, i) => readMemory(all[i], c.bank)).filter((m): m is Memory => m !== null)
+  batch(() => {
+    put(...were)
+    back?.(were)
+  })
   return true
 }
 
@@ -115,6 +145,7 @@ export async function forget(m: Memory, say: Saying = {}): Promise<Written[] | n
   const answer = await act('forget it', FN.remove, at(m))
   const after = answer && readMemory(answer.memory, m.bank)
   if (!after) return null
+  dropOf(m)
   put(after)
   return done(say.said ?? 'Forgotten. No chat is told it.', [wrote(after)], say.undone)
 }
@@ -126,8 +157,10 @@ export async function bringBack(m: Memory): Promise<Written[] | null> {
   return after && done('It is back. New chats are told it.', [wrote(after)])
 }
 
-/** New words for a memory: its count, its pin and the day it was learnt stay. */
-export async function reword(m: Memory, text: string): Promise<Written[] | null> {
+/** New words for a memory: its count, its pin and the day it was learnt stay. `landed`: in the step that shows them. */
+export async function reword(m: Memory, text: string, landed: (after: Memory) => void): Promise<Written[] | null> {
+  // Who it is, before the answer: the event that tells it can come first.
+  const who = whoOf(m)
   const answer = await act('save it', FN.correct, {
     ...at(m),
     text,
@@ -140,6 +173,7 @@ export async function reword(m: Memory, text: string): Promise<Written[] | null>
     // Its words were changed in place before, so they are not its name: they are changed in place again.
     if (answer.skipped === 'edited') {
       const after = await change('save it', m, { text })
+      if (after) landed(after)
       return after && done(said, [wrote(after)])
     }
     refused(answer.skipped)
@@ -147,9 +181,8 @@ export async function reword(m: Memory, text: string): Promise<Written[] | null>
   }
   const [after, old] = [readMemory(answer.memory, m.bank), readMemory(answer.superseded, m.bank)]
   if (!after || !old) return null
-  put(old, after)
-  follow(m.key, after.key)
-  return done(said, [wrote(after), wrote(old)], () => follow(after.key, m.key))
+  const back = become(who, old, after, landed)
+  return done(said, [wrote(after), wrote(old)], undefined, back)
 }
 
 const FOLLOWS = 'Saved. The next chat follows it.'
@@ -168,6 +201,7 @@ export async function forAWeek(m: Memory, week: boolean, say: Saying = {}): Prom
 
 /** Another bank tells it: who hears it changes, the memory does not. */
 export async function move(m: Memory, to: string): Promise<Written[] | null> {
+  const who = whoOf(m)
   const answer = await act('move it', FN.move, {
     id: m.id,
     from: m.bank,
@@ -184,9 +218,8 @@ export async function move(m: Memory, to: string): Promise<Written[] | null> {
     refused(answer.skipped)
     return null
   }
-  put(left, after)
-  follow(m.key, after.key)
-  return done(FOLLOWS, [wrote(left), wrote(after)], () => follow(after.key, m.key))
+  const back = become(who, left, after)
+  return done(FOLLOWS, [wrote(left), wrote(after)], undefined, back)
 }
 
 /** One of two that say the same, or not the same, leaves and points to the one that stays. */
