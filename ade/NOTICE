@@ -57,6 +57,10 @@ components/diffs, packages/client-runtime/src). The files that do say so in
 their first line. They are under the MIT License above.
 web/src/lib/logos/trackers.ts takes the logos of GitLab and Jira from the same
 commit; Jira's is drawn in its blue.
+web/src/pages/Items/detail/references/github.ts and gitlab.ts, and their tests,
+are its rules for `#123`, `@name` and commits (commit 02c339af55b,
+packages/source-control-github and packages/source-control-gitlab,
+src/shared/referenceAutolinks.ts).
 
 web/src/lib/file-diff-parse.ts takes from T3 Code
 (https://github.com/pingdotgg/t3code, commit

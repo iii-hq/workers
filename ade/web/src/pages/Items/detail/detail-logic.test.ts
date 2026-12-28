@@ -934,6 +934,33 @@ describe('text of others', () => {
     expect(text).toContain('```html\n<!-- kept -->\n```')
   })
 
+  it.each([
+    [
+      'Fix (<a href="https://o.example/a|b"><b>#4</b></a>) <code>&lt;b&gt; b1234567</code>',
+      'Fix ([#4](https://o.example/a%7Cb)) ``<b> b1234567``',
+    ],
+    [
+      'Look!<a href="https://o.example">[docs]</a>',
+      'Look\\![\\[docs\\]](https://o.example)',
+    ],
+    ['<code><a href="https://o.example">it&#39;s</a></code>', "``it's``"],
+    ['<code>a</code><code>b</code>`c`', '``a`` ``b`` `c`'],
+    ['<summary><code>#12</code> log</summary>', '\n\n**``#12`` log**\n\n'],
+    [
+      '<pre><code>one\n&lt;b&gt; #12\n</code></pre>',
+      '\n\n```\none\n<b> #12\n```\n\n',
+    ],
+    // Only its words: a picture in a link, no address, a pipe in a cell.
+    [
+      '<a href="https://o.example"><img alt="Quay" src="q.png"></a>',
+      '![Quay](<q.png>)',
+    ],
+    ['<a name="x">href="https://o.example"</a>', 'href="https://o.example"'],
+    ['<code>a &#124; b</code>', 'a &#124; b'],
+  ])('keeps links and code that were written as HTML: %s', (html, markdown) => {
+    expect(readableMarkdown(html)).toBe(markdown)
+  })
+
   it('shows the words of Atlassian’s format', () => {
     const paragraph = (text: string) => ({
       type: 'paragraph',
