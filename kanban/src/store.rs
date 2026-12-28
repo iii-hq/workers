@@ -362,8 +362,23 @@ pub struct Project {
     /// Set when archived; an archived project refuses new tickets.
     #[serde(default)]
     pub archived_at: Option<String>,
+    /// When the number of agents it may have changed, the oldest first: who made its pace
+    /// ([`crate::limits::speed`]). In the file only, no answer has it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub agents_changes: Vec<LimitChange>,
     #[serde(flatten)]
     #[schemars(skip)]
+    pub extra: Extra,
+}
+
+/// The agents a project may have at once went from one number to another.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LimitChange {
+    pub at: String,
+    pub from: u32,
+    pub to: u32,
+    #[serde(flatten)]
     pub extra: Extra,
 }
 
