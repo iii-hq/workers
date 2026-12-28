@@ -104,17 +104,17 @@ pub fn find(
     let mut names = missing_variables(out);
     names.retain(|name| !had(name));
     let (command, args) = argv.split_first()?;
-    let cwd = cwd.to_str()?;
-    let size: usize = argv.iter().map(String::len).sum();
-    if names.is_empty() || size + cwd.len() > MAX_CALL_BYTES {
+    if names.is_empty() {
         return None;
     }
-    Some(MissingSecrets {
+    let missing = MissingSecrets {
         names: names.into_iter().map(str::to_owned).collect(),
         command: command.clone(),
         args: args.to_vec(),
-        cwd: cwd.to_owned(),
-    })
+        cwd: cwd.to_str()?.to_owned(),
+    };
+    let size = serde_json::to_vec(&missing).map_or(usize::MAX, |json| json.len());
+    (size <= MAX_CALL_BYTES).then_some(missing)
 }
 
 #[cfg(test)]
@@ -237,5 +237,8 @@ mod tests {
         );
         let long = ["sh".into(), "-c".into(), "x".repeat(MAX_CALL_BYTES)];
         assert_eq!(find(&long, there, &failed, |_| false), None);
+        // Counted as it is sent: every line break is two bytes there.
+        let lines = ["sh".into(), "-c".into(), "\n".repeat(MAX_CALL_BYTES / 2)];
+        assert_eq!(find(&lines, there, &failed, |_| false), None);
     }
 }

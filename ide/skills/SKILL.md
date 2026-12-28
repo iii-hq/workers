@@ -103,7 +103,7 @@ agents, pair with the `skills` worker.
   one that must stay up with `shell::exec_bg`. Sandbox
   execution is fully valid (`target: { kind: "sandbox", sandbox_id }`); only the
   host-only override fields — `stdin` (string piped to the program's stdin, then
-  EOF), plus `cwd`/`env` — are rejected with `S210` when supplied on a sandbox
+  EOF), plus `cwd`, `env` and `secret_env` — are rejected with `S210` when supplied on a sandbox
   target, because the sandbox exec protocol does not forward them.
 - `shell::exec_bg`: spawn a command as a background job and return
   a `job_id` immediately. Host-targeted jobs run until they exit, `shell::kill`
