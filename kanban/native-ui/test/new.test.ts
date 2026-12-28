@@ -1,11 +1,11 @@
 /** A new ticket (design §2, §4): where it starts, what it carries, a subtask's defaults, failures. */
 import { describe, expect, it } from 'vitest'
-import { callsOf, itemOf, keysOf, onTop, start, topCard } from './fake'
+import { callsOf, goTo, itemOf, keysOf, onTop, openCard, start, topCard } from './fake'
 
 describe('a new ticket', () => {
   it('on a phone starts in the lane on screen, and opens once created', async () => {
     const { host, answers } = await start({ live: false })
-    await host.select('lanes', 3)
+    await goTo(host, 'in_review')
     await host.press('new-ticket')
     expect(host.ready.pages.find((p) => p.name === 'new')).toMatchObject({ modal: true })
     expect(topCard(host)).toMatchObject({ name: 'new', params: { status: 'in_review' } })
@@ -30,21 +30,34 @@ describe('a new ticket', () => {
         actor: 'user',
       },
     ])
-    expect(topCard(host)?.name).toBe('root')
+    expect(topCard(host)).toMatchObject({ name: 'ticket', params: { key: 'KAN-6' } })
     expect(keysOf(host, 'in_review')).toEqual(['KAN-4', 'KAN-6'])
-    expect(host.prop('board-split', 'showDetail')).toBe(true)
     expect(host.find('ticket').props).toMatchObject({ title: 'KAN-6' })
   })
 
   it('on a wide screen starts in the default column', async () => {
     const { host } = await start({ env: { windowClass: 'wide' }, live: false })
-    await host.select('lanes', 3)
-    await host.press('new-ticket')
+    await host.press('new-ticket-wide')
     expect(topCard(host)).toMatchObject({ name: 'new', params: { status: 'backlog' } })
     // Back drops it: nothing is created.
     await host.back()
     await host.settle()
     expect(callsOf(host, 'ticket::create')).toEqual([])
+  })
+
+  it('on a phone that never chose a lane, it starts in the first one, the one on screen', async () => {
+    const { host } = await start({ live: false })
+    await host.press('new-ticket')
+    expect(topCard(host)).toMatchObject({ name: 'new', params: { status: 'todo' } })
+  })
+
+  it('takes the project on screen, but not one that was archived', async () => {
+    const { host } = await start({ storage: { filters: { projects: ['p1'] } }, live: false })
+    await host.press('new-ticket')
+    expect(topCard(host)).toMatchObject({ name: 'new', params: { project: 'p1' } })
+    const old = await start({ storage: { filters: { projects: ['p2'] } }, live: false })
+    await old.host.press('first-ticket')
+    expect(topCard(old.host)?.params).toEqual({ status: 'backlog' })
   })
 
   it('a failure keeps the form and says why', async () => {
@@ -66,8 +79,7 @@ describe('a new ticket', () => {
 
   it('a subtask from the ticket menu starts in the first column with the parent’s project and release', async () => {
     const { host, answers } = await start({ live: false })
-    await host.itemPress('lane:in_progress', 't1')
-    await host.settle()
+    await openCard(host, 'in_progress', 't1')
     answers.menus.push('Add subtask')
     await host.press('ticket-menu')
     await host.settle()
@@ -76,7 +88,7 @@ describe('a new ticket', () => {
       params: { parent: 'KAN-1', status: 'backlog', project: 'p1', release: 'r1' },
     })
     expect(host.prop(onTop(host, 'new'), 'title')).toBe('New subtask')
-    expect(host.prop(onTop(host, 'new-project'), 'subtitle')).toBe('iii cloud')
+    expect(host.prop(onTop(host, 'new-project'), 'subtitle')).toBe('Webhooks v2')
     await host.type(onTop(host, 'new-title'), 'Third step')
     await host.press(onTop(host, 'create'))
     await host.settle()

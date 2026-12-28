@@ -272,11 +272,26 @@
 
 ### Fixed
 
-- **A refused commit leaves the staging as it was.** Commit in Source Control
-  staged the ticked files first. When git then refused the commit, they
-  stayed staged whole: what was staged by halves in a terminal was lost as
-  such, and a conflict counted as resolved. It now stages only what git has
-  to be told about, and takes that back.
+- **A `worker:` written as a bare path, and a reserved `environment` name, get
+  their notice too.** The check of a written `worker-compose.yaml` passed on
+  one validator code, `INVALID_COMPOSE_FILE`. A `worker: ./workers/orders`,
+  which `compose::add` accepts and the file does not, and an
+  `environment: { III_NAMESPACE: ... }` came back with no notice, and the file
+  started nothing. `UNSUPPORTED_WORKER_SOURCE` and `RESERVED_ENV_OVERRIDE` are
+  passed on as well; their messages name the container and, for the second,
+  the reserved name. A file that names an `env_file` gets no notice for a
+  reserved name: the validator reads that file on the daemon's disk.
+- **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
+  console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
+  invisible, the others pale.
+- **A folder that is slow to open no longer takes the worker down.**
+  `shell::workspace::roots`, `shell::workspace::validate` and
+  `shell::workspace::list` read the disk on the thread that keeps the engine
+  connection alive. On macOS, browsing to Downloads in the workspace picker
+  held that thread until the permission prompt was answered; after 60 s the
+  engine dropped the worker and every `shell::*` and `coder::*` call failed
+  with `function_not_found`. Those reads now run on the blocking pool, so
+  only the call that needs the folder waits.
 - **Source Control commits no conflict markers and can finish a merge.** A
   file that a stash, a merge or a rebase left in conflict looked like any
   other change and was ticked, so Commit staged it with its `<<<<<<<` lines
@@ -290,14 +305,11 @@
   either. A deletion or a rename made with `git rm` or `git mv` can be
   committed too,
   and a ticked `[id].ts` no longer takes `i.ts` along.
-- **A folder that is slow to open no longer takes the worker down.**
-  `shell::workspace::roots`, `shell::workspace::validate` and
-  `shell::workspace::list` read the disk on the thread that keeps the engine
-  connection alive. On macOS, browsing to Downloads in the workspace picker
-  held that thread until the permission prompt was answered; after 60 s the
-  engine dropped the worker and every `shell::*` and `coder::*` call failed
-  with `function_not_found`. Those reads now run on the blocking pool, so
-  only the call that needs the folder waits.
+- **A refused commit leaves the staging as it was.** Commit in Source Control
+  staged the ticked files first. When git then refused the commit, they
+  stayed staged whole: what was staged by halves in a terminal was lost as
+  such, and a conflict counted as resolved. It now stages only what git has
+  to be told about, and takes that back.
 - **`compose::*` calls reach the ide's own project (MOT-6288).**
   `coder::scaffold-worker` and the check of a written `worker-compose.yaml`
   called Compose in the ide's own namespace, and the scaffold did not say
