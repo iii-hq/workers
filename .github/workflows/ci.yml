@@ -408,11 +408,14 @@ jobs:
       # not recorded) need III_ENGINE_BIN. harness: so do its *_engine tests
       # (observers, accounts, the ask relay), two of them an iii 0.28 or later
       # (tests/support/engine.rs). Under CI=true they fail without it.
-      - name: Install pinned iii engine (iii-cloud, harness)
-        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness'
+      # identity: tests/engine.rs signs people in at a real listener. It names
+      # them only with an engine that tells the sign-in function the
+      # connection's id (iii-hq/iii#2948), so raise its tag once one is out.
+      - name: Install pinned iii engine (iii-cloud, harness, identity)
+        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'identity'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          III_RELEASE_TAG: ${{ matrix.worker == 'harness' && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
+          III_RELEASE_TAG: ${{ (matrix.worker == 'harness' || matrix.worker == 'identity') && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
         run: |
           set -euo pipefail
           curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
@@ -421,6 +424,7 @@ jobs:
           engine_bin=$(command -v iii)
           [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
           echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
+          [[ "${{ matrix.worker }}" != identity ]] || echo "III_E2E_REQUIRE=1" >> "$GITHUB_ENV"
           iii --version
 
       # canvas: what canvas::check measures in a page is measured in a real
