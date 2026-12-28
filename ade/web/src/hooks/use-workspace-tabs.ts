@@ -381,6 +381,7 @@ export function useWorkspaceTabs({
     let failures = 0
     let retry: number | undefined
     const use = () => {
+      layout.wasUsed()
       if (queued || !(layout.canBeNamed() || layout.needsWrite())) return
       queued = true
       window.clearTimeout(retry)
