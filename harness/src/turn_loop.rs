@@ -2673,7 +2673,10 @@ async fn finish_step(
             } else {
                 None
             };
-            let permitted = if call.function_id == crate::todo::TODO_ID && namespace == implicit {
+            let off = policy.switch_refusal(&namespace, &call.function_id, &call.arguments);
+            let permitted = if off.is_some() {
+                false
+            } else if call.function_id == crate::todo::TODO_ID && namespace == implicit {
                 policy.permits_own(&call.function_id)
             } else if consult.is_some() {
                 true
@@ -2681,15 +2684,22 @@ async fn finish_step(
                 policy.offers_in(&namespace, &call.function_id)
             };
             if !permitted {
+                let id = &call.function_id;
                 let functions = deps.functions().await;
-                let did_you_mean =
-                    call::closest_permitted(&namespace, &call.function_id, &policy, &functions);
+                // What a person switched off runs under no other name or place.
+                let (did_you_mean, elsewhere) = match off {
+                    Some(_) => (None, Vec::new()),
+                    None => (
+                        call::closest_permitted(&namespace, id, &policy, &functions),
+                        call::permitted_namespaces(id, &policy, &functions),
+                    ),
+                };
                 let data = call::denied_result_with_hint(
-                    &call.function_id,
-                    policy.server_refusal(&call.function_id).as_deref(),
+                    id,
+                    off.as_deref(),
                     record.options.keeps_to_folder(),
                     did_you_mean.as_deref(),
-                    &call::permitted_namespaces(&call.function_id, &policy, &functions),
+                    &elsewhere,
                 );
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 append_function_result(

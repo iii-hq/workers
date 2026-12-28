@@ -1527,8 +1527,12 @@ stays off, beside what is off in general, and the turn runs. For iii's own agent
 - Every function of a server that is off, `mcp::<server>::*`, is denied by the
   turn's dispatch policy with a sentence that names the switch, and left out of
   the offered functions, the function lists and the search. An observer's target
-  or condition on it is refused when it fires. The server itself goes on
-  running for the other projects.
+  or condition on it is refused when it fires. So is a call that names one of
+  them in its payload, as a step of `fp::pipe` or `fp::batch`, a schedule's
+  target, a queued message's function or an `iii call` in a shell command. What a
+  program, a saved schedule or a workflow calls is not in the payload, and a step
+  that can't be read doesn't stop the call. The server itself goes on running for
+  the other projects.
 
 This is no lock on a skill's file: an agent that may read files can read it.
 Another harness's worker gets the names with each turn (`<namespace>::harness::turn`,

@@ -172,6 +172,16 @@ pub async fn by_now(deps: &Deps, binding: &Binding) -> Result<Option<FunctionPol
     }
 }
 
+/// The functions a call to `function_id` runs on this engine: its own, and
+/// those of the calls its `payload` names.
+pub(crate) fn functions_run(function_id: &str, namespace: &str, payload: &Value) -> Vec<String> {
+    judged::functions(Called {
+        function_id,
+        namespace,
+        payload,
+    })
+}
+
 /// Whether something the conversation set up earlier (an observer's call, its
 /// condition) may still call `function_id` with nobody there: under `now`,
 /// the policy the conversation has by the time it fires.

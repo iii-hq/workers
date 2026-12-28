@@ -698,7 +698,8 @@ async fn call_target(
         return (payload, Err(e));
     }
     let session_id = &binding.owner.session_id;
-    if let Some(e) = crate::tool_switches::unattended_refusal(deps, session_id, target).await {
+    let off = crate::tool_switches::unattended_refusal(deps, session_id, target, &payload).await;
+    if let Some(e) = off {
         return (payload, Err(format!("`{target}` was not run: {e}")));
     }
     let cfg = deps.cfg().await;
