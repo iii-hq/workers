@@ -533,8 +533,9 @@ impl Bridge {
         match method {
             "turn/started" => {
                 let id = params["turn"]["id"].as_str().map(str::to_string);
-                if let Some(chat) = self.chat.as_mut().filter(|chat| chat.turn.is_none()) {
-                    chat.turn = id;
+                if let Some(chat) = self.chat.as_mut() {
+                    chat.items.event(method, params);
+                    chat.turn = chat.turn.take().or(id);
                 }
                 self.running().await;
             }
@@ -1331,6 +1332,33 @@ mod tests {
         ));
         let (held, _) = lab.ask("session/resume", resume, &script).await;
         assert!(held.unwrap_err().in_use().is_some());
+    }
+
+    /// Prevents: a new chat whose first call is missing, and one whose worker
+    /// was restarted that counts its last call twice: Codex tells it again as
+    /// it opens the thread.
+    #[tokio::test]
+    async fn each_call_is_told_once_in_a_new_chat_and_in_an_old_one() {
+        let part = "a command";
+        for (old, told) in [(false, vec![20, 20]), (true, vec![20])] {
+            let (mut lab, _) = Lab::open().await;
+            if old {
+                let resume = json!({"sessionId": THREAD, "cwd": "/work/project"});
+                let mut script = around(Value::Null);
+                script.push(("thread/resume", opened()));
+                lab.ask("session/resume", resume, &script).await.0.unwrap();
+                let mut usage = turn(part).into_iter();
+                let usage = usage.find(|line| line["method"] == "thread/tokenUsage/updated");
+                lab.codex.send(usage.unwrap()).await;
+            }
+            let sent = lab.prompt("go", &[("turn/start", begun(part))]).await;
+            sent.0.unwrap();
+            lab.play(part).await;
+            let seen = updates(&lab.until_idle().await.0);
+            let calls = seen.iter().filter(|u| u["sessionUpdate"] == "token_usage");
+            let calls: Vec<&Value> = calls.map(|call| &call["usage"]["totalTokens"]).collect();
+            assert_eq!(calls, told);
+        }
     }
 
     #[tokio::test]

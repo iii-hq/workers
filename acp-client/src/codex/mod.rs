@@ -12,6 +12,7 @@
 //!   [`picks`] is what a chat runs with.
 //! - [`bridge`] is the chat: ACP version 2 towards the rest of the worker,
 //!   the app server's protocol towards Codex.
+//! - [`spent`] counts what the model's calls used, each once.
 //!
 //! Runs the turns of the built-in Codex while the setting `codex_app_server`
 //! is on. Its probe, sign-in, history and list of sessions still go through
@@ -25,3 +26,4 @@ pub mod modes;
 pub mod peer;
 pub mod picks;
 pub mod server;
+pub mod spent;
