@@ -17,7 +17,6 @@ use serde::Serialize;
 #[cfg(test)]
 use tokio::sync::Notify;
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, RwLock, Semaphore};
-use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::code::state::ResolverCell;
@@ -30,7 +29,7 @@ mod session;
 #[cfg(test)]
 use output_buffer::OutputFrame;
 use output_buffer::{MAX_OUTPUT_BUFFER_BYTES, OutputBuffer};
-use output_flow::{CONFIRM_TIMEOUT, OutputFlow};
+use output_flow::{Answer, CONFIRM_TIMEOUT, OutputFlow};
 pub use protocol::{
     AdoptRequest, AttachRequest, AttachResponse, CloseRequest, CloseResponse, DetachRequest,
     DetachResponse, OpenRequest, OpenResponse, ResizeRequest, ResizeResponse, SessionSummary,
@@ -1250,17 +1249,19 @@ fn release_session_permit(session: &PtySession) -> Result<(), String> {
     Ok(())
 }
 
-/// Sends output and asks for an answer: true once the page has it, and with it
-/// nearly all that went before, false when none came in time or the page is
-/// gone. The output is in the send queue when this returns, ahead of whatever is
-/// sent next.
-async fn ask_page(iii: &IIIClient, function_id: &str, event: OutputEvent) -> JoinHandle<bool> {
+/// Sends output and asks for an answer: it comes once the page has the output,
+/// and with it nearly all that went before, or not at all when the page is slow
+/// or gone. The output is in the send queue when this returns, ahead of whatever
+/// is sent next.
+async fn ask_page(iii: &IIIClient, function_id: &str, event: OutputEvent) -> Answer {
     let iii = iii.clone();
     let function_id = function_id.to_string();
-    let mut call =
-        Box::pin(
-            async move { send_output(&iii, &function_id, event, Some(CONFIRM_TIMEOUT)).await },
-        );
+    let asked_at = Instant::now();
+    let mut call = Box::pin(async move {
+        send_output(&iii, &function_id, event, Some(CONFIRM_TIMEOUT))
+            .await
+            .then(|| asked_at.elapsed())
+    });
     // The SDK queues a call when it is first polled; a task of its own may get
     // to that later than the next output does.
     match poll_fn(|cx| Poll::Ready(call.as_mut().poll(cx))).await {

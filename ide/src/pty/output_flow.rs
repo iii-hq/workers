@@ -12,13 +12,19 @@ use std::time::{Duration, Instant};
 
 use tokio::task::JoinHandle;
 
-/// What may travel unanswered, up to the end of a read: two to three seconds at
-/// 50 KB/s. That is 64 to 96 KiB of output, and as much per round trip on a fast
-/// line: nothing to notice nearby, about 640 KiB/s when the answer takes 100 ms.
-const UNANSWERED_BYTES: usize = 96 * 1024;
+/// What may travel unanswered at first and at least, up to the end of a read:
+/// two to three seconds at 50 KB/s.
+const LEAST_UNANSWERED: usize = 96 * 1024;
+/// And at most, once answers come quickly. A line that turns slow has this much
+/// ahead of it once: five seconds at 100 KB/s.
+const MOST_UNANSWERED: usize = 512 * 1024;
+/// An answer within this time allows twice as much.
+const QUICK: Duration = Duration::from_millis(500);
+/// One that takes longer than this, half.
+const SLOW: Duration = Duration::from_secs(2);
 /// What travels between two questions. Several of them are open at a time, so
 /// on a fast line an answer is there before anything has to wait for it.
-const ASK_EVERY_BYTES: usize = UNANSWERED_BYTES / 4;
+const ASK_EVERY_BYTES: usize = LEAST_UNANSWERED / 4;
 /// What travels around the data of one call. It counts: a program that prints
 /// line by line sends more of this than of output.
 const ENVELOPE_BYTES: usize = 400;
@@ -30,14 +36,30 @@ pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(15);
 /// may hold a build up for 15 s in 75, not all the time.
 const LEFT_ALONE: Duration = Duration::from_secs(60);
 
-#[derive(Default)]
 pub struct OutputFlow {
     access_key: String,
+    /// How much may be unanswered now.
+    limit: usize,
     /// Sent since the last question.
     unasked: usize,
     /// The open questions, the oldest first, with what each one answers for.
-    asked: VecDeque<(usize, JoinHandle<bool>)>,
+    asked: VecDeque<(usize, Answer)>,
     left_alone_until: Option<Instant>,
+}
+
+/// How long the answer took; `None` when none came.
+pub type Answer = JoinHandle<Option<Duration>>;
+
+impl Default for OutputFlow {
+    fn default() -> Self {
+        Self {
+            access_key: String::new(),
+            limit: LEAST_UNANSWERED,
+            unasked: 0,
+            asked: VecDeque::new(),
+            left_alone_until: None,
+        }
+    }
 }
 
 impl OutputFlow {
@@ -60,8 +82,8 @@ impl OutputFlow {
         self.unasked >= ASK_EVERY_BYTES
     }
 
-    /// The call that asks is on its way; `answer` is false when none came.
-    pub fn asked(&mut self, answer: JoinHandle<bool>) {
+    /// The call that asks is on its way.
+    pub fn asked(&mut self, answer: Answer) {
         self.asked
             .push_back((std::mem::take(&mut self.unasked), answer));
     }
@@ -69,19 +91,29 @@ impl OutputFlow {
     /// Returns once little enough is unanswered to send more.
     pub async fn room(&mut self) {
         loop {
-            let full = self.unanswered() >= UNANSWERED_BYTES;
+            let full = self.unanswered() >= self.limit;
             let Some((_, oldest)) = self.asked.front_mut() else {
                 return;
             };
             if !full && !oldest.is_finished() {
                 return;
             }
-            let answered = oldest.await.unwrap_or(false);
+            let answer = oldest.await.unwrap_or(None);
             self.asked.pop_front();
-            if !answered {
-                self.asked.clear();
-                self.unasked = 0;
-                self.left_alone_until = Some(Instant::now() + LEFT_ALONE);
+            match answer {
+                Some(took) if took <= QUICK => {
+                    self.limit = (self.limit * 2).min(MOST_UNANSWERED);
+                }
+                Some(took) if took > SLOW => {
+                    self.limit = (self.limit / 2).max(LEAST_UNANSWERED);
+                }
+                Some(_) => {}
+                None => {
+                    self.asked.clear();
+                    self.unasked = 0;
+                    self.limit = LEAST_UNANSWERED;
+                    self.left_alone_until = Some(Instant::now() + LEFT_ALONE);
+                }
             }
         }
     }
@@ -109,9 +141,9 @@ mod tests {
     /// Sends until something has to wait, with `answer` for every question.
     async fn questions_until_full(
         flow: &mut OutputFlow,
-        answer: impl Fn() -> JoinHandle<bool>,
+        answer: impl Fn() -> Answer,
     ) -> Option<usize> {
-        for n in 1..=20 {
+        for n in 1..=60 {
             assert!(flow.asks("a", QUESTION, Instant::now()));
             flow.asked(answer());
             if !has_room(flow).await {
@@ -126,7 +158,7 @@ mod tests {
         let mut flow = OutputFlow::default();
         let never = || tokio::spawn(pending());
         assert_eq!(questions_until_full(&mut flow, never).await, Some(4));
-        assert_eq!(flow.unanswered(), UNANSWERED_BYTES);
+        assert_eq!(flow.unanswered(), LEAST_UNANSWERED);
     }
 
     #[tokio::test]
@@ -134,21 +166,47 @@ mod tests {
         let mut flow = OutputFlow::default();
         let (answer, answered) = tokio::sync::oneshot::channel();
         assert!(flow.asks("a", QUESTION, Instant::now()));
-        flow.asked(tokio::spawn(async { answered.await.unwrap_or(false) }));
+        flow.asked(tokio::spawn(async { answered.await.ok() }));
         for _ in 0..3 {
             assert!(flow.asks("a", QUESTION, Instant::now()));
             flow.asked(tokio::spawn(pending()));
         }
         assert!(!has_room(&mut flow).await);
-        answer.send(true).unwrap();
+        answer.send(Duration::from_secs(1)).unwrap();
         assert!(has_room(&mut flow).await);
     }
 
     #[tokio::test]
     async fn never_waits_for_a_page_that_answers() {
         let mut flow = OutputFlow::default();
-        let at_once = || tokio::spawn(ready(true));
+        let at_once = || tokio::spawn(ready(Some(Duration::ZERO)));
         assert_eq!(questions_until_full(&mut flow, at_once).await, None);
+    }
+
+    /// Asks once, with an answer that took `took`, and lets it be read.
+    async fn answered_after(flow: &mut OutputFlow, took: Duration) {
+        assert!(flow.asks("a", QUESTION, Instant::now()));
+        let answer = tokio::spawn(ready(Some(took)));
+        while !answer.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        flow.asked(answer);
+        assert!(has_room(flow).await);
+    }
+
+    #[tokio::test]
+    async fn quick_answers_allow_more_and_slow_ones_less_again() {
+        let mut flow = OutputFlow::default();
+        for limit in [192, 384, 512, 512] {
+            answered_after(&mut flow, Duration::from_millis(40)).await;
+            assert_eq!(flow.limit, limit * 1024);
+        }
+        answered_after(&mut flow, Duration::from_secs(1)).await;
+        assert_eq!(flow.limit, MOST_UNANSWERED);
+        for _ in 0..3 {
+            answered_after(&mut flow, Duration::from_secs(3)).await;
+        }
+        assert_eq!(flow.limit, LEAST_UNANSWERED);
     }
 
     #[test]
@@ -164,7 +222,7 @@ mod tests {
     async fn a_page_that_does_not_answer_is_left_alone_for_a_while() {
         let mut flow = OutputFlow::default();
         assert!(flow.asks("a", QUESTION, Instant::now()));
-        flow.asked(tokio::spawn(ready(false)));
+        flow.asked(tokio::spawn(ready(None)));
         // Lets the task end, so that the answer is there to be read.
         tokio::time::sleep(Duration::from_millis(20)).await;
         let before = Instant::now();
