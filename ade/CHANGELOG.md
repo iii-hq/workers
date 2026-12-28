@@ -70,6 +70,8 @@
 
 ### Fixed
 
+- **A folder dropped on a chat says that it can't be attached.** It became a chip like a file's, but
+  its content couldn't be read. Files dropped with it are attached as before.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

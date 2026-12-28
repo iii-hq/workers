@@ -121,3 +121,11 @@ export function splitOversized<
     )} and pictures up to ${formatMegabytes(MAX_ATTACHMENT_IMAGE_BYTES)}.`,
   }
 }
+
+/** A sentence about folders somebody tried to attach; `null` for none. */
+export function foldersNotice(names: readonly string[]): string | null {
+  if (names.length === 0) return null
+  return names.length === 1
+    ? `${names[0]} is a folder, so it was not attached. Attach the files in it, or write its path in your message.`
+    : `${names.length} folders were not attached: ${names.join(', ')}. Attach the files in them, or write their paths in your message.`
+}
