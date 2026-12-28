@@ -9,21 +9,21 @@ import { Markdown } from './markdown'
 import { resetPanelContextForTests, subscribePanelOpen } from './panel-context'
 import { registerExtPage } from './ui-slots'
 
-const { downloadFile, readFileBlob, saveBlob, copyTextToClipboard } = vi.hoisted(
-  () => ({
-  readFileBlob:
-    vi.fn<
-      (
-        path: string,
-        type: string,
-        options?: DownloadOptions,
-      ) => Promise<Blob | null>
-    >(),
-  saveBlob: vi.fn<(blob: Blob, name: string) => void>(),
-  downloadFile:
-    vi.fn<(path: string, options?: DownloadOptions) => Promise<void>>(),
-  copyTextToClipboard: vi.fn<(text: string) => Promise<boolean>>(),
-}))
+const { downloadFile, readFileBlob, saveBlob, copyTextToClipboard } =
+  vi.hoisted(() => ({
+    readFileBlob:
+      vi.fn<
+        (
+          path: string,
+          type: string,
+          options?: DownloadOptions,
+        ) => Promise<Blob | null>
+      >(),
+    saveBlob: vi.fn<(blob: Blob, name: string) => void>(),
+    downloadFile:
+      vi.fn<(path: string, options?: DownloadOptions) => Promise<void>>(),
+    copyTextToClipboard: vi.fn<(text: string) => Promise<boolean>>(),
+  }))
 vi.mock('./save-blob', () => ({ saveBlob }))
 vi.mock('./download-file', () => ({ downloadFile, readFileBlob }))
 vi.mock('./clipboard', () => ({ copyTextToClipboard }))
@@ -125,30 +125,30 @@ describe('a link to a picture', () => {
     vi.stubGlobal('matchMedia', () => ({ matches: false }))
   })
 
-  it.each(['[the picture](out/senders.png)', '![Senders](/work/out/senders.PNG)'])(
-    'opens over the chat at a click: %s',
-    async (link) => {
-      const bytes = new Blob(['picture'])
-      let arrive: (blob: Blob) => void = () => {}
-      readFileBlob.mockReturnValue(new Promise((resolve) => (arrive = resolve)))
-      const button = await reply(link)
-      await act(async () => button.click())
-      expect(opened).not.toHaveBeenCalled()
-      expect(readFileBlob.mock.calls[0][0].toLowerCase()).toBe(
-        '/work/out/senders.png',
-      )
-      expect(readFileBlob.mock.calls[0][1]).toBe('image/png')
-      expect(viewer()?.textContent).toContain('Loading image')
-      expect(control('Download')?.disabled).toBe(true)
-      await act(async () => arrive(bytes))
-      expect(viewer()?.querySelector('img')?.src).toBe('blob:picture')
-      await act(async () => control('Download')?.click())
-      expect(saveBlob.mock.calls[0][0]).toBe(bytes)
-      await act(async () => control('Close')?.click())
-      expect(viewer()).toBeNull()
-      expect(revokeObjectURL).toHaveBeenCalledWith('blob:picture')
-    },
-  )
+  it.each([
+    '[the picture](out/senders.png)',
+    '![Senders](/work/out/senders.PNG)',
+  ])('opens over the chat at a click: %s', async (link) => {
+    const bytes = new Blob(['picture'])
+    let arrive: (blob: Blob) => void = () => {}
+    readFileBlob.mockReturnValue(new Promise((resolve) => (arrive = resolve)))
+    const button = await reply(link)
+    await act(async () => button.click())
+    expect(opened).not.toHaveBeenCalled()
+    expect(readFileBlob.mock.calls[0][0].toLowerCase()).toBe(
+      '/work/out/senders.png',
+    )
+    expect(readFileBlob.mock.calls[0][1]).toBe('image/png')
+    expect(viewer()?.textContent).toContain('Loading image')
+    expect(control('Download')?.disabled).toBe(true)
+    await act(async () => arrive(bytes))
+    expect(viewer()?.querySelector('img')?.src).toBe('blob:picture')
+    await act(async () => control('Download')?.click())
+    expect(saveBlob.mock.calls[0][0]).toBe(bytes)
+    await act(async () => control('Close')?.click())
+    expect(viewer()).toBeNull()
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:picture')
+  })
 
   it('can go to the IDE from there', async () => {
     readFileBlob.mockResolvedValue(new Blob(['picture']))

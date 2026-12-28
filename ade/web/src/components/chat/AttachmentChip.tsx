@@ -13,7 +13,10 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
-import { ImageThumbnailButton, useImageViewer } from '@/components/ui/ImageViewer'
+import {
+  ImageThumbnailButton,
+  useImageViewer,
+} from '@/components/ui/ImageViewer'
 import { Pressable } from '@/components/ui/Pressable'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import {
@@ -21,11 +24,7 @@ import {
   loadAttachment,
 } from '@/lib/attachments/attachment-cache'
 import { base64ToBlob } from '@/lib/attachments/store'
-import {
-  formatSize,
-  isLazyImage,
-  isViewable,
-} from '@/lib/attachments/viewable'
+import { formatSize, isLazyImage, isViewable } from '@/lib/attachments/viewable'
 import { saveBlob } from '@/lib/save-blob'
 import { slashCommandLabel } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'

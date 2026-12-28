@@ -9,7 +9,11 @@ import {
 } from 'react'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import type { Message } from '@/types/chat'
-import { type DownloadOptions, downloadFile, readFileBlob } from './download-file'
+import {
+  type DownloadOptions,
+  downloadFile,
+  readFileBlob,
+} from './download-file'
 import type { FileMentionRef } from './file-mention-token'
 import { requestPanelOpen } from './panel-context'
 import { getExtPage } from './ui-slots'
