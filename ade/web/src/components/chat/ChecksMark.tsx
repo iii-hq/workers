@@ -7,6 +7,7 @@ import {
   checksShort,
   checksState,
 } from '@/lib/pull-request-checks'
+import { cn } from '@/lib/utils'
 
 const TONE = { fail: 'alert', pending: 'accent', pass: 'ok' } as const
 
@@ -39,15 +40,20 @@ export function checksWords({ counts, known, of }: KnownChecks): string {
 export function ChecksMark({
   counts,
   dotOnly = false,
+  shortClassName,
 }: {
   counts: CheckCounts
   dotOnly?: boolean
+  /** For a place that hides the number when it gets narrow. */
+  shortClassName?: string
 }) {
   const short = dotOnly ? null : checksShort(counts)
   return (
     <span aria-hidden className="inline-flex shrink-0 items-center gap-1">
       <ChecksDot state={checksState(counts)} running={counts.running > 0} />
-      {short ? <span className="tabular-nums">{short}</span> : null}
+      {short ? (
+        <span className={cn('tabular-nums', shortClassName)}>{short}</span>
+      ) : null}
     </span>
   )
 }
