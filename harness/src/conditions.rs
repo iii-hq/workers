@@ -114,9 +114,15 @@ pub async fn evaluate(deps: &Deps, binding: &Binding, event: Value) -> Result<Va
                 false,
             ));
         }
+        let payload = json!({
+            "event": event,
+            "condition_config": condition.config.clone().unwrap_or(Value::Null),
+            "binding": { "id": binding.id, "fires": binding.fires },
+            "context": { "owner_session_id": binding.owner.session_id },
+        });
         let session_id = &binding.owner.session_id;
-        let off =
-            crate::tool_switches::unattended_refusal(deps, session_id, &condition.function_id);
+        let id = &condition.function_id;
+        let off = crate::tool_switches::unattended_refusal(deps, session_id, id, &payload);
         if let Some(e) = off.await {
             return Err(Skip::new(
                 "condition-policy",
@@ -124,12 +130,6 @@ pub async fn evaluate(deps: &Deps, binding: &Binding, event: Value) -> Result<Va
                 false,
             ));
         }
-        let payload = json!({
-            "event": event,
-            "condition_config": condition.config.clone().unwrap_or(Value::Null),
-            "binding": { "id": binding.id, "fires": binding.fires },
-            "context": { "owner_session_id": binding.owner.session_id },
-        });
         if let Err(e) = crate::functions::observe::approval_allows_unattended(
             deps,
             &condition.function_id,

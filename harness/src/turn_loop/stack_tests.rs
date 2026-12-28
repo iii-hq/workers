@@ -6548,6 +6548,34 @@ async fn a_turn_refuses_the_functions_of_a_server_that_is_off() {
     }
 }
 
+/// Prevents: a person asked about a call that reaches a server they switched
+/// off by one of its steps, or that call run all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_refuses_a_call_with_a_step_on_a_server_that_is_off() {
+    for off in [true, false] {
+        let mut reply = call_reply("fp::batch");
+        reply["content"][0]["arguments"]["payload"] =
+            json!({"calls": [{"function": "mcp::linear::whoami", "payload": {}}]});
+        let (_, calls, _) = run_on_fake_engine(
+            json!({}),
+            json!([]),
+            Some(reply),
+            json!({"harness::hook::on-pre-call": {"decision": "continue"}}),
+            |deps| async move {
+                let on = !off;
+                first_step_with(deps, json!({"servers": {"linear": on}})).await
+            },
+        )
+        .await;
+        let ran = calls.iter().any(|(f, _)| f == "fp::batch");
+        assert_eq!((ran, pre_call_ran(&calls)), (!off, !off), "off: {off}");
+        let said = "fp::batch was not run: it calls `mcp::linear::whoami`, and the MCP server \
+                    `linear` is switched off in the settings";
+        assert_eq!(appended(&calls, said), off, "off: {off}");
+        assert!(!appended(&calls, "did you mean"), "off: {off}");
+    }
+}
+
 /// Prevents: a skill that is off loaded by its id all the same, and an agent
 /// that goes on following one it had loaded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

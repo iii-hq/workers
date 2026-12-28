@@ -167,6 +167,34 @@ fn at_depth(
     }
 }
 
+/// Every function that `call` runs on this engine, as far as its payload says:
+/// its own, then those of the calls it makes. What can't be read is left out.
+pub(super) fn functions(call: Called) -> Vec<String> {
+    fn into(found: &mut Vec<String>, call: Called, depth: usize) {
+        found.push(call.function_id.to_string());
+        // On the machine an old mesh writes before it, its calls run there.
+        let machine = call.function_id.strip_suffix(bare(call.function_id));
+        if depth == DEEPEST || !matches!(machine, Some("" | "engine::")) {
+            return;
+        }
+        for inner in inside(call) {
+            if let Inside::Call(inner) = inner
+                && !inner.elsewhere
+            {
+                let call = Called {
+                    function_id: &inner.function_id,
+                    namespace: &inner.namespace,
+                    payload: &inner.payload,
+                };
+                into(found, call, depth + 1);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    into(&mut found, call, 0);
+    found
+}
+
 enum Inside {
     Call(Inner),
     /// It makes one, and which can't be read: what the card says of it.
