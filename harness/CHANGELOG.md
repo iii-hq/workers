@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **What a person picks for a model, as one list.** `harness::send` takes
   `options.model_options`, `[{ id, value }]` from the model's
   `option_descriptors`: effort, speed, and whatever another harness offers.
