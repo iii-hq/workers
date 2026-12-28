@@ -84,10 +84,8 @@ impl From<PeerError> for Refusal {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Options {
-    /// The mode the agent's environment names for new chats.
-    pub initial_mode: Option<String>,
     /// The engine `iii` reaches from Codex's shell. That shell can be set to
     /// leave out what the process has.
     pub iii_url: Option<String>,
@@ -401,8 +399,7 @@ impl Bridge {
         let thread = opened["thread"]["id"].as_str();
         let thread =
             thread.ok_or_else(|| refusal(INTERNAL, "Codex opened a thread without an id."))?;
-        let initial = self.options.initial_mode.as_deref();
-        let start = self.modes.start(opened, initial);
+        let start = self.modes.start(opened);
         let picks = Picks::new(opened, &start, &self.models);
         let options = picks.options(&self.modes, &self.models);
         let note = params["systemPrompt"]["content"].as_array();
@@ -750,7 +747,6 @@ mod tests {
             let (peer, events, codex) = connect(MAX_LINE_BYTES);
             let options = Options {
                 iii_url: Some("ws://localhost:49134".into()),
-                ..Options::default()
             };
             let (rpc, inbound) = serve(peer, events, options);
             Lab {
