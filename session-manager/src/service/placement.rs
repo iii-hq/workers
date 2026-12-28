@@ -52,7 +52,7 @@ impl SessionService {
         );
         self.store.put_meta(&meta).await?;
         let mut events = vec![meta_updated(&meta, now)];
-        let counts = self.counts_as_settled(&meta).await?;
+        let counts = self.counts_now(&meta).await;
         events.extend(settling::told(&meta, false, counts, now));
         Ok(((meta, true), events))
     }

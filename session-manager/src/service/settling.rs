@@ -38,17 +38,34 @@ impl SessionService {
         Ok(!at_work.contains(id))
     }
 
+    /// The same once a change is written. A read that fails then must not take
+    /// the change's own events along: only the settled one is left out.
+    pub(super) async fn counts_now(&self, meta: &SessionMeta) -> Option<bool> {
+        match self.counts_as_settled(meta).await {
+            Ok(counts) => Some(counts),
+            Err(error) => {
+                tracing::warn!(session_id = %meta.session_id, %error, "could not tell whether a conversation counts as settled now");
+                None
+            }
+        }
+    }
+
     /// Call it before the session itself is locked, and [`Self::told_above`]
-    /// once it is written. `None` for a root.
+    /// once it is written. `None` for a root, and for sessions that name each
+    /// other as parent: none of them is one, and their locks would wait for
+    /// each other.
     pub(super) async fn above(&self, session_id: &str) -> Result<Option<Above>, SessionError> {
         let Some(mut at) = self.store.get_meta(session_id).await? else {
             return Ok(None);
         };
         let mut seen = HashSet::from([session_id.to_string()]);
-        while let Some(parent) = archive::parent_id(&at)
-            && seen.insert(parent.to_string())
-            && let Some(meta) = self.store.get_meta(parent).await?
-        {
+        while let Some(parent) = archive::parent_id(&at) {
+            if !seen.insert(parent.to_string()) {
+                return Ok(None);
+            }
+            let Some(meta) = self.store.get_meta(parent).await? else {
+                break;
+            };
             at = meta;
         }
         if at.session_id == session_id {
@@ -67,32 +84,26 @@ impl SessionService {
     }
 
     /// What the change of a sub-agent or a side chat did to its conversation.
-    /// The change itself is written: a read that fails here only keeps quiet.
     pub(super) async fn told_above(&self, above: Option<Above>, now: i64) -> Vec<EmittableEvent> {
         let Some(above) = above else {
             return Vec::new();
         };
-        match self.counts_as_settled(&above.root).await {
-            Ok(counts) => told(&above.root, above.counted, counts, now),
-            Err(error) => {
-                tracing::warn!(session_id = %above.root.session_id, %error, "could not tell whether a conversation counts as settled now");
-                Vec::new()
-            }
-        }
+        let counts = self.counts_now(&above.root).await;
+        told(&above.root, above.counted, counts, now)
     }
 }
 
 /// The event of a conversation that counts as settled now, or as open; nothing
-/// when that is as it was.
+/// when that is as it was, or couldn't be read.
 pub(super) fn told(
     root: &SessionMeta,
     counted: bool,
-    counts: bool,
+    counts: Option<bool>,
     now: i64,
 ) -> Vec<EmittableEvent> {
-    if counted == counts {
+    let Some(counts) = counts.filter(|counts| *counts != counted) else {
         return Vec::new();
-    }
+    };
     let by = settled_of(root).and_then(|settled| settled.by);
     vec![EmittableEvent {
         event: SessionEvent::SettledChanged(SettledChangedEvent {
@@ -108,6 +119,95 @@ pub(super) fn told(
 /// The mark went off `meta`, which is written: `counted` as it was before.
 pub(super) fn opened(meta: &SessionMeta, counted: bool, now: i64) -> Vec<EmittableEvent> {
     let mut events = vec![meta_updated(meta, now)];
-    events.extend(told(meta, counted, false, now));
+    events.extend(told(meta, counted, Some(false), now));
     events
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::config::WorkerConfig;
+    use crate::functions::create::CreateRequest;
+    use crate::store::FsStore;
+    use crate::store::counting::CountingStore;
+
+    async fn service() -> (tempfile::TempDir, Arc<CountingStore>, Arc<SessionService>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(CountingStore::new(FsStore::new(dir.path()).unwrap()));
+        let service = Arc::new(SessionService::new(store.clone(), &WorkerConfig::default()));
+        (dir, store, service)
+    }
+
+    async fn conversation(service: &SessionService) -> String {
+        let created = service.create(CreateRequest::default()).await.unwrap();
+        created.0.session_id
+    }
+
+    async fn name_parent(service: &SessionService, id: &str, parent: &str) {
+        let request = json!({ "session_id": id, "set": { "parent_session_id": parent } });
+        let request = serde_json::from_value(request).unwrap();
+        service.patch_meta(request).await.unwrap();
+    }
+
+    async fn set_status(service: &SessionService, id: &str, status: &str) -> Vec<EmittableEvent> {
+        let request = json!({ "session_id": id, "status": status });
+        let request = serde_json::from_value(request).unwrap();
+        service.set_status(request).await.unwrap().1
+    }
+
+    // Prevents: two sessions that name each other as parent holding each
+    // other's lock until the worker restarts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sessions_that_name_each_other_as_parent_never_wait_for_each_other() {
+        let (_dir, _store, service) = service().await;
+        let (one, two) = (conversation(&service).await, conversation(&service).await);
+        name_parent(&service, &one, &two).await;
+        name_parent(&service, &two, &one).await;
+        let itself = conversation(&service).await;
+        name_parent(&service, &itself, &itself).await;
+        let turns = [one, two, itself].map(|id| {
+            let service = service.clone();
+            tokio::spawn(async move {
+                for _ in 0..100 {
+                    set_status(&service, &id, "working").await;
+                    set_status(&service, &id, "done").await;
+                }
+            })
+        });
+        for turn in turns {
+            tokio::time::timeout(Duration::from_secs(20), turn)
+                .await
+                .expect("none waits for another")
+                .unwrap();
+        }
+    }
+
+    // Prevents: a status that is saved, but that nobody hears of.
+    #[tokio::test]
+    async fn a_read_that_fails_after_the_write_leaves_out_only_the_settled_event() {
+        let (_dir, store, service) = service().await;
+        let id = conversation(&service).await;
+        set_status(&service, &id, "working").await;
+        service.settle(&id, None).await.unwrap();
+        store.fail_lists(true);
+        let events = set_status(&service, &id, "done").await;
+        assert!(
+            matches!(&events[..], [only] if matches!(only.event, SessionEvent::StatusChanged(_)))
+        );
+
+        service.reopen(&id).await.unwrap_err();
+        store.fail_lists(false);
+        service.reopen(&id).await.unwrap();
+        store.fail_lists(true);
+        let ((_, changed), events) = service.settle(&id, None).await.unwrap();
+        assert!(changed);
+        assert!(
+            matches!(&events[..], [only] if matches!(only.event, SessionEvent::MetaUpdated(_)))
+        );
+    }
 }

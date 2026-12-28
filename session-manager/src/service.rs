@@ -1215,7 +1215,7 @@ impl SessionService {
         if opened {
             events.push(placement::meta_updated(&meta, now));
         }
-        let counts = self.counts_as_settled(&meta).await?;
+        let counts = self.counts_now(&meta).await;
         events.extend(settling::told(&meta, counted, counts, now));
         events.extend(self.told_above(above, now).await);
         Ok((
