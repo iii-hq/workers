@@ -33,7 +33,7 @@ use crate::definition::{
 use crate::describe::{Description, Viewer, describe, describe_for};
 use crate::fire::chat_of;
 use crate::keeper::{Broken, Keeper, Kept};
-use crate::log::{Asker, Reason, Run, RunStatus, Waiting};
+use crate::log::{Asker, Reason, Run, RunStatus};
 use crate::on_tick::{ON_TICK_FN, codes as tick_codes};
 use crate::past::past;
 use crate::reader::serve;
