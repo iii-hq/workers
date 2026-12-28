@@ -2,9 +2,12 @@ import {
   Button,
   type Host,
   IconButton,
+  PageBody,
   PageHeader,
+  PageMain,
   type PageRenderProps,
   PageShell,
+  PageSidebar,
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
@@ -38,6 +41,7 @@ export function ChatPage({
   visible = true,
   tabId = '',
   paneId,
+  panelSide = 'left',
   panelContext,
   onRequestClose,
   commands,
@@ -68,6 +72,7 @@ export function ChatPage({
   const [side, setSideState] = useState<Side | null>(null)
   /** On a narrow screen, whether the list is in front. */
   const [listing, setListing] = useState(true)
+  const [searching, setSearching] = useState(0)
   const [dialog, setDialog] = useState<'channel' | 'direct' | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
@@ -176,13 +181,18 @@ export function ChatPage({
 
   const search = useCallback(() => {
     setListing(true)
+    setSearching((n) => n + 1)
     setSideState((now) => (narrow ? null : now))
-    requestAnimationFrame(() => {
-      const field = root.current?.querySelector<HTMLInputElement>('[data-chat-search]')
-      field?.focus()
-      // The next search begins with its own words, not after the last one's.
-      field?.select()
-    })
+    // A list that was put away takes the focus only once it is open again.
+    const enter = (left: number) =>
+      requestAnimationFrame(() => {
+        const field = root.current?.querySelector<HTMLInputElement>('[data-chat-search]')
+        field?.focus()
+        // The next search begins with its own words, not after the last one's.
+        field?.select()
+        if (left > 0 && (!field || document.activeElement !== field)) enter(left - 1)
+      })
+    enter(20)
   }, [narrow])
   const step = useCallback(
     (by: 1 | -1) => {
@@ -306,32 +316,42 @@ export function ChatPage({
         title="Team chat"
       />
       {status && !connected ? (
-        <div className="tc-offline" role="status">
-          <WifiOff size={16} />
-          <span>
-            No connection to {status.machine || 'your machine'}.{' '}
-            {ready ? 'What you write waits here and goes out by itself.' : ''}
-          </span>
-        </div>
+        <StatusPanel
+          className="tc-offline"
+          detail={ready ? 'What you write waits here and goes out by itself.' : undefined}
+          headline={`No connection to ${status.machine || 'your machine'}`}
+          icon={<WifiOff size={16} />}
+          role="status"
+          variant="warn"
+        />
       ) : ready && status && !status.online ? (
-        <div className="tc-offline" role="status">
-          <WifiOff size={16} />
-          <span>Offline. You can read and write; messages go out when the team's server is back.</span>
-        </div>
+        <StatusPanel
+          className="tc-offline"
+          detail="You can read and write; messages go out when the team's server is back."
+          headline="Offline"
+          icon={<WifiOff size={16} />}
+          role="status"
+          variant="warn"
+        />
       ) : null}
       <div className="tc-body" data-narrow={narrow ? '' : undefined} ref={body}>
         {failure ? (
-          <div className="tc-failure" role="alert">
-            <CircleAlert size={16} />
-            <span>{failure}</span>
-            <IconButton label="Dismiss" onClick={() => setFailure(null)} size="xs">
-              <X size={16} />
-            </IconButton>
-          </div>
+          <StatusPanel
+            action={
+              <IconButton label="Dismiss" onClick={() => setFailure(null)} size="xs">
+                <X size={16} />
+              </IconButton>
+            }
+            className="tc-failure"
+            headline={failure}
+            icon={<CircleAlert size={16} />}
+            role="alert"
+            variant="alert"
+          />
         ) : null}
         {!status || !screen ? (
           problem ? (
-            <div className="tc-fill">
+            <PageMain className="tc-fill">
               <StatusPanel
                 action={
                   <Button onClick={() => void model.refresh()} size="sm" variant="secondary">
@@ -340,33 +360,49 @@ export function ChatPage({
                 }
                 detail={problem}
                 headline="The chat worker does not answer"
+                icon={<CircleAlert size={16} />}
                 variant="alert"
               />
-            </div>
+            </PageMain>
           ) : null
         ) : ready ? (
           <ScreenContext.Provider value={screen}>
-            {showList ? (
-              <Sidebar
-                onNewChannel={() => openDialog('channel')}
-                onNewDirect={() => openDialog('direct')}
-                selected={narrow ? null : (currentId ?? null)}
-              />
-            ) : null}
-            {showTalk && current ? (
-              <Conversation
-                conversation={current}
-                key={current.id}
-                onBack={narrow ? () => setListing(true) : undefined}
-                visible={visible}
-              />
-            ) : null}
-            {sidePanel}
+            <PageBody side={panelSide}>
+              {showList ? (
+                <Sidebar
+                  onNewChannel={() => openDialog('channel')}
+                  onNewDirect={() => openDialog('direct')}
+                  onSearch={search}
+                  searching={searching}
+                  selected={narrow ? null : (currentId ?? null)}
+                  side={panelSide}
+                />
+              ) : null}
+              {showTalk && current ? (
+                <PageMain>
+                  <Conversation
+                    conversation={current}
+                    key={current.id}
+                    onBack={narrow ? () => setListing(true) : undefined}
+                    visible={visible}
+                  />
+                </PageMain>
+              ) : null}
+              {!showSide ? null : showTalk ? (
+                <PageSidebar aria-label="Beside the conversation" className="tc-beside">
+                  {sidePanel}
+                </PageSidebar>
+              ) : (
+                <PageMain>{sidePanel}</PageMain>
+              )}
+            </PageBody>
             {dialog === 'channel' ? <NewChannel onClose={closeDialog} onMade={made} /> : null}
             {dialog === 'direct' ? <NewDirect onClose={closeDialog} onMade={made} /> : null}
           </ScreenContext.Provider>
         ) : (
-          <Setup model={model} recovery={recovery} status={status} />
+          <PageMain>
+            <Setup model={model} recovery={recovery} status={status} />
+          </PageMain>
         )}
       </div>
     </PageShell>

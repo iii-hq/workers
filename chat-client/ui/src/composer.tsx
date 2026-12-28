@@ -392,10 +392,10 @@ export function Composer({
           <Button
             aria-label={editing ? 'Save' : 'Send'}
             disabled={!ready}
-            size="icon-sm"
+            size="icon"
             title={editing ? 'Save' : 'Send'}
             type="submit"
-            variant="primary"
+            variant={ready ? 'primary' : 'secondary'}
           >
             {editing ? <Check size={16} /> : <ArrowUp size={16} />}
           </Button>

@@ -1,4 +1,14 @@
-import { Button, IconButton, SearchField, Skeleton } from '@iii-dev/console-ui'
+import {
+  Badge,
+  Button,
+  Card,
+  IconButton,
+  ListItem,
+  PageSidebar,
+  SearchField,
+  Skeleton,
+  uiClasses,
+} from '@iii-dev/console-ui'
 import { useDebounce } from '@iii-dev/console-ui/hooks'
 import {
   BellRing,
@@ -11,6 +21,7 @@ import {
   MessageSquareText,
   PenLine,
   Plus,
+  Search,
   ShieldAlert,
   UserPlus,
   Users,
@@ -57,17 +68,21 @@ function Row({
     <button
       aria-current={selected ? 'true' : undefined}
       aria-label={said.length > 1 ? said.join(', ') : undefined}
-      className="tc-row"
+      className={`${uiClasses.treeItem} tc-row`}
       data-dim={dim ? '' : undefined}
       data-strong={strong ? '' : undefined}
       onClick={onOpen}
       type="button"
     >
-      <span className="tc-row__glyph">{glyph}</span>
-      <span className="tc-row__label">{label}</span>
-      {draft ? <PenLine aria-hidden className="tc-row__mark" size={16} /> : null}
-      {trailing}
-      {badge ? <span className="tc-badge">{badge > 99 ? '99+' : badge}</span> : null}
+      <span className={uiClasses.treeItemIcon}>{glyph}</span>
+      <span className={uiClasses.treeItemLabel}>{label}</span>
+      {draft || trailing || badge ? (
+        <span className={uiClasses.treeItemTrailing}>
+          {draft ? <PenLine aria-hidden size={16} /> : null}
+          {trailing}
+          {badge ? <Badge variant="accent">{badge > 99 ? '99+' : badge}</Badge> : null}
+        </span>
+      ) : null}
     </button>
   )
 }
@@ -81,8 +96,9 @@ function Section({
   action?: { label: string; onClick: () => void }
   children: ReactNode
 }) {
+  const { narrow } = useScreen()
   return (
-    <section className="tc-section">
+    <section className={`${uiClasses.tree} tc-section`} data-narrow={narrow ? '' : undefined}>
       <header className="tc-section__head">
         <h3>{title}</h3>
         {action ? (
@@ -96,12 +112,32 @@ function Section({
   )
 }
 
+/** A question the list asks before its own rows: the whole of it opens where the answer is given. */
+function Ask({ icon, children, onOpen }: { icon: ReactNode; children: ReactNode; onOpen: () => void }) {
+  return (
+    <ListItem
+      className="tc-ask"
+      label={children}
+      leading={icon}
+      onClick={onOpen}
+      trailing={<ChevronRight aria-hidden size={16} />}
+    />
+  )
+}
+
 export function Sidebar({
   selected,
+  side,
+  searching,
+  onSearch,
   onNewChannel,
   onNewDirect,
 }: {
   selected: string | null
+  side: 'left' | 'right'
+  /** Another number asks for the search field, also of a list that was put away. */
+  searching: number
+  onSearch: () => void
   onNewChannel: () => void
   onNewDirect: () => void
 }) {
@@ -143,7 +179,7 @@ export function Sidebar({
         onOpen={() => openConversation(c.id)}
         selected={c.id === selected}
         strong={c.unread > 0 && !c.muted}
-        trailing={c.muted ? <VolumeX aria-label="Muted" className="tc-row__mark" size={16} /> : null}
+        trailing={c.muted ? <VolumeX aria-label="Muted" size={16} /> : null}
       />
     )
   }
@@ -166,49 +202,63 @@ export function Sidebar({
   }
 
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: the keys are those of the fields and buttons inside
-    <div className="tc-nav" onKeyDown={onKeyDown}>
-      <div className="tc-nav__search">
-        <SearchField
-          aria-label="Search messages, channels and people"
-          data-chat-search=""
-          onChange={setQuery}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape' && query) {
-              e.stopPropagation()
-              setQuery('')
-            }
-          }}
-          placeholder="Search"
-          value={query}
-        />
-      </div>
+    <PageSidebar
+      className="tc-nav"
+      collapsedActions={
+        <>
+          <IconButton label="Search" onClick={onSearch} size="sm">
+            <Search size={16} />
+          </IconButton>
+          <IconButton label="Threads" onClick={() => show({ is: 'threads' })} size="sm">
+            <MessageSquareText size={16} />
+          </IconButton>
+        </>
+      }
+      collapsible
+      defaultWidth={264}
+      expandRequest={searching}
+      header={
+        <div className="tc-nav__search">
+          <SearchField
+            aria-label="Search messages, channels and people"
+            data-chat-search=""
+            onChange={setQuery}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && query) {
+                e.stopPropagation()
+                setQuery('')
+              }
+            }}
+            placeholder="Search"
+            value={query}
+          />
+        </div>
+      }
+      label="Conversations"
+      maxWidth={400}
+      minWidth={216}
+      narrow={narrow}
+      onKeyDown={onKeyDown}
+      resizable
+      side={side}
+      storageKey="chat-client:conversations"
+    >
       {waiting.length > 0 ? (
-        <button className="tc-ask" onClick={() => show({ is: 'machines' })} type="button">
-          <Laptop size={16} />
-          <span>
-            <strong>{waiting.length === 1 ? waiting[0].name : `${waiting.length} machines`}</strong>{' '}
-            {waiting.length === 1 ? 'asks' : 'ask'} to open your chat
-          </span>
-          <ChevronRight size={16} />
-        </button>
+        <Ask icon={<Laptop size={16} />} onOpen={() => show({ is: 'machines' })}>
+          <strong>{waiting.length === 1 ? waiting[0].name : `${waiting.length} machines`}</strong>{' '}
+          {waiting.length === 1 ? 'asks' : 'ask'} to open your chat
+        </Ask>
       ) : null}
       {cameIn.length > 0 ? (
-        <button className="tc-ask" onClick={() => show({ is: 'machines' })} type="button">
-          <ShieldAlert size={16} />
-          <span>
-            <strong>{cameIn.length === 1 ? cameIn[0].name : `${cameIn.length} machines`}</strong> came into your chat.
-            Is it yours?
-          </span>
-          <ChevronRight size={16} />
-        </button>
+        <Ask icon={<ShieldAlert size={16} />} onOpen={() => show({ is: 'machines' })}>
+          <strong>{cameIn.length === 1 ? cameIn[0].name : `${cameIn.length} machines`}</strong> came into your chat. Is
+          it yours?
+        </Ask>
       ) : null}
       {status.code_not_kept ? (
-        <button className="tc-ask" onClick={() => show({ is: 'machines' })} type="button">
-          <KeyRound size={16} />
-          <span>Your recovery code is not saved yet</span>
-          <ChevronRight size={16} />
-        </button>
+        <Ask icon={<KeyRound size={16} />} onOpen={() => show({ is: 'machines' })}>
+          Your recovery code is not saved yet
+        </Ask>
       ) : null}
       <div className="tc-nav__list">
         {query.trim() ? (
@@ -222,7 +272,7 @@ export function Sidebar({
         ) : (
           <>
             {mine.length > 0 ? (
-              <div className="tc-section">
+              <div className={`${uiClasses.tree} tc-section`} data-narrow={narrow ? '' : undefined}>
                 <Row
                   badge={unreadThreads(mine) || undefined}
                   glyph={<MessageSquareText size={16} />}
@@ -239,14 +289,14 @@ export function Sidebar({
                 <>
                   <button
                     aria-expanded={browsing}
-                    className="tc-row tc-row--fold"
+                    className={`${uiClasses.treeItem} tc-row`}
                     onClick={() => setBrowsing(!browsing)}
                     type="button"
                   >
-                    <span className="tc-row__glyph">
+                    <span className={uiClasses.treeItemIcon}>
                       {browsing ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                     </span>
-                    <span className="tc-row__label">
+                    <span className={uiClasses.treeItemLabel}>
                       {[
                         others.length > 0 ? `${others.length} more` : '',
                         archived.length > 0 ? `${archived.length} archived` : '',
@@ -264,7 +314,7 @@ export function Sidebar({
                           label={c.title}
                           onOpen={() => openConversation(c.id)}
                           selected={c.id === selected}
-                          trailing={<span className="tc-row__note">{c.archived ? 'archived' : 'not joined'}</span>}
+                          trailing={<span className={uiClasses.treeItemMeta}>{c.archived ? 'archived' : 'not joined'}</span>}
                         />
                       ))
                     : null}
@@ -281,16 +331,16 @@ export function Sidebar({
                   label={p.display_name}
                   onOpen={() => (p.in_chat ? void act(() => openDirect(p.name)) : show({ is: 'person', name: p.name }))}
                   selected={false}
-                  trailing={p.in_chat ? null : <span className="tc-row__note">not here yet</span>}
+                  trailing={p.in_chat ? null : <span className={uiClasses.treeItemMeta}>not here yet</span>}
                 />
               ))}
               {directs.length + shown.length === 0 ? (
-                <button className="tc-row tc-row--fold" onClick={() => show({ is: 'team' })} type="button">
-                  <span className="tc-row__glyph">
-                    <UserPlus size={16} />
-                  </span>
-                  <span className="tc-row__label">Invite your team</span>
-                </button>
+                <Row
+                  glyph={<UserPlus size={16} />}
+                  label="Invite your team"
+                  onOpen={() => show({ is: 'team' })}
+                  selected={false}
+                />
               ) : null}
             </Section>
           </>
@@ -298,23 +348,15 @@ export function Sidebar({
       </div>
       <NotifyHint />
       <footer className="tc-nav__foot">
-        <button
-          className="tc-row"
+        <ListItem
+          description={status.machine}
+          label={me?.display_name ?? status.me?.display_name}
+          leading={me ? <Avatar person={me} /> : null}
           onClick={() => show({ is: 'machines' })}
           title="Your machines and recovery code"
-          type="button"
-        >
-          <span className="tc-row__glyph">{me ? <Avatar person={me} size="sm" /> : null}</span>
-          <span className="tc-row__label">{me?.display_name ?? status.me?.display_name}</span>
-          <span className="tc-row__note">{status.machine}</span>
-        </button>
-        {narrow ? (
-          <IconButton label="Team" onClick={() => show({ is: 'team' })} size="sm">
-            <Users size={16} />
-          </IconButton>
-        ) : null}
+        />
       </footer>
-    </div>
+    </PageSidebar>
   )
 }
 
@@ -323,16 +365,16 @@ function NotifyHint() {
   const state = useNotifyState()
   if (!canAskToNotify(state)) return null
   return (
-    <div className="tc-hint">
+    <Card className="tc-hint">
       <BellRing size={16} />
       <span>Get told of messages while you are elsewhere?</span>
-      <Button onClick={() => void askToNotify()} size="sm" variant="secondary">
-        Turn on
-      </Button>
       <IconButton label="Not now" onClick={dismissNotifyHint} size="xs">
         <X size={16} />
       </IconButton>
-    </div>
+      <Button onClick={() => void askToNotify()} size="sm" variant="secondary">
+        Turn on
+      </Button>
+    </Card>
   )
 }
 
@@ -409,13 +451,21 @@ function Results({ query, onDone }: { query: string; onDone: () => void }) {
       {found && found.hits.length > 0 ? (
         <Section title="Messages">
           {found.hits.map((hit) => (
-            <button className="tc-hit" key={hit.message.id} onClick={() => void open(hit)} type="button">
-              <span className="tc-hit__head">
-                <strong>{hit.message.person.display_name}</strong>
-                <span>{hit.kind === 'direct' ? 'direct message' : `#${hit.title}`}</span>
-                <time>{when.short(hit.message.at)}</time>
+            <button
+              className={`${uiClasses.listItem} tc-hit`}
+              key={hit.message.id}
+              onClick={() => void open(hit)}
+              type="button"
+            >
+              <Avatar person={hit.message.person} />
+              <span className="tc-hit__body">
+                <span className="tc-hit__head">
+                  <strong>{hit.message.person.display_name}</strong>
+                  <span>{hit.kind === 'direct' ? 'direct message' : `#${hit.title}`}</span>
+                  <time>{when.short(hit.message.at)}</time>
+                </span>
+                <span className="tc-hit__text">{snippet(wordsOf(hit.message, query), query)}</span>
               </span>
-              <span className="tc-hit__text">{snippet(wordsOf(hit.message, query), query)}</span>
             </button>
           ))}
         </Section>

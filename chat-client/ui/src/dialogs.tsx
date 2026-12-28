@@ -7,11 +7,10 @@ import {
   DialogTitle,
   Input,
   SearchField,
-  Switch,
 } from '@iii-dev/console-ui'
 import { type FormEvent, type KeyboardEvent, type ReactNode, useId, useMemo, useState } from 'react'
 import type { Conversation, Person } from './api'
-import { Avatar } from './bits'
+import { Avatar, SwitchRow } from './bits'
 import { say } from './say'
 import { useScreen } from './screen'
 
@@ -223,17 +222,17 @@ export function NewChannel({ onClose, onMade }: { onClose: () => void; onMade: (
           <Field label="What it is for (optional)">
             {(id) => <Input autoComplete="off" id={id} maxLength={250} onChange={setTopic} value={topic} />}
           </Field>
-          <label className="tc-switch" onKeyDownCapture={enterSubmits}>
-            <span>
-              <strong>Private</strong>
-              <small>
-                {secret
-                  ? 'Only the people you add can see it, and it is encrypted. This cannot be changed later.'
-                  : 'Off: everyone on the team can find, read and join it.'}
-              </small>
-            </span>
-            <Switch aria-label="Private" checked={secret} onChange={(e) => setSecret(e.target.checked)} />
-          </label>
+          <SwitchRow
+            checked={secret}
+            description={
+              secret
+                ? 'Only the people you add can see it, and it is encrypted. This cannot be changed later.'
+                : 'Off: everyone on the team can find, read and join it.'
+            }
+            label="Private"
+            onChange={setSecret}
+            onKeyDownCapture={enterSubmits}
+          />
           {others.length > 0 ? (
             <div className="tc-field">
               <span className="tc-field__label">{secret ? 'Who is in it' : 'Add people now (optional)'}</span>

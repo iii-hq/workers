@@ -1,10 +1,12 @@
 import {
+  Badge,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   IconButton,
+  Toggle,
   Tooltip,
   TooltipContent,
   TooltipTrigger,
@@ -121,9 +123,9 @@ export const MessageRow = memo(function MessageRow({
               {m.person.display_name}
             </button>
             {m.agent ? (
-              <span className="tc-message__agent" title={`An agent wrote this for ${m.person.display_name}`}>
+              <Badge title={`An agent wrote this for ${m.person.display_name}`}>
                 <Bot size={16} /> agent
-              </span>
+              </Badge>
             ) : null}
             <time dateTime={new Date(m.at).toISOString()} title={when.full(m.at)}>
               {when.time(m.at)}
@@ -191,7 +193,7 @@ export const MessageRow = memo(function MessageRow({
             <strong>
               {m.replies.count} {m.replies.count === 1 ? 'reply' : 'replies'}
             </strong>
-            {m.replies.unread > 0 ? <span className="tc-new">{m.replies.unread} new</span> : null}
+            {m.replies.unread > 0 ? <Badge variant="accent">{m.replies.unread} new</Badge> : null}
             <span className="tc-replies__when">Last {when.short(m.replies.last_at)}</span>
           </button>
         ) : null}
@@ -352,16 +354,17 @@ function ReactionChip({
     <Tooltip>
       <TooltipTrigger
         render={
-          <button
+          <Toggle
             aria-label={`${r.emoji}, ${namesOf(people, 8)}`}
-            aria-pressed={r.mine}
             className="tc-reaction"
             disabled={disabled}
-            onClick={onToggle}
-            type="button"
+            onPressedChange={onToggle}
+            pressed={r.mine}
+            size="sm"
+            variant="outline"
           >
             <span>{r.emoji}</span> {r.people.length}
-          </button>
+          </Toggle>
         }
       />
       <TooltipContent>{namesOf(people, 8)}</TooltipContent>

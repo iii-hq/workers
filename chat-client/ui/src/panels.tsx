@@ -1,10 +1,10 @@
-import { Button, IconButton, Input, StatusPanel, Switch, useConfirm } from '@iii-dev/console-ui'
+import { Badge, Button, IconButton, Input, ListItem, StatusPanel, useConfirm } from '@iii-dev/console-ui'
 import {
   Archive,
   ArchiveRestore,
   ArrowLeft,
   BadgeCheck,
-  Crown,
+  Info,
   KeyRound,
   Laptop,
   LogOut,
@@ -17,7 +17,7 @@ import {
 } from '@iii-workers/icons'
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { type Conversation, type Invite, type Person, THIS_ENGINE } from './api'
-import { ActButton, Avatar, useWhen } from './bits'
+import { ActButton, Avatar, SwitchRow, Tile, useWhen } from './bits'
 import { AddPeople, channelName, Field, isName } from './dialogs'
 import { Group, Invites, InviteText } from './invites'
 import { useChat } from './model'
@@ -92,20 +92,12 @@ export function Details({ conversation: c, onClose }: { conversation: Conversati
         </Group>
       )}
       {c.member ? (
-        <label className="tc-switch">
-          <span>
-            <strong>Mute</strong>
-            <small>No notices and no count, unless somebody names you.</small>
-          </span>
-          <Switch
-            aria-label="Mute"
-            checked={c.muted}
-            onChange={(e) => {
-              const muted = e.target.checked
-              void act(() => model.call('conversation::mute', { conversation: c.id, muted }))
-            }}
-          />
-        </label>
+        <SwitchRow
+          checked={c.muted}
+          description="No notices and no count, unless somebody names you."
+          label="Mute"
+          onChange={(muted) => void act(() => model.call('conversation::mute', { conversation: c.id, muted }))}
+        />
       ) : null}
       <Group
         action={
@@ -265,26 +257,30 @@ function EditChannel({
 
 function PersonRow({ person: p, onOpen }: { person: Person; onOpen: () => void }) {
   return (
-    <button className="tc-person" onClick={onOpen} type="button">
-      <Avatar person={p} size="sm" />
-      <span className="tc-person__name">
-        {p.display_name}
-        {p.me ? ' (you)' : ''}
-      </span>
-      {p.admin ? <Crown aria-label="Admin" className="tc-row__mark" size={16} /> : null}
-      {p.key_changed ? (
-        <span className="tc-person__warn">
-          <ShieldAlert size={16} /> key changed
-        </span>
-      ) : p.verified ? (
-        <BadgeCheck aria-label="Verified" className="tc-row__mark" size={16} />
-      ) : null}
-      {!p.active ? (
-        <span className="tc-row__note">left the team</span>
-      ) : !p.in_chat ? (
-        <span className="tc-row__note">not here yet</span>
-      ) : null}
-    </button>
+    <ListItem
+      className="tc-person"
+      description={!p.active ? 'Left the team' : !p.in_chat ? 'Not here yet' : `@${p.name}`}
+      label={
+        <>
+          {p.display_name}
+          {p.me ? ' (you)' : ''}
+        </>
+      }
+      leading={<Avatar person={p} />}
+      onClick={onOpen}
+      trailing={
+        <>
+          {p.key_changed ? (
+            <Badge variant="warn">
+              <ShieldAlert size={16} /> Key changed
+            </Badge>
+          ) : p.verified ? (
+            <BadgeCheck aria-label="Verified" size={16} />
+          ) : null}
+          {p.admin ? <Badge>Admin</Badge> : null}
+        </>
+      }
+    />
   )
 }
 
@@ -390,8 +386,10 @@ export function PersonPanel({ name, onClose }: { name: string; onClose: () => vo
               Accept new key
             </Button>
           }
+          className="tc-told"
           detail={`This happens when ${p.display_name} lost every machine and started over. It would look the same if somebody took their place. Ask them, not in this chat.`}
           headline={`${p.display_name}'s security key changed`}
+          icon={<ShieldAlert size={16} />}
           variant="warn"
         />
       ) : null}
@@ -403,23 +401,20 @@ export function PersonPanel({ name, onClose }: { name: string; onClose: () => vo
             admin.
           </p>
           <p className="tc-safety">{safety.number}</p>
-          <label className="tc-switch">
-            <span>
-              <strong>
-                {p.verified ? <ShieldCheck size={16} /> : null}{' '}
-                {p.verified ? 'You compared it' : 'We compared it, and it is the same'}
-              </strong>
-              <small>This machine remembers it; your others do not.</small>
-            </span>
-            <Switch
-              aria-label="Compared"
-              checked={p.verified}
-              onChange={(e) => {
-                const verified = e.target.checked
-                void act(() => model.call('person::verify', { person: p.name, verified }))
-              }}
-            />
-          </label>
+          <SwitchRow
+            checked={p.verified}
+            description="This machine remembers it; your others do not."
+            label={
+              p.verified ? (
+                <span className="tc-switch__said">
+                  <ShieldCheck size={16} /> You compared it
+                </span>
+              ) : (
+                'We compared it, and it is the same'
+              )
+            }
+            onChange={(verified) => void act(() => model.call('person::verify', { person: p.name, verified }))}
+          />
         </Group>
       ) : null}
       {(here || me?.admin) && !p.me && p.active ? (
@@ -541,6 +536,7 @@ export function Machines({ onClose }: { onClose: () => void }) {
         <StatusPanel
           detail="It cannot open your chat. If you did not make an invite for a machine of yours, somebody has one in your name: tell an admin of the team."
           headline={`${refused} was turned away`}
+          icon={<Info size={16} />}
           variant="info"
         />
       ) : null}
@@ -548,14 +544,18 @@ export function Machines({ onClose }: { onClose: () => void }) {
         <ul className="tc-people">
           {real.map((m) => (
             <li key={m.id}>
-              <span className="tc-person">
-                <Laptop size={16} />
-                <span className="tc-person__name">{m.name}</span>
-                {fresh.has(m.id) ? <span className="tc-new">new</span> : null}
-                <span className="tc-row__note">
-                  {m.this ? 'this machine' : `since ${when.ago(m.added_at).replace(/^on /, '')}`}
-                </span>
-              </span>
+              <ListItem
+                as="div"
+                className="tc-person"
+                description={m.this ? 'This machine' : `Since ${when.ago(m.added_at).replace(/^on /, '')}`}
+                label={m.name}
+                leading={
+                  <Tile>
+                    <Laptop size={16} />
+                  </Tile>
+                }
+                trailing={fresh.has(m.id) ? <Badge variant="accent">New</Badge> : null}
+              />
               {m.this ? null : (
                 <IconButton
                   label={`Remove ${m.name}`}

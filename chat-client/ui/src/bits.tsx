@@ -1,8 +1,17 @@
-import { Button, IconButton, ShadcnAvatar, ShadcnAvatarFallback, ShadcnAvatarImage } from '@iii-dev/console-ui'
+import {
+  Button,
+  IconButton,
+  SettingsField,
+  SettingsList,
+  ShadcnAvatar,
+  ShadcnAvatarFallback,
+  ShadcnAvatarImage,
+  Switch,
+} from '@iii-dev/console-ui'
 import { copyText, formatDateTime } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Check, Copy } from '@iii-workers/icons'
-import { type ComponentProps, useCallback, useEffect, useRef, useState } from 'react'
+import { type ComponentProps, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { PersonRef } from './api'
 import { sameDay } from './order'
 import { useScreen } from './screen'
@@ -14,14 +23,57 @@ function initials(name: string): string {
   return letters.join('').toUpperCase()
 }
 
-export function Avatar({ person, size }: { person: PersonRef; size?: 'sm' | 'lg' }) {
-  const { people } = useScreen()
-  const url = people.find((p) => p.name === person.name)?.avatar_url
+/** A person's picture, else the letters of their name. */
+export function Face({ name, url, size }: { name: string; url?: string | null; size?: 'sm' | 'lg' }) {
   return (
     <ShadcnAvatar aria-hidden className="tc-avatar" size={size}>
       {url ? <ShadcnAvatarImage alt="" referrerPolicy="no-referrer" src={url} /> : null}
-      <ShadcnAvatarFallback className="tc-avatar__letters">{initials(person.display_name)}</ShadcnAvatarFallback>
+      <ShadcnAvatarFallback className="tc-avatar__letters">{initials(name)}</ShadcnAvatarFallback>
     </ShadcnAvatar>
+  )
+}
+
+export function Avatar({ person, size }: { person: PersonRef; size?: 'sm' | 'lg' }) {
+  const { people } = useScreen()
+  return (
+    <Face name={person.display_name} size={size} url={people.find((p) => p.name === person.name)?.avatar_url} />
+  )
+}
+
+/** What is not a person stands on a square where a person has a face: a channel, a machine, a file. */
+export function Tile({ size, children }: { size?: 'lg'; children: ReactNode }) {
+  return (
+    <span aria-hidden className="tc-tile" data-size={size}>
+      {children}
+    </span>
+  )
+}
+
+/** One thing that is on or off, on a card of its own, as in the console's settings. */
+export function SwitchRow({
+  label,
+  description,
+  checked,
+  onChange,
+  ...rest
+}: Omit<ComponentProps<typeof SettingsList>, 'onChange'> & {
+  label: ReactNode
+  description: ReactNode
+  checked: boolean
+  onChange: (checked: boolean) => void
+}) {
+  return (
+    <SettingsList {...rest} className="tc-switch">
+      <SettingsField
+        controlSize="fit"
+        description={description}
+        label={label}
+        layout="inline"
+        renderControl={(control) => (
+          <Switch {...control} checked={checked} onChange={(e) => onChange(e.target.checked)} />
+        )}
+      />
+    </SettingsList>
   )
 }
 

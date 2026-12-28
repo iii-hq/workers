@@ -1,5 +1,6 @@
 import { Button, EmptyState, IconButton, Skeleton, StatusPanel, useConfirm } from '@iii-dev/console-ui'
 import {
+  Archive,
   ArrowDown,
   ArrowLeft,
   BadgeCheck,
@@ -24,7 +25,7 @@ import {
   useState,
 } from 'react'
 import type { Conversation as ConversationInfo } from './api'
-import { Avatar, namesOf, useWhen } from './bits'
+import { Avatar, namesOf, Tile, useWhen } from './bits'
 import { Composer, type ComposerHandle, editMessage } from './composer'
 import { setDraft, useDraft } from './drafts'
 import { type MessageActions, MessageRow } from './message'
@@ -443,9 +444,8 @@ export function Conversation({
         </div>
       </div>
       {!atEnd && loaded && messages.length > 0 ? (
-        <button
+        <Button
           className="tc-to-end"
-          data-new={below > 0 ? '' : undefined}
           onClick={() => {
             kept.current = false
             setBelow(0)
@@ -454,11 +454,13 @@ export function Conversation({
               void model.latest(c.id)
             } else toEnd(true)
           }}
+          size="sm"
           type="button"
+          variant={below > 0 ? 'primary' : 'secondary'}
         >
           <ArrowDown size={16} />
           {below > 0 ? `${below} new ${below === 1 ? 'message' : 'messages'}` : 'Latest messages'}
-        </button>
+        </Button>
       ) : null}
       <div className="tc-foot">
         {canWrite ? (
@@ -515,9 +517,10 @@ function Beginning({ conversation: c }: { conversation: ConversationInfo }) {
   const alone = c.people.length === 1 && people.filter((p) => p.active).length === 1
   return (
     <div className="tc-beginning">
-      <h2>
-        <KindGlyph conversation={c} /> <span>{c.title}</span>
-      </h2>
+      <Tile size="lg">
+        <KindGlyph conversation={c} />
+      </Tile>
+      <h2>{c.title}</h2>
       <p>
         {c.main
           ? 'Everyone on the team is here.'
@@ -547,38 +550,53 @@ function CannotWrite({
   const { model, people, openPerson } = useScreen()
   const [busy, setBusy] = useState(false)
   if (c.archived) {
-    return <p className="tc-closed">This channel is archived. It can be read, not written in.</p>
+    return (
+      <StatusPanel
+        className="tc-closed tc-told"
+        detail="It can be read, not written in."
+        headline="This channel is archived"
+        icon={<Archive size={16} />}
+      />
+    )
   }
   if (!c.member) {
     return (
-      <div className="tc-closed">
-        <span>You are reading #{c.title}. Join it to write and to be told of new messages.</span>
-        <Button
-          disabled={busy || !online}
-          onClick={async () => {
-            setBusy(true)
-            await onAct(() => model.call('conversation::join', { conversation: c.id }))
-            setBusy(false)
-          }}
-          size="sm"
-          variant="primary"
-        >
-          Join channel
-        </Button>
-      </div>
+      <StatusPanel
+        action={
+          <Button
+            disabled={busy || !online}
+            onClick={async () => {
+              setBusy(true)
+              await onAct(() => model.call('conversation::join', { conversation: c.id }))
+              setBusy(false)
+            }}
+            size="sm"
+            variant="primary"
+          >
+            Join channel
+          </Button>
+        }
+        className="tc-closed tc-told"
+        detail="Join it to write and to be told of new messages."
+        headline={`You are reading #${c.title}`}
+      />
     )
   }
   const changed = people.find((p) => p.key_changed && c.people.some((q) => q.name === p.name))
   return (
-    <div className="tc-closed" data-tone="warn">
-      <ShieldAlert size={16} />
-      <span>{c.blocked}</span>
-      {changed ? (
-        <Button onClick={() => openPerson(changed.name)} size="sm" variant="secondary">
-          Check it
-        </Button>
-      ) : null}
-    </div>
+    <StatusPanel
+      action={
+        changed ? (
+          <Button onClick={() => openPerson(changed.name)} size="sm" variant="secondary">
+            Check it
+          </Button>
+        ) : null
+      }
+      className="tc-closed tc-told"
+      headline={c.blocked}
+      icon={<ShieldAlert size={16} />}
+      variant="warn"
+    />
   )
 }
 

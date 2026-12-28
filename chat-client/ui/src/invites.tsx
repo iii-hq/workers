@@ -1,35 +1,31 @@
 /** Who comes onto the team: the same on the server's own page and for an admin on their machine. */
 
-import { Button, IconButton, Input, StatusPanel, Switch, useConfirm } from '@iii-dev/console-ui'
-import { Crown, X } from '@iii-workers/icons'
+import { Badge, Button, Card, IconButton, Input, ListItem, SettingsSection, StatusPanel, useConfirm } from '@iii-dev/console-ui'
+import { TriangleAlert, X } from '@iii-workers/icons'
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from 'react'
 import type { Invite } from './api'
-import { CopyButton, useWhen } from './bits'
+import { CopyButton, Face, SwitchRow, useWhen } from './bits'
 import { enterSubmits, Field } from './dialogs'
 import type { ChatModel } from './model'
 import { say } from './say'
 
 export function Group({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <section className="tc-group">
-      <header>
-        <h3>{title}</h3>
-        {action}
-      </header>
+    <SettingsSection action={action} className="tc-group" title={title}>
       {children}
-    </section>
+    </SettingsSection>
   )
 }
 
 export function InviteText({ invite, text }: { invite: Invite; text: string }) {
   return (
-    <div className="tc-secret">
+    <Card className="tc-secret">
       <div>
         <code>{invite.invite}</code>
         <CopyButton label="Copy invite" text={invite.invite} />
       </div>
       <p>{text}</p>
-    </div>
+    </Card>
   )
 }
 
@@ -109,6 +105,7 @@ function Address({ model, team, onChanged }: { model: ChatModel; team: TeamList;
             <StatusPanel
               detail="At least not to this computer. Every invite carries this address: with a wrong one nobody can join."
               headline="Nothing answers at this address"
+              icon={<TriangleAlert size={16} />}
               variant="warn"
             />
           )}
@@ -258,21 +255,23 @@ export function Invites({
             <StatusPanel
               detail={`${known.active ? `This invite adds a machine to ${called}: whoever has it asks to come in as them.` : `Whoever has this invite comes back as ${called}, with their name and conversations.`} For somebody else, choose another name.`}
               headline={known.active ? `${called} is on the team already` : `${called} was on the team before`}
+              icon={<TriangleAlert size={16} />}
               variant="warn"
             />
           ) : (
-            <label className="tc-switch" onKeyDownCapture={enterSubmits}>
-              <span>
-                <strong>Admin</strong>
-                <small>Can invite and remove people from their own machine. Reads no private messages.</small>
-              </span>
-              <Switch aria-label="Admin" checked={admin} onChange={(e) => setAdmin(e.target.checked)} />
-            </label>
+            <SwitchRow
+              checked={admin}
+              description="Can invite and remove people from their own machine. Reads no private messages."
+              label="Admin"
+              onChange={setAdmin}
+              onKeyDownCapture={enterSubmits}
+            />
           )}
           {invited ? (
             <StatusPanel
               detail="Whoever comes with either invite is the same person on the team. For somebody else, choose another name."
               headline={`${name.trim()} is invited already`}
+              icon={<TriangleAlert size={16} />}
               variant="warn"
             />
           ) : null}
@@ -303,13 +302,18 @@ export function Invites({
           <ul className="tc-people">
             {open.map((i) => (
               <li key={i.id}>
-                <span className="tc-person">
-                  <span className="tc-person__name">{i.name}</span>
-                  <span className="tc-row__note" title={when.full(Date.parse(i.expires_at))}>
-                    {members.some((m) => m.active && m.name === i.name) ? 'one more machine, ' : ''}until{' '}
-                    {when.short(Date.parse(i.expires_at))}, {when.time(Date.parse(i.expires_at))}
-                  </span>
-                </span>
+                <ListItem
+                  as="div"
+                  className="tc-person"
+                  description={
+                    <span title={when.full(Date.parse(i.expires_at))}>
+                      {members.some((m) => m.active && m.name === i.name) ? 'One more machine, until ' : 'Until '}
+                      {when.short(Date.parse(i.expires_at))}, {when.time(Date.parse(i.expires_at))}
+                    </span>
+                  }
+                  label={i.name}
+                  leading={<Face name={i.name} />}
+                />
                 <IconButton
                   label={`Take ${i.name}'s invite back`}
                   onClick={() => void run(() => model.identity('member::remove', { who: i.id, ...at(server) }))}
@@ -365,13 +369,14 @@ export function Server({ model }: { model: ChatModel }) {
           <ul className="tc-people">
             {team.members.map((m) => (
               <li key={m.name}>
-                <span className="tc-person">
-                  <span className="tc-person__name">{m.display_name || m.name}</span>
-                  {m.admin ? <Crown aria-label="Admin" className="tc-row__mark" size={16} /> : null}
-                  <span className="tc-row__note">
-                    {m.machines.length} {m.machines.length === 1 ? 'machine' : 'machines'}
-                  </span>
-                </span>
+                <ListItem
+                  as="div"
+                  className="tc-person"
+                  description={`${m.machines.length} ${m.machines.length === 1 ? 'machine' : 'machines'}`}
+                  label={m.display_name || m.name}
+                  leading={<Face name={m.display_name || m.name} />}
+                  trailing={m.admin ? <Badge>Admin</Badge> : null}
+                />
                 <IconButton
                   label={`Remove ${m.name}`}
                   onClick={async () => {

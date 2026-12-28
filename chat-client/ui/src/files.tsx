@@ -3,6 +3,7 @@ import { formatBytes } from '@iii-dev/console-ui/format'
 import { Download, FileArchive, FileCode, File as FileIcon, FileText, Film, ImageOff, Music } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import type { FileInfo, Message } from './api'
+import { Tile } from './bits'
 import { say } from './say'
 import { useScreen } from './screen'
 import { content, isPicture, save } from './transfer'
@@ -105,9 +106,9 @@ function Attachment({ message, file }: { message: Message; file: FileInfo }) {
   const [progress, setProgress] = useState<number | null>(null)
   return (
     <div className="tc-file">
-      <span className="tc-file__glyph">
+      <Tile>
         <FileGlyph file={file} />
-      </span>
+      </Tile>
       <span className="tc-file__about">
         <span className="tc-file__name" title={file.name}>
           {file.name}

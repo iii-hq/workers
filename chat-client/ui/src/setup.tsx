@@ -1,21 +1,38 @@
 /** Everything before the chat can be used on this machine, one question at a time. */
 
-import { Button, Checkbox, Input, Skeleton, StatusPanel } from '@iii-dev/console-ui'
+import { Button, Card, Checkbox, Input, Skeleton, StatusPanel } from '@iii-dev/console-ui'
 import { copyText } from '@iii-dev/console-ui/format'
-import { Check, Copy, Download } from '@iii-workers/icons'
+import {
+  Check,
+  CircleAlert,
+  Copy,
+  Download,
+  KeyRound,
+  Laptop,
+  type LucideIcon,
+  MessagesSquare,
+  RotateCcw,
+  Server as ServerIcon,
+  ShieldOff,
+  TriangleAlert,
+  Users,
+} from '@iii-workers/icons'
 import { type FormEvent, type ReactNode, useState } from 'react'
 import type { Status } from './api'
-import { ActButton } from './bits'
+import { ActButton, Tile } from './bits'
 import { Field } from './dialogs'
 import { ADDRESS, isAddress, Server } from './invites'
 import type { ChatModel } from './model'
 import { say } from './say'
 import { save } from './transfer'
 
-function Step({ title, children }: { title: string; children: ReactNode }) {
+function Step({ icon: Icon, title, children }: { icon: LucideIcon; title: string; children: ReactNode }) {
   return (
     <div className="tc-step">
       <div className="tc-step__inner">
+        <Tile size="lg">
+          <Icon size={18} />
+        </Tile>
         <h2>{title}</h2>
         {children}
       </div>
@@ -50,7 +67,7 @@ export function RecoveryCode({ code, onDone, onLater }: { code: string; onDone: 
   const [safe, setSafe] = useState(false)
   const [copied, setCopied] = useState(false)
   return (
-    <div className="tc-recovery">
+    <Card className="tc-recovery">
       <p className="tc-code">{code}</p>
       <div className="tc-panel__actions">
         <Button
@@ -92,7 +109,7 @@ export function RecoveryCode({ code, onDone, onLater }: { code: string; onDone: 
           </Button>
         ) : null}
       </div>
-    </div>
+    </Card>
   )
 }
 
@@ -100,7 +117,7 @@ export function Setup({ model, status, recovery }: { model: ChatModel; status: S
   const { busy, run, problem } = useRun()
   if (recovery) {
     return (
-      <Step title="Save your recovery code">
+      <Step icon={KeyRound} title="Save your recovery code">
         <p>
           Your private messages are locked for your machines, and nobody else can open them, not even the team's server.
           If you lose all your machines, this code is the only way back to them. Once you press Done it is not shown
@@ -121,7 +138,7 @@ export function Setup({ model, status, recovery }: { model: ChatModel; status: S
       return <Join model={model} />
     case 'choose_team':
       return (
-        <Step title="Which team?">
+        <Step icon={Users} title="Which team?">
           <p>This machine is on more than one team. The chat shows one at a time.</p>
           <div className="tc-step__choices">
             {status.teams.map((t) => (
@@ -140,7 +157,7 @@ export function Setup({ model, status, recovery }: { model: ChatModel; status: S
       )
     case 'new_person':
       return (
-        <Step title={`Welcome, ${status.me?.display_name ?? status.team?.name ?? ''}`}>
+        <Step icon={MessagesSquare} title={`Welcome, ${status.me?.display_name ?? status.team?.name ?? ''}`}>
           <p>
             You are joining {team}. Channels are open to the team; direct messages and private channels are encrypted on
             your machines, so only the people in them can read them.
@@ -165,7 +182,7 @@ export function Setup({ model, status, recovery }: { model: ChatModel; status: S
       return <NewMachine model={model} status={status} />
     case 'refused':
       return (
-        <Step title="This machine was turned away">
+        <Step icon={ShieldOff} title="This machine was turned away">
           <p>
             On another machine of <strong>@{status.me?.name ?? status.team?.name}</strong> somebody pressed “Not mine”.
             This one cannot open that person's chat, nor start over in their name.
@@ -182,7 +199,7 @@ export function Setup({ model, status, recovery }: { model: ChatModel; status: S
       )
     case 'removed':
       return (
-        <Step title="This machine was removed from your chat">
+        <Step icon={Laptop} title="This machine was removed from your chat">
           <p>
             One of your other machines, or an admin, signed it out, and what it had kept was deleted. If that was a
             mistake, it can ask to come in again.
@@ -208,7 +225,7 @@ export function Setup({ model, status, recovery }: { model: ChatModel; status: S
       )
     case 'started_over':
       return (
-        <Step title="You started over on another machine">
+        <Step icon={Laptop} title="You started over on another machine">
           <p>
             The chat was set up again under your name, with new keys. If that was you, this machine can join it. If it
             was not, tell your team's admin now: somebody else may be using your name.
@@ -227,7 +244,7 @@ export function Setup({ model, status, recovery }: { model: ChatModel; status: S
       return <Blocked model={model} status={status} />
     default:
       return (
-        <Step title={status.stage === 'connecting' ? `Connecting to ${team}…` : 'Opening the chat…'}>
+        <Step icon={MessagesSquare} title={status.stage === 'connecting' ? `Connecting to ${team}…` : 'Opening the chat…'}>
           <Skeleton className="tc-step__skeleton" />
           {status.error ? <p>{status.error.message}</p> : null}
         </Step>
@@ -293,7 +310,7 @@ function InviteForm({ hint, model }: { hint: string; model: ChatModel }) {
 
 function Join({ model }: { model: ChatModel }) {
   return (
-    <Step title="Join your team's chat">
+    <Step icon={MessagesSquare} title="Join your team's chat">
       <p>Channels, direct messages and files, only for your team, on a server that is yours.</p>
       <InviteForm
         hint="Whoever set the team up, or an admin, makes one for you. Paste the whole line you got."
@@ -314,7 +331,7 @@ function NewMachine({ model, status }: { model: ChatModel; status: Status }) {
   const { busy, run, problem } = useRun()
   if (way === 'code') {
     return (
-      <Step title="Use your recovery code">
+      <Step icon={KeyRound} title="Use your recovery code">
         <form
           className="tc-form"
           onSubmit={(e) => {
@@ -353,7 +370,7 @@ function NewMachine({ model, status }: { model: ChatModel; status: Status }) {
   }
   if (way === 'over') {
     return (
-      <Step title="Start over without your private messages">
+      <Step icon={RotateCcw} title="Start over without your private messages">
         <p>
           Without another machine or the code, nobody can open your old private messages, on any machine. Starting over
           gives you new keys: you keep your name, the channels and what was said in open ones. Your team is told that
@@ -386,7 +403,7 @@ function NewMachine({ model, status }: { model: ChatModel; status: Status }) {
     )
   }
   return (
-    <Step title="Let this machine in">
+    <Step icon={Laptop} title="Let this machine in">
       <p>You already use the chat on another machine. For your private messages to open here, too:</p>
       <ol className="tc-step__list">
         <li>Open Team chat on that machine. It says that “{status.machine}” asks to come in.</li>
@@ -428,7 +445,7 @@ function Blocked({ model, status }: { model: ChatModel; status: Status }) {
   if (error?.code === 'NO_TEAM_HERE') return <Host model={model} />
   if (error?.code === 'HOST_IS_OFF') {
     return (
-      <Step title="The team's chat lives on this machine">
+      <Step icon={ServerIcon} title="The team's chat lives on this machine">
         <p>
           People join from their own machines, with an invite you make here. Nobody chats from this one, and it cannot
           read private messages.
@@ -442,7 +459,7 @@ function Blocked({ model, status }: { model: ChatModel; status: Status }) {
   }
   if (error?.code === 'NOT_A_MEMBER') {
     return (
-      <Step title="You are not on this team any more">
+      <Step icon={Users} title="You are not on this team any more">
         <p>
           Somebody removed you, or this machine, from it. If that was a mistake, ask an admin for a new invite under the
           same name: your channels, messages and keys are still here.
@@ -471,8 +488,12 @@ function Blocked({ model, status }: { model: ChatModel; status: Status }) {
     VAULT_BROKEN: 'Your keys cannot be read',
   }
   return (
-    <Step title={headline[error?.code ?? ''] ?? 'The chat cannot be opened'}>
-      <StatusPanel headline={error?.message ?? 'Something is missing.'} variant="warn" />
+    <Step icon={CircleAlert} title={headline[error?.code ?? ''] ?? 'The chat cannot be opened'}>
+      <StatusPanel
+        headline={error?.message ?? 'Something is missing.'}
+        icon={<TriangleAlert size={16} />}
+        variant="warn"
+      />
       <p className="tc-panel__faint">It is tried again every few seconds.</p>
       <div className="tc-panel__actions">
         <Button disabled={busy !== null} onClick={() => void run('again', model.refresh)} size="sm" variant="secondary">
@@ -490,7 +511,7 @@ function Host({ model }: { model: ChatModel }) {
   const [url, setUrl] = useState('')
   const { busy, run, problem } = useRun()
   return (
-    <Step title="Set up your team here">
+    <Step icon={ServerIcon} title="Set up your team here">
       <p>
         The team's chat is going to live on this machine. Two things first; then you invite people, yourself included.
       </p>
