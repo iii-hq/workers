@@ -46,6 +46,7 @@ pub mod events;
 pub mod functions;
 pub mod manifest;
 pub mod memory;
+pub mod names;
 pub mod observed;
 pub mod pagination;
 pub mod reading;
