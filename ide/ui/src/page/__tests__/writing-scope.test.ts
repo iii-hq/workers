@@ -1,6 +1,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import { describe, expect, it, vi } from 'vitest'
-import { inMainCheckout, projectAt, repositoryOf, writingScope } from '../writing-scope'
+import { inMainCheckout, projectAt, writingScope } from '../writing-scope'
 
 // The real one is supplied by the Console import map, not Node.
 vi.mock('@iii-dev/console-ui/format', () => ({
@@ -23,30 +23,6 @@ describe('the project of a folder', () => {
   })
 })
 
-describe('the repository of a remote', () => {
-  it('is its owner and name, without the rest of the address', () => {
-    for (const address of [
-      'https://github.com/ada/app.git',
-      'https://github.com/ada/app/',
-      'https://ada:made-up-password@github.com/ada/app.git',
-      'ssh://git@github.com:22/ada/app.git',
-      'git@github.com:ada/app.git',
-      'work:ada/app',
-    ]) {
-      expect(repositoryOf(address), address).toBe('ada/app')
-    }
-    expect(repositoryOf('git@gitlab.com:group/team/app.git')).toBe('group/team/app')
-  })
-
-  it('is nothing for a folder or an address it cannot read', () => {
-    for (const address of ['', '/srv/git/ada/app.git', '../ada/app', 'file:///srv/ada/app', 'C:\\ada\\app', 'C:/ada/app']) {
-      expect(repositoryOf(address), address).toBeNull()
-    }
-    expect(repositoryOf('https://github.com/ada/app?token=made-up')).toBeNull()
-    expect(repositoryOf('https://github.com/app')).toBeNull()
-  })
-})
-
 describe('the main checkout of a worktree', () => {
   it('keeps the folder inside it', () => {
     const worktree = '/trees/fix\n/code/app/.git/worktrees/fix\n'
@@ -62,7 +38,6 @@ describe('the main checkout of a worktree', () => {
 })
 
 const PATHS = '/trees/fix\n/code/app/.git/worktrees/fix\n'
-const REMOTE = 'git@github.com:ada/app.git\n'
 const missing = Object.assign(new Error('Function not found'), { code: 'function_not_found' })
 const failed = Object.assign(new Error('the engine is restarting'), { code: 'timeout' })
 
@@ -72,16 +47,21 @@ type Git = { exit_code: number | null; stdout?: string; timed_out?: boolean }
 function engine({
   projects = { version: 2, projects: PROJECTS } as unknown,
   paths = { exit_code: 0, stdout: PATHS } as Git | Error,
-  remote = { exit_code: 0, stdout: REMOTE } as Git | Error,
+  repository = 'ada/app' as string | null | Error,
 }) {
   const ran: string[] = []
-  const call = async (id: string, payload: { args?: string[] }) => {
+  const call = async (id: string, payload: { args?: string[]; path?: string }) => {
+    if (id === 'shell::scm::repository') {
+      expect(payload).toEqual({ path: expect.stringMatching(/^\//) })
+      if (repository instanceof Error) throw repository
+      return { repository }
+    }
     const [flag, command] = payload.args ?? []
     if (id === 'shell::exec') {
       expect(flag).toBe('--no-optional-locks')
       ran.push(command)
     }
-    const answer = id === 'harness::projects::list' ? projects : command === 'rev-parse' ? paths : remote
+    const answer = id === 'harness::projects::list' ? projects : paths
     if (answer instanceof Error) throw answer
     return answer
   }
@@ -99,20 +79,20 @@ describe('the scope of a text', () => {
     const own = { version: 2, projects: [...PROJECTS, { id: 'prj_fix', folders: ['/trees/fix'] }] }
     const { host, ran } = engine({ projects: own })
     expect(await writingScope(host, '/trees/fix')).toEqual(['project:prj_fix', 'repo:ada/app'])
-    expect(ran).toEqual(['config'])
+    expect(ran).toEqual([])
   })
 
   it('leaves out what is not there: a harness, projects, a remote', async () => {
     expect(await scope({ projects: missing })).toEqual(['repo:ada/app'])
     expect(await scope({ projects: { projects: [{ path: '/code' }] } }, '/code')).toEqual(['repo:ada/app'])
-    expect(await scope({ remote: { exit_code: 1, stdout: '' } })).toEqual(['project:prj_app'])
-    expect(await scope({ projects: missing, remote: { exit_code: 0, stdout: '/srv/app.git\n' } })).toEqual([])
+    expect(await scope({ repository: null })).toEqual(['project:prj_app'])
+    expect(await scope({ projects: missing, repository: null })).toEqual([])
   })
 
   it('fails with the reason when something that may be there cannot be read', async () => {
     await expect(scope({ projects: failed })).rejects.toThrow(/project can't be read.*the engine is restarting/)
     await expect(scope({ paths: { exit_code: 128 } })).rejects.toThrow(/project can't be read.*git ended with 128/)
-    await expect(scope({ remote: failed })).rejects.toThrow(/repository can't be read.*the engine is restarting/)
-    await expect(scope({ remote: { exit_code: null, timed_out: true } })).rejects.toThrow(/repository.*took too long/)
+    await expect(scope({ repository: failed })).rejects.toThrow(/repository can't be read.*the engine is restarting/)
+    await expect(scope({ paths: { exit_code: null, timed_out: true } })).rejects.toThrow(/project.*took too long/)
   })
 })
