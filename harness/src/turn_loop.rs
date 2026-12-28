@@ -1441,6 +1441,14 @@ async fn generate_step(
         let hook_appended = !new_notices.is_empty();
         let mut gen_messages = assembled.messages.clone();
         gen_messages.extend(new_notices.iter().map(|(_, m)| m.clone()));
+        if crate::refused_pictures::leave_out_of_request(
+            &record.refused_pictures,
+            &mut gen_messages,
+        ) {
+            // The slots name messages by what they were.
+            source_hints.slots.clear();
+            source_hints.complete = false;
+        }
 
         // Post-assembly invariant guard: providers reject a context where an
         // assistant function_call has no function_result, or a function_result
@@ -2359,7 +2367,9 @@ async fn finish_step(
             pictures = refused_pictures.len(),
             "the provider refused a picture; retrying without it"
         );
-        record.refused_pictures.add(refused_pictures);
+        record
+            .refused_pictures
+            .add(refused_pictures, outcome.message.usage.is_some());
         return Box::pin(advance(deps, &mut record)).await;
     }
     // A provider that will not take the native JSON schema (Anthropic refuses
@@ -2484,11 +2494,14 @@ async fn finish_step(
     }
 
     // Only now is it known that the pictures were what the provider refused.
+    // One that can't be written stays owed to the turn's next reply. After the
+    // last one the next turn is refused once more, and tells it then: failing
+    // the step would ask the model for the reply again.
     if !record.refused_pictures.is_empty()
         && Box::pin(session.append_custom(
             &record.session_id,
             "notice",
-            crate::refused_pictures::notice(&record),
+            crate::refused_pictures::notice(&record, &outcome.message.provider),
             &ids::pictures_left_out_entry_id(&record.turn_id, payload.step),
             Some(&origin(&record.turn_id)),
         ))

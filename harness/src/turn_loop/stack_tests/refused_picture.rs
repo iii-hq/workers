@@ -114,6 +114,8 @@ async fn a_refused_picture_is_left_out_and_the_chat_goes_on() {
         .map(|(_, data)| data["custom"]["data"].clone())
         .expect("a notice");
     assert_eq!(notice["tone"], "warn", "{notice}");
+    // Who answered, also when the turn named no provider.
+    assert_eq!(notice["provider"], "fake", "{notice}");
 
     // Later turns start without it on that model. Another model gets it, and
     // so does this one when it is sent again.

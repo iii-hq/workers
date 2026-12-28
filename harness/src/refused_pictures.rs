@@ -6,7 +6,9 @@
 //!
 //! 1. The pictures the provider has not taken before (those after the last
 //!    reply) are left out and the step is asked again, uncounted. When there
-//!    are none, every picture in the request is. At most [`RETRIES`] times.
+//!    are none, or that was refused too, every picture in the request is. At
+//!    most [`RETRIES`] times, and as often again once the provider refused the
+//!    turn's JSON schema, which it does at most once.
 //! 2. Once a reply comes, a `notice` ([`LEFT_OUT`]) tells the person and keeps
 //!    the pictures' digests, so later requests to that model go without them.
 //!    Another model gets them: it may well read them. So does this one when
@@ -50,6 +52,10 @@ pub struct RefusedPictures {
     /// How often the step was asked again.
     #[serde(default)]
     pub retries: u32,
+    /// A refused request came with its usage, so the daily ledger has counted
+    /// the turn's start ([`crate::usage_daily::record_generation`]).
+    #[serde(default)]
+    pub counted: bool,
 }
 
 impl RefusedPictures {
@@ -57,9 +63,10 @@ impl RefusedPictures {
         self.pictures.is_empty()
     }
 
-    pub fn add(&mut self, pictures: Vec<String>) {
+    pub fn add(&mut self, pictures: Vec<String>, counted: bool) {
         self.pictures.extend(pictures);
         self.retries += 1;
+        self.counted |= counted;
     }
 }
 
@@ -82,7 +89,7 @@ pub fn refused(outcome: &ChatOutcome, sent: &[Value], known: &RefusedPictures) -
         })
         .map_or(0, |at| at + 1);
     let new = digests(&sent[answered..], &known.pictures);
-    if new.is_empty() {
+    if new.is_empty() || known.retries > 0 {
         digests(&sent, &known.pictures)
     } else {
         new
@@ -118,7 +125,12 @@ pub fn leave_out(
             custom.custom_type == "notice"
                 && custom.data["reason"] == LEFT_OUT
                 && custom.data["model"] == record.options.model.as_str()
-                && custom.data["provider"].as_str() == record.options.provider.as_deref()
+                // A turn that names no provider gets the model's own.
+                && record
+                    .options
+                    .provider
+                    .as_deref()
+                    .is_none_or(|provider| custom.data["provider"] == provider)
         })
         .map(|(at, custom)| {
             let pictures = custom.data["pictures"].as_array().into_iter().flatten();
@@ -145,6 +157,33 @@ pub fn leave_out(
     }
 }
 
+/// Put [`MARKER`] in the place of every `known` picture in `messages`, a
+/// request's: a hook adds its messages after [`leave_out`]. Whether there was
+/// one.
+pub fn leave_out_of_request(known: &RefusedPictures, messages: &mut [Value]) -> bool {
+    fn mark(content: &mut Value, refused: &[String]) -> bool {
+        let mut marked = false;
+        for block in content.as_array_mut().into_iter().flatten() {
+            let text = |key: &str| block[key].as_str().unwrap_or_default();
+            if block["type"] == "image" && refused.contains(&digest(text("mime"), text("data"))) {
+                *block = json!({ "type": "text", "text": MARKER });
+                marked = true;
+            } else if block["type"] == "function_result" {
+                marked |= mark(&mut block["content"], refused);
+            }
+        }
+        marked
+    }
+    if known.is_empty() {
+        return false;
+    }
+    let mut marked = false;
+    for message in messages {
+        marked |= mark(&mut message["content"], &known.pictures);
+    }
+    marked
+}
+
 fn mark(blocks: &mut [ContentBlock], refused: &dyn Fn(&str) -> bool) {
     for block in blocks {
         match block {
@@ -158,12 +197,11 @@ fn mark(blocks: &mut [ContentBlock], refused: &dyn Fn(&str) -> bool) {
 }
 
 /// The notice that says what was left out and keeps it for later turns.
-pub fn notice(record: &TurnRecord) -> Value {
-    let who = record
-        .options
-        .provider
-        .as_deref()
-        .unwrap_or("the model's provider");
+/// `answered` is the provider the reply came from.
+pub fn notice(record: &TurnRecord, answered: &str) -> Value {
+    let named = Some(answered).filter(|provider| !provider.is_empty());
+    let provider = record.options.provider.as_deref().or(named);
+    let who = provider.unwrap_or("the model's provider");
     let message = match record.refused_pictures.pictures.len() {
         1 => format!("One picture was left out: {who} could not read it. The rest was sent."),
         many => {
@@ -175,7 +213,7 @@ pub fn notice(record: &TurnRecord) -> Value {
         "message": message,
         "tone": "warn",
         "model": record.options.model,
-        "provider": record.options.provider,
+        "provider": provider,
         "pictures": record.refused_pictures.pictures,
     })
 }
@@ -306,6 +344,30 @@ mod tests {
         assert!(refused(&outcome("Could not process image"), &sent[2..]).is_empty());
     }
 
+    /// A hook adds the same picture to the request that goes out again.
+    #[test]
+    fn a_request_loses_the_pictures_it_was_refused_over() {
+        let nested = json!([{ "type": "function_result", "content": [picture("bad")] }]);
+        let mut sent = [
+            user(json!("words")),
+            user(json!([picture("bad"), picture("good")])),
+            user(nested),
+        ];
+        let before = sent.clone();
+        let mut known = RefusedPictures::default();
+        assert!(!leave_out_of_request(&known, &mut sent));
+        assert_eq!(sent, before);
+        known.add(vec![digest("image/png", "bad")], true);
+        assert!(leave_out_of_request(&known, &mut sent));
+        let marker = json!({ "type": "text", "text": MARKER });
+        assert_eq!(sent[0], before[0]);
+        assert_eq!(sent[1]["content"], json!([marker, picture("good")]));
+        assert_eq!(sent[2]["content"][0]["content"], json!([marker]));
+        assert!(!leave_out_of_request(&known, &mut sent));
+        known.add(Vec::new(), false);
+        assert!(known.counted, "one counted attempt is enough");
+    }
+
     /// A hook that adds a picture to every request does not loop the step.
     #[test]
     fn a_step_is_asked_again_at_most_twice() {
@@ -315,14 +377,26 @@ mod tests {
             let sent = [user(json!([picture(&format!("shot {try_}"))]))];
             let pictures = super::refused(&outcome, &sent, &known);
             assert_eq!(!pictures.is_empty(), asked_again, "try {try_}");
-            known.add(pictures);
+            known.add(pictures, false);
         }
 
         let sent = [user(json!([picture("one")]))];
         let known = RefusedPictures {
             pictures: refused(&outcome, &sent),
             retries: 1,
+            counted: false,
         };
         assert!(super::refused(&outcome, &sent, &known).is_empty());
+
+        // The second time none stays, also when a new one came in between.
+        let sent = [
+            user(json!([picture("old")])),
+            reply("I see it.", "end"),
+            user(json!([picture("one"), picture("queued")])),
+        ];
+        assert_eq!(
+            super::refused(&outcome, &sent, &known),
+            [digest("image/png", "old"), digest("image/png", "queued")]
+        );
     }
 }
