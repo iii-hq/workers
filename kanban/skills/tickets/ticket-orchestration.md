@@ -47,7 +47,8 @@ work together. Prevent it structurally:
 
 - **Contract first.** Exactly one ticket owns each new function id's *schema* — the id, the
   request fields, the response fields — and it must be `done` before the ticket that calls it
-  starts. Give the consumer ticket `Depends on: <key>` and do not dispatch it early.
+  starts. Give the consumer ticket `after: ["<key>"]`, so the board shows what it waits for, and do
+  not dispatch it early: `after` only informs, and the board holds nothing back for you.
 - **One owner per ticket.** A ticket with two assignees has no owner. Work needing both is
   two tickets.
 - **Split by outcome.** Each ticket must be verifiable alone, by someone who did not write it.
@@ -66,6 +67,7 @@ dispatch: create each agent's ticket with `parent` set to the feature's key.
 kanban::ticket::create {
   "title": "Backend: register game::play",
   "description": "<the template below>",
+  "criteria": ["game::play refuses a move out of turn. Verify: iii call game::play row=0 col=0, twice"],
   "parent": "KAN-20",
   "actor": "tech-lead"
 }
@@ -78,6 +80,11 @@ kanban::ticket::create {
   feature belongs to a project or release, pass `project` / `release` (id or name) on each
   child. You may set them; creating, shipping or converting projects and releases is a human's
   action in the console.
+- **Milestones are yours to plan with the Product Manager.** When the feature is a step of a
+  project, find it with `kanban::milestone::list { "project" }`, or create it with
+  `kanban::milestone::create { "project", "name", "target_at" }`, and pass `milestones` on every
+  child, or `add_subtasks: true` with `add_milestones` on the parent's update. The due date is the
+  user's to give. No agent completes, reopens or deletes one: say it is `ready`.
 - **Children do not move the parent.** `kanban::ticket::get` on the parent returns `children`
   and `progress: { done, total }` over its live children, and `done` counts only the
   `done_status` column — a child in `in_review` is not done. You move the parent yourself, after
@@ -94,19 +101,18 @@ Put this in every ticket you create — it is the child's contract as much as yo
 ```
 Deliverable: <the one thing this ticket produces>
 Owner: <profile id>
-Depends on: <ticket key + the function ids that must already resolve>
-Acceptance:
-1. <observable statement>
-   Verify: <a command, a url, or a screen — something a stranger can run>
-2. ...
+Needs: <the function ids that must already resolve>
 Out of scope: <what a reader would reasonably assume is included and is not>
 ```
 
-A criterion with no `Verify:` line is not a criterion, it is a wish — and it comes back to
+What done means goes in the ticket's `criteria`, one line each: `<observable statement>. Verify:
+<a command, a url, or a screen: something a stranger can run>`. The child marks each one met with
+its proof, and you read them one by one at the gate. A criterion with no `Verify:` is not a criterion, it is a wish — and it comes back to
 you as a caveat you cannot adjudicate.
 
-`kanban::ticket::create` takes `title` plus any of `description`, `assignee`, `priority`,
-`labels`, `status`, `parent`, `project`, `release`, and `actor`. Create into the *default*
+`kanban::ticket::create` takes `title` plus any of `description`, `criteria`, `assignee`,
+`priority`, `labels`, `status`, `due_at`, `parent`, `project`, `release`, `milestones`,
+`after` (the keys of the tickets it comes after), and `actor`. Create into the *default*
 column and let the child move itself, so its claim is visible on the activity timeline.
 
 ## Dispatch
@@ -118,12 +124,16 @@ harness::spawn {
   "agent": "backend-engineer",
   "session_id": "kan8-backend",
   "display": { "name": "Backend · KAN-8", "icon": "terminal", "color": "blue" },
-  "options": { "functions": { "allow": ["kanban::ticket::get", "kanban::ticket::update", "kanban::ticket::move", "kanban::comment::create", "kanban::comment::list", "kanban::config::info", "harness::observe", "harness::observers::list", "harness::unobserve", "coder::read-file", "coder::create-file", "coder::update-file", "coder::search", "coder::tree", "shell::exec"] } },
-  "task": "You own ticket KAN-8 on the kanban board; work it with the ticket-worker skill. Read it with kanban::ticket::get { \"id\": \"KAN-8\" }, then claim it: kanban::ticket::update { \"id\": \"KAN-8\", \"assignee\": \"backend-engineer\", \"status\": \"in_progress\", \"actor\": \"backend-engineer\" }. Before you report, create the pair of observers the skill describes: harness::observe on kanban::on-comment with args { \"ticket_id\": \"KAN-8\", \"exclude_author\": \"backend-engineer\", \"ticket\": \"summary\" }, plus the kanban::on-change done-watch labelled KAN-8-teardown — and dispose of every KAN-8-* observer when the ticket reaches done. Do the work in <path>. The function ids to register are ... When finished, report with kanban::comment::create { \"ticket_id\": \"KAN-8\", \"author\": \"backend-engineer\", \"body\": \"<exactly what you ran and what it returned>\" } and then kanban::ticket::move { \"id\": \"KAN-8\", \"status\": \"in_review\", \"actor\": \"backend-engineer\" }. Do not delete the ticket."
+  "options": { "functions": { "allow": ["kanban::ticket::get", "kanban::ticket::update", "kanban::ticket::move", "kanban::ticket::plan", "kanban::ticket::criterion", "kanban::comment::create", "kanban::comment::list", "kanban::config::info", "harness::observe", "harness::observers::list", "harness::unobserve", "coder::read-file", "coder::create-file", "coder::update-file", "coder::search", "coder::tree", "shell::exec"] } },
+  "task": "You own ticket KAN-8 on the kanban board; work it with the ticket-worker skill. Read it with kanban::ticket::get { \"id\": \"KAN-8\" }, then claim it: kanban::ticket::update { \"id\": \"KAN-8\", \"assignee\": \"backend-engineer\", \"status\": \"in_progress\", \"actor\": \"backend-engineer\" }. Before you report, create the pair of observers the skill describes: harness::observe on kanban::on-comment with args { \"ticket_id\": \"KAN-8\", \"exclude_author\": \"backend-engineer\", \"ticket\": \"summary\" }, plus the kanban::on-change done-watch labelled KAN-8-teardown — and dispose of every KAN-8-* observer when the ticket reaches done. Do the work in <path>. The function ids to register are ... Before you start, write your steps with kanban::ticket::plan and keep its doing true while you work; mark each criterion with kanban::ticket::criterion and its proof when you have seen it hold. When finished, report with kanban::comment::create { \"ticket_id\": \"KAN-8\", \"author\": \"backend-engineer\", \"body\": \"<exactly what you ran and what it returned>\" } and then kanban::ticket::move { \"id\": \"KAN-8\", \"status\": \"in_review\", \"actor\": \"backend-engineer\" }. Do not delete the ticket."
 }
 ```
 
 - `agent` is a profile id from `directory::agents::list`, never a display name.
+- A child that runs in another harness (Claude Code, Codex) calls with `iii call`, which says
+  nothing of its conversation. Tell it in the task to pass `session_id` on every `kanban::` write:
+  what `printenv III_SESSION_ID` prints in its shell, written out. Without it the board shows
+  nobody at work on the ticket.
 - One fresh `session_id` per ticket: the console tree stays legible, and the child cannot
   inherit another ticket's context.
 - The task names the ticket key, the exact claim/report/hand-off calls, the observe-the-pair duty,
@@ -135,7 +145,7 @@ harness::spawn {
 - **Preloading is not permission.** `options.functions` is the fail-closed dispatch policy,
   intersected with your own and never escalating; absent, every call is denied. Pass
   `options.functions.allow` with the ids the child needs, spelled out one per entry — no
-  wildcard: the six `kanban::` calls above, `harness::observe`, `harness::observers::list`,
+  wildcard: the eight `kanban::` calls above, `harness::observe`, `harness::observers::list`,
   `harness::unobserve`, and its own toolchain — or it answers "I cannot call any function."
   `harness::observe` is the entry you must never drop: without it the child cannot create its
   `kanban::on-comment` observer, and every answer you post on the ticket reaches nobody.
@@ -247,6 +257,9 @@ That is the "all my children are done" signal for the sessions — not a guess, 
   dispatching the consumer, not when you wrote the plan.
 - **Two tickets editing one file.** Parallel children have no merge protocol here. If the split
   has both touching `package.json`, the route tree, or one shared module, it is one ticket.
+- **You ask a child how far it is.** You can't: read its ticket's `plan` instead (`doing`, and the
+  steps done), or `kanban::overview::get { "project" }`, whose `working` says who works on what. No
+  plan means the task did not ask for one, or the spawn's list lacks `kanban::ticket::plan`.
 - **You rewrote another profile's report.** Comment as yourself; never edit what a child
   claimed.
 - **A child spawned with a tiny `options.max_turns` strands mid-task** and reports nothing.
@@ -256,10 +269,10 @@ That is the "all my children are done" signal for the sessions — not a guess, 
 
 - [ ] The feature ticket is the parent: every dispatched ticket was created with `parent` set
       to it (and `project` / `release` set explicitly where the feature has them).
-- [ ] Every ticket names one owner, one deliverable, its dependency by key, and criteria with
-      literal `Verify:` targets.
+- [ ] Every ticket names one owner, one deliverable, its dependency by key, and has `criteria`
+      with literal `Verify:` targets.
 - [ ] The schema-owning ticket is `done` before any consumer ticket is dispatched.
-- [ ] Each child's task names the ticket key, the claim/report/hand-off calls, the observe-the-pair
+- [ ] Each child's task names the ticket key, the claim/plan/report/hand-off calls, the observe-the-pair
       duty, and the stop condition — with no reference to anything only you can see.
 - [ ] The spawn carries `options.functions.allow` with the ids the child actually needs, named
       explicitly.
