@@ -170,3 +170,38 @@ test('an engine-side open or close reaches the console without waiting for the p
 
   expectPassingResult(await stack.finish())
 })
+
+test('a window on screen follows an engine-side open once the one used last is closed', async ({
+  page,
+  context,
+  stack,
+}) => {
+  const completed = stack.waitForTurnCompleted()
+  await stack.send()
+  expect(await completed).toMatchObject({ status: 'completed' })
+
+  await openSession(page, stack)
+  const other = await context.newPage()
+  await other.goto(stack.consoleUrl)
+  await expect(tabs(other)).toHaveCount(1)
+  await settle(other)
+  // The one used last: an open lands there and nowhere else.
+  await stack.invoke('ade::workspace::open', {
+    screen: 'ext:first',
+    placement: 'new-tab',
+  })
+  await expect(tabs(other)).toHaveCount(2)
+  await expect(tabs(page)).toHaveCount(1)
+
+  await other.close({ runBeforeUnload: true })
+  // Nobody clicks. It takes the closed one's place after three seconds.
+  await page.waitForTimeout(5_000)
+  await stack.invoke('ade::workspace::open', {
+    screen: 'ext:second',
+    placement: 'new-tab',
+  })
+  await expect(tabs(page)).toHaveCount(2)
+  await expect(tabs(page).nth(1)).toHaveAttribute('aria-selected', 'true')
+
+  expectPassingResult(await stack.finish())
+})
