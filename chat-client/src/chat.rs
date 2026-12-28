@@ -26,6 +26,8 @@ const WATCH_EVERY: Duration = Duration::from_millis(500);
 /// How often the server is asked what is new although it said nothing: an event can be lost.
 const SYNC_EVERY: Duration = Duration::from_secs(45);
 const RETRY_EVERY: Duration = Duration::from_secs(4);
+/// How long a connection that was cut may take to be back before anybody is told.
+const QUIET: Duration = Duration::from_secs(2);
 /// More new messages than this at once are read by the page, not sent to it.
 const MANY: usize = 60;
 /// What came later than this is old news and makes no notification.
@@ -427,18 +429,43 @@ impl Chat {
             }
         };
         let session = open.session;
-        let (link, welcome, events) = Link::open(&self.iii, &server).await?;
-        self.outside
-            .write()
-            .unwrap_or_else(|p| p.into_inner())
-            .max_file_bytes = welcome.max_file_bytes;
-        session.set_remote(Some(link.clone()));
-        let over = self
-            .stay(&server, &session, &link, &welcome.boot, events)
-            .await;
-        session.set_remote(None);
-        link.close().await;
-        over.map(|()| true)
+        let mut opened = Link::open(&self.iii, &server).await?;
+        loop {
+            let (link, welcome, events) = opened;
+            self.outside
+                .write()
+                .unwrap_or_else(|p| p.into_inner())
+                .max_file_bytes = welcome.max_file_bytes;
+            session.set_remote(Some(link.clone()));
+            let since = Instant::now();
+            let over = self
+                .stay(&server, &session, &link, &welcome.boot, events)
+                .await;
+            let cut = over.is_err() && !link.connected();
+            link.close().await;
+            // A proxy can end every session after an hour. The next one begins at once, and only one that does not is
+            // told; one that was cut right away waits, or this would dial without a pause.
+            if !cut || since.elapsed() < RETRY_EVERY {
+                session.set_remote(None);
+                return over.map(|()| true);
+            }
+            let next = Link::open(&self.iii, &server);
+            tokio::pin!(next);
+            let next = tokio::select! {
+                next = &mut next => next,
+                () = tokio::time::sleep(QUIET) => {
+                    session.set_remote(None);
+                    next.await
+                }
+            };
+            opened = match next {
+                Ok(next) => next,
+                Err(error) => {
+                    session.set_remote(None);
+                    return Err(error);
+                }
+            };
+        }
     }
 
     /// Follows the server until the connection is over, or another team was chosen.

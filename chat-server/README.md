@@ -53,6 +53,7 @@ of it, behind TLS, and give the others the proxy's address:
 ```yaml
 rbac:
   auth_function_id: identity::authenticate
+  session_max_age_ms: 3600000   # ask again who is there every hour
 ```
 
 A member's machine then reaches two functions of this worker,

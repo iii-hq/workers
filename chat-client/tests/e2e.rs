@@ -276,10 +276,15 @@ impl Machine {
 
     /// Clara's machine: the chat, and the proxy the others reach it through.
     async fn server(binaries: &Arc<Binaries>) -> Self {
+        Self::server_with(binaries, "").await
+    }
+
+    /// `rules` are more lines for the proxy's `rbac`.
+    async fn server_with(binaries: &Arc<Binaries>, rules: &str) -> Self {
         let mut machine = Self::boot(binaries, "clara").await;
         let port = free_port();
         let proxy = format!(
-            "host: 127.0.0.1\nport: {port}\nengine_url: {}\nrbac:\n  auth_function_id: identity::authenticate\n",
+            "host: 127.0.0.1\nport: {port}\nengine_url: {}\nrbac:\n  auth_function_id: identity::authenticate\n{rules}",
             machine.url
         );
         std::fs::write(machine.home.join("proxy.yaml"), proxy).unwrap();
@@ -628,4 +633,47 @@ async fn who_works_at_the_server_chats_from_it_once_that_is_turned_on() {
     clara
         .sees("@bia", &["Só para você", "Recebi", "Voltou?"])
         .await;
+}
+
+/// The proxy is told to end every session after a while, so that it asks again who is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_the_proxy_ends_begins_again_and_nobody_is_told() {
+    let Some(binaries) = binaries() else {
+        return;
+    };
+    let (mut server, ana, bia) = tokio::join!(
+        Machine::server_with(&binaries, "  session_max_age_ms: 6000\n"),
+        Machine::person(&binaries, "ana-laptop"),
+        Machine::person(&binaries, "bia-laptop"),
+    );
+    for (person, name) in [(&ana, "ana"), (&bia, "bia")] {
+        person.join(&server, name).await;
+        person.stage("new_person").await;
+        person.get("chat-client::setup::create", json!({})).await;
+        person.stage("ready").await;
+    }
+    ana.heard.lock().unwrap().clear();
+
+    let mut said = Vec::new();
+    for round in 1..=3 {
+        until("the proxy ended their sessions", async || {
+            let log = std::fs::read_to_string(server.home.join("proxy.log")).unwrap();
+            log.matches("reached rbac.session_max_age_ms").count() >= round * 2
+        })
+        .await;
+        said.push(format!("Volta {round}"));
+        ana.say("#general", &said[round - 1]).await;
+        let said: Vec<_> = said.iter().map(String::as_str).collect();
+        bia.sees("#general", &said).await;
+    }
+    let told = || {
+        let heard = ana.heard.lock().unwrap();
+        let away = |e: &&Value| e["type"] == "status" && e["status"]["online"] == false;
+        heard.iter().find(away).cloned()
+    };
+    assert_eq!(told(), None);
+
+    // A server that is away is another matter.
+    server.others.pop().expect("the proxy came last");
+    until("Ana is told", async || told().is_some()).await;
 }
