@@ -30,6 +30,10 @@ export interface ProjectClone {
   heard_at: number
   started_at: number
   failure?: { reason: string; message: string }
+  /** The worker whose account it is cloned with: `github`. */
+  account?: string
+  /** The number the repository has there: another one isn't cloned instead. */
+  repository_id?: number
 }
 
 export interface ProjectRepository {
@@ -81,6 +85,8 @@ export function parseProjectClone(raw: unknown): ProjectClone | undefined {
           message: text(failure.message) ?? '',
         }
       : undefined,
+    account: text(record(wire.account)?.worker),
+    repository_id: number(record(wire.account)?.repository_id),
   }
 }
 

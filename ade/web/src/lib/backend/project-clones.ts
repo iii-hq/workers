@@ -5,6 +5,7 @@
  */
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
+import { retryAccountClone, startAccountClone } from './account-clones'
 import { type ChatProject, parseProject, parseProjectError } from './projects'
 
 export const PROJECTS_CLONE_FUNCTION_ID = 'harness::projects::clone'
@@ -61,9 +62,40 @@ export async function stopProjectClone(id: string): Promise<ChatProject> {
   return projectIn(await client.call(PROJECTS_STOP_CLONE_FUNCTION_ID, { id }))
 }
 
-export async function retryProjectClone(id: string): Promise<ChatProject> {
+export async function retryProjectClone(
+  project: ChatProject,
+): Promise<ChatProject> {
+  const old = project.clone
+  // Only this page can use the account again, not the harness for it.
+  if (old?.account) {
+    const clone = await retryAccountClone(old.id)
+    if (clone !== null) return clone ? { ...project, clone } : project
+  }
   const client = await getIiiClient()
-  return projectIn(await client.call(PROJECTS_RETRY_CLONE_FUNCTION_ID, { id }))
+  const again = async (clone_id?: string) =>
+    projectIn(
+      await client.call(PROJECTS_RETRY_CLONE_FUNCTION_ID, {
+        id: project.id,
+        ...(clone_id && { clone_id }),
+      }),
+    )
+  try {
+    return await again()
+  } catch (error) {
+    if (!old?.account || parseProjectError(error)?.code !== 'account_needed')
+      throw error
+  }
+  // The `ide` worker has lost it: the project waits for a new one.
+  return again(
+    await startAccountClone({
+      account: old.account,
+      url: old.url,
+      path: old.path,
+      // The same for the same loss, should an answer get lost as well.
+      key: `${project.id}:${old.id}`,
+      ...(old.repository_id && { repository_id: old.repository_id }),
+    }),
+  )
 }
 
 /** The harness's sentence; it is written for the person. */
@@ -92,11 +124,14 @@ export function attemptKey(request: object): string {
  * answer (`ide_unavailable`, no code at all) it isn't, and keeps its key.
  */
 export function settleAttempt(request: object, error?: unknown): void {
-  if (error !== undefined) {
-    const code = parseProjectError(error)?.code
-    if (!code || !REFUSALS.has(code)) return
-  }
+  if (error !== undefined && !isRefusal(error)) return
   attempts.delete(JSON.stringify(request))
+}
+
+/** The harness has said no, and there is no project. */
+export function isRefusal(error: unknown): boolean {
+  const code = parseProjectError(error)?.code
+  return code !== undefined && REFUSALS.has(code)
 }
 
 const REFUSALS: ReadonlySet<string> = new Set([

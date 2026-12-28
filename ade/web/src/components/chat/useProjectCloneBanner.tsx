@@ -112,7 +112,7 @@ export function useProjectCloneBanner(project: ChatProject | null): {
               variant="ghost"
               onClick={() =>
                 void runCloneAction('Failed to retry clone', () =>
-                  retryProjectClone(id),
+                  retryProjectClone(project),
                 )
               }
             >

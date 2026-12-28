@@ -12,6 +12,7 @@
  * | `cloneProjects` | `harness::projects::clone`    | "Git URL" and the services say the harness needs an update |
  * | `createNewProjects` | `harness::projects::create-new` | "New project" says the same             |
  * | `cloneRepositories` | `shell::repository::clone` | "Git URL" says the IDE worker needs an update |
+ * | `cloneWithAccount` | `shell::repository::clone-with-account` | GitHub clones with this computer's Git sign-in |
  * | `createRepositories` | `shell::repository::create` | "New project" says the same               |
  * | `repositorySources` | `<worker>::repo::view`   | GitHub and GitLab clone by address; no row for another service |
  * | `setDescription` | `harness::set-description`  | descriptions by hand; no agent switch         |
@@ -69,6 +70,8 @@ export interface ChatCapabilities {
   createNewProjects: boolean
   /** `shell::repository::clone`: an IDE worker that can do the harness's part of it. */
   cloneRepositories: boolean
+  /** `shell::repository::clone-with-account`: with a service's signed-in account. */
+  cloneWithAccount: boolean
   /** `shell::repository::create`: the same for a new project. */
   createRepositories: boolean
   setDescription: boolean
@@ -138,6 +141,7 @@ export const CAPABILITY_FUNCTIONS = {
   cloneProjects: 'harness::projects::clone',
   createNewProjects: 'harness::projects::create-new',
   cloneRepositories: 'shell::repository::clone',
+  cloneWithAccount: 'shell::repository::clone-with-account',
   createRepositories: 'shell::repository::create',
   setDescription: 'harness::set-description',
   contextItems: 'harness::context-items',
@@ -161,6 +165,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   cloneProjects: false,
   createNewProjects: false,
   cloneRepositories: false,
+  cloneWithAccount: false,
   createRepositories: false,
   setDescription: false,
   contextItems: false,
@@ -257,6 +262,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     cloneProjects: ids.has(CAPABILITY_FUNCTIONS.cloneProjects),
     createNewProjects: ids.has(CAPABILITY_FUNCTIONS.createNewProjects),
     cloneRepositories: ids.has(CAPABILITY_FUNCTIONS.cloneRepositories),
+    cloneWithAccount: ids.has(CAPABILITY_FUNCTIONS.cloneWithAccount),
     createRepositories: ids.has(CAPABILITY_FUNCTIONS.createRepositories),
     setDescription: ids.has(CAPABILITY_FUNCTIONS.setDescription),
     contextItems: ids.has(CAPABILITY_FUNCTIONS.contextItems),

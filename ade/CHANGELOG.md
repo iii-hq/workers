@@ -31,6 +31,11 @@
   projects. The other rows need newer workers: a new project `harness::projects::create-new` and
   the `ide` worker's `shell::repository::create`, cloning `harness::projects::clone` and the `ide`
   worker's `shell::repository::clone`.
+- **A repository on GitHub can be cloned with the account that is signed in in the `github` worker**,
+  also a private one. "Use your GitHub account" on the page where the folder is chosen is on until
+  somebody turns it off, and this browser remembers it. When the account can't be used, the page says
+  so before there is a project. Later fetches use this computer's Git sign-in. Needs an `ide` with
+  `shell::repository::clone-with-account`.
 - **"Add project" always shows every source.** GitHub and GitLab are listed without their worker
   too, and before anybody has signed in: `owner/name` (on GitLab also `group/subgroup/name`) is then
   cloned from github.com or gitlab.com with the computer's own Git sign-in. "Connect" opens the

@@ -1,8 +1,16 @@
 /** A project from a repository's address, asked for once and answered once. */
 import { applyProject, refreshChatProjects } from '@/hooks/use-chat-projects'
 import {
+  AccountCloneError,
+  accountIsLetIn,
+  missesParent,
+  startAccountClone,
+  takeBackClone,
+} from '@/lib/backend/account-clones'
+import {
   attemptKey,
   cloneProject,
+  isRefusal,
   projectErrorMessage,
   settleAttempt,
 } from '@/lib/backend/project-clones'
@@ -16,6 +24,8 @@ export interface CloneAttempt {
   readonly path: string
   readonly older_files_later?: true
   readonly second_copy?: true
+  /** The worker whose signed-in account is used; else git's own sign-in. */
+  readonly account?: string
 }
 
 export type CloneOutcome =
@@ -32,21 +42,49 @@ export type CloneOutcome =
       readonly projectId: string | undefined
       readonly message: string
     }
-  | { readonly kind: 'refused'; readonly message: string }
+  | {
+      readonly kind: 'refused'
+      readonly message: string
+      /** The account can't be used at all, whatever the repository. */
+      readonly noAccount?: boolean
+    }
 
 /**
  * The folders above the clone's are made only when the harness has nothing
  * against the address and misses them: a refused one leaves nothing behind.
  */
 async function cloneIntoFolder(attempt: CloneAttempt): Promise<ChatProject> {
-  const request = { ...attempt, key: attemptKey(attempt) }
+  const { account, ...rest } = attempt
+  const request = { ...rest, key: attemptKey(attempt) }
+  const start = () =>
+    account ? cloneWithAccount(account, request) : cloneProject(request)
+  try {
+    return await start()
+  } catch (error) {
+    const parent = getBrowseParentPath(attempt.path)
+    if (!missesParent(error) || !parent) throw error
+    await readyFolder(normalizeProjectPathForDispatch(parent))
+    return await start()
+  }
+}
+
+/**
+ * The clone first, then the project for it: the harness finds the clone by its
+ * key. One it wants no project for ends again. Without a clear answer it goes
+ * on, as the same key finds it the next time.
+ */
+async function cloneWithAccount(
+  account: string,
+  request: Parameters<typeof cloneProject>[0],
+): Promise<ChatProject> {
+  const { url, path, key } = request
+  const id = await startAccountClone({ account, url, path, key })
+  await accountIsLetIn(id)
   try {
     return await cloneProject(request)
   } catch (error) {
-    const parent = getBrowseParentPath(attempt.path)
-    if (parseProjectError(error)?.ide_code !== 'S211' || !parent) throw error
-    await readyFolder(normalizeProjectPathForDispatch(parent))
-    return await cloneProject(request)
+    if (isRefusal(error)) await takeBackClone(id)
+    throw error
   }
 }
 
@@ -62,6 +100,14 @@ export async function startProjectClone(
     void refreshChatProjects()
     return { kind: 'cloning', project }
   } catch (error) {
+    if (error instanceof AccountCloneError) {
+      settleAttempt(attempt)
+      return {
+        kind: 'refused',
+        message: error.message,
+        noAccount: error.reason === 'login_refused',
+      }
+    }
     settleAttempt(attempt, error)
     const message = projectErrorMessage(error)
     const refused = parseProjectError(error)

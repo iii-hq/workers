@@ -85,8 +85,17 @@ export function AddProjectPage({
 
   /* ── what is submitted ── */
 
+  /** Nobody signed in to the service means no account to use. */
+  const account =
+    flow.cloneAccount && !lists[flow.cloneAccount]?.signIn
+      ? flow.cloneAccount
+      : null
   const cloneTo = (secondCopy: boolean) =>
-    flow.submitClone(folder.resolvedAddProjectPath, secondCopy)
+    flow.submitClone(
+      folder.resolvedAddProjectPath,
+      flow.withAccount ? account : null,
+      secondCopy,
+    )
   const submit = (): void => {
     if (step === 'new') void flow.submitNewProject()
     else if (isRepositoryStep) void flow.submitRepository(hosts, byAddress)
@@ -168,6 +177,13 @@ export function AddProjectPage({
       ...buildCloneGroups({
         existing: flow.existingRepository,
         projects: host.projects,
+        account: account
+          ? {
+              service: addProjectRemoteSourceLabel(account),
+              isUsed: flow.withAccount,
+              toggle: () => flow.chooseWithAccount(!flow.withAccount),
+            }
+          : null,
         olderFilesLater: flow.olderFilesLater,
         toggleOlderFilesLater: () => flow.setOlderFilesLater((later) => !later),
         openRepositoryProject: flow.openRepositoryProject,

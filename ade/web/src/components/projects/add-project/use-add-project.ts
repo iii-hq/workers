@@ -13,6 +13,11 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { stackedToast, toastManager } from '@/components/ui/Toast'
+import {
+  accountFits,
+  loadCloneWithAccount,
+  saveCloneWithAccount,
+} from '@/lib/backend/account-clones'
 import { projectErrorMessage } from '@/lib/backend/project-clones'
 import { tildePath } from '@/lib/backend/projects'
 import { type RepositoryInfo, viewRepository } from '@/lib/backend/repositories'
@@ -81,6 +86,21 @@ export function useAddProject(
   useEffect(() => pageShows(step, query), [step, query])
   useEffect(() => pageCloses, [])
   const [olderFilesLater, setOlderFilesLater] = useState(false)
+  const [withAccount, setWithAccount] = useState(loadCloneWithAccount)
+  const chooseWithAccount = (yes: boolean): void => {
+    setWithAccount(yes)
+    saveCloneWithAccount(yes)
+  }
+  /** The worker whose account the repository on the page can be cloned with. */
+  const cloneAccount =
+    addProjectCloneFlow?.step === 'confirm' &&
+    host.capabilities.cloneWithAccount &&
+    host.capabilities.repositorySources.some(
+      ({ worker }) => worker === addProjectCloneFlow.source,
+    ) &&
+    accountFits(addProjectCloneFlow.source, addProjectCloneFlow.remoteUrl)
+      ? addProjectCloneFlow.source
+      : null
   // State lags a render behind, so a repeated Enter could start a second one.
   const submitting = useRef(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -357,6 +377,9 @@ export function useAddProject(
       else if (where === 'gone') offerInCorner(attempt, outcome)
       return
     }
+    // The next press goes without it, as the message says. Not remembered:
+    // the account can be set up any time.
+    if (outcome.kind === 'refused' && outcome.noAccount) setWithAccount(false)
     const holder =
       outcome.kind === 'folder-taken'
         ? currentHost().projects.find(({ id }) => id === outcome.projectId)
@@ -367,6 +390,8 @@ export function useAddProject(
 
   const submitClone = (
     destinationPathInput: string,
+    /** The account that is chosen, or none. */
+    account: string | null,
     secondCopy = false,
   ): Promise<void> =>
     submit(async () => {
@@ -376,7 +401,11 @@ export function useAddProject(
       await clone({
         url: addProjectCloneFlow.remoteUrl,
         path,
-        ...(olderFilesLater ? { older_files_later: true } : {}),
+        ...(account
+          ? { account }
+          : olderFilesLater
+            ? { older_files_later: true }
+            : {}),
         ...(secondCopy ? { second_copy: true } : {}),
       })
     })
@@ -392,6 +421,9 @@ export function useAddProject(
     ...views,
     olderFilesLater,
     setOlderFilesLater,
+    cloneAccount,
+    withAccount,
+    chooseWithAccount,
     newProjectName,
     isSubmitting,
     chooseRepository,
