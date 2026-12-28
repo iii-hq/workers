@@ -1,4 +1,5 @@
 use super::*;
+use crate::types::attachment_names::FileNames;
 use crate::types::message::empty_assistant;
 use std::borrow::Cow;
 
@@ -45,7 +46,7 @@ fn reply(id: &str) -> LoadedEntry {
 
 /// The line each message of the window opens with, `""` without one.
 fn told(entries: &[LoadedEntry], start: usize) -> Vec<(String, String)> {
-    let window = crate::window::build("s", entries, start, None, None);
+    let window = crate::window::build("s", entries, start, &FileNames::default(), None, None);
     let line = |message: &AgentMessage| match message {
         AgentMessage::User(user) if user.content.len() > 1 => match &user.content[0] {
             ContentBlock::Text { text, .. } => text.clone(),
@@ -189,14 +190,15 @@ fn a_step_that_compacts_sends_what_the_next_one_repeats() {
         reply("a3"),
         entry("u4", None),
     ];
-    let window = crate::window::build("s", &entries, 0, None, None).candidate;
+    let window =
+        crate::window::build("s", &entries, 0, &FileNames::default(), None, None).candidate;
     let messages = |window: &[(String, AgentMessage)]| -> Vec<AgentMessage> {
         window.iter().map(|(_, message)| message.clone()).collect()
     };
     for (tail, changes) in [(0, false), (2, true), (3, true), (5, false)] {
         let mut kept = messages(&window[tail..]);
         assert_eq!(mark_kept(&mut kept, &window, tail, &entries), changes);
-        let next = crate::window::build("s", &entries, tail, None, None);
+        let next = crate::window::build("s", &entries, tail, &FileNames::default(), None, None);
         assert_eq!(kept, messages(&next.candidate), "{tail}");
     }
     // Not the tail it was told of: left as it is.
@@ -273,7 +275,7 @@ fn hooks_get_the_messages_without_the_line() {
         entry("u2", Some(phone())),
         entry("u3", None),
     ];
-    let window = crate::window::build("s", &entries, 0, None, None);
+    let window = crate::window::build("s", &entries, 0, &FileNames::default(), None, None);
     let shown = window.candidate.iter();
     let sent: Vec<Value> = shown.map(|(_, m)| json!(m)).collect();
     let plain: Vec<Value> = entries.iter().map(|e| json!(e.message)).collect();
