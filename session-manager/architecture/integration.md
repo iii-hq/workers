@@ -206,7 +206,7 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // session::set-status — calls session::on-status-changed; same status AND reason
 // (and failure) is a no-op, while a reason-only change re-emits. reason is retained with
 // working/done/error and cleared with idle; failure is kept with error only.
-{ session_id, status, reason?, failure?: { code, resets_at_ms? } } -> { status, previous_status }
+{ session_id, status, reason?, failure?: { code, resets_at_ms? } } -> { status, previous_status, failure_problem? }
 
 // session::delete — removes meta + entries + leaf. Calls session::on-deleted.
 // Unknown id => { deleted: false }, no event. Forks of this session survive.
