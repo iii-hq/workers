@@ -16,7 +16,7 @@
     "../crates/judge-contract/src/questions.rs": "sha256:adf33d00ce6d5e02d08cfaac736250ec8ef61ee3c6a27e05815d45f9972bc2f3",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:246b79d79874f234c33f5f771b8fb6da5ff9a107ee00c8c160fc97475818d4fe",
-    "../kits/base/agents/default.md": "sha256:6c2d5c00ce5a6ff978f8be5c2fff22a4feff82ff48c193ff2c0cca757da3902b",
+    "../kits/base/agents/default.md": "sha256:fad26fb3c88b96a4eb54bd31e107498d41970158dbacea0d9eacba18a191056a",
     "Cargo.lock": "sha256:c1763c098f1fbbb0122d24da96f65633314a812cf983191bc57e2a9b19e91dc9",
     "Cargo.toml": "sha256:ccac30d9a6f9f35116e4102ebce76856d2e805b4c68a4a4b020964cef2746900",
     "build.rs": "sha256:0aa59a64c21757a75e2295e1f1b266794bb65f726a09313a8ae7f8c93b137b91",

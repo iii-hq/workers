@@ -9,27 +9,27 @@
     "../crates/mention-contract/src/wire.rs": "sha256:344fd525a236742bbb0027b8cb929d915143065455b52fe15b97d7555bb8469d",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:246b79d79874f234c33f5f771b8fb6da5ff9a107ee00c8c160fc97475818d4fe",
-    "Cargo.lock": "sha256:9d14a3ac23d4269b0ddf359030252c55c450ecb2101683f2b6851f9a5941cf8c",
-    "Cargo.toml": "sha256:aa79b36152fb6593bc9476c1162bd24316f53b4adabd6057b42bc6bd973efe03",
+    "Cargo.lock": "sha256:ecf7846065eafbead689157080b59f4fc956c70381998ac75c62f303098bf5c4",
+    "Cargo.toml": "sha256:483a57bfb1c8a04525b2b1653517e36bccdac0bbc7a4d900c3f796cf1ea32be7",
     "build.rs": "sha256:e7a36e6991810cea31c9b47dfbb4575129ea695e8dacaa9d2dd93ed15c3c3642",
     "cases.json": "sha256:7a235e5f41209deb23e1a883771480e3eb850291a3bfb01a10f383bfafa2a42d",
     "iii.worker.yaml": "sha256:e715b232c9be4fe547319df0c393fb4a45827c2c04336edada9370545a59a374",
     "src/archive.rs": "sha256:0d264da9d94d07119714758de6e8475c38863034220afb74be18f79016149577",
-    "src/config.rs": "sha256:6086dbe538199dd6cd8a76486d9d33b811c58bcdf15f88ae3a82b9b8fe912b36",
+    "src/config.rs": "sha256:10fc7e0902a45b3f0eb9c4d73f3afc4a992f8cdb6c82e22add7c8ff2c500b749",
     "src/configuration.rs": "sha256:ecccacd99cfaa84f217dadc7fa486d0a54b68433929b4a8ccdbd02c77e8ff9f4",
-    "src/error.rs": "sha256:ab809d4373a56a35ab6854d1d781f82fe9f34c62d8896ac106f60f3d7dcf1955",
+    "src/error.rs": "sha256:0d68c5bf053acee23c3bafaca668cab2989cb28c28c814935e11f6e2f4564379",
     "src/events.rs": "sha256:496efa0703504ae75577e8f188e6b336a57669636ffc9731cdf94227ffe8da8d",
     "src/functions/append.rs": "sha256:6ce782e7cdc727c161f74cce7c4ca9f350153c4a2f6c4b6a6149350bbb578dff",
     "src/functions/append_many.rs": "sha256:fa36b3eaa4263ca939ff61fc0d989cd60ce41f9fafc1cc4b1023d383ebb42f7d",
     "src/functions/archive.rs": "sha256:a6f62d988dee750520263f8b85344b4d3ef82e75abdaa7f500f6bd6d24bb7961",
     "src/functions/attachment_mention.rs": "sha256:c1f9a97df41eb12070c7b4d4ac56c0e49cd16f81345a3fba951acf86e944a4a6",
-    "src/functions/create.rs": "sha256:4da40730cc37af07c3acb2d14877419643d38ece9493a69d83e72cc730a7df93",
+    "src/functions/create.rs": "sha256:5090d486c151ca61b083b9ea6d56153529bcab6fe6c1a0aa722de732dcba3fdc",
     "src/functions/delete.rs": "sha256:f27faa033cf31e8e483c0c5088fc9d729e273b47356427ca0585426c3f86586c",
     "src/functions/delete_attachment.rs": "sha256:1a4a15b4f23d90603174b8b047a4b1d8f49342eec64e0eb9ff0c1c5a9204d05d",
     "src/functions/ensure.rs": "sha256:2cabc6378595e1a6d93c4a2950726d8f3a6f758193f5802c36c6f6cbc9da5b18",
     "src/functions/fork.rs": "sha256:646bb6afcc789d35553a01c1a931f9a12a2c948df3090370ea537c120eb7f8a7",
     "src/functions/get.rs": "sha256:3b487889a2f5a54288b7515f318ded6fb655945250e99b8381673a3b9731c7ae",
-    "src/functions/get_attachment.rs": "sha256:fdf00d57adc7c29998ef48038521e98c190f171acc02c90b32209012e68ffd78",
+    "src/functions/get_attachment.rs": "sha256:aa28139df78e254a49434cf9208bdfe2f5d6d1bda8290acd2b5977f738bfcf11",
     "src/functions/get_message.rs": "sha256:fe8bbb93be6fadebdb9e8ee8972e62ba04ffea288ec43412e0e73356dfab0d45",
     "src/functions/list.rs": "sha256:55ba923d6e697e908e1a8d36d0652ddd932784eda77bd04b0c8d0148bd391665",
     "src/functions/list_attachments.rs": "sha256:ab43b4854ebe514d2f6cb48b1fee96a319fb1c1c31dec73ded4b6afd9212a7bc",
@@ -37,10 +37,10 @@
     "src/functions/messages.rs": "sha256:f7522d8a9ef63457aa40dacf074e2c6b36174ddb6fb8060a0acf0a117a5c9ca5",
     "src/functions/messages_range.rs": "sha256:132e774c1fa817757bcedd091eaa6a2ed0fbe2d22eb686cc3be0ae9c057e36ef",
     "src/functions/messages_tail.rs": "sha256:25fa3c97b28ec329bd51f8ad1f880b93404caba039fc616f4ea10f60d2d34fde",
-    "src/functions/mod.rs": "sha256:42c090ab22e17609bcb099e4fbea43781c9944d83c290c476a414057aa82bc3c",
+    "src/functions/mod.rs": "sha256:6cd0687b6bcc8912bc55fd04e50dbd76664bb1ec5240d35860045fdca4e5ccc2",
     "src/functions/patch_meta.rs": "sha256:ab6e13ffa9144854388d9464c9a0cd4783565e7a2e804dfa3850f5495e324110",
     "src/functions/put_attachment.rs": "sha256:80ee716eeff8744536b374a59f9edd2c81f3251710cca5eb06900db19d8368fe",
-    "src/functions/read_attachment.rs": "sha256:89f69483b37af4a215ce499bebbbca4faa1fe19d71f62c7d2fc7f86aa4455230",
+    "src/functions/read_attachment.rs": "sha256:a84e9f219c3ed868bd553a376d3428017b968049dba9f0b3942d50a10959ce80",
     "src/functions/search.rs": "sha256:d799f60d63940bc3469b0bb8765f0cff8c5d004db567385fb7eda25a7ac4d8a1",
     "src/functions/set_active_leaf.rs": "sha256:61ce36db57c013f8de73ffda32810328f4bde3e9d04564daa0418e816dea7cb1",
     "src/functions/set_draft.rs": "sha256:93a942ffcde94a2cb8e70514ec992a09adc744119677c5997a702959852eef2a",
@@ -48,25 +48,33 @@
     "src/functions/set_meta.rs": "sha256:6760f9fd47f233513121dc05f40b1078723dad411f9c5ecc1123660a39c199b9",
     "src/functions/set_status.rs": "sha256:3e48a11cf9544acd5a3fe2a82c58dca8cd3ccab7db82c7f385b8af3d812b2e5c",
     "src/functions/sizes.rs": "sha256:4c771e1ae6cd3cf6863539f22ede554b6f2432f588b773508a1e4b4d7bc4649c",
-    "src/functions/store_protocol.rs": "sha256:a2326034c9203af229a491145b26e00451083da8af77b3b49b84ae1b4209627d",
+    "src/functions/store_protocol.rs": "sha256:3486b76fa396b8082fedaff586b0fb547571671e5b859746093ceec33b090700",
     "src/functions/unarchive.rs": "sha256:6ff92fc7568190beb8478d5281aa1903fa897731e57200c760930d5bbb6bc1fa",
     "src/functions/update_message.rs": "sha256:089688a708c61c19f58ada2c557433a64e4177e9e0ed3cc66c6157f8d506b048",
+    "src/functions/upload_abort.rs": "sha256:58c166fbe40890a1e15cb197d97f1a108ba38eeb3352abc19465d97d8f26b22d",
+    "src/functions/upload_chunk.rs": "sha256:522086b22e89ae5009a8db86db3901471df3cb90842ad8f92c8ae14f1ecf3b30",
+    "src/functions/upload_finish.rs": "sha256:7072c8b4495b598504817e351f43f0b1cf3323ddef65b3d2404b27771dd9d3ad",
+    "src/functions/upload_start.rs": "sha256:99c4c61dd6c367e9441abb2d40670c587c7dc6fd7f93f063ebb22eb6744e1f0b",
+    "src/functions/upload_status.rs": "sha256:cf60e19f956a04437b553ab80c2a51c4d178b9bedf1234273bf977a55fead35d",
     "src/fx.rs": "sha256:da7e50d119b12019795f22cca02558972d8debb3236e4df221797a390816e452",
-    "src/lib.rs": "sha256:e5bbe15d5d397cb2094824c9f87249fa012ad600b8653e87e47e38ec285b4032",
-    "src/main.rs": "sha256:6ae1bd639826db14790eae8186d916891770955bf8340bef15ca2694aefa68f2",
+    "src/lib.rs": "sha256:22400afcd164f7691b0972c474ddf8e401eb69fcff5e23c9dcb464d6bc9949b9",
+    "src/main.rs": "sha256:5555136f91902b60acaed844f2f4d7f80207a7e3a0d966f6e605b7023ddb941b",
     "src/manifest.rs": "sha256:028937d611cb31f6e38e8d6a18f3438423d9ac537afcc01da79ba0f78ff44397",
     "src/memory.rs": "sha256:cdc3a48200e6d1b86db441d7584f49ea5a01408de584d8a918327c7331e1ee15",
+    "src/names.rs": "sha256:51d3753d7c5302624a7efb78028f0fda27c539f5091f1421641f97ca25cd5d81",
     "src/observed.rs": "sha256:cf34584e7be0b9032525fb7de0670d94a3649fab7b43d32739e6d966390561c1",
     "src/pagination.rs": "sha256:02f2c07e984cea5d990a696efeebbbe4bc95b1eeb82851f26c95be4aaa3716d8",
-    "src/reading.rs": "sha256:578356ba4638b5606e473d1ba5f3dee7444071758a30661d49c4c6f81ef49990",
+    "src/reading.rs": "sha256:583e8c06ee41a70623467a23ccb228fcb3c9686c4f4fd0f833c3f9e0e073e6d4",
     "src/resync.rs": "sha256:520579d046b44ea7d55577506c5816db3130cd148ad4bffd3fb96f458c8887e3",
     "src/runtime.rs": "sha256:9e4290825d23957a8bf983a38a2d8b9f90e8d2ca7cb72ebc7c2db61fec975343",
     "src/search.rs": "sha256:270cf297d5b87911fdf0aa9b1ab581d66ecbaffd1f86a72d59df72619d88614b",
-    "src/service.rs": "sha256:1b75740c3fddc89812d8da8efcb1b7750b0049565727fc62f67282aa64ab17ff",
-    "src/store/bridge.rs": "sha256:b7a3e98002c8c3a5a00f2ad0808de1ac6d014eade2882a9e6c170bc317a2cd68",
-    "src/store/fs.rs": "sha256:1677e1a5c949ca26697987be07094075c87e105976120bf697ba38645665ec4b",
-    "src/store/mod.rs": "sha256:aab448b78ecbf011a29b25bcd42f65e4d4f247009d60ff5d44094527e1079fd3",
-    "src/surface.rs": "sha256:a857559085f2f2e7a15e6e39abbb7950dcd5ed6b48962d2b10721b237fdaef6a",
+    "src/service/uploads.rs": "sha256:44d8c12ee815910f93c6e10329efd842fe204b1c9ddea076d35c0a27e023b9c9",
+    "src/service.rs": "sha256:91a20d5329ec7438e706402f2fcd2c1ff8bc58fb60e18115b7598de98b58fbb4",
+    "src/store/bridge.rs": "sha256:76ccf5068ea1904fb2bab36b25a7761158c74a7d781a85e61e6f27fbc294a130",
+    "src/store/fs.rs": "sha256:768e800664291dd18b5745f934c190b468fc2f4c4cff51c88fa171a331a7918e",
+    "src/store/mod.rs": "sha256:8a1bba00813a6d44a5865f9985cc6d5041a00450cb359e8eb38149cc7c2b21a8",
+    "src/store/uploads.rs": "sha256:fbaf41c6e91808621cc6fd2845d20b69e039cc6834ae4c40fc7f538dd7745f90",
+    "src/surface.rs": "sha256:504580f43b31d66c1b5d558765b93d590b2959fdabc815d6d220f64e32d9c25f",
     "src/types.rs": "sha256:6cd0625a1e8fe91b67f4c51731e818d21e7c8b275f8d5f79359637d1d1c66de5"
   },
   "build": {},
@@ -651,53 +659,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::put-meta",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::get-entry",
           "evidence": "in code"
         },
@@ -764,14 +725,6 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -1486,14 +1439,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::put-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::put-entry",
           "from": {
             "function": "session::store::put-entry",
@@ -1568,14 +1513,6 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::set-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
           "from": {
             "function": "session::store::set-active-leaf",
             "grade": "declared"
@@ -2110,8 +2047,74 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-meta",
+          "function": "session::store::read-attachment",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::read-attachment",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::read-attachment",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -2133,6 +2136,69 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
         },
         {
           "kind": "call",
@@ -2172,35 +2238,6 @@
           "kind": "call",
           "function": "session::store::list-attachments",
           "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-attachments",
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
         }
       ]
     },
@@ -3039,53 +3076,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::put-meta",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::delete-meta",
           "evidence": "in code"
         },
@@ -3238,14 +3228,6 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::delete-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
           "from": {
             "function": "session::store::delete-active-leaf",
             "grade": "declared"
@@ -3266,6 +3248,19 @@
         },
         {
           "kind": "delete",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::delete-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
           "name": "session-manager:Sessions",
           "place": {
             "folder": "data/session-manager",
@@ -4274,8 +4269,74 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-meta",
+          "function": "session::store::read-attachment",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::read-attachment",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::read-attachment",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -4297,6 +4358,69 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
         },
         {
           "kind": "call",
@@ -4379,14 +4503,6 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::put-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
           "from": {
             "function": "session::store::put-entry",
             "grade": "declared"
@@ -4559,14 +4675,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::set-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::set-active-leaf",
           "from": {
             "function": "session::store::set-active-leaf",
@@ -4601,7 +4709,7 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-attachment",
+          "function": "session::store::copy-attachment",
           "evidence": "in code"
         },
         {
@@ -4613,7 +4721,28 @@
             "default": "data/session-manager"
           },
           "from": {
-            "function": "session::store::get-attachment",
+            "function": "session::store::copy-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::copy-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::read-attachment",
+          "from": {
+            "function": "session::store::copy-attachment",
             "grade": "declared"
           }
         },
@@ -4621,9 +4750,46 @@
           "kind": "call",
           "function": "session::store::get-attachment",
           "from": {
-            "function": "session::store::get-attachment",
+            "function": "session::store::copy-attachment",
             "grade": "declared"
           }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::copy-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::put-attachment",
+          "from": {
+            "function": "session::store::copy-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::copy-attachment",
+          "from": {
+            "function": "session::store::copy-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::copy-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "evidence": "in code"
         }
       ]
     },
@@ -4827,7 +4993,7 @@
     },
     {
       "id": "session::get-attachment",
-      "description": "Read one stored attachment's metadata and bytes (null when unknown).",
+      "description": "Read one stored attachment's metadata and bytes, whole or a piece (offset, length) of a large file (null when unknown).",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "properties": {
@@ -4837,6 +5003,20 @@
           "include_data": {
             "description": "Include the bytes (`data`, standard base64). Default true; pass false for a metadata-only read.",
             "type": ["boolean", "null"]
+          },
+          "length": {
+            "default": null,
+            "description": "Bytes in the piece: at most 8388608 (8 MiB), the default when `offset` is given. The piece is shorter at the end of the file, and empty past it.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": ["integer", "null"]
+          },
+          "offset": {
+            "default": null,
+            "description": "Read a piece that starts at this byte. Default 0 when `length` is given; without either, `data` is the whole file, refused above 47 MiB.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": ["integer", "null"]
           },
           "session_id": {
             "type": "string"
@@ -4903,6 +5083,12 @@
               "data": {
                 "description": "Standard base64 of the bytes; `null` when `include_data` was false.",
                 "type": ["string", "null"]
+              },
+              "offset": {
+                "description": "Where `data` starts in the file; absent when `data` is not a piece.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": ["integer", "null"]
               }
             },
             "required": ["attachment"],
@@ -4926,8 +5112,74 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-meta",
+          "function": "session::store::read-attachment",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::read-attachment",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::read-attachment",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -4952,34 +5204,11 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-attachment",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-attachment",
-          "from": {
-            "function": "session::store::get-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::list-attachments",
-          "evidence": "in code"
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -5009,6 +5238,37 @@
             "function": "session::store::list-attachments",
             "grade": "declared"
           }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "evidence": "in code"
         }
       ]
     },
@@ -6277,8 +6537,74 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-meta",
+          "function": "session::store::read-attachment",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::read-attachment",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::read-attachment",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -6300,6 +6626,69 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
         },
         {
           "kind": "call",
@@ -6339,35 +6728,6 @@
           "kind": "call",
           "function": "session::store::list-attachments",
           "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-attachments",
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
         }
       ]
     },
@@ -11105,7 +11465,7 @@
     },
     {
       "id": "session::put-attachment",
-      "description": "Store an attachment's original bytes (base64) for a session and return the `file` content block that references it; event-silent.",
+      "description": "Store an attachment's original bytes (base64) for a session and return the `file` content block that references it, under a name no other file of the session has; event-silent. A larger file goes in parts: session::upload-start.",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "properties": {
@@ -11327,7 +11687,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -11390,6 +11750,103 @@
             "function": "session::store::put-attachment",
             "grade": "declared"
           }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::add-attachment",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::add-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::add-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::add-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::put-attachment",
+          "from": {
+            "function": "session::store::add-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::add-attachment",
+          "from": {
+            "function": "session::store::add-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::add-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "evidence": "in code"
         }
       ]
     },
@@ -11589,8 +12046,74 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-meta",
+          "function": "session::store::read-attachment",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::read-attachment",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::read-attachment",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -11612,6 +12135,69 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
         },
         {
           "kind": "call",
@@ -11649,63 +12235,8 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-attachment",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-attachment",
-          "from": {
-            "function": "session::store::get-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::list-attachments",
           "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-attachments",
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
         }
       ]
     },
@@ -12233,53 +12764,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::put-meta",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::get-entry",
           "evidence": "in code"
         },
@@ -12346,14 +12830,6 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::set-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
           "from": {
             "function": "session::store::set-active-leaf",
             "grade": "declared"
@@ -13750,6 +14226,370 @@
       ]
     },
     {
+      "id": "session::store::add-attachment",
+      "description": "Internal store protocol: store a new attachment (metadata + base64 bytes) under its name or, when a file of the session has it, a numbered one; answers the name.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "AttachmentMeta": {
+            "description": "Metadata of one stored attachment. The bytes live in the session's attachment store (`session::get-attachment`), never inline in the transcript: a message references them through a [`ContentBlock::File`] block carrying the same `attachment_id`.",
+            "properties": {
+              "attachment_id": {
+                "description": "Store-generated id (`a_<uuid>`), unique within the session.",
+                "type": "string"
+              },
+              "created_at": {
+                "description": "Milliseconds since epoch.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "mime": {
+                "description": "MIME type, as uploaded (`application/octet-stream` when unknown).",
+                "type": "string"
+              },
+              "name": {
+                "description": "Original filename, as uploaded.",
+                "type": "string"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "sha256": {
+                "description": "Lowercase hex SHA-256 of the bytes.",
+                "type": "string"
+              },
+              "size": {
+                "description": "Decoded byte length.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              }
+            },
+            "required": ["attachment_id", "created_at", "mime", "name", "session_id", "sha256", "size"],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "data": {
+            "description": "Standard (padded) base64 of the bytes.",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/definitions/AttachmentMeta"
+          }
+        },
+        "required": ["data", "meta"],
+        "title": "PutAttachmentRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "name": {
+            "description": "The name the attachment got: the one asked for, or a numbered form.",
+            "type": "string"
+          }
+        },
+        "required": ["name"],
+        "title": "AddedResponse",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::put-attachment",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::put-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::put-attachment",
+          "from": {
+            "function": "session::store::put-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::add-attachment",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        }
+      ]
+    },
+    {
+      "id": "session::store::append-upload",
+      "description": "Internal store protocol: add base64 bytes to an upload (null when it is not open).",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "data": {
+            "description": "Standard (padded) base64 of the bytes.",
+            "type": "string"
+          },
+          "now": {
+            "description": "Milliseconds since epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "offset": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": ["data", "now", "offset", "session_id", "upload_id"],
+        "title": "AppendUploadRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/AppendedUpload"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "definitions": {
+          "AppendedUpload": {
+            "description": "What [`SessionStore::append_upload`] made of a chunk.",
+            "properties": {
+              "accepted": {
+                "description": "The bytes are held: written now, or already there and the same. `false`: they start somewhere else than where the upload stands.",
+                "type": "boolean"
+              },
+              "upload": {
+                "$ref": "#/definitions/StagedUpload"
+              }
+            },
+            "required": ["accepted", "upload"],
+            "type": "object"
+          },
+          "StagedUpload": {
+            "description": "An upload in parts (`session::upload-*`) as the store keeps it.",
+            "properties": {
+              "asked_name": {
+                "description": "The name asked for at the start, before any number.",
+                "type": "string"
+              },
+              "attachment_id": {
+                "description": "The id the attachment gets when the upload is finished.",
+                "type": "string"
+              },
+              "client_key": {
+                "description": "The client's own key for this upload, by which a start sent again finds it.",
+                "type": ["string", "null"]
+              },
+              "finished": {
+                "description": "The attachment exists; kept for a while so that a finish sent again is answered again.",
+                "type": "boolean"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "name": {
+                "description": "The name the attachment gets.",
+                "type": "string"
+              },
+              "received": {
+                "description": "Bytes held so far.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "size": {
+                "description": "The whole file's size, as declared at the start.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "touched_at": {
+                "description": "When the last byte arrived (the start, before any), in milliseconds since epoch.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "upload_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "asked_name",
+              "attachment_id",
+              "finished",
+              "mime",
+              "name",
+              "received",
+              "session_id",
+              "size",
+              "touched_at",
+              "upload_id"
+            ],
+            "type": "object"
+          }
+        },
+        "title": "Nullable_AppendedUpload"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::append-upload",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
       "id": "session::store::commit-append",
       "description": "Internal store protocol: atomically commit one session append.",
       "request": {
@@ -14800,7 +15640,68 @@
         },
         {
           "kind": "call",
-          "function": "session::store::put-meta",
+          "function": "session::store::commit-append",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "session::store::copy-attachment",
+      "description": "Internal store protocol: give another session its own copy of an attachment (copied: false when unknown).",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "attachment_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "to_session": {
+            "type": "string"
+          }
+        },
+        "required": ["attachment_id", "session_id", "to_session"],
+        "title": "CopyAttachmentRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "copied": {
+            "type": "boolean"
+          }
+        },
+        "required": ["copied"],
+        "title": "CopiedResponse",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::read-attachment",
           "evidence": "in code"
         },
         {
@@ -14812,9 +15713,151 @@
             "default": "data/session-manager"
           },
           "from": {
-            "function": "session::store::put-meta",
+            "function": "session::store::read-attachment",
             "grade": "declared"
           }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::read-attachment",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::read-attachment",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::put-attachment",
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -14825,7 +15868,288 @@
             "default": "data/session-manager"
           },
           "from": {
-            "function": "session::store::put-meta",
+            "function": "session::store::put-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::put-attachment",
+          "from": {
+            "function": "session::store::put-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::copy-attachment",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "session::store::create-upload",
+      "description": "Internal store protocol: open an upload in parts under a name no file of the session has, or find the one its client key opened.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "StagedUpload": {
+            "description": "An upload in parts (`session::upload-*`) as the store keeps it.",
+            "properties": {
+              "asked_name": {
+                "description": "The name asked for at the start, before any number.",
+                "type": "string"
+              },
+              "attachment_id": {
+                "description": "The id the attachment gets when the upload is finished.",
+                "type": "string"
+              },
+              "client_key": {
+                "description": "The client's own key for this upload, by which a start sent again finds it.",
+                "type": ["string", "null"]
+              },
+              "finished": {
+                "description": "The attachment exists; kept for a while so that a finish sent again is answered again.",
+                "type": "boolean"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "name": {
+                "description": "The name the attachment gets.",
+                "type": "string"
+              },
+              "received": {
+                "description": "Bytes held so far.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "size": {
+                "description": "The whole file's size, as declared at the start.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "touched_at": {
+                "description": "When the last byte arrived (the start, before any), in milliseconds since epoch.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "upload_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "asked_name",
+              "attachment_id",
+              "finished",
+              "mime",
+              "name",
+              "received",
+              "session_id",
+              "size",
+              "touched_at",
+              "upload_id"
+            ],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "upload": {
+            "$ref": "#/definitions/StagedUpload"
+          }
+        },
+        "required": ["upload"],
+        "title": "CreateUploadRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/StartedUpload"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "definitions": {
+          "StagedUpload": {
+            "description": "An upload in parts (`session::upload-*`) as the store keeps it.",
+            "properties": {
+              "asked_name": {
+                "description": "The name asked for at the start, before any number.",
+                "type": "string"
+              },
+              "attachment_id": {
+                "description": "The id the attachment gets when the upload is finished.",
+                "type": "string"
+              },
+              "client_key": {
+                "description": "The client's own key for this upload, by which a start sent again finds it.",
+                "type": ["string", "null"]
+              },
+              "finished": {
+                "description": "The attachment exists; kept for a while so that a finish sent again is answered again.",
+                "type": "boolean"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "name": {
+                "description": "The name the attachment gets.",
+                "type": "string"
+              },
+              "received": {
+                "description": "Bytes held so far.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "size": {
+                "description": "The whole file's size, as declared at the start.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "touched_at": {
+                "description": "When the last byte arrived (the start, before any), in milliseconds since epoch.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "upload_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "asked_name",
+              "attachment_id",
+              "finished",
+              "mime",
+              "name",
+              "received",
+              "session_id",
+              "size",
+              "touched_at",
+              "upload_id"
+            ],
+            "type": "object"
+          },
+          "StartedUpload": {
+            "description": "How [`SessionStore::create_upload`] ended.",
+            "oneOf": [
+              {
+                "description": "Opened now, under a name of its own, or the one an earlier start with the same client key opened.",
+                "properties": {
+                  "outcome": {
+                    "enum": ["open"],
+                    "type": "string"
+                  },
+                  "upload": {
+                    "$ref": "#/definitions/StagedUpload"
+                  }
+                },
+                "required": ["outcome", "upload"],
+                "type": "object"
+              },
+              {
+                "description": "The client key is that of an upload of another file.",
+                "properties": {
+                  "outcome": {
+                    "enum": ["other_file"],
+                    "type": "string"
+                  },
+                  "upload": {
+                    "$ref": "#/definitions/StagedUpload"
+                  }
+                },
+                "required": ["outcome", "upload"],
+                "type": "object"
+              },
+              {
+                "description": "As many uploads are open as there may be, in the session or in all.",
+                "properties": {
+                  "in_session": {
+                    "type": "boolean"
+                  },
+                  "open": {
+                    "format": "uint",
+                    "minimum": 0.0,
+                    "type": "integer"
+                  },
+                  "outcome": {
+                    "enum": ["full"],
+                    "type": "string"
+                  }
+                },
+                "required": ["in_session", "open", "outcome"],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "title": "Nullable_StartedUpload"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-meta",
             "grade": "declared"
           }
         },
@@ -14833,21 +16157,13 @@
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
-            "function": "session::store::put-meta",
+            "function": "session::store::get-meta",
             "grade": "declared"
           }
         },
         {
           "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
+          "function": "session::store::create-upload",
           "evidence": "in code"
         }
       ]
@@ -14923,53 +16239,6 @@
           "function": "session::store::get-meta",
           "from": {
             "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::put-meta",
             "grade": "declared"
           }
         },
@@ -15101,6 +16370,16 @@
             "default": "data/session-manager"
           },
           "evidence": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
         },
         {
           "kind": "call",
@@ -15292,6 +16571,345 @@
       ]
     },
     {
+      "id": "session::store::delete-upload",
+      "description": "Internal store protocol: remove an open upload (deleted: false when unknown).",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": ["session_id", "upload_id"],
+        "title": "UploadIdRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          }
+        },
+        "required": ["deleted"],
+        "title": "DeletedResponse",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::delete-upload",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "session::store::finish-upload",
+      "description": "Internal store protocol: make a complete upload an attachment.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "now": {
+            "description": "Milliseconds since epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "sha256": {
+            "default": null,
+            "type": ["string", "null"]
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": ["now", "session_id", "upload_id"],
+        "title": "FinishUploadRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "AttachmentMeta": {
+            "description": "Metadata of one stored attachment. The bytes live in the session's attachment store (`session::get-attachment`), never inline in the transcript: a message references them through a [`ContentBlock::File`] block carrying the same `attachment_id`.",
+            "properties": {
+              "attachment_id": {
+                "description": "Store-generated id (`a_<uuid>`), unique within the session.",
+                "type": "string"
+              },
+              "created_at": {
+                "description": "Milliseconds since epoch.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "mime": {
+                "description": "MIME type, as uploaded (`application/octet-stream` when unknown).",
+                "type": "string"
+              },
+              "name": {
+                "description": "Original filename, as uploaded.",
+                "type": "string"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "sha256": {
+                "description": "Lowercase hex SHA-256 of the bytes.",
+                "type": "string"
+              },
+              "size": {
+                "description": "Decoded byte length.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              }
+            },
+            "required": ["attachment_id", "created_at", "mime", "name", "session_id", "sha256", "size"],
+            "type": "object"
+          },
+          "StagedUpload": {
+            "description": "An upload in parts (`session::upload-*`) as the store keeps it.",
+            "properties": {
+              "asked_name": {
+                "description": "The name asked for at the start, before any number.",
+                "type": "string"
+              },
+              "attachment_id": {
+                "description": "The id the attachment gets when the upload is finished.",
+                "type": "string"
+              },
+              "client_key": {
+                "description": "The client's own key for this upload, by which a start sent again finds it.",
+                "type": ["string", "null"]
+              },
+              "finished": {
+                "description": "The attachment exists; kept for a while so that a finish sent again is answered again.",
+                "type": "boolean"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "name": {
+                "description": "The name the attachment gets.",
+                "type": "string"
+              },
+              "received": {
+                "description": "Bytes held so far.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "size": {
+                "description": "The whole file's size, as declared at the start.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "touched_at": {
+                "description": "When the last byte arrived (the start, before any), in milliseconds since epoch.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "upload_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "asked_name",
+              "attachment_id",
+              "finished",
+              "mime",
+              "name",
+              "received",
+              "session_id",
+              "size",
+              "touched_at",
+              "upload_id"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "How [`SessionStore::finish_upload`] ended.",
+        "oneOf": [
+          {
+            "description": "The attachment exists, from this call or from an earlier one.",
+            "properties": {
+              "attachment": {
+                "$ref": "#/definitions/AttachmentMeta"
+              },
+              "outcome": {
+                "enum": ["done"],
+                "type": "string"
+              }
+            },
+            "required": ["attachment", "outcome"],
+            "type": "object"
+          },
+          {
+            "description": "Bytes are missing; nothing changed.",
+            "properties": {
+              "outcome": {
+                "enum": ["incomplete"],
+                "type": "string"
+              },
+              "upload": {
+                "$ref": "#/definitions/StagedUpload"
+              }
+            },
+            "required": ["outcome", "upload"],
+            "type": "object"
+          },
+          {
+            "description": "The bytes have this SHA-256, not the one asked for; an upload that was not finished yet is gone.",
+            "properties": {
+              "outcome": {
+                "enum": ["mismatch"],
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              }
+            },
+            "required": ["outcome", "sha256"],
+            "type": "object"
+          },
+          {
+            "description": "No such upload, or its attachment was deleted since.",
+            "properties": {
+              "outcome": {
+                "enum": ["unknown"],
+                "type": "string"
+              }
+            },
+            "required": ["outcome"],
+            "type": "object"
+          }
+        ],
+        "title": "FinishedUpload"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::finish-upload",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
       "id": "session::store::get-active-leaf",
       "description": "Internal store protocol: read a session's active leaf pointer.",
       "request": {
@@ -15364,7 +16982,7 @@
     },
     {
       "id": "session::store::get-attachment",
-      "description": "Internal store protocol: read one attachment (metadata + base64 bytes; null when unknown).",
+      "description": "Internal store protocol: read one attachment whole (metadata + base64 bytes; null when unknown), refused when no message carries it.",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "properties": {
@@ -15458,7 +17076,117 @@
         },
         {
           "kind": "call",
+          "function": "session::store::read-attachment",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::read-attachment",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
           "function": "session::store::get-attachment",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::read-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
           "evidence": "in code"
         }
       ]
@@ -17617,6 +19345,147 @@
       ]
     },
     {
+      "id": "session::store::list-uploads",
+      "description": "Internal store protocol: list the uploads in parts of a session, or of every session.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "session_id": {
+            "default": null,
+            "description": "Every session's when absent.",
+            "type": ["string", "null"]
+          }
+        },
+        "title": "ListUploadsRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "StagedUpload": {
+            "description": "An upload in parts (`session::upload-*`) as the store keeps it.",
+            "properties": {
+              "asked_name": {
+                "description": "The name asked for at the start, before any number.",
+                "type": "string"
+              },
+              "attachment_id": {
+                "description": "The id the attachment gets when the upload is finished.",
+                "type": "string"
+              },
+              "client_key": {
+                "description": "The client's own key for this upload, by which a start sent again finds it.",
+                "type": ["string", "null"]
+              },
+              "finished": {
+                "description": "The attachment exists; kept for a while so that a finish sent again is answered again.",
+                "type": "boolean"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "name": {
+                "description": "The name the attachment gets.",
+                "type": "string"
+              },
+              "received": {
+                "description": "Bytes held so far.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "size": {
+                "description": "The whole file's size, as declared at the start.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "touched_at": {
+                "description": "When the last byte arrived (the start, before any), in milliseconds since epoch.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "upload_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "asked_name",
+              "attachment_id",
+              "finished",
+              "mime",
+              "name",
+              "received",
+              "session_id",
+              "size",
+              "touched_at",
+              "upload_id"
+            ],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "uploads": {
+            "items": {
+              "$ref": "#/definitions/StagedUpload"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["uploads"],
+        "title": "ListUploadsResponse",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-uploads",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
       "id": "session::store::on-events",
       "private": true,
       "description": "Internal: the event-envelope feed bridged session-manager instances observe. Called by an fs-mode instance once per event. Observe the six session::on-* functions instead.",
@@ -17772,7 +19641,7 @@
     },
     {
       "id": "session::store::put-attachment",
-      "description": "Internal store protocol: write one attachment (metadata + base64 bytes).",
+      "description": "Internal store protocol: write one attachment (metadata + base64 bytes) as it is, its name included.",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "definitions": {
@@ -18359,53 +20228,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::put-meta",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::put-entry",
           "evidence": "in code"
         }
@@ -18614,6 +20436,229 @@
       ]
     },
     {
+      "id": "session::store::read-attachment",
+      "description": "Internal store protocol: read a piece of one attachment (metadata + base64 bytes; null when unknown).",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "attachment_id": {
+            "type": "string"
+          },
+          "length": {
+            "description": "How many bytes to read; fewer come at the end of the file.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "offset": {
+            "description": "The first byte to read.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "required": ["attachment_id", "length", "offset", "session_id"],
+        "title": "ReadAttachmentRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/StoredAttachment"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "definitions": {
+          "AttachmentMeta": {
+            "description": "Metadata of one stored attachment. The bytes live in the session's attachment store (`session::get-attachment`), never inline in the transcript: a message references them through a [`ContentBlock::File`] block carrying the same `attachment_id`.",
+            "properties": {
+              "attachment_id": {
+                "description": "Store-generated id (`a_<uuid>`), unique within the session.",
+                "type": "string"
+              },
+              "created_at": {
+                "description": "Milliseconds since epoch.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "mime": {
+                "description": "MIME type, as uploaded (`application/octet-stream` when unknown).",
+                "type": "string"
+              },
+              "name": {
+                "description": "Original filename, as uploaded.",
+                "type": "string"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "sha256": {
+                "description": "Lowercase hex SHA-256 of the bytes.",
+                "type": "string"
+              },
+              "size": {
+                "description": "Decoded byte length.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              }
+            },
+            "required": ["attachment_id", "created_at", "mime", "name", "session_id", "sha256", "size"],
+            "type": "object"
+          },
+          "StoredAttachment": {
+            "description": "One stored attachment as the protocol moves it: metadata plus the bytes as standard base64.",
+            "properties": {
+              "data": {
+                "type": "string"
+              },
+              "meta": {
+                "$ref": "#/definitions/AttachmentMeta"
+              }
+            },
+            "required": ["data", "meta"],
+            "type": "object"
+          }
+        },
+        "title": "Nullable_StoredAttachment"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::read-attachment",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::read-attachment",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-attachment",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::get-attachment",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "from": {
+            "function": "session::store::list-attachments",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-attachments",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
       "id": "session::store::set-active-leaf",
       "description": "Internal store protocol: move a session's active leaf pointer.",
       "request": {
@@ -18692,53 +20737,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::put-meta",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::set-active-leaf",
           "evidence": "in code"
         }
@@ -18769,7 +20767,7 @@
             "description": "The disk space one session takes as stored, apart from its tree (`session::sizes` adds its sub-agents and side chats).",
             "properties": {
               "attachment_bytes": {
-                "description": "The size of every file in the session's attachment folder (data and sidecar).",
+                "description": "The size of every file in the session's attachment folder (data, sidecars and what the open uploads hold so far).",
                 "format": "uint64",
                 "minimum": 0.0,
                 "type": "integer"
@@ -19751,17 +21749,907 @@
         },
         {
           "kind": "call",
-          "function": "session::store::put-meta",
+          "function": "session::store::put-entry",
           "from": {
             "function": "session::store::put-entry",
+            "grade": "declared"
+          }
+        }
+      ]
+    },
+    {
+      "id": "session::upload-abort",
+      "description": "Give up an upload and remove its bytes.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": ["session_id", "upload_id"],
+        "title": "UploadRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "aborted": {
+            "description": "`false` when there was no such open upload.",
+            "type": "boolean"
+          }
+        },
+        "required": ["aborted"],
+        "title": "UploadAbortResponse",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-meta",
             "grade": "declared"
           }
         },
         {
           "kind": "call",
-          "function": "session::store::put-entry",
+          "function": "session::store::get-meta",
           "from": {
-            "function": "session::store::put-entry",
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::delete-upload",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::delete-upload",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::delete-upload",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::delete-upload",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::delete-upload",
+          "from": {
+            "function": "session::store::delete-upload",
+            "grade": "declared"
+          }
+        }
+      ]
+    },
+    {
+      "id": "session::upload-chunk",
+      "description": "Send the next bytes (base64) of an upload, from the offset last answered as received; a chunk already held is answered again without effect.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "data": {
+            "description": "The bytes as standard (padded) base64, at most `chunk_bytes` decoded.",
+            "type": "string"
+          },
+          "offset": {
+            "description": "Where the chunk starts in the file: the `received` last answered. A chunk already held is answered again without effect.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": ["data", "offset", "session_id", "upload_id"],
+        "title": "UploadChunkRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "expires_at": {
+            "description": "When the upload is removed if no byte arrives before, in milliseconds since epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "received": {
+            "description": "Bytes held so far: where the next chunk starts.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": ["expires_at", "received"],
+        "title": "UploadProgress",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::append-upload",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::append-upload",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::append-upload",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::append-upload",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::append-upload",
+          "from": {
+            "function": "session::store::append-upload",
+            "grade": "declared"
+          }
+        }
+      ]
+    },
+    {
+      "id": "session::upload-finish",
+      "description": "Turn an upload with all of its bytes into an attachment and return what session::put-attachment does; safe to send again.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "sha256": {
+            "default": null,
+            "description": "The whole file's SHA-256 in hexadecimal. When given and the bytes received have another one, the upload is removed and the call refused.",
+            "type": ["string", "null"]
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": ["session_id", "upload_id"],
+        "title": "UploadFinishRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "AttachmentMeta": {
+            "description": "Metadata of one stored attachment. The bytes live in the session's attachment store (`session::get-attachment`), never inline in the transcript: a message references them through a [`ContentBlock::File`] block carrying the same `attachment_id`.",
+            "properties": {
+              "attachment_id": {
+                "description": "Store-generated id (`a_<uuid>`), unique within the session.",
+                "type": "string"
+              },
+              "created_at": {
+                "description": "Milliseconds since epoch.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "mime": {
+                "description": "MIME type, as uploaded (`application/octet-stream` when unknown).",
+                "type": "string"
+              },
+              "name": {
+                "description": "Original filename, as uploaded.",
+                "type": "string"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "sha256": {
+                "description": "Lowercase hex SHA-256 of the bytes.",
+                "type": "string"
+              },
+              "size": {
+                "description": "Decoded byte length.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              }
+            },
+            "required": ["attachment_id", "created_at", "mime", "name", "session_id", "sha256", "size"],
+            "type": "object"
+          },
+          "ContentBlock": {
+            "description": "The atomic unit of message content. A message's `content` is an ordered array of these.",
+            "oneOf": [
+              {
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": ["text"],
+                    "type": "string"
+                  }
+                },
+                "required": ["text", "type"],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "attachment_id": {
+                    "description": "The stored original this inline copy was made from, when the writer also parked it with `session::put-attachment`. Lets a transcript reader skip the inline bytes and fetch them lazily; model-bound consumers ignore it.",
+                    "type": ["string", "null"]
+                  },
+                  "data": {
+                    "description": "Base64-encoded image bytes. Empty when the reader asked for `include_image_data: false` and the block carries an `attachment_id`: the original is then one `session::get-attachment` away.",
+                    "type": "string"
+                  },
+                  "mime": {
+                    "description": "MIME type, e.g. `image/png`.",
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": ["image"],
+                    "type": "string"
+                  }
+                },
+                "required": ["data", "mime", "type"],
+                "type": "object"
+              },
+              {
+                "description": "Reference to an attachment kept in the session's attachment store (`session::put-attachment` / `session::get-attachment`). The bytes are never inline; consumers that hand content to a model drop this block and rely on the text expansion that travels beside it.",
+                "properties": {
+                  "attachment_id": {
+                    "description": "Id returned by `session::put-attachment`.",
+                    "type": "string"
+                  },
+                  "mime": {
+                    "description": "MIME type, e.g. `application/pdf`.",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "Original filename.",
+                    "type": "string"
+                  },
+                  "size": {
+                    "description": "Original byte length.",
+                    "format": "uint64",
+                    "minimum": 0.0,
+                    "type": "integer"
+                  },
+                  "type": {
+                    "enum": ["file"],
+                    "type": "string"
+                  }
+                },
+                "required": ["attachment_id", "mime", "name", "size", "type"],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "signature": {
+                    "type": ["string", "null"]
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": ["thinking"],
+                    "type": "string"
+                  }
+                },
+                "required": ["text", "type"],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "arguments": {
+                    "default": null,
+                    "description": "Model-produced arguments (JSON)."
+                  },
+                  "function_id": {
+                    "description": "The iii function id to invoke.",
+                    "type": "string"
+                  },
+                  "id": {
+                    "description": "Unique per call, echoed by the result.",
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": ["function_call"],
+                    "type": "string"
+                  }
+                },
+                "required": ["function_id", "id", "type"],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "content": {
+                    "items": {
+                      "$ref": "#/definitions/ContentBlock"
+                    },
+                    "type": "array"
+                  },
+                  "function_call_id": {
+                    "type": "string"
+                  },
+                  "is_error": {
+                    "type": ["boolean", "null"]
+                  },
+                  "type": {
+                    "enum": ["function_result"],
+                    "type": "string"
+                  }
+                },
+                "required": ["content", "function_call_id", "type"],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "properties": {
+          "attachment": {
+            "$ref": "#/definitions/AttachmentMeta"
+          },
+          "block": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/ContentBlock"
+              }
+            ],
+            "description": "Ready-made `type: \"file\"` content block referencing the attachment, to embed in the message's `content`."
+          }
+        },
+        "required": ["attachment", "block"],
+        "title": "PutAttachmentResponse",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::finish-upload",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::finish-upload",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::finish-upload",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::finish-upload",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::finish-upload",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::finish-upload",
+          "from": {
+            "function": "session::store::finish-upload",
+            "grade": "declared"
+          }
+        }
+      ]
+    },
+    {
+      "id": "session::upload-start",
+      "description": "Open an upload in parts for an attachment too large for one message; answers its id, the name the file will have and the most bytes a chunk takes. Send a client_key of your own, so that a start sent again answers the same upload. Event-silent.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "client_key": {
+            "default": null,
+            "description": "Always send one: a string of the client's own for this file, 1 to 128 bytes, a new one (a UUID) each time a file is picked. A start sent again with it, and with the same name, mime and size, answers the upload already there with what it has `received`, a finished one too; with another file it is `session/invalid_request`. Without a key, an upload whose answer was lost keeps its name taken for 24 hours.",
+            "type": ["string", "null"]
+          },
+          "mime": {
+            "description": "MIME type; pass `application/octet-stream` when unknown.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Original filename (non-empty). When the session already has a file or an open upload with it, the answer's `name` is numbered.",
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "size": {
+            "description": "The whole file's size in bytes, at most the configured `max_upload_bytes`.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": ["mime", "name", "session_id", "size"],
+        "title": "UploadStartRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "chunk_bytes": {
+            "description": "The most bytes one `session::upload-chunk` takes, before base64.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "expires_at": {
+            "description": "When the upload is removed if no byte arrives before, in milliseconds since epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "description": "The name the attachment will have, the session's only one.",
+            "type": "string"
+          },
+          "received": {
+            "description": "Bytes held so far: where the next chunk starts. Equal to `size`, only `session::upload-finish` is left.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": ["chunk_bytes", "expires_at", "name", "received", "upload_id"],
+        "title": "UploadStartResponse",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::create-upload",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::create-upload",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::create-upload",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::create-upload",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::create-upload",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::create-upload",
+          "from": {
+            "function": "session::store::create-upload",
+            "grade": "declared"
+          }
+        }
+      ]
+    },
+    {
+      "id": "session::upload-status",
+      "description": "How many bytes of an upload are held, to go on from there after a dropped connection.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": ["session_id", "upload_id"],
+        "title": "UploadRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "expires_at": {
+            "description": "When the upload is removed if no byte arrives before, in milliseconds since epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "received": {
+            "description": "Bytes held so far: where the next chunk starts.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": ["expires_at", "received"],
+        "title": "UploadProgress",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-meta",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-uploads",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::list-uploads",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::list-uploads",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::list-uploads",
+          "from": {
+            "function": "session::store::list-uploads",
             "grade": "declared"
           }
         }
