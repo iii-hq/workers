@@ -23,6 +23,7 @@
 - **The chat list is there at once after a reload.** The browser keeps the list from the last visit
   and the sidebar shows it, marked "saved 5m", until the engine has answered. A chat can be opened
   from it, nothing else. Titles, folders and times are kept, never what was said or an unsent draft.
+  Keys and passwords with a known shape are masked in the titles.
   Another project on the same address never shows it; one ADE folder whose engine address leads
   to another engine counts as the same project until that engine answers. Settings › General ›
   "Last chats while connecting" turns it off and deletes it.
