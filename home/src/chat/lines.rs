@@ -210,6 +210,7 @@ const READ: &[&str] = &[
     "tailscale::dns::status",
     "tailscale::serve::list",
     "tailscale::exit-node::list",
+    "tailscale::egress::exit-nodes::list",
     "tailscale::egress::status",
     "tailscale::accounts::list",
     // Values in, values out.
