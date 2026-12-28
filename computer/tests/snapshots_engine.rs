@@ -61,8 +61,9 @@ fn engine() -> Option<Engine> {
     let home = std::env::temp_dir().join(format!("snapshots-engine-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
     let config = home.join("config.yaml");
-    let workers =
-        format!("workers:\n  - name: iii-worker-manager\n    config:\n      port: {port}\n");
+    let workers = format!(
+        "workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: {port}\n"
+    );
     std::fs::write(&config, workers).unwrap();
     let process = Command::new(program)
         .args(["--no-update-check", "--config"])
@@ -152,7 +153,17 @@ async fn a_page_gets_a_snapshot_and_nobody_who_calls_for_others() {
         "computer-test::happened",
         RegisterFunction::new(|input: Value| Ok::<_, Error>(input)),
     );
-    computer.wait_until_registered(PATIENCE).await.unwrap();
+    // The last one registered answers: then the engine has them all.
+    let registered = async {
+        while ask(&computer, "computer-test::happened", json!({}))
+            .await
+            .is_err()
+        {
+            tokio::time::sleep(AGAIN).await;
+        }
+    };
+    let registered = tokio::time::timeout(PATIENCE, registered).await;
+    assert!(registered.is_ok(), "the engine never had the functions");
     let id = shelf.add(SnapShot {
         app: "Notes".to_string(),
         title: "Shopping".to_string(),
