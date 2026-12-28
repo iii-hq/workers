@@ -102,6 +102,17 @@ describe('nextHistoryTarget', () => {
   })
 })
 
+it('a message with a file is unchanged although its chip brings a blank', () => {
+  const file = { id: 'f', name: 'log.txt', type: 'text/plain', size: 1 }
+  const list = [{ id: 'a', text: 'read it', attachments: [file] }]
+  expect(nextHistoryTarget(list, 'a', ' read it', 'down', [file]).kind).toBe(
+    'load',
+  )
+  expect(nextHistoryTarget(list, 'a', ' read it!', 'down', [file]).kind).toBe(
+    'noop',
+  )
+})
+
 describe('queuedTargetFor (the strip Edit)', () => {
   const list = [
     { id: 'a', text: 'first', attachments: [] },

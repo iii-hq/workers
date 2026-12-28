@@ -205,7 +205,7 @@ async fn into_running(
 /// in between is looked at again. In iii's own loop one that stands in the transcript has
 /// left it: the next turn reads it there. Another harness gets messages one by one, and one
 /// written for a turn that never started was not given to it.
-async fn claim(
+pub(super) async fn claim(
     deps: &Deps,
     session_id: &str,
     entry_id: &str,

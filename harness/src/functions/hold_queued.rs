@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn;
-use crate::functions::send::claim_parked;
+use crate::functions::send_queued::claim;
 use crate::held_queue::{self, HeldFor, Release};
 use crate::side_chat::voice;
 use crate::state::{QueuedMessage, enqueue_message, list_queued};
@@ -48,7 +48,7 @@ pub async fn handle(
 
 async fn hold(deps: &Deps, session_id: &str, entry_id: &str) -> Result<bool, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    let Some((row, guard)) = claim_parked(deps, session_id, entry_id, timeout).await? else {
+    let Some((row, guard)) = claim(deps, session_id, entry_id, false).await? else {
         return Ok(false);
     };
     // A limit that ends would send it from under the person's hands.
