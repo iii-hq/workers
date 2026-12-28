@@ -11,6 +11,7 @@
       "accuracy_m": {
         "description": "The device is within so many meters of this point, as far as it knows.",
         "format": "double",
+        "minimum": 0.0,
         "type": "number"
       },
       "latitude": {
@@ -48,6 +49,7 @@
       "accuracy_m": {
         "description": "The device is within so many meters of this point, as far as it knows.",
         "format": "double",
+        "minimum": 0.0,
         "type": "number"
       },
       "latitude": {

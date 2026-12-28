@@ -1,0 +1,49 @@
+{
+  "ability": "notifications",
+  "description": "Takes a notification off this device, by the id it was shown with.",
+  "error_codes": [],
+  "function_id": "notification::withdraw",
+  "observable": true,
+  "private": false,
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "id": {
+        "description": "As in `notification::show`.",
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string"
+      },
+      "revision": {
+        "description": "It is over up to this revision, also when the app hasn't seen it yet: a `show` that comes later rings only with a higher one. Left out, no revision of this `id` rings any more.",
+        "format": "uint64",
+        "maximum": 9007199254740991.0,
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "title": "WithdrawRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "withdrawn": {
+        "description": "False when there was nothing to take off: it hadn't come yet, or the person had put it away. That is no error, and it counts all the same.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "withdrawn"
+    ],
+    "title": "Withdrawn",
+    "type": "object"
+  },
+  "title": "Take a notification back"
+}

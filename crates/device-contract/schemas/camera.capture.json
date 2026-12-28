@@ -54,11 +54,11 @@
               "data": {
                 "description": "The JPEG in base64, upright, and without where it was taken. At most 200000 characters.",
                 "maxLength": 200000,
+                "minLength": 1,
                 "type": "string"
               },
               "mime": {
-                "description": "Always `image/jpeg`.",
-                "type": "string"
+                "$ref": "#/definitions/PhotoMime"
               },
               "type": {
                 "enum": [
@@ -101,6 +101,13 @@
           "width"
         ],
         "type": "object"
+      },
+      "PhotoMime": {
+        "description": "A JPEG and nothing else, so that every caller can show it.",
+        "enum": [
+          "image/jpeg"
+        ],
+        "type": "string"
       }
     },
     "description": "As `computer::screenshot` answers, so that an agent sees the picture.",
