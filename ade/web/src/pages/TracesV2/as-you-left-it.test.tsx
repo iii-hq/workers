@@ -265,6 +265,44 @@ it('keeps its own filters while the saved view can’t be read', async () => {
   })
 })
 
+it('keeps a filter that is changed before the saved view is read', async () => {
+  let answer = (_: unknown) => {}
+  await show(
+    { ...left, viewId: 'mine' },
+    settingsOf(
+      () =>
+        new Promise((done) => {
+          answer = done
+        }),
+    ),
+  )
+  const chip = document.querySelector<HTMLElement>(
+    '[data-active-filter] button[aria-label^="remove status"]',
+  )
+  if (!chip) throw new Error('no status chip')
+  await act(async () => chip.click())
+  await act(async () => {
+    answer({ traces: { views: [{ ...left.list, id: 'mine', name: 'x' }] } })
+    await new Promise((done) => setTimeout(done, 50))
+  })
+  const state = kept.mock.lastCall?.[0]
+  expect(state).toMatchObject({ viewId: 'mine', modified: true })
+  expect(state?.list.filters.status ?? null).toBeNull()
+})
+
+it('goes to the turn at work when following is switched on again', async () => {
+  live = [{ ...span('running'), end_time_unix_nano: 0 }]
+  const following = (on: boolean) => ({ traces: { followTurns: on } })
+  await show(
+    { ...left, trace: 'picked' },
+    settingsOf(() => following(true)),
+  )
+  expect(opened()).toEqual(['picked'])
+  for (const on of [false, true])
+    await act(async () => void client.setQueryData(queryKey, following(on)))
+  expect(opened()).toEqual(['picked', 'running'])
+})
+
 it('stays on its saved view while another page picks one', async () => {
   let stored: Record<string, unknown> = {
     traces: {

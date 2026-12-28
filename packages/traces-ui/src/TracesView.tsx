@@ -436,12 +436,17 @@ function TracesPage({
   const spanFilter = useSpanFilterSelection()
 
   const activeSavedView = views.find((v) => v.id === activeViewId) ?? null
+  const appliedInitialViewRef = useRef(restored?.viewId === null)
+  // Until the view a page came back with is read, only its own filters tell.
+  const viewUnread =
+    !activeSavedView ||
+    (restored !== undefined && viewsFetching && !appliedInitialViewRef.current)
   const activeViewModified = useMemo(
     () =>
-      activeSavedView
-        ? !viewConfigEquals(captureViewConfig(filterState), activeSavedView)
-        : activeViewId !== null && ownFilters,
-    [activeSavedView, activeViewId, filterState, ownFilters],
+      viewUnread
+        ? activeViewId !== null && ownFilters
+        : !viewConfigEquals(captureViewConfig(filterState), activeSavedView),
+    [activeSavedView, activeViewId, filterState, ownFilters, viewUnread],
   )
 
   const handleSelectView = useCallback(
@@ -459,9 +464,9 @@ function TracesPage({
   // load — filters are still pristine at that point, so this can't clobber
   // anything the user already changed. A page that came back shows its own
   // filters until then, so it can wait for the view as it is saved now.
-  const appliedInitialViewRef = useRef(restored?.viewId === null)
   useEffect(() => {
-    if (appliedInitialViewRef.current || ownFilters) return
+    if (ownFilters) appliedInitialViewRef.current = true
+    if (appliedInitialViewRef.current) return
     if (restored && viewsFetching) return
     if (!activeViewId || views.length === 0) return
     appliedInitialViewRef.current = true
@@ -1226,6 +1231,13 @@ function TracesPage({
   const focusedAtRef = useRef<number | null>(
     restored?.trace === undefined ? null : Date.now(),
   )
+  // Following switched on again asks for the turn at work, whenever it began.
+  const following = followTurns && !isPaused
+  const wasFollowingRef = useRef(following)
+  useEffect(() => {
+    if (following && !wasFollowingRef.current) focusedAtRef.current = null
+    wasFollowingRef.current = following
+  }, [following])
   const allSpansRef = useRef(allSpans)
   allSpansRef.current = allSpans
   const openFollowedTrace = useCallback(
@@ -1248,7 +1260,7 @@ function TracesPage({
     [flushPendingTraces, selectTrace],
   )
   useFollowLiveTurn({
-    enabled: followTurns && !isPaused,
+    enabled: following,
     activeSessionId,
     spans: allSpans,
     selectedTraceId,
