@@ -1576,8 +1576,9 @@ A call is not a dictation, and more workers handle it:
 ## Events
 
 Functions that carry sound or the token of a call cannot be observed, nor can
-`voice::cleanup`, which carries a person's words; the events tell what comes of
-the others.
+`voice::cleanup`, which carries a person's words, or `voice::settings::*` and
+`voice::presets::*`, which can carry provider settings; the events tell what
+comes of the others, and `voice::on-settings-changed` of a changed setting.
 
 The worker provides eight event functions. Each is private (only the voice
 worker calls it; anyone may observe it), takes no args, and returns the event
