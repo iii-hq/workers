@@ -292,6 +292,9 @@
   passed on as well; their messages name the container and, for the second,
   the reserved name. A file that names an `env_file` gets no notice for a
   reserved name: the validator reads that file on the daemon's disk.
+- **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
+  console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
+  invisible, the others pale.
 - **A generated commit message is no longer lost** when you open another view
   while it is written, and no longer lands on a branch you switched to
   meanwhile. A failure is read out by screen readers.
