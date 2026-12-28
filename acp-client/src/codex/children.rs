@@ -114,7 +114,10 @@ impl Children {
             parent: parent.into(),
             path: path.into(),
             name: name_of(name),
-            items: Items::default(),
+            items: match started {
+                true => Items::default(),
+                false => Items::older(),
+            },
             turn: None,
             said: None,
         };
@@ -147,6 +150,7 @@ impl Children {
         let parent = child.parent.clone();
         match method {
             "turn/started" => {
+                child.items.event(method, params);
                 child.turn = params["turn"]["id"].as_str().map(str::to_string);
                 child.said = None;
                 out.push((parent, child.update(thread, json!({"state": "running"}))));
@@ -445,6 +449,54 @@ mod tests {
         let up = json!({"item": activity("interacted", CHAT, "/root")});
         assert_eq!(children.event("old", "item/started", &up), []);
         assert_eq!(children.name(CHAT), None);
+    }
+
+    /// Codex counts a new sub-agent from zero, also one that got the chat's
+    /// whole history. Of an older one it says nothing as it opens it, and at a
+    /// used-up limit or before a compaction it tells the last call again
+    /// (tried with 0.156.0 and 0.180.0).
+    #[test]
+    fn each_call_of_a_sub_agent_is_told_once_on_its_own_session() {
+        let count = |n: u64| json!({"totalTokens": n, "inputTokens": n, "outputTokens": 0});
+        let usage = |total: u64, last: u64| json!({"tokenUsage": {"total": count(total), "last": count(last)}});
+        let compacts = json!({"item": {"type": "contextCompaction", "id": "c"}});
+        for (kind, told, calls) in [
+            (
+                "started",
+                vec![usage(700, 700), usage(750, 50)],
+                vec![700, 50],
+            ),
+            // Its last call again, then one it makes now.
+            ("interacted", vec![usage(400, 90), usage(450, 50)], vec![50]),
+            (
+                "interacted",
+                vec![says("Written."), usage(1100, 700), usage(1150, 50)],
+                vec![700, 50],
+            ),
+            (
+                "interacted",
+                vec![compacts, usage(400, 90), usage(450, 50)],
+                vec![50],
+            ),
+        ] {
+            let mut children = Children::new(CHAT);
+            children.named(CHAT, "item/started", &activity(kind, "one", "/root/a"));
+            children.event("one", "turn/started", &turn("inProgress"));
+            let mut seen = Vec::new();
+            for event in &told {
+                let method = match event["item"].is_object() {
+                    true => "item/started",
+                    false => "thread/tokenUsage/updated",
+                };
+                for (on, update) in children.event("one", method, event) {
+                    if update["sessionUpdate"] == "token_usage" {
+                        assert_eq!(on, "one");
+                        seen.push(update["usage"]["inputTokens"].as_u64().unwrap());
+                    }
+                }
+            }
+            assert_eq!(seen, calls, "{kind} {told:?}");
+        }
     }
 
     #[test]

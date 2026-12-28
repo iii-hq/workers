@@ -30,6 +30,9 @@ pub struct Items {
     /// later is no new one.
     closed: HashSet<String>,
     spent: Spent,
+    /// The thread worked before this process, and Codex didn't say what it
+    /// used: its next count can be its last call told again.
+    older: bool,
 }
 
 fn text(text: &str) -> Value {
@@ -68,15 +71,31 @@ const SAID: &str = "agent_message_chunk";
 /// answer to it, and goes below it.
 const TAKEN_IN: &str = "user_message_chunk";
 const THOUGHT: &str = "agent_thought_chunk";
+/// Items no call of the model's made.
+const NO_CALL: [&str; 3] = ["userMessage", "contextCompaction", "subAgentActivity"];
 
 impl Items {
+    /// Of a sub-agent from before this process.
+    pub fn older() -> Self {
+        Items {
+            older: true,
+            ..Items::default()
+        }
+    }
+
     /// The updates for one notification of its thread; none for
     /// one that shows nothing.
     pub fn event(&mut self, method: &str, params: &Value) -> Vec<Value> {
         let id = params["itemId"].as_str().unwrap_or_default();
         let delta = params["delta"].as_str().unwrap_or_default();
         match method {
-            "item/started" => self.started(&params["item"]),
+            "item/started" => {
+                let kind = params["item"]["type"].as_str().unwrap_or_default();
+                if self.older && !NO_CALL.contains(&kind) {
+                    self.spent.began();
+                }
+                self.started(&params["item"])
+            }
             "item/completed" => self.completed(&params["item"]),
             "item/agentMessage/delta" => {
                 self.streamed.insert(id.into());
@@ -101,8 +120,8 @@ impl Items {
                 vec![self.changed(id, &params["changes"])]
             }
             "turn/plan/updated" => vec![plan(&params["plan"])],
-            "turn/started" => {
-                self.spent.turn_began();
+            "turn/started" if !self.older => {
+                self.spent.began();
                 vec![]
             }
             "thread/tokenUsage/updated" => {
@@ -150,6 +169,7 @@ impl Items {
         *self = Items {
             closed: std::mem::take(&mut self.closed),
             spent: std::mem::take(&mut self.spent),
+            older: self.older,
             ..Items::default()
         };
         out
