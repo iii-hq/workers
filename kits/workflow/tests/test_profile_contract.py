@@ -1568,6 +1568,13 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn("- **A run stops at the budget left.**", changelog.split("\n## 0.1.25", 1)[0])
         self.assertNotRegex(changelog.split("\n## 0.1.25", 1)[0], r"\b(MOT|KAN)-\d")
 
+    def test_a_node_writes_nothing_on_the_board(self):
+        """The orchestrator alone writes the board: DL names every write but the run's own project."""
+        self.assertHasAll(self.dl, ["kanban::ticket::" + write for write in
+                                    ("create", "update", "move", "plan", "criterion", "delete", "restore")])
+        self.assertHasAll(self.dl, ["kanban::comment::create", "kanban::question::record", "kanban::project::*",
+                                    "kanban::milestone::*", "kanban::release::*", "kanban::label::*"])
+
     def test_the_core_keeps_the_iii_base_and_stays_small(self):
         head, body = self.core[len("---\n"):].split("\n---\n", 1)
         self.assertIn("extends: iii", head.splitlines())
@@ -1588,8 +1595,8 @@ class ProfileContractTests(unittest.TestCase):
         # honest caps, the synthesis redo and the search until dry (workflow-discover, loaded only for such a search). The
         # limit came down with the hard budget's file, taken out before release: 415,629. 0.2.7 adds the core's growth,
         # and Search in the program's opening. 0.2.8 adds 560 for observers in place of wakes (the renamed notices are
-        # longer) across every file.
-        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 420665)
+        # longer) across every file. Then 148 for a card's plan and criteria and the milestones in the two copies of DL.
+        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 420813)
         # Measured for 0.2.2 on Opus: without the effort line 2 of 4 sessions stopped right after opening the pull
         # request, where 4 of 4 with it followed the checks. On DeepSeek the line costs time (medium is sent as high).
         self.assertHasAll(head.splitlines(), ["skills_index: false", "reasoning_effort: medium"])

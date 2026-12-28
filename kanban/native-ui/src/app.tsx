@@ -1,9 +1,9 @@
 /**
- * The kanban worker's native app for the iii app (ide/projects/
- * kanban-native-ui/design.md): the board as lanes, a ticket with its
- * conversation, new tickets, filters, and the releases and projects to read.
- * Published by src/native_ui.rs as kanban/native.js; it needs catalogue 2
- * (Markdown, Lanes, named hues, drag and drop, ListDetail.listFill).
+ * The kanban worker's native app for the iii app: the board by state, the
+ * list, a ticket with what it asks and its conversation, new tickets,
+ * filters, and the releases and projects to read. Published by
+ * src/native_ui.rs as kanban/native.js; it needs catalogue 7 (Blocks, the
+ * Meter a touch filters by, Sentence, the page's keys and leading slot).
  */
 
 import { defineApp } from '@iii-dev/native-ui'
@@ -16,7 +16,7 @@ import { TextPage } from './pages/text'
 import { TicketPage } from './pages/ticket'
 
 defineApp({
-  catalog: 2,
+  catalog: 7,
   pages: {
     root: RootPage,
     ticket: TicketPage,
