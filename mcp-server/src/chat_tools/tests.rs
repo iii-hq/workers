@@ -516,6 +516,8 @@ async fn another_harnesses_reply_is_its_last_message() {
             json!("All beds are in."),
         ),
         (text("e3", "user", "And now?"), Value::Null),
+        // One without a text counts as well.
+        (text("e3", "user", ""), Value::Null),
     ] {
         let messages = json!([
             text("e1", "user", "Go"),
@@ -556,6 +558,71 @@ async fn without_the_needs_you_list_it_says_so() {
     let answer = answer.unwrap();
     assert_eq!(answer["state"], "still_working");
     assert!(answer["note"].as_str().unwrap().contains("could not ask"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_end_is_not_told_before_it_is_known_that_no_card_is_open() {
+    let asked = Mutex::new(0);
+    let bus = with_chat(json!({}))
+        .on("harness::status", |_| Ok(json!({ "status": "completed", "result": "Done." })))
+        .on("harness::needs-you::list", move |_| {
+            let mut asked = asked.lock().unwrap();
+            *asked += 1;
+            match *asked {
+                1 => Err(BusError::new("TIMEOUT", "no answer")),
+                _ => Ok(json!({ "items": [{ "session_id": "s_1", "kind": "question", "summary": "Which bed?" }] })),
+            }
+        });
+    let args = json!({ "chat_id": "s_1", "wait_ms": 0 });
+    let (answer, _) = once(bus, "iii_chat_wait", args).await;
+    let answer = answer.unwrap();
+    assert_eq!(answer["state"], "needs_person");
+    assert!(answer.get("note").is_none(), "{answer}");
+}
+
+/// An engine that takes its time.
+struct Slow(Engine);
+
+impl Bus for Slow {
+    async fn call(&self, id: &str, payload: Value, t: Option<u64>) -> Result<Value, BusError> {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        self.0.call(id, payload, t).await
+    }
+    async fn call_void(&self, id: &str, payload: Value) -> Result<(), BusError> {
+        self.0.call_void(id, payload).await
+    }
+}
+
+impl Observe for Slow {
+    fn observe(
+        &self,
+        req: &crate::sessions::ObserveRequest,
+        target: &str,
+    ) -> Box<dyn crate::sessions::ObserverLike> {
+        self.0.observe(req, target)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_chat_far_down_that_is_found_slowly_is_refused_in_time() {
+    // Twenty chats above it, three seconds each.
+    let bus = parents(|id| {
+        let n: u32 = id.strip_prefix("s_")?.parse().ok()?;
+        (n < 20).then(|| format!("s_{}", n + 1))
+    });
+    let engine = Slow(Engine::new(bus));
+    let waits = Waits::default();
+    let env = Env {
+        bus: &engine,
+        waits: &waits,
+        sink: SINK,
+        may: &Everything,
+        max_wait_ms: MAX_WAIT_MS,
+    };
+    let began = tokio::time::Instant::now();
+    let answer = call(&env, "iii_chat_wait", &json!({ "chat_id": "s_1" })).await;
+    assert!(answer.unwrap().unwrap_err().contains("ask again"));
+    assert_eq!(began.elapsed(), Duration::from_millis(wait::MAX_WAIT_MS));
 }
 
 fn delivered(waits: &Waits, observer_id: &str, function_id: &str) -> bool {
@@ -836,23 +903,48 @@ async fn a_list_asks_no_further_after_a_failed_lookup() {
 }
 
 #[tokio::test]
-async fn a_very_long_run_goes_on_before_its_first_shown_message() {
+async fn a_very_long_step_is_read_to_its_start() {
     let messages: Vec<Value> = (0..205)
         .map(|n| {
             json!({ "entry_id": format!("e{n}"), "message": {
-            "role": "user", "timestamp": n, "content": [{ "type": "text", "text": "x" }] } })
+            "role": "assistant", "timestamp": n, "content": [{ "type": "text", "text": "x" }] } })
         })
         .collect();
     let bus = with_chat(json!({})).on("session::messages-tail", move |_| {
         Ok(json!({ "messages": messages, "has_more": true, "oldest_entry_id": "e0" }))
     });
-    let (answer, _) = once(bus, "iii_chat_read", json!({ "chat_id": "s_1" })).await;
-    let answer = answer.unwrap();
-    assert_eq!(answer["messages"].as_array().unwrap().len(), 200);
-    assert_eq!(
-        (&answer["left_out"], &answer["older"]),
-        (&json!(5), &json!("e5"))
-    );
+    for (before, end) in [(None, None), (Some("u9"), Some("u9"))] {
+        let mut args = json!({ "chat_id": "s_1" });
+        if let Some(before) = before {
+            args["before"] = json!(before);
+        }
+        let (answer, _) = once(bus.clone(), "iii_chat_read", args.clone()).await;
+        let answer = answer.unwrap();
+        assert_eq!(answer["messages"].as_array().unwrap().len(), 200);
+        assert_eq!(answer["messages"][0]["entry_id"], "e5");
+        assert_eq!(answer["left_out"], 5);
+
+        args["before"] = answer["older"].clone();
+        let (rest, engine) = once(bus.clone(), "iii_chat_read", args).await;
+        let rest = rest.unwrap();
+        let ids = rest["messages"].as_array().unwrap().iter();
+        let ids: Vec<&str> = ids.filter_map(|m| m["entry_id"].as_str()).collect();
+        assert_eq!(ids, ["e0", "e1", "e2", "e3", "e4"]);
+        // From there on by whole steps again.
+        assert_eq!(
+            (&rest["left_out"], &rest["older"]),
+            (&Value::Null, &json!("e0"))
+        );
+        let (_, query) = engine.bus.calls().pop().unwrap();
+        assert_eq!(query["until_entry_id"], "e5");
+        assert_eq!(
+            query.get("before_entry_id"),
+            end.map(|end| json!(end)).as_ref()
+        );
+    }
+    let gone = json!({ "chat_id": "s_1", "before": "gone|" });
+    let (answer, _) = once(bus, "iii_chat_read", gone).await;
+    assert!(answer.unwrap_err().contains("read it again"));
 }
 
 /// Allows what is not listed for it, and notes what it was asked.
