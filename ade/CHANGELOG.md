@@ -4,11 +4,8 @@
 
 ### Changed
 
-- **On a phone, pulling the conversation down puts the keyboard away.** It covered half of what one
-  wanted to read back. The draft stays.
-- **On a phone, Return starts a new line, and the send button sends.** With the default
-  send key Return sent, so half-written messages went out. A keyboard attached to a phone or tablet
-  still follows the send key chosen in Settings.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -20,6 +17,11 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **On a phone, Return starts a new line, and the send button sends.** With the default
+  send key Return sent, so half-written messages went out. A keyboard attached to a phone or tablet
+  still follows the send key chosen in Settings.
+- **On a phone, pulling the conversation down puts the keyboard away.** It covered half of what one
+  wanted to read back. The draft stays.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
