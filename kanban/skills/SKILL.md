@@ -168,8 +168,9 @@ pre-verified `kanban::ticket::get` call. To point the user at a ticket in a
 reply, write `@kanban(id="<uuid>")` with the `id` a function returned — the
 console renders it as a ticket pill. Projects and milestones work the same way:
 `@kanban-project(id="<id>")` and `@kanban-milestone(id="<id>")`. (The
-`kanban::mention::*` functions serve the composer and that block; they are
-internal.)
+`kanban::mention::*` functions serve the composer and that block, and
+`kanban::project::options` and `kanban::milestone::options` the form of a
+widget in the iii app; they are internal.)
 
 ## Observing the board
 

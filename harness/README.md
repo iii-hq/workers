@@ -3216,8 +3216,9 @@ stands for) and `<harness>::background::list` for another harness's (`waiting`, 
 its agent goes on when one ends; a monitor is `running`). One that listens on a port in
 `shell::servers::list` is a `server`, with that list's id as `server_id`: `running`,
 unless an observer is on its job's end. A server of the chat whose command has ended
-(started with `&`, say), or that runs in another process group than its command and so doesn't
-end with it (`timeout 1h npm run dev`), is listed by itself (`server:<id>`).
+(started with `&`, say), that runs in another process group than its command and so doesn't
+end with it (`timeout 1h npm run dev`), or whose command a page started for the chat, is
+listed by itself (`server:<id>`).
 `title` is the agent's words for the command or the program's name, never the command
 line, which can hold a password. `harness::on-waiting-changed { session_id }` rings
 when the list may have changed; one that comes while you read means read again. For the

@@ -260,6 +260,15 @@ impl Worker {
         self.write("session::append", entry).await;
     }
 
+    /// A notice under an id of its own: written once, however often what it is
+    /// about is read.
+    pub async fn notice_as(&self, id: &str, entry_id: String, message: &str) {
+        let turn = self.with(id, |s| s.turn_id()).flatten();
+        let mut entry = notice_entry(id, turn.as_deref(), message, None);
+        entry["entry_id"] = json!(entry_id);
+        self.write("session::append", entry).await;
+    }
+
     /// Sends a notice the conversation keeps until the Chat has it
     /// ([`crate::cli::sess::Sess::keep_notice`]). On disk first: a worker that ends right
     /// after it was sent would write another one for the same. So one that can't be saved
@@ -298,12 +307,18 @@ impl Worker {
         if !block && !body.contains('\n') && body.chars().count() <= 200 {
             return self.notice(id, &body).await;
         }
+        self.block(id, format!("cc_o_{}_{}", now_ms(), random_hex(3)), &body)
+            .await;
+    }
+
+    /// What a command printed, as a block of code.
+    pub async fn block(&self, id: &str, entry_id: String, body: &str) {
         self.append(
             id,
-            format!("cc_o_{}_{}", now_ms(), random_hex(3)),
+            entry_id,
             json!({
                 "role": "assistant",
-                "content": [{ "type": "text", "text": format!("```\n{body}\n```") }],
+                "content": [{ "type": "text", "text": code_block(body) }],
                 "stop_reason": "end",
                 "agent": NS, "provider": PROVIDER, "model": "claude-code", "timestamp": now_ms(),
             }),
@@ -338,13 +353,23 @@ pub(crate) fn notice_entry(
     entry
 }
 
-/// Text without terminal colours and styles.
+/// Text without terminal colours and styles, and nothing around it.
 pub fn plain_text(text: &str) -> String {
+    without_styles(text).trim().to_string()
+}
+
+/// Text without terminal colours and styles.
+pub fn without_styles(text: &str) -> String {
     static ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").unwrap());
-    ANSI.replace_all(text, "")
-        .replace('\r', "")
-        .trim()
-        .to_string()
+    ANSI.replace_all(text, "").replace('\r', "")
+}
+
+/// `body` as a block of code, whatever it has: the fence is longer than any
+/// run of backticks in it.
+fn code_block(body: &str) -> String {
+    let runs = body.split(|c| c != '`').map(str::len);
+    let fence = "`".repeat(runs.max().unwrap_or(0).max(2) + 1);
+    format!("{fence}\n{body}\n{fence}")
 }
 
 /// A command's output as the Chat shows it: the plain text Claude Code wrote
@@ -438,7 +463,7 @@ pub fn map_assistant_blocks(
 }
 
 pub fn map_result_content(raw: &Value) -> Value {
-    let mut text = match raw {
+    let text = match raw {
         Value::String(s) => s.clone(),
         Value::Array(blocks) => blocks
             .iter()
@@ -453,6 +478,11 @@ pub fn map_result_content(raw: &Value) -> Value {
         Value::Null => String::new(),
         other => other.to_string(),
     };
+    json!([{ "type": "text", "text": bounded(text) }])
+}
+
+/// `text`, no longer than the Chat takes of a result ([`MAX_RESULT_CHARS`]).
+pub fn bounded(mut text: String) -> String {
     if text.len() > MAX_RESULT_CHARS {
         let mut cut = MAX_RESULT_CHARS;
         while !text.is_char_boundary(cut) {
@@ -461,7 +491,7 @@ pub fn map_result_content(raw: &Value) -> Value {
         text.truncate(cut);
         text.push_str("\n… [truncated]");
     }
-    json!([{ "type": "text", "text": text }])
+    text
 }
 
 pub fn user_text(content: &Value) -> String {
@@ -540,6 +570,15 @@ mod tests {
                 .unwrap()
                 .ends_with("[truncated]")
         );
+    }
+
+    // Prevents: what a command printed cut short, and the rest of it drawn as
+    // text, at a fence of its own.
+    #[test]
+    fn a_block_holds_the_fences_it_has() {
+        assert_eq!(code_block("a `b`"), "```\na `b`\n```");
+        assert_eq!(code_block("```sh\nls\n```"), "````\n```sh\nls\n```\n````");
+        assert_eq!(code_block("`````"), "``````\n`````\n``````");
     }
 
     #[test]
