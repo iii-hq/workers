@@ -685,6 +685,10 @@ pub struct TurnRecord {
     /// start another turn indefinitely.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reseed_queue_id: Option<String>,
+    /// Whose day the promised next turn goes by: what the messages said that
+    /// waited for the end of this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_day: Option<crate::today::NextDay>,
     /// A finished turn that dropped its promised reseed and has not yet sent the
     /// completion that ends its exchange: stored by the write that drops
     /// `continues`, cleared once that completion is sent.
@@ -1022,6 +1026,7 @@ pub(crate) mod tests {
             continues: false,
             owes_completion: false,
             reseed_queue_id: None,
+            next_day: None,
             fired_observers: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,

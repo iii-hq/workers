@@ -1710,6 +1710,34 @@ async fn a_send_without_a_ledger_is_unchanged_for_any_caller() {
     );
 }
 
+/// Its message waits while a turn runs, and keeps its zone; a person's needs
+/// none there, it is the chat's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedules_waiting_message_keeps_its_time_zone() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    for (key, zone, kept) in [
+        (None, "Asia/Tokyo", Some("Asia/Tokyo")),
+        (Some("p1"), "Europe/Paris", None),
+    ] {
+        let req = serde_json::from_value(json!({"session_id": "s", "message": "Which day is it?",
+            "model": "m", "idempotency_key": key, "options": {"time_zone": zone}}))
+        .unwrap();
+        let sent = Box::pin(handle_call(&stack.deps, req)).await.unwrap();
+        assert_eq!(sent.queued, Some(true));
+        let rows = crate::state::list_queued(&stack.deps.iii, "s", 1000);
+        let rows = rows.await.unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.written_at.is_some() == key.is_some());
+        assert_eq!(row.unwrap().time_zone.as_deref(), kept, "{key:?}");
+    }
+    let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000);
+    let options = turn.await.unwrap().unwrap().options;
+    assert_eq!(options.time_zone.as_deref(), Some("Europe/Paris"));
+    assert_eq!(options.run_time_zone, None);
+}
+
 /// Prevents: the turn loop charging a refusal that spent nothing, or charging
 /// a send's final attempt alone when the router retried one that reported
 /// usage.

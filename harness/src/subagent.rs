@@ -1609,6 +1609,7 @@ mod tests {
             continues: false,
             owes_completion: false,
             reseed_queue_id: None,
+            next_day: None,
             fired_observers: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,

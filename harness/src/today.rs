@@ -16,13 +16,19 @@
 //!   wrote and for the sub-agents it starts.
 //! - A zone in a worker's message (a schedule's) counts for the turn it starts
 //!   and that turn's sub-agents: it may arrive in a person's chat, and must not
-//!   move it to another zone. In a running turn it changes nothing.
+//!   move it to another zone. In a running turn it changes nothing; one that
+//!   waited until that turn was over has its zone for the next, unless another
+//!   message that waited goes by the chat's, as a person's does.
 //! - Without one the day is UTC's, and the notice says so.
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::clients::session::LoadedEntry;
+use crate::functions::send::DeliveryChannel;
+use crate::state::QueuedMessage;
 use crate::types::turn::{TurnOptions, TurnRecord};
 use crate::window::Window;
 
@@ -52,6 +58,40 @@ pub fn take_in(options: &mut TurnOptions, sent: Option<&str>, by_a_person: bool)
 /// message of its own to name a zone.
 pub fn carried(mut options: TurnOptions) -> TurnOptions {
     options.run_time_zone = None;
+    options
+}
+
+/// What the messages say about the day of the turn they open, when they waited
+/// until the one before was over.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NextDay {
+    /// One of them goes by the chat's zone, and so does the turn: a person's
+    /// message or answer to a card, or a worker's that named none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    chat: bool,
+    /// The zone the last worker's message named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    time_zone: Option<String>,
+}
+
+/// Messages that waited are delivered, and `record`'s turn is at its end.
+pub fn note_waited(record: &mut TurnRecord, rows: &[QueuedMessage]) {
+    for row in rows {
+        if row.time_zone.is_some() {
+            record.next_day.get_or_insert_default().time_zone = row.time_zone.clone();
+        } else if row.channel == Some(DeliveryChannel::Direct) {
+            record.next_day.get_or_insert_default().chat = true;
+        }
+    }
+}
+
+/// The options of the turn that answers them.
+pub fn after(record: &TurnRecord) -> TurnOptions {
+    let mut options = carried(record.options.clone());
+    // After a stop only a person's message is answered, queued or not.
+    let next = record.next_day.as_ref();
+    let next = next.filter(|next| !next.chat && !record.written_after_stop());
+    options.run_time_zone = next.and_then(|next| next.time_zone.clone());
     options
 }
 
@@ -230,6 +270,18 @@ mod tests {
         let mut next = turn(None).options;
         inherit(&mut next, &run);
         assert!(text(&next, at("2026-12-27T17:30:00Z")).contains("(Europe/Paris). "));
+    }
+
+    #[test]
+    fn after_a_stop_the_person_is_answered_by_their_day() {
+        let mut record = turn(Some("Europe/Paris"));
+        record.next_day = Some(NextDay {
+            chat: false,
+            time_zone: Some("Asia/Tokyo".into()),
+        });
+        assert_eq!(after(&record).run_time_zone.as_deref(), Some("Asia/Tokyo"));
+        (record.stopped_at, record.written_at) = (Some(1), Some(2));
+        assert_eq!(after(&record).run_time_zone, None);
     }
 
     #[test]

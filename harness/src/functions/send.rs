@@ -1877,6 +1877,7 @@ async fn try_enqueue(
         written_at: None,
         turn_opts: None,
         voice: d.voice.cloned(),
+        time_zone: options.run_time_zone.clone(),
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -2500,6 +2501,8 @@ pub(crate) async fn next_turn_options(
     options.response_language = prev.options.response_language.clone();
     options.composer_args = prev.options.composer_args.clone();
     crate::today::inherit(&mut options, &prev.options);
+    // It runs again, a schedule's still by the schedule's day.
+    options.run_time_zone = prev.options.run_time_zone.clone();
     options.output = prev.options.output.clone();
     crate::budget::prepare_root(deps, &prev.session_id, &mut options, Some(prev), None).await?;
     if let Some(provider_options) = options.provider_options.as_mut() {
@@ -3443,6 +3446,7 @@ pub(crate) async fn seed_new(
         reseed_queue_id: prior
             .filter(|r| r.continues)
             .and_then(|r| r.reseed_queue_id.clone()),
+        next_day: None,
         fired_observers: Vec::new(),
         watermark_entry_id: None,
         stream_request_id: None,
@@ -3944,10 +3948,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_retried_turn_keeps_its_composer_args() {
+    async fn a_retried_turn_keeps_its_composer_args_and_its_day() {
         let deps = crate::functions::observe::tests::disconnected_deps();
         let mut prev = crate::types::turn::tests::record();
         prev.options.composer_args = Some("approve=on".into());
+        prev.options.time_zone = Some("Europe/Paris".into());
+        prev.options.run_time_zone = Some("Asia/Tokyo".into());
         let options = tokio::time::timeout(
             std::time::Duration::from_secs(2),
             next_turn_options(&deps, &WorkerConfig::default(), &prev),
@@ -3956,6 +3962,8 @@ mod tests {
         .expect("no engine call")
         .unwrap();
         assert_eq!(options.composer_args.as_deref(), Some("approve=on"));
+        assert_eq!(options.time_zone, prev.options.time_zone);
+        assert_eq!(options.run_time_zone, prev.options.run_time_zone);
     }
 
     #[test]
@@ -4386,6 +4394,7 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                time_zone: None,
                 queued_at: 0,
             }
         }
@@ -4408,6 +4417,7 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                time_zone: None,
                 queued_at: at,
             }
         }
@@ -4451,6 +4461,7 @@ mod tests {
             written_at: None,
             turn_opts: None,
             voice: None,
+            time_zone: None,
             queued_at: 4242,
         };
         let before = (
@@ -4569,6 +4580,7 @@ mod tests {
             continues: false,
             owes_completion: false,
             reseed_queue_id: None,
+            next_day: None,
             fired_observers: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,

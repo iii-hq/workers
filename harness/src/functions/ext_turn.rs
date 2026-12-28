@@ -888,6 +888,7 @@ pub async fn send(
                 written_at: None,
                 turn_opts: Some(opts),
                 voice,
+                time_zone: None,
                 queued_at: AgentMessage::now_ms(),
             };
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
@@ -1141,6 +1142,7 @@ pub(crate) async fn delegate(
             written_at: None,
             turn_opts: Some(opts),
             voice: None,
+            time_zone: None,
             queued_at: AgentMessage::now_ms(),
         };
         crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
@@ -1187,6 +1189,7 @@ async fn queue_notification(
         written_at: None,
         turn_opts: None,
         voice: None,
+        time_zone: None,
         queued_at: AgentMessage::now_ms(),
     };
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;

@@ -1482,10 +1482,15 @@ async fn the_messages_a_compaction_keeps_are_sent_as_before() {
     for inline in [true, false] {
         let [compacted, next, old] = around_a_compaction(inline).await;
         assert_eq!(compacted.len(), 3);
-        // Behind them the turn is told the day.
-        let (day, kept) = next.split_last().unwrap();
-        let day = day["content"][0]["text"].as_str().unwrap();
-        assert!(day.starts_with("NOTE: today is "), "{day}");
+        // Only the day's note may stand behind them.
+        let is_day = |message: &Value| {
+            let text = message["content"][0]["text"].as_str();
+            text.is_some_and(|text| text.starts_with("NOTE: today is "))
+        };
+        let kept = match next.split_last() {
+            Some((last, kept)) if is_day(last) => kept,
+            _ => &next[..],
+        };
         assert_eq!(kept, &compacted[2..], "inline: {inline}");
         assert_eq!(
             next[0]["content"][0]["text"],

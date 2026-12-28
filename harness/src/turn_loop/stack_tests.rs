@@ -1192,6 +1192,62 @@ async fn a_send_that_joins_during_generation_stays_known() {
     assert_eq!(turn["sends"][0]["entry_id"], "e_idem_k");
 }
 
+/// Prevents: a schedule whose message waited for the turn before it going by
+/// the chat's day, or by that turn's when another schedule started it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_waited_brings_its_zone_to_the_turn_it_opens() {
+    let (paris, tokyo) = (Some("Europe/Paris"), Some("Asia/Tokyo"));
+    let direct = Some(crate::functions::send::DeliveryChannel::Direct);
+    let schedule = (direct, None, tokyo);
+    let (person, card_answer) = ((direct, Some(2), None), (direct, None, None));
+    let notice = (None, None, None);
+    for (waiting, zone) in [
+        (vec![schedule], tokyo),
+        (vec![schedule, notice], tokyo),
+        (vec![notice], None),
+        (vec![schedule, person], None),
+        (vec![person, schedule], None),
+        (vec![schedule, card_answer], None),
+    ] {
+        let case = format!("{waiting:?}");
+        let (next, _, _) =
+            run_on_fake_engine(json!({}), json!([]), None, json!({}), |deps| async move {
+                let stored = || crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000);
+                let mut record = stored().await.unwrap().unwrap();
+                record.options.time_zone = paris.map(str::to_string);
+                record.options.run_time_zone = Some("America/New_York".into());
+                for (n, (channel, written_at, time_zone)) in waiting.into_iter().enumerate() {
+                    let row = crate::state::QueuedMessage {
+                        id: format!("q_{n}"),
+                        session_id: "s".into(),
+                        message: AgentMessage::user_text("Which day is it?"),
+                        entry_id: format!("e_{n}"),
+                        origin: None,
+                        channel,
+                        written_at,
+                        turn_opts: None,
+                        voice: None,
+                        time_zone: time_zone.map(str::to_string),
+                        queued_at: n as i64,
+                    };
+                    let queued = crate::state::enqueue_message(&deps.iii, &row, 2_000);
+                    queued.await.unwrap();
+                }
+                let ending = deps.clone();
+                let end = tokio::spawn(async move {
+                    let session = ending.session().await;
+                    finalize_completed(&ending, &session, &mut record, None).await
+                });
+                end.await.expect("the end of the turn").unwrap();
+                stored().await.unwrap().unwrap()
+            })
+            .await;
+        assert_ne!(next.turn_id, "t1", "{case}");
+        assert_eq!(next.options.time_zone.as_deref(), paris, "{case}");
+        assert_eq!(next.options.run_time_zone.as_deref(), zone, "{case}");
+    }
+}
+
 /// A person who has travelled writes while the model answers: the turn's own
 /// writes keep their new time zone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2267,6 +2323,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                time_zone: None,
                 queued_at: 1,
             };
             crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
@@ -2745,6 +2802,7 @@ async fn queue_three_messages(deps: &Deps) {
             written_at: None,
             turn_opts: None,
             voice: None,
+            time_zone: None,
             queued_at,
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
@@ -2836,6 +2894,7 @@ async fn queue_notification_then_message(deps: &Deps) {
             written_at: None,
             turn_opts: None,
             voice: None,
+            time_zone: None,
             queued_at,
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
@@ -3726,6 +3785,7 @@ async fn finalize_t1_after_queueing_a_notification(
         entry_id: "e_fire_sub_1".into(),
         origin: Some(json!({ "notification": true, "binding": "sub" })),
         voice: None,
+        time_zone: None,
         queued_at: 1,
         channel: None,
         written_at: None,

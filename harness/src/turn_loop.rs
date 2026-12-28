@@ -3764,6 +3764,7 @@ async fn drain_queued_best_effort(
     )
     .await;
     note_delivered(record, &rows);
+    crate::today::note_waited(record, &rows);
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
         // Only the last append may still be queued. Give it one turn,
@@ -3818,7 +3819,7 @@ async fn reseed_after_finalize_drain(
         deps,
         &cfg,
         &record.session_id,
-        crate::today::carried(record.options.clone()),
+        crate::today::after(record),
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,
@@ -9133,6 +9134,7 @@ mod tests {
             written_at: None,
             turn_opts: None,
             voice: None,
+            time_zone: None,
             queued_at: 0,
         }
     }
