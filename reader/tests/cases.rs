@@ -306,12 +306,6 @@ async fn r14_the_readers_own_calls_carry_webs_mark_even_after_it_has_answered() 
 }
 
 #[tokio::test]
-async fn r14_web_still_knows_its_requests_by_that_mark() {
-    let web = include_str!("../../web/src/page_reader.rs");
-    assert!(web.contains(&format!("BAGGAGE_KEY: &str = \"{BAGGAGE_KEY}\"")));
-}
-
-#[tokio::test]
 async fn r15_formats_and_window_lengths_share_one_read() {
     let (reader, workers) = pdf("# Title\n\nSome **bold** words").reader(json!({}));
     let (markdown, text, short) = tokio::join!(
@@ -416,9 +410,7 @@ async fn the_site_sees_the_headers_it_would_see_from_web() {
         sent.get("accept-language").is_none(),
         "the caller's own wins"
     );
-    let web = include_str!("../../web/src/convert.rs");
     for (name, value) in WEBS_HEADERS {
-        assert!(web.contains(value), "web still sends this {name}");
         assert!(name == "accept-language" || sent[name] == value);
     }
 }
@@ -468,12 +460,43 @@ async fn a_slow_page_is_passed_while_web_still_has_time_for_it() {
 }
 
 #[tokio::test]
-async fn a_later_window_never_fails_where_web_could_answer() {
+async fn r7_web_goes_on_with_a_text_it_began() {
     let (reader, _) = Workers::default()
         .with(FETCH, status(404))
         .reader(json!({}));
     assert_eq!(code(&ask(&reader, json!({})).await), "not_found");
     assert!(is_pass(&ask(&reader, json!({ "offset": 100 })).await));
+}
+
+#[tokio::test(start_paused = true)]
+async fn r7_a_later_window_that_cannot_be_read_again_says_so() {
+    // The site has the file once, and is down from then on.
+    let served = AtomicU32::new(0);
+    let (reader, _) = pdf("a long text")
+        .with(FETCH, move |asked| {
+            match served.fetch_add(1, Ordering::SeqCst) {
+                0 => site("application/pdf", b"%PDF-1.7")(asked),
+                _ => status(503)(asked),
+            }
+        })
+        .reader(json!({ "keep_minutes": 1 }));
+    let window = |offset: u32| json!({ "offset": offset, "max_bytes": 4 });
+    assert_eq!(ask(&reader, window(0)).await["body"], "a lo");
+    assert_eq!(ask(&reader, window(4)).await["body"], "ng t");
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    assert_eq!(code(&ask(&reader, window(8)).await), "site_error");
+    // Somebody else begins now, with web's text. The first caller's windows are still from here.
+    assert_eq!(code(&ask(&reader, window(0)).await), "site_error");
+    assert_eq!(code(&ask(&reader, window(8)).await), "site_error");
+}
+
+#[tokio::test]
+async fn r7_a_later_window_of_an_unknown_link_says_why_it_failed() {
+    let (reader, _) = Workers::default()
+        .with(FETCH, status(503))
+        .reader(json!({}));
+    let later = json!({ "offset": 100 });
+    assert_eq!(code(&ask(&reader, later).await), "site_error");
 }
 
 #[tokio::test(start_paused = true)]

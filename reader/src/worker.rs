@@ -13,6 +13,7 @@ use crate::failure::Failure;
 use crate::read::{self, Found, Link, Outcome};
 use crate::shelf::{Asked, Shelf, key_of};
 use crate::status::{self, Status};
+use crate::windows::Windows;
 
 /// How many files are read at a time.
 const AT_ONCE: usize = 4;
@@ -21,6 +22,7 @@ pub struct Reader {
     workers: Arc<dyn Caller>,
     live: Arc<Live>,
     shelf: Arc<Shelf>,
+    windows: Windows,
     turns: Arc<Semaphore>,
 }
 
@@ -30,6 +32,7 @@ impl Reader {
             workers,
             live,
             shelf: Arc::default(),
+            windows: Windows::default(),
             turns: Arc::new(Semaphore::new(AT_ONCE)),
         })
     }
@@ -66,15 +69,27 @@ impl Reader {
     }
 
     async fn answer(&self, asked: &Asked, window: Window, late: Instant) -> Reply {
+        let is_first = window.offset == 0;
         let reply = match asked.outcome.clone().await {
-            // The windows before this one were web's: a failure would end them.
-            Err(_) if window.offset > 0 => Reply::pass(),
-            Err(failure) => refuse(failure),
+            Err(_) if !is_first && self.windows.are_webs(&asked.key) => Reply::pass(),
+            Err(failure) => {
+                // `web` answers a first window itself then.
+                if is_first {
+                    self.windows.left_to_web(asked.key);
+                }
+                refuse(failure)
+            }
             // The next call for the link is passed at once.
             Ok(Found::Pass) if Instant::now() > late => return Reply::still_reading(),
-            Ok(Found::Pass) => Reply::pass(),
+            Ok(Found::Pass) => {
+                if is_first {
+                    self.windows.left_to_web(asked.key);
+                }
+                Reply::pass()
+            }
             // Off the runtime: a long text takes a while to turn into plain text.
             Ok(Found::Text(read)) => {
+                self.windows.answered_here(asked.key);
                 tokio::task::spawn_blocking(move || Reply::text(&read, window))
                     .await
                     .unwrap_or_else(|_| refuse(Failure::internal()))

@@ -79,7 +79,7 @@ struct Kept {
 
 /// A place at a read, under way or over.
 pub struct Asked {
-    key: Key,
+    pub key: Key,
     number: u64,
     pub outcome: Flight,
 }

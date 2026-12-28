@@ -39,7 +39,9 @@ clap = { version = "4", features = ["derive", "env"] }
 [dev-dependencies]
 iii-function-titles = { path = "../crates/function-titles" }
 jsonschema = { version = "0.18", default-features = false, features = ["draft202012"] }
+tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
+wiremock = "0.6"
 
 [profile.release]
 lto = "thin"

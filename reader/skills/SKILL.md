@@ -24,10 +24,6 @@ carries `page_reader: true` and a `reader` object when the text came from here.
   with `offset: 0`.
 - `reader.complete` is `false`: `reader.warnings` says what is missing, such as
   the pages of a PDF that need OCR. Say so instead of treating the text as whole.
-- `reader_error.error` is `worker_missing`: tell the person which worker to
-  add. The message names the command.
-- `reader_error.error` is `too_large`: the message names the setting that would
-  let the file through.
 - A link may have changed since you read it: pass `fresh: true` once.
 
 ## Boundaries
@@ -37,8 +33,3 @@ carries `page_reader: true` and a `reader` object when the text came from here.
 - It signs in nowhere. A link that needs one fails with `sign_in_required`.
 - It doesn't do OCR. `document::ocr` does, for a file you have.
 - It doesn't run a page's scripts.
-
-## Functions
-
-- `reader::status` — which kinds of links can be read now, and what is missing
-  for the others.

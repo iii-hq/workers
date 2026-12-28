@@ -1,6 +1,8 @@
 //! Stand-ins for the workers the reader calls.
 // Each test file uses its part of them.
 #![allow(dead_code)]
+pub mod live;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

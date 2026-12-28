@@ -99,4 +99,7 @@ answer in iii's traces, links and texts included, unless
 `III_DISABLE_TRACE_PAYLOADS=1` is set for them. `reader` never does.
 
 When a text is gone, the next window comes from a new read of the link. If the
-file has changed meanwhile, that window doesn't fit the ones before it.
+file has changed meanwhile, that window doesn't fit the ones before it. If the
+link can't be read any more, the window is an error and never a piece of
+another text. For that `reader` remembers for a day which links it answered,
+only as hashes and in memory.

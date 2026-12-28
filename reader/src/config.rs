@@ -13,7 +13,7 @@ pub const CONFIG_DESCRIPTION: &str =
 
 /// Base64 makes a file a third longer, and one message of the engine holds 64 MiB.
 const MOST_DOWNLOAD_BYTES: u64 = 40 * 1024 * 1024;
-const MOST_KEEP_MINUTES: u64 = 24 * 60;
+pub const MOST_KEEP_MINUTES: u64 = 24 * 60;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
