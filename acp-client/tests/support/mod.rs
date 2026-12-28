@@ -184,6 +184,9 @@ impl FakeHost {
                         message["stop_reason"] = reason.clone();
                         message.as_object_mut().unwrap().remove("streaming");
                     }
+                    if let Some(why) = payload.get("error_message") {
+                        message["error_message"] = why.clone();
+                    }
                 }
                 _ => {}
             }

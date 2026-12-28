@@ -212,17 +212,25 @@ pub fn render_entries(
     Some(Handoff { text, omitted })
 }
 
-/// Where an ACP agent's answer says why it failed: `acp-client` adds that as
-/// the last text of an answer it closes with `error` (`Mapper::finish` and
-/// `close_reply` there). It closes a refusal so too, which has no such text but
-/// a notice with the reason `refusal` behind it. One from before that notice
-/// (acp-client 0.2.1 and older) loses its last text here.
+/// Where an answer says why it failed: the text that `error_message` repeats. Only for
+/// what older versions of `acp-client` wrote is it a guess: they added the reason as the
+/// last text and left no mark, so an ACP agent's failed answer without one loses its last
+/// text here. They closed a refusal the same way, which has a notice with the reason
+/// `refusal` behind it, or none from acp-client 0.2.1 and before.
 fn failure_of(assistant: &AssistantMessage) -> Option<usize> {
-    if assistant.stop_reason != StopReason::Error || !assistant.provider.starts_with("acp-") {
+    if assistant.stop_reason != StopReason::Error {
         return None;
     }
-    let is_text = |block: &ContentBlock| matches!(block, ContentBlock::Text { .. });
-    assistant.content.iter().rposition(is_text)
+    let mut blocks = assistant.content.iter();
+    match &assistant.error_message {
+        Some(why) => {
+            blocks.rposition(|block| matches!(block, ContentBlock::Text { text } if text == why))
+        }
+        None if assistant.provider.starts_with("acp-") => {
+            blocks.rposition(|block| matches!(block, ContentBlock::Text { .. }))
+        }
+        None => None,
+    }
 }
 
 fn items(

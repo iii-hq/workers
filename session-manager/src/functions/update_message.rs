@@ -25,6 +25,12 @@ pub struct UpdateMessageRequest {
     /// final write of a streamed reply; it also clears the message's
     /// `streaming` flag. Omit on streaming content updates.
     pub stop_reason: Option<StopReason>,
+    /// Why the reply failed — only for `assistant` messages, beside
+    /// `stop_reason: "error"`. When `content` ends on the same words as a text
+    /// block, those are the reason and not the model's. Omit to keep the
+    /// stored value.
+    #[serde(default)]
+    pub error_message: Option<String>,
     /// `true` marks an `assistant` message as streaming again: sent by the
     /// writes of a stream that may regenerate over a finished reply. A
     /// `stop_reason` in the same call still ends the stream.

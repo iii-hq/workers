@@ -35,7 +35,7 @@ use crate::report::{self, ErrorKind, REPORT_BACKOFF, Report, TurnOutcome};
 use crate::rpc::Inbound;
 use crate::subagents::Subagents;
 use crate::task::Task;
-use crate::transcript::{StopReason, Write};
+use crate::transcript::{End, StopReason, Write};
 use crate::turn;
 use crate::uploads;
 use crate::writer::{STREAM_BATCH, TranscriptWriter, WRITE_TIMEOUT_MS};
@@ -1067,6 +1067,7 @@ impl Manager {
             content,
             stop_reason: StopReason::Error,
         };
+        writer.closing_with(&End::Error(RESTARTED.into()));
         writer.apply(vec![close]).await;
     }
 }

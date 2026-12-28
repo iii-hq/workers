@@ -316,6 +316,39 @@ fn what_an_acp_agent_failed_on_is_no_part_of_its_answer() {
     assert!(t.contains(whole), "{t}");
 }
 
+// Prevents: the last words of an answer taken for its error, or an error read as an
+// answer, because the agent's worker lays it out in another way one day.
+#[test]
+fn an_answer_that_names_its_error_loses_that_and_nothing_else() {
+    let failed = |provider: &str, said: &[&str], why: &str| {
+        let blocks = said
+            .iter()
+            .map(|text| json!({"type": "text", "text": text}));
+        let mut answer = assistant("e2", provider, json!(blocks.collect::<Vec<_>>()));
+        let Some(AgentMessage::Assistant(message)) = &mut answer.message else {
+            panic!("an answer");
+        };
+        message.stop_reason = StopReason::Error;
+        message.error_message = Some(why.into());
+        let entries = [person("e1", "go"), answer, person("e3", "next")];
+        text(&entries, "e3", &HashMap::new())
+    };
+    let half = "e2 (cut off before it was complete)\nThe first ha";
+    // Wherever it stands, and whoever the agent is.
+    for said in [
+        ["The first ha", "It exited."],
+        ["It exited.", "The first ha"],
+    ] {
+        for provider in ["acp-codex", "other"] {
+            let t = failed(provider, &said, "It exited.");
+            assert!(t.contains(half) && !t.contains("exited"), "{t}");
+        }
+    }
+    // Not in the answer's words at all: they stay whole.
+    let t = failed("acp-codex", &["The first ha"], "It exited.");
+    assert!(t.contains(half), "{t}");
+}
+
 #[test]
 fn an_answer_that_ended_early_says_so_and_a_refusal_is_whole() {
     let ended = |stop_reason| {

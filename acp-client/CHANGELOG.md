@@ -246,6 +246,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- **An answer that failed says which of its texts is the reason.** The reason stays the
+  answer's last text, for the person to read, and the message now has it as
+  `error_message` too. So whoever hands the conversation on can leave it out without
+  guessing (`harness::handoff::render` does).
 - **A picture's file is the one that was attached.** The app also sends an image
   to show, which may be a smaller copy, and that one was saved under the
   picture's name. The agent's file is now the original. The image's own bytes are

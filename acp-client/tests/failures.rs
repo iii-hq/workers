@@ -84,6 +84,11 @@ async fn an_agent_that_exits_mid_prompt_fails_with_its_stderr() {
             {"type": "text", "text": "Fake exited (code 1).\n\nboom"},
         ])
     );
+    // So that whoever reads the answer can tell the two apart.
+    assert_eq!(
+        assistant["message"]["error_message"],
+        "Fake exited (code 1).\n\nboom"
+    );
 
     s.agent.rewrite(says("ok"));
     s.turn("s1", "t2", json!({})).await.unwrap();
@@ -337,6 +342,7 @@ async fn the_boot_sweep_fails_a_turn_the_worker_was_running() {
         json!([{"type": "text", "text": "partial"}, {"type": "text", "text": RESTARTED}])
     );
     assert_eq!(updates[0]["stop_reason"], "error");
+    assert_eq!(updates[0]["error_message"], RESTARTED);
     assert_eq!(
         calls_to(&host, "harness::ask::withdraw"),
         [json!({"session_id": "s9", "question_id": "q_t9_1"})]
