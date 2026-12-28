@@ -149,8 +149,8 @@ export function ConsoleSettingsTab({
   const ctx = useConversationsCtxOptional()
   const approvalGateAvailable = ctx ? ctx.approvalGateAvailable : true
   const tabLimit = useTabLimit()
-  // Chat › Projects (chat-projects §1.3.7) and the rows after it: only on an
-  // engine that has them.
+  // Chat › Projects and Session descriptions (chat-projects §1.3.7): only on
+  // an engine that has them.
   const realBackend = getDefaultBackend().id === 'real'
   const chatCaps = useChatCapabilities(realBackend)
   const chatProjects = useChatProjects(realBackend)
@@ -158,6 +158,9 @@ export function ConsoleSettingsTab({
   const [projectDialog, setProjectDialog] = useState<{
     project: ChatProject | null
   } | null>(null)
+  const [descriptionsError, setDescriptionsError] = useState<string | null>(
+    null,
+  )
   // Chat › Claude Code accounts (chat-projects §4.3.1): on an engine with
   // `harness::retry`; the dialog says what tmux needs short of the whole
   // feature (§4.3.6).
@@ -484,6 +487,42 @@ export function ConsoleSettingsTab({
                 >
                   Open
                 </Button>
+              }
+            />
+          ) : null}
+          {/* Only while the harness has the tool: one that writes no
+              descriptions any more has nothing to switch off. */}
+          {chatCaps.chatSettings && chatCaps.setDescription ? (
+            <SettingsRow
+              id={GENERAL_ANCHOR.sessionDescriptions}
+              label="Session descriptions"
+              description={
+                descriptionsError ??
+                'No longer shown here, but this harness still writes them. Off saves the extra work.'
+              }
+              control={
+                <span className="flex items-center gap-3 text-sm text-ink">
+                  <label
+                    htmlFor={`${GENERAL_ANCHOR.sessionDescriptions}-switch`}
+                  >
+                    Agents keep descriptions up to date
+                  </label>
+                  <Switch
+                    id={`${GENERAL_ANCHOR.sessionDescriptions}-switch`}
+                    aria-label="Agents keep descriptions up to date"
+                    checked={chatSettings.agentWrites}
+                    onCheckedChange={(checked) => {
+                      setDescriptionsError(null)
+                      void chatSettings
+                        .setAgentWrites(checked === true)
+                        .catch((err: unknown) =>
+                          setDescriptionsError(
+                            `Not saved: ${err instanceof Error ? err.message : String(err)}`,
+                          ),
+                        )
+                    }}
+                  />
+                </span>
               }
             />
           ) : null}
