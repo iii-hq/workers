@@ -7,6 +7,7 @@
  * `harness::projects::icon`, asked for once per project and version and kept
  * for as long as the tab is open: one is at most 48 KB.
  */
+import { errorCode } from '@iii-dev/console-ui/format'
 import { getIiiClient } from '@/lib/iii-client'
 
 export const PROJECTS_ICON_FUNCTION_ID = 'harness::projects::icon'
@@ -72,7 +73,9 @@ const PICTURE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/
 /** A settled picture; null when the harness has none that can be shown. */
 const pictures = new Map<string, string | null>()
 const asked = new Set<string>()
-/** Waits before asking again after a failed call. */
+/** How many places show a picture now. */
+const shown = new Map<string, number>()
+/** Waits before asking again for one that didn't come. */
 const waits = new Set<ReturnType<typeof setTimeout>>()
 const AGAIN_MS = 2_000
 const AGAIN_MAX_MS = 60_000
@@ -96,10 +99,24 @@ export function projectPicture(
 }
 
 /**
- * Ask for a picture, unless it is there or on its way. A failed call is
- * repeated, ever more slowly, while anybody shows a picture: the harness may
- * only be starting again.
+ * A place shows this picture until it calls what this returns. It is asked
+ * for, and again, ever more slowly, until it is there or no place shows it.
  */
+export function showProjectPicture(
+  projectId: string,
+  version: string,
+): () => void {
+  const key = keyOf(projectId, version)
+  shown.set(key, (shown.get(key) ?? 0) + 1)
+  void loadProjectPicture(projectId, version)
+  return () => {
+    const left = (shown.get(key) ?? 1) - 1
+    if (left > 0) shown.set(key, left)
+    else shown.delete(key)
+  }
+}
+
+/** Ask for a picture, unless it is there or on its way. */
 export async function loadProjectPicture(
   projectId: string,
   version: string,
@@ -124,27 +141,37 @@ export async function loadProjectPicture(
         keyOf(projectId, now),
         data && PICTURE.test(data) ? data : null,
       )
-    asked.delete(key)
     for (const listener of listeners) listener()
-  } catch {
-    // The coloured folder stays until then.
-    const wait = setTimeout(
-      () => {
-        waits.delete(wait)
-        asked.delete(key)
-        if (listeners.size > 0)
-          void loadProjectPicture(projectId, version, failed + 1)
-      },
-      Math.min(AGAIN_MS * 2 ** failed, AGAIN_MAX_MS),
-    )
-    waits.add(wait)
+  } catch (err) {
+    // The project is gone: asking again won't bring it back.
+    if (errorCode(err) === 'not_found') {
+      asked.delete(key)
+      return
+    }
+    // The harness may only be starting again.
   }
+  if (pictures.has(key) || !shown.has(key)) {
+    asked.delete(key)
+    return
+  }
+  // The coloured folder stays until then.
+  const wait = setTimeout(
+    () => {
+      waits.delete(wait)
+      asked.delete(key)
+      if (shown.has(key))
+        void loadProjectPicture(projectId, version, failed + 1)
+    },
+    Math.min(AGAIN_MS * 2 ** failed, AGAIN_MAX_MS),
+  )
+  waits.add(wait)
 }
 
 /** Tests: forget every picture. */
 export function resetProjectPicturesForTests(): void {
   pictures.clear()
   asked.clear()
+  shown.clear()
   for (const wait of waits) clearTimeout(wait)
   waits.clear()
 }

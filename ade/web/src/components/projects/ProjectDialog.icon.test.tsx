@@ -191,6 +191,30 @@ describe('the Icon row of Edit project', () => {
     expect(button('Rocket').textContent).toBe('🚀')
   })
 
+  it('forgets a picture that is still read when another tab opens', async () => {
+    await render(acme)
+    await click('Choose icon')
+    await click('Picture')
+    let done: (data: string) => void = () => {}
+    picture.from.mockReturnValueOnce(
+      new Promise<string>((resolve) => {
+        done = resolve
+      }),
+    )
+    await pickFile()
+    await click('Emoji')
+    await click('Picture')
+    picture.from.mockResolvedValueOnce('data:image/png;base64,SECOND')
+    await pickFile()
+    await act(async () => done('data:image/png;base64,FIRST'))
+    await click('Use icon')
+    await click('Save')
+    expect(updates()[0].icon).toEqual({
+      kind: 'picture',
+      data: 'data:image/png;base64,SECOND',
+    })
+  })
+
   it("puts the harness's bad_icon under the row", async () => {
     await render({ ...acme, icon: { kind: 'symbol', name: 'rocket' } })
     engine.call.mockRejectedValue(

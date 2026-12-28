@@ -10,6 +10,7 @@ import {
   createElement,
   type KeyboardEvent,
   type ReactNode,
+  useEffect,
   useRef,
   useState,
 } from 'react'
@@ -296,8 +297,15 @@ function PicturePane({
   readonly read: (file: File) => Promise<string>
 }) {
   const input = useRef<HTMLInputElement>(null)
-  // Only the file picked last counts, however long an earlier one takes.
+  // Only the file picked last counts, however long an earlier one takes, and
+  // none once the tab is left.
   const latest = useRef(0)
+  useEffect(
+    () => () => {
+      latest.current += 1
+    },
+    [],
+  )
   const [error, setError] = useState<string | null>(null)
   const pick = async (file: File) => {
     const mine = ++latest.current
