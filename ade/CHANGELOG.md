@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **A text file of any kind can be attached.** `main.tf`, `schema.prisma`, `Makefile`: a file the
   console doesn't know by its name is recognised by its content. Before, the agent only got a
   sentence that the file couldn't be read.
