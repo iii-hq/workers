@@ -520,10 +520,14 @@ the newest instant of the answer. New York, asked in December 2026:
 ```
 
 - **Pace**: tickets done a week, over the last 28 days, or since the first one
-  was done (at least 7 days) in a younger project.
-- **Landing**: the day the open tickets are done at that pace, milestone after
-  milestone; `low` and `high` are the same at 0.8 and 1.25 of the pace. Canceled
-  tickets count nowhere.
+  was done (at least 7 days) in a younger project. It is what was done, whoever
+  did it: another number of agents doesn't change it.
+- **Landing**: the day the open tickets are done, milestone after milestone, at
+  that pace with the agents there are now: times their number over the mean
+  there was while the pace was made. So the day a trial says (`agents`) is the
+  day there is once the number is changed, all that day; then each day more of
+  the pace is of the new number, and after 28 days all of it. `low` and `high`
+  are the same at 0.8 and 1.25 of the pace. Canceled tickets count nowhere.
 - **State**: `late`, `early` or `on_time` against the last milestone with a date
   and tickets left; `done`; `quiet`, when nothing moved in 5 days; else `none`
   with `why`: `no_pace`, `no_milestones`, `no_due`, `no_open_milestone` or
@@ -549,6 +553,13 @@ with `PROJECT_PERSON_ONLY`. The configuration worker
 cannot write only over what was read, so the entry is read right before it is
 written: an edit made to it in that instant, from the settings form or a file,
 is lost, and has to be made again.
+
+Each project keeps, in `board.json`, when its number of agents changed, from how
+many and to how many, for the days a pace is measured over (`agents_changes`; no
+answer has it). A number changed by hand in the configuration counts too, while
+the worker runs. One changed while it was stopped, or by a rule that was added or
+taken away, is not known: when the last change kept doesn't end at the number
+there is now, or none is kept, the landing goes by the measured pace alone.
 
 ## Questions and decisions
 
