@@ -697,6 +697,8 @@ session::groups::list  asks
 session::groups::save  asks
 session::list  asks
 session::list-attachments  asks
+session::mark-read  asks
+session::mark-unread  asks
 session::mention::get  read
 session::mention::search  read
 session::messages  asks

@@ -167,7 +167,7 @@ async fn main() -> Result<()> {
     tokio::spawn(sweep_uploads(state.clone()));
 
     tracing::info!(
-        "session-manager ready: 43 session::* functions + 6 session::on-* event functions (adapter hot-reloadable)"
+        "session-manager ready: 45 session::* functions + 6 session::on-* event functions (adapter hot-reloadable)"
     );
 
     tokio::signal::ctrl_c().await?;
