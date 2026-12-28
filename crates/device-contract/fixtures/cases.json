@@ -1,5 +1,5 @@
 {
-  "_comment": "Every app and this crate read these the same way. `result` is ok, the code of the refusal, or invalid: that is no request of this function, and the app answers with an error in words. `means` is what an ok request says, with what was left out filled in.",
+  "_comment": "Every app and this crate read these the same way. `result` is ok, the code of the refusal, or invalid: that is no request of this function, and the app answers with an error in words. `means` is what an ok request says, with what was left out filled in. `{ \"repeat\": \"A\", \"times\": 3 }` stands for the text `AAA`: write it out before you read the case.",
   "requests": [
     {
       "function_id": "camera::capture",
@@ -691,6 +691,169 @@
       "function_id": "notification::withdraw",
       "name": "no answer to whether",
       "response": {},
+      "valid": false
+    },
+    {
+      "function_id": "location::current",
+      "name": "the South Pole, at the edge of the map",
+      "response": {
+        "latitude": -90,
+        "longitude": 180,
+        "accuracy_m": 12.5,
+        "measured_at_ms": 1798380000000
+      },
+      "valid": true
+    },
+    {
+      "function_id": "location::current",
+      "name": "further north than the North Pole",
+      "response": {
+        "latitude": 90.1,
+        "longitude": 8.54,
+        "accuracy_m": 12.5,
+        "measured_at_ms": 1798380000000
+      },
+      "valid": false
+    },
+    {
+      "function_id": "location::current",
+      "name": "further around than half the world",
+      "response": {
+        "latitude": 47.37,
+        "longitude": -180.1,
+        "accuracy_m": 12.5,
+        "measured_at_ms": 1798380000000
+      },
+      "valid": false
+    },
+    {
+      "function_id": "location::current",
+      "name": "more exact than exact",
+      "response": {
+        "latitude": 47.37,
+        "longitude": 8.54,
+        "accuracy_m": -1,
+        "measured_at_ms": 1798380000000
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "the most a photo may take",
+      "response": {
+        "content": [
+          {
+            "type": "image",
+            "mime": "image/jpeg",
+            "data": {
+              "repeat": "A",
+              "times": 200000
+            }
+          }
+        ],
+        "details": {
+          "width": 1024,
+          "height": 768,
+          "taken_at_ms": 1798380000000
+        }
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a photo of 200001 characters",
+      "response": {
+        "content": [
+          {
+            "type": "image",
+            "mime": "image/jpeg",
+            "data": {
+              "repeat": "A",
+              "times": 200001
+            }
+          }
+        ],
+        "details": {
+          "width": 1024,
+          "height": 768,
+          "taken_at_ms": 1798380000000
+        }
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an empty photo",
+      "response": {
+        "content": [
+          {
+            "type": "image",
+            "mime": "image/jpeg",
+            "data": ""
+          }
+        ],
+        "details": {
+          "width": 1024,
+          "height": 768,
+          "taken_at_ms": 1798380000000
+        }
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a PNG",
+      "response": {
+        "content": [
+          {
+            "type": "image",
+            "mime": "image/png",
+            "data": "/9j/"
+          }
+        ],
+        "details": {
+          "width": 1024,
+          "height": 768,
+          "taken_at_ms": 1798380000000
+        }
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "two photos",
+      "response": {
+        "content": [
+          {
+            "type": "image",
+            "mime": "image/jpeg",
+            "data": "/9j/"
+          },
+          {
+            "type": "image",
+            "mime": "image/jpeg",
+            "data": "/9j/"
+          }
+        ],
+        "details": {
+          "width": 1024,
+          "height": 768,
+          "taken_at_ms": 1798380000000
+        }
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no photo",
+      "response": {
+        "content": [],
+        "details": {
+          "width": 1024,
+          "height": 768,
+          "taken_at_ms": 1798380000000
+        }
+      },
       "valid": false
     }
   ]

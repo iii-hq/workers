@@ -130,9 +130,23 @@ fn is_answer(id: &str, response: Value) -> bool {
     }
 }
 
+/// `{ "repeat": "A", "times": 3 }` in the cases stands for the text `AAA`.
+fn written_out(value: &mut Value) {
+    if let (Some(text), Some(times)) = (value["repeat"].as_str(), value["times"].as_u64()) {
+        *value = json!(text.repeat(times as usize));
+        return;
+    }
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(written_out),
+        Value::Object(fields) => fields.values_mut().for_each(written_out),
+        _ => {}
+    }
+}
+
 #[test]
 fn every_case_reads_as_the_fixtures_say() {
-    let cases: Value = serde_json::from_str(include_str!("../fixtures/cases.json")).unwrap();
+    let mut cases: Value = serde_json::from_str(include_str!("../fixtures/cases.json")).unwrap();
+    written_out(&mut cases);
     let mut seen = HashSet::new();
     for case in cases["requests"].as_array().unwrap() {
         let id = case["function_id"].as_str().unwrap();
@@ -167,7 +181,7 @@ fn every_case_reads_as_the_fixtures_say() {
 fn a_photo_reads_as_a_picture_for_the_harness() {
     let photo = Photo {
         content: vec![PhotoBlock::Image {
-            mime: "image/jpeg".into(),
+            mime: PhotoMime::Jpeg,
             data: "/9j/".into(),
         }],
         details: PhotoDetails {

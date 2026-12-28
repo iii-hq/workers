@@ -7,7 +7,8 @@ reaches "here".
 
 The Rust programs in this repo use this crate; the apps in other languages read
 `schemas/`, one JSON file for each function, and test themselves on
-`fixtures/cases.json`: requests and answers that every app reads the same way.
+`fixtures/cases.json`: requests and answers that every app reads the same way,
+the limits of a photo, a place and a text among them.
 
 ## How a device joins
 

@@ -169,15 +169,39 @@ pub struct LocationRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Location {
     /// Degrees north, WGS 84.
+    #[serde(deserialize_with = "latitude")]
     #[schemars(range(min = -90.0, max = 90.0))]
     pub latitude: f64,
     /// Degrees east, WGS 84.
+    #[serde(deserialize_with = "longitude")]
     #[schemars(range(min = -180.0, max = 180.0))]
     pub longitude: f64,
     /// The device is within so many meters of this point, as far as it knows.
+    #[serde(deserialize_with = "accuracy")]
+    #[schemars(range(min = 0.0))]
     pub accuracy_m: f64,
     /// When it was measured, in Unix milliseconds.
     pub measured_at_ms: i64,
+}
+
+fn between<E: Error>(name: &str, number: f64, min: f64, max: f64) -> Result<f64, E> {
+    if (min..=max).contains(&number) {
+        Ok(number)
+    } else {
+        Err(E::custom(format!("`{name}` is out of its range")))
+    }
+}
+
+fn latitude<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    between("latitude", f64::deserialize(deserializer)?, -90.0, 90.0)
+}
+
+fn longitude<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    between("longitude", f64::deserialize(deserializer)?, -180.0, 180.0)
+}
+
+fn accuracy<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    between("accuracy_m", f64::deserialize(deserializer)?, 0.0, f64::MAX)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -199,6 +223,7 @@ pub struct CaptureRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Photo {
     /// One block: the photo.
+    #[serde(deserialize_with = "one_block")]
     #[schemars(length(min = 1, max = 1))]
     pub content: Vec<PhotoBlock>,
     pub details: PhotoDetails,
@@ -208,13 +233,37 @@ pub struct Photo {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PhotoBlock {
     Image {
-        /// Always `image/jpeg`.
-        mime: String,
+        mime: PhotoMime,
         /// The JPEG in base64, upright, and without where it was taken. At
         /// most 200000 characters.
-        #[schemars(length(max = 200_000))]
+        #[serde(deserialize_with = "photo_data")]
+        #[schemars(length(min = 1, max = 200_000))]
         data: String,
     },
+}
+
+/// A JPEG and nothing else, so that every caller can show it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum PhotoMime {
+    #[serde(rename = "image/jpeg")]
+    Jpeg,
+}
+
+fn one_block<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PhotoBlock>, D::Error> {
+    let content = Vec::deserialize(deserializer)?;
+    match content.len() {
+        1 => Ok(content),
+        _ => Err(D::Error::custom("`content` has one block, the photo")),
+    }
+}
+
+fn photo_data<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    sized(
+        "data",
+        String::deserialize(deserializer)?,
+        1,
+        MAX_PHOTO_BASE64,
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
