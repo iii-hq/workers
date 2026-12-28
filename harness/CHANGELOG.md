@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **A chat can go back to before one of your messages.** `harness::go-back`,
   internal, takes a chat on from before a message of the person. What came after
   stays and can be brought back, and so can the new way. The agent forgets what
