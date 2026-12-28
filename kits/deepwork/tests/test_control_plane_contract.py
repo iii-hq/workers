@@ -15,6 +15,16 @@ class ControlPlaneContractTests(unittest.TestCase):
             path.read_text() for path in [KIT / "README.md", *sorted((KIT / "agents").glob("*.md"))]
         )
 
+    def test_the_orchestrator_alone_writes_the_board(self):
+        for name in ("deepwork", "deepwork-lead"):
+            text = (KIT / f"agents/{name}.md").read_text()
+            denied = json.loads(re.search(r'^\s*(\["kanban::comment::create".*\])$', text, re.M)[1])
+            with self.subTest(profile=name):
+                for id in ("ticket::create", "ticket::update", "ticket::move", "ticket::plan", "ticket::criterion",
+                           "ticket::delete", "ticket::restore", "comment::create", "project::*", "milestone::*",
+                           "release::*"):
+                    self.assertIn(f"kanban::{id}", denied)
+
     def test_questions_use_durable_metadata_and_expiry(self):
         asks = [json.JSONDecoder().raw_decode(self.orchestrator[match.end():])[0]
                 for match in re.finditer(r"harness::ask (?=\{)", self.orchestrator)]
