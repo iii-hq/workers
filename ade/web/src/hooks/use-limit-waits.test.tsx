@@ -248,6 +248,30 @@ describe('useConversationsWithLimitWaits', () => {
     expect(new Set(drawnAs)).toEqual(new Set(['waiting']))
   })
 
+  it('goes on waiting while the harness restarts, and not for ever without it', async () => {
+    const wait = { ...raw('kept', 1), due_at_ms: 9 }
+    answer = async () => ({ waits: [wait] })
+    await draw(chat('kept', 'error'))
+    const harness = (there: boolean) =>
+      act(async () =>
+        setChatCapabilitiesForTests({
+          ...NO_CHAT_CAPABILITIES,
+          loaded: true,
+          limits: there,
+        }),
+      )
+    vi.useFakeTimers()
+    drawnAs.length = 0
+    await harness(false)
+    await act(async () => vi.advanceTimersByTimeAsync(60_000))
+    await harness(true)
+    await act(async () => vi.advanceTimersByTimeAsync(300_000))
+    expect(new Set(drawnAs)).toEqual(new Set(['waiting']))
+    await harness(false)
+    await act(async () => vi.advanceTimersByTimeAsync(120_000))
+    expect(drawnAs.at(-1)).toBe('error')
+  })
+
   it("a person's try is undecided until its record says how it ended", async () => {
     const off = { ...raw('own', 1), state: 'off', due_at_ms: null }
     answer = async () => ({ waits: [off] })

@@ -78,6 +78,11 @@ function set(next: ReadonlyMap<string, LimitWait>, listed = said.listed): void {
   for (const listener of listeners) listener()
 }
 
+/** How long the last answer holds while the harness is away: it restarts within
+ *  seconds, and a chat that waits is not "Limited" meanwhile. */
+const AWAY_MS = 120_000
+let away: ReturnType<typeof setTimeout> | undefined
+
 const AGAIN_MS = 5_000
 const AGAIN_AT_MOST_MS = 60_000
 
@@ -126,6 +131,7 @@ function changed(payload: unknown): void {
 function start(): void {
   if (active) return
   active = true
+  clearTimeout(away)
   void (async () => {
     try {
       const client = await getIiiClient()
@@ -159,7 +165,8 @@ function stop(): void {
   clearTimeout(again)
   for (const dispose of off) dispose()
   off = []
-  set(new Map(), false)
+  set(waits, false)
+  away = setTimeout(() => set(new Map()), AWAY_MS)
 }
 
 function subscribe(listener: () => void): () => void {
@@ -240,5 +247,6 @@ export function seedLimitWaitsForTests(seed: readonly LimitWait[]): void {
 /** Tests: stop observing and forget everything. */
 export function resetLimitWaitsForTests(): void {
   stop()
+  clearTimeout(away)
   set(new Map(), false)
 }
