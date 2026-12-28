@@ -218,9 +218,9 @@ read. One that fails, a newer version's for instance, never runs: it is listed
 with `broken`, the reason, and stays as it is until somebody deletes it.
 
 `runs` keeps the last 200. A schedule that fires more than once a minute keeps
-its failures there and counts the rest in `hours`, for a week. For a schedule in
-code or from a chat, `runs` are the ticks sent since this worker started, with
-status `sent`: an observer's target does not say how it went.
+its failures there and counts the rest in `hours`, for a week, with `answered_at`,
+the start of the last good run that had an agent. For a schedule in code or from a
+chat, `runs` are the ticks sent since this worker started, with status `sent`: an observer's target does not say how it went.
 
 **At most once.** While the computer's clock goes forward, a scheduled time
 never runs twice, whatever crashes. Before the target is called, the fire is
@@ -331,7 +331,7 @@ A schedule changes hands with its target: an agent that gives a person's
 schedule, or another chat's, a target of its own owns it from then on. Of the
 runs made before (`runs`, `last`, `last_failed`, the marks of `fires`) it reads
 what any other agent does, and the answer has `redacted: true`; `totals` and
-`hours` are counts, and stay. It reads no `created_by` either: who made it is
+`hours` are counts, and stay, without `answered_at`. It reads no `created_by` either: who made it is
 told to an agent only when its own chat did.
 
 Of its own schedules, `skipped_by` names who asked only when it was that chat.
@@ -455,8 +455,7 @@ ordinary one: it hears nothing of the wait.
 **Which limit counts** is the harness's to say. Cron tells it the chat (with
 `each_run: "new_chat"`, that of the latest run since the schedule was changed),
 the harness, the provider and the model as far as the schedule names them, and
-when a run last got an answer since the schedule was changed: a limit met before that
-is lifted. The chat's own
+when a run last got an answer: a limit met before that is lifted. The chat's own
 limit counts, unless the schedule names another model by now (a new chat with a
 `profile` and no `model` goes by the one the profile names now), and one that another
 chat met on the same model, when neither names an account or both the same one. Of
