@@ -153,11 +153,16 @@ fn plain_text_keeps_headers_options_recommendation_and_why_without_a_pill() {
         "⛔ Needs you — Builds: How should builds run?\nAvoid contention\n- Isolate: Separate worktrees (recommended)\n- Share: Same checkout"
     );
     assert!(ticket.pills.is_empty());
-    assert_eq!(board::summarize(ticket).open_questions, 1);
+    assert_eq!(board::summarize(ticket, None, Vec::new()).open_questions, 1);
     assert_eq!(board::brief(ticket).open_questions, 1);
     assert_eq!(board::relation_brief(ticket).open_questions, 1);
     assert_eq!(
-        board::ticket_view(&board, ticket, "done", None).open_questions,
+        board::ticket_view(
+            &board,
+            ticket,
+            &BoardContext::from(&KanbanConfig::default())
+        )
+        .open_questions,
         1
     );
 }
@@ -182,7 +187,7 @@ fn all_settlement_outcomes_close_the_question_and_keep_who_answered() {
         .unwrap();
         let ticket = get(&board, "KAN-1");
         assert_eq!(questions::open_questions(ticket), 0);
-        assert_eq!(board::summarize(ticket).open_questions, 0);
+        assert_eq!(board::summarize(ticket, None, Vec::new()).open_questions, 0);
         let listed = questions::list(&board, &ListInput::default()).unwrap();
         assert_eq!(listed.questions[0].state, outcome);
         let answer = listed.questions[0]
@@ -243,7 +248,7 @@ async fn boot_replay_of_list_entries_repairs_missed_ask_and_settlement_and_survi
         assert_eq!(get(&restored, key).comments.len(), 2);
         assert_eq!(questions::open_questions(get(&restored, key)), 0);
     }
-    assert_eq!(restored.version, 3);
+    assert_eq!(restored.version, 4);
     assert_eq!(
         get(&restored, "KAN-2").comments[1]
             .answer
