@@ -531,9 +531,9 @@ export function PaletteHost({
     const actionTitles = new Set(
       actions.map((action) => action.title.toLowerCase()),
     )
-    const commands = pageCommandRows.filter(
-      (row) => !actionTitles.has(row.title.toLowerCase()),
-    )
+    const isNew = (row: PaletteEntry) =>
+      !actionTitles.has(row.title.toLowerCase())
+    const commands = pageCommandRows.filter(isNew)
 
     return [
       ...actions,
@@ -541,7 +541,7 @@ export function PaletteHost({
       ...workspaces,
       ...pages,
       ...chats,
-      ...settingEntries(settingFields),
+      ...settingEntries(settingFields).filter(isNew),
     ]
   }, [
     screenOptions,

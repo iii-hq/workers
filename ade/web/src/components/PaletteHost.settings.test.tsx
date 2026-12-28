@@ -90,6 +90,14 @@ it('lists the settings that match', async () => {
   expect(rows().join()).toContain('Default permission mode')
 })
 
+it('lists a setting only once when an action has its name', async () => {
+  await open()
+  await type('model providers')
+  expect(
+    rows().filter((row) => row.startsWith('Model providers')),
+  ).toHaveLength(1)
+})
+
 it('lists none this engine does not show', async () => {
   world.approvalGateAvailable = false
   await open()
@@ -100,6 +108,7 @@ it('lists none this engine does not show', async () => {
 it.each([
   ['settings', 'Open settings'],
   ['setup', 'Set up models and keys'],
+  ['keyboard', 'Show keyboard shortcuts'],
 ])('still leads with the action for "%s"', async (text, title) => {
   await open()
   await type(text)

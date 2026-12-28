@@ -298,8 +298,17 @@ function scoreIntent(
   return 0
 }
 
+/** A setting stays below what does or opens the thing right away: "tab" is
+ *  typed for a new one more often than for how many there may be. */
+const SETTING_SHARE = 0.7
+
 export function scoreEntry(entry: PaletteEntry, query: string): number {
   if (!query) return 1
+  const score = scoreText(entry, query)
+  return entry.kind === 'setting' ? score * SETTING_SHARE : score
+}
+
+function scoreText(entry: PaletteEntry, query: string): number {
   const haystacks = [
     entry.title,
     entry.detail ?? '',
