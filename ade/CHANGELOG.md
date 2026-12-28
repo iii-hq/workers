@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **A whole path with a line opens from running text.** Reviews and compilers write
   `/repo/src/greet.ts:12-15` without backticks. A chat now shows it as `greet.ts:12-15`, with the
   whole path on hover, and a click opens the file at that line.
