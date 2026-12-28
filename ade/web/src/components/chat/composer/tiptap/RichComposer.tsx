@@ -102,7 +102,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const dragging = useFileDrop({
     anchorRef: shellRef,
     disabled: state.blocked,
-    onFiles: (picked) => void state.attachFiles(picked),
+    onFiles: (picked, folders) => void state.attachFiles(picked, folders),
   })
 
   const openFile = files.onOpenMention
