@@ -1041,7 +1041,8 @@ impl Manager {
         clear_turn(host.as_ref(), session_id, &turn_id).await;
     }
 
-    /// Ends the reply the worker was streaming with `RESTARTED`.
+    /// Ends the reply the worker was streaming with `RESTARTED`. One that says why
+    /// it failed had ended before, and only its report was not through.
     async fn close_reply(&self, row: &SessionRow, turn_id: &str, entry_id: &str) {
         let host = self.host();
         let session_id = &row.session_id;
@@ -1050,6 +1051,7 @@ impl Manager {
             .call("session::get-message", payload, WRITE_TIMEOUT_MS)
             .await
         {
+            Ok(answer) if answer["entry"]["message"]["error_message"].is_string() => return,
             Ok(answer) => answer["entry"]["message"]["content"].as_array().cloned(),
             Err(error) => {
                 tracing::warn!(%session_id, %entry_id, %error, "could not read the reply to close it");

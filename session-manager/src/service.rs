@@ -3543,7 +3543,7 @@ mod tests {
                 .await
                 .expect("update");
             assert!(updated.updated);
-            let told = serde_json::to_value(&events).unwrap().to_string();
+            let told = events[0].payload().to_string();
             assert!(told.contains("It exited."), "{told}");
         }
         let refused = service

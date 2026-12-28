@@ -205,6 +205,17 @@ fn notices(s: &Started, turn: &str) -> Vec<(String, Value)> {
         .collect()
 }
 
+// Prevents: the words of a refusal left out of a handover as the reason of a failure.
+#[tokio::test]
+async fn a_refusal_ends_with_error_and_has_no_error_message() {
+    let script = json!({"prompts": [{"updates": [msg("No.")], "stop_reason": "refusal"}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    run_turn(&s, "t1").await;
+    let answer = &s.host.transcript("s1")[0]["message"];
+    assert_eq!(answer["stop_reason"], "error");
+    assert_eq!(answer.get("error_message"), None);
+}
+
 // Prevents: a refusal or a limit that ends the turn reading as a normal end, or as an empty turn.
 #[tokio::test]
 async fn a_turn_the_agent_ended_early_says_why_once() {

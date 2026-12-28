@@ -212,11 +212,11 @@ pub fn render_entries(
     Some(Handoff { text, omitted })
 }
 
-/// Where an answer says why it failed: the text that `error_message` repeats. Only for
-/// what older versions of `acp-client` wrote is it a guess: they added the reason as the
-/// last text and left no mark, so an ACP agent's failed answer without one loses its last
-/// text here. They closed a refusal the same way, which has a notice with the reason
-/// `refusal` behind it, or none from acp-client 0.2.1 and before.
+/// Where an answer says why it failed: the text that `error_message` repeats. An ACP
+/// agent's answer that ends with `error` and has none is a refusal, or from an
+/// `acp-client` before that mark, which only added the reason as the last text. So
+/// that text is taken for the reason, unless the notice of a refusal stands behind the
+/// answer; acp-client 0.2.1 and before wrote none, nor does a sub-agent's chat have one.
 fn failure_of(assistant: &AssistantMessage) -> Option<usize> {
     if assistant.stop_reason != StopReason::Error {
         return None;
