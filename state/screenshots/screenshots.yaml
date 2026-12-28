@@ -4,8 +4,9 @@
 # Friday 18 December at 14:26, dark on black. A caption says what the person
 # gets, in up to 28 letters and without a period at its end.
 #
-# The iPhone's, the iPad's and the computer's are still to come. The first
-# picture is the worker's cover: a phone's, that can be read there.
+# The Android phone's come first, then the iPhone's and the iPad's (13-inch, on
+# its side). The computer's are still to come, and go last. The first picture is
+# the worker's cover: a phone's, that can be read there.
 #
 # What each shows:
 #   pins     the opening: a flag with its share, a job and a counter kept on
@@ -14,7 +15,9 @@
 #            function that wrote it. One of them is a new order
 #   edit     an order as a form: each field by its type, the average of the
 #            others beside a number, and who wrote it last
-#   wide     the same on an unfolded phone
+#   wide     the same on an unfolded phone. On an iPad the scopes, the keys and
+#            the order beside each other
+#   table    every order as a table, with what each column holds above it
 #
 # The numbers agree: the shop has as many orders as its counter says, and the
 # new one is the last of them.
@@ -31,3 +34,18 @@
 - file: android-wide.webp
   platform: android
   caption: Side by side, unfolded
+- file: iphone-pins.webp
+  platform: iphone
+  caption: What matters, always on top
+- file: iphone-live.webp
+  platform: iphone
+  caption: Every write, as it happens
+- file: iphone-edit.webp
+  platform: iphone
+  caption: Change a value by its type
+- file: ipad-wide.webp
+  platform: ipad
+  caption: Scopes, keys and the value
+- file: ipad-table.webp
+  platform: ipad
+  caption: Every key, as one table
