@@ -2219,12 +2219,12 @@ pub(crate) async fn finalize_locked(
         return Ok(false);
     };
     let promised = !queued.is_empty();
-    // What the person wrote has a Resume then. A notice is told again, or goes on after
-    // the session's next turn.
+    // What the person wrote, or what stands alone, has a Resume then. A notice is told
+    // again, or goes on after the session's next turn.
     let mut written = queued.clone();
-    written.retain(|row| row.written_at.is_some());
+    written.retain(|row| row.written_at.is_some() || row.alone.is_some());
     match start_queued(deps, &finished, queued, in_report, None).await {
-        Ok(started) if !started && promised => say_over(deps, &finished).await,
+        Ok(false) if promised => say_over(deps, &finished).await,
         Ok(_) => {}
         Err(error) => {
             crate::held_queue::hold_again(deps, written).await;
@@ -2350,11 +2350,11 @@ pub(crate) async fn start_idle(
 }
 
 /// Start the first of `queued` in the harness of `last`, the session's ended
-/// turn, after the fresh session it asks for ([`crate::stands_alone`]). One from before a
-/// Stop is held instead; `asked_at` is when the person asked for the start, for what has no
-/// stamp of its own. `false` when no turn started. `in_report`: the agent's worker waits for
-/// the answer to its report, so a fresh session starts behind that. The caller holds the
-/// session lock.
+/// turn, after the fresh session it asks for ([`crate::stands_alone`]). `false` when no
+/// turn started. `in_report`: the agent's worker waits for the answer to its report, so a
+/// fresh session starts behind that. One from before a Stop is held instead; `asked_at` is
+/// when the person asked for the start, for what has no stamp of its own. The caller holds
+/// the session lock.
 async fn start_queued(
     deps: &Deps,
     last: &ExtTurnRecord,
@@ -2365,8 +2365,7 @@ async fn start_queued(
     let session_id = last.session_id.as_str();
     let target = last.target();
     let timeout = deps.cfg().await.session_timeout_ms;
-    // The message of the last turn.
-    let mut given = last.user_entry_id.clone();
+    let mut launched = last.user_entry_id.clone();
     // A loop, not a recursion through `start_turn_locked`: a start that
     // fails settles here and the next message goes on.
     let mut started = false;
@@ -2374,7 +2373,7 @@ async fn start_queued(
     while !queued.is_empty() {
         let row = queued.remove(0);
         // Its turn was there, and only the row could not go.
-        if given.as_ref() == Some(&row.entry_id)
+        if launched.as_ref() == Some(&row.entry_id)
             && in_transcript(deps, session_id, &row.entry_id).await?
         {
             crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
@@ -2418,7 +2417,7 @@ async fn start_queued(
             mark_launched(deps, session_id, &row.entry_id, &next).await;
         }
         started = true;
-        given = Some(row.entry_id);
+        launched = Some(row.entry_id);
         let Some(end) = failed else { break };
         queued = match settle(deps, session_id, &next, end).await? {
             Some((_, rows)) => rows,
