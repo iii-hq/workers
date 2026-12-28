@@ -994,14 +994,16 @@ like any queued message.
 
 **Before the cache ends** (`compaction.idle: "before_cache_expires"`). As
 `on_return`, and two minutes before the provider's cache ends the harness has
-the summary of a conversation written that nobody went on with, inside its last
-request (`options.chat_request`), so it is read from the cache. The
-conversation stays whole: who returns before sees no difference, and who
-returns later compacts with that summary at once, or keeps everything. One is
-written again only after a fifth of the conversation came after it. It is kept
-in memory, for up to 32 quiet conversations; without it, `compact_first` has
-one written as it does today. Another harness's conversation is as with
-`on_return`.
+the summary of a conversation written that nobody went on with. It is asked for
+inside the conversation's last request (`options.chat_request`), to be read
+from the cache; when that gives no whole summary it costs what one written on
+the return would. The conversation stays whole: who returns before sees no
+difference, and who returns later compacts with that summary at once, or keeps
+everything. One is written again only after a fifth of the conversation came
+after it. It is kept in memory, for up to 32 quiet conversations with a last
+request of up to 4 MB; without it, `compact_first` has one written as it does
+today. Its tokens count toward the account's usage whether or not it is used.
+Another harness's conversation is as with `on_return`.
 
 **In the background** (`compaction.background`, off by default). With the Chat
 setting on, nobody waits for the summary. Once a reply leaves the context at 85

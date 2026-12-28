@@ -4,11 +4,13 @@
 //! Nothing is compacted then. The summary waits as any other written ahead:
 //! who returns after the cache ended compacts with it at once
 //! (`options.compact_first`) or keeps the conversation whole, and who returns
-//! before finds it as it was. Asked for only inside the conversation's own
-//! request, since without the cache it saves nothing.
+//! before finds it as it was. Started only with the conversation's own
+//! request, to be read from the cache. When the model doesn't keep to it, or
+//! an older context-manager doesn't know it, the summary costs what one
+//! written on the return would.
 
 use super::slots::Slot;
-use super::{Start, StepRequest, write};
+use super::{Start, write};
 use crate::config::IdleCompaction;
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
@@ -20,6 +22,8 @@ const LEAD_MS: i64 = 2 * 60_000;
 /// Conversations that wait for it at once, each with its last request in
 /// memory; further ones do without.
 const CAPACITY: usize = 32;
+/// Larger requests (many pictures) don't wait in memory.
+const MAX_WAITING_BYTES: usize = 4 * 1024 * 1024;
 
 /// The conversation's last reply is stored: write the summary when nobody
 /// went on by then. In memory only, as the summary is.
@@ -31,7 +35,10 @@ pub(super) fn arm(deps: &Deps, snapshot: &ContextSnapshotV1, mut start: Start) {
     let session_id = snapshot.session_id.clone();
     let timers = &deps.ahead.cache_ends;
     let full = timers.len() >= CAPACITY && !timers.is_armed(&session_id);
-    start.chat_request = start.chat_request.take().and_then(StepRequest::fitting);
+    start.chat_request = start
+        .chat_request
+        .take()
+        .filter(|request| request.bytes() <= MAX_WAITING_BYTES);
     if start.chat_request.is_none() || full {
         timers.cancel(&session_id);
         return;

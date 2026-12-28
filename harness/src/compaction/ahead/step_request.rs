@@ -67,8 +67,11 @@ impl StepRequest {
 
     /// `None` when it is too large to go along with the messages.
     pub(super) fn fitting(self) -> Option<Self> {
-        let size = serde_json::to_vec(&self.request).map_or(usize::MAX, |json| json.len());
-        (size <= MAX_BYTES).then_some(self)
+        (self.bytes() <= MAX_BYTES).then_some(self)
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        serde_json::to_vec(&self.request).map_or(usize::MAX, |json| json.len())
     }
 
     pub(super) fn into_request(self) -> Value {
