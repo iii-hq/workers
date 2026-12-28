@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::base::{self, Remote, Start};
-use super::git::{At, QUICK, git, git_for, hold_for};
+use super::git::{At, QUICK, git, git_for, hold_for, hooks_of};
 use super::setup::{CHECKOUT, FETCH, Setup, Status, cancelled};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
@@ -220,6 +220,7 @@ async fn make(
                 "{branch} is still checked out at {path}, whose folder is gone; prune that worktree first"
             )));
         }
+        allowed(&wt.path, &cfg)?;
         step(FETCH, Status::Skipped, None);
         step(CHECKOUT, Status::Skipped, Some("it is there already"));
         return Ok(CreateResponse {
@@ -283,7 +284,11 @@ async fn make(
         None => step(CHECKOUT, Status::Done, None),
     }
     let (base, commit, base_note) = match start {
-        Some(start) => (Some(start.name), Some(start.commit), start.note),
+        Some(start) => {
+            // A branch given by name can have moved on until git read it.
+            let head = base::commit_of(at(&folder), "HEAD").await?;
+            (Some(start.name), head.or(Some(start.commit)), start.note)
+        }
         None => (None, None, None),
     };
     let notes: Vec<String> = [base_note, hook_note].into_iter().flatten().collect();
@@ -316,7 +321,8 @@ async fn add(
     setup: Option<&Setup>,
 ) -> Result<Option<String>, FsError> {
     let path = folder.to_string_lossy();
-    let mut args = vec!["worktree", "add"];
+    let hooks = hooks_of(repo).await?;
+    let mut args = vec!["-c", &hooks, "worktree", "add"];
     match start {
         Some(start) => args.extend(["-b", branch, "--", &path, &start.rev]),
         None => args.extend(["--", &path, branch]),
@@ -326,13 +332,15 @@ async fn add(
         return Ok(None);
     }
     // Somebody else made the branch or the folder in this very moment: theirs
-    // stays. Git's own words only, since a hook can print anything.
+    // stays. A hook can print anything, but git hands on its exit code and
+    // ends with one of these when it refuses by itself.
+    let by_git = matches!(out.code, Some(128 | 255));
     let refused = |what: &str| {
         let git_said = |l: &&str| l.starts_with("fatal:") && l.contains("already exists");
         out.stderr
             .lines()
             .filter(git_said)
-            .any(|l| l.contains(what))
+            .any(|l| by_git && l.contains(what))
     };
     if out.code.is_none() {
         // Stopped half-way, so git could not take its own folder back.

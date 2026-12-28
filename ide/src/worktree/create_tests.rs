@@ -6,6 +6,12 @@ fn sh(cwd: &Path, args: &[&str]) -> String {
         .args(["-c", "commit.gpgsign=false"])
         .args(args)
         .current_dir(cwd)
+        // As a hook that starts these tests would have them.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_OBJECT_DIRECTORY")
         .output()
         .unwrap();
     assert!(
@@ -326,11 +332,63 @@ async fn a_failing_hook_keeps_the_worktree_and_is_named() {
     let r = repos();
     let hook = r.repo.join(".git/hooks/post-checkout");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\necho it already exists >&2\nexit 3\n").unwrap();
+    let says = "fatal: destination path already exists";
+    std::fs::write(&hook, format!("#!/bin/sh\necho {says} >&2\nexit 3\n")).unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
     assert!(made.note.unwrap().contains("post-checkout hook failed"));
     assert!(Path::new(&made.path).join("base.txt").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_hooks_are_the_main_checkouts_and_not_the_start_branchs() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = repos();
+    let log = r.dir.path().join("ran.txt");
+    // A folder of hooks that is in git, as many repositories have it.
+    let hooks_say = |who: &str| {
+        let folder = r.repo.join(".hooks");
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in [
+            "post-checkout",
+            "post-index-change",
+            "reference-transaction",
+        ] {
+            let hook = folder.join(name);
+            let text = format!("#!/bin/sh\necho {who} {name} >> '{}'\n", log.display());
+            std::fs::write(&hook, text).unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        sh(&r.repo, &["add", ".hooks"]);
+        sh(&r.repo, &["commit", "-q", "-m", who]);
+    };
+    hooks_say("main");
+    sh(&r.repo, &["switch", "-q", "-c", "other"]);
+    hooks_say("other");
+    sh(&r.repo, &["switch", "-q", "main"]);
+    sh(&r.repo, &["config", "core.hooksPath", ".hooks"]);
+    // Asked for from inside a worktree, too: its hooks are not the main ones.
+    let mut from = r.repo.clone();
+    for branch in ["a", "b"] {
+        let _ = std::fs::remove_file(&log);
+        let made = create(
+            CreateRequest {
+                base: Some("other".into()),
+                from_remote: false,
+                ..ask(&from, Some(branch))
+            },
+            cfg(),
+            None,
+        )
+        .await
+        .unwrap();
+        let ran = std::fs::read_to_string(&log).unwrap();
+        assert!(ran.contains("main post-checkout"), "{ran}");
+        assert!(ran.contains("main post-index-change"), "{ran}");
+        assert!(!ran.contains("other"), "{ran}");
+        from = PathBuf::from(made.path);
+    }
 }
 
 #[tokio::test]
@@ -478,4 +536,14 @@ async fn a_hook_sees_the_environment_shell_exec_gives() {
         assert_eq!(seen.contains("CARGO_PKG_NAME="), inherit, "{seen}");
         assert!(seen.contains("PATH="), "{seen}");
     }
+}
+
+#[tokio::test]
+async fn a_worktree_outside_the_allowed_folders_is_not_handed_out() {
+    let r = repos();
+    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
+    let mut narrow = ShellConfig::default();
+    narrow.fs.host_roots = vec![r.repo.clone()];
+    let error = create(ask(&r.repo, Some("a")), Arc::new(narrow), None).await;
+    assert!(error.is_err(), "{} was handed out", made.path);
 }

@@ -123,12 +123,15 @@ pub async fn git_for(
     };
     let Some(ended) = ended else {
         kill_group(pid);
+        let _ = child.start_kill();
         let _ = child.wait().await;
         return Ok(stopped("it was cancelled".into()));
     };
     match ended {
         Err(_) => {
             kill_group(pid);
+            // Where there are no groups, at least git itself.
+            let _ = child.start_kill();
             let _ = child.wait().await;
             Ok(stopped(format!(
                 "git took longer than {}s",
@@ -181,6 +184,17 @@ fn without_progress(stderr: &str) -> String {
     said.flat_map(|(text, end)| [text, end]).collect()
 }
 
+/// The setting that makes git take its hooks from `repo`, the main checkout,
+/// also for what it does in a worktree. `core.hooksPath` is often a folder in
+/// the repository itself: git looks a relative one up in the checkout it works
+/// in, so a new worktree's would come from the branch it starts from.
+pub async fn hooks_of(repo: At<'_>) -> Result<String, FsError> {
+    let args = ["rev-parse", "--path-format=absolute", "--git-path", "hooks"];
+    let out = git(repo, &args, QUICK).await?;
+    let folder = out.line().ok_or_else(|| out.failure())?;
+    Ok(format!("core.hooksPath={folder}"))
+}
+
 /// What git printed. A hook can leave a process behind that holds the pipe
 /// open for hours, so nobody waits for its end: the rest is read and dropped,
 /// which keeps that process from failing on a closed pipe.
@@ -215,8 +229,8 @@ impl Pipe {
         read.as_deref().and_then(look)
     }
 
-    async fn text(self) -> String {
-        let _ = tokio::time::timeout(LAST_WORDS, self.task).await;
+    async fn text(mut self) -> String {
+        let _ = tokio::time::timeout(LAST_WORDS, &mut self.task).await;
         let bytes = self
             .read
             .lock()
@@ -224,6 +238,13 @@ impl Pipe {
             .take()
             .unwrap_or_default();
         String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+/// Nobody reads on: what still comes is dropped, not kept.
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        *self.read.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
