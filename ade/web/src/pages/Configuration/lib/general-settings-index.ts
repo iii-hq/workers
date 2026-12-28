@@ -11,6 +11,12 @@ export const GENERAL_ANCHOR = {
   theme: 'settings-general-theme',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
+  repositories: 'settings-general-repositories',
+  mergeMethod: 'settings-general-merge-method',
+  diffs: 'settings-general-diffs',
+  diffLayout: 'settings-general-diff-layout',
+  diffColors: 'settings-general-diff-colors',
+  diffWhitespace: 'settings-general-diff-whitespace',
   notifications: 'settings-general-notifications',
   completionBell: 'settings-general-completion-bell',
   uiSounds: 'settings-general-ui-sounds',
@@ -67,6 +73,30 @@ const BASE_FIELDS: SettingsSearchField[] = [
     trail: ['Appearance'],
     keywords: ['clock', '12-hour', '24-hour', 'AM', 'PM', 'system'],
     anchor: A.clock,
+  },
+  { key: 'diffs', label: 'Diffs', trail: [], anchor: A.diffs },
+  {
+    key: 'diff-layout',
+    label: 'Diff layout',
+    trail: ['Diffs'],
+    description: 'Show diffs stacked or side by side.',
+    keywords: ['split', 'stacked', 'unified', 'side by side', 'changes'],
+    anchor: A.diffLayout,
+  },
+  {
+    key: 'diff-colors',
+    label: 'Diff colors',
+    trail: ['Diffs'],
+    description: 'Colors for added and removed lines, and for their counts.',
+    keywords: ['colour', 'color blind', 'red', 'green', 'blue', 'orange'],
+    anchor: A.diffColors,
+  },
+  {
+    key: 'diff-whitespace',
+    label: 'Hide whitespace changes',
+    trail: ['Diffs'],
+    keywords: ['spaces', 'tabs', 'indent', 'line ends', 'diff'],
+    anchor: A.diffWhitespace,
   },
   {
     key: 'notifications',
@@ -125,6 +155,24 @@ const BASE_FIELDS: SettingsSearchField[] = [
       'composer',
     ],
     anchor: A.sendKey,
+  },
+]
+
+/** Repositories, on a harness that keeps them. */
+const REPOSITORY_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'repositories',
+    label: 'Repositories',
+    trail: [],
+    anchor: A.repositories,
+  },
+  {
+    key: 'merge-method',
+    label: 'Default merge method',
+    trail: ['Repositories'],
+    description: 'What a pull request is merged with.',
+    keywords: ['squash', 'rebase', 'pr'],
+    anchor: A.mergeMethod,
   },
 ]
 
@@ -353,11 +401,13 @@ export function generalSearchFields(
     skipPermissions?: boolean
     autocompact?: boolean
     harnesses?: boolean
+    repositories?: boolean
   } = {},
 ): SettingsSearchField[] {
   return [
     ...BASE_FIELDS,
     ...(chat.harnesses ? HARNESS_FIELDS : []),
+    ...(chat.repositories ? REPOSITORY_FIELDS : []),
     ...(chat.projects ? PROJECT_FIELDS : []),
     ...(chat.descriptions ? DESCRIPTION_FIELDS : []),
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),

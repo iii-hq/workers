@@ -366,12 +366,12 @@ function EchoLines({
         return (
           <div
             key={row.lineNo}
-            className={cn('px-3 flex', row.added && 'bg-ok/5')}
+            className={cn('px-3 flex', row.added && 'bg-diff-addition')}
           >
             <span
               className={cn(
                 'w-4 shrink-0 select-none',
-                row.added ? 'text-ok' : 'text-ink-ghost',
+                row.added ? 'text-diff-addition' : 'text-ink-ghost',
               )}
             >
               {row.added ? '+' : ''}
@@ -382,7 +382,7 @@ function EchoLines({
             <span
               className={cn(
                 'whitespace-pre-wrap break-all',
-                row.added ? 'text-ok' : 'text-ink',
+                row.added ? 'text-diff-addition' : 'text-ink',
               )}
             >
               {row.text}

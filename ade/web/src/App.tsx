@@ -2,8 +2,10 @@ import { AppWindow } from '@iii-workers/icons'
 import {
   type CSSProperties,
   Fragment,
+  lazy,
   type MutableRefObject,
   type DragEvent as ReactDragEvent,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -139,10 +141,15 @@ import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
 // not pane layout; see viewport-breakpoint-conformance.test.ts.
 
+// Loads with the first look at either page: a start pays nothing for them.
+const ItemsPage = lazy(() => import('@/pages/Items'))
+
 function firstPartyPageTitle(screen: TabScreen): string {
   if (isChatScreen(screen)) return 'Chat'
   if (screen === 'workers') return 'Workers'
   if (screen === 'traces') return 'Traces'
+  if (screen === 'pull-requests') return 'Pull requests'
+  if (screen === 'issues') return 'Issues'
   return screen
 }
 
@@ -1942,6 +1949,17 @@ function ScreenBody({
         paneId={paneId}
         setDirty={setDirty}
       />
+    )
+  if (screen === 'pull-requests' || screen === 'issues')
+    return (
+      <Suspense fallback={null}>
+        <ItemsPage
+          kind={screen === 'issues' ? 'issue' : 'pull_request'}
+          visible={visible}
+          paneId={paneId}
+          onRequestClose={onClose}
+        />
+      </Suspense>
     )
   return <TracesV2 onRequestClose={onClose} commands={commands} />
 }

@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **"Hide whitespace" means what it means in git.** Spaces, tabs and line ends don't count wherever
+  they stand in a line, so `foo(a,b)` and `foo(a, b)` are the same; a hard space still counts.
+  It only looked past the start and the end of a line before.
+- A new file in the chat has the same colours as every other diff.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -20,6 +24,47 @@
 
 ### Added
 
+- **Two pages: Pull requests and Issues.** What you wrote, what waits for your review and what is
+  assigned to you, on every connected service, in one list: grouped, searchable, in the order you
+  choose, with one word for what holds a pull request up. A service that can't be read says why above
+  the list and keeps its last rows. A row opens beside the list: description, people, labels, checks
+  and the conversation, as the service has them; an address pasted into the search opens the same
+  way. The code has its files, their diffs in your diff settings, the conversations at their lines
+  and one commit at a time. When somebody pushes meanwhile, the commit you read stays until you load
+  the new one.
+  The pages show whatever a worker
+  offers as `<worker>::items::list`; without such a worker they say so. Filters come from a menu or
+  are typed (`label:bug author:me -label:later`), and a set of them can be saved under a name, the
+  same in every browser. What a service can't filter by is grey and says so.
+- **Doing what a pull request or an issue needs, on its page.** Comment, answer, review, approve,
+  close, change title, text, labels and people, turn auto-merge on or off, and merge: with a second
+  click that names the commit, the branch and the method. Only that commit goes in; when somebody has
+  pushed, nothing is merged. A page shows what your account may do, and says why something is grey.
+  When no answer comes back it says that it may have been done, looks, and never repeats it by
+  itself. A comment, a review or an answer you
+  began is kept on this device until it is sent.
+- **Comments on the lines of a pull request, sent as one review.** Choose lines with the pointer or
+  the keyboard; they wait until you send them. After a push they stay, say that they were written on
+  an earlier commit, and go to the same lines again while those say the same. Answer and resolve
+  conversations where they stand, and tick files as viewed, on the service as well.
+- **The issues page reads Jira.** An issue looks as it was written there, and the filters you saved in
+  Jira stand among your saved views. An issue that is moved to another project stays open under its
+  new key, with what you had begun. A comment only the team may read is marked "Internal", in Jira
+  and in GitLab, and no longer folded away.
+- **A default merge method** in Settings, under "Repositories": merge, squash, rebase, or the one you
+  selected last on this device. A project can have its own, in its dialog; the row names the projects
+  that differ. A method the repository doesn't allow is never offered.
+- **A text in the box, written for you.** Under each box of a pull request or an issue: Generate, then
+  Shorter, Try again and Undo. The model you chose for writing gets what the page shows and your own
+  words, and the row names it before you press. Nothing is sent by itself, and without the `writing`
+  worker there is no row.
+- **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
+  side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
+  hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
+  this device, like the theme. A diff in a narrow place is stacked either way, and so is a new or a
+  deleted file.
+- **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
+  ends changed. A screen reader hears "Added" and "Removed" with each changed line.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -70,6 +115,16 @@
 
 ### Fixed
 
+- **A file that changed in nearly every line no longer freezes the console.** Its diff compared each
+  old line with each new one: 3,000 re-indented lines took two seconds, 6,000 ten, 20,000 minutes,
+  with the whole page standing still, in the chat, the IDE and every worker page. After 1,000 edits
+  only the lines both sides have are compared, which is quick and gives as good a diff. What still
+  needs more than 3,000, like a long file sorted anew, is shown as removed, then added.
+  Above some 6,000 changed lines, or 25 of 1,000 characters each, the changed words aren't marked.
+  A line above the diff says so. In a file with many long lines those have no code colours. A file
+  that is this slow to compare is edited above its diff instead of in it.
+- **Hide whitespace changes the diff that is open.** It kept showing the old one until it was
+  opened again.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

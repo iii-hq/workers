@@ -4,6 +4,11 @@
 
 ### Added
 
+- **What a merge starts with, for all projects and for one.** The Chat setting
+  `repositories {merge_method: "merge" | "squash" | "rebase" | null}`
+  (`harness::chat-settings::get|set`) and the same object on a project
+  (`harness::projects::create|update`), where a field that is missing follows
+  the Chat setting. The harness only keeps them: the console merges.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.

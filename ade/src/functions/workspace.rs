@@ -39,7 +39,7 @@ use crate::workspace_store::{self, WorkspaceStore};
 pub const CHAT_SCREEN: &str = "chat";
 pub const CHAT_SESSION_SCREEN_PREFIX: &str = "chat:";
 pub const EXT_SCREEN_PREFIX: &str = "ext:";
-pub const ROUTED_SCREENS: [&str; 2] = ["traces", "workers"];
+pub const ROUTED_SCREENS: [&str; 4] = ["traces", "workers", "pull-requests", "issues"];
 pub const MAX_COLUMNS: usize = 64;
 
 const CODE_INVALID_SCREEN: &str = "WORKSPACE_INVALID_SCREEN";
@@ -597,7 +597,7 @@ fn validated_screen(raw: &str) -> Result<String, Error> {
         Err(remote(
             CODE_INVALID_SCREEN,
             format!(
-                "screen '{screen}' is not `chat`, `chat:<session-id>`, `traces`, `workers`, or `ext:<page-id>`"
+                "screen '{screen}' is not `chat`, `chat:<session-id>`, `traces`, `workers`, `pull-requests`, `issues`, or `ext:<page-id>`"
             ),
         ))
     }
@@ -744,7 +744,8 @@ pub struct ListOutput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct OpenInput {
-    /// `chat`, `traces`, `workers`, or `ext:<page-id>` for a worker page.
+    /// `chat`, `traces`, `workers`, `pull-requests`, `issues`, or
+    /// `ext:<page-id>` for a worker page.
     pub screen: String,
     /// With `screen: "chat"`, pin the panel to this conversation session.
     #[serde(default)]
@@ -1069,7 +1070,8 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
         .description(
             "List the console workspace the human sees: every tab with its columns, \
              screens and column widths, plus which tab is active. Screens are `chat`, \
-             `chat:<session-id>`, `traces`, `workers`, or `ext:<page>` for worker pages. \
+             `chat:<session-id>`, `traces`, `workers`, `pull-requests`, `issues`, or \
+             `ext:<page>` for worker pages. \
              Read this before passing `sizes` to `open`, so the widths you send are \
              relative to the layout that is actually up.",
         ),
@@ -1143,6 +1145,8 @@ mod tests {
             "chat:child:attempt:2",
             "traces",
             "workers",
+            "pull-requests",
+            "issues",
             "ext:ide",
             "ext:browser",
         ] {

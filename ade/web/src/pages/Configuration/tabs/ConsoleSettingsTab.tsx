@@ -74,7 +74,9 @@ import {
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
+import { DiffsSection } from './DiffsSection'
 import { HarnessesSection } from './HarnessesSection'
+import { RepositoriesSection } from './RepositoriesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
@@ -342,6 +344,14 @@ export function ConsoleSettingsTab({
           <DateTimeRows />
         </SettingsList>
       </SettingsSection>
+
+      <DiffsSection />
+
+      <RepositoriesSection
+        chatSettings={chatSettings}
+        projects={chatProjects.projects}
+        onOpenProject={(project) => setProjectDialog({ project })}
+      />
 
       <SettingsSection
         id={GENERAL_ANCHOR.notifications}
