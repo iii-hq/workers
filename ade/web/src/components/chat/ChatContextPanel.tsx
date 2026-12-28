@@ -643,7 +643,7 @@ export function ChatContextPanel({
   const readPullRequest = useCallback<ReadPullRequest>(
     async ({ repo, number }) => {
       const gh = await withGh?.()
-      return gh && ghSource(gh).view(repo, number)
+      return gh ? ghSource(gh).view(repo, number) : null
     },
     [withGh],
   )

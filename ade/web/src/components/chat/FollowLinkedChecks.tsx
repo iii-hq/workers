@@ -20,7 +20,7 @@ export function FollowLinkedChecks({
 }: {
   linked: readonly LinkedItem[]
   /** The chat's: when a turn ends there may be a new push. */
-  status: string
+  status: string | undefined
   chatRef: RefObject<HTMLElement | null>
   githubAvailable: boolean
   shellAvailable: boolean

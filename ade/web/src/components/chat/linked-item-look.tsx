@@ -59,9 +59,7 @@ export function useItemLink(href: string | undefined): {
   description?: string
 } {
   const items = useContext(LinkedItemsContext)
-  const item = href
-    ? items.find((linked) => isPageOf(linked, href))
-    : undefined
+  const item = href ? items.find((linked) => isPageOf(linked, href)) : undefined
   const pr = item && !isFinished(item) ? githubPullRequest(item) : null
   const checks = useChecks(pr ? [pr.url] : [])
   if (!href) return { mark: null }
