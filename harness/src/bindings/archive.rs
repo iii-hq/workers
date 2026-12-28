@@ -253,6 +253,12 @@ pub async fn stops_delivery(
     ))
 }
 
+/// Whether events of the binding wait for the end of the undo time or for a
+/// read. One that an archive stops and that is not among them is gone.
+pub(super) fn holds(deps: &Deps, binding_id: &str) -> bool {
+    deps.archive.held.contains(binding_id)
+}
+
 /// What a deadline that passed has to do with an archive.
 pub enum Overdue {
     /// Nothing.
@@ -483,10 +489,14 @@ async fn bring_back(deps: &Deps, binding: &Binding) -> Option<Binding> {
         }
     };
     // Also when only the answer got lost: the record may say it is back.
-    if !overdue
-        && !deps.observer_handles.contains(&binding.id)
-        && let Some(handle) = super::observe_binding(deps, &resumed)
-    {
+    if overdue {
+        // Its expiry tells the conversation.
+    } else if deps.observer_handles.contains(&binding.id) {
+        // Still observed, or since a return whose write failed: what came
+        // while the record said paused was not told.
+        let (deps, resumed) = (deps.clone(), resumed.clone());
+        tokio::spawn(async move { super::gc::catch_up(&deps, &resumed).await });
+    } else if let Some(handle) = super::observe_binding(deps, &resumed) {
         super::gc::spawn_take_over(deps, &resumed, handle.clone());
         tokio::spawn(watch_over(deps.clone(), resumed.clone(), handle));
     }

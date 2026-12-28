@@ -454,6 +454,7 @@ boot (`bindings/gc.rs`):
    live event. A condition that passes only once, such as `state::barrier`, is
    used up by a try whose claim then fails, so the next try skips and the value
    is not delivered.
+   An archive that pauses the binding ends these tries; the unarchive catches it up.
 
 Within one process the SDK replays observers across reconnects. Every
 `engine::on-workers-changed` call reruns the binding pass: archived conversations, orphan disposal,

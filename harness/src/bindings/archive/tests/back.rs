@@ -266,3 +266,61 @@ async fn a_return_a_deletion_stops_leaves_the_observer_paused() {
     sweep(&stack).await;
     observed(&stack, "sub_1").await;
 }
+
+/// A one-shot observer of a key that has been written meanwhile.
+fn watching_a_written_key(stack: &Stack) -> Binding {
+    let mut binding = once("sub_1", "s1");
+    binding.source = Some(SourceSpec {
+        function_id: crate::bindings::STATE_ON_CHANGED_FN.into(),
+        namespace: None,
+        args: None,
+        filters: Some(json!({
+            "input.scope": { "$eq": "builds" }, "input.key": { "$eq": "b1" },
+        })),
+    });
+    assert_eq!(binding.state_watch(), (Some("builds"), Some("b1")));
+    let mut data = stack.data.lock().unwrap();
+    let written = ("builds".to_string(), "b1".to_string());
+    data.state.insert(written, json!({ "status": "done" }));
+    binding
+}
+
+async fn told_once(stack: &Stack) {
+    let told = || {
+        let messages = messages(stack, "s1");
+        messages
+            .iter()
+            .filter(|id| id.starts_with("e_fire_"))
+            .count()
+    };
+    wait_for("the value written meanwhile", || told() == 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(told(), 1, "once");
+}
+
+// Prevents: a value written during the archive that nobody is told of, because
+// the observer was still there at the return and so was not observed again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_observer_that_was_still_there_is_caught_up_at_the_return() {
+    let stack = stack(false).await;
+    let binding = watching_a_written_key(&stack);
+    crate::bindings::observe_binding(&stack.deps, &binding).unwrap();
+    store(&stack, &paused(binding));
+    sweep(&stack).await;
+    assert_eq!(read(&stack, "sub_1").await.paused_at, None);
+    told_once(&stack).await;
+}
+
+// Prevents: a harness that starts in the archive, finds the value, drops it and
+// takes it for told, when the person unarchives before a pass has paused the
+// observer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_value_found_at_boot_in_an_archive_is_told_after_an_unarchive_before_any_pass() {
+    let stack = stack(true).await;
+    let binding = watching_a_written_key(&stack);
+    store(&stack, &binding);
+    crate::bindings::gc::run(&stack.deps).await;
+    assert!(messages(&stack, "s1").is_empty(), "archived");
+    set_archived(&stack, json!({}));
+    told_once(&stack).await;
+}

@@ -613,6 +613,9 @@ async fn catch_up_state_observer(deps: &Deps, binding: &crate::bindings::Binding
                 None => CatchUp::Delivered,
                 // The record could not be read or claimed.
                 Some("store") => CatchUp::Unknown,
+                // Dropped before a pass has paused the binding. Unarchived
+                // before that, nothing else would catch it up.
+                Some("archived") if !super::archive::holds(deps, &binding.id) => CatchUp::Unknown,
                 Some(_) => CatchUp::Nothing,
             }
         }
