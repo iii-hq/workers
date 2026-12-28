@@ -5,8 +5,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use iii_attachment_download::names::{self, Names};
 use iii_attachment_download::{GET_ATTACHMENT, Limit, NotSaved, TIMEOUT_MS};
+use iii_attachment_names::{self as names, Names, Reader};
 use serde_json::{Value, json};
 
 use crate::cli::attachments::{Attachment, MessageText, mentioned, missing_name, runs_in_shell};
@@ -82,7 +82,7 @@ impl Worker {
         // letters, digits, `.`, `_` and `-`, and not listed once more.
         let shell = runs_in_shell(words);
         let mut limit = Limit::new();
-        let mut names = Names::default();
+        let mut names = Names::new(Reader::Agent);
         let mut sent = Vec::new();
         for file in files_of(content, &tokens) {
             let saved = self.save_file(id, &file, &mut limit).await;

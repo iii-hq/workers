@@ -4,18 +4,16 @@
 name = "iii-attachment-download"
 version = "0.1.0"
 edition = "2024"
-description = "A conversation's attachments for an agent: each saved to a file, read from session-manager a piece at a time and checked, and named in the prompt"
+description = "Saves a conversation's attachment to a file, read from session-manager a piece at a time and checked"
 license = "Apache-2.0"
 repository = "https://github.com/iii-hq/workers"
 publish = false
 
 [dependencies]
 base64 = "0.22"
-mention-contract = { path = "../mention-contract" }
 serde_json = "1"
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt", "time"] }
-unicode-normalization = "0.1"
 
 [dev-dependencies]
 tempfile = "3"

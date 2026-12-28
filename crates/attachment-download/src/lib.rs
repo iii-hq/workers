@@ -18,8 +18,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
-pub mod names;
-
 pub const GET_ATTACHMENT: &str = "session::get-attachment";
 
 /// How long to wait for one answer of [`GET_ATTACHMENT`].

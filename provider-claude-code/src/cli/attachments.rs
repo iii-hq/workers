@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
 use base64::Engine as _;
-use iii_attachment_download::{GET_ATTACHMENT, Limit, NotSaved, TIMEOUT_MS, download, names, save};
+use iii_attachment_download::{GET_ATTACHMENT, Limit, NotSaved, TIMEOUT_MS, download, save};
+use iii_attachment_names as names;
 use regex::Regex;
 use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;

@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
-use iii_attachment_download::names::{self, Names};
 use iii_attachment_download::{GET_ATTACHMENT, Limit, NotSaved, Saved, TIMEOUT_MS, download, save};
+use iii_attachment_names::{self as names, Names, Reader};
 use serde_json::{Value, json};
 
 use crate::host::Host;
@@ -581,7 +581,7 @@ impl Prompt<'_> {
             .filter(|(id, data)| !id.is_empty() && !data.is_empty())
             .collect();
         let named = !tokens.is_empty();
-        let mut names = Names::default();
+        let mut names = Names::new(Reader::Agent);
         let mut sent: Vec<Sent> = Vec::new();
         // Each with the place of its file in `sent`.
         let mut pictures = Vec::new();

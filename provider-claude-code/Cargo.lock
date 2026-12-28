@@ -1020,10 +1020,17 @@ name = "iii-attachment-download"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "mention-contract",
  "serde_json",
  "sha2",
  "tokio",
+]
+
+[[package]]
+name = "iii-attachment-names"
+version = "0.1.0"
+dependencies = [
+ "mention-contract",
+ "serde_json",
  "unicode-normalization",
 ]
 
@@ -1541,6 +1548,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "iii-attachment-download",
+ "iii-attachment-names",
  "iii-sdk",
  "libc",
  "llm-router",
