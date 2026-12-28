@@ -1539,6 +1539,8 @@ stays off, beside what is off in general, and the turn runs. For iii's own agent
   the other projects.
 
 This is no lock on a skill's file: an agent that may read files can read it.
+Nor on the work itself: a task for a session that is there already goes by that
+session's project, which may have on what this one has off.
 Another harness's worker gets the names with each turn (`<namespace>::harness::turn`,
 `tools_off: { skills: [...], servers: [...] }`, also when both are empty; no
 key: an older harness) and has to apply them itself. One that does declares
