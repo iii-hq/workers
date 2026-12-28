@@ -209,7 +209,10 @@ function SavedRow({
   const current = schedule.functionId ? undefined : schedule.runningIds.at(-1)
   const latest = current ? `cron-${schedule.id}-${current}` : last?.chat
   const chat = schedule.chatChosen || schedule.fires > 0 ? (schedule.chat ?? latest) : undefined
-  const status: RunStatus | undefined = running > 0 ? 'running' : last?.status
+  // While it waits, what went wrong before is no news: it goes on by itself.
+  const waits = schedule.waiting !== undefined && running === 0
+  const status: RunStatus | undefined =
+    running > 0 ? 'running' : waits && wentWrong(last?.status) ? undefined : last?.status
   const open = host.chat?.openConversation ?? host.chat?.selectConversation
   return (
     <li className="cron-saved-row" data-paused={schedule.enabled ? undefined : ''}>
@@ -219,8 +222,9 @@ function SavedRow({
           {broken ? 'Can’t run' : scheduleLine(schedule, viewerTimezone(), now)}
           {schedule.functionId ? ` · calls ${schedule.functionId}` : ''}
         </span>
-        {broken || status || chat ? (
+        {broken || status || chat || waits ? (
           <span className="cron-saved-facts">
+            {waits ? <Badge variant="warn">Waiting</Badge> : null}
             {status && !broken ? (
               <Badge variant={wentWrong(status) ? 'alert' : status === 'ok' ? 'ok' : 'default'}>
                 {status === 'ok' && last?.quiet ? 'Nothing to report' : RUN_LABELS[status]}
@@ -262,7 +266,7 @@ function SavedRow({
               </ShadcnDropdownMenuItem>
               <ShadcnDropdownMenuItem disabled={running > 0} onClick={() => void ask('cron::schedules::run')}>
                 <Play aria-hidden />
-                Run now
+                {schedule.waiting ? 'Run now anyway' : 'Run now'}
               </ShadcnDropdownMenuItem>
               <ShadcnDropdownMenuSeparator />
             </>

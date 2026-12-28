@@ -226,6 +226,21 @@ describe('the list of saved schedules', () => {
     expect(field('Every').value).toBe('360')
   })
 
+  it('marks one that waits, and offers to run it anyway', async () => {
+    schedules = [
+      row('a', {
+        waiting: { reason: 'limit', until: Date.now() + 3_600_000, provider_named: true, passed: 1 },
+        last: { status: 'failed', error: 'limit reached' },
+      }),
+    ]
+    await render()
+    expect(view.textContent).toContain('Waits for the limit, goes on at ')
+    expect(view.textContent).toContain('Waiting')
+    expect(view.textContent).not.toMatch(/Failed|limit reached/)
+    await press('Run now anyway')
+    expect(sent('cron::schedules::run')).toEqual([{ id: 'a' }])
+  })
+
   it('finds by name', async () => {
     schedules = [row('a'), row('b')]
     await render({ query: 'schedule B' })

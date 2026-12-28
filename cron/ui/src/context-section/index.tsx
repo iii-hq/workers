@@ -13,7 +13,7 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { CalendarClock, Pencil, Play, Settings2 } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
-import { runWords, type Schedule, scheduleLine, untilRun, viewerTimezone, wentWrong } from '../lib/schedules'
+import { nextOf, runWords, type Schedule, scheduleLine, untilRun, viewerTimezone, wentWrong } from '../lib/schedules'
 import { useChatSchedules } from './use-chat-schedules'
 
 /** Adds the section where the console has the slot; `undefined` on an older console. */
@@ -38,6 +38,7 @@ type DotTone = 'accent' | 'ok' | 'alert' | 'warn' | 'ghost'
 function dotTone(schedule: Schedule): DotTone {
   if (schedule.running > 0) return 'accent'
   const status = schedule.last?.status
+  if (schedule.waiting) return 'warn'
   if (wentWrong(status)) return 'alert'
   if (status === 'missed') return 'warn'
   return status === 'ok' ? 'ok' : 'ghost'
@@ -61,8 +62,8 @@ export function SchedulesSection({
 
   const count = schedules.length
   const running = schedules.filter((schedule) => schedule.running > 0).length
-  const failed = schedules.filter((schedule) => wentWrong(schedule.last?.status)).length
-  const next = Math.min(...schedules.map((schedule) => (schedule.enabled ? schedule.nextAt : undefined) ?? Infinity))
+  const failed = schedules.filter((schedule) => dotTone(schedule) === 'alert').length
+  const next = Math.min(...schedules.map((schedule) => nextOf(schedule) ?? Infinity))
   const brief = [failed > 0 ? `${failed} failed` : '', Number.isFinite(next) ? `next ${untilRun(next, now)}` : '']
     .filter(Boolean)
     .join(' · ')
@@ -170,7 +171,7 @@ function ScheduleRow({
               <button
                 type="button"
                 className={`${uiClasses.treeItemAction} cron-ctx-run`}
-                aria-label={`Run ${schedule.name} now`}
+                aria-label={`Run ${schedule.name} now${schedule.waiting ? ' anyway' : ''}`}
                 aria-disabled={busy || schedule.running > 0 || undefined}
                 onClick={() => {
                   if (schedule.running === 0) void ask('cron::schedules::run')
@@ -180,7 +181,9 @@ function ScheduleRow({
               </button>
             }
           />
-          <TooltipContent side="bottom">{schedule.running > 0 ? 'Running now' : 'Run now'}</TooltipContent>
+          <TooltipContent side="bottom">
+            {schedule.running > 0 ? 'Running now' : schedule.waiting ? 'Run now anyway' : 'Run now'}
+          </TooltipContent>
         </Tooltip>
         <Switch
           checked={schedule.enabled}

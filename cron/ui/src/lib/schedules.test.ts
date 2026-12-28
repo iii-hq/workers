@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { cadenceLabel, readSchedules, runWords, type Schedule, scheduleLine, untilRun, zoneLabel } from './schedules'
+import {
+  cadenceLabel,
+  nextOf,
+  readSchedules,
+  runWords,
+  type Schedule,
+  scheduleLine,
+  untilRun,
+  zoneLabel,
+} from './schedules'
 
 const NOW = Date.UTC(2026, 11, 27, 12, 0, 0)
 const MINUTE = 60_000
@@ -107,6 +116,34 @@ describe('the second line', () => {
     expect(line({ next_at: undefined }, 'none')).toBe('Every 30 min · waits for the state worker')
   })
 
+  it('says first that it waits, and until when', () => {
+    const waits = (waiting: Record<string, unknown>) => line({ waiting })
+    const at = NOW + 3 * 60 * MINUTE
+    const limit = { reason: 'limit', since: NOW - MINUTE, passed: 1, until: at, provider_named: true }
+    expect(waits(limit)).toMatch(/^Waits for the limit, goes on at .*:00.* · Every 30 min$/)
+    expect(line({ waiting: limit, expires_at: at })).toMatch(/^Waits for the limit, and ends before it is back · /)
+    // Nobody named a time: the worker's guess is none to show, past or to come.
+    for (const until of [at, NOW - 1, undefined])
+      expect(waits({ ...limit, provider_named: false, until })).toBe(
+        'Waits for the limit, tries again by itself · Every 30 min',
+      )
+    expect(waits({ ...limit, until: NOW + 3 * 1440 * MINUTE })).toMatch(/at .*30/)
+    expect(waits({ ...limit, until: NOW - 1 })).toContain('goes on in a moment')
+    // From a newer worker.
+    expect(waits({ ...limit, reason: 'signed_out' })).toContain('Waits for its model, ')
+    // Paused, it waits for nothing.
+    expect(line({ waiting: limit, enabled: false })).toBe('Every 30 min · paused')
+  })
+
+  it('counts the time it waits until as its next one, not the ones that pass meanwhile', () => {
+    const waiting = { reason: 'limit', until: NOW + 90 * MINUTE, provider_named: true, passed: 2 }
+    expect(nextOf(one())).toBe(NOW + 12 * MINUTE)
+    expect(nextOf(one({ waiting }))).toBe(NOW + 90 * MINUTE)
+    expect(nextOf(one({ waiting: { ...waiting, provider_named: false } }))).toBeUndefined()
+    expect(nextOf(one({ waiting, expires_at: NOW + 60 * MINUTE }))).toBeUndefined()
+    expect(nextOf(one({ waiting, enabled: false }))).toBeUndefined()
+  })
+
   it('counts down', () => {
     expect(untilRun(NOW + 30_000, NOW)).toBe('in under a minute')
     expect(untilRun(NOW - 5_000, NOW)).toBe('in under a minute')
@@ -122,6 +159,9 @@ describe('how it is doing', () => {
     expect(runWords(one({ last: { status: 'ok' } }))).toBe('Last run went well')
     expect(runWords(one({ last: { status: 'failed', error: 'no answer after 1 h' } }))).toBe(
       'Last run failed: no answer after 1 h',
+    )
+    expect(runWords(one({ waiting: { reason: 'limit', passed: 7 }, last: { status: 'failed' } }))).toMatch(
+      /^7 times have passed; it runs once/,
     )
     expect(runWords(one({ running: 1, last: { status: 'failed' } }))).toBe('Running now')
     expect(runWords(one({ last: { status: 'later-status' } }))).toBe('Has not run yet')

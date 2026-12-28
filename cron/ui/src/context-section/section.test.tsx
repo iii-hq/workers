@@ -251,6 +251,23 @@ describe('the Schedules section', () => {
     expect(view.textContent).toContain('timed out')
   })
 
+  it('says that one waits for its limit, and runs it anyway when asked', async () => {
+    const until = Date.now() + 119.5 * 60_000
+    schedules = [
+      row('a', 'main', {
+        waiting: { reason: 'limit', since: 1, until, provider_named: true, passed: 3 },
+        last: { status: 'failed', error: 'limit' },
+      }),
+    ]
+    await render()
+    expect(view.querySelector('.cron-ctx-line')?.textContent).toMatch(/^Waits for the limit, goes on at /)
+    expect(view.querySelector('[data-dot]')?.getAttribute('data-dot')).toBe('warn')
+    // It is not a failure any more: it goes on by itself.
+    expect(summary).toMatchObject({ brief: 'next in 2h', tone: undefined })
+    await click('Run Schedule a now anyway')
+    expect(call).toHaveBeenCalledWith('cron::schedules::run', { id: 'a' })
+  })
+
   it('leads to the page and to the editor of one of them', async () => {
     schedules = [row('a', 'main')]
     await render()

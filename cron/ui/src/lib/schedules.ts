@@ -26,6 +26,18 @@ export type Cadence =
 
 export type RunStatus = 'running' | 'ok' | 'failed' | 'blocked' | 'interrupted' | 'skipped' | 'missed'
 
+/** Its model cannot work now: nothing runs until it can, and then one run is made. */
+export interface Waiting {
+  /** `limit`: the usage limit. A newer worker may name others. */
+  reason: string
+  /** When it goes on, epoch ms. Only while `named`; else the worker's own guess, which it moves on. */
+  until?: number
+  /** The provider said that it can work again then. */
+  named: boolean
+  /** How many times have passed. */
+  passed: number
+}
+
 /** A saved schedule. */
 export interface Schedule {
   id: string
@@ -38,6 +50,9 @@ export interface Schedule {
   stopped: boolean
   /** Its next run, epoch ms. Absent when there is none to come. */
   nextAt?: number
+  waiting?: Waiting
+  /** From then on nothing runs any more, epoch ms. */
+  endsAt?: number
   /** How many of its runs are in progress. */
   running: number
   /** The runs in progress, the latest last. */
@@ -95,6 +110,17 @@ function readLast(value: unknown): Schedule['last'] {
   }
 }
 
+function readWaiting(value: unknown): Waiting | undefined {
+  const raw = asRecord(value)
+  if (!raw) return undefined
+  return {
+    reason: asText(raw.reason) ?? '',
+    until: asNumber(raw.until),
+    named: raw.provider_named === true,
+    passed: asNumber(raw.passed) ?? 0,
+  }
+}
+
 /** The saved schedules of a `cron::schedules::list` answer, the next to run first. */
 export function readSchedules(answer: unknown): Schedule[] {
   const stopped = asRecord(answer)?.store === 'none'
@@ -115,6 +141,8 @@ export function readSchedules(answer: unknown): Schedule[] {
         enabled: row.enabled === true,
         stopped,
         nextAt: asNumber(row.next_at),
+        waiting: readWaiting(row.waiting),
+        endsAt: asNumber(row.expires_at),
         running: asNumber(row.running) ?? 0,
         runningIds: asList(row.running_ids).filter((id): id is string => typeof id === 'string'),
         last: readLast(row.last),
@@ -207,11 +235,41 @@ export function untilRun(at: number, now: number): string {
   return hours < 24 ? `in ${hours}h` : `in ${Math.round(hours / 24)}d`
 }
 
+/** `15:00`, or `Tue, 29 Dec, 15:00` when that is not today. */
+function momentLabel(at: number, now: number): string {
+  const time = { hour: '2-digit', minute: '2-digit' } as const
+  const today = new Date(at).toDateString() === new Date(now).toDateString()
+  return formatDateTime(at, { date: today ? false : { weekday: 'short', day: 'numeric', month: 'short' }, time })
+}
+
+/** When a wait is over, epoch ms, where somebody knows. */
+const backAt = ({ until, named }: Waiting): number | undefined => (named ? until : undefined)
+
+/** `Waits for the limit, goes on at 15:00`. */
+export function waitLabel(waiting: Waiting, now: number, endsAt = Number.POSITIVE_INFINITY): string {
+  const what = waiting.reason === 'limit' ? 'Waits for the limit' : 'Waits for its model'
+  const at = backAt(waiting)
+  if (at === undefined) return `${what}, tries again by itself`
+  if (at >= endsAt) return `${what}, and ends before it is back`
+  return at <= now ? `${what}, goes on in a moment` : `${what}, goes on at ${momentLabel(at, now)}`
+}
+
+/** When it runs next, epoch ms: a time that passes while it waits starts nothing. */
+export const nextOf = (schedule: Schedule): number | undefined => {
+  if (!schedule.enabled) return undefined
+  if (!schedule.waiting) return schedule.nextAt
+  const at = backAt(schedule.waiting)
+  // One that ends before that runs no more.
+  return at !== undefined && at < (schedule.endsAt ?? Number.POSITIVE_INFINITY) ? at : undefined
+}
+
 /** A schedule's second line: when it runs, and what comes next. */
 export function scheduleLine(schedule: Schedule, viewer: string, now: number): string {
   const cadence = cadenceLabel(schedule, viewer, now)
   if (!schedule.enabled) return `${cadence} · paused`
   if (schedule.stopped) return `${cadence} · waits for the state worker`
+  // First: it is the news, and a narrow panel cuts the end off.
+  if (schedule.waiting) return `${waitLabel(schedule.waiting, now, schedule.endsAt)} · ${cadence}`
   return schedule.nextAt === undefined
     ? `${cadence} · no more runs`
     : `${cadence} · next ${untilRun(schedule.nextAt, now)}`
@@ -234,6 +292,10 @@ const RUN_WORDS: Record<RunStatus, string> = {
 /** How it is doing, in words: what the dot on its icon shows. */
 export function runWords(schedule: Schedule): string {
   if (schedule.running > 0) return RUN_WORDS.running
+  if (schedule.waiting) {
+    const { passed } = schedule.waiting
+    return `${passed === 1 ? 'One time has' : `${passed} times have`} passed; it runs once when its model can work again`
+  }
   if (!schedule.last) return 'Has not run yet'
   const { status, error, quiet } = schedule.last
   if (quiet) return 'Last run had nothing to report'

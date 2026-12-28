@@ -428,8 +428,9 @@ minutes on (it makes up for a missed one, or waited behind another) it says that
 it is late: the agent of "remind me at 16:00" then knows that 16:00 was two days
 ago. A prompt that starts with `/` is sent as it is: words after a command are
 part of it. How long a prompt then waits in the queue of a busy chat is not known
-when it is sent, and not said. A run that waited for
-[its model](#a-model-at-its-usage-limit) says what time it is and nothing else.
+when it is sent, and not said. A run that waited for [its
+model](#a-model-at-its-usage-limit) says what time it is and nothing else. One
+that meets the limit on its way keeps the time it was sent with.
 
 ### A model at its usage limit
 
@@ -445,7 +446,7 @@ that run is an ordinary one: it hears nothing of the wait.
 |---|---|
 | `reason` | `limit`: the usage limit. |
 | `since` | The first time that did not run. |
-| `until` | When it goes on, or tries again. |
+| `until` | When it goes on. Without a named time an estimate, which moves on. |
 | `provider_named` | Whether the provider said that the limit is back at `until`. |
 | `passed` | How many times have passed. |
 
@@ -464,12 +465,12 @@ no model and asks nobody.
 **When it goes on.** Ten seconds after `until`, so that the chats that wait for
 the same limit carry on first, and three seconds after each schedule that has
 waited longer: until the same time or, when it has none from the provider, for any
-other without one. It asks again before it starts. Is the limit still used up, a new
-time from the provider counts; without one it looks after 2, 5, 15, 30 and then
-every 60 minutes, and starts an hour after the limit was last met, since only a
-try can tell then. While a schedule waits it looks once a minute, so it goes on
-soon after the chat that stood at the limit got an answer. Nobody hears of a
-limit that was lifted early, or of another account picked meanwhile, before
+other without one. It asks again before it starts. Is the limit still used up, a
+new time from the provider counts; without one `until` moves on by 2, 5, 15, 30
+and then 60 minutes, and it starts an hour after the limit was last met, since
+only a try can tell then. While a schedule waits it looks once a minute, so it
+goes on soon after the chat that stood at the limit got an answer. Nobody hears of
+a limit that was lifted early, or of another account picked meanwhile, before
 somebody tries: `cron::schedules::run` does.
 
 | What happens meanwhile | What becomes of the wait |
@@ -480,6 +481,9 @@ somebody tries: `cron::schedules::run` does.
 | Another target | It looks at once. |
 | Other times | It still owes the run. |
 | A restart | It waits until the same time, and still owes one run, whatever `missed` says. With `run_once` that one also makes up for what passed while nothing ran. |
+
+The console says so beside the chat and on its schedules page ("Waits for the
+limit, goes on at 15:00"), where the run can be started anyway.
 
 **A run that meets the limit** on its way goes on as the same run when the
 harness carries its chat on (`waiting_for_limit` in `harness::status`), and that
