@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
+use crate::before::Before;
 use crate::builtin::{Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter};
 use crate::cache::{AgentCache, ProbeStatus, SCOPE};
 use crate::config::{AgentEntry, AutoAllow, Issue, RawConfig, Settings, parse};
@@ -716,6 +717,7 @@ impl Manager {
                 said["limits_detail"] = json!(why);
             }
         }
+        Before::of(self.options.builtins, &entry).tell(&mut said);
         Ok(said)
     }
 
