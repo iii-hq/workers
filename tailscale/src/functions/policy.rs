@@ -480,8 +480,6 @@ pub async fn rollback(api: &Api, input: RollbackInput) -> Result<SaveOutput, Str
     versions.insert(0, kept);
     let ids: Vec<String> = versions.iter().map(|v| format!("`{}`", v.id)).collect();
     versions.retain(|version| version.id == input.rollback_id.trim());
-    // The same policy on two tailnets has one id: this tailnet's goes first.
-    versions.sort_by_key(|version| version.tailnet != tailnet);
     let Some(kept) = versions.into_iter().next() else {
         return Err(format!(
             "conflict: `{}` is not a version kept for rollback; kept, newest first: {}",
@@ -545,13 +543,13 @@ async fn save(
         ));
     }
     require_state_that_admits_memory(api).await?;
-    let id = rollback_id(&current.policy, &current.etag);
+    let id = rollback_id(&tailnet, &current.policy, &current.etag);
     let (before, previous) = read_kept(api).await?.unzip();
     let earlier = before.map_or_else(Vec::new, |mut before| {
         let mut versions = std::mem::take(&mut before.earlier);
         versions.insert(0, before);
         // The version kept now is not repeated, so tries again do not make the list longer.
-        versions.retain(|version| version.id != id || version.tailnet != tailnet);
+        versions.retain(|version| version.id != id);
         versions
     });
     let kept = Kept {
@@ -657,8 +655,12 @@ fn may_have_landed(error: &str) -> bool {
         || error.starts_with("unavailable: reading the admin API's answer")
 }
 
-fn rollback_id(policy: &str, etag: &str) -> String {
+/// Of the tailnet too: another one can have the same policy with the same etag, and this id must
+/// not pick the version kept there.
+fn rollback_id(tailnet: &str, policy: &str, etag: &str) -> String {
     let digest = Sha256::new()
+        .chain_update(tailnet.as_bytes())
+        .chain_update([0])
         .chain_update(policy.as_bytes())
         .chain_update([0])
         .chain_update(etag.as_bytes())
@@ -950,9 +952,10 @@ mod tests {
 
     #[test]
     fn rollback_ids_are_short_and_stable() {
-        let id = rollback_id("{}", "\"e1\"");
+        let id = rollback_id("name:a", "{}", "\"e1\"");
         assert_eq!(id.len(), 16);
-        assert_eq!(id, rollback_id("{}", "\"e1\""));
-        assert_ne!(id, rollback_id("{ }", "\"e1\""));
+        assert_eq!(id, rollback_id("name:a", "{}", "\"e1\""));
+        assert_ne!(id, rollback_id("name:a", "{ }", "\"e1\""));
+        assert_ne!(id, rollback_id("name:b", "{}", "\"e1\""));
     }
 }

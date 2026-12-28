@@ -975,7 +975,7 @@ async fn saving_the_same_text_again_keeps_the_version_before() {
 }
 
 #[tokio::test]
-async fn of_one_policy_kept_on_two_tailnets_this_ones_is_restored() {
+async fn an_id_from_one_tailnet_never_picks_the_version_of_another() {
     let (w, tailnet) = tailnet(vec![]).await;
     save(&w, CLOSED).await.unwrap();
     let here = save(&w, OPEN).await.unwrap();
@@ -986,12 +986,18 @@ async fn of_one_policy_kept_on_two_tailnets_this_ones_is_restored() {
         tailnet.version = version;
         tailnet.fail_before_save = fail;
     };
-    // Another tailnet has the same policy with the same etag, so its version gets the same id.
+    // Another tailnet has the same policy with the same etag. Its version has an id of its own.
     go_to("tail-b.ts.net", CLOSED, 2, true);
     save(&w, TODAY).await.unwrap_err();
     let record = kept(&w).unwrap();
-    assert_eq!(record["id"], here.rollback_id.as_str());
+    assert_ne!(record["id"], here.rollback_id.as_str());
     assert_eq!(record["earlier"][0]["id"], here.rollback_id.as_str());
+
+    // So the first tailnet's id changes nothing there.
+    go_to("tail-b.ts.net", OPEN, 3, false);
+    let error = roll_back(&w, &here.rollback_id, true).await.unwrap_err();
+    assert!(error.contains("another tailnet"), "{error}");
+    assert_eq!(tailnet.lock().unwrap().policy, OPEN);
 
     go_to("tail-a.ts.net", OPEN, 3, false);
     roll_back(&w, &here.rollback_id, false).await.unwrap();
