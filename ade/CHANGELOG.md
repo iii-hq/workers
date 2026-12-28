@@ -14,6 +14,8 @@
   settings. It opens from Settings and ⌘K; the picker's + adds one (below). A model you never use can be
   hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
   last model lookup stands in xAI's settings.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
