@@ -657,6 +657,16 @@ describe('an installed agent', () => {
     expect(onChanged).toHaveBeenCalled()
   })
 
+  it('says after a removal what stays', async () => {
+    engine.answers.remove = { note: 'Its key stays in iii’s secrets.' }
+    await render()
+    await click('More for ONE')
+    await click('Remove', 'menuitem')
+    await click('Remove')
+    expect(text()).toContain('ONE is removed')
+    expect(text()).toContain('Its key stays in iii’s secrets.')
+  })
+
   it('is removed only after a yes, and says when that fails', async () => {
     engine.answers.remove = new Error('Could not save it.')
     await render()

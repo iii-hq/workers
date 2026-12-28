@@ -15,7 +15,7 @@ const AGENT: HarnessEntry = {
   worker: 'acp-client',
   description: '',
   notice: {
-    text: 'Grok Build (Cursor) runs on your Cursor account. Cursor bills it to your plan, separately from an xAI or Grok subscription. Your messages and the code it reads go to Cursor.',
+    text: 'Grok Build (Cursor) runs on your Cursor account. Cursor bills it to your plan, separately from an xAI or Grok subscription. Your messages and the code it reads go to Cursor. It also runs the hooks and MCP servers in the project’s Cursor settings without asking, so only use it in folders you trust.',
     url: new URL('https://cursor.com/pricing'),
   },
   full_only: true,

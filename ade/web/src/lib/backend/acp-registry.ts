@@ -364,6 +364,9 @@ export async function goBackTo(id: string, fingerprint: string): Promise<void> {
   await call('back', { id, fingerprint })
 }
 
-export async function removeAgent(id: string): Promise<void> {
-  await call('remove', { id }, END_TIMEOUT_MS)
+/** Answers what the person should know after it, if anything. */
+export async function removeAgent(id: string): Promise<string | null> {
+  const answer = await call('remove', { id }, END_TIMEOUT_MS)
+  const note = (answer as { note?: unknown } | null)?.note
+  return typeof note === 'string' && note ? note : null
 }
