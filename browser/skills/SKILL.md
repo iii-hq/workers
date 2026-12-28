@@ -164,8 +164,9 @@ on navigation; re-snapshot before acting after any page change.
 - `browser::history` — back, forward, or reload; the tab's history survives
   it sleeping and the worker restarting.
 - `browser::clear-data` — clear the cookies, storage and cache of the site the
-  tab is on; other sites stay signed in. `browser::clear-browser-data` wipes
-  the whole profile (every tab signed out).
+  tab is on; other sites stay signed in, except on Obscura, where every
+  site's cookies go. `browser::clear-browser-data` wipes the whole profile
+  (every tab signed out).
 - `browser::dom::read` — DOM tag outline with refs, for structure the
   accessibility tree hides.
 - `browser::styles::read` / `browser::styles::write` — computed styles and
