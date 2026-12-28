@@ -705,6 +705,12 @@ async fn deliver(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
 async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
     let block = entry.outcome.is_none();
     let delivered = match entry.deliver_to.as_deref() {
+        // A side chat's own card: its call is held here.
+        Some(crate::side_chat::consult::judge::DELIVER_TO) => {
+            crate::side_chat::consult::judge::answered(deps, &entry).await
+        }
+        // So is the one a conversation's limits ask about.
+        Some(crate::limits::DELIVER_TO) => crate::limits::answered(deps, &entry).await,
         Some(namespace) => answer_worker(deps, &entry, namespace).await,
         None => send_answer(deps, &entry, block).await?,
     };
@@ -1634,7 +1640,7 @@ fn message_after(
     if entry.origin.is_some() || is_ask_delivery(&entry.entry_id) || user.timestamp <= asked_at {
         return None;
     }
-    let text = crate::types::content::ContentBlock::join_text(&user.content);
+    let text = crate::types::attachment_names::words(&user.content);
     let text = text.trim();
     (!text.is_empty()).then(|| (text.to_owned(), user.timestamp))
 }
