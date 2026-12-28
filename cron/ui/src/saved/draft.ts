@@ -198,7 +198,7 @@ const FOR_ONCE = { missed: 'run_once', overlap: 'queue' }
 const FOR_MANY = { missed: 'skip', overlap: 'skip' }
 
 /** `0 0 9 30 12 * 2026`: one time, written as an expression. */
-const ONE_TIME = /^\d+ \d+ \d+ \d+ (\d+|[a-z]{3}) [*?] \d{4}$/i
+const ONE_TIME = /^\d+ \d+ \d+ \d+ (\d+|[a-z]+) \S+ \d{4}$/i
 const isOnce = (draft: Draft): boolean =>
   draft.mode === 'once' ||
   (draft.mode === 'expression' && ONE_TIME.test(draft.expression.trim().split(/\s+/).join(' ')))
@@ -259,8 +259,11 @@ const TIMES = ['mode', 'time', 'days', 'minutes', 'runAt', 'expression', 'timezo
 export function rebased(draft: Draft, before: Draft, now: Draft): Draft {
   const edited = (key: keyof Draft) => JSON.stringify(draft[key]) !== JSON.stringify(before[key])
   const mine = (Object.keys(draft) as (keyof Draft)[]).filter(edited)
-  const kept = TIMES.some((key) => mine.includes(key)) ? [...new Set([...mine, ...TIMES])] : mine
-  return { ...now, ...Object.fromEntries(kept.map((key) => [key, draft[key]])) }
+  const kept = new Set(mine)
+  if (TIMES.some((key) => kept.has(key))) for (const key of TIMES) kept.add(key)
+  // Taken out of a chat somebody chose, it runs as what is shown here: that chat has nothing of it.
+  if (kept.has('chat') && !draft.chat && now.chat) kept.add('runsAs')
+  return { ...now, ...Object.fromEntries([...kept].map((key) => [key, draft[key]])) }
 }
 
 /** 32 hexadecimal digits: a save asked for twice makes one schedule. */

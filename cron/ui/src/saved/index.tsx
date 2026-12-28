@@ -25,7 +25,7 @@ import {
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat, useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { EllipsisVertical, Pencil, Play, Trash2 } from '@iii-workers/icons'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { type RunStatus, readSaved, type Schedule, scheduleLine, viewerTimezone, wentWrong } from '../lib/schedules'
 import { type Draft, TEMPLATES } from './draft'
 import { ScheduleEditor } from './editor'
@@ -54,13 +54,23 @@ export function useSavedSchedules(host: Host) {
     sources: ['cron::on-schedule-changed', 'cron::on-run'],
     fetch: async () => readSaved(await host.iii.call('cron::schedules::list', { viewer_timezone: viewerTimezone() })),
   })
+  // The first read is waited for, and one somebody asked for. Each run is told
+  // twice, and what is read for that is nobody's to wait for.
+  const [awaited, setAwaited] = useState(true)
+  useEffect(() => {
+    if (!loading) setAwaited(false)
+  }, [loading])
+  const ask = useCallback(() => {
+    setAwaited(true)
+    refresh()
+  }, [refresh])
   return {
     schedules: data?.schedules ?? null,
     store: data?.store ?? 'ready',
     durable: data?.durable ?? true,
-    loading,
+    loading: loading && awaited,
     error,
-    refresh,
+    refresh: ask,
   }
 }
 
