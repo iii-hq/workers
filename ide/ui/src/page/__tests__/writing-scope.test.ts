@@ -49,19 +49,19 @@ describe('the repository of a remote', () => {
 
 describe('the main checkout of a worktree', () => {
   it('keeps the folder inside it', () => {
-    const worktree = '/trees/fix\n/code/app/.git/worktrees/fix\n/code/app/.git\n'
+    const worktree = '/trees/fix\n/code/app/.git/worktrees/fix\n'
     expect(inMainCheckout('/trees/fix', worktree)).toBe('/code/app')
     expect(inMainCheckout('/trees/fix/web', worktree)).toBe('/code/app/web')
   })
 
-  it('is nothing for the main checkout itself, a bare repository and an old git', () => {
-    expect(inMainCheckout('/code/app', '/code/app\n/code/app/.git\n/code/app/.git')).toBeNull()
-    expect(inMainCheckout('/trees/fix', '/trees/fix\n/code/app.git/worktrees/fix\n/code/app.git')).toBeNull()
-    expect(inMainCheckout('/trees/fix', '/trees/fix\n/x/.git\n--path-format=absolute\n.git')).toBeNull()
+  it('is nothing for the main checkout itself, a bare repository and a submodule', () => {
+    expect(inMainCheckout('/code/app', '/code/app\n/code/app/.git')).toBeNull()
+    expect(inMainCheckout('/trees/fix', '/trees/fix\n/code/app.git/worktrees/fix')).toBeNull()
+    expect(inMainCheckout('/trees/fix/sub', '/trees/fix/sub\n/code/app/.git/worktrees/fix/modules/sub')).toBeNull()
   })
 })
 
-const PATHS = '/trees/fix\n/code/app/.git/worktrees/fix\n/code/app/.git\n'
+const PATHS = '/trees/fix\n/code/app/.git/worktrees/fix\n'
 const REMOTE = 'git@github.com:ada/app.git\n'
 const missing = Object.assign(new Error('Function not found'), { code: 'function_not_found' })
 const failed = Object.assign(new Error('the engine is restarting'), { code: 'timeout' })
