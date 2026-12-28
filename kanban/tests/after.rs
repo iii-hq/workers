@@ -337,12 +337,15 @@ fn adding_one_is_refused_as_the_whole_list_is() {
     env.delete("KAN-10");
     env.edit("KAN-1", &[], &["KAN-20"]).unwrap();
     assert_eq!(env.after("KAN-1").len(), MAX_AFTER);
+    // Back again it is one of them, the eleventh.
+    env.restore("KAN-10");
+    assert_eq!(env.after("KAN-1").len(), MAX_AFTER + 1);
 }
 
 /// Whoever takes one away may have read the list before it was deleted, or
 /// before another write took it out.
 #[test]
-fn taking_one_away_refuses_nothing() {
+fn one_deleted_or_out_of_the_list_already_can_be_taken_away() {
     let mut env = Env::new(5);
     env.set("KAN-5", &["KAN-1", "KAN-2", "KAN-3"]).unwrap();
     env.delete("KAN-1");
@@ -353,16 +356,45 @@ fn taking_one_away_refuses_nothing() {
     env.restore("KAN-2");
     assert_eq!(env.after("KAN-5"), ["KAN-2", "KAN-3"], "out of the record");
 
+    env.delete("KAN-4");
+    let before = json!(env.board);
+    for away in ["KAN-1", "KAN-4", "KAN-5"] {
+        assert!(!env.edit("KAN-5", &[away], &[]).unwrap(), "{away}");
+    }
+    assert_eq!(json!(env.board), before);
+}
+
+/// What a hand wrote can be taken away, a ticket that isn't on the board too.
+#[test]
+fn an_id_that_only_the_list_knows_can_be_taken_away() {
+    let mut env = Env::new(2);
+    let gone = "00000000-0000-0000-0000-000000000000";
+    env.by_hand("KAN-2", &[gone, "KAN-2", "KAN-1", "KAN-1"]);
+    assert!(env.edit("KAN-2", &[gone], &[]).unwrap());
+    assert!(env.edit("KAN-2", &["kan-2", "KAN-1"], &[]).unwrap());
+    assert!(env.card("KAN-2").after_ids.is_empty());
+}
+
+/// A mistyped key is told: silence would read as done.
+#[test]
+fn taking_away_what_names_no_ticket_is_refused() {
+    let mut env = Env::new(3);
+    env.set("KAN-3", &["KAN-1", "KAN-2"]).unwrap();
     let gone = "00000000-0000-0000-0000-000000000000";
     let before = json!(env.board);
-    let none = ["KAN-1", "KAN-4", "KAN-5", "KAN-99", gone, "", " "];
-    assert!(!env.edit("KAN-5", &none, &[]).unwrap());
+    let blank = "KAN-3 doesn't come after a ticket without a key".to_string();
+    let none = |name| format!("KAN-3 doesn't come after {name}: there is no such ticket");
+    for (away, why) in [
+        (&[""][..], blank.clone()),
+        (&["KAN-1", " \t"], blank),
+        (&["KAN-99"], none("KAN-99")),
+        (&["KAN-1", " KAN-l "], none("KAN-l")),
+        (&[gone], none(gone)),
+    ] {
+        assert_eq!(env.edit("KAN-3", away, &[]).unwrap_err(), why);
+        assert_eq!(env.edit("KAN-3", away, &["KAN-1"]).unwrap_err(), why);
+    }
     assert_eq!(json!(env.board), before);
-
-    // What a hand wrote goes the same way.
-    env.by_hand("KAN-5", &[gone, "KAN-5", "KAN-2", "KAN-2"]);
-    assert!(env.edit("KAN-5", &[gone, "kan-5", "KAN-2"], &[]).unwrap());
-    assert!(env.card("KAN-5").after_ids.is_empty());
 }
 
 /// A list as long as a caller likes costs no more than the first of it that is refused.
@@ -380,7 +412,8 @@ fn a_huge_list_is_refused_at_once() {
             .unwrap_err()
             .ends_with("than 10 tickets")
     );
-    assert!(!env.edit("KAN-1", &unknown[1..], &same).unwrap());
+    assert!(env.edit("KAN-1", &unknown[1..], &[]).is_err());
+    assert!(!env.edit("KAN-1", &vec!["KAN-3"; 200_000], &same).unwrap());
     assert!(env.edit("KAN-1", &[], &unknown).is_err());
     assert_eq!(env.after("KAN-1"), ["KAN-2"]);
     assert!(started.elapsed().as_secs() < 5);

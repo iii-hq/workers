@@ -178,9 +178,6 @@ pub struct Asked<'a> {
 /// The ids of the tickets that `asked` puts before a ticket, without touching
 /// the board. `who` is the ticket as a refusal names it, `current` the ids it
 /// has. What stays keeps its place, and what is added goes last.
-///
-/// Taking away refuses nothing: whoever asks may have read the list before
-/// another write took the same one out of it.
 pub fn set(
     board: &Board,
     who: &str,
@@ -194,22 +191,54 @@ pub fn set(
         enter(board, who, id, current, &mut ids, wanted)?;
         ids = with_unseen(board, current, ids);
     }
-    if !asked.remove.is_empty() {
-        let gone = asked
-            .remove
-            .iter()
-            .map(|wanted| wanted.trim().to_lowercase());
-        let gone: HashSet<String> = gone.collect();
-        ids.retain(|id| {
-            let key = board
-                .tickets
-                .get(id)
-                .map(|ticket| ticket.key.to_lowercase());
-            !gone.contains(&id.to_lowercase()) && key.is_none_or(|key| !gone.contains(&key))
-        });
-    }
+    leave(board, who, current, &mut ids, asked.remove)?;
     enter(board, who, id, current, &mut ids, asked.add)?;
     Ok(ids)
+}
+
+/// The ids that `wanted` (keys or ids) names, each once. An id that only
+/// `current` still knows, its ticket gone from the file, is one too. `said`
+/// begins the refusal of what names no ticket: `KAN-67 can't come after`.
+fn named<'a>(
+    board: &'a Board,
+    said: String,
+    current: &'a [String],
+    wanted: &'a [String],
+) -> impl Iterator<Item = Result<String, String>> + 'a {
+    let mut asked = HashSet::new();
+    wanted.iter().filter_map(move |reference| {
+        // Left out, a blank one alone would read as `[]` and empty the list.
+        let Some(reference) = trimmed(Some(reference)) else {
+            return Some(Err(format!("{said} a ticket without a key")));
+        };
+        if !asked.insert(reference.to_lowercase()) {
+            return None;
+        }
+        let found = match resolve_id(board, &reference) {
+            None if !current.contains(&reference) => {
+                return Some(Err(format!("{said} {reference}: there is no such ticket")));
+            }
+            found => found.unwrap_or(reference),
+        };
+        Some(Ok(found))
+    })
+}
+
+/// Take the tickets `wanted` names out of `ids`. One that is deleted goes too,
+/// and one that isn't there is fine: whoever asks may have read the list before
+/// another write took it out.
+fn leave(
+    board: &Board,
+    who: &str,
+    current: &[String],
+    ids: &mut Vec<String>,
+    wanted: &[String],
+) -> Result<(), String> {
+    for gone in named(board, format!("{who} doesn't come after"), current, wanted) {
+        let gone = gone?;
+        ids.retain(|id| *id != gone);
+    }
+    Ok(())
 }
 
 /// Put the tickets `wanted` names at the end of `ids`, those not there yet.
@@ -224,25 +253,9 @@ fn enter(
     ids: &mut Vec<String>,
     wanted: &[String],
 ) -> Result<(), String> {
-    let mut asked = HashSet::new();
     let mut added = false;
-    for reference in wanted {
-        // Left out, a blank one alone would read as `[]` and empty the list.
-        let Some(reference) = trimmed(Some(reference)) else {
-            return Err(format!("{who} can't come after a ticket without a key"));
-        };
-        if !asked.insert(reference.to_lowercase()) {
-            continue;
-        }
-        let found = match resolve_id(board, &reference) {
-            Some(found) => found,
-            None if current.contains(&reference) => reference,
-            None => {
-                return Err(format!(
-                    "{who} can't come after {reference}: there is no such ticket"
-                ));
-            }
-        };
+    for found in named(board, format!("{who} can't come after"), current, wanted) {
+        let found = found?;
         if ids.contains(&found) {
             continue;
         }

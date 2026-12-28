@@ -37,7 +37,7 @@ means is the ticket's `criteria`, one line each, marked met one by one with a
 proof. An agent at work keeps a **plan** on the ticket (the steps it will take,
 and what it is doing now) so a person sees how far it is without asking.
 A ticket can say that it comes **after** others, of any project: its card then
-shows what it waits for. That only informs: nothing is held back.
+shows what it waits for.
 A column has a **stage** (`todo`, `doing`, `review`, `done`, `canceled`), what
 it means whatever its name; reads return it.
 

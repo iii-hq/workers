@@ -167,8 +167,8 @@ async fn the_overview_of_three_thousand_tickets() {
     told("ticket::list by needs_you", median!(20, read()), size);
 }
 
-/// The same reads with no ticket after another, and with each after the three
-/// before it: a chain of the whole board, which a write walks to the end.
+/// The same with no ticket after another, and with each but the last after the
+/// three before it: a chain of the whole board, which a write walks to the end.
 #[test]
 #[ignore]
 fn five_thousand_tickets_that_come_after_others() {
@@ -180,7 +180,7 @@ fn five_thousand_tickets_that_come_after_others() {
     };
     for many in [0, 3] {
         let mut board: Board = serde_json::from_value(world::big(4, 5000)).unwrap();
-        for n in 1..=5000 {
+        for n in 1..5000 {
             let before = (1..=many).filter(|back| n > *back);
             let ids = before.map(|back| format!("t-{}", n - back)).collect();
             board.tickets.get_mut(&format!("t-{n}")).unwrap().after_ids = ids;
@@ -207,11 +207,23 @@ fn five_thousand_tickets_that_come_after_others() {
             serde_json::to_vec(&answer).unwrap()
         };
         told("ticket::get", median!(20, read()), read().len());
-        let patch = UpdatePatch {
-            after: Some(vec!["KAN-5000".into()]),
-            ..UpdatePatch::default()
+        let mut put = |key: &str, after: &str| {
+            let patch = UpdatePatch {
+                after: Some(vec![after.into()]),
+                ..UpdatePatch::default()
+            };
+            update_ticket(&mut board, key, &patch, "user", &context, AT)
         };
-        let mut write = || update_ticket(&mut board, "KAN-1", &patch, "user", &context, AT);
-        println!("  one put after another: {:.1} ms", median!(20, write()));
+        // The end of the chain and the one before it, in turns: each a change.
+        let mut ends = ["KAN-4999", "KAN-4998"].into_iter().cycle();
+        let mut write = || {
+            let written = put("KAN-5000", ends.next().unwrap()).unwrap().unwrap();
+            assert_eq!(written.changes.len(), 1);
+        };
+        println!("  one put after another: {:.2} ms", median!(20, write()));
+        if many > 0 {
+            let mut refuse = || assert!(put("KAN-1", "KAN-4999").is_err());
+            println!("  a circle refused: {:.2} ms", median!(20, refuse()));
+        }
     }
 }
