@@ -302,7 +302,8 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
             let ends_it = !line.starts_with([' ', '\t']) && !line.trim().is_empty();
             in_list = is_item || (in_list && !ends_it);
         }
-        if fence.is_none() && (words.len() < quoted.len() || words.starts_with('#')) {
+        let is_heading = fence.is_none() && is_heading(words);
+        if fence.is_none() && (words.len() < quoted.len() || is_heading) {
             hide_addresses(&text[paragraph..offset], paragraph, &mut hidden);
             paragraph = offset;
         }
@@ -329,8 +330,10 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
             hidden.push(offset..offset + line.len());
             paragraph = offset + line.len();
         }
-        if is_code || line.trim().is_empty() {
-            hide_addresses(&text[paragraph..offset], paragraph, &mut hidden);
+        let is_alone = !is_code && (is_heading || is_rule(words));
+        if is_code || is_alone || line.trim().is_empty() {
+            let end = if is_alone { offset + line.len() } else { offset };
+            hide_addresses(&text[paragraph..end], paragraph, &mut hidden);
             paragraph = offset + line.len();
         }
         offset += line.len();
@@ -354,6 +357,21 @@ fn is_indented(line: &str) -> bool {
     !words.trim().is_empty() && (before.contains('\t') || before.len() >= 4)
 }
 
+/// Whether `line` is a heading, `## Sources`: the line behind it begins anew.
+fn is_heading(line: &str) -> bool {
+    let words = line.trim_start_matches('#');
+    (1..=6).contains(&(line.len() - words.len()))
+        && (words.trim().is_empty() || words.starts_with([' ', '\t']))
+}
+
+/// Whether `line` is a rule, or underlines the heading above it: `---`, `===`.
+fn is_rule(line: &str) -> bool {
+    let line = line.trim();
+    ["-", "=", "*", "_"]
+        .iter()
+        .any(|mark| line.len() >= 3 && line.trim_start_matches(mark).is_empty())
+}
+
 /// Whether `line` only says where the links `[…][name]` lead: `[name]: address`.
 fn names_an_address(line: &str) -> bool {
     let Some((name, address)) = line
@@ -367,7 +385,19 @@ fn names_an_address(line: &str) -> bool {
     let is_address = parts.next().is_some_and(|first| !first.is_empty());
     let title = parts.next().unwrap_or_default().trim();
     let is_name = !name.is_empty() && !name.starts_with('^') && !name.contains(['[', ']']);
-    is_name && is_address && (title.is_empty() || title.starts_with(['"', '\'', '(']))
+    is_name && is_address && (title.is_empty() || is_title(title))
+}
+
+/// Whether `text` is a link's title and nothing more: `"Pull 7"`, `'…'` or `(…)`.
+fn is_title(text: &str) -> bool {
+    let closes = match text.chars().next() {
+        Some('(') => ')',
+        Some(quote @ ('"' | '\'')) => quote,
+        _ => return false,
+    };
+    text[1..]
+        .find(closes)
+        .is_some_and(|at| at + 2 == text.len())
 }
 
 /// `line` without the markers a list puts before its words.
@@ -516,8 +546,9 @@ fn address_len(rest: &str) -> Option<usize> {
             .position(|byte| byte == b'>')?
             + 1
     } else if inner.starts_with("data:") {
-        // A whole picture can stand in there: longer than any other address.
-        inner.find([')', '[', ' ', '\n'])?
+        // A whole picture can stand in there: longer than any other address. No
+        // bracket does, so what isn't one is read once.
+        inner.find([')', '[', ']', ' ', '\n'])?
     } else {
         let mut depth = 0usize;
         inner.bytes().take(MAX_ADDRESS).position(|byte| {
@@ -1581,6 +1612,10 @@ mod tests {
                 "[a][1] b\n\n[1]: https://x.y/c\n[2]: <d> 'e'\n",
                 "[a][1] b\n\n",
             ),
+            ("[1]: https://x.y (Pull 7)\n", ""),
+            ("## a\n[1]: https://x.y\nb", "## a\nb"),
+            ("a\n===\n[1]: https://x.y\nb", "a\n===\nb"),
+            ("## [a](/b)\n[c](/d)", "## a\nc"),
             ("- a\n\n    [b](/c)", "- a\n\n    b"),
             ("a\n    [b](/c)", "a\n    b"),
         ] {
@@ -1606,20 +1641,27 @@ mod tests {
             "[^1]: a note",
             "[1]: more than an address",
             "a\n[1]: https://x.y",
+            "#a\n[1]: https://x.y",
+            "[Bob]: yes (I think) we should ship the walrus",
+            "[a]: b \"c",
+            "[a]: b (",
+            "# a\n    run[name](event)",
         ] {
             assert_eq!(without_addresses(shown_as_written), shown_as_written);
         }
         // Prevents: one message that holds up every search. Each of these openers
         // looked through all that came after it.
-        let openers: String = (1..600).map(|n| "`".repeat(n) + "x").collect();
+        let openers: String = (1..1000).map(|n| "`".repeat(n) + "x").collect();
         let begun = std::time::Instant::now();
         let many = format!("{}{}", "[".repeat(200_000), "[a](b)".repeat(20_000));
         without_addresses(&many);
+        let pictures = format!("{}{}", "[".repeat(50_000), "](data:".repeat(50_000));
+        assert_eq!(without_addresses(&pictures), pictures);
         assert_eq!(
             without_addresses(&format!("{openers}[a](b)")),
             format!("{openers}a")
         );
-        assert!(begun.elapsed().as_secs() < 5, "{:?}", begun.elapsed());
+        assert!(begun.elapsed().as_secs() < 3, "{:?}", begun.elapsed());
         let long = format!("![a](data:image/png;base64,{}) b", "A".repeat(9000));
         assert_eq!(without_addresses(&long), "a() b");
         assert_eq!(

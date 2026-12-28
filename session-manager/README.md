@@ -217,7 +217,8 @@ root.
 must land in the session's title or the text of its user/assistant messages
 (function calls, their results and thinking are not indexed, and a Markdown
 link counts by its words, not by the address behind them, a picture by its
-description and file name), as a whole word, a word's start, or a typo away
+description and file name, and a line that only names an address, `[1]: https://…`,
+not at all), as a whole word, a word's start, or a typo away
 (one edit from four letters, two from eight, first letter fixed). Hits rank title matches first, then a message
 holding the words as a phrase, then a message holding them all, then looser
 matches, newest first within each; each carries the title's matched ranges
