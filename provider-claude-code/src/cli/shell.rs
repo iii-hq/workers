@@ -13,12 +13,12 @@
 //! The Chat gets what was printed as it gets a `/command`'s: a block of text.
 //! It is no tool call there: the person ran it, not Claude.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 use serde_json::Value;
 
-use crate::cli::chat::{bounded, without_styles};
+use crate::cli::chat::{bounded, user_text, without_styles};
 use crate::cli::worker::Worker;
 
 /// What the Chat says of a command that printed nothing.
@@ -33,6 +33,12 @@ pub(crate) fn typed(prompt: &str) -> Option<String> {
 fn command(text: &str) -> Option<&str> {
     let command = text.strip_prefix("<bash-input>")?;
     Some(command.strip_suffix("</bash-input>")?.trim())
+}
+
+/// Whether `command` is the one of the message `typed`.
+fn is_of(command: &str, typed: &str) -> bool {
+    let typed = typed.strip_prefix('!').unwrap_or(typed);
+    typed.split_whitespace().eq(command.split_whitespace())
 }
 
 /// What a `<bash-stdout>` entry says the command printed, empty for nothing.
@@ -84,9 +90,10 @@ impl Worker {
         let uuid = entry["uuid"].as_str().unwrap_or_default();
         if let Some(command) = command(text) {
             let ours = self.with(id, |s| {
-                let ours = s.shell.as_deref().is_some_and(|typed| {
-                    typed[1..].split_whitespace().eq(command.split_whitespace())
-                });
+                let ours = s
+                    .shell
+                    .as_deref()
+                    .is_some_and(|typed| is_of(command, typed));
                 if ours {
                     s.shell = None;
                     s.prompt_owed = None;
@@ -109,34 +116,62 @@ impl Worker {
             self.notice_as(id, format!("cc_n_{uuid}"), NOTHING_PRINTED)
                 .await;
         } else {
+            // As it was printed, Claude Code's sign-in words too, as in a
+            // tool's result: a file with "run /login" in it is that file.
             self.block(id, format!("cc_o_{uuid}"), &printed).await;
         }
         true
     }
 
-    /// Takes a command that was stopped before it was over out of Claude
-    /// Code's prompt. Where the prompt is empty (the command was over after
-    /// all), the keys do nothing.
-    pub(crate) fn erase_stopped_command(&self, id: &str) {
-        // With no terminal, the next message's erases it.
-        let Some(pane) = self.pane(id) else {
+    /// Takes a command that the Stop of `turn` ended before it was over out of
+    /// Claude Code's prompt. Where the prompt is empty (the command was over
+    /// after all), the keys do nothing. What cannot be erased now, with no
+    /// terminal or under a dialog, goes before the next message is typed.
+    pub(crate) fn erase_stopped_command(self: &Arc<Self>, id: &str, turn: &str) {
+        let command = self.with(id, |s| {
+            s.shell
+                .clone()
+                .filter(|_| s.turn_id().as_deref() == Some(turn))
+        });
+        let (Some(command), Some(pane)) = (command.flatten(), self.pane(id)) else {
             return;
         };
-        let Some(command) = self.with(id, |s| s.shell.take()).flatten() else {
+        if crate::cli::pane::open_dialog(&pane.screen()).is_some() {
             return;
-        };
+        }
         pane.leave(command);
-        // Under a dialog it stays, and goes with that (`stop_owed`).
-        if crate::cli::pane::open_dialog(&pane.screen()).is_none() {
-            let _ = pane.erase_left();
+        if pane.erase_left().is_ok() {
+            self.with(id, |s| s.shell = None);
+            self.save_state();
+        }
+    }
+
+    /// At the start, before the transcript is skipped to its end: a command
+    /// that was over while the worker was away is not waited for any more.
+    pub(crate) fn shell_over_while_away(&self, id: &str, end: u64) {
+        let waits = self.with(id, |s| Some((s.offset, s.shell.clone()?)));
+        let Some((offset, typed)) = waits.flatten() else {
+            return;
+        };
+        let Some(file) = self.jsonl_path(id).filter(|_| end > offset) else {
+            return;
+        };
+        let Ok(lines) = crate::cli::mirror::read_at(&file, offset, end - offset) else {
+            return;
+        };
+        let over = String::from_utf8_lossy(&lines).lines().any(|line| {
+            let entry: Value = serde_json::from_str(line).unwrap_or_default();
+            let text = user_text(&entry["message"]["content"]);
+            entry["type"] == "user" && command(text.trim()).is_some_and(|c| is_of(c, &typed))
+        });
+        if over {
+            self.with(id, |s| s.shell = None);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use serde_json::json;
 
     use super::*;
@@ -327,6 +362,18 @@ esac
         w.end_turn("c1", "completed", json!({}), false).await;
         send(&w, &root, "t2", "and now?").await;
         assert_eq!(shell(&w), None);
+
+        // Over while the worker was away: the next message erases nothing.
+        let folder = root.join("slot/projects/-home-dev-app");
+        std::fs::create_dir_all(&folder).unwrap();
+        for (command, left) in [("git log", Some("!git status")), ("git status", None)] {
+            let input = user("u1", &format!("<bash-input>{command}</bash-input>"));
+            let before = "x".repeat(119);
+            std::fs::write(folder.join("u1.jsonl"), format!("{before}\n{input}\n")).unwrap();
+            let again = crate::cli::owner::tests::fake_worker_with(&root, "#!/bin/sh\n");
+            again.load_state().await;
+            assert_eq!(shell(&again).as_deref(), left, "{command}");
+        }
     }
 
     // Prevents: the message after a stopped `!` run by the shell, behind the
@@ -349,6 +396,15 @@ esac
         stop("t1").await;
         let typed = eventually(&root, |typed| typed.ends_with('\u{7f}')).await;
         assert_eq!(typed, format!("{command}\u{1b}{erased}"));
+        // Nor on the disk: a worker that starts next would erase it again.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::fs::read_to_string(w.config.state_file())
+            .unwrap()
+            .contains("!sleep 30")
+        {
+            assert!(std::time::Instant::now() < deadline, "still saved");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
         let next = "\u{1b}[200~and now?\u{1b}[201~\r";
         assert_eq!(send(&w, &root, "t2", "and now?").await, next);
         w.end_turn("c1", "completed", json!({}), false).await;
@@ -391,6 +447,8 @@ esac
             ),
             "  <b> & &lt;\nnext"
         );
+        // Not read for what it says of a sign-in.
+        assert_eq!(both("then run /login", ""), "then run /login");
         // Nothing.
         assert_eq!(both("(Bash completed with no output)", ""), "");
         assert_eq!(both("", ""), "");

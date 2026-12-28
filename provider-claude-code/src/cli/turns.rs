@@ -2861,7 +2861,7 @@ impl Worker {
             sleep_ms(CANCEL_GRACE_MS).await;
             if me.turn_is(&id, &turn_id) {
                 if pressed {
-                    me.erase_stopped_command(&id);
+                    me.erase_stopped_command(&id, &turn_id);
                 }
                 me.end_turn(&id, "cancelled", json!({}), false).await;
             }
