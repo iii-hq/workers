@@ -153,12 +153,14 @@ async fn only_the_remotes_it_was_made_with_are_asked() {
 async fn a_merge_driver_is_not_started() {
     use std::os::unix::fs::PermissionsExt;
     let lines = |second: &str, last: &str| format!("1\n{second}\n3\n4\n5\n6\n7\n8\n{last}\n");
-    // Named in the branch's own files, or only in this repository; the last one
-    // for the name the file has got on main.
-    for (at, attributes) in [
-        (".gitattributes", "list.txt merge=own\n"),
-        (".git/info/attributes", "list.txt merge=own\n"),
-        (".git/info/attributes", "renamed.txt merge=own\n"),
+    // Named in the branch's own files, or only in this repository; the third
+    // for the name the file has got on main. Then one that is called like git's own.
+    for (name, at, attributes) in [
+        ("own", ".gitattributes", "list.txt merge=own\n"),
+        ("own", ".git/info/attributes", "list.txt merge=own\n"),
+        ("own", ".git/info/attributes", "renamed.txt merge=own\n"),
+        ("text", ".git/info/attributes", ""),
+        ("text", ".git/info/attributes", "list.txt merge=text\n"),
     ] {
         let r = repos();
         let ran = r.repo.with_file_name("ran");
@@ -166,7 +168,8 @@ async fn a_merge_driver_is_not_started() {
         write(&driver, &format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
         fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
         let program = driver.to_string_lossy();
-        sh(&r.repo, &["config", "merge.own.driver", &program]);
+        let key = format!("merge.{name}.driver");
+        sh(&r.repo, &["config", &key, &program]);
         commit(&r.remote, "list.txt", &lines("2", "9"));
         let folder = made(&r, "a").await;
         commit(&folder, "list.txt", &lines("two", "9"));
@@ -179,6 +182,6 @@ async fn a_merge_driver_is_not_started() {
             commit(&r.repo, "list.txt", &lines("2", "nine"));
         }
         stays(&folder, "neither on a remote").await;
-        assert!(!ran.exists(), "{at}: {attributes}");
+        assert!(!ran.exists(), "{name}, {at}: {attributes}");
     }
 }

@@ -58,9 +58,16 @@ fn lock_file(admin: &Path) -> PathBuf {
 fn locked_with_note(admin: &Path) -> io::Result<fs::File> {
     let made = |path: &Path| {
         let file = fs::File::create_new(path)?;
-        file.try_lock()?;
-        (&file).write_all(NOTE.as_bytes())?;
-        Ok::<_, io::Error>(file)
+        let written = file.try_lock().map_err(io::Error::from);
+        match written.and_then(|()| (&file).write_all(NOTE.as_bytes())) {
+            Ok(()) => Ok(file),
+            Err(e) => {
+                // An empty one would keep the worktree locked for good.
+                drop(file);
+                let _ = fs::remove_file(path);
+                Err(e)
+            }
+        }
     };
     let draft = admin.join(format!("iii-lock-{}", uuid::Uuid::new_v4().simple()));
     let file = made(&draft);

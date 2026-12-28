@@ -288,7 +288,7 @@ async fn merged(repo: At<'_>, target: &str, tip: &str) -> Result<bool, FsError> 
         let out = git(repo, &[&ask[..], files].concat(), QUICK).await?;
         // `<file> merge <value>`, for each file or it was not all read.
         let fields: Vec<&str> = out.stdout.split_terminator('\0').collect();
-        let by_git = |value: &&str| matches!(*value, "unspecified" | "set" | "text");
+        let by_git = |value: &&str| matches!(*value, "unspecified" | "set");
         if !out.ok()
             || fields.len() != files.len() * 3
             || !fields.iter().skip(2).step_by(3).all(by_git)
@@ -296,11 +296,13 @@ async fn merged(repo: At<'_>, target: &str, tip: &str) -> Result<bool, FsError> 
             return Ok(false);
         }
     }
-    // `merge.default` would name a driver for files without the attribute, and a
-    // file that has another name in `target` could have other attributes.
+    // `merge.default` is for files without the attribute. No driver may answer to
+    // it, so git merges by itself. And a file that has another name in `target`
+    // could have other attributes.
+    let nobody = format!("merge.default=iii-{}", uuid::Uuid::new_v4().simple());
     let plain = [
         "-c",
-        "merge.default=text",
+        &nobody,
         "-c",
         "merge.renames=false",
         "merge-tree",
