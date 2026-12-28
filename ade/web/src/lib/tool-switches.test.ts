@@ -41,6 +41,11 @@ describe('parseToolSwitches', () => {
     expect(NONE).toEqual({ skills: {}, servers: {} })
   })
 
+  it('takes of two spellings the one the harness takes', () => {
+    const both = parseToolSwitches({ skills: { review: true, Review: false } })
+    expect(both.skills).toEqual({ review: true })
+  })
+
   it('finds a switch whatever its capitals', () => {
     const switches = parseToolSwitches({ servers: { Linear: false } })
     expect(switchOf(switches, 'servers', ' linear')).toBe(false)
