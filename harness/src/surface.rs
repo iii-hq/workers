@@ -149,7 +149,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<project_clones::ProjectCloneIdRequest, project_clones::ProjectCloneResponse>(
             project_clones::STOP_CLONE_ID,
         ),
-        spec::<project_clones::ProjectCloneIdRequest, project_clones::ProjectCloneResponse>(
+        spec::<project_clones::ProjectRetryCloneRequest, project_clones::ProjectCloneResponse>(
             project_clones::RETRY_CLONE_ID,
         ),
         spec::<crate::context_items::ContextItemsRequest, crate::context_items::ContextItemsResponse>(

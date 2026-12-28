@@ -1450,7 +1450,7 @@ it does not know.
 | `harness::projects::clone` | `{ url, path?, name?, color?, key, older_files_later?, second_copy? }` | `{ revision, project }` |
 | `harness::projects::create-new` | `{ name, folder?, color?, key? }` | `{ revision, project, commit_failure? }` |
 | `harness::projects::stop-clone` | `{ id }` | `{ revision, project }` |
-| `harness::projects::retry-clone` | `{ id }` | `{ revision, project }` |
+| `harness::projects::retry-clone` | `{ id, clone_id? }` | `{ revision, project }` |
 
 Like every harness control-plane function these are internal: they stay
 off the default `engine::functions::list` (list them with
@@ -1517,7 +1517,10 @@ empty or not there.
 
 `stop-clone` ends it and deletes what was fetched; `retry-clone` starts it again
 from the beginning, and leaves one that is under way alone. Both answer
-`not_cloning` when there is nothing to do. `delete` stops the clone and clears it
+`not_cloning` when there is nothing to do. A clone with an account
+(`shell::repository::clone-with-account`) that the `ide` worker has lost is
+`account_needed`: a screen of iii starts it for the person and gives its `clone_id`
+to `retry-clone`. `delete` stops the clone and clears it
 away; if the `ide` worker is not there, as soon as it is. The files of a finished
 clone stay.
 

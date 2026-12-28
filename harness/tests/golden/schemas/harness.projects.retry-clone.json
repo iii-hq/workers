@@ -3,6 +3,14 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "clone_id": {
+        "default": null,
+        "description": "The clone with an account the person started in the place of the one this project waited for.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "id": {
         "description": "The project's id.",
         "type": "string"
@@ -11,7 +19,7 @@
     "required": [
       "id"
     ],
-    "title": "ProjectCloneIdRequest",
+    "title": "ProjectRetryCloneRequest",
     "type": "object"
   },
   "response_schema": {

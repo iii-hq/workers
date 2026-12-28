@@ -124,9 +124,10 @@ async fn a_finished_clone_leaves_what_the_person_has_to_know() {
         "submodule_count": 2, "placeholders": 3, "renamed_to": "https://github.com/acme/site",
     });
     let (file, projects) = (&store.file, &store.projects);
-    let other = projects.finish_clone(file, "clone-9", Some(&found)).await;
+    let said = Map::from_iter([("found".to_string(), found)]);
+    let other = projects.finish_clone(file, "clone-9", Some(&said)).await;
     assert_eq!(other.unwrap(), None);
-    let done = projects.finish_clone(file, "clone-1", Some(&found)).await;
+    let done = projects.finish_clone(file, "clone-1", Some(&said)).await;
     assert_eq!(done.unwrap(), Some((2, project.id.clone())));
     let stored = &store.raw()["projects"][0];
     let left = json!({
@@ -135,7 +136,7 @@ async fn a_finished_clone_leaves_what_the_person_has_to_know() {
     });
     assert_eq!(stored["repository"], left);
     // It comes twice.
-    let again = projects.finish_clone(file, "clone-1", Some(&found)).await;
+    let again = projects.finish_clone(file, "clone-1", Some(&said)).await;
     assert_eq!(again.unwrap(), None);
     let stored: Project = serde_json::from_value(stored.clone()).unwrap();
     let shown = Repository::of(&stored).unwrap().shown();

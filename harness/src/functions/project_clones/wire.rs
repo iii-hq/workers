@@ -29,8 +29,11 @@ pub const STOP_CLONE_DESC: &str = "Internal control-plane: stop the clone of a p
      project stays. Answers { revision, project }; not_cloning when it isn't being cloned.";
 pub const RETRY_CLONE_ID: &str = "harness::projects::retry-clone";
 pub const RETRY_CLONE_DESC: &str = "Internal control-plane: start the clone of a project { id } again, from the beginning, that \
-     failed, was stopped or was interrupted. One that is under way goes on. Answers \
-     { revision, project }; not_cloning when it isn't being cloned.";
+     failed, was stopped or was interrupted. One that is under way goes on. One with an account that \
+     the ide worker has lost is account_needed: a screen of iii starts it for the person \
+     (shell::repository::clone-with-account) and gives its `clone_id` here; another_clone when that is \
+     of another repository or folder. Answers { revision, project }; not_cloning when it isn't being \
+     cloned.";
 
 // Not `Debug`: `url` can hold a login.
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -82,6 +85,16 @@ pub struct ProjectCreateNewRequest {
 pub struct ProjectCloneIdRequest {
     /// The project's id.
     pub id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ProjectRetryCloneRequest {
+    /// The project's id.
+    pub id: String,
+    /// The clone with an account the person started in the place of the one
+    /// this project waited for.
+    #[serde(default)]
+    pub clone_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

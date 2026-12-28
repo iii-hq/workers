@@ -57,6 +57,13 @@ pub struct Repository {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[schemars(skip)]
     pub older_files_later: bool,
+    /// With whose account it was cloned and which repository that was, as the
+    /// `ide` worker gave it (`account` in the clone's status). `None`: with
+    /// the login git has on this computer. Whoever fetches later goes by this:
+    /// the folder's own settings can be changed by anything that works there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub account: Option<Value>,
     /// Why a new repository has no first commit, for that second call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
@@ -89,6 +96,7 @@ impl Repository {
             clone_id: None,
             path: None,
             older_files_later: false,
+            account: None,
             commit_failure: None,
             ..self
         }
@@ -96,12 +104,17 @@ impl Repository {
     }
 
     /// The clone is done: it is not waited for any more, and what came with
-    /// it stays.
-    fn done(&mut self, found: Option<&Value>) {
+    /// it stays. `said`: the end of the clone's status, when it was heard.
+    fn done(&mut self, said: Option<&Map<String, Value>>) {
         self.clone_id = None;
         self.path = None;
         self.older_files_later = false;
-        let Some(found) = found else { return };
+        if let Some(account) = said.and_then(|said| said.get("account")) {
+            self.account = Some(account.clone());
+        }
+        let Some(found) = said.and_then(|said| said.get("found")) else {
+            return;
+        };
         let count = |name: &str| found.get(name)?.as_u64().filter(|count| *count > 0);
         self.submodules = found
             .get("submodules")
@@ -153,6 +166,10 @@ impl Unfinished {
                 reason: reason.to_string(),
                 message: message.to_string(),
             }),
+            // Trying again is another thing with an account.
+            extra: (self.repository.account.iter())
+                .map(|account| ("account".to_string(), account.clone()))
+                .collect(),
             ..CloneStatus::default()
         }
     }
@@ -311,9 +328,9 @@ impl ProjectsStore {
         &self,
         file_path: &str,
         clone_id: &str,
-        found: Option<&Value>,
+        said: Option<&Map<String, Value>>,
     ) -> Result<Option<(u64, String)>, HarnessError> {
-        self.change_clone(file_path, clone_id, |repository| repository.done(found))
+        self.change_clone(file_path, clone_id, |repository| repository.done(said))
             .await
     }
 

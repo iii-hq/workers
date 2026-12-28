@@ -128,6 +128,7 @@ pub async fn clone(
         clone_id: Some(status.id.clone()),
         path: Some(status.path.clone()),
         older_files_later: request.older_files_later,
+        account: status.extra.get("account").cloned(),
         ..adding.repository
     };
     let project = match add(deps, adding).await {
@@ -282,13 +283,18 @@ pub async fn stop_clone(
 
 pub async fn retry_clone(
     deps: &Deps,
-    request: ProjectCloneIdRequest,
+    request: ProjectRetryCloneRequest,
 ) -> Result<ProjectCloneResponse, HarnessError> {
     let (project, waiting) = being_cloned(deps, &request.id).await?;
     let now = clones::ask_one(deps, &waiting).await;
     let now = now.map_err(|error| error.told(CLONING))?;
     // Done, or clicked twice.
     if now.is_none_or(|status| status.is_active()) {
+        return answered(deps, project).await;
+    }
+    if let Some(clone_id) = request.clone_id.as_deref() {
+        take_over(deps, &waiting, clone_id).await?;
+        deps.kicks.clones.notify_one();
         return answered(deps, project).await;
     }
     let asked = Instant::now();
@@ -316,6 +322,15 @@ pub async fn retry_clone(
 /// A clone the `ide` worker knows nothing of any more, once more.
 async fn start_anew(deps: &Deps, waiting: &Unfinished) -> Result<(), HarnessError> {
     let repository = &waiting.repository;
+    if repository.account.is_some() {
+        // Without it, it would be this computer's login.
+        return Err(HarnessError::rejected(
+            "account_needed",
+            "This repository is cloned with an account, and only the person can start that again, \
+             on a screen of iii.",
+            json!({ "project_id": waiting.project_id }),
+        ));
+    }
     let wanted = ide::Wanted {
         url: repository.url.clone().unwrap_or_default(),
         path: repository.path.clone().unwrap_or_default(),
@@ -345,6 +360,43 @@ async fn start_anew(deps: &Deps, waiting: &Unfinished) -> Result<(), HarnessErro
         ..waiting.clone()
     };
     clones::learn(deps, &waiting, started.status, Some(asked)).await;
+    Ok(())
+}
+
+/// The project waits for `clone_id` from now on: a clone with an account that
+/// the person started in the place of one that is no more.
+async fn take_over(deps: &Deps, waiting: &Unfinished, clone_id: &str) -> Result<(), HarnessError> {
+    let asked = Instant::now();
+    let statuses = ide::statuses(deps, clones::ASK_MS).await;
+    let mut statuses = statuses.map_err(|error| error.told(CLONING))?;
+    // The harness starts all others itself.
+    let repository = &waiting.repository;
+    statuses.retain(|status| {
+        status.id == clone_id
+            && status.extra.contains_key("account")
+            && repository.account.is_some()
+            && Some(&status.url) == repository.url.as_ref()
+            && Some(&status.path) == repository.path.as_ref()
+    });
+    let Some(status) = statuses.pop() else {
+        return Err(HarnessError::rejected(
+            "another_clone",
+            "That is no clone of this repository with an account, to this project's folder.",
+            json!({ "project_id": waiting.project_id }),
+        ));
+    };
+    let file_path = deps.cfg().await.projects_file_path.clone();
+    let replaced = deps
+        .projects
+        .replace_clone(&file_path, &waiting.clone_id, clone_id);
+    // `None`: deleted meanwhile, or another call was first.
+    if replaced.await?.is_some() {
+        let waiting = Unfinished {
+            clone_id: clone_id.to_string(),
+            ..waiting.clone()
+        };
+        clones::learn(deps, &waiting, status, Some(asked)).await;
+    }
     Ok(())
 }
 

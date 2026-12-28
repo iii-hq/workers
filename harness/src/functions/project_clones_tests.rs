@@ -352,7 +352,14 @@ impl Fake {
     }
 
     async fn retry(&self, id: &str) -> Result<Project, HarnessError> {
-        let request = ProjectCloneIdRequest { id: id.into() };
+        self.retry_as(id, None).await
+    }
+
+    async fn retry_as(&self, id: &str, clone_id: Option<&str>) -> Result<Project, HarnessError> {
+        let request = ProjectRetryCloneRequest {
+            id: id.into(),
+            clone_id: clone_id.map(str::to_string),
+        };
         retry_clone(&self.deps, request)
             .await
             .map(|answer| answer.project)
@@ -696,6 +703,85 @@ async fn a_clone_the_ide_worker_lost_is_interrupted_and_starts_anew() {
     let done = fake.done();
     fake.hears(done).await;
     assert_eq!(fake.listed().await.projects[0].clone, Value::Null);
+}
+
+/// As `shell::repository::clone-with-account` leaves one, which only a screen
+/// can start. Its id.
+fn begun_with_account(fake: &Fake, key: &str, path: &str, account: Value) -> String {
+    let mut ide = fake.ide();
+    let asked = json!({ "path": path, "key": key, "older_files_later": false });
+    let begun = ide.clone(&asked).unwrap();
+    let id = begun["clone"]["id"].as_str().unwrap().to_string();
+    ide.clones.get_mut(&id).unwrap()["account"] = account;
+    id
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_whose_account_it_was_cloned_stays_in_the_store_alone() {
+    let fake = Fake::new().await;
+    begun_with_account(&fake, "k1", "/w/web", json!({ "worker": "github" }));
+    let project = fake.clone("k1").await;
+    let of = |store: Value| store["projects"][0]["repository"]["account"].clone();
+    assert_eq!(of(fake.stored()), json!({ "worker": "github" }));
+    // What GitHub said it is comes later.
+    let account = json!({ "worker": "github", "login": "ada", "repository_id": 7,
+        "full_name": "acme/web", "address": ACME, "of_a_later_ide": true });
+    fake.moves_on(json!({ "account": account }));
+    let done = fake.done();
+    fake.hears(done).await;
+    assert_eq!(of(fake.stored()), account);
+    let listed = fake.listed().await;
+    assert_eq!(listed.projects[0].id, project.id);
+    assert_eq!(listed.projects[0].clone, Value::Null);
+    assert_eq!(listed.projects[0].repository.get("account"), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_clone_with_an_account_never_starts_without_it() {
+    let fake = Fake::new().await;
+    let account = json!({ "worker": "github", "repository_id": 7 });
+    begun_with_account(&fake, "k1", "/w/web", account.clone());
+    let project = fake.clone("k1").await;
+    fake.ide().clones.clear();
+    settle(&fake.deps).await;
+    // Whoever starts it again has to know which repository it was.
+    let lost = fake.listed().await.projects[0].clone.clone();
+    assert_eq!(lost["state"], "interrupted");
+    assert_eq!(lost["account"], account);
+    let before = fake.calls(ide::CLONE_FN).len();
+    let refused = fake.retry(&project.id).await.unwrap_err();
+    assert_eq!(code(&refused), "account_needed");
+    assert_eq!(fake.calls(ide::CLONE_FN).len(), before);
+
+    // The person starts it, and the project waits for that one.
+    let elsewhere = begun_with_account(&fake, "k2", "/w/other", account.clone());
+    let bare = begun_with_account(&fake, "k3", "/w/web", Value::Null);
+    let without = fake.ide().clones.get_mut(&bare).unwrap().as_object_mut();
+    without.unwrap().remove("account");
+    for other in ["clone-99", &elsewhere, &bare] {
+        let refused = fake.retry_as(&project.id, Some(other)).await.unwrap_err();
+        assert_eq!(code(&refused), "another_clone", "{other}");
+    }
+    let new = begun_with_account(&fake, "k4", "/w/web", account);
+    for _ in 0..2 {
+        let again = fake.retry_as(&project.id, Some(&new)).await.unwrap();
+        assert_eq!(again.id, project.id);
+        assert_eq!(again.clone["id"], json!(new));
+        assert_eq!(again.clone["state"], "running");
+    }
+    assert_eq!(fake.calls(ide::CLONE_FN).len(), before);
+}
+
+/// The harness starts those itself: nobody hands it another one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clone_without_an_account_is_not_taken_over() {
+    let fake = Fake::new().await;
+    let project = fake.clone("k1").await;
+    fake.ide().clones.clear();
+    settle(&fake.deps).await;
+    let other = begun_with_account(&fake, "k2", "/w/web", json!({ "worker": "github" }));
+    let refused = fake.retry_as(&project.id, Some(&other)).await.unwrap_err();
+    assert_eq!(code(&refused), "another_clone");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

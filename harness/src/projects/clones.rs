@@ -34,7 +34,7 @@ const MOMENT_MS: u64 = 1_000;
 /// Nobody who looks waits again so soon after it did not answer.
 const QUIET: Duration = Duration::from_secs(5);
 /// How long a question for nobody in particular waits.
-const ASK_MS: u64 = 10_000;
+pub const ASK_MS: u64 = 10_000;
 
 struct Known {
     status: CloneStatus,
@@ -205,7 +205,7 @@ pub async fn learn(
 ) -> bool {
     deps.clones.heard();
     if status.is_done() {
-        return finish(deps, waiting, status.extra.get("found")).await;
+        return finish(deps, waiting, Some(&status.extra)).await;
     }
     if deps.clones.take(status, asked) {
         tell(deps, &waiting.project_id);
@@ -213,11 +213,11 @@ pub async fn learn(
     false
 }
 
-/// The repository is there.
-pub async fn finish(deps: &Deps, waiting: &Unfinished, found: Option<&Value>) -> bool {
+/// The repository is there. `said`: what its clone's status said besides.
+pub async fn finish(deps: &Deps, waiting: &Unfinished, said: Option<&Map<String, Value>>) -> bool {
     let file_path = deps.cfg().await.projects_file_path.clone();
     let id = &waiting.clone_id;
-    match deps.projects.finish_clone(&file_path, id, found).await {
+    match deps.projects.finish_clone(&file_path, id, said).await {
         Ok(written) => {
             deps.clones.forget(id, &waiting.project_id);
             if let Some((revision, project_id)) = written {
