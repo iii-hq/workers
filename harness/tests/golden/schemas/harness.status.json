@@ -1512,6 +1512,17 @@
           "status": {
             "$ref": "#/definitions/TurnStatus"
           },
+          "steered": {
+            "default": null,
+            "description": "The messages sent into a running turn of another harness, oldest first, and whether its agent has read them. Verbose only.",
+            "items": {
+              "$ref": "#/definitions/SteeredMessage"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "step": {
             "format": "uint64",
             "minimum": 0.0,
@@ -1586,6 +1597,55 @@
           "turn_count"
         ],
         "type": "object"
+      },
+      "SteeredMessage": {
+        "description": "A message sent into a running turn, as `harness::status` tells it.",
+        "properties": {
+          "entry_id": {
+            "description": "Its transcript entry.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/definitions/SteeredState"
+          }
+        },
+        "required": [
+          "entry_id",
+          "state"
+        ],
+        "type": "object"
+      },
+      "SteeredState": {
+        "oneOf": [
+          {
+            "description": "The turn's worker has it, and does not tell when the agent reads it.",
+            "enum": [
+              "joined"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent has not read it yet.",
+            "enum": [
+              "waiting"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent has read it.",
+            "enum": [
+              "read"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The turn ended before the agent confirmed reading it, or its worker could not hand it over: the agent may not have got it.",
+            "enum": [
+              "unconfirmed"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "StopReason": {
         "enum": [

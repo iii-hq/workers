@@ -226,6 +226,14 @@
       "kind": {
         "$ref": "#/definitions/ReportKind"
       },
+      "read": {
+        "default": [],
+        "description": "The `user_entry_id`s of messages taken into a turn that the agent has read by now, for a worker that answered `confirms_read: true` to `<namespace>::harness::steer`. Also taken from a report on a turn that is over.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "reason": {
         "default": null,
         "type": [
