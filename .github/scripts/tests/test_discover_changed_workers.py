@@ -168,12 +168,21 @@ def test_native_ui_job_runs_for_the_sdk_the_apps_the_crate_and_the_workspace() -
         "packages/native-ui/src/list.ts",
         "browser/native-ui/src/app.tsx",
         "crates/native-ui/src/lib.rs",
+        "home/src/widgets.json",
+        "home/src/catalog.rs",
+        "home/tests/say.mjs",
         "pnpm-lock.yaml",
         "pnpm-workspace.yaml",
         ".github/workflows/ci.yml",
     ):
         assert discover.native_ui_changed([path]) is True, path
-    for path in ("browser/src/main.rs", "browser/ui/page.tsx", "packages/console-ui/index.d.ts", "README.md"):
+    for path in (
+        "browser/src/main.rs",
+        "browser/ui/page.tsx",
+        "home/README.md",
+        "packages/console-ui/index.d.ts",
+        "README.md",
+    ):
         assert discover.native_ui_changed([path]) is False, path
 
 
@@ -394,3 +403,26 @@ def test_sdk_docs_alone_rebuild_no_worker(
     assert discover.main(["--base", "main"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["changed_workers"] == []
+
+
+def test_a_draft_selects_no_heavy_job(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    # ci.yml turns every suite on; a worker and a crate fill the matrices.
+    files = [".github/workflows/ci.yml", "harness/src/main.rs", "crates/llama-native/src/lib.rs"]
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: files)
+
+    def outputs(*args: str) -> dict[str, object]:
+        path = tmp_path / f"output{len(args)}"
+        monkeypatch.setenv("GITHUB_OUTPUT", str(path))
+        assert discover.main(["--base", "main", *args]) == 0
+        capsys.readouterr()
+        return {k: json.loads(v) for k, v in (line.split("=", 1) for line in path.read_text().splitlines())}
+
+    ready, draft = outputs(), outputs("--draft")
+    light = {"changed_workers", "source_changed"}
+    assert "harness" in draft["changed_workers"]
+    assert {key: draft[key] for key in light} == {key: ready[key] for key in light}
+    assert ready["rust"] and ready["crates"] and ready["integration_changed"]
+    assert not any(value for key, value in draft.items() if key not in light | {"any"})
