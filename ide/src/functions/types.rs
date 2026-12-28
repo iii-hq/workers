@@ -175,6 +175,11 @@ pub struct ExecBgRequest {
     #[serde(default)]
     #[schemars(skip)]
     pub session_id: Option<String>,
+    /// For a page that starts a command for a person, such as a project's
+    /// script: the iii session id of the chat to show it with. Ignored when a
+    /// chat makes the call, and on sandbox.
+    #[serde(default)]
+    pub started_for: Option<String>,
     /// Per-call env values (host only, S210 on sandbox); exec-hijacking keys
     /// (PATH, IFS, HOME, LD_*/DYLD_*, …) reject the whole call S210.
     // Deny-only: see DANGEROUS_ENV_KEYS; values override forwarded ones, and

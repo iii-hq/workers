@@ -127,11 +127,12 @@ fn pids() -> impl Iterator<Item = u32> {
 /// for yet.
 pub fn group_members(group: u32) -> Vec<u32> {
     pids()
-        .filter(|pid| {
-            super::process_group(*pid) == Some(group)
-                && stat_field(*pid, 0).is_some_and(|state| state != "Z" && state != "X")
-        })
+        .filter(|pid| super::process_group(*pid) == Some(group) && is_running(*pid))
         .collect()
+}
+
+pub fn is_running(pid: u32) -> bool {
+    stat_field(pid, 0).is_some_and(|state| state != "Z" && state != "X")
 }
 
 /// Who holds each socket of `live`, as far as it can be read. Looks at the

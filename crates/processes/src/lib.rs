@@ -22,7 +22,7 @@ mod macos;
 mod output;
 mod parse;
 
-pub use groups::{group_key, group_members, leads_terminal, process_group, session};
+pub use groups::{group_key, group_members, is_running, leads_terminal, process_group, session};
 pub use iii::{daemon_namespace, engine_namespace, is_engine};
 pub use localhost::localhost_key;
 pub use parse::{NetEntry, parse_lsof, parse_proc_net_tcp, procargs2_env};
