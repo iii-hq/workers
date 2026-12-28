@@ -22,6 +22,8 @@ struct Data {
     pass_lists: usize,
     /// The observers `functionregistered` lists, by function id.
     observers: BTreeMap<String, Vec<Value>>,
+    /// The trace each call to `test::hook` came with.
+    hook_traces: Vec<Value>,
     /// What `test::hook`, the target `Stack::with_hook` binds, answers.
     hook_answer: Value,
     /// Failures for the next binding-record reads.
@@ -347,6 +349,10 @@ impl Stack {
                     json!({"type":"functionregistered","id":request["id"],"namespace":"default","revision":revision,"local_dispatch":true,"observers":observers})
                 } else if request["type"] == "invokefunction" {
                     let function = request["function_id"].as_str().unwrap();
+                    if function == "test::hook" {
+                        let trace = request["traceparent"].clone();
+                        shared.lock().unwrap().hook_traces.push(trace);
+                    }
                     let result =
                         shared
                             .lock()
@@ -1194,6 +1200,7 @@ async fn a_hook_hears_of_another_folder() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hook_stops_a_model_switch_or_hears_of_it() {
     use crate::hooks::HookPoint::{PostModelSwitch, PreModelSwitch};
+    use iii_helpers::observability::opentelemetry::trace::FutureExt as _;
     let refusal = json!({"decision": "deny", "reason": "This chat stays local."});
     let stack = Stack::with_hook(&[PreModelSwitch, PostModelSwitch], refusal).await;
     stack.reset("s", TurnStatus::Completed).await;
@@ -1241,7 +1248,13 @@ async fn a_hook_stops_a_model_switch_or_hears_of_it() {
     assert_eq!(appends(), 0, "a refused send stores nothing");
 
     stack.data.lock().unwrap().hook_answer = json!({"decision": "continue"});
-    let out = handle(&stack.deps, send("another-model")).await.unwrap();
+    let trace = "0af7651916cd43dd8448eb211c80319c";
+    let context =
+        iii_helpers::observability::extract_traceparent(&format!("00-{trace}-b7ad6b7169203331-01"));
+    let out = handle(&stack.deps, send("another-model"))
+        .with_context(context)
+        .await
+        .unwrap();
     let told = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             if let Some(input) = asked("post_model_switch").pop() {
@@ -1254,6 +1267,11 @@ async fn a_hook_stops_a_model_switch_or_hears_of_it() {
     .expect("the hook hears of the switch");
     assert_eq!(told["turn_id"], out.turn_id.as_str());
     assert_eq!(told["switch"], before[0]["switch"]);
+    let traced = stack.data.lock().unwrap().hook_traces.pop().unwrap();
+    assert!(
+        traced.as_str().is_some_and(|parent| parent.contains(trace)),
+        "nothing waits for it, but it is part of the same trace: {traced}"
+    );
 
     stack.reset("s", TurnStatus::Completed).await;
     handle(&stack.deps, send(&prior.options.model))
