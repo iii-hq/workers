@@ -340,6 +340,7 @@ harness::delete-session-tree-status  each time
 harness::folders::delete  each time
 harness::folders::list  asks
 harness::folders::upsert  asks
+harness::fork  asks
 harness::function::call  asks
 harness::function::resolve  asks
 harness::handoff::render  asks
@@ -352,11 +353,13 @@ harness::hook::on-post-turn  asks
 harness::hook::on-pre-call  asks
 harness::hook::on-pre-generate  asks
 harness::hook::on-pre-turn  asks
+harness::hooks::list  asks
 harness::limits::always  asks
 harness::limits::check  asks
 harness::limits::forget  asks
 harness::limits::get  asks
 harness::link-card  asks
+harness::merge-fork  asks
 harness::metrics  asks
 harness::metrics::account-split  asks
 harness::metrics::usage  asks
