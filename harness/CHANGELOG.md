@@ -88,6 +88,22 @@
 
 ### Fixed
 
+- **A compaction keeps the last question when the harness wrote after it.** A notice to
+  the model (the session context changed, a skills update, what a hook adds, a rejected
+  result, a reply that was cut) is a user message, so a compaction took the newest one for
+  the start of the last exchange, and a forced `/compact` summarised the question it came
+  after. The harness now tells context-manager which messages nobody sent
+  (`options.notice_indices`), in a compaction of any kind. A message of the person's, a
+  steer, another agent's message, a sub-agent's report and an observer's notification still
+  begin an exchange. A last exchange too large to keep whole is cut as before. A forced
+  `/compact` of a conversation with one exchange answers that there is nothing to compact,
+  notices or not. An older context-manager ignores the list and cuts as before.
+- **`compose::validate` no longer answers about another file than the one
+  named.** Every `compose::*` call of a turn is pinned to the project's compose
+  file, so a `compose::validate` that named a file the agent had written got the
+  project's file checked and a clean answer, and the agent delivered a file that
+  starts nothing. A call that names another file is refused
+  (`compose_validate_file_not_read`) and says the file was not read.
 - **A conversation in Codex or another ACP agent has side chats.**
   `harness::side-chat::open` refused them there. A harness that declares the
   new `capabilities.fork`, and not `side_chats`, runs side chats of its
@@ -104,6 +120,20 @@
   a card of the same worker waits in the session, its last turn takes the next one.
 
 ### Changed
+
+- **The model reads a file's name where the message mentions it.** A user message's
+  `@attachment(id="a_…")` tokens reach the model as the names of their files (`compare
+  report.pdf with login.png`), with the id beside a name that two files share, and with the
+  token kept beside the name of an earlier message's file. In a message that names a file it
+  carries, the `<attachment>` note of each picture stands right before the picture and tells
+  which of the message's pictures it is. A compaction record keeps the names of the files
+  before the tail it leaves (`file_names`, up to 16 KiB, the oldest forgotten first), so that
+  the kept messages are sent as they were. Titles, previews, side chats, memory queries and the
+  context given to another harness's agent get the names as well. The transcript keeps the
+  tokens, and a message without them is sent byte for byte as before. A conversation that
+  already has such messages is read anew once, on its first turn after the update: its cached
+  prefix changes, and a model whose reasoning is bound to that prefix loses the earlier
+  reasoning.
 
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was
