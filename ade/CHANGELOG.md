@@ -51,6 +51,8 @@
   Jira stand among your saved views. An issue that is moved to another project stays open under its
   new key, with what you had begun. A comment only the team may read is marked "Internal", in Jira
   and in GitLab, and no longer folded away.
+- **The artifacts of a pull request** have a tab beside its code: who attached what, how many commits
+  came since, and the text of a report. It is there where the service has some.
 - **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
   side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
   hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
