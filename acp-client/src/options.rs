@@ -260,6 +260,16 @@ fn view(
             // On `full` too, where the session is in the mode it started in.
             let manual = modes.given(ChatMode::Manual, &option, start.as_ref());
             follows |= chat.is_some() && manual.is_some();
+            // One that takes its mode at its start, and none in a session.
+            let habits = Habits::of(entry);
+            let at_start = is_mode && !modes.fit(&option) && habits.mode_variable(entry).is_some();
+            let saved = match &option.current {
+                Some(OptionValue::Text(mode)) => Some(mode.as_str()),
+                _ => None,
+            };
+            let begins = habits.chat_starts_in(chat.filter(|_| at_start), saved);
+            follows |= chat.is_some() && at_start;
+            let by_chat = by_chat.or(begins.map(|mode| OptionValue::Text(mode.into())));
             let default = entry.mode.clone().filter(|_| is_mode);
             // The mode this session started in, where it is or goes back to.
             let own = start.filter(|start| theirs && modes.fit(&option) && option.offers(start));
@@ -358,6 +368,9 @@ pub(crate) fn follows_new_chats(
         .iter()
         .find(|option| Some(&option.id) == ruled.as_ref());
     ruled.is_some_and(|option| {
+        if !modes.fit(option) && Habits::of(entry).mode_variable(entry).is_some() {
+            return true;
+        }
         let start = option.current.as_ref();
         modes.given(ChatMode::Manual, option, start).is_some()
     })

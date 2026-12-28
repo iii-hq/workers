@@ -55,15 +55,14 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   `"edits"` in every chat. A chat nobody watches, such as a delegated one,
   waits at the first card. If you saved `iii-approval.ts`, delete it, or each
   call asks twice.
-- **The chat's permission mode sets Kiro's Autopilot and the mode of fx
-  0.0.13 too,** by the same rules. Where Kiro has Autopilot, on its version 3
+- **The chat's permission mode sets Kiro's Autopilot and fx's mode too,** by the same rules. Where Kiro has Autopilot, on its version 3
   engine, it is off on Manual and Auto, so Kiro
   asks more often; on Full it is as it started. fx asks on Manual, and on Auto keeps
   `ask` or `code` (its automatic review), whichever it started in. **If nobody
   watches such a Kiro chat, it can wait at a card.** An agent of any other
-  name with a switch like Autopilot follows the chat with it as well. Later
-  versions of fx keep their own mode: they save each one they are given for all
-  new sessions.
+  name with a switch like Autopilot follows the chat with it as well. fx from
+  0.0.14 on starts in the mode the chat needs, `ask` on Manual, and keeps its own
+  on Auto unless that is `full-access`. Nothing of it is saved in fx.
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.
@@ -98,9 +97,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   hands on `model_options` or `reasoning_effort`. At `persistent` Codex goes on
   by itself for hours and may sleep up to 12 of them without a word, so a turn
   there is not stopped for its silence before that.
-- **fx 0.0.14 and later take no message where they would ask less than the
-  chat shows.** They keep their own mode, which starts as `auto`, so a chat
-  on Manual says that you have to pick one for fx, or change the chat's.
+- **fx takes no message where it would ask less than the chat shows,** should it
+  be in such a mode in spite of the one it was started in.
 - **fx is found when it is installed,** as `fx acp`. Its chats show its models,
   and the service they come from as an option of its own.
 - **Muse Code is found when it is installed.** The worker starts it as

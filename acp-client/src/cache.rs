@@ -706,6 +706,19 @@ impl AgentCache {
         self.config_options.iter().any(own)
     }
 
+    /// The mode as `from` lists it now, in place of the one here.
+    pub(crate) fn renew_mode(&mut self, from: &AgentCache) {
+        let Some(at) = from.option_index("mode") else {
+            self.legacy_modes = from.legacy_modes.clone();
+            return;
+        };
+        let raw = from.config_options[at].clone();
+        match self.option_index("mode") {
+            Some(here) => self.config_options[here] = raw,
+            None => self.config_options.push(raw),
+        }
+    }
+
     /// Copies the chat option `id` from `from`, with no current value.
     pub fn take_option(&mut self, from: &AgentCache, id: &str) {
         if let Some(raw) = from.config_options.iter().find(|o| o["id"] == id) {

@@ -26,6 +26,7 @@ use crate::asked::Asked;
 use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
+use crate::habits::Begun;
 use crate::history::{HistoryAnswer, HistoryStatus, Loaded, write_history};
 use crate::host::{Host, state_get, state_list, state_set};
 use crate::manager::Manager;
@@ -502,6 +503,8 @@ pub(crate) struct Live {
     pub(crate) in_use_due: Arc<std::sync::atomic::AtomicBool>,
     /// It started with what makes it ask.
     pub(crate) asks_from_start: bool,
+    /// The mode it was started in, for an agent that takes one there.
+    pub(crate) begun: Option<Begun>,
     /// Only held: the files pi asks with go when this does, with the process.
     pub(crate) _pi_asks: Option<crate::pi::Asks>,
     /// Its cards offer no "always".

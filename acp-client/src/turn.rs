@@ -19,7 +19,7 @@ use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::{AgentEntry, AutoAllow};
 use crate::descriptors::EFFORT;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
-use crate::habits::{self, AsksBy, Habits, Modes};
+use crate::habits::{self, AsksBy, Begun, Habits, Modes};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
 use crate::limits::{self, Said};
@@ -226,6 +226,8 @@ struct Turn {
     /// The mode an agent is in that keeps its own, where the chat's only says
     /// which it may be in.
     own_mode: Option<Option<String>>,
+    /// The mode the agent's process starts in, where it takes one there.
+    begun: Option<Begun>,
     /// The turn was stopped, or its agent exited: a permission request is
     /// answered `cancelled` and a question `cancel`, never shown.
     cancelling: bool,
@@ -321,6 +323,7 @@ pub(crate) async fn run(
         waiting: VecDeque::new(),
         mode_rule: None,
         own_mode: None,
+        begun: None,
         cancelling: false,
         held_notice: None,
         early_stop: None,
@@ -428,6 +431,11 @@ impl Turn {
         let parked = lock(&conv.live).take();
         *slot = parked.and_then(|parked| parked.take(conv));
         let asks = self.asks_from_start().await;
+        self.begun = self.begins_in().await;
+        if self.begun.is_some_and(|begun| begun.by_chat) && !self.row.mode_by_chat {
+            self.row.mode_by_chat = true;
+            self.save().await;
+        }
         self.reuse(slot, &cwd, asks).await;
         let started = slot.is_none();
         let live = match slot {
@@ -624,6 +632,7 @@ impl Turn {
     /// this one; else it is stopped.
     async fn reuse(&self, slot: &mut Option<Live>, cwd: &str, asks: bool) {
         let level = (self.manager).allows_alone(&self.req.session_id, &self.entry.key);
+        let shared = self.manager.cache(&self.entry.key).await;
         let fits = slot.as_ref().is_some_and(|left| {
             // Two agents can share a launch, hence a fingerprint.
             left.key == self.entry.key
@@ -631,6 +640,8 @@ impl Turn {
                 && left.builtin == self.entry.builtin
                 && left.cwd == cwd
                 && left.asks_from_start == asks
+                && left.begun == self.begun
+                && !self.left_its_mode(left, shared.as_ref())
                 // Another account is another agent process (harness-hub
                 // W8, D466); how the account was chosen changes nothing.
                 && left.placed.home == self.placed.home
@@ -685,6 +696,9 @@ impl Turn {
         let mut env = self.entry.env.clone();
         if let Some((variable, folder)) = &self.placed.home {
             env.insert(variable.to_string(), folder.clone());
+        }
+        if let Some(begun) = self.begun {
+            env.insert(begun.variable.to_string(), begun.mode.to_string());
         }
         let mut pi_asks = None;
         let mut once_only = false;
@@ -826,6 +840,7 @@ impl Turn {
                     placed: self.placed.clone(),
                     in_use_due: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     asks_from_start: asks,
+                    begun: self.begun,
                     _pi_asks: pi_asks,
                     once_only,
                     folder,
@@ -987,10 +1002,16 @@ impl Turn {
         // On an added account the agent's own sign-in stays as it was found
         // (D470).
         let own = !self.placed.added();
+        let begun = self.begun.is_some();
         self.manager
             .record_outcome(&key, self.sign_ins, |c| {
                 if let Some(session) = &new {
+                    let saved = c.mode().and_then(|mode| mode.current);
                     c.absorb_session(session);
+                    // The mode is this process's alone.
+                    if let Some(saved) = saved.filter(|_| begun) {
+                        c.set_current(OptionKind::Mode, &saved);
+                    }
                 } else if let Some(commands) = &values.available_commands {
                     c.available_commands = Some(commands.clone());
                 }
@@ -1417,10 +1438,22 @@ impl Turn {
             return Ok(());
         }
         Err(Failure::Other(format!(
-            "{} would work in its mode “{}”, which asks you less than this chat's permission mode, so it didn't get the message. Pick a mode for it in the composer (it keeps that one for its other new sessions too), or change the chat's permission mode.",
+            "{} would work in its mode “{}”, which asks you less than this chat's permission mode, so it didn't get the message. {}",
             self.entry.name,
-            mode.unwrap_or("unknown")
+            mode.unwrap_or("unknown"),
+            self.starts_right_next()
         )))
+    }
+
+    /// What helps where such an agent asked too little: its next process starts
+    /// in a mode that asks enough, unless iii gave this one that already, or
+    /// the entry sets the variable.
+    fn starts_right_next(&self) -> &'static str {
+        let free = Habits::of(&self.entry).mode_variable(&self.entry).is_some();
+        match free && self.begun.is_none() {
+            true => "Send it again.",
+            false => "Pick a mode for it in the composer that asks as much, or change the chat's.",
+        }
     }
 
     /// The chat's values, else the entry's `mode` for the mode, else for a
@@ -1548,12 +1581,15 @@ impl Turn {
             // It would save what it is given for each new session, so only what
             // the person asks for reaches it, no value it once reported itself.
             let kept = is_ruled && keeps;
+            if kept {
+                continue;
+            }
             let by_chat = chat
-                .filter(|_| is_ruled && theirs && !kept)
+                .filter(|_| is_ruled && theirs)
                 .and_then(|chat| modes.given(chat, known.as_ref()?, start.as_ref()));
-            let picked = record.values.get(&id).cloned().filter(|_| !kept);
+            let picked = record.values.get(&id).cloned();
             // The chat's permission mode set another before and no longer does.
-            let left = is_ruled && theirs && !kept && by_chat.is_none() && self.row.mode_by_chat;
+            let left = is_ruled && theirs && by_chat.is_none() && self.row.mode_by_chat;
             let back = start.clone().filter(|_| left);
             let by_entry = (Some(&id) == mode.as_ref()).then(|| self.entry.mode.clone());
             let by_entry = by_entry.flatten().map(OptionValue::Text);
@@ -1587,12 +1623,6 @@ impl Turn {
             let Some(mut value) = value else {
                 continue;
             };
-            if kept {
-                let OptionValue::Text(mode) = &value else {
-                    continue;
-                };
-                self.asks_enough(fits, Some(mode))?;
-            }
             let person = record.picks.contains(&id);
             // The entry's own mode is changed in the settings, not the composer.
             let mut again = if picked.is_some() || by_chat.is_some() {
@@ -1726,7 +1756,17 @@ impl Turn {
         }
         // Last: setting another option can have moved it too.
         let own = modes.current(&live.values);
-        self.asks_enough(fits, own.as_deref())?;
+        if let Err(failure) = self.asks_enough(fits, own.as_deref()) {
+            if self.begun.is_none() {
+                // What it starts in by itself is another than the list says.
+                let values = &live.values;
+                let learned = self
+                    .manager
+                    .record_outcome(&key, self.sign_ins, |c| c.renew_mode(values));
+                learned.await;
+            }
+            return Err(failure);
+        }
         self.own_mode = keeps.then_some(own);
         // Also when the answer to a set left a picked option with one value, or none.
         for id in record
@@ -1983,12 +2023,13 @@ impl Turn {
         match checked {
             Ok(false) => {}
             Ok(true) => {
-                let next = match self.own_mode {
-                    Some(_) => {
-                        "Pick a mode for it in the composer that asks as much, or change the chat's."
-                    }
-                    None => "Send it again.",
-                };
+                // Its next process gets a mode for the chat as it is then.
+                let habits = Habits::of(&self.entry);
+                let next =
+                    match self.own_mode.is_none() || habits.mode_variable(&self.entry).is_some() {
+                        true => "Send it again.",
+                        false => self.starts_right_next(),
+                    };
                 return Err(Failure::Other(format!(
                     "{} didn't get the message: this chat's permission mode changed to one that asks more, or couldn't be read. {next}",
                     self.entry.name
@@ -2754,6 +2795,70 @@ impl Turn {
             || own.is_some_and(|mode| self.asks_enough(now, mode).is_err())
     }
 
+    /// The mode the agent's process is to start in, for one that takes it
+    /// there: the picked one, else the entry's, else what the chat's permission
+    /// mode needs.
+    async fn begins_in(&self) -> Option<Begun> {
+        let habits = Habits::of(&self.entry);
+        if !habits.keeps_its_mode() {
+            return None;
+        }
+        let (session_id, key) = (&self.req.session_id, &self.entry.key);
+        self.manager.settle_options(session_id).await;
+        let shared = self.manager.cache(key).await;
+        let shared = shared.unwrap_or_else(|| AgentCache::new(""));
+        if takes_it_in_a_session(habits, &shared) {
+            return None;
+        }
+        let record = self.manager.chat_record(session_id, key);
+        let id = shared.mode_id().unwrap_or_else(|| "mode".into());
+        let picked = record
+            .values
+            .get(&id)
+            .filter(|_| record.picks.contains(&id));
+        let picked = match picked {
+            Some(OptionValue::Text(mode)) => Some(mode.clone()),
+            _ => self.entry.mode.clone(),
+        };
+        if let Some(mode) = picked {
+            // One iii doesn't know is set in the session, as for any agent.
+            return Some(Begun {
+                variable: habits.start_variable()?,
+                mode: habits.mode_at_start(&mode)?,
+                by_chat: false,
+            });
+        }
+        let variable = habits.mode_variable(&self.entry)?;
+        let chat = self.manager.deciding_mode(session_id).await;
+        let setting = self.manager.auto_allow();
+        let chat = options::setting_mode(chat, setting, self.row.mode_by_chat);
+        let saved = shared.mode().and_then(|mode| mode.current);
+        let mode = habits.chat_starts_in(chat, saved.as_deref())?;
+        Some(Begun {
+            variable,
+            mode,
+            by_chat: true,
+        })
+    }
+
+    /// Whether such an agent isn't in the mode its process started in any
+    /// more, or went by itself to one that asks less than the one it saved: a
+    /// new process puts that right.
+    fn left_its_mode(&self, left: &Live, shared: Option<&AgentCache>) -> bool {
+        let habits = Habits::of(&self.entry);
+        if !habits.keeps_its_mode() || takes_it_in_a_session(habits, &left.values) {
+            return false;
+        }
+        let now = left.values.mode().and_then(|mode| mode.current);
+        let now = now.as_deref();
+        if let Some(begun) = left.begun {
+            return now != Some(begun.mode);
+        }
+        let saved = shared.and_then(|shared| shared.mode()?.current);
+        let asks = |mode| habits.asks_enough(ChatMode::Auto, mode);
+        asks(saved.as_deref()) && !asks(now)
+    }
+
     /// Whether the agent's process is to start with what makes it ask.
     async fn asks_from_start(&self) -> bool {
         let (session_id, key) = (&self.req.session_id, &self.entry.key);
@@ -2788,7 +2893,9 @@ impl Turn {
     /// turn is told to stop, which it reads no event of meanwhile.
     async fn mode_waits(&self) -> bool {
         let waits = async {
-            if self.asks_from_start().await != self.row.asks_from_start {
+            if self.asks_from_start().await != self.row.asks_from_start
+                || self.begins_in().await != self.begun
+            {
                 return true;
             }
             let Some(rule) = &self.mode_rule else {
@@ -3200,6 +3307,13 @@ fn v2_end(end: wire::End, answer: Option<Result<Value, RpcError>>) -> Result<Val
         // Only an answer ends a turn this way.
         wire::End::PromptError => answer.unwrap_or(Err(RpcError::Closed)),
     }
+}
+
+/// A version from before the variable's modes: iii sets its mode in a session.
+fn takes_it_in_a_session(habits: &Habits, values: &AgentCache) -> bool {
+    let mode = values.mode_id();
+    let mut options = values.chat_options().into_iter();
+    options.any(|option| Some(&option.id) == mode.as_ref() && habits.modes.fit(&option))
 }
 
 /// A `user_message_chunk` of the conversation's own session `session`.
