@@ -409,11 +409,8 @@ async fn a_send_that_joined_the_turn_is_known_again_without_its_note() {
     let stack = steering_harness().await;
     let turn = send_text(&stack, "read the files", "k1").await.turn_id;
     send_text(&stack, "end with BANANA", "k2").await;
-    stack
-        .data
-        .lock()
-        .unwrap()
-        .put("harness_idem", "k2", Value::Null);
+    let note = (crate::state::IDEM_SCOPE.to_string(), "k2".to_string());
+    assert!(stack.data.lock().unwrap().state.remove(&note).is_some());
 
     let again = send_text(&stack, "end with BANANA", "k2").await;
 

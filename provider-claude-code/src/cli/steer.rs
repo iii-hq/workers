@@ -270,7 +270,7 @@ impl Worker {
     /// has it, over a restart of either. Their turn may be over, so the answer (`stale`) says
     /// nothing about this one's.
     fn tell(self: &Arc<Self>, id: &str, what: &str, steers: &[Steer]) {
-        for due in self.owe(id, what, steers) {
+        if let Some(due) = self.owe(id, what, steers) {
             let (me, id) = (self.clone(), id.to_string());
             tokio::spawn(async move { me.send_due(&id, &due).await });
         }

@@ -226,6 +226,14 @@
       "kind": {
         "$ref": "#/definitions/ReportKind"
       },
+      "lost": {
+        "default": [],
+        "description": "The ones it took and could not hand to the agent after all. `read` counts over it.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "read": {
         "default": [],
         "description": "The `user_entry_id`s of messages taken into a turn that the agent has read by now, for a worker that answered `confirms_read: true` to `<namespace>::harness::steer`. Also taken from a report on a turn that is over.",
