@@ -801,7 +801,7 @@ async fn a_send_carries_on_after_a_provider_that_was_away() {
         "failure": { "code": "llm.transient", "retryable": true } });
     let sent = json!({ "session_id": "s1", "message": "every morning",
         "options": { "carry_on": true } });
-    let sent = crate::functions::ext_turn::handle(&stack.deps, request(sent)).await;
+    let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
     let turn = sent.unwrap().turn_id;
     let told = stack.calls(crate::limit_wait::ON_CHANGED_FN).len();
     end(&stack, "s1", &turn, away.clone()).await;
