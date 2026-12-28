@@ -529,6 +529,25 @@ everything and production stays yours. The page and the hand-off say so
 | `iii-cloud::auto::set` | `handoff_id`, `name`, `value`, `why`, `expected_serving` | Changes a variable. Never a secret or what reads like one, and never a name iii cloud owns. |
 | `iii-cloud::auto::fill` | `handoff_id`, `items: [{name, how: "generate" \| "placeholder"}]` | Test mode only, non-production only. The worker makes the value (32 random bytes as hex, or `iii-placeholder-not-a-real-value`), writes it as a secret and answers names only. Refuses the whole call for a name the compose file does not read, `IIICLOUD_*` or `III_*`, a database URL, a name iii cloud binds, or one already set in iii cloud or in a `.env` file here (`ALREADY_SET`). It stops part way with `NOT_FILLED` (naming what it wrote) when the environment becomes production, a name becomes set, or a write fails. The values card marks such a name until the person saves their own. |
 
+## Your account on a team's server
+
+A team can keep its board or its chat on one iii that runs on a computer of iii cloud. With the
+[`identity`](https://github.com/iii-hq/workers/tree/main/identity) worker there and here, and this worker on both, nobody needs an invite: each member
+is known by their iii cloud account.
+
+1. On the computer, set `provider: iii-cloud` in the settings of `identity`, and
+   `identity::team::setup {name, url: "wss://<address>.iii.cloud/_iii/ws"}`. Nobody signs in to iii cloud there.
+2. On your machine, sign in to iii cloud with the browser, then `identity::join {url}` with the same address.
+
+Whoever may open the computer gets in: share it with the team for that. Who can't open it (a Viewer, somebody of
+another team) comes with an invite, which `identity` still makes.
+
+- The other side gets a token made for that computer alone, which lasts ten minutes, and never your sign-in. It says
+  your GitHub login (or your name), your name and picture, and whether you run the computer. Not your email.
+- Whoever may open a computer also has its terminal. Give an invite instead to who should reach only the board.
+- `identity-iii-cloud::token` and `identity-iii-cloud::verify` answer the `identity` worker and nobody else. An API key
+  is of an environment, not of a person, so with one connected here `identity::join` says `SIGN_IN_REQUIRED`.
+
 ## Configuration
 
 The entry is `iii-cloud`. `config.yaml` only seeds the first start: after that
