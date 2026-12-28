@@ -34,6 +34,8 @@ fn approve_always_payload(
     payload
 }
 
+/// Whether the call was there to decide: not when it was decided elsewhere, or its
+/// turn ended.
 pub async fn resolve(
     iii: &IIIClient,
     session_id: &str,
@@ -41,16 +43,44 @@ pub async fn resolve(
     allow: bool,
     namespace: Option<&str>,
     timeout_ms: u64,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let payload = resolve_payload(session_id, function_call_id, allow, namespace);
-    iii.call(CallRequest {
-        function_id: "approval::resolve".into(),
-        payload,
-        action: None,
-        timeout_ms: Some(timeout_ms),
-    })
-    .await?;
-    Ok(())
+    let answer = iii
+        .call(CallRequest {
+            function_id: "approval::resolve".into(),
+            payload,
+            action: None,
+            timeout_ms: Some(timeout_ms),
+        })
+        .await?;
+    Ok(answer["resolved"] != false)
+}
+
+/// A held call, as the gate keeps it.
+pub struct Held {
+    /// Somebody approved it, and it runs.
+    pub approved: bool,
+}
+
+/// The held call, `None` once it is decided or its turn ended.
+pub async fn held(
+    iii: &IIIClient,
+    session_id: &str,
+    function_call_id: &str,
+    timeout_ms: u64,
+) -> Result<Option<Held>, Error> {
+    let answer = iii
+        .call(CallRequest {
+            function_id: "approval::get-pending".into(),
+            payload: json!({ "session_id": session_id, "function_call_id": function_call_id }),
+            action: None,
+            timeout_ms: Some(timeout_ms),
+        })
+        .await?;
+    let held = answer.get("pending").filter(|held| !held.is_null());
+    Ok(held.map(|held| Held {
+        approved: held["approved"] == true,
+    }))
 }
 
 pub async fn approve_always(
