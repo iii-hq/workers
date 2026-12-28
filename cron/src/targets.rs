@@ -22,7 +22,8 @@ impl SavedTargets {
                 code: codes::INVALID_TARGET,
                 message: format!(
                     "saved schedules only start agents here (--saved-targets agents), so none \
-                     calls {}",
+                     calls {}. Give it a target.agent instead. An agent cannot save such a \
+                     schedule itself: it gives a person the definition",
                     target.function_id
                 ),
             }),

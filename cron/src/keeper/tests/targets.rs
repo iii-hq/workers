@@ -59,6 +59,7 @@ async fn one_saved_before_calls_nothing_and_says_why() {
     let why = blocked.error.unwrap();
     assert!(why.contains("--saved-targets agents"), "{why}");
     assert!(why.contains(SYNC), "{why}");
+    assert!(why.ends_with("the definition"), "not cut: {why}");
     assert_eq!(code(keeper.run_now(&id, None).await), INVALID_TARGET);
 
     // It can be put right, or away.

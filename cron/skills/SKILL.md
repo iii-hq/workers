@@ -132,10 +132,6 @@ schedule again before asking for it twice. A `create` with an `id` of yours (a
 new UUID without its hyphens) can be asked again as it is: the same id answers
 the schedule it made.
 
-When the message of an `INVALID_TARGET` names `--saved-targets`, only schedules
-that start an agent can be saved on this engine, and only a person can save one:
-give them the definition.
-
 `cron::schedules::run { id }` runs one now; `cron::runs::list { id }` says how
 its runs went: `failed` and `blocked` carry the reason in `error`, and
 `interrupted` means nobody knows whether the target did its work: look before
