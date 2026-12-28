@@ -360,6 +360,7 @@ harness::hook::on-pre-call  asks
 harness::hook::on-pre-command  asks
 harness::hook::on-pre-compact  asks
 harness::hook::on-pre-generate  asks
+harness::hook::on-pre-message-shown  asks
 harness::hook::on-pre-model-switch  asks
 harness::hook::on-pre-subagent  asks
 harness::hook::on-pre-task-complete  asks
