@@ -761,6 +761,11 @@ pub(crate) async fn invoke_target_classified(
                 post_filter_discovery(&mut value, policy);
             } else if function_id == "engine::functions::info" {
                 post_filter_info(&mut value, policy);
+            } else if let Some(off) = policy.switched_off()
+                && let Some(refusal) = off.strip(function_id, &mut value)
+            {
+                let code = Some("skill_switched_off".to_string());
+                return (invocation_error_result(code, refusal), false);
             }
             let mut result = normalized_result(value);
             if let Some(note) = start_note {
@@ -1085,7 +1090,7 @@ pub(crate) fn invocation_error_result(code: Option<String>, message: String) -> 
 /// the model can pair every requested id with an outcome. Each entry is
 /// judged in the namespace it names.
 fn post_filter_info(value: &mut Value, policy: &CompiledPolicy) {
-    let keep = |item: &Value, id: &str| policy.allows_in(row_namespace(item), id);
+    let keep = |item: &Value, id: &str| policy.offers_in(row_namespace(item), id);
     if let Some(items) = value.get_mut("functions").and_then(Value::as_array_mut) {
         for item in items.iter_mut() {
             let id = item
@@ -1155,7 +1160,7 @@ fn overlay_control_contract(item: &mut Value, id: &str) {
 
 /// The `is_error` result for a policy denial (no allow match or a deny match).
 pub fn denied_result(function_id: &str) -> ResultData {
-    denied_result_with_hint(function_id, false, None, &[])
+    denied_result_with_hint(function_id, None, false, None, &[])
 }
 
 /// [`denied_result`] naming the permitted id the model most likely meant
@@ -1164,9 +1169,11 @@ pub fn denied_result(function_id: &str) -> ResultData {
 /// (see [`permitted_namespaces`]) are where the same id may run. `held`: the
 /// session keeps the functions it was opened with
 /// (`TurnOptions::keeps_to_folder`), so the refusal says, to the person too,
-/// what does change it.
+/// what does change it. `switched_off`: why, when a person switched the
+/// function's MCP server off (`CompiledPolicy::server_refusal`).
 pub fn denied_result_with_hint(
     function_id: &str,
+    switched_off: Option<&str>,
     held: bool,
     did_you_mean: Option<&str>,
     namespaces: &[String],
@@ -1182,7 +1189,9 @@ pub fn denied_result_with_hint(
             namespaces.join(", ")
         )
     };
-    let why = if held {
+    let why = if let Some(off) = switched_off {
+        format!("{function_id} was not run: {off}.")
+    } else if held {
         format!(
             "{function_id} was not run: this chat can only do what it was opened with, and no \
              message in it changes that. Open a new chat to change things."
@@ -1274,7 +1283,7 @@ pub fn closest_permitted(
         .iter()
         .filter(|f| f.namespace == namespace)
         .map(|f| f.function_id.as_str())
-        .filter(|id| policy.allows_in(namespace, id))
+        .filter(|id| policy.offers_in(namespace, id))
         .map(|id| {
             let distance = edit_distance(function_id, id).min(edit_distance(&unwired, id));
             (distance, id)
@@ -1293,7 +1302,7 @@ pub fn permitted_namespaces(
     let namespaces: BTreeSet<&str> = snapshot
         .functions
         .iter()
-        .filter(|f| f.function_id == function_id && policy.allows_in(&f.namespace, function_id))
+        .filter(|f| f.function_id == function_id && policy.offers_in(&f.namespace, function_id))
         .map(|f| f.namespace.as_str())
         .collect();
     namespaces.into_iter().map(str::to_string).collect()
@@ -1509,7 +1518,7 @@ fn post_filter_discovery(value: &mut Value, policy: &CompiledPolicy) {
                 .or_else(|| f.get("id"))
                 .or_else(|| f.get("name"))
                 .and_then(Value::as_str)
-                .is_some_and(|id| policy.allows_in(row_namespace(f), id))
+                .is_some_and(|id| policy.offers_in(row_namespace(f), id))
         });
         for item in arr.iter_mut() {
             let id = item
@@ -1595,6 +1604,7 @@ mod tests {
             allow: allow.iter().map(|s| s.to_string()).collect(),
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         }))
     }
 
@@ -3285,6 +3295,7 @@ mod tests {
                     allow: vec!["*".into()],
                     deny: vec!["harness::*".into()],
                     expose,
+                    ..Default::default()
                 }),
                 Some(FunctionPolicy::default()),
             ] {
@@ -3372,7 +3383,7 @@ mod tests {
 
         let hint = closest_permitted("default", typo, &policy, &snapshot);
         assert_eq!(hint.as_deref(), Some(exec));
-        let denied = denied_result_with_hint(typo, false, hint.as_deref(), &[]);
+        let denied = denied_result_with_hint(typo, None, false, hint.as_deref(), &[]);
         let text = denied.details["message"].as_str().unwrap();
         assert!(
             text.contains("not permitted by this agent's dispatch policy"),
@@ -3386,7 +3397,7 @@ mod tests {
 
         // A session held to its folder keeps the hint, and says in the words
         // the person needs why no message of theirs changes it.
-        let held = denied_result_with_hint(typo, true, hint.as_deref(), &[]);
+        let held = denied_result_with_hint(typo, None, true, hint.as_deref(), &[]);
         let text = held.details["message"].as_str().unwrap();
         assert_eq!(held.details["error"], "policy_denied");
         assert!(!text.contains("dispatch policy"), "{text}");
@@ -3478,6 +3489,7 @@ mod tests {
         );
         let denied = denied_result_with_hint(
             "shell::exec",
+            None,
             false,
             None,
             &["desk".into(), "laptop".into()],

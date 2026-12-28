@@ -32,20 +32,25 @@ pub const LIST_ID: &str = "harness::projects::list";
 pub const LIST_DESC: &str = "List the chat projects: named, coloured groups of folders, and the conversations \
      started in them (a conversation's `metadata.project_id`). Always send `{ \"version\": 2 }`; \
      it answers { version, revision, projects: [{ id, name, color, folders, account, accounts?, autocompact, \
-     skip_permissions, created_at_ms, updated_at_ms }] }; skip_permissions is { mode: \"inherit\" | \"on\" \
+     skip_permissions, tools?, created_at_ms, updated_at_ms }], tool_switches }; skip_permissions is { mode: \"inherit\" | \"on\" \
      | \"off\" }, whether the project's Claude Code conversations skip permission prompts (inherit: the \
      Chat settings' claude_code.skip_permissions; a stored mode this harness cannot read shows, and \
-     counts, as off). Without `version: 2` it answers the old saved-folder \
+     counts, as off); tools is { skills: { <name>: true | false }, servers: { <name>: true | false } }, \
+     the project's skills and MCP servers that are not as everywhere (the Chat settings' tools, else on); \
+     tool_switches names what can be switched so, and is absent on an older harness, which drops \
+     tools without a word. Without `version: 2` it answers the old saved-folder \
      list, kept for apps released before projects.";
 pub const CREATE_ID: &str = "harness::projects::create";
 pub const CREATE_DESC: &str = "Internal control-plane: create a chat project { name, color, folders, account?, \
-     autocompact?, skip_permissions?, bring_existing? }; account is { mode: \"global\" } (the default) or \
+     autocompact?, skip_permissions?, tools?, bring_existing? }; account is { mode: \"global\" } (the default) or \
      { mode: \"pinned\", account_id } (invalid_account otherwise); autocompact is { mode: \"inherit\" } \
      (the default), { mode: \"off\" } or { mode: \"tokens\", tokens } with 20,000-2,000,000 tokens \
      (bad_setting, bad_tokens otherwise); skip_permissions is { mode: \"inherit\" } (the default: the \
      global Chat setting), { mode: \"on\" } (Claude Code runs with --dangerously-skip-permissions in the \
      project's conversations) or { mode: \"off\" } (it always asks), bad_setting with field \
-     \"skip_permissions\" otherwise; bring_existing stamps the root conversations already in its \
+     \"skip_permissions\" otherwise; tools is { skills?: { <name>: true | false }, servers?: { <name>: \
+     true | false } }, what the project's agents have or don't have whatever the Chat settings say \
+     (bad_setting with field \"tools\" otherwise); bring_existing stamps the root conversations already in its \
      folders. Answers { project, moved }.";
 pub const UPDATE_ID: &str = "harness::projects::update";
 pub const UPDATE_DESC: &str = "Internal control-plane: change a chat project (a patch: only the fields sent change); \
@@ -53,6 +58,7 @@ pub const UPDATE_DESC: &str = "Internal control-plane: change a chat project (a 
      Claude Code (codex, ...), and a family left out keeps its own; \
      autocompact and skip_permissions are checked as on create (bad_setting, bad_tokens); an update \
      without skip_permissions, or with skip_permissions: null, keeps it (as for autocompact); \
+     tools changes only the names it holds, null takes a name's switch away; \
      bring_existing applies to the folders added in this call. \
      Answers { project, moved }.";
 pub const DELETE_ID: &str = "harness::projects::delete";
@@ -86,6 +92,11 @@ pub struct ProjectsListV2 {
     /// Goes up on every change of the store.
     pub revision: u64,
     pub projects: Vec<Project>,
+    /// What a project's `tools` can switch: `skills` and `servers`. Absent:
+    /// an older harness, which drops `tools` without a word, so show no
+    /// switches.
+    #[serde(default)]
+    pub tool_switches: Vec<String>,
 }
 
 /// The saved folders, as `harness::projects::list` answered before projects.
@@ -131,6 +142,11 @@ pub struct ProjectCreateRequest {
     #[serde(default)]
     #[schemars(with = "Option<Map<String, Value>>")]
     pub skip_permissions: Option<Value>,
+    /// Its skills and MCP servers that are not as everywhere, by name.
+    /// Anything else is `bad_setting`.
+    #[serde(default)]
+    #[schemars(with = "Option<crate::tool_switches::ToolsPatch>")]
+    pub tools: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -164,6 +180,12 @@ pub struct ProjectUpdateRequest {
     #[serde(default)]
     #[schemars(with = "Option<Map<String, Value>>")]
     pub skip_permissions: Option<Value>,
+    /// Switch skills and MCP servers on or off for the project, by name. Only
+    /// the names it holds change, so send only those; `null` takes a name's
+    /// switch away. Anything else is `bad_setting`.
+    #[serde(default)]
+    #[schemars(with = "Option<crate::tool_switches::ToolsPatch>")]
+    pub tools: Option<Value>,
     /// Bring the conversations in the folders this call adds.
     #[serde(default)]
     pub bring_existing: Option<bool>,
@@ -274,16 +296,20 @@ pub async fn list(
         version: 2,
         revision: document.revision,
         projects: document.projects.into_iter().map(shown).collect(),
+        tool_switches: crate::tool_switches::KINDS.map(String::from).to_vec(),
     }))
 }
 
 /// A project as the API answers it: `skip_permissions` is the `{mode}` a
 /// turn resolves (a stored value this harness cannot read shows as
-/// `{mode: "off"}`, D10). The stored value stays as written until an update
-/// sets it.
+/// `{mode: "off"}`, D10), and each of its `tools` is on or off. The stored
+/// value stays as written until an update sets it.
 fn shown(mut project: Project) -> Project {
     project.skip_permissions =
         crate::skip_permissions::shown_project_setting(&project.skip_permissions);
+    if !project.tools.is_null() {
+        project.tools = json!(crate::tool_switches::ToolSwitches::read(&project.tools));
+    }
     project
 }
 
@@ -312,6 +338,7 @@ pub async fn create(
                 account: request.account,
                 autocompact: request.autocompact,
                 skip_permissions: request.skip_permissions,
+                tools: request.tools,
             },
             home.as_deref(),
         )
@@ -354,6 +381,7 @@ pub async fn update(
                 accounts: request.accounts,
                 autocompact: request.autocompact,
                 skip_permissions: request.skip_permissions,
+                tools: request.tools,
             },
             home.as_deref(),
         )
@@ -648,6 +676,7 @@ mod tests {
             accounts: Value::Null,
             autocompact: projects::default_autocompact(),
             skip_permissions: crate::skip_permissions::default_project_setting(),
+            tools: Value::Null,
             created_at_ms: 1,
             updated_at_ms: 1,
             extra: Map::new(),
@@ -796,6 +825,7 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: Some(json!({ "mode": "on" })),
+                tools: None,
             },
         )
         .await
@@ -810,6 +840,7 @@ mod tests {
             accounts: None,
             autocompact: None,
             skip_permissions,
+            tools: None,
             bring_existing: None,
         };
         let listed = |deps: &Deps| {
@@ -833,6 +864,11 @@ mod tests {
         let kept = update(&deps, request).await.unwrap();
         assert_eq!(kept.project.skip_permissions, json!({ "mode": "on" }));
         assert_eq!(listed(&deps).await, json!({ "mode": "on" }));
+
+        // How a client tells this harness from one that drops `tools`.
+        let answer = list(&deps, ProjectsListRequest { version: Some(2) });
+        let answer = serde_json::to_value(answer.await.unwrap()).unwrap();
+        assert_eq!(answer["tool_switches"], json!(["skills", "servers"]));
 
         // A value a later harness (or a hand edit) stored.
         let path = dir.path().join("harness-projects.json");
@@ -911,6 +947,7 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: None,
+                tools: None,
             },
         )
         .await
@@ -964,6 +1001,7 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: None,
+                tools: None,
             },
         )
         .await
@@ -1125,6 +1163,7 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: None,
+                tools: None,
             },
         )
         .await
@@ -1144,6 +1183,7 @@ mod tests {
                 accounts: None,
                 autocompact: None,
                 skip_permissions: None,
+                tools: None,
                 bring_existing: Some(true),
             },
         )
@@ -1162,6 +1202,7 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: None,
+                tools: None,
             },
         )
         .await
@@ -1236,9 +1277,13 @@ mod tests {
             version: 2,
             revision: 3,
             projects: vec![],
+            tool_switches: vec!["skills".into()],
         }))
         .unwrap();
-        assert_eq!(v2, json!({ "version": 2, "revision": 3, "projects": [] }));
+        assert_eq!(
+            v2,
+            json!({ "version": 2, "revision": 3, "projects": [], "tool_switches": ["skills"] })
+        );
         let request: ProjectsListRequest = serde_json::from_value(json!({})).unwrap();
         assert_eq!(request.version, None);
         let request: ProjectDeleteRequest =

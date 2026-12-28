@@ -25,6 +25,7 @@ export const GENERAL_ANCHOR = {
   claudeAccounts: 'settings-general-claude-accounts',
   skipPermissions: 'settings-general-skip-permissions',
   autocompact: 'settings-general-autocompact',
+  tools: 'settings-general-tools',
   harnesses: 'settings-general-harnesses',
   harnessDefault: 'settings-general-harness-default',
   permissions: 'settings-general-permissions',
@@ -251,6 +252,18 @@ const AUTOCOMPACT_FIELDS: SettingsSearchField[] = [
   },
 ]
 
+/** Chat › Skills and servers, on a harness that can switch them. */
+const TOOL_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'tools',
+    label: 'Skills and servers',
+    trail: ['Chat'],
+    description: 'Switch skills and MCP servers on or off.',
+    keywords: ['skill', 'mcp', 'server', 'tools', 'disable', 'turn off'],
+    anchor: A.tools,
+  },
+]
+
 /** Harnesses, on an engine with `harness::harnesses::list` (chat harnesses M2). */
 const HARNESS_FIELDS: SettingsSearchField[] = [
   {
@@ -370,8 +383,8 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
 
 /**
  * The General page's searchable fields; Harnesses, Permissions, Projects,
- * Session descriptions, Claude Code accounts, Skip permission prompts and
- * Auto-compact only when they render.
+ * Session descriptions, Claude Code accounts, Skip permission prompts,
+ * Auto-compact and Skills and servers only when they render.
  */
 export function generalSearchFields(
   approvalGateAvailable: boolean,
@@ -381,6 +394,7 @@ export function generalSearchFields(
     claudeAccounts?: boolean
     skipPermissions?: boolean
     autocompact?: boolean
+    tools?: boolean
     harnesses?: boolean
   } = {},
 ): SettingsSearchField[] {
@@ -392,6 +406,7 @@ export function generalSearchFields(
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),
     ...(chat.skipPermissions ? SKIP_PERMISSION_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),
+    ...(chat.tools ? TOOL_FIELDS : []),
     ...(approvalGateAvailable ? PERMISSION_FIELDS : []),
     ...TRAILING_FIELDS,
   ]

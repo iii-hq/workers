@@ -105,6 +105,19 @@ describe('project calls', () => {
     })
   })
 
+  it('reads what the harness can switch; an older one says nothing', async () => {
+    const tools = { skills: { review: false } }
+    call.mockResolvedValue({
+      projects: [{ id: 'prj_1', tools }],
+      tool_switches: ['skills', 'servers', 'later'],
+    })
+    const list = await listProjects()
+    expect(list.toolSwitches).toEqual(['skills', 'servers'])
+    expect(list.projects[0].tools).toEqual(tools)
+    call.mockResolvedValue({ projects: [] })
+    expect((await listProjects()).toolSwitches).toEqual([])
+  })
+
   it('creates with bring_existing and returns the moved count', async () => {
     call.mockResolvedValue({
       project: { id: 'prj_2', name: 'x', color: 'rose', folders: ['/x'] },
@@ -162,6 +175,13 @@ describe('project calls', () => {
     expect(call).toHaveBeenLastCalledWith('harness::projects::update', {
       id: 'prj_2',
       skip_permissions: { mode: 'off' },
+    })
+    // Only the names that change; null takes one away.
+    const tools = { skills: { review: false }, servers: { linear: null } }
+    await updateProject({ id: 'prj_2', tools })
+    expect(call).toHaveBeenLastCalledWith('harness::projects::update', {
+      id: 'prj_2',
+      tools,
     })
   })
 
@@ -454,6 +474,12 @@ describe('a skip_permissions rejection', () => {
       field: 'skipPermissions',
       message: 'Choose Default, Skip or Ask',
     })
+  })
+
+  it('puts one about the switches under theirs', () => {
+    expect(
+      describeProjectError({ code: 'bad_setting', field: 'tools' }, context),
+    ).toEqual({ field: 'tools', message: "These switches can't be saved" })
   })
 
   it('puts one naming another setting, or none, under the form', () => {

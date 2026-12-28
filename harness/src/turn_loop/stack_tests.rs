@@ -1448,6 +1448,96 @@ async fn a_step_parked_on_a_held_call_stops_claiming_to_run_tools() {
     );
 }
 
+/// A conversation's limits judge what the hooks let through: what a hook
+/// denies or holds is its own to answer for, and a yes on approval-gate's card
+/// is not asked for twice. What waits for their own card runs by its answer
+/// alone, and not because another worker releases the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversations_limits_come_after_the_hooks() {
+    let gate = crate::hooks::APPROVAL_GATE_ID;
+    let limits = json!({"allow": [], "ask": ["test::*"], "deny": []});
+    for (hook, held_by) in [
+        (
+            json!({"decision": "continue"}),
+            json!(crate::limits::HOLDER),
+        ),
+        (json!({"decision": "hold", "target": gate}), json!(gate)),
+        (json!({"decision": "deny", "reason": "no"}), Value::Null),
+    ] {
+        let hooks = json!({"harness::hook::on-pre-call": hook, "turn_functions": limits});
+        let (result, calls, turn) = generate_observed(hold_reply()["message"].clone(), hooks).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(turn["calls"]["call_hold"]["held_by"], held_by, "{hook}");
+        assert!(!calls.iter().any(|(f, _)| f == "test::hold"), "{hook}");
+        // The gate may leave the asking to what comes after it.
+        let mut asked = calls.iter();
+        let (_, input) = asked
+            .find(|(f, _)| f == "harness::hook::on-pre-call")
+            .unwrap();
+        assert_eq!(input["limited"], true, "{input}");
+    }
+    let hooks = json!({"harness::hook::on-pre-call": {"decision": "continue"},
+        "turn_functions": limits});
+    for (holder, runs) in [
+        (gate, true),
+        (crate::limits::HOLDER, true),
+        ("test::gate", false),
+    ] {
+        let mut held = held_call();
+        held["held_by"] = json!(holder);
+        let checkpoints = json!({"call_hold": held});
+        let by_card = holder == crate::limits::HOLDER;
+        if by_card {
+            let (result, calls, turn) = release(checkpoints.clone(), hooks.clone()).await;
+            assert!(!result.unwrap().resolved);
+            assert!(!calls.iter().any(|(f, _)| f == "test::hold"), "{calls:?}");
+            assert_eq!(turn["calls"]["call_hold"]["state"], "pending");
+            let said = json!({ "session_id": "s", "turn_id": "t1",
+                "function_call_id": "call_hold", "action": "execute", "by_card": true });
+            let request: crate::functions::function_resolve::FunctionResolveRequest =
+                serde_json::from_value(said).unwrap();
+            assert!(!request.by_card, "nobody says so from outside");
+        }
+        let (_, calls, turn) = run_on_fake_engine(
+            checkpoints,
+            json!([]),
+            None,
+            hooks.clone(),
+            |deps| async move {
+                let mut request = resolve_request("call_hold", "execute");
+                request.by_card = by_card;
+                crate::deferred::resolve(&deps, request).await
+            },
+        )
+        .await;
+        let ran = calls.iter().any(|(f, _)| f == "test::hold");
+        assert_eq!(ran, runs, "{holder}: {calls:?}");
+        if !runs {
+            assert_eq!(turn["calls"]["call_hold"]["held_by"], crate::limits::HOLDER);
+        }
+    }
+}
+
+/// The controls this harness answers itself wait for the person too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversations_limits_hold_a_spawn_and_an_observe() {
+    let limits = json!({"allow": [], "ask": ["*"], "deny": []});
+    for function in [
+        crate::functions::SPAWN_ID,
+        crate::functions::observe::OBSERVE_ID,
+        crate::functions::SEND_ID,
+    ] {
+        let mut reply = hold_reply()["message"].clone();
+        reply["content"][0]["arguments"] = json!({"function": function,
+            "payload": {"task": "tidy up", "message": "hi", "session_id": "s",
+                "function_id": "state::on-changed"}});
+        let (_, _, turn) = generate_observed(reply, json!({"turn_functions": limits})).await;
+        let call = &turn["calls"]["call_hold"];
+        assert_eq!(call["held_by"], crate::limits::HOLDER, "{function}: {call}");
+        assert!(call["child_session_id"].is_null(), "{call}");
+    }
+}
+
 /// A resolve resumes a parked turn through the enqueue retries and the queue
 /// wait: the parked reason would stay up with nothing pending any more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2104,7 +2194,8 @@ async fn a_released_spawn_named_in_another_namespace_is_refused() {
 
 /// External work cannot be confirmed stopped, so a stop leaves the turn parked
 /// on its `stopping` ack: a live phase over it would show a stopped turn as
-/// running until the next delivery observes the abort.
+/// running until the next delivery observes the abort. A call approved after the
+/// stop does not run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resolves_after_a_stop_keep_its_stopping_ack() {
     let parked = json!({
@@ -2141,10 +2232,7 @@ async fn resolves_after_a_stop_keep_its_stopping_ack() {
         })
         .await;
     assert_eq!(result.unwrap().status, TurnStatus::Cancelled);
-    assert_eq!(
-        phases(&calls),
-        ["stopping", "test::hold", "harness::turn", "stopped"]
-    );
+    assert_eq!(phases(&calls), ["stopping", "harness::turn", "stopped"]);
 }
 
 /// A notification queued during a parking turn's final step reseeds the session once
@@ -6146,6 +6234,7 @@ async fn run_as_workflow(deps: &Deps, mut record: TurnRecord) {
         allow: vec!["*".into()],
         deny: vec!["denied::fn".into()],
         expose: ExposeMode::AgentCall,
+        ..Default::default()
     });
     let timeout = deps.cfg().await.session_timeout_ms;
     crate::state::put_turn(&deps.iii, &record, timeout)
@@ -6415,4 +6504,86 @@ async fn an_extend_whose_profile_does_not_resolve_is_refused_and_the_turn_goes_o
     // A third identical call is answered locally, without the directory.
     let counts: Vec<u32> = record.failed_calls.values().map(|f| f.count).collect();
     assert_eq!(counts, [crate::call::REPEATED_FAILURE_LIMIT]);
+}
+
+/// The stored turn at its first step, with `tools` as the general switches.
+async fn first_step_with(deps: Deps, tools: Value) -> Result<TurnStepResult, HarnessError> {
+    let mut cfg = (*deps.cfg().await).clone();
+    cfg.tools = crate::tool_switches::ToolSwitches::read(&tools);
+    crate::configuration::apply_config(&deps.config, cfg).await;
+    let record = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000).await?;
+    let mut record = record.expect("the turn is stored");
+    (record.step, record.turn_count) = (0, 0);
+    crate::state::put_turn(&deps.iii, &record, 2_000).await?;
+    step_at(deps, 0).await
+}
+
+fn appended(calls: &[(String, Value)], text: &str) -> bool {
+    calls
+        .iter()
+        .any(|(f, data)| f == "session::append" && data.to_string().contains(text))
+}
+
+/// Prevents: a turn that reaches a server a person switched off, or a hook
+/// asked to approve a call that can't run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_refuses_the_functions_of_a_server_that_is_off() {
+    for off in [true, false] {
+        let (_, calls, turn) = run_on_fake_engine(
+            json!({}),
+            json!([]),
+            Some(call_reply("mcp::linear::whoami")),
+            json!({"harness::hook::on-pre-call": {"decision": "continue"}}),
+            |deps| async move {
+                let on = !off;
+                first_step_with(deps, json!({"servers": {"linear": on}})).await
+            },
+        )
+        .await;
+        let ran = calls.iter().any(|(f, _)| f == "mcp::linear::whoami");
+        assert_eq!((ran, pre_call_ran(&calls)), (!off, !off), "off: {off}");
+        let said = "the MCP server `linear` is switched off in the settings";
+        assert_eq!(appended(&calls, said), off, "off: {off}");
+        assert_eq!(turn["tools_off"]["servers"][0]["name"] == "linear", off);
+    }
+}
+
+/// Prevents: a skill that is off loaded by its id all the same, and an agent
+/// that goes on following one it had loaded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_neither_loads_nor_follows_a_skill_that_is_off() {
+    let id = "kits/review";
+    let loaded = json!([
+        {"entry_id": "e_call", "message": {"role": "assistant", "stop_reason": "function_call",
+            "model": "fake", "provider": "fake", "timestamp": 2,
+            "content": [{"type": "function_call", "id": "c0", "function_id": "agent_call",
+                "arguments": {"function": "directory::skills::get", "payload": {"id": id}}}]}},
+        {"entry_id": "e_result", "message": {"role": "function_result", "timestamp": 3,
+            "function_call_id": "c0", "function_id": "directory::skills::get",
+            "content": [{"type": "text", "text": "Review so."}], "is_error": false,
+            "details": {"id": id, "body": "Review so."}}},
+    ]);
+    for off in [true, false] {
+        let (result, calls, _) = run_on_fake_engine(
+            json!({}),
+            loaded.clone(),
+            Some(call_reply("directory::skills::get")),
+            json!({"directory::skills::get": {"id": id, "body": "Review it this way."}}),
+            |deps| async move {
+                let on = !off;
+                first_step_with(deps, json!({"skills": {"Review": on}})).await
+            },
+        )
+        .await;
+        assert!(result.is_ok(), "off: {off}: {result:?}");
+        let refusal = "The skill `kits/review` is switched off in the settings";
+        let written: Vec<_> = calls
+            .iter()
+            .filter(|(f, _)| f == "session::append")
+            .collect();
+        assert_eq!(appended(&calls, refusal), off, "off: {off}: {written:?}");
+        assert_eq!(appended(&calls, "Review it this way."), !off, "off: {off}");
+        let notice = "switched off now: `Review` (in the settings). Do not follow them any more";
+        assert_eq!(appended(&calls, notice), off, "off: {off}");
+    }
 }

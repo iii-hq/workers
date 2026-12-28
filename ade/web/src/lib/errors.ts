@@ -20,3 +20,8 @@ export { errorMessage as errText }
 export function isFunctionNotFound(err: unknown): boolean {
   return errorCode(err)?.toLowerCase() === 'function_not_found'
 }
+
+/** Whether a rejected `iii.call` got no answer in time: what it asked for may have happened. */
+export function isCallTimeout(err: unknown): boolean {
+  return errorCode(err)?.toLowerCase() === 'timeout'
+}

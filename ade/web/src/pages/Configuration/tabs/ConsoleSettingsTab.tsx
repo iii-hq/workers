@@ -82,6 +82,7 @@ import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { SkillMeaningRow } from './SkillMeaningRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
+import { ToolSwitchesRow } from './ToolSwitchesRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
 const HARNESS_CONFIG_HASH = hashForWorkersConfiguration('llm-router')
@@ -498,6 +499,7 @@ export function ConsoleSettingsTab({
               }
             />
           ) : null}
+          <ToolSwitchesRow />
           {chatCaps.chatSettings && chatCaps.setDescription ? (
             <SettingsRow
               id={GENERAL_ANCHOR.sessionDescriptions}

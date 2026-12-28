@@ -114,6 +114,18 @@
             ],
             "default": "harness",
             "description": "Who names a new conversation after its first turn (chat-ux W3.3): always `\"harness\"` on this harness, not settable. The apps' probe. Always in the answer; an older harness's answer without it reads as the default."
+          },
+          "tools": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/ToolSwitches"
+              }
+            ],
+            "default": {
+              "servers": {},
+              "skills": {}
+            },
+            "description": "The skills and MCP servers that are off in general, by name. Always in the answer: a harness whose answer has no `tools` has no switches."
           }
         },
         "required": [
@@ -178,6 +190,28 @@
             "type": "string"
           }
         ]
+      },
+      "ToolSwitches": {
+        "description": "The switches of one level. Names count without regard to case.",
+        "properties": {
+          "servers": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "default": {},
+            "description": "MCP servers, by their name in mcp-client (`mcp::<name>::*`).",
+            "type": "object"
+          },
+          "skills": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "default": {},
+            "description": "Skills, by the name agents call them (`name` in `directory::skills::list`): `true` is on, `false` is off.",
+            "type": "object"
+          }
+        },
+        "type": "object"
       }
     },
     "properties": {

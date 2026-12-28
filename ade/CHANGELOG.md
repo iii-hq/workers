@@ -68,6 +68,15 @@
 - **A page can mark the caret in a chat's draft for text that comes later.** `host.chat.holdPlace()`
   keeps the place while the person types on, sends or opens another chat, and puts the text there in
   one undo step. Voice uses it for dictation. `host.chat.compose` is unchanged.
+- **Skills and MCP servers, on or off.** Settings › Chat has "Skills and servers": one row per
+  name with its description, where it comes from and a switch, "On in every project", and a search
+  over both. Two skills under one name share a row that names both places. A switched name that is
+  no longer installed stays listed until its switch is removed. A server turned off on the MCP
+  client page is shown off, with a link there. The row is absent on a harness that doesn't know the
+  switches. The page names the installed agents that don't go by them yet.
+  The project dialog (new and edit) has the same table with a choice per name: as everywhere (it
+  says whether that is on or off), on here, off here, or only in this project, which also switches
+  the name off in general.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

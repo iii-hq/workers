@@ -5,7 +5,8 @@
  * Phase 1 reads `descriptions.agent_writes` (Session descriptions); phase 3
  * the global `autocompact` (Settings › Chat › Auto-compact, §3.3.1);
  * claude-code-skip-permissions §1 `claude_code.skip_permissions` (Settings ›
- * Chat › Skip permission prompts).
+ * Chat › Skip permission prompts); `tools`, the skills and MCP servers that
+ * are off in every project (Settings › Chat › Skills and servers).
  */
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import {
@@ -26,19 +27,26 @@ import {
   parseClaudeCodeSettings,
   skipPermissionsPatch,
 } from '@/lib/skip-permissions'
+import {
+  parseToolSwitches,
+  type ToolSwitches,
+  type ToolsPatch,
+} from '@/lib/tool-switches'
 
 interface State {
   settings: ChatSettings | null
+  /** They were never read, and the last try failed. */
+  failed: boolean
 }
 
 const WATCH_FN = 'ade::chat-settings-watch'
-let state: State = { settings: null }
+let state: State = { settings: null, failed: false }
 let active = false
 let off: (() => void)[] = []
 const listeners = new Set<() => void>()
 
-function set(settings: ChatSettings | null): void {
-  state = { settings }
+function set(settings: ChatSettings | null, failed = false): void {
+  state = { settings, failed }
   for (const listener of listeners) listener()
 }
 
@@ -46,8 +54,14 @@ async function read(): Promise<void> {
   try {
     set(await getChatSettings())
   } catch {
-    // keep the last answer
+    // Keep the last answer; without one, say so.
+    if (active && !state.settings) set(null, true)
   }
+}
+
+function retry(): void {
+  if (!state.settings) set(null)
+  void read()
 }
 
 function start(): void {
@@ -134,6 +148,10 @@ async function setSkipPermissions(on: boolean): Promise<void> {
   }
 }
 
+async function setTools(patch: ToolsPatch): Promise<void> {
+  set(await setChatSettings({ tools: patch }))
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
@@ -152,6 +170,9 @@ export interface ChatSettingsApi {
    * (off), never shown as what applies.
    */
   loaded: boolean
+  /** The settings were never read, and the last try failed: `retry` reads again. */
+  failed: boolean
+  retry: () => void
   /** Agents write descriptions (`descriptions.agent_writes`, default true). */
   agentWrites: boolean
   setAgentWrites: (on: boolean) => Promise<void>
@@ -178,6 +199,10 @@ export interface ChatSettingsApi {
    * that key restored (the latest change only).
    */
   setSkipPermissions: (on: boolean) => Promise<void>
+  /** What is off in every project whose own switches don't say otherwise. */
+  tools: ToolSwitches
+  /** Switch the names in `patch`; the shown value changes once it is saved. */
+  setTools: (patch: ToolsPatch) => Promise<void>
 }
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
@@ -194,6 +219,8 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       available,
       settings: current.settings,
       loaded: current.settings !== null,
+      failed: current.failed,
+      retry,
       agentWrites: current.settings?.descriptions.agent_writes ?? true,
       setAgentWrites: async (on: boolean) => {
         const before = current.settings
@@ -223,6 +250,8 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       },
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
+      tools: parseToolSwitches(current.settings?.tools),
+      setTools,
     }),
     [available, current],
   )

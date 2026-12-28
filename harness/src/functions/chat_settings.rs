@@ -1,7 +1,7 @@
 //! `harness::chat-settings::get|set|on-changed` (chat-projects §1.2.5): the
 //! Chat settings devices show, kept in the harness's configuration entries:
 //! `descriptions` and `autocompact` in its own (`configuration::get|set {id:
-//! "harness"}`), `default_model` and `claude_code` in its chat entry (`{id:
+//! "harness"}`), `default_model`, `claude_code` and `tools` in its chat entry (`{id:
 //! "harness-chat"}`, [`crate::config::ChatEntry`]), where a harness older
 //! than 1.15 never reads them. `set` reads the stored entries, merges the
 //! patch and writes what changed on the server, so a device never sends the
@@ -14,31 +14,37 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::config::{
-    AutocompactConfig, ClaudeCodeConfig, DefaultModel, DescriptionsConfig, WorkerConfig,
+    AutocompactConfig, ChatEntry, ClaudeCodeConfig, DefaultModel, DescriptionsConfig, WorkerConfig,
 };
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::tool_switches::{ToolSwitches, ToolsPatch};
 
 pub const GET_ID: &str = "harness::chat-settings::get";
 pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descriptions: { agent_writes }, \
      autocompact: { mode: \"off\" | \"tokens\", tokens?, instructions? }, default_model: { model: \
-     \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions } \
-     }. `default_model` is the model new conversations start with on this engine (the harness does not \
+     \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions }, \
+     tools: { skills, servers } }. `default_model` is the model new conversations start with on this engine (the harness does not \
      apply it to sends); the key is always there, null when unset. `titles` is always \"harness\": the \
      harness names a new conversation after its first turn (`title_by: \"harness\"`) unless the person \
      or the agent named it, and may replace a client's provisional title (`title_by: \"client\"`). \
      `claude_code.skip_permissions` (false by default) runs the claude-code harness's Claude Code with \
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
-     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it.";
+     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. \
+     `tools` holds the skills and MCP servers that are off, by name ({ skills: { <name>: false } }), in \
+     every project whose own tools do not switch them on.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
      { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
-     | null, claude_code: { skip_permissions: true | false | null } } }, merged into the harness \
+     | null, claude_code: { skip_permissions: true | false | null }, tools: { skills: { <name>: true | \
+     false | null }, servers: { <name>: true | false | null } } } }, merged into the harness \
      configuration on the server (an autocompact field set to null is removed; default_model is replaced \
-     whole, null clears it; skip_permissions null resets it to false). Refused with `bad_setting` (an \
+     whole, null clears it; skip_permissions null resets it to false; tools changes only the names it holds, \
+     and true or null takes one off the list). Refused with `bad_setting` (an \
      unknown mode, `tokens` mode without tokens, a default_model whose model is not \"<provider>::<id>\" \
      of up to 200 characters or whose thinking_level is empty or over 32 characters, or a claude_code \
-     that is not an object, holds another key or a skip_permissions that is not a boolean; \
+     that is not an object, holds another key or a skip_permissions that is not a boolean, or tools of \
+     another shape; \
      `details.field` names it), `bad_tokens` (outside 20,000-2,000,000) or `bad_instructions` (over 1,000 \
      characters). Answers { settings }.";
 pub const ON_CHANGED_FN: &str = "harness::chat-settings::on-changed";
@@ -68,6 +74,10 @@ pub struct ChatSettings {
     /// (D8), which reads here as the default.
     #[serde(default)]
     pub claude_code: ClaudeCodeConfig,
+    /// The skills and MCP servers that are off in general, by name. Always in
+    /// the answer: a harness whose answer has no `tools` has no switches.
+    #[serde(default)]
+    pub tools: ToolSwitches,
 }
 
 /// [`ChatSettings::titles`].
@@ -96,6 +106,7 @@ impl ChatSettings {
             default_model: cfg.default_model.clone(),
             titles: Titles::Harness,
             claude_code: cfg.claude_code.clone(),
+            tools: cfg.tools.clone(),
         }
     }
 
@@ -174,7 +185,7 @@ pub async fn get(
 pub struct StoredSettings {
     /// The harness entry: `descriptions`, `autocompact`.
     pub harness: Value,
-    /// The chat entry: `default_model`, `claude_code`.
+    /// The chat entry: `default_model`, `claude_code`, `tools`.
     pub chat: Value,
 }
 
@@ -328,10 +339,17 @@ pub fn merge_patch(stored: &StoredSettings, patch: &Value) -> Result<StoredSetti
                 chat.insert("default_model".into(), stored);
             }
             "claude_code" => merge_claude_code(&mut chat, value)?,
+            "tools" => {
+                let stored = chat.remove("tools").unwrap_or_default();
+                let tools = ToolsPatch::parse(value)?.general().merge_into(&stored);
+                if !tools.is_null() {
+                    chat.insert("tools".into(), tools);
+                }
+            }
             other => {
                 return Err(HarnessError::InvalidRequest(format!(
                     "unknown chat setting `{other}`; this harness has: descriptions, autocompact, \
-                     default_model, claude_code"
+                     default_model, claude_code, tools"
                 )));
             }
         }
@@ -384,7 +402,9 @@ pub async fn set(
         Some(Value::Null) | None => None,
         Some(value) => Some(validate_default_model(value)?),
     };
-    let claude_code = crate::config::ChatEntry::from_stored(&merged.chat).claude_code;
+    let ChatEntry {
+        claude_code, tools, ..
+    } = ChatEntry::from_stored(&merged.chat);
     if merged.harness != stored.harness {
         crate::configuration::write_stored(&deps.iii, merged.harness)
             .await
@@ -404,6 +424,7 @@ pub async fn set(
             default_model,
             titles: Titles::Harness,
             claude_code,
+            tools,
         },
     })
 }
@@ -411,7 +432,6 @@ pub async fn set(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ChatEntry;
 
     /// The harness entry after `patch`, nothing stored in the chat entry.
     fn merge_harness(stored: &Value, patch: &Value) -> Result<Value, HarnessError> {
@@ -452,7 +472,8 @@ mod tests {
             serde_json::to_value(settings).unwrap(),
             json!({ "descriptions": { "agent_writes": true }, "autocompact": { "mode": "off" },
                     "default_model": null, "titles": "harness",
-                    "claude_code": { "skip_permissions": false } })
+                    "claude_code": { "skip_permissions": false },
+                    "tools": { "skills": {}, "servers": {} } })
         );
         let stored: WorkerConfig = serde_json::from_value(json!({})).unwrap();
         assert!(stored.descriptions.agent_writes);
@@ -934,6 +955,41 @@ mod tests {
             );
             assert_eq!(refused_field(&error).as_deref(), Some(field), "{patch}");
         }
+    }
+
+    /// Prevents: a general switch written beside the settings it lives with,
+    /// one client's taking away another's, and an on that is kept for good.
+    #[test]
+    fn the_general_switches_hold_only_what_is_off() {
+        let stored = json!({ "default_model": haiku_low(),
+            "tools": { "skills": { "review": false } } });
+        let both = merge_chat(
+            &stored,
+            &json!({ "tools": { "servers": { "linear": false }, "skills": { "release": true } } }),
+        )
+        .unwrap();
+        let tools = json!({ "skills": { "review": false }, "servers": { "linear": false } });
+        assert_eq!(both["tools"], tools);
+        assert_eq!(both["default_model"], haiku_low());
+        let on = with_chat(&both);
+        let event = ChatSettings::changed(&WorkerConfig::default(), &on).expect("announced");
+        assert_eq!(event["settings"]["tools"], tools);
+        assert_eq!(ChatEntry::of(&on).to_json()["tools"], tools);
+        assert!(
+            on.to_json().get("tools").is_none(),
+            "never in the harness entry"
+        );
+
+        let none =
+            json!({ "tools": { "servers": { "Linear": null }, "skills": { "review": true } } });
+        assert_eq!(
+            merge_chat(&both, &none).unwrap(),
+            json!({ "default_model": haiku_low() })
+        );
+        let error = merge_chat(&stored, &json!({ "tools": { "skills": { "review": 1 } } }));
+        let error = error.unwrap_err();
+        assert_eq!(error.rejected_code().as_deref(), Some("bad_setting"));
+        assert_eq!(refused_field(&error).as_deref(), Some("tools"));
     }
 
     /// D8's probe: `get` and `on-changed` always carry `claude_code`, the

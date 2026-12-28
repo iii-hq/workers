@@ -9,14 +9,16 @@ const artifactsRoot =
 
 export default defineConfig({
   testDir: './e2e',
-  // The Workers and auto-compact fixtures start their own Vite servers via
-  // test:e2e:workers and test:e2e:autocompact.
+  // The Workers, auto-compact and skills-and-servers fixtures start their own
+  // Vite servers via test:e2e:workers, test:e2e:autocompact and
+  // test:e2e:tool-switches.
   // The traces stress run has its own config and dev server
   // (`pnpm test:stress`, e2e/stress/playwright.config.ts).
   testIgnore: [
     ...genericConsoleTestIgnore(),
     '**/workers-settings.spec.ts',
     '**/autocompact-settings.spec.ts',
+    '**/tool-switches.spec.ts',
     '**/stress/**',
   ],
   // Every test boots its own stack (engine, workers, ADE) on free ports, in
