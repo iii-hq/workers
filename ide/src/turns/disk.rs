@@ -72,13 +72,14 @@ pub async fn link_made_at(path: &Path) -> Option<u64> {
     Some(ms.max(0) as u64)
 }
 
-/// The revision of what is at `path` itself: of a link, where it leads.
-pub async fn revision(path: &str) -> Option<String> {
-    let body = match tokio::fs::read_link(path).await {
-        Ok(to) => link_body(&to),
-        Err(_) => tokio::fs::read(path).await.ok()?,
+/// What is at `path` itself: whether it is a link, and its revision, a link's of where it
+/// leads. A file can hold the same as a link, and is something else.
+pub async fn held(path: &str) -> Option<(bool, String)> {
+    let (is_link, body) = match tokio::fs::read_link(path).await {
+        Ok(to) => (true, link_body(&to)),
+        Err(_) => (false, tokio::fs::read(path).await.ok()?),
     };
-    Some(content_revision(&body))
+    Some((is_link, content_revision(&body)))
 }
 
 /// Where a link leads, as git keeps it.

@@ -459,6 +459,8 @@ async fn a_moved_folder_goes_back_with_what_was_edited_in_it() {
         work.log.on_post_call(input()).await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
+    // The watch tells of the old name too.
+    work.saw(&[("old", "deleted")]).await;
     work.end("t").await;
 
     let out = work.undo(None).await;
@@ -539,6 +541,34 @@ async fn a_text_counts_as_back_only_where_it_is() {
     assert_eq!((out.reverted, out.failed), (1, 1), "{:?}", out.results);
     assert_eq!(fs::read_to_string(work.at("run.sh")).unwrap(), "mine\n");
     assert_eq!(fs::read_to_string(work.at("copy.txt")).unwrap(), "text\n");
+}
+
+/// Git keeps where a link leads as a text. A file that holds the same text isn't back
+/// with the link, nor the link with the file: what the turn moved here may be the only one.
+#[tokio::test]
+async fn a_link_and_a_file_with_the_same_text_are_two_things() {
+    for theirs_is_link in [false, true] {
+        let work = Work::new().await;
+        let make = |path: &Path, link: bool| match link {
+            true => symlink("v1", path).unwrap(),
+            false => fs::write(path, "v1").unwrap(),
+        };
+        make(&work.at("ours"), !theirs_is_link);
+        make(&work.outside("theirs"), theirs_is_link);
+        make_old(&work.outside("theirs"));
+        let act = || {
+            fs::remove_file(work.at("ours")).unwrap();
+            fs::rename(work.outside("theirs"), work.at("theirs")).unwrap();
+        };
+        work.turn(act, &[("ours", "deleted"), ("theirs", "created")])
+            .await;
+
+        let out = work.undo(None).await;
+        assert_eq!((out.reverted, out.failed), (1, 1), "{:?}", out.results);
+        let is_link = |rel: &str| fs::symlink_metadata(work.at(rel)).unwrap().is_symlink();
+        assert_eq!(is_link("ours"), !theirs_is_link);
+        assert_eq!(is_link("theirs"), theirs_is_link);
+    }
 }
 
 /// Of a folder that a command moved the watch tells only the two names. It isn't put

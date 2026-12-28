@@ -2499,18 +2499,17 @@ impl Before {
     }
 
     /// Whether `path` is the link that it was before the turn, whose undo is `step`: git
-    /// holds it as the same, or it is older than the turn. Where a tree has it, it leads
-    /// where it led too: an older one can have been moved here.
+    /// holds it as the same, it leads where it led, or no tree has it, as an ignored one,
+    /// and it is older than the turn.
     async fn is_old_link(&self, path: &str, step: &RevertStep) -> bool {
-        let is_older = async || {
-            let made = disk::link_made_at(Path::new(path)).await;
-            made.is_some_and(|made| made < self.started_at)
-        };
         match (self.modes.get(path), step) {
-            (None, _) => is_older().await,
+            (None, _) => {
+                let made = disk::link_made_at(Path::new(path)).await;
+                made.is_some_and(|made| made < self.started_at)
+            }
             (Some(&LINK), _) if self.same.contains_key(path) => true,
             (Some(&LINK), RevertStep::Restore { revision }) => {
-                is_older().await && disk::revision(path).await.as_ref() == Some(revision)
+                disk::held(path).await == Some((true, revision.clone()))
             }
             _ => false,
         }
@@ -2594,8 +2593,8 @@ impl TurnLog {
             let last_seen = std::cmp::Reverse(file.last_seen);
             (is_moved(file), *turn, last_seen, comes_back)
         });
-        // The texts that are back.
-        let mut back: HashSet<String> = HashSet::new();
+        // What is back, and whether as a link ([`disk::held`]).
+        let mut back: HashSet<(bool, String)> = HashSet::new();
         let mut results: Vec<RevertFileResult> = Vec::new();
         for (_, file) in files {
             if !is_wanted(&file.path) {
@@ -2609,10 +2608,11 @@ impl TurnLog {
                 );
             }
             if is_moved(&file) {
-                let on_disk = disk::revision(&file.path).await;
+                let on_disk = disk::held(&file.path).await;
+                let was_link = before.modes.get(&file.path) == Some(&LINK);
                 let is_safe = on_disk.is_some_and(|now| {
                     let same =
-                        matches!(&step, RevertStep::Restore { revision } if *revision == now);
+                        matches!(&step, RevertStep::Restore { revision } if (was_link, revision) == (now.0, &now.1));
                     same || back.contains(&now)
                 });
                 let ends_it = matches!(step, RevertStep::Remove | RevertStep::Restore { .. });
@@ -2639,7 +2639,7 @@ impl TurnLog {
             let outcome = self.apply_revert(&file, &step, &before, allow).await;
             // Only what can be read there: a permission comes back without the text.
             if let (RevertStep::Restore { .. }, Ok(())) = (&step, &outcome) {
-                back.extend(disk::revision(&file.path).await);
+                back.extend(disk::held(&file.path).await);
             }
             let action = match &step {
                 RevertStep::Remove => "removed",
@@ -2827,16 +2827,21 @@ impl TurnLog {
             .collect();
         let since = turn.since();
         // It held a file that isn't on the turn's list, so nobody brings that one back.
+        // What a tool moved goes back with all that is in it.
         let from = turn.files.iter().filter_map(|file| file.from.as_deref());
-        let from = from.filter_map(|path| rel_under(&root, path));
-        let listed: HashSet<String> = paths.iter().cloned().chain(from).collect();
+        let moved: HashSet<String> = from.filter_map(|path| rel_under(&root, path)).collect();
+        let listed: HashSet<&String> = paths.iter().collect();
+        let comes_back = |path: &String| {
+            let mut above = Path::new(path).ancestors();
+            listed.contains(path) || above.any(|at| moved.contains(at.to_string_lossy().as_ref()))
+        };
         let is_moved_folder = |rel: &str| {
             let inside = format!("{rel}/");
             let mut held = entries
                 .range(inside.clone()..)
                 .map(|(path, _)| path)
                 .take_while(|path| path.starts_with(&inside));
-            held.any(|path| !listed.contains(path))
+            held.any(|path| !comes_back(path))
         };
         for (index, rel) in &rels {
             let file = &mut turn.files[*index];
