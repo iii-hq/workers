@@ -2288,6 +2288,9 @@ export function ChatView({
             functionCallId: event.functionCallId,
             sessionId: event.sessionId,
             namespace: event.namespace,
+            ...(event.calledNamespace
+              ? { calledNamespace: event.calledNamespace }
+              : {}),
             filesystemAccess: event.filesystemAccess,
           })
           return
@@ -3386,6 +3389,9 @@ export function ChatView({
                     functionCallId: event.functionCallId,
                     sessionId: event.sessionId,
                     namespace: event.namespace,
+                    ...(event.calledNamespace
+                      ? { calledNamespace: event.calledNamespace }
+                      : {}),
                     filesystemAccess: event.filesystemAccess,
                   })
                   fcallId = existing
