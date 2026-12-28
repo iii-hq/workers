@@ -660,10 +660,12 @@ async fn plan(
             defer_compaction: false,
             provenance: false,
             // A reproduction rebuilds one request as it was sent: no
-            // autocompact budget, and no summary (and so no account) of its own.
+            // autocompact budget, and no summary (and so no account, and no
+            // notices to cut around) of its own.
             compaction_budget: None,
             compaction_instructions: None,
             provider_options: None,
+            notice_indices: Vec::new(),
         })
         .await
         .map_err(EvalError::Dependency)?;

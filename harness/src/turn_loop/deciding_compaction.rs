@@ -68,6 +68,8 @@ pub(super) async fn assemble(
             if !out.applied.compacted {
                 attempt.status = "refused".into();
                 out.compaction = Some(attempt);
+            } else if let Some(made) = &mut out.compaction {
+                made.after_refusal = true;
             }
             // The budget this step was judged by, so the turn gives it up.
             out.compaction_budget = first.compaction_budget;
