@@ -72,6 +72,9 @@
 
 ### Fixed
 
+- **Answers no longer wait 40 ms on their way through the console.** The relay
+  between the page and the engine let the system hold small messages back until
+  the last one was acknowledged. On both of its sides they now go at once.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

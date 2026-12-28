@@ -15,6 +15,7 @@ use axum::extract::{FromRef, Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::serve::{Listener, ListenerExt};
 use axum::{Json, Router};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, oneshot};
@@ -476,6 +477,16 @@ pub async fn bind_listener(http_port: u16) -> anyhow::Result<TcpListener> {
         .with_context(|| format!("binding TCP listener on {addr}"))
 }
 
+/// Sends small messages at once. Otherwise the system holds one back until the
+/// last is acknowledged, about 40 ms for an answer on `/ws`.
+fn unheld(listener: TcpListener) -> impl Listener<Io = tokio::net::TcpStream, Addr = SocketAddr> {
+    listener.tap_io(|stream| {
+        if let Err(error) = stream.set_nodelay(true) {
+            tracing::debug!(%error, "small messages may be held back");
+        }
+    })
+}
+
 /// Spawn a server over an already-bound listener. The same shared app state is
 /// reused when configuration moves the listener to a different port.
 pub fn spawn_server(listener: TcpListener, state: AppState) -> ServerControl {
@@ -487,7 +498,7 @@ pub fn spawn_server(listener: TcpListener, state: AppState) -> ServerControl {
 
     let join = tokio::spawn(async move {
         tracing::info!(addr = %local_addr, "ade http listening");
-        if let Err(error) = axum::serve(listener, app)
+        if let Err(error) = axum::serve(unheld(listener), app)
             .with_graceful_shutdown(async move {
                 let _ = graceful_rx.await;
             })
@@ -522,6 +533,15 @@ pub fn stop_old_server(old: ServerControl) {
 mod tests {
     use super::*;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn accepted_sockets_hold_no_small_message_back() {
+        let mut listener = unheld(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let address = listener.local_addr().unwrap();
+        let _browser = tokio::net::TcpStream::connect(address).await.unwrap();
+        let (stream, _) = listener.accept().await;
+        assert!(stream.nodelay().unwrap());
+    }
 
     fn state_with_ui() -> (AppState, Arc<UiRegistry>) {
         let ui = Arc::new(UiRegistry::default());
