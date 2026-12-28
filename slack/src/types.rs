@@ -57,12 +57,27 @@ pub struct MessageEvent {
     /// `im`, `channel`, `group`, `mpim` — present on `message` events.
     #[serde(default)]
     pub channel_type: Option<String>,
-    /// Set on edits, joins, bot messages, etc. We ignore messages with a subtype.
+    /// Set on edits, joins, bot messages, etc. We ignore messages with a subtype,
+    /// except `file_share`: a person's message with files.
     #[serde(default)]
     pub subtype: Option<String>,
     /// Present when the message was posted by a bot (including ourselves).
     #[serde(default)]
     pub bot_id: Option<String>,
+    #[serde(default)]
+    pub files: Vec<SlackFile>,
+}
+
+/// A file of a message; Slack leaves out all but the id of some.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SlackFile {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub mimetype: Option<String>,
+    #[serde(default)]
+    pub size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -124,6 +139,11 @@ pub struct ApprovalCallback {
     pub message_ts: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// The card's question and arguments, to write its outcome under them.
+    #[serde(default)]
+    pub head: String,
+    #[serde(default)]
+    pub detail: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -147,10 +167,21 @@ pub struct MessageUpdatedEvent {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct TurnStartedEvent {
+    pub session_id: String,
+    pub turn_id: String,
+    /// Epoch ms.
+    pub timestamp: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct TurnCompletedEvent {
     pub session_id: String,
     pub turn_id: String,
     pub status: String,
+    /// The reply; an empty string when the turn ended without writing one.
+    #[serde(default)]
+    pub result: Option<Value>,
     #[serde(default)]
     pub result_error: Option<String>,
     #[serde(default)]
@@ -171,6 +202,9 @@ pub struct AgentMessage {
     pub role: String,
     #[serde(default)]
     pub content: Vec<ContentBlock>,
+    /// When it was written or finished (epoch ms). A replay of the store keeps
+    /// it.
+    pub timestamp: i64,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -184,6 +218,8 @@ pub enum ContentBlock {
     },
     FunctionCall {
         function_id: String,
+        #[serde(default)]
+        arguments: Value,
     },
     #[serde(other)]
     Other,
@@ -211,6 +247,17 @@ pub struct PendingApprovalRecord {
     pub arguments_excerpt: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// Where a call that names no namespace runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub implicit_namespace: Option<String>,
+    /// Set when the call waits for access to a folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_request: Option<AccessRequest>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AccessRequest {
+    pub requested_root: String,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
