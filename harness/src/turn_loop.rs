@@ -776,6 +776,7 @@ async fn generate_step(
                 record.parent.as_ref(),
                 record.display_parent_session_id.as_deref(),
                 record.message_preview.as_deref(),
+                None,
                 record.depth,
                 record.account.as_ref(),
             )
@@ -980,6 +981,7 @@ async fn generate_step(
         &record.session_id,
         &entries,
         anchor.window_start,
+        &anchor.files,
         prev_watermark.as_deref(),
         Some(&ids::assistant_entry_id(&record.turn_id, payload.step)),
     );
@@ -2720,7 +2722,7 @@ async fn finish_step(
             } else if consult.is_some() {
                 true
             } else {
-                policy.allows_in(&namespace, &call.function_id)
+                policy.offers_in(&namespace, &call.function_id)
             };
             if !permitted {
                 let functions = deps.functions().await;
@@ -3115,7 +3117,7 @@ async fn finish_step(
                 crate::filesystem_scope::session_grants_in(&namespace, &implicit, &session_grants),
                 filesystem_boundary,
             );
-            let (eff_args, pre_ann) = match Box::pin(crate::side_chat::consult::judge::pre_call(
+            let (eff_args, pre_ann) = match Box::pin(crate::limits::pre_call(
                 deps,
                 &record,
                 payload.step,
@@ -4574,8 +4576,7 @@ async fn finalize_failed(
     public_message: &str,
     failure: FailureInfo<'_>,
 ) -> Result<TurnStepResult, HarnessError> {
-    crate::side_chat::consult::judge::withdraw_cards(deps, &record.session_id, &record.turn_id)
-        .await;
+    crate::limits::withdraw_cards(deps, record).await;
     let drained_message = drain_queued_best_effort(deps, session, record, Some(failure)).await;
     let cfg = deps.cfg().await;
     let presentation = failure_presentation(public_message, failure);
@@ -4763,7 +4764,7 @@ pub(crate) async fn append_resume_nudge(
             &nudge,
             Some(&ids::transient_resume_nudge_entry_id(turn_id, attempt)),
             None,
-            Some(&origin(turn_id)),
+            Some(&json!({ "turn_id": turn_id, "resume": true })),
         )
         .await?;
     Ok(())
@@ -5008,8 +5009,7 @@ pub(crate) async fn finalize_cancelled(
     record: &mut TurnRecord,
     reason: &str,
 ) -> Result<TurnStepResult, HarnessError> {
-    crate::side_chat::consult::judge::withdraw_cards(deps, &record.session_id, &record.turn_id)
-        .await;
+    crate::limits::withdraw_cards(deps, record).await;
     let cfg = deps.cfg().await;
     // Deliver any parked rows to the transcript but do NOT reseed for what
     // was there at the stop: the user stopped this turn, so it waits for the
@@ -5744,6 +5744,7 @@ async fn assemble_context(
         compaction_budget,
         compaction_instructions,
         provider_options,
+        notice_indices: crate::window::notice_indices(entries, candidate),
     };
 
     let mut out = match context.assemble(params).await {
@@ -5822,7 +5823,7 @@ async fn assemble_context(
             .tail_start_index
             .and_then(|i| usize::try_from(i).ok())
             .and_then(|i| candidate.get(i))
-            .map(|(id, _)| id.clone());
+            .map(|(id, _)| id.as_str());
         // `budget`: the autocompact budget fired it (below `usable`);
         // otherwise the model's own limit did, as before autocompact.
         let by_budget = out
@@ -5860,6 +5861,10 @@ async fn assemble_context(
         if let Some(rule) = &rule {
             data["rule"] = json!(rule);
         }
+        crate::compaction::record_files(
+            &mut data,
+            &crate::window::files_before(tail_entry, entries, candidate, &anchor.files),
+        );
         inline = Some(InlineCompaction {
             compaction_id,
             entry_id: ids::compaction_entry_id(&record.turn_id, step),
@@ -6007,6 +6012,9 @@ pub(crate) struct CompactionAnchor {
     /// Path index of the record whose summary is in the prompt (0 when none):
     /// the entries before it were logged under a prefix that is gone.
     pub(crate) record_index: usize,
+    /// The files named before the window. None in a record from before it
+    /// kept them, nor when the window is the whole path.
+    pub(crate) files: crate::types::attachment_names::FileNames,
 }
 
 /// Resolve the window from the latest compaction entry:
@@ -6032,38 +6040,41 @@ pub(crate) fn compaction_anchor(session_id: &str, entries: &[LoadedEntry]) -> Co
         .get("summary")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let window_start = match (&summary, data.get("tail_start_entry_id")) {
+    let tail_start = match (&summary, data.get("tail_start_entry_id")) {
         (None, _) => {
             tracing::warn!(
                 session_id,
                 "compaction record carries no summary; sending the whole path"
             );
-            0
+            None
         }
-        (Some(_), Some(Value::Null)) => index + 1,
+        (Some(_), Some(Value::Null)) => Some(index + 1),
         (Some(_), Some(Value::String(tail))) => entries
             .iter()
             .position(|entry| &entry.entry_id == tail)
-            .unwrap_or_else(|| {
+            .or_else(|| {
                 tracing::warn!(
                     session_id,
                     tail_start_entry_id = tail,
                     "compaction boundary is not on the active path; sending the whole path"
                 );
-                0
+                None
             }),
         (Some(_), _) => {
             tracing::warn!(
                 session_id,
                 "compaction record has no usable boundary; sending the whole path"
             );
-            0
+            None
         }
     };
     CompactionAnchor {
         record_index: if summary.is_some() { index } else { 0 },
         summary,
-        window_start,
+        window_start: tail_start.unwrap_or(0),
+        files: tail_start
+            .map(|_| crate::compaction::recorded_files(data))
+            .unwrap_or_default(),
         // The console's entry carries only `tokens_before` (the head size).
         summarized_head_tokens: data
             .get("summarized_head_tokens")
@@ -6330,11 +6341,16 @@ fn policy_list_preview(entries: &[impl AsRef<str>], budget: usize) -> (String, u
 /// there). A narrowed agent is never otherwise shown its allow-list, so it
 /// dutifully follows that doctrine into a denied `engine::functions::list` on
 /// its very first step; telling it the exact surface makes discovery moot.
+/// A turn whose policy asks the person is told what waits for them
+/// ([`asking_aid`]).
 fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
     let denied_all = "Function dispatch is entirely disabled this turn — do not call any function.";
     let Some(p) = policy else {
         return Some(denied_all.to_string());
     };
+    if p.asks() && !p.reach().is_empty() {
+        return Some(asking_aid(p));
+    }
     if p.allow.iter().any(|g| g == "*") {
         return None;
     }
@@ -6393,6 +6409,29 @@ fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
          above — is denied. Do not probe: if the task genuinely needs an unlisted function or an \
          unknown contract, report that blocker and finish.{observe}"
     ))
+}
+
+/// The dispatch-policy aid of a turn whose policy asks the person.
+fn asking_aid(p: &FunctionPolicy) -> String {
+    const EACH_LIST: usize = POLICY_LIST_BYTES / 4;
+    let list = |globs: &[String]| match policy_list_preview(globs, EACH_LIST) {
+        (_, 0) if globs.is_empty() => "none".to_string(),
+        (shown, 0) => shown,
+        (shown, omitted) => format!("{shown} ({omitted} more)"),
+    };
+    format!(
+        "In this conversation the person decides what you may call. These run by themselves: \
+         {}. These wait for the person's yes on a permission card, which appears by itself when \
+         you call them: {}. Among all of them, these ask at every call: {}. These are denied, \
+         whatever the other lists say: {}. A function no list names is denied too. Call what the \
+         task needs without asking for permission in words first: the card does that, and the \
+         call's result comes once it is answered. After a no or a denial, do not look for another \
+         way to the same thing: go on without it, or say what you would need.",
+        list(&p.allow),
+        list(p.asked()),
+        list(&p.ask_each),
+        list(&p.deny),
+    )
 }
 
 struct Assembled {
@@ -6798,7 +6837,7 @@ fn parallel_request_notice(
         .and_then(|m| m.get(PARALLEL_REQUEST_KEY))
         .and_then(Value::as_bool)
         == Some(true);
-    if step != 0 || !asked || record.depth + 1 > max_depth || !policy.allows("harness::spawn") {
+    if step != 0 || !asked || record.depth + 1 > max_depth || !policy.offers("harness::spawn") {
         return None;
     }
     let prefix = ids::notice_entry_prefix(&record.turn_id, 0);
@@ -6915,7 +6954,7 @@ pub(crate) fn unlisted_preloaded(
         .flatten()
         .filter(|(id, digest)| {
             digest.is_some()
-                && policy.allows(id)
+                && policy.offers(id)
                 && crate::agents::effective_contract(id, policy, snapshot).is_none()
         })
         .map(|(id, _)| id.clone())
@@ -6938,7 +6977,7 @@ pub(crate) fn preloaded_stale_notice(
     let (mut changed, mut removed, mut available, mut denied) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (id, digest) in frozen {
-        if !policy.allows(id) {
+        if !policy.offers(id) {
             if digest.is_some() {
                 denied.push(id.as_str());
             }
@@ -7021,7 +7060,7 @@ fn concrete_allowed_tools(
     let (own, mut other): (Vec<_>, Vec<_>) = descriptors
         .iter()
         .filter(|d| {
-            policy.allows_in(&d.namespace, &d.function_id) && !hidden.contains(&d.function_id)
+            policy.offers_in(&d.namespace, &d.function_id) && !hidden.contains(&d.function_id)
         })
         .partition(|d| {
             d.namespace == crate::clients::engine::resolve_namespace(&d.function_id, None)
@@ -7072,7 +7111,7 @@ fn description_tool(
     policy: &CompiledPolicy,
     agent_writes: bool,
 ) -> Option<crate::types::model::AgentFunction> {
-    (agent_writes && policy.allows(crate::description::SET_DESCRIPTION_ID))
+    (agent_writes && policy.offers(crate::description::SET_DESCRIPTION_ID))
         .then(crate::description::tool)
 }
 
@@ -7552,6 +7591,7 @@ mod tests {
                 window_start: 2,
                 summarized_head_tokens: Some(7),
                 record_index: 3,
+                files: Default::default(),
             }
         );
         // The summary is in the prompt even when the boundary is off the
@@ -7571,6 +7611,19 @@ mod tests {
             start(&[msg("u1"), compaction("c1", "s", json!("gone")), msg("u2")]),
             0
         );
+        // The files named before the window: none when it is the whole path,
+        // nor in a record that keeps no list or one that can't be read.
+        let names = json!([{ "attachment_id": "a_1", "name": "plan.md" }]);
+        let files = |tail: Value, names: &Value| {
+            let mut record = compaction("c1", "s", tail);
+            record.custom.as_mut().unwrap().data["file_names"] = names.clone();
+            json!(compaction_anchor("s", &[msg("u1"), record, msg("u2")]).files)
+        };
+        assert_eq!(files(Value::Null, &names), names);
+        assert_eq!(files(json!("u1"), &names), names);
+        assert_eq!(files(json!("gone"), &names), json!([]));
+        assert_eq!(files(Value::Null, &Value::Null), json!([]));
+        assert_eq!(files(Value::Null, &json!({ "a_1": "plan.md" })), json!([]));
         // Only an explicit null is the after-record boundary: a missing or
         // non-string field, or a record without a summary, is the whole path.
         let raw = |data: Value| -> LoadedEntry {
@@ -7642,7 +7695,8 @@ mod tests {
         };
         let wanted = |path: &[LoadedEntry]| {
             let anchor = compaction_anchor("s", path);
-            let window = crate::window::build("s", path, anchor.window_start, None, None);
+            let window =
+                crate::window::build("s", path, anchor.window_start, &anchor.files, None, None);
             todo_notice_wanted(&anchor, path, &window)
         };
 
@@ -7954,6 +8008,7 @@ mod tests {
                 allow: vec!["db::x".into(), "directory::skills::get".into()],
                 deny: vec![],
                 expose: Default::default(),
+                ..Default::default()
             }));
         let descriptors = vec![
             crate::clients::FunctionDescriptor {
@@ -8032,6 +8087,7 @@ mod tests {
                 allow: vec!["*".into()],
                 deny: vec!["sandbox::fs::rm".into()],
                 expose: crate::types::turn::ExposeMode::Native,
+                ..Default::default()
             }));
         let descriptors = ["sandbox-libkrun::fs::rm", "sandbox-libkrun::fs::ls"].map(|id| {
             crate::clients::FunctionDescriptor {
@@ -8057,6 +8113,7 @@ mod tests {
                 allow: vec!["*".into()],
                 deny: vec![],
                 expose: crate::types::turn::ExposeMode::Native,
+                ..Default::default()
             }));
         let descriptors = vec![
             crate::clients::FunctionDescriptor {
@@ -8093,6 +8150,7 @@ mod tests {
                 allow: vec!["*shell::exec".into()],
                 deny: vec![],
                 expose: ExposeMode::Native,
+                ..Default::default()
             }));
         let d = |ns: &str, id: &str| crate::clients::FunctionDescriptor {
             function_id: id.into(),
@@ -8158,6 +8216,7 @@ mod tests {
                 allow: vec!["*b::exec".into()],
                 deny: vec![],
                 expose: ExposeMode::Native,
+                ..Default::default()
             }));
         let d = |ns: &str, id: &str| crate::clients::FunctionDescriptor {
             function_id: id.into(),
@@ -8197,6 +8256,7 @@ mod tests {
                 allow: vec!["*b::exec".into(), reserved.clone()],
                 deny: vec![],
                 expose: ExposeMode::Native,
+                ..Default::default()
             }));
         let d = |ns: &str, id: &str| crate::clients::FunctionDescriptor {
             function_id: id.into(),
@@ -8234,6 +8294,7 @@ mod tests {
                 allow: vec!["*shell::exec".into(), "only::there".into()],
                 deny: vec![],
                 expose: ExposeMode::AgentCall,
+                ..Default::default()
             }));
         let d = |ns: &str, id: &str, description: &str| crate::clients::FunctionDescriptor {
             function_id: id.into(),
@@ -8729,6 +8790,7 @@ mod tests {
                 allow: vec!["harness::observe".into(), "harness::unobserve".into()],
                 deny: vec![],
                 expose: crate::types::turn::ExposeMode::Native,
+                ..Default::default()
             }));
         let public_catalog = crate::discovery::snapshot_of(vec![]);
         let (tools, _) =
@@ -9609,6 +9671,41 @@ mod tests {
             )
         );
         assert!(aid.len() < super::POLICY_LIST_BYTES + 1024);
+    }
+
+    #[test]
+    fn a_policy_that_asks_tells_the_agent_what_waits_for_the_person() {
+        use serde_json::json;
+        let policy: crate::types::turn::FunctionPolicy = serde_json::from_value(json!({
+            "allow": ["home::look"], "ask": ["*"], "ask_each": ["shell::exec"],
+            "deny": ["approval::*"] }))
+        .unwrap();
+        let aid = super::policy_aid(Some(&policy)).unwrap();
+        for said in [
+            "run by themselves: home::look.",
+            "when you call them: *.",
+            "ask at every call: shell::exec.",
+            "whatever the other lists say: approval::*.",
+        ] {
+            assert!(aid.contains(said), "{said}: {aid}");
+        }
+        assert!(!aid.contains("allows ONLY"), "{aid}");
+        let nothing: crate::types::turn::FunctionPolicy =
+            serde_json::from_value(json!({ "ask": [], "ask_each": ["*"] })).unwrap();
+        assert!(
+            super::policy_aid(Some(&nothing))
+                .unwrap()
+                .contains("entirely disabled")
+        );
+        let long: crate::types::turn::FunctionPolicy = serde_json::from_value(json!({
+            "ask": (0..2_000).map(|n| format!("worker::function-{n}")).collect::<Vec<_>>() }))
+        .unwrap();
+        let aid = super::policy_aid(Some(&long)).unwrap();
+        assert!(
+            aid.contains(" more)") && aid.len() < super::POLICY_LIST_BYTES,
+            "{}",
+            aid.len()
+        );
     }
 
     #[test]

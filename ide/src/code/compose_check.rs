@@ -24,13 +24,24 @@ use crate::fs::FsScope;
 
 const COMPOSE_FILE: &str = "worker-compose.yaml";
 
-/// The answer of `compose::validate` for YAML that does not parse and for a
-/// key or a value the format does not have. No other answer is passed on:
-/// some of them reach a correct file too (an `engine:` section the daemon
-/// does not own, no such function, a call the engine's access rules refuse).
+/// The answers of `compose::validate` about the text of the file: YAML that
+/// does not parse, a key or a value the format does not have, a `worker:`
+/// that is neither `path://<dir>` nor `package://<name>`, and an `environment`
+/// name the daemon reserves. An agent writes `worker: ./workers/x` there, the
+/// form `compose::add` takes, or sets `III_NAMESPACE` by hand, and the file
+/// then starts nothing. The last two name the container and, for a reserved
+/// name, that name: one of the daemon's own constants. A reserved name is
+/// passed on only for a text that names no `env_file`. No other answer is
+/// passed on: some of them reach a correct file too (an `engine:` section the
+/// daemon does not own, no such function, a call the engine's access rules
+/// refuse).
 // shortcut: the validator's other content errors (no containers, an unknown
 // dependency) are not reported; add a code when a hand-written file fails on it.
-const REFUSED_FORMAT: &str = "INVALID_COMPOSE_FILE";
+const REFUSED_FORMAT: [&str; 3] = [
+    "INVALID_COMPOSE_FILE",
+    "UNSUPPORTED_WORKER_SOURCE",
+    "RESERVED_ENV_OVERRIDE",
+];
 
 /// The validator answers in well under a second. The compose files of a
 /// write call share this deadline: it ends the check's wait for the validator
@@ -161,8 +172,14 @@ impl<'a> Check<'a> {
         if !copy.unchanged(&made, &text, self.limit).await {
             return None;
         }
+        // An `env_file` is read on the daemon's disk, and a reserved name in it
+        // gets the words a reserved `environment` name gets: with one named,
+        // that answer is no longer about this text alone.
+        let about_text = |code: &str| code != "RESERVED_ENV_OVERRIDE" || !text.contains("env_file");
         match answer {
-            Err(Error::Remote { code, message, .. }) if code == REFUSED_FORMAT => {
+            Err(Error::Remote { code, message, .. })
+                if REFUSED_FORMAT.contains(&code.as_str()) && about_text(&code) =>
+            {
                 // The validator names the copy it read; the writer is told about its own file.
                 let read = format!("{}{MAIN_SEPARATOR}{COMPOSE_FILE}", copy.name);
                 let words = match message.split_once(&read) {
@@ -485,6 +502,85 @@ mod tests {
                  unknown field `workers`, expected one of `namespace`, `containers`"
             ))
         );
+    }
+
+    #[tokio::test]
+    async fn a_worker_written_as_a_bare_path_carries_the_validators_words() {
+        // What `compose::add` takes as an argument the file does not: Compose
+        // refuses it when it reads the file, which is when the project starts.
+        let project = Project::new();
+        let path = project.file(
+            COMPOSE_FILE,
+            "containers:\n  orders:\n    worker: ./workers/orders\n",
+        );
+        let validator = Validator::answering(|_| {
+            Err(remote(
+                "UNSUPPORTED_WORKER_SOURCE",
+                "container 'orders': unsupported worker source. 'worker' must be \
+                 path://<dir> or package://<name>",
+            ))
+        });
+
+        let notice = project.notice(&validator, &path).await;
+
+        assert_eq!(
+            notice.as_deref(),
+            Some(
+                "compose::validate refuses this file: container 'orders': unsupported worker \
+                 source. 'worker' must be path://<dir> or package://<name>"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_name_the_daemon_reserves_carries_the_validators_words() {
+        // An agent hands its worker the project's namespace by hand, and Compose
+        // refuses the whole file for it.
+        let project = Project::new();
+        let path = project.file(
+            COMPOSE_FILE,
+            "containers:\n  orders:\n    worker: path://./workers/orders\n    \
+             environment:\n      III_NAMESPACE: shop\n",
+        );
+        let validator = Validator::answering(|_| {
+            Err(remote(
+                "RESERVED_ENV_OVERRIDE",
+                "container 'orders': 'III_NAMESPACE' is reserved for the daemon and cannot \
+                 be set by environment or env_file",
+            ))
+        });
+
+        let notice = project.notice(&validator, &path).await;
+
+        assert_eq!(
+            notice.as_deref(),
+            Some(
+                "compose::validate refuses this file: container 'orders': 'III_NAMESPACE' is \
+                 reserved for the daemon and cannot be set by environment or env_file"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reserved_name_is_not_told_of_a_file_that_names_an_env_file() {
+        // The validator reads an `env_file` on the daemon's disk, wherever it is, and
+        // refuses a reserved name in it with these same words: the answer would say
+        // what a file the agent did not write holds.
+        let project = Project::new();
+        let path = project.file(
+            COMPOSE_FILE,
+            "containers:\n  orders:\n    worker: path://./workers/orders\n    \
+             env_file:\n      - /srv/other/.env\n",
+        );
+        let validator = Validator::answering(|_| {
+            Err(remote(
+                "RESERVED_ENV_OVERRIDE",
+                "container 'orders': 'III_URL' is reserved for the daemon and cannot be set \
+                 by environment or env_file",
+            ))
+        });
+
+        assert_eq!(project.notice(&validator, &path).await, None);
     }
 
     #[tokio::test]
