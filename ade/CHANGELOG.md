@@ -4,14 +4,8 @@
 
 ### Changed
 
-- **Folder and branch leave the composer once a chat has started.** The row above the message box is
-  there while you choose them, and goes with your first message. It comes back when that message
-  was refused, and when the folder can't be reached. A chat keeps the folder it was
-  started in; one that was started without gets a folder once, in the Context pane. The pane says
-  which it is, under Project, and has the branch; "Change branch" in the palette leads there.
-- **The model's name stays readable in a narrow composer.** In the message box itself the harness
-  is only its logo (its name is in the tooltip), and the decision model and memory are icons. The
-  permissions, the agent and the effort fold earlier than before, one after the other.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -19,16 +13,24 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
-- **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
-  worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
-  `secrets` worker from before the token gets the calls unchanged. Update the ADE before
-  `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **Folder and branch leave the composer once a chat has started.** The row above the message box is
+  there while you choose them, and goes with your first message. It comes back when that message
+  was refused, and when the folder can't be reached. A chat keeps the folder it was
+  started in; one that was started without gets a folder once, in the Context pane. The pane says
+  which it is, under Project, and has the branch; "Change branch" in the palette leads there.
 - **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
   the default folder, and the next message then worked there. Now nothing is sent, the text stays in
   the composer, and a notice above it offers "Check again", "Choose folder" and "Go on without a
   project". A folder that is back is noticed at the next message. A new chat still starts in the
   default folder when the one it was given is gone, and now says so. Messages that were already
   queued are the harness's and still run.
+- **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
+  worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
+  `secrets` worker from before the token gets the calls unchanged. Update the ADE before
+  `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **The model's name stays readable in a narrow composer.** In the message box itself the harness
+  is only its logo (its name is in the tooltip), and the decision model and memory are icons. The
+  permissions, the agent and the effort fold earlier than before, one after the other.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
