@@ -233,6 +233,7 @@ rules:
   # is what a `file` block resolves to). get-/list-attachments are reads and
   # stay at the needs_approval default.
   - '!session::put-attachment'
+  - '!session::upload-*'
   - '!session::delete-attachment'
   # The @attachment chat mention provider is console/app plumbing (like
   # database's below); agents read a mentioned or attached file through
@@ -466,6 +467,10 @@ rules:
   - '!kanban::mention::milestone::get'
   - '!kanban::working::on-status-changed'
   - '!kanban::working::on-turn-completed'
+  # What the form of a widget offers, for the iii app: an agent reads the same
+  # with kanban::project::list and kanban::milestone::list.
+  - '!kanban::project::options'
+  - '!kanban::milestone::options'
   # stories: console asset delivery, the /ui-files content function and the
   # configuration reload sink are engine plumbing. Reads, comparisons,
   # renders and line builds are allowlisted below.
