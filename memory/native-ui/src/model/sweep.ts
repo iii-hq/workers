@@ -117,12 +117,14 @@ export interface SweepRow {
   told: string
   /** It is told until a day, and that is still to come. */
   ends: boolean
+  /** The person began other words for it, and they are not saved. */
+  unsaved: boolean
 }
 
 /** Letters of a cell: the pane beside the table has all of them. */
 const CELL = 240
 
-export function rowOf(m: Memory, at: Moment, time: (at: number) => string): SweepRow {
+export function rowOf(m: Memory, at: Moment, time: (at: number) => string, unsaved: boolean): SweepRow {
   const text = m.text.length > CELL ? `${m.text.slice(0, CELL - 1)}…` : m.text
   if (m.gone !== null) {
     return {
@@ -133,6 +135,7 @@ export function rowOf(m: Memory, at: Moment, time: (at: number) => string): Swee
       last: day(at, m.gone),
       told: m.into ? 'replaced' : 'forgotten',
       ends: false,
+      unsaved,
     }
   }
   const last = day(at, m.last)
@@ -145,5 +148,6 @@ export function rowOf(m: Memory, at: Moment, time: (at: number) => string): Swee
     last: last === 'today' ? time(m.last) : last,
     told: m.pinned ? 'every chat' : (until ?? 'if it comes up'),
     ends: until !== null && m.until !== null && m.until > at.now,
+    unsaved,
   }
 }
