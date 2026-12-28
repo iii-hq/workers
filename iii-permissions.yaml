@@ -165,6 +165,9 @@ rules:
   - '!ade::conversations::*'
   # The views a person saved on the pull requests and issues pages.
   - '!ade::saved-views::*'
+  # What a person has written for a box on these pages spends a model call
+  # outside the harness loop's accounting, like `shell::scm::*` above.
+  - '!ade::texts::*'
   # session-manager: deny-by-default for in-run agents (integration.md §2).
   # An agent that can write here can rewrite its own transcript; the raw
   # store protocol (session::store::*) bypasses every invariant. Reads stay

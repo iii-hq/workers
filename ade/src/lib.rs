@@ -18,6 +18,7 @@ pub mod proxy;
 pub mod saved_views;
 pub mod server;
 pub mod telemetry;
+pub mod texts;
 pub mod ui;
 pub mod ui_assets;
 pub mod ui_files;
