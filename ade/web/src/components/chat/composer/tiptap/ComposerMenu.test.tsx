@@ -197,17 +197,17 @@ it('leaves out what is off, and offers it once it is named in full', async () =>
   await type('revie')
   expect(rows()).toEqual(['code-review'])
   await type('w')
-  expect(rows()).toEqual(['code-review', 'review', 'review'])
+  expect(rows()).toEqual(['review', 'review', 'code-review'])
   expect(
     options()
       .map((row) => row.textContent)
-      .slice(1),
+      .slice(0, 2),
   ).toEqual([
     '/reviewIt is off in this project. Use it for this message',
     '/reviewSwitch it on in this project',
   ])
   expect(chatSkills.picked('review')).toBe(false)
-  await press('ArrowDown')
+  // Enter takes the one that was named, not the one with a longer name.
   await press('Enter')
   expect(chatSkills.picked('review')).toBe(true)
   expect(write).not.toHaveBeenCalled()
@@ -215,7 +215,7 @@ it('leaves out what is off, and offers it once it is named in full', async () =>
   expect(onSubmit.mock.lastCall?.[0].text).toBe('/skill:review')
 
   await type('/review')
-  await press('ArrowUp')
+  await press('ArrowDown')
   await press('Enter')
   expect(write.mock.calls).toEqual([[{ skills: { review: null } }, 'review']])
   await press('Enter')
@@ -227,7 +227,7 @@ it('leaves out what is off, and offers it once it is named in full', async () =>
 it("leaves an agent's own skill out where the agent does", async () => {
   answers = {
     [SKILLS]: () => skills(),
-    [COMMANDS]: () => commands('init', '$review'),
+    [COMMANDS]: () => commands('init', '$review', 'review'),
   }
   const inChat = (agentObeys: boolean) =>
     chatSkillsOf({
@@ -239,9 +239,9 @@ it("leaves an agent's own skill out where the agent does", async () => {
     })
   await render('acp-rich-off', undefined, { chatSkills: inChat(true) })
   await type('/')
-  expect(rows()).toEqual(['init'])
+  expect(rows()).toEqual(['init', 'review'])
   await render('acp-rich-off', undefined, { chatSkills: inChat(false) })
-  expect(rows()).toEqual(['init', '$review'])
+  expect(rows()).toEqual(['init', '$review', 'review'])
 })
 
 // Prevents: `/compact` picked where it is only a word.

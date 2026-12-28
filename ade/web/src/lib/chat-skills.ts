@@ -18,7 +18,8 @@ export interface ChatSkills {
   inProject: boolean
   /** The chat's agent goes by the switches, so its own menu lacks them too. */
   agentObeys: boolean
-  /** The person picked it although it is off. */
+  /** The person picked it although it is off. The switch stays, and the agent is
+   *  told after each message that it is off again. */
   useOnce: (id: string) => void
   /** Whether they did, in this chat. */
   picked: (id: string) => boolean
@@ -27,7 +28,8 @@ export interface ChatSkills {
 }
 
 /** By chat, for as long as the page lives: a message that comes back into the
- *  composer still has what was picked for it. */
+ *  composer still has what was picked for it. So `/skill:` typed out again in
+ *  that chat counts as picked too. */
 const pickedIn = new Map<string, Set<string>>()
 
 export function chatSkills({

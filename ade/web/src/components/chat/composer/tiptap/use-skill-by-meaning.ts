@@ -11,10 +11,9 @@ import {
 import {
   loadSkillPhrasesOn,
   onSkillPhrases,
-  skillPhrases,
   useSkillPhrasesOn,
 } from '@/lib/skill-phrase-source'
-import { offerSkill, unlitSentences } from './skill-phrases'
+import { offerSkill, skillsHere, unlitSentences } from './skill-phrases'
 
 const REST_MS = 1_000
 
@@ -42,17 +41,21 @@ export function useSkillByMeaning(
     /** What is known by now, and the next sentence to ask about. */
     const offer = (): string | undefined => {
       const sentences = unlitSentences(editor.state)
+      const skills = skillsHere(editor.state)
       for (const sentence of sentences) {
-        const skill = knownMeaning(sentence, judge)
+        const skill = knownMeaning(sentence, skills, judge)
         if (skill) offerSkill(editor.view, sentence, skill)
       }
-      return sentences.find((one) => knownMeaning(one, judge) === undefined)
+      return sentences.find(
+        (one) => knownMeaning(one, skills, judge) === undefined,
+      )
     }
     const look = () => {
       if (editor.isDestroyed) return
       // A change on the page would end what an input method is writing.
       if (editor.view.composing) return rest()
-      if (skillPhrases().skills.size === 0) return
+      const skills = skillsHere(editor.state)
+      if (skills.size === 0) return
       const next = offer()
       if (next === undefined) return
       const isWanted = () =>
@@ -61,7 +64,7 @@ export function useSkillByMeaning(
         loadSkillMeaningOn() &&
         loadSkillPhrasesOn() &&
         unlitSentences(editor.state).includes(next)
-      const asked = askMeaning(next, judge, isWanted)
+      const asked = askMeaning(next, skills, judge, isWanted)
       if (!asked) return rest()
       void asked.then(() => {
         if (closed || editor.isDestroyed) return

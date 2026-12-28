@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SkillEntry } from '@/lib/backend/directory-prompts'
+import { chatSkills } from '@/lib/chat-skills'
 import { insertIntoComposer } from '@/lib/composer-insert'
 import { holdComposerPlace, type PlacedWords } from '@/lib/composer-place'
 import {
@@ -240,6 +241,30 @@ it('asks nothing while it is off, by itself or with the phrases', async () => {
 })
 
 // Prevents: what was written for a command leaves the page.
+// Prevents: a skill that is off takes the place of one that would fit, and the
+// judge reads what it is for.
+it('leaves out the skills that are off in the chat', async () => {
+  const chat = chatSkills({
+    chatId: 'meaning',
+    project: { skills: { notes: false }, servers: {} },
+    general: { skills: {}, servers: {} },
+    write: () => {},
+  })
+  const root = await open({ chatSkills: chat })
+  await type(CI)
+  await rest()
+  expect(sent()).toEqual([CI])
+  const question = JSON.stringify(questions()[0])
+  expect(question).toContain('What polish does')
+  expect(question).not.toContain('What notes does')
+  // Told the same again, with the same list: nothing is asked twice.
+  await show(root, { chatSkills: { ...chat } })
+  await caretTo(1)
+  await type(' ')
+  await rest()
+  expect(sent()).toEqual([CI])
+})
+
 it('asks nothing about a command, whoever gets its words', async () => {
   await open()
   for (const command of ['/goal', '/side', '/kanban:standup']) {

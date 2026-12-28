@@ -139,11 +139,17 @@ interface PhraseChat {
  *  the plugin anew, and knows nothing else then. */
 const chats = new WeakMap<
   Schema,
-  PhraseChat & { all?: SkillPhrases; here?: SkillPhrases }
+  PhraseChat & {
+    all?: SkillPhrases
+    here?: SkillPhrases
+    /** `isOff` can say something else by now. */
+    isTold: boolean
+  }
 >()
 
 export function tellAboutChat(view: EditorView, chat: PhraseChat): void {
-  chats.set(view.state.schema, { ...chat })
+  const { schema } = view.state
+  chats.set(schema, { ...chats.get(schema), ...chat, isTold: true })
   tell(view, null)
 }
 
@@ -152,11 +158,21 @@ function phrasesHere({ type }: ProseMirrorNode): SkillPhrases {
   const all = skillPhrases()
   const chat = chats.get(type.schema)
   if (!chat) return all
-  if (chat.all !== all || !chat.here) {
-    chat.all = all
-    chat.here = withoutSkills(all, chat.isOff)
-  }
-  return chat.here
+  if (chat.all === all && chat.here && !chat.isTold) return chat.here
+  const next = withoutSkills(all, chat.isOff)
+  const had = chat.all === all ? chat.here : undefined
+  // The same list stays the same object: the judge's answers are kept by it.
+  const isSame =
+    had?.skills.size === next.skills.size &&
+    [...next.skills.keys()].every((id) => had.skills.has(id))
+  const here = isSame ? had : next
+  Object.assign(chat, { all, here, isTold: false })
+  return here
+}
+
+/** The skills a chat can use, by id. */
+export function skillsHere({ doc }: EditorState): SkillPhrases['skills'] {
+  return phrasesHere(doc).skills
 }
 
 function goesToAgent(doc: ProseMirrorNode, text: string): boolean {

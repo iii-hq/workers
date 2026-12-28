@@ -77,6 +77,7 @@ import {
   chipText as autocompactChipText,
   conversationAutocompact,
   effectiveTokens,
+  sideChatParentId,
 } from '@/lib/autocompact'
 import type { ChatBackend } from '@/lib/backend'
 import { approvalBelongsToConversationTree } from '@/lib/backend/approval-events-live'
@@ -833,17 +834,6 @@ export function ChatView({
   // The folder chip's colour: the chat's project, else (a chat with none
   // yet) the project the chosen folder belongs to.
   const composerProjectColor = (chatProject ?? folderProject)?.color
-  const chatSkills = useChatSkills({
-    chatId: conversation.id,
-    // As the harness tells it: a folder decides only for a chat without a choice.
-    project: conversation.projectId ? chatProject : folderProject,
-    agentObeys: harnessControls.tools_off === true,
-    enabled: realBackend,
-    warn: (text) =>
-      onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
-  })
-  const chatSkillsRef = useRef(chatSkills)
-  chatSkillsRef.current = chatSkills
   // Claude Code accounts (chat-projects §4.3): the chip and the limit card,
   // for claude-code conversations on an engine with the whole feature.
   const claudeAccounts = useClaudeAccounts(realBackend)
@@ -2146,8 +2136,27 @@ export function ChatView({
   const sideChatParent = useSideChatParent({
     conversation,
     conversations: listedConversations,
-    enabled: chatCaps.autocompact,
+    enabled: chatCaps.autocompact || chatCaps.projects,
   })
+  // As the harness tells the project: a side chat goes by its conversation's,
+  // and a folder decides only for a chat without a choice.
+  const homeProjectId = (
+    listedConversations?.find((c) => c.id === sideChatParentId(conversation)) ??
+    sideChatParent ??
+    conversation
+  ).projectId
+  const chatSkills = useChatSkills({
+    chatId: conversation.id,
+    project: homeProjectId
+      ? (chatProjects.projects.find((p) => p.id === homeProjectId) ?? null)
+      : folderProject,
+    agentObeys: harnessControls.tools_off === true,
+    enabled: realBackend,
+    warn: (text) =>
+      onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
+  })
+  const chatSkillsRef = useRef(chatSkills)
+  chatSkillsRef.current = chatSkills
   const resolvedAutocompact = chatCaps.autocompact
     ? conversationAutocompact({
         conversation,

@@ -187,7 +187,6 @@ it('reads the lists again only once they are old', async () => {
   expect(rows()).toEqual(['compact', 'review'])
 })
 
-// Prevents: `/compact` picked where it is only a word.
 it('offers a skill that is off by its full name, for this message', async () => {
   answers = { [SKILLS]: () => skills('review', 'release') }
   const off = chatSkills({
@@ -208,6 +207,7 @@ it('offers a skill that is off by its full name, for this message', async () => 
   expect(off.picked('review')).toBe(true)
 })
 
+// Prevents: `/compact` picked where it is only a word.
 it('offers only skills behind other words', async () => {
   answers = { [SKILLS]: () => skills('review') }
   await open('please /')

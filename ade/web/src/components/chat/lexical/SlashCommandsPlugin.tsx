@@ -26,11 +26,7 @@ import {
 import { createPortal } from 'react-dom'
 import type { ChatSkills } from '@/lib/chat-skills'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
-import {
-  fuzzyFilterSlash,
-  type SlashCommand,
-  slashCommandLabel,
-} from '@/lib/slash-commands'
+import { type SlashCommand, slashCommandLabel } from '@/lib/slash-commands'
 import { useSlashEntries } from '@/lib/slash-lists'
 import { namesIt } from '@/lib/slash-search'
 import { FlipMenu } from './FlipMenu'
@@ -181,7 +177,7 @@ export function SlashCommandsPlugin({
   // Whether the `/` starts the message; behind other words only skills count.
   const [leads, setLeads] = useState(true)
   const other = Boolean(harness && harness !== DEFAULT_HARNESS_ID)
-  const { entries, offRows, note, refresh } = useSlashEntries({
+  const { find, note, refresh } = useSlashEntries({
     harness,
     compact,
     page,
@@ -189,11 +185,8 @@ export function SlashCommandsPlugin({
     chatSkills,
   })
   const options = useMemo(
-    () =>
-      [...fuzzyFilterSlash(query ?? '', entries), ...offRows(query ?? '')].map(
-        (entry) => new SlashCommandOption(entry),
-      ),
-    [query, entries, offRows],
+    () => find(query ?? '').map((entry) => new SlashCommandOption(entry)),
+    [query, find],
   )
   const sure = options.length > 0 && namesIt(query ?? '', options[0].entry)
 

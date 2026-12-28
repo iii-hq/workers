@@ -7,6 +7,7 @@ import {
   COMPACT_COMMAND,
   fetchHarnessCommands,
   fetchSkillEntries,
+  fuzzyFilterSlash,
   mergeSlashEntries,
   offSkillRows,
   parseOwnCommand,
@@ -343,8 +344,8 @@ export function useGoesToAgent({
 
 export interface SlashEntries {
   entries: SlashCommand[]
-  /** The rows behind them for a skill that is off and that is named in full. */
-  offRows: (query: string) => SlashCommand[]
+  /** The rows for what was typed behind the `/`, the best first. */
+  find: (query: string) => SlashCommand[]
   /** What the menu still has to say about its lists. */
   note: string | null
   /** A menu opened: reads what is missing or old. */
@@ -379,11 +380,6 @@ export function useSlashEntries({
       ),
     [skills.entries, chatSkills],
   )
-  const offRows = useCallback(
-    (query: string) =>
-      chatSkills ? offSkillRows(query, skills.entries ?? [], chatSkills) : [],
-    [skills.entries, chatSkills],
-  )
   const own = useList(`harness:${other ?? ''}`)
   const workers = useList<WorkerCommand>(WORKERS)
   const entries = useMemo(() => {
@@ -391,10 +387,12 @@ export function useSlashEntries({
       return [...page.filter((entry) => entry.anywhere), ...usable]
     }
     const commands = (other ? (own.entries ?? []) : []).filter(
-      // Codex writes its skills with a `$`.
+      // Codex writes its skills with a `$`; without one it can be a command of
+      // its own that only has the skill's name.
       ({ command }) =>
         !chatSkills?.agentObeys ||
-        !chatSkills.off(command.replace(/^\/\$?/, '')),
+        !command.startsWith('/$') ||
+        !chatSkills.off(command.slice(2)),
     )
     const taken = takenNames(page, other ? own.entries : [])
     const all = workers.entries ?? []
@@ -432,6 +430,18 @@ export function useSlashEntries({
     page,
     leads,
   ])
+  const find = useCallback(
+    (query: string) => {
+      const found = fuzzyFilterSlash(query, entries)
+      const off = chatSkills
+        ? offSkillRows(query, skills.entries ?? [], chatSkills)
+        : []
+      // Named in full, it is what was meant, unless a command has that name.
+      const name = `/${query.trim().toLowerCase()}`
+      return has(found, name) ? [...found, ...off] : [...off, ...found]
+    },
+    [entries, skills.entries, chatSkills],
+  )
   const refreshAll = useCallback(() => {
     void refresh(SKILLS, fetchSkillEntries)
     void readCommands(other)
@@ -451,5 +461,5 @@ export function useSlashEntries({
       : loading
         ? 'Loading more…'
         : null
-  return { entries, offRows, note, refresh: refreshAll }
+  return { entries, find, note, refresh: refreshAll }
 }

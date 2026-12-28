@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from 'react'
-import { fuzzyFilterSlash, slashCommandLabel } from '@/lib/slash-commands'
+import { slashCommandLabel } from '@/lib/slash-commands'
 import { useSlashEntries } from '@/lib/slash-lists'
 import { namesIt } from '@/lib/slash-search'
 import { SlashRow } from '../../lexical/MentionRow'
@@ -28,7 +28,7 @@ export function useSlashItems({
   run: (act: () => void) => void
 }): MenuContent {
   const query = trigger?.kind === 'slash' ? trigger.query : null
-  const { entries, offRows, note, refresh } = useSlashEntries({
+  const { find, note, refresh } = useSlashEntries({
     harness,
     compact,
     page,
@@ -41,11 +41,8 @@ export function useSlashItems({
     if (open) refresh()
   }, [open, refresh])
   const found = useMemo(
-    () =>
-      query === null
-        ? []
-        : [...fuzzyFilterSlash(query, entries), ...offRows(query)],
-    [query, entries, offRows],
+    () => (query === null ? [] : find(query)),
+    [query, find],
   )
   if (query === null) return { items: [] }
 

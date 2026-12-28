@@ -4,7 +4,6 @@ import type { SkillEntry } from '@/lib/backend/directory-prompts'
 import { functionRegistered } from '@/lib/function-presence'
 import { getIiiClient } from '@/lib/iii-client'
 import { MOST_OPTIONS, meaningQuestion, skillMeant } from '@/lib/skill-meaning'
-import { skillPhrases } from '@/lib/skill-phrase-source'
 
 /**
  * Asks the judge which skill a sentence means, for every composer of the page,
@@ -21,28 +20,24 @@ const EVALUATE = 'judge::evaluate'
 /** A chat's choice of no judge at all (`judge_provider`). */
 export const JUDGE_OFF = 'off'
 
-/** By judge and sentence. Null: no skill, or no answer, which isn't asked for
- *  again. */
-const answers = new Map<string, string | null>()
-/** The skills they were chosen from. */
-let chosenFrom: ReadonlyMap<string, SkillEntry> | null = null
+type Skills = ReadonlyMap<string, SkillEntry>
+/** For each list of skills, by judge and sentence. Null: no skill, or no
+ *  answer, which isn't asked for again. */
+let answers = new WeakMap<Skills, Map<string, string | null>>()
 /** By judge: the most options it takes in one question. */
 const limits = new Map<string, number>()
 let asking = false
 
 const keyOf = (sentence: string, judge = '') => `${judge}\n${sentence}`
 
-/** The skill `sentence` means, null for none, undefined when nobody asked. */
+/** Which of `skills` a sentence means, null for none, undefined when nobody
+ *  asked. */
 export function knownMeaning(
   sentence: string,
+  skills: Skills,
   judge?: string,
 ): string | null | undefined {
-  const { skills } = skillPhrases()
-  if (skills !== chosenFrom) {
-    answers.clear()
-    chosenFrom = skills
-  }
-  return answers.get(keyOf(sentence, judge))
+  return answers.get(skills)?.get(keyOf(sentence, judge))
 }
 
 const UNWANTED = Symbol('unwanted')
@@ -53,13 +48,13 @@ const UNWANTED = Symbol('unwanted')
  *  before the sentence would leave the page. */
 export function askMeaning(
   sentence: string,
+  skills: Skills,
   judge: string | undefined,
   isWanted: () => boolean,
 ): Promise<void> | undefined {
   if (asking) return undefined
   asking = true
   return (async () => {
-    const { skills } = skillPhrases()
     let meant: string | null = null
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
@@ -76,20 +71,18 @@ export function askMeaning(
       clearTimeout(timer)
       asking = false
     }
-    // An answer about another list of skills is none.
-    knownMeaning(sentence, judge)
-    if (skills !== chosenFrom) return
-    answers.set(keyOf(sentence, judge), meant)
-    for (const oldest of answers.keys()) {
-      if (answers.size <= KEPT) break
-      answers.delete(oldest)
+    const kept = answers.get(skills) ?? new Map<string, string | null>()
+    answers.set(skills, kept.set(keyOf(sentence, judge), meant))
+    for (const oldest of kept.keys()) {
+      if (kept.size <= KEPT) break
+      kept.delete(oldest)
     }
   })()
 }
 
 async function ask(
   sentence: string,
-  skills: ReadonlyMap<string, SkillEntry>,
+  skills: Skills,
   judge: string | undefined,
   isWanted: () => boolean,
 ): Promise<string | null> {
@@ -170,8 +163,7 @@ export function useSkillMeaningOn(): boolean {
 }
 
 export function resetSkillMeaningForTests(): void {
-  answers.clear()
+  answers = new WeakMap()
   limits.clear()
-  chosenFrom = null
   asking = false
 }
