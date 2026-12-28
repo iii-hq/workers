@@ -1444,6 +1444,9 @@ gate asks `harness::hook::report`, and the harness asks the observers of
   file that cannot be read, refuses.
 - A harness older than `harness::hook::report` lets calls go on while the engine
   shows that it runs in the worker's namespace. It is asked anew with every call.
+  Such a harness has never said that no hook has to agree, so while it, this
+  worker or the engine is away, calls are refused. Update the harness first, or
+  together with this worker.
   A Claude Code you start yourself has no gate, also in a conversation's shell.
 - Not covered: what Claude Code never gives to PreToolUse and `AskUserQuestion`,
   the question to the person. A session that was already running when the worker
