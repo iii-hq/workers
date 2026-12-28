@@ -10,6 +10,8 @@
   reads it until `harness::resume_queued { session_id }`, new and internal, or
   the person's next message (one that only answers an open card does not).
   Without the option nothing changes.
+- **Taking a message out of the queue rings `harness::on-message-queued`**, as editing
+  or moving one does, so that every view of a chat stops showing it.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

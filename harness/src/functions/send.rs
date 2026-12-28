@@ -1661,6 +1661,10 @@ pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse
         return Ok(UnqueueResponse { removed: false });
     };
     crate::state::delete_queued(&deps.iii, &req.session_id, &row.id, timeout).await?;
+    // An idle chat's other views have nothing else to hear it by.
+    deps.events
+        .emit_queued(&req.session_id, &row.entry_id, row.queued_at)
+        .await;
     Ok(UnqueueResponse { removed: true })
 }
 

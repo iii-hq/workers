@@ -74,8 +74,8 @@ export function useHeldQueue({
     [],
   )
 
-  /** `removeQueued`, and out of `rows` too: taking a message out rings
-   *  nobody, and an idle chat would show it until the next turn. */
+  /** `removeQueued`, and out of `rows` too: with an older harness, taking a message
+   *  out rings nobody, and an idle chat would show it until the next turn. */
   const takeOut = useMemo(
     () =>
       removeQueued &&
