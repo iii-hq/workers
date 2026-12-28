@@ -32,14 +32,14 @@ struct Row {
 }
 
 /// A message sent into a running turn, as `harness::status` tells it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SteeredMessage {
     /// Its transcript entry.
     pub entry_id: String,
     pub state: SteeredState,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SteeredState {
     /// The turn's worker has it, and does not tell when the agent reads it.

@@ -1,4 +1,4 @@
-import { CornerDownRight } from 'lucide-react'
+import { CornerDownRight } from '@iii-workers/icons'
 import { createContext, useContext, useEffect, useState } from 'react'
 import {
   Tooltip,
@@ -100,7 +100,7 @@ export function SteerMark({ messageId }: { messageId: string }) {
             data-steer-mark={state}
             className="inline-flex items-center gap-1 pe-1 font-sans text-xs text-ink-faint"
           >
-            <CornerDownRight aria-hidden className="size-3 shrink-0" />
+            <CornerDownRight aria-hidden className="size-4 shrink-0" />
             {label}
           </span>
         }

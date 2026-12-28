@@ -329,7 +329,7 @@ async fn reports(stack: &Stack, turn: &str, more: Value) -> TurnReportResponse {
     let mut report = json!({ "session_id": "s1", "turn_id": turn, "kind": "progress" });
     let fields = more.as_object().unwrap().clone();
     report.as_object_mut().unwrap().extend(fields);
-    ext_turn::report(&stack.deps, report_req(report))
+    crate::functions::ext_turn::report(&stack.deps, report_req(report))
         .await
         .unwrap()
 }
