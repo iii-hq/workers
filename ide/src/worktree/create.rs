@@ -11,7 +11,7 @@ use super::base::{self, Start};
 use super::git::{At, QUICK, git, hold, hooks_of};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
-use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
+use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate, is_denylisted};
 
 pub const CREATE_FN_ID: &str = "shell::worktree::create";
 
@@ -154,18 +154,26 @@ async fn plain_name(repo: At<'_>, name: &str) -> Result<String, FsError> {
 fn allowed(folder: &Path, cfg: &ShellConfig) -> Result<(), FsError> {
     let (roots, denied) =
         crate::exec::policy::jail_inputs(cfg).map_err(|e| FsError::new("S216", e.message))?;
-    crate::fs::host::confine_path(&folder.to_string_lossy(), &roots, &denied).map(|_| ())
+    let real = crate::fs::host::confine_path(&folder.to_string_lossy(), &roots, &denied)?;
+    // A denied folder counts however it is named.
+    if is_denylisted(&real, cfg) {
+        return Err(FsError::not_found_or_denied(&folder.to_string_lossy()));
+    }
+    Ok(())
 }
 
 pub async fn create(req: CreateRequest, cfg: Arc<ShellConfig>) -> Result<CreateResponse, FsError> {
     let path = req.path.clone();
     let cwd = handle_validate(WorkspaceValidateRequest { path }, cfg.clone()).await?;
     let cwd = PathBuf::from(cwd.path);
+    // Git works in these two, so they have to be allowed like the new folder.
+    allowed(&cwd, &cfg)?;
     let at = |dir| At { dir, cfg: &cfg };
     let worktrees = listed(at(&cwd)).await?;
     let main = worktrees
         .first()
         .ok_or_else(|| cannot(format!("{} is not in a git repository", cwd.display())))?;
+    allowed(&main.path, &cfg)?;
     // `<repo>.<branch>` beside a submodule would land in the superproject.
     if main.path.to_string_lossy().contains("/.git/") {
         return Err(cannot("worktrees of a submodule are not supported"));
