@@ -197,6 +197,11 @@ it('gives a new chat whose folder is gone the default one', async () => {
   })
   expect(onUpdateWorkingDir).toHaveBeenCalledWith('root', '/home/default')
   expect(notice()).toBeNull()
+  // And says so, before the message.
+  expect(onAppendMessage.mock.calls[0]?.[1]).toMatchObject({
+    kind: 'working-dir',
+    scope: { path: '/home/default', previousPath: WORKTREE },
+  })
 })
 
 // The first message creates the session. From then on the chat counts as
@@ -359,6 +364,19 @@ describe('a chat whose folder is gone', () => {
     expect(said()).toContain('no answer')
     expect(onUpdateWorkingDir).not.toHaveBeenCalled()
     expect(notice()).not.toBeNull()
+  })
+
+  it('takes no other folder while a turn runs in this one', async () => {
+    const off = () =>
+      [...(notice()?.querySelectorAll('button') ?? [])]
+        .filter((button) => button.disabled)
+        .map((button) => button.textContent)
+    await open(conversation())
+    expect(off()).toEqual([])
+    await open({ ...conversation(), status: 'working' })
+    expect(off()).toEqual(['Choose folder', 'Go on without a project'])
+    await open({ ...conversation(), status: 'idle' })
+    expect(off()).toEqual([])
   })
 
   it('offers a side chat no other folder: the harness holds it to its own', async () => {
