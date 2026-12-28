@@ -70,7 +70,7 @@ use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageRespon
 use crate::names;
 use crate::pagination::{self, BlockKind};
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
-use crate::store::{ApartSession, EntrySummary, SessionStore};
+use crate::store::{ApartSession, EntrySummary, SessionStore, StoreError};
 use crate::types::{
     AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, RawJson,
     SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches,
@@ -934,18 +934,20 @@ impl SessionService {
         // Before the whole file is read: a chat in use costs nothing.
         let ancestors = self.ancestors_at_rest(session_id, above).await?;
         let opened = self.store.open_apart(session_id).await;
-        let chat = opened.map_err(|_| Skip::Unreadable)?.ok_or(Skip::Gone)?;
+        let chat = opened
+            .map_err(|e| unreadable(session_id, e))?
+            .ok_or(Skip::Gone)?;
         let meta = chat.meta().ok_or(Skip::Gone)?;
         if let Some(skip) = cleanup::skip_reason(meta, &ancestors) {
             return Err(skip);
         }
         if !chat.is_whole() {
-            return Err(Skip::Unreadable);
+            return Err(unreadable(session_id, "a line of its file does not read"));
         }
         if let Some(plan) = plan_for(&chat, now).await? {
             for chunk in size_chunks(plan.results(), self.store.entry_read_chunk_bytes()) {
                 let results = chat.entries(&chunk).await;
-                for entry in results.map_err(|_| Skip::Unreadable)? {
+                for entry in results.map_err(|e| unreadable(session_id, e))? {
                     found(&entry, plan.judge(&entry));
                 }
             }
@@ -963,10 +965,12 @@ impl SessionService {
         let mut ancestors = Vec::with_capacity(above.len());
         for id in above {
             let meta = self.store.get_meta_apart(id).await;
-            ancestors.extend(meta.map_err(|_| Skip::Unreadable)?);
+            ancestors.extend(meta.map_err(|e| unreadable(id, e))?);
         }
         let meta = self.store.get_meta_apart(session_id).await;
-        let meta = meta.map_err(|_| Skip::Unreadable)?.ok_or(Skip::Gone)?;
+        let meta = meta
+            .map_err(|e| unreadable(session_id, e))?
+            .ok_or(Skip::Gone)?;
         match cleanup::skip_reason(&meta, &ancestors) {
             Some(skip) => Err(skip),
             None => Ok(ancestors),
@@ -2552,19 +2556,22 @@ async fn plan_for(chat: &ApartSession, now: i64) -> Result<Option<Plan>, Skip> {
     let (Some(meta), Some(leaf)) = (chat.meta(), chat.active_leaf()) else {
         return Ok(None);
     };
+    let session_id = &meta.session_id;
     let entries = chat.summaries();
     let by_id: HashMap<&str, &EntrySummary> = entries.iter().map(|&e| (e.id.as_ref(), e)).collect();
-    let path = active_path(&by_id, leaf).map_err(|_| Skip::Unreadable)?;
+    let path = active_path(&by_id, leaf).map_err(|e| unreadable(session_id, e))?;
     let record = match cleanup::latest_compaction(&path) {
         Some(id) => chat
             .entries(&[id.to_string()])
             .await
-            .map_err(|_| Skip::Unreadable)?
+            .map_err(|e| unreadable(session_id, e))?
             .pop(),
         None => None,
     };
     let recent_from = if cleanup::keeps_last_turns(meta, now) {
-        last_turns(chat, &path).await?
+        last_turns(chat, &path)
+            .await
+            .map_err(|e| unreadable(session_id, e))?
     } else {
         path.len()
     };
@@ -2572,14 +2579,21 @@ async fn plan_for(chat: &ApartSession, now: i64) -> Result<Option<Plan>, Skip> {
     Ok(Some(plan))
 }
 
+/// Leaves a chat out because it could not be read. The report only counts
+/// those, so the log says which one and why.
+fn unreadable(session_id: &str, error: impl std::fmt::Display) -> Skip {
+    tracing::warn!(session_id, %error, "a chat is left out of the tool output rules: it could not be read");
+    Skip::Unreadable
+}
+
 /// The path position the person's last [`KEPT_TURNS`] turns start at, the
 /// root when there are not more. Reads only the entries around the newest
 /// messages, until it has found them.
-async fn last_turns(chat: &ApartSession, path: &[&EntrySummary]) -> Result<usize, Skip> {
+async fn last_turns(chat: &ApartSession, path: &[&EntrySummary]) -> Result<usize, StoreError> {
     let mut found = 0;
     for boundary in cleanup::turn_boundaries(path) {
         let entries = chat.entries(&boundary.entry_ids()).await;
-        if boundary.starts_turn(&entries.map_err(|_| Skip::Unreadable)?) {
+        if boundary.starts_turn(&entries?) {
             found += 1;
         }
         if found == KEPT_TURNS {
