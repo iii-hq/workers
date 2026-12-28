@@ -1192,6 +1192,19 @@ async fn a_send_that_joins_during_generation_stays_known() {
     assert_eq!(turn["sends"][0]["entry_id"], "e_idem_k");
 }
 
+/// A person who has travelled writes while the model answers: the turn's own
+/// writes keep their new time zone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_time_zone_that_comes_during_generation_stays() {
+    let (result, _, turn) = generate_observed(
+        text_reply(0.25)["message"].clone(),
+        json!({ "during_generate": { "options.time_zone": "America/New_York" } }),
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed);
+    assert_eq!(turn["options"]["time_zone"], "America/New_York");
+}
+
 /// A live phase written after the terminal projection would leave a finished
 /// session `working`: nothing writes its status again until the next turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4785,7 +4798,10 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     turn["functions_acknowledged"] = json!([999]);
                 }
                 for (field, value) in during_generate.as_object().into_iter().flatten() {
-                    turn[field] = value.clone();
+                    match field.strip_prefix("options.") {
+                        Some(option) => turn["options"][option] = value.clone(),
+                        None => turn[field] = value.clone(),
+                    }
                 }
             }
             if refuse(&function, &data) {

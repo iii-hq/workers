@@ -2071,7 +2071,7 @@ async fn generate_step(
 
     // Re-acquire the lock before any further turn-record write, then refresh
     // the durable fields allowed to change while generation held no lock:
-    // abort, function policy, an explicit skill filter from a raced send, and a
+    // abort, function policy, the person's time zone, an explicit skill filter from a raced send, and a
     // notification merged into this turn. The frozen skill baseline remains the one used for this
     // generation.
     let _guard = deps.locks.guard(&payload.session_id).await;
@@ -2087,6 +2087,7 @@ async fn generate_step(
         record.written_at = record.written_at.max(durable.written_at);
         record.sends = durable.sends.clone();
         record.options.functions = durable.options.functions.clone();
+        record.options.time_zone = durable.options.time_zone.clone();
         record.functions_acknowledged = durable.functions_acknowledged.clone();
     }
     crate::skills::refresh_filter(
