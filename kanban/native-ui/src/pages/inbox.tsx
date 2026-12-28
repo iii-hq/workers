@@ -77,7 +77,7 @@ export function InboxPage() {
 
   const open = (row: NoticeRow) => {
     if (!row.read) mark({ ids: [row.key] })
-    switchBoard(row.board)
+    void switchBoard(row.board)
     void openTicket(row.ticket)
   }
 

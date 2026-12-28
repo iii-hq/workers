@@ -78,6 +78,8 @@ function itself(t: Ticket, s: Summary, event: ChangeEvent, around: Around): Foll
 
 /** What a change says beyond the card's own fields; false when the event doesn't say enough. */
 function apply(t: Ticket, { field, to }: Activity['changes'][number], around: Around): boolean {
+  // The card has only how many are met.
+  if (field.startsWith('criteri')) return false
   if (field === 'description') {
     if (typeof to !== 'string') return false
     t.description = to

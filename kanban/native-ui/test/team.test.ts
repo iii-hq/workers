@@ -105,9 +105,8 @@ describe('the two boards', () => {
     await host.press('board-switch')
     fake.release('ticket::move')
     await host.settle()
-    expect(callsOf(host, 'ticket::move')).toEqual([
-      { id: 'team-t1', status: 'in_review', index: 0, actor: 'user', board: 'team' },
-    ])
+    // By its id, which is on one board alone.
+    expect(callsOf(host, 'ticket::move')).toEqual([{ id: 'team-t1', status: 'in_review', index: 0, actor: 'user' }])
     expect(team.get('TEAM-1')?.status).toBe('in_review')
     // The late answer is not a card of this board.
     expect(keysOf(host, 'in_review')).toEqual(['KAN-4'])
@@ -120,7 +119,8 @@ describe('the two boards', () => {
     await host.submit('search')
     await host.settle()
     expect(topCard(host)).toMatchObject({ name: 'ticket', params: { key: 'TEAM-2' } })
-    expect(callsOf(host, 'ticket::get').at(-1)).toEqual({ id: 'TEAM-2', board: 'team' })
+    expect(callsOf(host, 'ticket::get').at(-1)).toEqual({ id: 'TEAM-2' })
+    expect(host.prop(onTop(host, 'title'), 'text')).toBe('Sign-up form')
     await host.back()
     expect(boardOf(host)).toBe(TEAM)
   })
@@ -208,7 +208,8 @@ describe('the questions of a team’s agents', () => {
     await goTo(host, 'todo')
     await host.itemPress('lane:todo', 'team-t2', { type: 'Button', testTag: 'answer-0' })
     await host.settle()
-    expect(callsOf(host, 'question::answer')).toMatchObject([{ ticket_id: 'team-t2', board: 'team' }])
+    expect(callsOf(host, 'question::answer')).toMatchObject([{ ticket_id: 'team-t2' }])
+    expect(team.get('TEAM-2')?.comments.at(-1)).toMatchObject({ answer: { outcome: 'answered' } })
   })
 })
 
@@ -273,7 +274,7 @@ describe('the inbox', () => {
     await host.settle()
     expect(callsOf(host, 'inbox::read')).toEqual([{ ids: ['n1'] }])
     expect(topCard(host)).toMatchObject({ name: 'ticket', params: { key: 'TEAM-1' } })
-    expect(callsOf(host, 'ticket::get').at(-1)).toEqual({ id: 'TEAM-1', board: 'team' })
+    expect(callsOf(host, 'ticket::get').at(-1)).toEqual({ id: 'TEAM-1' })
     expect(shown(host, 'inbox-unread')).toBe(false)
   })
 

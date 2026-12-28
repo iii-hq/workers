@@ -97,7 +97,7 @@ export function TeamPage() {
       await kanban.join(invite().trim())
       setInvite('')
       await readRemote()
-      switchBoard('team')
+      void switchBoard('team')
       toast('You are on the team', 'success')
       iii.nav.popToRoot()
     }, "Couldn't join")
