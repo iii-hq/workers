@@ -37,13 +37,14 @@ import { asksOf, isReady, scene, toldOf, workOf } from './derived'
 import { type Around, follow } from './follow'
 import { cut, mark, priorityLabel, shareText, statusLabel } from './format'
 import { onward } from './ground'
-import { type Item, ringItem, stepsSaid, type TicketLink, ticketItems } from './items'
+import { type Item, ringItem, stepsSaid, type TicketLink, ticketItems, tieItems } from './items'
 import { type LinkedTicket, TICKET_HREF } from './links'
 import { faceHue } from './look'
 import { pickDay } from './pages/day'
-import { pick, pickAgent } from './pages/pick'
+import { pick, pickAfter, pickAgent } from './pages/pick'
 import { hueOfProject } from './progress'
 import { followProject, projectAt, subject, when } from './pulse'
+import { shared } from './read'
 import { linesOf, mergeLines, subtaskDefaults } from './rules'
 import { arrived, type Doubt, doubtOf } from './said'
 import {
@@ -264,6 +265,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
   const around = (): Around => ({
     done: meta()?.done ?? '',
     canceled: meta()?.canceled ?? null,
+    stages: scene().stages,
     card: (id) => allRows(lanes()).find((r) => r.id === id),
   })
 
@@ -309,13 +311,17 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
   const linked = createMemo<LinkedTicket[]>(() =>
     allLinks().map(({ ticket: t }) => ({ key: t.key, title: t.title, status: statusLabel(columns(), t.status) })),
   )
-  /** Without the parent and the subtasks, which have their places. */
+  /** Without the parent, the subtasks and what comes before or after it, which have their places. */
   const links = createMemo(() => {
     const t = ticket()
-    return t
-      ? allLinks().filter((l) => l.ticket.id !== t.parent_id && !t.children.some((c) => c.id === l.ticket.id))
-      : []
+    if (!t) return []
+    const placed = new Set([t.parent_id, ...[...t.children, ...t.after, ...(t.waited_by ?? [])].map((x) => x.id)])
+    return allLinks().filter((l) => !placed.has(l.ticket.id))
   })
+  const ties = createMemo((before: Item[]) => {
+    const t = ticket()
+    return shared(before, t ? tieItems(t, scene().stages, columns(), editable()) : [])
+  }, [])
   /** `2 of 5` of the parent's subtasks, or nothing. */
   const parentProgress = createMemo(() => {
     const id = ticket()?.parent_id
@@ -374,6 +380,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
       who,
       linked: linked(),
       links: aside ? [] : links(),
+      ties: aside ? [] : ties(),
       steps: aside ? [] : steps(),
       milestones: aside ? [] : milestones(),
       ring: aside ? null : ring(),
@@ -687,6 +694,24 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
     if (choice === 0) await patch({ remove_labels: [label] })
   }
 
+  /** What it comes after, all of it chosen at once. The picker saves it: a refusal is said there. */
+  const addAfter = async () => {
+    const t = ticket()
+    if (t && (await pickAfter(t))) void read(true)
+  }
+  const afterMenu = async (id: string) => {
+    const tie = ticket()?.after.find((a) => a.id === id)
+    if (!tie) return
+    const words = `After ${tie.key}`
+    const choice = await iii.ui.actionMenu(null, {
+      title: words,
+      subtitle: tie.title,
+      actions: [{ label: `Remove “${words}”`, icon: 'x', destructive: true }],
+    })
+    // Without this one, whatever else was set meanwhile.
+    if (choice === 0) await patch({ after: (ticket()?.after ?? []).filter((a) => a.id !== id).map((a) => a.id) })
+  }
+
   const edit = async (field: 'title' | 'description') => {
     const t = ticket()
     if (!online()) return toast(OFFLINE, 'error')
@@ -948,6 +973,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
     free: () => online() && busy() === 0,
     who,
     links,
+    ties,
     parentProgress,
     items,
     ring,
@@ -994,6 +1020,8 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
     change,
     addLabel,
     labelMenu,
+    addAfter,
+    afterMenu,
     edit,
     addSubtask,
     toggleDeleted,

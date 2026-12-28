@@ -3,9 +3,13 @@
  * existing ticket to attach), a label, a project or a release. Pushed by the
  * ticket screen, the new ticket and the card menu; it leaves through
  * `nav.pop({value})`, where `null` is "none" and Back is no answer at all.
+ * What a ticket comes after is several tickets: chosen here and saved here, so
+ * that what the worker has against one of them is said over the choice.
  */
 
 import {
+  Button,
+  Column,
   createEffect,
   createList,
   createMemo,
@@ -25,12 +29,26 @@ import {
   TextField,
   usePage,
 } from '@iii-dev/native-ui'
-import { kanban, type Project, type Release, type Summary } from '../api'
-import { allLabels, fold } from '../filters'
-import { plural, projectHue, shortDate, statusLabel } from '../format'
+import { kanban, type Project, type Release, type Summary, type Ticket } from '../api'
+import { scene } from '../derived'
+import { allLabels, fold, toggled } from '../filters'
+import { listed, plural, projectHue, shortDate, statusLabel } from '../format'
 import { faceHue } from '../look'
 import { keyNumber, pickRefusal } from '../rules'
-import { agents, columns, loadAgents, projects, readable, releases } from '../state'
+import { isOpen } from '../stages'
+import {
+  agents,
+  columns,
+  loadAgents,
+  OFFLINE,
+  online,
+  projectOf,
+  projects,
+  readable,
+  releases,
+  unsure,
+  wrote,
+} from '../state'
 
 export type PickKind = 'agent' | 'ticket' | 'label' | 'project' | 'release'
 
@@ -39,9 +57,13 @@ export interface PickParams {
   /** The value now (an agent, project or release id), shown selected. */
   current?: string | null
   /** `ticket`: which tickets qualify. */
-  mode?: 'parent' | 'attach'
+  mode?: 'parent' | 'attach' | 'after'
   /** `ticket`: the ticket asking (never a choice). */
   self?: string
+  /** `after`: its key, its project, and the ids of the tickets it comes after now. */
+  key?: string
+  project?: string | null
+  chosen?: string[]
   /** `label`: the labels the ticket already has. */
   exclude?: string[]
   /** `project`: the runs of the agent kits alone, to look at one. */
@@ -55,6 +77,17 @@ export async function pick(params: PickParams): Promise<{ value: string | null }
   const value = (result as { value?: unknown }).value
   return { value: typeof value === 'string' ? value : null }
 }
+
+/** Chooses what a ticket comes after, and saves it: whether it did. */
+export const pickAfter = async (t: Ticket): Promise<boolean> =>
+  !!(await pick({
+    kind: 'ticket',
+    mode: 'after',
+    self: t.id,
+    key: t.key,
+    project: t.project_id,
+    chosen: t.after.map((a) => a.id),
+  }))
 
 /** Tickets listed at once: past these, a search finds the others. */
 const MOST_TICKETS = 200
@@ -96,6 +129,7 @@ const choice = (fields: Partial<PickRow> & { key: string; title: string; value: 
   enabled: true,
   ...fields,
 })
+const tooMany = (n: number) => `${plural(n - MOST_TICKETS, 'more ticket')}: search for a word of the title or a number`
 const header = (title: string): PickRow => choice({ key: `h:${title}`, kind: 1, title, value: '', enabled: false })
 
 export function PickPage(props: { params: JsonObject }) {
@@ -110,6 +144,12 @@ export function PickPage(props: { params: JsonObject }) {
   const [tickets, setTickets] = createSignal<Summary[] | null>(null)
   const [error, setError] = createSignal<string | null>(null)
   let timer: number | undefined
+  const several = kind === 'ticket' && params.mode === 'after'
+  const was: readonly string[] = (several && params.chosen) || []
+  const [chosen, setChosen] = createSignal(was)
+  const [saving, setSaving] = createSignal(false)
+  /** Why what was chosen isn't saved. */
+  const [refused, setRefused] = createSignal('')
 
   const needsBoard = kind === 'ticket' || kind === 'label'
   onMount(() => {
@@ -235,12 +275,37 @@ export function PickPage(props: { params: JsonObject }) {
         const keys = new Map(list.map((t) => [t.id, t.key]))
         const parents = new Set(list.filter((t) => t.parent_id).map((t) => t.parent_id as string))
         const self = typeof params.self === 'string' ? params.self : ''
+        if (several) {
+          const { stages } = scene()
+          const place = (t: Summary) =>
+            was.includes(t.id) ? 0 : !isOpen(stages.get(t.status)) ? 3 : t.project_id === params.project ? 1 : 2
+          const found = list
+            .filter((t) => t.id !== self && matchesQuery(t.key, t.title))
+            .sort((a, b) => place(a) - place(b) || keyNumber(a.key) - keyNumber(b.key))
+          return [
+            ...found.slice(0, MOST_TICKETS).map((t) =>
+              choice({
+                key: t.id,
+                title: `${t.key}  ${t.title}`,
+                subtitle: [
+                  statusLabel(columns(), t.status),
+                  t.project_id === params.project ? '' : projectOf(t.project_id)?.name,
+                ]
+                  .filter(Boolean)
+                  .join(', '),
+                icon: chosen().includes(t.id) ? 'circle-check' : 'circle',
+                selected: chosen().includes(t.id),
+                value: t.id,
+              }),
+            ),
+            ...(found.length > MOST_TICKETS ? [header(tooMany(found.length))] : []),
+          ]
+        }
         const mode = params.mode === 'attach' ? 'attach' : 'parent'
         const found = list
           .filter((t) => t.id !== self && matchesQuery(t.key, t.title))
           .map((t) => ({ t, why: pickRefusal(t, self, mode, parents, keys) }))
           .sort((a, b) => Number(!!a.why) - Number(!!b.why) || keyNumber(a.t.key) - keyNumber(b.t.key))
-        const more = found.length - MOST_TICKETS
         return [
           ...found.slice(0, MOST_TICKETS).map(({ t, why }) =>
             choice({
@@ -252,7 +317,7 @@ export function PickPage(props: { params: JsonObject }) {
               enabled: !why,
             }),
           ),
-          ...(more > 0 ? [header(`${plural(more, 'more ticket')}: search for a word of the title or a number`)] : []),
+          ...(found.length > MOST_TICKETS ? [header(tooMany(found.length))] : []),
         ]
       }
     }
@@ -261,14 +326,44 @@ export function PickPage(props: { params: JsonObject }) {
 
   const choose = (item: PickRow) => {
     if (!item.enabled || item.kind !== 0) return
+    if (several) {
+      if (saving()) return
+      setRefused('')
+      return void setChosen(toggled(chosen(), item.value))
+    }
     page.pop({ value: item.value || null })
+  }
+  /** What is chosen, which the search may hide. */
+  const words = () => {
+    const keys = new Map(tickets()?.map((t) => [t.id, t.key]))
+    return `After ${listed(chosen().flatMap((id) => keys.get(id) ?? [])) || 'no ticket'}`
+  }
+  const same = () => chosen().length === was.length && chosen().every((id) => was.includes(id))
+  const save = async () => {
+    if (saving()) return
+    if (!online()) return void setRefused(OFFLINE)
+    setSaving(true)
+    setRefused('')
+    try {
+      const now = await kanban.ticket(params.self ?? '')
+      if (now.deleted_at) return void setRefused(`${now.key} was deleted`)
+      // What the person did to the list, done to what it is by now.
+      const kept = now.after.map((a) => a.id).filter((id) => !was.includes(id) || chosen().includes(id))
+      const added = chosen().filter((id) => !was.includes(id) && !kept.includes(id))
+      wrote(await kanban.update(now.id, { after: [...kept, ...added] }))
+      page.pop({ value: now.id })
+    } catch (err) {
+      setRefused(unsure(err) ? `It isn't known whether it was saved. ${readable(err)}` : readable(err))
+    } finally {
+      setSaving(false)
+    }
   }
   const searchable = () => needsBoard || all().length > 8 || !!text()
 
   return (
     <Page
       testTag="pick"
-      title={params.runs === true ? 'Agent runs' : (TITLES[kind] ?? 'Pick')}
+      title={params.runs === true ? 'Agent runs' : several ? `${params.key} comes after` : (TITLES[kind] ?? 'Pick')}
       top={
         <Show when={searchable()}>
           <TextField
@@ -290,6 +385,27 @@ export function PickPage(props: { params: JsonObject }) {
               if (kind === 'label' && first) choose(first)
             }}
           />
+        </Show>
+      }
+      bottom={
+        <Show when={several}>
+          <Column gap={8} padding={[8, 12]}>
+            <Text testTag="pick-refused" role="small" tone="danger" visible={!!refused()}>
+              {refused()}
+            </Text>
+            <Text testTag="pick-chosen" role="small" tone="muted" maxLines={2} visible={!!tickets()}>
+              {words()}
+            </Text>
+            <Button
+              testTag="pick-save"
+              kind="primary"
+              loading={saving()}
+              enabled={online() && !!tickets() && !same()}
+              onPress={() => void save()}
+            >
+              Save
+            </Button>
+          </Column>
         </Show>
       }
     >
