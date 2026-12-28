@@ -19,8 +19,8 @@
   the default folder, and the next message then worked there. Now nothing is sent, the text stays in
   the composer, and a notice above it offers "Check again", "Choose folder" and "Go on without a
   project". A folder that is back is noticed at the next message. A new chat still starts in the
-  default folder when the one it was given is gone. Messages that were already queued are the
-  harness's and still run.
+  default folder when the one it was given is gone, and now says so. Messages that were already
+  queued are the harness's and still run.
 - **A chat whose worktree was cleaned up gets it back.** Its next message makes the worktree again, in
   the same place and on its branch, and so does "Bring it back" in the notice above the composer.
   This needs an `ide` worker with `shell::worktree::restore`.
