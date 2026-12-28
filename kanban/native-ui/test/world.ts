@@ -23,6 +23,12 @@ function answerFor(f: FakeKanban, change: (o: Payload) => void) {
     for (const row of o.projects) {
       const was = new Map<string, Payload>(row.milestones.map((m: Payload) => [m.id, m]))
       row.milestones = f.stepsOf(row.id).map((m) => ({ tickets: [], ...was.get(m.id), ...m }))
+      for (const m of row.milestones)
+        for (const t of m.tickets) {
+          const after = f.ties ? f.tied(f.get(t.id)?.after_ids ?? []) : []
+          if (after.length) t.after = after
+          else delete t.after
+        }
     }
     for (const row of o.projects) {
       const now = f.rules[row.id]?.reduce((all, r) => all + r.max, 0) ?? row.agents.limit
@@ -51,7 +57,8 @@ export function programme(change: (o: Payload) => void = () => {}): FakeKanban {
   f.releases = []
   f.milestones = structuredClone(BOARD.milestones)
   f.columns = BOARD.columns.map(({ tickets, total, ...column }: Payload) => column)
-  for (const c of BOARD.columns) for (const t of c.tickets) f.add(structuredClone(t))
+  // What a ticket comes after is told as it is when it is asked for.
+  for (const c of BOARD.columns) for (const { after, ...t } of c.tickets) f.add(structuredClone(t))
   f.rules.webhooks = [
     { agent: 'backend-engineer', max: 3 },
     { agent: 'qa-engineer', max: 1 },
