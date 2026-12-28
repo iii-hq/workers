@@ -14,10 +14,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::board::{
-    BoardContext, find_project, find_release, key_number, project_name, record, release_name,
-    trimmed,
+    BoardContext, change, clean_day, find_project, find_release, key_number, name_line, record,
+    release_name, same_name, trimmed,
 };
-use crate::store::{Board, Change, Project, Release, Ticket, default_actor};
+use crate::milestones::{self, Filing, MilestoneFields, MilestoneView};
+use crate::store::{Board, Project, Release, Ticket, default_actor};
 
 /// The glyph tones a project may carry.
 pub const PROJECT_COLORS: [&str; 6] = ["blue", "purple", "teal", "green", "amber", "rose"];
@@ -79,12 +80,13 @@ pub struct ReleaseView {
     pub projects: Vec<ReleaseProjectCount>,
 }
 
-/// A project or a release, as `kanban::label::convert` returns it.
+/// A project, a release or a milestone, as `kanban::label::convert` returns it.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum EntityView {
     Project(ProjectView),
     Release(ReleaseView),
+    Milestone(MilestoneView),
 }
 
 /* ── views ────────────────────────────────────────────────────────────── */
@@ -132,7 +134,10 @@ pub fn project_view(board: &Board, project: &Project, context: &BoardContext) ->
         } else {
             ProjectStatus::Active
         },
-        project: project.clone(),
+        project: Project {
+            agents_changes: Vec::new(),
+            ..project.clone()
+        },
         total,
         done,
         open_questions: members
@@ -287,7 +292,7 @@ pub fn release_views(board: &Board, context: &BoardContext) -> Vec<ReleaseView> 
 /* ── validation ───────────────────────────────────────────────────────── */
 
 fn clean_name(raw: &str, kind: &str) -> Result<String, String> {
-    trimmed(Some(raw)).ok_or_else(|| format!("{kind} name is required"))
+    trimmed(Some(&name_line(raw))).ok_or_else(|| format!("{kind} name is required"))
 }
 
 /// `name` must differ from every other name of the kind, and from every other
@@ -305,7 +310,7 @@ fn ensure_free<T>(
         .values()
         .filter(|entity| Some(id_of(entity)) != except)
     {
-        if name_of(entity).trim().eq_ignore_ascii_case(name) {
+        if same_name(name_of(entity), name) {
             return Err(format!("a {kind} named {name} already exists"));
         }
         if id_of(entity).eq_ignore_ascii_case(name) {
@@ -348,17 +353,6 @@ fn clean_repos(repos: &[String]) -> Result<Vec<String>, String> {
         }
     }
     Ok(repos.to_vec())
-}
-
-/// `YYYY-MM-DD`, a real calendar day, nothing else.
-fn clean_target(raw: &str) -> Result<Option<String>, String> {
-    let Some(raw) = trimmed(Some(raw)) else {
-        return Ok(None);
-    };
-    match chrono::NaiveDate::parse_from_str(&raw, "%Y-%m-%d") {
-        Ok(day) if day.to_string() == raw => Ok(Some(raw)),
-        _ => Err(format!("target_at must be a date as YYYY-MM-DD, got {raw}")),
-    }
 }
 
 /* ── projects ─────────────────────────────────────────────────────────── */
@@ -414,10 +408,9 @@ pub fn create_project(
             .and_then(|lead| trimmed(lead.as_deref())),
         color,
         repos,
-        source_label: None,
         created_at: at.to_string(),
         updated_at: at.to_string(),
-        archived_at: None,
+        ..Project::default()
     };
     let view = project_view(board, &project, context);
     board.projects.insert(project.id.clone(), project);
@@ -539,7 +532,7 @@ pub fn create_release(
         |r| &r.name,
     )?;
     let target_at = match &fields.target_at {
-        Some(Some(day)) => clean_target(day)?,
+        Some(Some(day)) => clean_day("target_at", day)?,
         _ => None,
     };
     let release = Release {
@@ -552,10 +545,9 @@ pub fn create_release(
             .trim()
             .to_string(),
         target_at,
-        released_at: None,
-        source_label: None,
         created_at: at.to_string(),
         updated_at: at.to_string(),
+        ..Release::default()
     };
     let view = release_view(board, &release, context);
     board.releases.insert(release.id.clone(), release);
@@ -590,7 +582,7 @@ pub fn update_release(
         None => None,
     };
     let target_at = match &fields.target_at {
-        Some(Some(day)) => Some(clean_target(day)?),
+        Some(Some(day)) => Some(clean_day("target_at", day)?),
         Some(None) => Some(None),
         None => None,
     };
@@ -671,11 +663,11 @@ pub fn ship_release(
             .expect("listed ticket exists");
         ticket.release_id = target.as_ref().map(|(id, _)| id.clone());
         ticket.updated_at = at.to_string();
-        let change = Change {
-            field: "release".into(),
-            from: json!(name),
-            to: json!(target.as_ref().map(|(_, name)| name)),
-        };
+        let change = change(
+            "release",
+            json!(name),
+            json!(target.as_ref().map(|(_, name)| name)),
+        );
         record(
             ticket,
             "ticket.updated",
@@ -734,21 +726,25 @@ pub fn delete_release(board: &mut Board, reference: &str) -> Result<(), String> 
 pub enum ConvertInto {
     Project,
     Release,
+    Milestone,
 }
 
 #[derive(Debug, Clone)]
 pub struct ConvertInput {
     pub label: String,
     pub into: ConvertInto,
-    /// An existing project or release (id or name).
+    /// An existing project, release or milestone (id or name).
     pub id: Option<String>,
-    /// Without `id`: the project or release with this name, created when absent.
+    /// Without `id`: the one with this name, created when absent.
     pub name: Option<String>,
+    /// Milestones: the project (id or name) it is a step of. `name` needs it.
+    pub project: Option<String>,
     pub description: Option<String>,
     pub target_at: Option<String>,
-    /// Move tickets that sit in another project or release.
+    /// Move tickets that sit in another one. Of a milestone, the tickets of
+    /// another project: a ticket is in as many milestones of its own as it takes.
     pub replace: bool,
-    /// Take the label off the tickets that end up in the project or release.
+    /// Take the label off the tickets that end up in it.
     pub remove_label: bool,
     /// Releases: mark it released when every live ticket in it is done.
     pub mark_released_if_done: bool,
@@ -779,6 +775,8 @@ enum Target {
         name: String,
         description: String,
         target_at: Option<String>,
+        /// The project a milestone is a step of; empty for the others.
+        project_id: String,
     },
 }
 
@@ -792,7 +790,7 @@ pub struct ConvertPlan {
 }
 
 impl ConvertPlan {
-    /// The project or release the tickets go to, when it exists already.
+    /// What the tickets go to, when it exists already.
     pub fn existing(&self) -> Option<&str> {
         match &self.target {
             Target::Existing(id) => Some(id),
@@ -830,68 +828,120 @@ pub fn entity_view(
             .releases
             .get(id)
             .map(|release| EntityView::Release(release_view(board, release, context))),
+        ConvertInto::Milestone => milestones::live(board, id).map(|milestone| {
+            EntityView::Milestone(milestones::view_of(board, &milestone.id, context))
+        }),
     }
 }
 
-fn relation(ticket: &Ticket, into: ConvertInto) -> Option<&str> {
-    match into {
-        ConvertInto::Project => ticket.project_id.as_deref(),
-        ConvertInto::Release => ticket.release_id.as_deref(),
+/// Refuse to file tickets under a project that is archived.
+fn open_project(board: &Board, id: &str) -> Result<(), String> {
+    match board.projects.get(id) {
+        Some(project) if project.archived_at.is_some() => Err(format!(
+            "project {} is archived; restore it before filing tickets under it",
+            project.name
+        )),
+        _ => Ok(()),
     }
+}
+
+/// The milestone a conversion names, or the one it creates.
+fn milestone_target(board: &Board, input: &ConvertInput) -> Result<Target, String> {
+    if let Some(reference) = trimmed(input.id.as_deref()) {
+        let found = milestones::named(board, &reference, input.project.as_deref())?;
+        return Ok(Target::Existing(found.id.clone()));
+    }
+    let name = trimmed(input.name.as_deref()).ok_or(
+        "pass id (an existing milestone), or name and project (a milestone of that project to create, or reuse by name)",
+    )?;
+    let project = trimmed(input.project.as_deref()).ok_or_else(|| {
+        format!("a milestone is a step of a project: pass the project (id or name) {name} is in")
+    })?;
+    let project = find_project(board, &project)
+        .ok_or_else(|| {
+            format!("project not found: {project}; kanban::project::list shows the ones there are")
+        })?
+        .id
+        .clone();
+    if let Some(found) = milestones::of_project(board, &project)
+        .into_iter()
+        .find(|step| step.id == name || same_name(&step.name, &name))
+    {
+        return Ok(Target::Existing(found.id.clone()));
+    }
+    Ok(Target::New {
+        name: milestones::clean_name(board, &project, &name, None)?,
+        description: milestones::clean_description(input.description.as_deref())?,
+        target_at: input
+            .target_at
+            .as_deref()
+            .map(|day| clean_day("target_at", day))
+            .transpose()?
+            .flatten(),
+        project_id: project,
+    })
+}
+
+fn target(board: &Board, input: &ConvertInput) -> Result<Target, String> {
+    let kind = match input.into {
+        ConvertInto::Project => "project",
+        ConvertInto::Release => "release",
+        ConvertInto::Milestone => return milestone_target(board, input),
+    };
+    let existing = |reference: &str| match input.into {
+        ConvertInto::Release => find_release(board, reference).map(|release| release.id.clone()),
+        _ => find_project(board, reference).map(|project| project.id.clone()),
+    };
+    Ok(
+        match (trimmed(input.id.as_deref()), trimmed(input.name.as_deref())) {
+            (Some(reference), _) => Target::Existing(
+                existing(&reference).ok_or_else(|| format!("{kind} not found: {reference}"))?,
+            ),
+            (None, Some(name)) => match existing(&name) {
+                Some(id) => Target::Existing(id),
+                None => Target::New {
+                    target_at: match (input.into, &input.target_at) {
+                        (ConvertInto::Release, Some(day)) => clean_day("target_at", day)?,
+                        _ => None,
+                    },
+                    description: input
+                        .description
+                        .as_deref()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string(),
+                    name,
+                    project_id: String::new(),
+                },
+            },
+            (None, None) => {
+                return Err(format!(
+                    "pass id (an existing {kind}) or name ({kind} to create, or reuse by name)"
+                ));
+            }
+        },
+    )
 }
 
 pub fn plan_convert(board: &Board, input: &ConvertInput) -> Result<ConvertPlan, String> {
     let label = trimmed(Some(&input.label)).ok_or("label is required")?;
-    let kind = match input.into {
-        ConvertInto::Project => "project",
-        ConvertInto::Release => "release",
-    };
-    let existing = |reference: &str| match input.into {
-        ConvertInto::Project => find_project(board, reference).map(|project| project.id.clone()),
-        ConvertInto::Release => find_release(board, reference).map(|release| release.id.clone()),
-    };
-    let target = match (trimmed(input.id.as_deref()), trimmed(input.name.as_deref())) {
-        (Some(reference), _) => Target::Existing(
-            existing(&reference).ok_or_else(|| format!("{kind} not found: {reference}"))?,
-        ),
-        (None, Some(name)) => match existing(&name) {
-            Some(id) => Target::Existing(id),
-            None => Target::New {
-                target_at: match (input.into, &input.target_at) {
-                    (ConvertInto::Release, Some(day)) => clean_target(day)?,
-                    _ => None,
-                },
-                description: input
-                    .description
-                    .as_deref()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string(),
-                name,
-            },
-        },
-        (None, None) => {
-            return Err(format!(
-                "pass id (an existing {kind}) or name ({kind} to create, or reuse by name)"
-            ));
-        }
-    };
-    if let Target::Existing(id) = &target
-        && let Some(project) = board
-            .projects
-            .get(id)
-            .filter(|_| input.into == ConvertInto::Project)
-        && project.archived_at.is_some()
-    {
-        return Err(format!(
-            "project {} is archived; restore it before filing tickets under it",
-            project.name
-        ));
-    }
+    let target = target(board, input)?;
     let here = match &target {
         Target::Existing(id) => Some(id.as_str()),
         Target::New { .. } => None,
     };
+    // The project the tickets end up in, when the conversion decides it.
+    let project = match (input.into, &target) {
+        (ConvertInto::Release, _) => None,
+        (ConvertInto::Project, _) => here,
+        (ConvertInto::Milestone, Target::New { project_id, .. }) => Some(project_id.as_str()),
+        (ConvertInto::Milestone, Target::Existing(id)) => {
+            Some(board.milestones[id].project_id.as_str())
+        }
+    };
+    if let Some(project) = project {
+        open_project(board, project)?;
+    }
     let mut carrying: Vec<&Ticket> = board
         .tickets
         .values()
@@ -901,11 +951,28 @@ pub fn plan_convert(board: &Board, input: &ConvertInput) -> Result<ConvertPlan, 
     let rows = carrying
         .into_iter()
         .map(|ticket| {
-            let bucket = match relation(ticket, input.into) {
+            let current = match input.into {
+                ConvertInto::Release => ticket.release_id.as_deref(),
+                _ => ticket.project_id.as_deref(),
+            };
+            let bucket = match (input.into, current) {
                 _ if ticket.deleted_at.is_some() => Bucket::Deleted,
-                None => Bucket::Added,
-                Some(current) if Some(current) == here => Bucket::AlreadyHere,
-                Some(_) => Bucket::InOther,
+                (_, None) => Bucket::Added,
+                // One more milestone of the project it is in already.
+                (ConvertInto::Milestone, current) if current == project => {
+                    if ticket
+                        .milestone_ids
+                        .iter()
+                        .any(|id| Some(id.as_str()) == here)
+                    {
+                        Bucket::AlreadyHere
+                    } else {
+                        Bucket::Added
+                    }
+                }
+                (ConvertInto::Milestone, _) => Bucket::InOther,
+                (_, current) if current == here => Bucket::AlreadyHere,
+                _ => Bucket::InOther,
             };
             (ticket.id.clone(), bucket)
         })
@@ -941,9 +1008,26 @@ pub fn apply_convert(
             name,
             description,
             target_at,
+            project_id,
         } => {
-            let id = crate::board::new_id();
+            let id = match into {
+                ConvertInto::Milestone => {
+                    let fields = MilestoneFields {
+                        name: Some(name.clone()),
+                        description: Some(description.clone()),
+                        target_at: Some(target_at.clone()),
+                        start_at: None,
+                    };
+                    let id = milestones::create(board, project_id, &fields, None, at)
+                        .expect("the plan checked it");
+                    let step = board.milestones.get_mut(&id).expect("just created");
+                    step.source_label = Some(plan.label.clone());
+                    id
+                }
+                _ => crate::board::new_id(),
+            };
             match into {
+                ConvertInto::Milestone => {}
                 ConvertInto::Project => {
                     board.projects.insert(
                         id.clone(),
@@ -951,13 +1035,10 @@ pub fn apply_convert(
                             id: id.clone(),
                             name: name.clone(),
                             description: description.clone(),
-                            lead: None,
-                            color: None,
-                            repos: None,
                             source_label: Some(plan.label.clone()),
                             created_at: at.to_string(),
                             updated_at: at.to_string(),
-                            archived_at: None,
+                            ..Project::default()
                         },
                     );
                 }
@@ -969,20 +1050,16 @@ pub fn apply_convert(
                             name: name.clone(),
                             description: description.clone(),
                             target_at: target_at.clone(),
-                            released_at: None,
                             source_label: Some(plan.label.clone()),
                             created_at: at.to_string(),
                             updated_at: at.to_string(),
+                            ..Release::default()
                         },
                     );
                 }
             }
             (id, true)
         }
-    };
-    let (field, entity_name) = match into {
-        ConvertInto::Project => ("project", board.projects[&entity_id].name.clone()),
-        ConvertInto::Release => ("release", board.releases[&entity_id].name.clone()),
     };
     let mut changed = Vec::new();
     let mut before: HashMap<String, String> = HashMap::new();
@@ -996,25 +1073,41 @@ pub fn apply_convert(
         if !moves && !(ends_here && input.remove_label) {
             continue;
         }
-        let current = relation(&board.tickets[id], into);
-        let from = match into {
-            ConvertInto::Project => project_name(board, current),
-            ConvertInto::Release => release_name(board, current),
+        let mut changes = match into {
+            _ if !moves => Vec::new(),
+            ConvertInto::Release => {
+                let from = release_name(board, board.tickets[id].release_id.as_deref());
+                let to = release_name(board, Some(&entity_id));
+                let ticket = board.tickets.get_mut(id).expect("planned ticket exists");
+                ticket.release_id = Some(entity_id.clone());
+                vec![change("release", from, to)]
+            }
+            // A ticket that changes project leaves the milestones of the one it was in.
+            ConvertInto::Project | ConvertInto::Milestone => {
+                let (project, step) = match into {
+                    ConvertInto::Milestone => (
+                        board.milestones[&entity_id].project_id.clone(),
+                        std::slice::from_ref(&entity_id),
+                    ),
+                    _ => (entity_id.clone(), &[][..]),
+                };
+                let ticket = &board.tickets[id];
+                let filing = Filing {
+                    add: step,
+                    ..Filing::default()
+                };
+                let filed = milestones::file(
+                    board,
+                    &ticket.key,
+                    Some(project),
+                    &ticket.milestone_ids,
+                    &filing,
+                )
+                .expect("a milestone of the project it goes to");
+                milestones::apply(board, id, &filed)
+            }
         };
         let ticket = board.tickets.get_mut(id).expect("planned ticket exists");
-        let mut changes = Vec::new();
-        if moves {
-            let slot = match into {
-                ConvertInto::Project => &mut ticket.project_id,
-                ConvertInto::Release => &mut ticket.release_id,
-            };
-            *slot = Some(entity_id.clone());
-            changes.push(Change {
-                field: field.into(),
-                from,
-                to: json!(entity_name),
-            });
-        }
         if input.remove_label && ends_here {
             let kept: Vec<String> = ticket
                 .labels
@@ -1023,11 +1116,7 @@ pub fn apply_convert(
                 .cloned()
                 .collect();
             if kept.len() != ticket.labels.len() {
-                changes.push(Change {
-                    field: "labels".into(),
-                    from: json!(ticket.labels),
-                    to: json!(kept),
-                });
+                changes.push(change("labels", json!(ticket.labels), json!(kept)));
                 ticket.labels = kept;
             }
         }
