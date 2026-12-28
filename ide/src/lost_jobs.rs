@@ -224,6 +224,7 @@ pub async fn restore(lost: &[Lost]) {
             child: None,
             host_pid: None,
             owner_session_id: Some(lost.entry.session_id.clone()),
+            started_for: None,
         })
         .await;
     }

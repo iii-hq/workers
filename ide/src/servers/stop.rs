@@ -56,7 +56,8 @@ enum By {
 impl Servers {
     /// `shell::servers::stop`. The harness refuses it to agents
     /// (`agent_call_forbidden`). An older one doesn't know it yet, but puts the
-    /// folder, or the chat, on every call an agent makes.
+    /// folder, or the chat, on every call an agent makes. Nothing proves that a
+    /// caller without either is a person: the README says what that means.
     pub async fn stop(&self, req: StopRequest) -> Result<StopResponse, ExecError> {
         if req.fs_scope.is_some() || calling::calling().is_some() {
             return Err(ExecError::new(

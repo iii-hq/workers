@@ -67,7 +67,7 @@ pub enum StartedBy {
     Agent,
     /// In a terminal of this worker.
     Terminal,
-    /// By one of the project's scripts; `job_id` names it.
+    /// By a page for a person, such as a project's script; `job_id` names it.
     Script,
 }
 
@@ -100,7 +100,7 @@ pub struct Server {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<StartedBy>,
     /// The background job of this worker it runs in (`shell::status`). Absent
-    /// wherever the chat is withheld: a script's job names its chat.
+    /// wherever the chat is withheld: who starts a job may name the chat in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
     /// Names its process group, to find it in another worker's list of commands
@@ -313,7 +313,8 @@ impl Servers {
             .map(|job| JobRoot {
                 pid: job.pid,
                 start: job.start,
-                session: job.owner_session_id.or_else(|| jobs::script_chat(&job.id)),
+                for_a_person: job.started_for.is_some(),
+                session: job.owner_session_id.or(job.started_for),
                 id: job.id,
             })
             .collect();
@@ -364,7 +365,7 @@ fn seen_from(calling: Option<&str>, server: Server) -> Server {
 }
 
 impl Server {
-    /// Without what names its chat; a script's job does too.
+    /// Without what names its chat; a job's id may do too.
     fn without_chat(self) -> Self {
         Self {
             session_id: None,
