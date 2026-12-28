@@ -15,9 +15,10 @@ use super::git::{At, QUICK, git, hold, hooks_of};
 use super::kept;
 use super::list::{Listed, cannot, drop_branch, holder, listed, real, refuse};
 use super::mark::{self, Mark};
+use super::named::{Named, named};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
-use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate, is_denylisted};
+use crate::functions::workspace::is_denylisted;
 
 pub const CREATE_FN_ID: &str = "shell::worktree::create";
 
@@ -124,25 +125,20 @@ pub async fn create(
     cfg: Arc<ShellConfig>,
     cache: Option<Arc<CheckoutCache>>,
 ) -> Result<CreateResponse, FsError> {
-    let path = req.path.clone();
-    let cwd = handle_validate(WorkspaceValidateRequest { path }, cfg.clone()).await?;
-    let cwd = PathBuf::from(cwd.path);
-    // Git works in these two, so they have to be allowed like the new folder.
-    allowed(&cwd, &cfg)?;
+    let Named {
+        folder: cwd,
+        main,
+        all: mut worktrees,
+    } = named(&req.path, &cfg).await?;
     let at = |dir| At { dir, cfg: &cfg };
-    let mut worktrees = listed(at(&cwd)).await?;
     if all_back(at(&cwd), &worktrees).await? {
         worktrees = listed(at(&cwd)).await?;
     }
-    let main = worktrees
-        .first()
-        .ok_or_else(|| cannot(format!("{} is not in a git repository", cwd.display())))?;
-    allowed(&main.path, &cfg)?;
     // `<repo>.<branch>` beside a submodule would land in the superproject.
-    if main.path.to_string_lossy().contains("/.git/") {
+    if main.to_string_lossy().contains("/.git/") {
         return Err(cannot("worktrees of a submodule are not supported"));
     }
-    let repo = at(&main.path);
+    let repo = at(&main);
     let branch = match &req.branch {
         Some(name) => plain_name(repo, name).await?,
         None => format!("chat-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
@@ -180,7 +176,7 @@ pub async fn create(
         }
     }
     let folder = folder_for(repo.dir, &branch);
-    let _one_at_a_time = hold(&folder).await;
+    let _one_at_a_time = hold(&real(&folder)).await;
     if folder.symlink_metadata().is_ok() {
         return Err(FsError::new(
             "S213",

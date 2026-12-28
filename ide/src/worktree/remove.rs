@@ -1,6 +1,6 @@
 //! `shell::worktree::remove`, and what it shares with the clean-up.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -13,13 +13,13 @@ use super::create::allowed;
 use super::elsewhere::{Known, Remotes};
 use super::git::{At, QUICK, git, hold};
 use super::kept;
-use super::list::{Listed, cannot, drop_branch, gone, listed, real, refuse};
+use super::list::{Listed, drop_branch, gone, real, refuse};
 use super::losses::{last_look, losses};
 use super::mark::{self, Marked};
+use super::named::{Named, named};
 use super::running::running;
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
-use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
 use crate::pty::PtyManager;
 
 pub const REMOVE_FN_ID: &str = "shell::worktree::remove";
@@ -70,23 +70,16 @@ pub async fn remove(
 ) -> Result<Removed, FsError> {
     let folder = real(Path::new(&req.path));
     let _one_at_a_time = hold(&folder).await;
-    let request = WorkspaceValidateRequest { path: req.path };
-    let from = match handle_validate(request, cfg.clone()).await {
-        Ok(found) => PathBuf::from(found.path),
+    let Named { main, all, .. } = match named(&req.path, &cfg).await {
+        Ok(found) => found,
         Err(e) => {
             let beside = repositories_beside(&folder, &cfg).await;
-            let lists_it =
-                |(_, all): &(PathBuf, Vec<Listed>)| all.iter().any(|wt| real(&wt.path) == folder);
-            beside.into_iter().find(lists_it).ok_or(e)?.0
+            let lists_it = |found: &Named| found.all.iter().any(|wt| real(&wt.path) == folder);
+            beside.into_iter().find(lists_it).ok_or(e)?
         }
     };
-    let at = |dir| At { dir, cfg: &cfg };
-    let all = listed(at(&from)).await?;
-    let main = all
-        .first()
-        .ok_or_else(|| cannot(format!("{} is not in a git repository", from.display())))?;
     let shown = folder.display();
-    if real(&main.path) == folder {
+    if real(&main) == folder {
         return Err(refuse(format!(
             "{shown} is the repository's main checkout, not a worktree of it"
         )));
@@ -94,7 +87,11 @@ pub async fn remove(
     let Some(wt) = all.iter().find(|wt| real(&wt.path) == folder) else {
         return Err(refuse(format!("{shown} is not a worktree's own folder")));
     };
-    let repo = at(&main.path);
+    allowed(&folder, &cfg)?;
+    let repo = At {
+        dir: &main,
+        cfg: &cfg,
+    };
     let Some(marked) = mark::of(&mark::common_dir(repo).await?, &folder) else {
         return Err(refuse(format!(
             "{shown} was not made by this worker's shell::worktree::create; remove it with git worktree remove"

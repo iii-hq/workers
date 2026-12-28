@@ -19,6 +19,7 @@ mod kept;
 mod list;
 mod losses;
 mod mark;
+mod named;
 mod processes;
 mod remove;
 mod restore;

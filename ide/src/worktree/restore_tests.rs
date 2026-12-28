@@ -230,6 +230,27 @@ async fn an_unfinished_merge_is_named() {
     assert!(text.contains("one side") && text.contains("the other"));
 }
 
+/// The repository beside the folder counts too, wherever a link leads.
+#[cfg(unix)]
+#[tokio::test]
+async fn nothing_comes_back_from_a_repository_outside_the_host_roots() {
+    let r = repos();
+    sh(&r.repo, &["branch", "a"]);
+    let open = r.repo.with_file_name("open");
+    fs::create_dir(&open).unwrap();
+    std::os::unix::fs::symlink(&r.repo, open.join("repo")).unwrap();
+    let before = state(&r);
+    for dry_run in [true, false] {
+        let request = back(&open.join("repo.a"), dry_run);
+        assert!(restore(request, inside(&[&open]), None).await.is_err());
+        let request = back(&r.repo.with_file_name("repo.a"), dry_run);
+        let error = restore(request, inside(&[&r.repo]), None).await;
+        assert_eq!(error.unwrap_err().code, "S215");
+    }
+    assert!(!open.join("repo.a").exists());
+    assert_eq!(state(&r), before);
+}
+
 #[tokio::test]
 async fn a_folder_outside_the_allowed_ones_is_refused() {
     let r = repos();

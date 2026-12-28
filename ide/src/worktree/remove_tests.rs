@@ -330,6 +330,28 @@ async fn a_folder_behind_a_link_keeps_its_files() {
     assert!(elsewhere.join("base.txt").exists());
 }
 
+/// The folder that is named and the main checkout count as well.
+#[tokio::test]
+async fn one_of_a_repository_outside_the_host_roots_stays() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let before = state(&r);
+    // The worktree is inside, its repository is not; or nothing of it is.
+    for roots in [&folder, &r.remote] {
+        for dry_run in [false, true] {
+            let error = remove(take(&folder, dry_run), inside(&[roots]), None).await;
+            assert_eq!(error.unwrap_err().code, "S215");
+        }
+    }
+    // Its folder is gone, and the repository beside it is outside.
+    fs::rename(&folder, r.repo.with_file_name("moved")).unwrap();
+    let gone = remove(take(&folder, false), inside(&[&r.remote]), None).await;
+    assert!(gone.is_err());
+    fs::rename(r.repo.with_file_name("moved"), &folder).unwrap();
+    assert_eq!(state(&r), before);
+    goes(&folder).await;
+}
+
 #[tokio::test]
 async fn a_folder_outside_the_host_roots_is_left_alone() {
     let r = repos();

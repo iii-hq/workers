@@ -15,8 +15,9 @@ use super::elsewhere;
 use super::fast_checkout::CheckoutCache;
 use super::git::{At, QUICK, git, hold, hooks_of};
 use super::kept;
-use super::list::{Listed, cannot, gone, holder, listed, real, refuse};
+use super::list::{cannot, gone, holder, real, refuse};
 use super::mark::{self, Mark};
+use super::named::{Named, named};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 
@@ -93,11 +94,7 @@ pub async fn restore(
         repositories = repositories_beside(&folder, &cfg).await;
     } else {
         // Somebody else brought it back while this waited.
-        let at = At {
-            dir: &folder,
-            cfg: &cfg,
-        };
-        repositories.push((folder.clone(), listed(at).await?));
+        repositories.push(named(&folder.to_string_lossy(), &cfg).await?);
     }
     let lost = match entry(&repositories, &folder, &cfg).await? {
         Some(Entry::Back(branch)) => return Ok(answer(&folder, &asked, branch, false)),
@@ -167,8 +164,6 @@ pub async fn restore(
     Ok(answer)
 }
 
-type Repositories = [(PathBuf, Vec<Listed>)];
-
 enum Entry {
     /// The folder is there again, on this branch.
     Back(String),
@@ -177,11 +172,14 @@ enum Entry {
 
 /// The worktree at `folder`, when a repository still lists it.
 async fn entry(
-    repositories: &Repositories,
+    repositories: &[Named],
     folder: &Path,
     cfg: &ShellConfig,
 ) -> Result<Option<Entry>, FsError> {
-    for (main, all) in repositories {
+    for Named {
+        folder: main, all, ..
+    } in repositories
+    {
         let Some(wt) = all.iter().find(|wt| real(&wt.path) == folder) else {
             continue;
         };
@@ -219,15 +217,13 @@ async fn entry(
 /// noted comes first, in all of them; then the one branch a folder of this
 /// name is made for, as it was removed by hand or by an older worker.
 async fn branch_of(
-    repositories: &Repositories,
+    repositories: &[Named],
     folder: &Path,
     cfg: &ShellConfig,
 ) -> Result<Option<Lost>, FsError> {
     // Only a repository's main checkout has its worktrees beside it.
-    let is_main = |(main, all): &&(PathBuf, Vec<Listed>)| {
-        all.first().is_some_and(|wt| real(&wt.path) == real(main))
-    };
-    let mains = || repositories.iter().filter(is_main).map(|(main, _)| main);
+    let is_main = |found: &&Named| real(&found.main) == real(&found.folder);
+    let mains = || repositories.iter().filter(is_main).map(|found| &found.main);
     for main in mains() {
         let repo = At { dir: main, cfg };
         if let Some(kept) = kept::of(repo, folder).await? {
