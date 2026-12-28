@@ -13,6 +13,7 @@ use crate::bus::Answer;
 use crate::definition::{FunctionWork, Work};
 
 mod skip;
+mod waits;
 
 #[derive(Clone, Copy, PartialEq)]
 enum StateIs {
@@ -314,6 +315,9 @@ fn patience() -> Patience {
     Patience {
         grace: TimeDelta::seconds(4),
         starting: Duration::from_millis(600),
+        after: TimeDelta::milliseconds(50),
+        apart: TimeDelta::milliseconds(400),
+        look: TimeDelta::milliseconds(200),
     }
 }
 
@@ -1112,11 +1116,6 @@ async fn a_quiet_run_is_said_to_be_one_in_the_history_and_the_event() {
         Ok(json!({ "sessions": [] })),
     );
     let says = |role: &str, text: &str| json!({ "message": { "role": role, "content": [{ "type": "text", "text": text }] } });
-    let chat = json!({ "messages": [
-        says("user", &crate::quiet::asked("Look")),
-        says("assistant", "Nothing to report."),
-    ] });
-    world.serves("session::messages-tail", Duration::ZERO, Ok(chat));
     let keeper = start(&world).await;
     for quiet in [true, false] {
         let agent = json!({ "prompt": "Look", "model": "acme/small", "quiet": quiet });
@@ -1125,7 +1124,20 @@ async fn a_quiet_run_is_said_to_be_one_in_the_history_and_the_event() {
             ..wanted(HOURLY)
         };
         let id = create(&keeper, agents).await;
+        let before = world.calls_of("harness::send").len();
         keeper.run_now(&id, None).await.unwrap();
+        // The chat has the prompt as it was sent, with the time in it. Cron
+        // looks at it some seconds later.
+        until("it is sent", || {
+            world.calls_of("harness::send").len() > before
+        })
+        .await;
+        let sent = &world.calls_of("harness::send")[before].payload;
+        let chat = json!({ "messages": [
+            says("user", sent["message"].as_str().unwrap()),
+            says("assistant", "Nothing to report."),
+        ] });
+        world.serves("session::messages-tail", Duration::ZERO, Ok(chat));
         until("it ran", || log(&keeper, &id).totals.ok == 1).await;
         assert_eq!(log(&keeper, &id).runs[0].quiet, quiet);
         until("it is told", || {

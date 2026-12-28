@@ -7,6 +7,9 @@
 //! crash, a restart or a lost answer, does not run that time again. What is
 //! claimed and never answered becomes `interrupted`.
 //!
+//! **A schedule can wait.** While the model of its agent is at its usage limit
+//! nothing is claimed, and one run is made afterwards ([`waits`]).
+//!
 //! **State can come and go.** [`Keeper::start`] looks for it without holding
 //! anything up. A fire that cannot be claimed waits a minute for State, and
 //! is missed after that; when State is back, every schedule makes up for the
@@ -34,9 +37,11 @@ use crate::bus::{Bus, Outgoing};
 use crate::cadence::Cadence;
 use crate::definition::{self, Authority, Definition, Missed, Overlap, Refusal, Wanted};
 use crate::fire::{Firing, HARNESS_RELEASE_FN, Outcome, chat_of, target_is_there};
-use crate::log::{Asker, Gap, Log, MAX_PER_DAY_ONE_BY_ONE, Run, RunNews, RunStatus, Skip};
+use crate::log::{Asker, Gap, Log, MAX_PER_DAY_ONE_BY_ONE, Run, RunNews, RunStatus, Skip, Waiting};
 use crate::records::{Records, SCHEDULES, Unavailable, runs_of};
 use crate::schedules::Store;
+
+mod waits;
 
 pub const ON_RUN_FN: &str = "cron::on-run";
 pub const ON_SCHEDULE_CHANGED_FN: &str = "cron::on-schedule-changed";
@@ -54,7 +59,8 @@ pub struct RunEvent {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ChangeEvent {
     /// `created`, `updated`, `paused`, `resumed`, `skipped`, `unskipped`,
-    /// `deleted`, or `ready`.
+    /// `waits` (it began or stopped to wait for its model, or waits otherwise
+    /// than before), `deleted`, or `ready`.
     pub change: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -150,6 +156,13 @@ pub struct Patience {
     pub grace: TimeDelta,
     /// State that has not answered for this long is not on the engine.
     pub starting: Duration,
+    /// How long after a limit is back a schedule that waited for it runs: the
+    /// chats that stood at it carry on first.
+    pub after: TimeDelta,
+    /// Between two schedules that waited for the same.
+    pub apart: TimeDelta,
+    /// How often one that waits looks whether it still has to.
+    pub look: TimeDelta,
 }
 
 impl Default for Patience {
@@ -157,6 +170,9 @@ impl Default for Patience {
         Self {
             grace: TimeDelta::seconds(60),
             starting: Duration::from_secs(30),
+            after: TimeDelta::seconds(10),
+            apart: TimeDelta::seconds(3),
+            look: TimeDelta::seconds(60),
         }
     }
 }
@@ -192,6 +208,14 @@ impl Kept {
         let skip = log.skip.as_ref()?;
         let ahead = skip.at > now.timestamp_millis() && expects(&self.definition, &log, skip.at);
         ahead.then(|| skip.clone())
+    }
+
+    /// What it waits for, and the run it owes.
+    pub fn waiting(&self) -> Option<&Waiting> {
+        self.log
+            .waiting
+            .as_ref()
+            .filter(|_| self.definition.enabled)
     }
 
     pub fn skipped_at(&self, now: DateTime<Utc>) -> Option<i64> {
@@ -245,6 +269,14 @@ struct Held<T> {
 type Logging = tokio::sync::Mutex<()>;
 type NoChange<'a> = tokio::sync::MutexGuard<'a, ()>;
 
+/// The task by which a schedule that waits looks.
+#[derive(Default)]
+struct Clock {
+    /// Counts them: one that was replaced must not end the one after it.
+    nth: u64,
+    task: Option<JoinHandle<()>>,
+}
+
 struct Entry {
     id: String,
     definition: RwLock<Held<Definition>>,
@@ -256,6 +288,10 @@ struct Entry {
     /// under. Taken last.
     logging: Logging,
     timer: Mutex<Option<JoinHandle<()>>>,
+    /// The clock of one that waits for its model.
+    waits: Mutex<Clock>,
+    /// Held by a look at whether it still has to, until its run is claimed.
+    looking: tokio::sync::Mutex<()>,
     /// Runs this process started and has not written the end of.
     alive: Mutex<HashSet<String>>,
     /// Held by a run from its claim to its target's answer: one at a time.
@@ -293,6 +329,8 @@ impl Entry {
             editing: tokio::sync::Mutex::default(),
             logging: Logging::default(),
             timer: Mutex::default(),
+            waits: Mutex::default(),
+            looking: tokio::sync::Mutex::default(),
             alive: Mutex::default(),
             turn: tokio::sync::Mutex::default(),
             due: Mutex::default(),
@@ -421,9 +459,24 @@ impl Entry {
     }
 
     fn stop(&self) {
-        if let Some(timer) = lock(&self.timer).take() {
-            timer.abort();
+        let clocks = [lock(&self.timer).take(), lock(&self.waits).task.take()];
+        for clock in clocks.into_iter().flatten() {
+            clock.abort();
         }
+    }
+
+    /// Ends the `nth` clock, whose schedule waits no more. `false` when it does
+    /// again: who has it wait writes that down first and then looks for a clock.
+    fn stops_waiting(&self, nth: u64) -> bool {
+        let mut clock = lock(&self.waits);
+        if clock.nth != nth || self.is_deleted() {
+            return true;
+        }
+        if self.log().waiting.is_some() {
+            return false;
+        }
+        clock.task = None;
+        true
     }
 
     fn is_deleted(&self) -> bool {
@@ -556,6 +609,8 @@ enum Cause {
     OnTime(i64),
     /// It makes up for the fires missed until this one.
     Late(i64),
+    /// Its model can work again: for the last of the fires that waited.
+    Owed,
     /// Somebody asked for it, perhaps under an authority of its own.
     ByHand(Option<Authority>),
 }
@@ -863,6 +918,7 @@ impl Keeper {
                 }
             }
             self.keep_time(&entry);
+            self.keep_waiting(&entry, false);
         }
         let store = match store {
             Some(store) => store,
@@ -916,7 +972,8 @@ impl Keeper {
     }
 
     /// Writes the log `change` makes of the stored one, and tells of the fires
-    /// it says did not run. `Ok(false)` when it had nothing to change.
+    /// it says did not run, and of a wait that is another than before.
+    /// `Ok(false)` when it had nothing to change.
     async fn write_log(
         &self,
         entry: &Entry,
@@ -962,9 +1019,13 @@ impl Keeper {
                 let news = next.runs.iter();
                 let news = news.take_while(|run| Some(&run.id) != known.as_ref());
                 let passed: Vec<Run> = news.filter(|run| !run.status.started()).cloned().collect();
+                let waits = next.waiting != log.waiting;
                 Entry::write(&entry.log, next, value);
                 for run in passed.iter().rev() {
                     self.ran(entry, run);
+                }
+                if waits {
+                    self.changed("waits", entry);
                 }
                 return Ok(true);
             }
@@ -1073,7 +1134,22 @@ impl Keeper {
                     tracing::warn!(id = %entry.id, at, "too many fires waiting; one was dropped");
                     return;
                 }
-                let turn = entry.turn.lock().await;
+                // It takes its place in the line first, and asks from there. Behind
+                // a run that met its limit fires do not pile up: they wait for it
+                // together, and one run is made for them.
+                let mut turn = std::pin::pin!(entry.turn.lock());
+                let held = tokio::select! {
+                    biased;
+                    turn = &mut turn => Err(turn),
+                    held = self.held_back(&entry) => Ok(held),
+                };
+                let turn = match held {
+                    Err(turn) => turn,
+                    Ok(Some(held)) if self.hold(&entry, at, &held, false, give_up).await => {
+                        return;
+                    }
+                    Ok(_) => turn.await,
+                };
                 // Having waited for its turn it is not late: it starts now.
                 (turn, give_up.max(Utc::now() + self.patience.grace))
             }
@@ -1082,9 +1158,11 @@ impl Keeper {
         self.run(&entry, Cause::OnTime(at), give_up, due).await;
     }
 
-    /// A fire came while a run was in progress.
+    /// A fire came while a run was in progress. It is skipped, but for one of a
+    /// schedule that waits: the run that one owes is for this fire too.
     async fn pass_busy(&self, entry: &Entry, at: i64) {
         let (id, gap_id) = (new_id(), new_id());
+        let waits = AtomicBool::new(false);
         let written = loop {
             let too_soon = AtomicBool::new(false);
             let written = self
@@ -1096,6 +1174,11 @@ impl Keeper {
                         return None;
                     }
                     entry.expects(definition, log, at).then(|| {
+                        let held = waits::joined(definition, log, at, None);
+                        waits.store(held.is_some(), Ordering::SeqCst);
+                        if held.is_some() {
+                            return held;
+                        }
                         let missed = gap(definition, log, instant(at - 1));
                         log.skipped(
                             at,
@@ -1114,6 +1197,7 @@ impl Keeper {
         // One that is only counted is told of here.
         let told = |run: &Run| run.at() == at && run.status == RunStatus::Skipped;
         if let Ok(true) = written
+            && !waits.into_inner()
             && !entry.log().runs.iter().any(told)
         {
             self.ran(entry, &Run::new(id, RunStatus::Skipped, Some(at)));
@@ -1176,6 +1260,9 @@ impl Keeper {
             return;
         }
         if definition.missed == Missed::RunOnce && !definition.is_past_its_end(now_ms()) {
+            if !matches!(self.hold_missed(entry, until).await, Ok(false)) {
+                return;
+            }
             if lock(&entry.late).replace(until).is_some() {
                 return;
             }
@@ -1213,7 +1300,8 @@ impl Keeper {
 
     // ── Runs ──────────────────────────────────────────────────────────────
 
-    /// Takes the fire, makes the call, and writes down how it went.
+    /// Takes the fire, makes the call, and writes down how it went. While its
+    /// model cannot work the fire waits, and nothing is called.
     async fn run(
         self: &Arc<Self>,
         entry: &Arc<Entry>,
@@ -1221,6 +1309,12 @@ impl Keeper {
         give_up: DateTime<Utc>,
         due: Due,
     ) {
+        let late = matches!(cause, Cause::Late(_));
+        if let Some(held) = self.held_back(entry).await
+            && self.hold(entry, due.at, &held, late, give_up).await
+        {
+            return;
+        }
         let claim = self.claim(entry, &cause, give_up).await;
         // It is in the log by now. What passes during the run is another's.
         drop(due);
@@ -1295,7 +1389,8 @@ impl Keeper {
     ) -> Claim {
         let at = match cause {
             Cause::OnTime(at) | Cause::Late(at) => Some(*at),
-            Cause::ByHand(_) => None,
+            // The log says for which.
+            Cause::Owed | Cause::ByHand(_) => None,
         };
         let mut run = Run::new(new_id(), RunStatus::Running, at);
         run.late = matches!(cause, Cause::Late(_));
@@ -1316,6 +1411,9 @@ impl Keeper {
                     session_id: chat_of(definition, Some(&run.id)),
                     ..run.clone()
                 };
+                if matches!(cause, Cause::Owed) {
+                    return waits::owed(definition, log, &run);
+                }
                 // Also the one an earlier try wrote: the last fire of a
                 // schedule ends it.
                 let Some(at) = at.filter(|_| !log.holds(&run.id)) else {
@@ -1345,8 +1443,12 @@ impl Keeper {
             let claimed = match held {
                 Ok(no_change) => {
                     tries.push((started_at, entry.definition()));
+                    // A claim that ends a wait and is forgotten is made twice.
+                    let durable = |definition: &Definition| {
+                        claims_on_disk(definition) || entry.log().waiting.is_some()
+                    };
                     let written = self
-                        .write_log_under(&no_change, entry, claims_on_disk, decide)
+                        .write_log_under(&no_change, entry, durable, decide)
                         .await;
                     // Whatever it decided is written: nothing is owed any more.
                     if written.is_ok() && run.late {
@@ -1400,6 +1502,7 @@ impl Keeper {
                 authority,
                 run_id: &run.id,
                 scheduled_at: run.scheduled_at.or(run.started_at).unwrap_or_default(),
+                waited: matches!(cause, Cause::Owed),
             }
             .run(self.bus.as_ref())
             .await
@@ -1418,11 +1521,21 @@ impl Keeper {
         tokio::spawn(async move { keeper.settle(&entry, run).await });
     }
 
-    /// Writes down how a run went, for as long as that takes.
+    /// Writes down how a run went, for as long as that takes. One made by hand
+    /// that got through ends the wait it was made in: the model works.
     async fn settle(&self, entry: &Entry, run: Run) {
+        let through = run.scheduled_at.is_none() && run.status == RunStatus::Ok;
+        let durable =
+            |definition: &Definition| one_by_one(definition) || entry.log().waiting.is_some();
         let mut retry = Retry::new();
         while self
-            .write_log(entry, one_by_one, |definition, log| {
+            .write_log(entry, durable, |definition, log| {
+                let in_it = |wait: &Waiting| run.started_at.is_some_and(|at| wait.since <= at);
+                let over = through && log.waiting.as_ref().is_some_and(in_it);
+                let log = match over {
+                    true => Cow::Owned(log.waited_in_vain()?),
+                    false => Cow::Borrowed(log),
+                };
                 log.settled(&run, one_by_one(definition))
             })
             .await
@@ -1539,6 +1652,7 @@ impl Keeper {
                 let entry = Entry::new(definition, record, log, stored_log);
                 self.insert(entry.clone());
                 self.keep_time(&entry);
+                self.keep_waiting(&entry, false);
             }
             Err(why) => {
                 tracing::error!(%id, %why, "a saved schedule cannot run");
@@ -1624,11 +1738,20 @@ impl Keeper {
                 continue;
             }
             let from_now = !next.enabled || next.armed_at != before.armed_at;
+            // Neither a pause nor what comes after one owes a run.
+            let owes_nothing = !next.enabled || !before.enabled;
             Entry::write(&entry.definition, next, value);
             if before.enabled && from_now {
                 self.write_off_late(&no_claim, &entry, &before).await;
             }
+            if owes_nothing {
+                // Not written: the next look does it.
+                let _ = self
+                    .write_log_under(&no_claim, &entry, on_disk, |_, log| log.waited_in_vain())
+                    .await;
+            }
             self.keep_time(&entry);
+            self.keep_waiting(&entry, true);
             for grant in [before.authority.as_ref(), sent].into_iter().flatten() {
                 self.release(grant);
             }
@@ -1676,6 +1799,7 @@ impl Keeper {
                 let before = entry.definition();
                 Entry::write(&entry.definition, definition, record);
                 self.keep_time(entry);
+                self.keep_waiting(entry, true);
                 if let Some(authority) = &before.authority {
                     self.release(authority);
                 }

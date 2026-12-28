@@ -32,7 +32,8 @@ pub enum RunStatus {
     /// have done its work or not; it is not called again for this fire.
     Interrupted,
     /// The fire came while the run before it was still in progress, or
-    /// somebody asked for it not to run ([`Run::skipped_by`]).
+    /// somebody asked for it not to run ([`Run::skipped_by`]), or its model
+    /// could not work ([`Run::waited_for`]).
     Skipped,
     /// Nothing could run it: the computer, the engine or this worker was off,
     /// or State did not answer.
@@ -79,6 +80,41 @@ pub struct Skip {
     pub by: Asker,
 }
 
+/// Why a schedule waits instead of running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// Its model is at its usage limit.
+    Limit,
+}
+
+/// A schedule that waits until its model can work, and then runs once,
+/// however many fires passed. It is kept with the runs, as a [`Skip`] is: the
+/// compare-and-set that claims the run it owes is the one that ends the wait.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Waiting {
+    /// Of the run that will say which fires did not run for it.
+    pub id: String,
+    pub reason: Reason,
+    /// The first fire that waits.
+    pub since: i64,
+    /// When it goes on, or tries again if nobody named a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    /// Whether the provider named `until`.
+    pub provider_named: bool,
+    /// How often it was put off since anybody named a time.
+    pub tries: u32,
+    /// The latest fire that waits: the one it owes a run for.
+    pub at: i64,
+    /// The one before that, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<i64>,
+    /// How many wait, `at` included.
+    pub passed: u64,
+}
+
 /// One fire, or a stretch of fires nothing ran.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Run {
@@ -107,16 +143,20 @@ pub struct Run {
     /// The one run made on return for the fires that were missed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
-    /// How many fires this stands for, when more than one was missed.
+    /// How many fires this stands for, when it is more than one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u64>,
     /// The last of them, epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
-    /// Who asked for it not to run. Absent for one skipped because the run
-    /// before it was still in progress.
+    /// Who asked for it not to run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_by: Option<Asker>,
+    /// What the schedule waited for instead of running. A `skipped` one with
+    /// neither this nor `skipped_by` came while the run before it was still in
+    /// progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_for: Option<Reason>,
 }
 
 /// A run as its event tells it, to whoever observes: when it was, and how it
@@ -142,7 +182,7 @@ pub struct RunNews {
     /// The one run made on return for the fires that were missed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
-    /// How many fires this stands for, when more than one was missed.
+    /// How many fires this stands for, when it is more than one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u64>,
     /// The last of them, epoch ms.
@@ -151,6 +191,9 @@ pub struct RunNews {
     /// Somebody asked for it not to run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_request: bool,
+    /// What the schedule waited for instead of running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_for: Option<Reason>,
 }
 
 impl From<&Run> for RunNews {
@@ -166,6 +209,7 @@ impl From<&Run> for RunNews {
             count: run.count,
             until: run.until,
             on_request: run.skipped_by.is_some(),
+            waited_for: run.waited_for,
         }
     }
 }
@@ -185,6 +229,7 @@ impl Run {
             count: None,
             until: None,
             skipped_by: None,
+            waited_for: None,
         }
     }
 
@@ -262,6 +307,10 @@ pub struct Log {
     /// writes it down as skipped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip: Option<Skip>,
+    /// While its model cannot work. The fires that wait are dealt with: the
+    /// cursor is past them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Waiting>,
     /// Scheduled fires that ran, against the schedule's `max_fires`.
     #[serde(default)]
     pub fired: u64,
@@ -298,9 +347,9 @@ impl Log {
         }
     }
 
-    /// Whether more was dealt with, or ended, here than in `other`.
+    /// Whether more was dealt with, ran, or ended, here than in `other`.
     pub fn is_ahead_of(&self, other: &Self) -> bool {
-        let reach = |log: &Self| (log.last_scheduled_at, log.totals.all());
+        let reach = |log: &Self| (log.last_scheduled_at, log.fired, log.totals.all());
         reach(self) > reach(other)
     }
 
@@ -310,6 +359,7 @@ impl Log {
         self.last_scheduled_at.filter(|at| *at > latest)?;
         Some(Self {
             last_scheduled_at: Some(now),
+            waiting: self.waiting.clone().filter(|wait| wait.at <= latest),
             ..self.clone()
         })
     }
@@ -356,6 +406,7 @@ impl Log {
                 return None;
             }
             next.pass(at);
+            next.let_go(false);
             next.fired += 1;
         }
         if let Some(gap) = missed {
@@ -402,6 +453,74 @@ impl Log {
             next.hour(at).skipped += 1;
         }
         Some(next)
+    }
+
+    /// Has the fire at `at` wait, with the `others` before it that nobody dealt
+    /// with. `begins` is the wait of a schedule that does not wait yet, with no
+    /// fire in it.
+    pub fn held(&self, at: i64, others: Option<Gap>, begins: Option<Waiting>) -> Option<Self> {
+        if self.last_scheduled_at.is_some_and(|last| at <= last) || self.skips(at) {
+            return None;
+        }
+        let mut next = self.clone();
+        let mut waiting = next.waiting.take().or(begins)?;
+        next.pass(at);
+        waiting.before = (waiting.passed > 0).then_some(waiting.at);
+        if let Some(gap) = others {
+            waiting.since = waiting.since.min(gap.first);
+            waiting.before = Some(gap.last);
+            waiting.passed += gap.count;
+        }
+        waiting.passed += 1;
+        waiting.at = at;
+        next.waiting = Some(waiting);
+        Some(next)
+    }
+
+    /// Takes the last of the fires that wait for `run`, and ends the wait. `None` when nothing waits any more: somebody
+    /// took it, or nobody wants it.
+    pub fn claimed_after_wait(&self, run: &Run) -> Option<Self> {
+        if self.holds(&run.id) {
+            return Some(self.clone());
+        }
+        let at = self.waiting.as_ref()?.at;
+        let mut next = self.clone();
+        next.let_go(true);
+        next.fired += 1;
+        next.active.push(Run {
+            scheduled_at: Some(at),
+            ..run.clone()
+        });
+        Some(next)
+    }
+
+    /// Ends the wait, and nothing is owed any more. `None` when nothing waits.
+    pub fn waited_in_vain(&self) -> Option<Self> {
+        self.waiting.as_ref()?;
+        let mut next = self.clone();
+        next.let_go(false);
+        Some(next)
+    }
+
+    /// Ends the wait, and writes down the fires that did not run for it: all of
+    /// them, or all but the last when that one `runs`.
+    fn let_go(&mut self, runs: bool) {
+        let Some(waiting) = self.waiting.take() else {
+            return;
+        };
+        let (count, until) = match (runs, waiting.before) {
+            (false, _) => (waiting.passed, waiting.at),
+            (true, Some(before)) => (waiting.passed.saturating_sub(1), before),
+            (true, None) => return,
+        };
+        self.totals.skipped += count;
+        let mut run = Run::new(waiting.id, RunStatus::Skipped, Some(waiting.since));
+        run.waited_for = Some(waiting.reason);
+        if count > 1 {
+            run.count = Some(count);
+            run.until = Some(until);
+        }
+        self.push(run);
     }
 
     /// Writes off fires that passed with nothing to run them.
@@ -600,6 +719,98 @@ mod tests {
             assert_eq!(next.skip, None, "{what}");
             assert!(next.last_scheduled_at >= Some(2000), "{what}");
         }
+    }
+
+    fn begins(at: i64) -> Waiting {
+        Waiting {
+            id: "w".to_string(),
+            reason: Reason::Limit,
+            since: at,
+            until: Some(9000),
+            provider_named: true,
+            tries: 0,
+            at,
+            before: None,
+            passed: 0,
+        }
+    }
+
+    #[test]
+    fn fires_that_wait_make_one_run_and_one_row_for_the_others() {
+        let mut log = Log::of("s1");
+        assert_eq!(log.held(1000, None, None), None, "nothing says it waits");
+        for n in 1..=5 {
+            let first = (n == 1).then(|| begins(1000));
+            log = log.held(n * 1000, None, first).unwrap();
+            assert_eq!(log.held(n * 1000, None, None), None, "a time waits once");
+        }
+        // Two that nobody dealt with join them.
+        let gap = Gap {
+            first: 6000,
+            last: 6500,
+            count: 2,
+        };
+        log = log.held(7000, Some(gap), None).unwrap();
+        let waiting = log.waiting.clone().unwrap();
+        assert_eq!((waiting.since, waiting.at), (1000, 7000));
+        assert_eq!((waiting.before, waiting.passed), (Some(6500), 8));
+        assert_eq!((log.fired, log.totals.skipped), (0, 0));
+        assert!(log.runs.is_empty() && log.active.is_empty());
+
+        let owed = Run {
+            scheduled_at: None,
+            ..run("a", 9100)
+        };
+        let ran = log.claimed_after_wait(&owed).unwrap();
+        assert_eq!((ran.fired, &ran.waiting), (1, &None));
+        assert_eq!(ran.active[0].scheduled_at, Some(7000));
+        assert_eq!(
+            serde_json::to_value(&ran.runs).unwrap(),
+            serde_json::json!([{
+                "id": "w", "status": "skipped", "scheduled_at": 1000, "count": 7, "until": 6500,
+                "waited_for": "limit",
+            }])
+        );
+        // The answer to an earlier try was lost: the same claim. Another run is
+        // not made.
+        assert_eq!(ran.claimed_after_wait(&owed), Some(ran.clone()));
+        assert_eq!(ran.claimed_after_wait(&run("b", 9200)), None);
+        // A State that forgot the claim does not bring the wait back.
+        assert!(ran.is_ahead_of(&log));
+
+        // Nobody wants it any more: none of the eight ran.
+        let over = log.waited_in_vain().unwrap();
+        assert_eq!((over.fired, over.totals.skipped), (0, 8));
+        assert_eq!(
+            (over.runs[0].count, over.runs[0].until),
+            (Some(8), Some(7000))
+        );
+        assert_eq!(over.waited_in_vain(), None);
+        // One fire alone leaves no row when it runs.
+        let one = Log::of("s1").held(1000, None, Some(begins(1000))).unwrap();
+        assert!(one.claimed_after_wait(&owed).unwrap().runs.is_empty());
+        assert_eq!(one.waited_in_vain().unwrap().runs[0].count, None);
+        // A run of a later time is for them too.
+        let later = log.claimed(&run("c", 8000), None, "g").unwrap();
+        assert_eq!((&later.waiting, later.totals.skipped), (&None, 8));
+    }
+
+    /// An older worker refuses a log with a field it does not know.
+    #[test]
+    fn a_log_says_that_it_waits_only_while_it_does() {
+        let log = Log::of("s1").held(1000, None, Some(begins(1000))).unwrap();
+        let stored = serde_json::to_value(&log).unwrap();
+        assert_eq!(stored["waiting"]["until"], 9000);
+        assert_eq!(serde_json::from_value::<Log>(stored).unwrap(), log);
+        let after = serde_json::to_value(log.waited_in_vain().unwrap()).unwrap();
+        assert!(after.get("waiting").is_none());
+    }
+
+    #[test]
+    fn a_wait_for_times_a_wrong_clock_brought_is_none() {
+        let log = Log::of("s1").held(9000, None, Some(begins(9000))).unwrap();
+        assert_eq!(log.put_right(1000, 2000).unwrap().waiting, None);
+        assert_eq!(log.put_right(9000, 9000), None);
     }
 
     #[test]

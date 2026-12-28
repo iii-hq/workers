@@ -167,8 +167,11 @@ fn went_by(
         .iter()
         .filter(|run| matches!(run.status, RunStatus::Missed | RunStatus::Skipped))
         .filter_map(|run| Some((instant(run.at())?, instant(run.until.unwrap_or(run.at()))?)))
-        .filter(|(first, last)| *first < to && *last >= from)
         .collect();
+    // These wait for a run that is still to be made.
+    let waiting = log.waiting.iter();
+    stopped.extend(waiting.filter_map(|wait| Some((instant(wait.since)?, instant(wait.at)?))));
+    stopped.retain(|(first, last)| *first < to && *last >= from);
     stopped.sort_unstable();
     let mut parts = Vec::new();
     let mut at = from;

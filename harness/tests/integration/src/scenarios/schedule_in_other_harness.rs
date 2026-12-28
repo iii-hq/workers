@@ -132,6 +132,15 @@ pub(super) fn scenario() -> ScenarioFixture {
     .build()
 }
 
+/// A prompt of the schedule's, which each run ends with what time it is.
+fn but_for_the_time(text: String) -> String {
+    match text.split_once("\n\n(It is now ") {
+        Some((PROMPT, time)) if time.contains(" UTC time.") => PROMPT.to_string(),
+        _ if text == PROMPT => "a run that does not say what time it is".to_string(),
+        _ => text,
+    }
+}
+
 fn verify(run: &RunEvidence) -> anyhow::Result<()> {
     run.expect_assistant_texts([TEXT])?;
     run.expect_message_counts(1, 1, 0)?;
@@ -145,7 +154,7 @@ fn verify(run: &RunEvidence) -> anyhow::Result<()> {
         let messages = control[label]["messages"].as_array();
         let messages = messages.into_iter().flatten();
         messages
-            .map(|item| message_text(&item["message"]))
+            .map(|item| but_for_the_time(message_text(&item["message"])))
             .collect()
     };
     let given = |harness: &str| -> Vec<(String, String)> {
@@ -154,7 +163,8 @@ fn verify(run: &RunEvidence) -> anyhow::Result<()> {
         turns
             .map(|turn| {
                 let chat = turn["session_id"].as_str().unwrap_or_default();
-                (chat.to_string(), message_text(&turn["message"]))
+                let text = but_for_the_time(message_text(&turn["message"]));
+                (chat.to_string(), text)
             })
             .collect()
     };
