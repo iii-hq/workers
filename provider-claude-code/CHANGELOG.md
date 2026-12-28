@@ -4,6 +4,9 @@
 
 ### Added
 
+- **Claude Code sees a photo it can't open.** A HEIC photo, a TIFF or another picture
+  that Claude Code doesn't open is saved as the picture the app made of it, when the
+  message has one, with that picture's extension.
 - **A conversation with limits** (chat-harnesses Part 9). Where the harness says
   a conversation asks the person first (`limited`), Claude Code runs in the mode
   `default`, and the gate asks the harness about every `Bash` and `Monitor`
