@@ -162,7 +162,8 @@ rules:
   # The console makes a new chat's worktree; an agent runs `git worktree add`.
   - '!shell::worktree::*'
   # Cloning is the harness's to offer: it asks where a folder goes and makes a
-  # project of it.
+  # project of it. `clone-with-account` fetches with the login of the github
+  # worker and answers the person's screens alone.
   - '!shell::repository::*'
   - '!run::start'
   - '!ade::conversations::*'
@@ -533,6 +534,9 @@ rules:
   # trusted engine plumbing, never direct agent calls. Starting/stopping a
   # watch or acquiring/releasing a public tunnel stays approval-gated.
   - '!github::webhooks::*'
+  # The way for git to fetch a private repository with this worker's login. It
+  # answers the ide worker alone.
+  - '!github::relay::*'
   # The iii app's plumbing: the bundle of the native UI, and the names a
   # widget's form offers.
   - '!github::native-ui'
@@ -1004,6 +1008,7 @@ rules:
   - '!*::shell::scm::*'
   - '!*::shell::worktree::*'
   - '!*::shell::repository::*'
+  - '!*::github::relay::*'
   - '!*::shell::ui-state::*'
   - '!*::shell::config-status'
   - '!*::shell::kill-session-jobs'

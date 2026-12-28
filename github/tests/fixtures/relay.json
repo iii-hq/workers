@@ -1,0 +1,37 @@
+{
+  "open": {
+    "function": "github::relay::open",
+    "request": {
+      "repository": "acme/web",
+      "secret_sha256": "5b7cacb82a4089d0fa397fb0f4989dd44f944e509417b16bfac0c42caec58a5f"
+    },
+    "answer": {
+      "id": "relay-1",
+      "port": 4711,
+      "repository": {
+        "id": 42,
+        "full_name": "acme/web"
+      },
+      "login": "octocat"
+    }
+  },
+  "close": {
+    "function": "github::relay::close",
+    "request": {
+      "id": "relay-1"
+    },
+    "answer": {
+      "closed": true
+    }
+  },
+  "no_own_login": "no_own_login",
+  "header": "x-iii-relay",
+  "repository": "/repository",
+  "refs": "/repository/info/refs?service=git-upload-pack",
+  "pack": "/repository/git-upload-pack",
+  "proof_path": "/proof/",
+  "secret": "e8b0c7d7f2068e20792fb341a8ef74e72f4d3a93d047fecf42d91324efef4dda",
+  "host": "127.0.0.1:4711",
+  "number": "ced638861701084be7fed0396cfd35befbd82795f0fb1628ec3dd7e69deb4060",
+  "proof": "760531b4fca60382ff6b4958c37f5d5db4eeb8909b2c3f00c2d7f868f850fe61"
+}

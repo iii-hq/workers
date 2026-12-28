@@ -18,6 +18,7 @@ rules:
   - '!shell::scm::*'
   - '!shell::worktree::*'
   - '!shell::repository::*'
+  - '!github::relay::*'
   - '!shell::ui-state::*'
   - '!shell::config-status'
   - '!shell::kill-session-jobs'

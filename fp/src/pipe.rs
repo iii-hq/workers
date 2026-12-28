@@ -697,6 +697,7 @@ fn forbidden_unprefixed_step(
         || function_id.starts_with("shell::worktree::")
         || function_id.starts_with("shell::repository::")
         || function_id.starts_with("github::webhooks::")
+        || function_id.starts_with("github::relay::")
         || function_id.starts_with("ade::conversations::")
         || matches!(
             function_id,
@@ -1889,6 +1890,7 @@ mod tests {
             ("shell::worktree::create", "policy denies"),
             ("shell::repository::clone", "policy denies"),
             ("github::webhooks::receive", "policy denies"),
+            ("github::relay::open", "policy denies"),
             ("ade::conversations::import", "policy denies"),
             ("kanban::ticket::delete", "policy denies"),
             ("kanban::release::delete", "policy denies"),

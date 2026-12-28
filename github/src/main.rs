@@ -104,6 +104,7 @@ async fn serve() -> Result<()> {
     let called = github::events::register_on_called(&iii);
     register_all(&iii, &cell, &called);
     github::reads::register_all(&iii, &cell);
+    let relays = github::relay::register(&iii, &cell);
 
     // Register the webhook interface even when disabled; only activation uses backends.
     github::webhooks::register(&iii, &cell).await;
@@ -121,6 +122,7 @@ async fn serve() -> Result<()> {
 
     wait_for_shutdown_signal().await?;
     tracing::info!("github worker shutting down");
+    relays.close_all().await;
     iii.shutdown_async().await;
     Ok(())
 }
