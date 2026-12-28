@@ -11,7 +11,8 @@
 //! - [`stages`] — what a column means; [`days`] — the caller's days.
 //! - [`pace`] — how fast a project goes, when it lands, whether it is late;
 //!   [`schedule`] — the same for each of its milestones, read from the board.
-//! - [`overview`] — every project at once; [`for_you`] — what waits for the person.
+//! - [`overview`] — every project at once; [`for_you`] — what waits for the person;
+//!   [`choices`] — what a widget can be about.
 //! - [`events`] — the two event functions, their observers and delivery.
 //! - [`functions`] — the typed `kanban::*` function catalog.
 //! - [`agents`] — assignable profiles via iii-directory or the agents folder.
@@ -22,8 +23,10 @@
 //! - [`working`] — who works on which ticket, now.
 //! - [`ui`] — the injected console UI; [`native_ui`] — the app for the iii app.
 
+pub mod after;
 pub mod agents;
 pub mod board;
+pub mod choices;
 pub mod config;
 pub mod configuration;
 pub mod criteria;
