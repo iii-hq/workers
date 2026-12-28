@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **"Hide whitespace" means what it means in git.** Spaces, tabs and line ends don't count wherever
   they stand in a line, so `foo(a,b)` and `foo(a, b)` are the same; a hard space still counts.
   It only looked past the start and the end of a line before.
@@ -24,6 +26,17 @@
 
 ### Added
 
+- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
+  words stay as its title only until then (`title_by: "client"`).
+- **What an agent opens is shown beside its own chat.** `ade::workspace::open` for the browser or
+  the IDE, called from a chat, opens it as that chat's panel and leaves every other chat and the
+  active tab alone, unless a tab already shares the page. New `conversation_id` input for agents in
+  a shell (`$III_SESSION_ID`), `belongs_to` to override whose a page is, `chat_panels` in `list`.
+  For such a panel the answer has no `tab_id` and no `column`.
+- **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
+  was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
+  Open a new chat to change things." (session metadata `held_to_reads`, the
+  chat's own id, so a fork doesn't say it).
 - **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
   side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
   hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
@@ -43,17 +56,6 @@
   every chat" in the pane menu keeps a panel whichever chat is on screen. Panels already open stay
   in every chat. A worker page joins in with `belongsTo: 'chat'`; every other page stays shared.
   `tabs.follow_chat: false` in the `console` configuration switches it off.
-- **What an agent opens is shown beside its own chat.** `ade::workspace::open` for the browser or
-  the IDE, called from a chat, opens it as that chat's panel and leaves every other chat and the
-  active tab alone, unless a tab already shares the page. New `conversation_id` input for agents in
-  a shell (`$III_SESSION_ID`), `belongs_to` to override whose a page is, `chat_panels` in `list`.
-  For such a panel the answer has no `tab_id` and no `column`.
-- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
-  words stay as its title only until then (`title_by: "client"`).
-- **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
-  was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
-  Open a new chat to change things." (session metadata `held_to_reads`, the
-  chat's own id, so a fork doesn't say it).
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -98,16 +100,6 @@
 
 ### Fixed
 
-- **A file that changed in nearly every line no longer freezes the console.** Its diff compared each
-  old line with each new one: 3,000 re-indented lines took two seconds, 6,000 ten, 20,000 minutes,
-  with the whole page standing still, in the chat, the IDE and every worker page. After 1,000 edits
-  only the lines both sides have are compared, which is quick and gives as good a diff. What still
-  needs more than 3,000, like a long file sorted anew, is shown as removed, then added.
-  Above some 6,000 changed lines, or 25 of 1,000 characters each, the changed words aren't marked.
-  A line above the diff says so. In a file with many long lines those have no code colours. A file
-  that is this slow to compare is edited above its diff instead of in it.
-- **Hide whitespace changes the diff that is open.** It kept showing the old one until it was
-  opened again.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -136,7 +128,17 @@
   `/login`; an older acp-client, or a command whose screen does not change, still needs it.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
+- **Hide whitespace changes the diff that is open.** It kept showing the old one until it was
+  opened again.
 - The context pane names a sub-agent once when its title is its display name.
+- **A file that changed in nearly every line no longer freezes the console.** Its diff compared each
+  old line with each new one: 3,000 re-indented lines took two seconds, 6,000 ten, 20,000 minutes,
+  with the whole page standing still, in the chat, the IDE and every worker page. After 1,000 edits
+  only the lines both sides have are compared, which is quick and gives as good a diff. What still
+  needs more than 3,000, like a long file sorted anew, is shown as removed, then added.
+  Above some 6,000 changed lines, or 25 of 1,000 characters each, the changed words aren't marked.
+  A line above the diff says so. In a file with many long lines those have no code colours. A file
+  that is this slow to compare is edited above its diff instead of in it.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
