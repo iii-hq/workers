@@ -1640,7 +1640,7 @@ fn message_after(
     if entry.origin.is_some() || is_ask_delivery(&entry.entry_id) || user.timestamp <= asked_at {
         return None;
     }
-    let text = crate::types::content::ContentBlock::join_text(&user.content);
+    let text = crate::types::attachment_names::words(&user.content);
     let text = text.trim();
     (!text.is_empty()).then(|| (text.to_owned(), user.timestamp))
 }
