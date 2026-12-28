@@ -4,32 +4,6 @@
 
 ### Added
 
-- **Running servers, by chat.** `shell::servers::list` says which programs
-  listen on a port, on which address, in which folder and from which chat they
-  were started, also when the command that started them has ended;
-  `shell::servers::on-changed` brings it live, without naming any chat. No
-  request is sent to any port, no argument is shown, and nothing is read while
-  nobody asks or observes. The answer names the `localhost` the ports are on, for
-  a worker that may run elsewhere.
-  `shell::servers::stop {id, asked?}` is the person's click and ends one server
-  with what it started, never iii, a terminal or an agent that iii started; of
-  agents started by hand it knows Claude Code, Codex, OpenCode and Gemini CLI by
-  their names (`also_ends` has the ports of others that end with it). It is
-  `stopped` once its process group is empty, also of one it started in its place
-  when it was asked to end;
-  `shell::servers::stop-own {id}` is an agent's, for its own chat's servers
-  only, and refused when a program of another chat or of none would end with
-  one. Linux and macOS.
-- **A job says when a person stopped it.** `shell::status` and
-  `shell::on-job-finished` have `stopped_by: "person"` then, so that an agent
-  doesn't take it for a crash and start it again.
-- **A command carries the chat it was started from.** `shell::exec`
-  and `shell::exec_bg` set `III_STARTED_FROM_SESSION` to the iii session id of
-  their chat, and everything they start inherits it: a server that outlives the
-  command can still be shown with its chat. A page that starts a job for a person
-  names the chat in the new `started_for` of `shell::exec_bg`. The worker alone
-  sets the variable; a call's `env` that names it is refused (`S210`), and one the worker
-  inherited itself is taken out, as is an `III_SESSION_ID`.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
@@ -94,6 +68,13 @@
   buttons, and the menu shows only the outcomes of what was asked from it. Clicking a branch
   row still opens its worktree. A stopped rebase or merge says how to
   continue or abort.
+- **A command carries the chat it was started from.** `shell::exec`
+  and `shell::exec_bg` set `III_STARTED_FROM_SESSION` to the iii session id of
+  their chat, and everything they start inherits it: a server that outlives the
+  command can still be shown with its chat. A page that starts a job for a person
+  names the chat in the new `started_for` of `shell::exec_bg`. The worker alone
+  sets the variable; a call's `env` that names it is refused (`S210`), and one the worker
+  inherited itself is taken out, as is an `III_SESSION_ID`.
 - **Remove several worktrees at once.** In the Git window's Worktrees tab,
   ⌘-click (Ctrl-click off a Mac) and Shift-click pick several worktrees, as
   in a file manager, and the rail's Remove (or Delete) removes them all
@@ -159,6 +140,9 @@
 - **Compare with…** — the working copy of a file against any branch, tag,
   recent commit or typed revision, from the editor header, the tabs or the
   explorer menu.
+- **A job says when a person stopped it.** `shell::status` and
+  `shell::on-job-finished` have `stopped_by: "person"` then, so that an agent
+  doesn't take it for a crash and start it again.
 - **A diff tab says why it shows nothing.** No line changes, only
   whitespace changed (with a button that shows it), an image, a binary, a
   turn that never touched the file or whose record is gone: each takes the
@@ -168,6 +152,22 @@
   the last commit, showing the working copy, absent at the revision) is the
   console's status row, warn-tinted when the diff shows more than the
   source promises.
+- **Running servers, by chat.** `shell::servers::list` says which programs
+  listen on a port, on which address, in which folder and from which chat they
+  were started, also when the command that started them has ended;
+  `shell::servers::on-changed` brings it live, without naming any chat. No
+  request is sent to any port, no argument is shown, and nothing is read while
+  nobody asks or observes. The answer names the `localhost` the ports are on, for
+  a worker that may run elsewhere.
+  `shell::servers::stop {id, asked?}` is the person's click and ends one server
+  with what it started, never iii, a terminal or an agent that iii started; of
+  agents started by hand it knows Claude Code, Codex, OpenCode and Gemini CLI by
+  their names (`also_ends` has the ports of others that end with it). It is
+  `stopped` once its process group is empty, also of one it started in its place
+  when it was asked to end;
+  `shell::servers::stop-own {id}` is an agent's, for its own chat's servers
+  only, and refused when a program of another chat or of none would end with
+  one. Linux and macOS.
 - **The chat composer's folder picker, in the header and the empty pane.**
   The console now shares `DirectoryPicker` (remembered projects first, a
   level-by-level browse to add one, every pick validated by this worker),
