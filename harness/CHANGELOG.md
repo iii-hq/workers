@@ -4,6 +4,49 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
+- **A conversation can ask the person first** (chat-harnesses Part 9).
+  `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
+  call only they reach waits for a permission card in the conversation, which
+  any device answers; only that answer runs it (`harness::function::resolve` does
+  not). A card of `ask` offers "Always allow this here", for that function in that
+  conversation. A policy that asks stays with its conversation
+  whatever policy a later client sends, and its sub-agents are held to it; `rev`
+  numbers a client's editions of it, so that a message sent under an older one does
+  not bring that back. After the `pre_call` hooks, which are told of it
+  (`limited: true`), so a yes given on approval-gate's card is enough. A pipe, a
+  batch, a schedule, a queued message, a bridge or a command of iii's shell is judged
+  as the strictest of the calls it names. An observer that stays is not told of what
+  such a conversation did itself, so that it can't notify itself in a loop. An older
+  harness refuses what only the new lists reach. No agent calls or observes
+  `approval::*`, in any conversation.
+- **Another harness's conversation can be told what it is for, and held to such a
+  policy.** `capabilities.instructions`: the turn carries the send's
+  `options.system_prompt` as `instructions`. `capabilities.limits`: the turn
+  carries `limited: true`, with `person: true` when a person wrote its message, and
+  the worker asks `harness::limits::check` about each shell command, which reads an
+  `iii call` as the function it names, and leaves alone what a commit message, a
+  search or a note says of iii. A worker that takes no turn may say why
+  (`{ accepted: false, reason }`), and the person reads it. New,
+  internal: `harness::limits::check`, `::always`, `::get`, `::forget`. Such a
+  conversation doesn't switch harness. One that doesn't declare `limits` gets no
+  message under such a policy (`limits_not_held`), unless the policy says that the
+  person knows: `unheld: true`, which its turns carry too. A worker may say why it
+  holds nobody to one now (`limits_detail` of its description, in
+  `harness::harnesses::list` and in the refusal).
+- **A voice call in any conversation, not only in a side chat** (home-views H60–H64).
+  `options.voice.returnable` gives words said aloud back in every conversation when
+  something waits for a tap. `harness::side-chat::said` takes `own: true`: what a call
+  heard and said is written there, and an agent that keeps a conversation of its own
+  gets it once, beside its next message (`said` of a turn and of a steer, for a harness
+  with `capabilities.said`; at the head of the message for any other).
+  `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
+  conversation with limits iii is told that a card, not words, takes the yes. No agent
+  calls `voice::talk::*`.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
@@ -50,6 +93,35 @@
 
 ### Fixed
 
+- **A compaction keeps the last question when the harness wrote after it.** A notice to
+  the model (the session context changed, a skills update, what a hook adds, a rejected
+  result, a reply that was cut) is a user message, so a compaction took the newest one for
+  the start of the last exchange, and a forced `/compact` summarised the question it came
+  after. The harness now tells context-manager which messages nobody sent
+  (`options.notice_indices`), in a compaction of any kind. A message of the person's, a
+  steer, another agent's message, a sub-agent's report and an observer's notification still
+  begin an exchange. A last exchange too large to keep whole is cut as before. A forced
+  `/compact` of a conversation with one exchange answers that there is nothing to compact,
+  notices or not. An older context-manager ignores the list and cuts as before.
+- **`compose::validate` no longer answers about another file than the one
+  named.** Every `compose::*` call of a turn is pinned to the project's compose
+  file, so a `compose::validate` that named a file the agent had written got the
+  project's file checked and a clean answer, and the agent delivered a file that
+  starts nothing. A call that names another file is refused
+  (`compose_validate_file_not_read`) and says the file was not read.
+- **A read that fails while the harness starts no longer costs a session its
+  observers.** The startup sweep gave up on it, and nothing observed those
+  bindings again: a parent then heard of its sub-agent's end only at the
+  report's deadline, six hours later. The sweep now runs again, and a list of
+  bindings it cannot read never makes it wait for a worker to connect. A start
+  that finds an observer's id still held reads the binding again before it takes
+  the id over, and leaves alone an observer that a spawn put there meanwhile.
+
+- **A state change missed while the harness was away is delivered after a failed
+  read too.** A one-shot observer of a state key reads that key once it observes
+  again. When that read failed, or the store did, or the session's own harness
+  had not connected yet, the session heard nothing before the observer's
+  deadline. The harness now tries again until then.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
@@ -57,6 +129,20 @@
   a card of the same worker waits in the session, its last turn takes the next one.
 
 ### Changed
+
+- **The model reads a file's name where the message mentions it.** A user message's
+  `@attachment(id="a_…")` tokens reach the model as the names of their files (`compare
+  report.pdf with login.png`), with the id beside a name that two files share, and with the
+  token kept beside the name of an earlier message's file. In a message that names a file it
+  carries, the `<attachment>` note of each picture stands right before the picture and tells
+  which of the message's pictures it is. A compaction record keeps the names of the files
+  before the tail it leaves (`file_names`, up to 16 KiB, the oldest forgotten first), so that
+  the kept messages are sent as they were. Titles, previews, side chats, memory queries and the
+  context given to another harness's agent get the names as well. The transcript keeps the
+  tokens, and a message without them is sent byte for byte as before. A conversation that
+  already has such messages is read anew once, on its first turn after the update: its cached
+  prefix changes, and a model whose reasoning is bound to that prefix loses the earlier
+  reasoning.
 
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was

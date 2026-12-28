@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **Attached pictures keep more detail.** A large picture is shrunk to 2576 px on its long edge,
   what Claude 4.7 and later read, instead of 1568 px. A PNG stays a PNG, so the small text of a
   screenshot isn't smeared, and a picture that has to become a JPEG gets a white background where it
