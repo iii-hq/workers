@@ -272,6 +272,8 @@
 
 ### Fixed
 
+- **An open picture shows its new version** when an agent or a command writes it
+  again. It stayed the old one until the tab was closed and opened.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine

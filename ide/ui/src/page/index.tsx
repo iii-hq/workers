@@ -94,6 +94,8 @@ import { entryFile, type ScaffoldResult } from './new-worker'
 import { type GitChange, type GitState, gitChanges } from './git'
 import type { CommitDetails, CommitFile } from './git-log-window'
 import { gitDiscard } from './git-actions'
+import { imageMimeFromPath } from './file-kinds'
+import { refreshImage } from './image-refresh'
 import { EDITOR_FULL_READ_BUDGET } from './large-file'
 import { watchGit } from './git-watch'
 import { useWorkspaceChanges } from './live'
@@ -1300,11 +1302,18 @@ export function ShellExplorerPage({
     if (!currentRoot || !active || active.target.kind !== 'file') return
     const path = active.target.path
     const cached = cacheRef.current.get(path)
-    // An image preview follows the disk through its own render path; a
-    // windowed read has no whole body to refresh.
-    if (cached?.image || cached?.window) return
+    // A windowed read has no whole body to refresh.
+    if (cached?.window) return
     const absPath = joinPath(currentRoot, path)
     if (!changedAbsRef.current.has(absPath)) return
+    const mime = cached?.image ? imageMimeFromPath(path) : null
+    if (cached !== undefined && mime !== null) {
+      const stillOpen = () => rootGenerationRef.current === generation && cacheRef.current.get(path) === cached
+      void refreshImage(host, absPath, mime, cached, objectUrlsRef.current, stillOpen).then((changed) => {
+        if (changed) setFileBump((n) => n + 1)
+      })
+      return
+    }
     coderReadFile(host, absPath, { maxOutputBytes: EDITOR_FULL_READ_BUDGET })
       .then((out) => {
         if (rootGenerationRef.current !== generation || rootRef.current !== currentRoot) return
