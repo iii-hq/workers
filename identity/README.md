@@ -53,23 +53,29 @@ iii call identity::team::get                          # the team of this engine
 iii call identity::team::get server=team.example.com  # a team this machine joined
 ```
 
-`identity::member::remove who=ana` takes her off the team, with all her
-machines. An admin (`identity::member::invite … admin=true`) can invite and
-remove from their own machine, with `server`; anyone can invite another machine
-of their own. Somebody who was removed comes back with a new invite, on the same
+`identity::member::remove who=ana` takes her off the team, with all her machines
+and the invites she made that nobody used yet. Whoever used one stays until you
+remove them too. An admin (`identity::member::invite … admin=true`) can invite
+and remove from their own machine, with `server`; anyone who came with an invite
+can invite another machine of their own. Somebody who was removed comes back with a new invite, on the same
 machine too: it takes the place of what that machine had.
 
 ### The door
 
 An engine answers whoever reaches its port, so put an
 [`rbac-proxy`](https://github.com/iii-hq/workers/tree/main/rbac-proxy) in front
-of it and give the others the proxy's address, behind TLS. This is all it needs
+of it and give the others the proxy's address, behind TLS. This is what it needs
 in its configuration:
 
 ```yaml
 rbac:
   auth_function_id: identity::authenticate
+  session_max_age_ms: 3600000   # ask again who is there every hour
 ```
+
+The proxy looks at a token when a machine connects. Without the second line, a
+connection that is open when its person is removed stays open; the workers
+behind it still stop answering that person at once.
 
 A member then reaches the functions in `member_functions` and nothing else, and
 an open invite only the function that exchanges it. What a member's machine
@@ -84,7 +90,7 @@ connect may do that already.
 
 ```yaml
 provider: ""            # iii-cloud also lets in who the iii-cloud worker vouches for; empty: invites only
-member_functions:       # what a member may call through the proxy
+member_functions:       # what a member may call through the proxy: ids, or <worker>::*
   - kanban::team::hello
   - kanban::team::call
   - chat-server::team::hello
@@ -102,8 +108,11 @@ data_path: data/identity          # team.json and servers.json, in the Compose p
 A worker that serves a team never keeps a list of people, a token or an invite.
 
 **On the team's engine** it registers `<worker>::team::hello` and
-`<worker>::team::call`, named in `member_functions`. A machine says hello with
-its token. Ask whose it is:
+`<worker>::team::call`, named in `member_functions`, both with
+`.observable(false)`: through the proxy a member may observe what they may call,
+and an observer sees what the others send. `identity::verify` refuses to answer
+a function that can be observed. A machine says hello with its token. Ask whose
+it is:
 
 ```rust
 let person = iii.call(CallRequest::new(
@@ -137,10 +146,10 @@ and is kept nowhere else.
 | `NOT_A_MEMBER` | The token is nobody's, or its person was removed |
 | `NOT_JOINED` | This machine is not on that team; it needs an invite |
 | `SIGN_IN_REQUIRED` | The person has to sign in with the provider |
-| `IDENTITY_UNAVAILABLE` | Nobody can say now; the same call may work later |
+| `IDENTITY_UNAVAILABLE` | Nobody can say now; the same call may work later. Also what a join says when the proxy closes the door on an invite that is no good any more: from outside, that looks like a server that is away |
 | `INVITE_REFUSED` | The invite was used, taken back or is older than a week |
 | `CANNOT_KEEP_TOKEN` | The `secrets` worker of this machine is missing or cannot open its vault; the message says what to do, and the invite is not used |
-| `NOT_ALLOWED` | Only an admin, or only a worker in `token_consumers`, may |
+| `NOT_ALLOWED` | Only an admin, or only a worker in `token_consumers`, may; or the function that asked `identity::verify` can be observed |
 | `PERSON_ONLY` | An agent asked for what only a person does |
 
 ## Agents
@@ -167,7 +176,13 @@ address instead of an invite: `identity::join url=wss://…`.
 team's owner did not let in; `identity` takes everybody it accepts. `subject` is
 the account's id and `machine` the sign-in's (letters, digits and hyphens); both
 stay the same when a token is renewed. The team's name for the person is made
-from `handle` the first time and stays.
+from `handle` the first time and stays. Register both with
+`.observable(false)`: tokens go through them.
+
+Being an admin by `admin` ends when `verify` stops saying it. When the provider
+does not let somebody in any more, their machines are out as their tokens end.
+Nobody tells `identity` that they are gone, so remove them too: that also takes
+back the invites they made.
 
 An invite and a provider work side by side, and a person removed from the team
 stays out whatever the provider says, until somebody invites them again.
