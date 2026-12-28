@@ -167,6 +167,7 @@ function stop(): void {
   for (const dispose of off) dispose()
   off = []
   set(waits, false)
+  clearTimeout(away)
   away = setTimeout(() => set(new Map()), AWAY_MS)
 }
 
