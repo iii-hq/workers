@@ -539,7 +539,7 @@ async fn rebuild(
 /// The model-facing window the Harness derives from these entries of `session_id`
 /// (its own attachments are the ones the model saw as files).
 fn window(session_id: &str, entries: &[LoadedEntry]) -> Result<Vec<(String, Value)>, EvalError> {
-    harness::window::build(session_id, entries, 0, None, None)
+    harness::window::build(session_id, entries, 0, &Default::default(), None, None)
         .candidate
         .into_iter()
         .map(|(id, message)| Ok((id, serde_json::to_value(message)?)))
