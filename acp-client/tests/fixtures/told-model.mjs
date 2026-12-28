@@ -14,9 +14,10 @@ function reply({ messages, tools = [] }) {
   const names = tools.map((tool) => tool.function?.name)
   const shell = names.find((name) => ['bash', 'shell'].includes(name))
   const helper = names.find((name) => ['task', 'subagent'].includes(name))
-  // fx's shell runs, reads and stops.
+  // fx's shell runs, reads and stops; before 0.0.17 it takes that in `request`.
   const takes = tools.find((tool) => tool.function?.name === shell)?.function?.parameters?.properties ?? {}
-  const input = takes.action ? { action: 'run', command } : { command, description: 'As told' }
+  const act = { action: 'run', command }
+  const input = takes.request ? { request: act } : takes.action ? act : { command, description: 'As told' }
   // Without such a tool it does nothing, so that the test sees it.
   const call = said.includes('sub-agent')
     ? [helper, { description: 'As told', prompt: `run: ${command}`, subagent_type: 'general', agent: 'general' }]

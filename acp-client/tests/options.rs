@@ -2236,9 +2236,9 @@ async fn a_later_fx_starts_in_what_the_chats_mode_needs_and_saves_nothing() {
 #[tokio::test]
 async fn a_later_fx_starts_anew_when_the_chats_mode_or_a_pick_changes_it() {
     let (_dir, s) = later("full-access", "manual").await;
-    let completed = |turn: &'static str| async {
-        let s = &s;
-        assert_eq!(run(s, "s1", turn).await["status"], "completed", "{turn}");
+    let chat = &s;
+    let completed = |turn: &'static str| async move {
+        assert_eq!(run(chat, "s1", turn).await["status"], "completed", "{turn}");
     };
     completed("t1").await;
     on(&s, "full");
