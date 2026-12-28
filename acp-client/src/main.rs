@@ -25,11 +25,9 @@ struct Cli {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
+    let asked = std::env::var(EnvFilter::DEFAULT_ENV).ok();
+    let filter = EnvFilter::new(acp_client::logs::directives(asked.as_deref()));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?

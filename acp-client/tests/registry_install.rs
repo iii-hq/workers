@@ -318,7 +318,10 @@ async fn go_back(worker: &Arc<Manager>) {
 
 async fn remove(worker: &Arc<Manager>) -> Result<(), String> {
     let agent = request(json!({"id": "made-up"}));
-    worker.registry_remove(agent).await
+    // iii keeps no key for it.
+    let note = worker.registry_remove(agent).await?;
+    assert_eq!(note, None);
+    Ok(())
 }
 
 /// Publishes `version`, and installs it. Nobody has seen it yet.

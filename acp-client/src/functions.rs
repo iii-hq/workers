@@ -517,10 +517,13 @@ fn register_installs(iii: &IIIClient, manager: &Arc<Manager>) {
         REGISTRY_REMOVE,
         RegisterFunction::new_async(move |request: AgentRequest| {
             let m = m.clone();
-            async move { done(m.registry_remove(request).await) }
+            async move {
+                let note = m.registry_remove(request).await.map_err(Error::Handler)?;
+                Ok::<_, Error>(note.map_or(json!({}), |note| json!({"note": note})))
+            }
         })
         .description(
-            "Stop an installed agent, and an install of it that runs, and remove its files. Its own settings and sign-in stay, and so do its chats.",
+            "Stop an installed agent, and an install of it that runs, and remove its files. Its own settings and sign-in stay, and so do its chats. Answers a note where iii keeps a key for it, which stays too.",
         )
         .metadata(internal()),
     );

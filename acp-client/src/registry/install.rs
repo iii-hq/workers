@@ -20,7 +20,7 @@ pub use super::record::Yes;
 use super::record::{Version, Versions, folder_of, key};
 use super::seal::{Look, Seal};
 use super::shelf::ShowRequest;
-use super::{Agent, Platform, unpack};
+use super::{Agent, Platform, own, unpack};
 use crate::builtin::iii_cli_env;
 use crate::cache::ProbeStatus;
 use crate::functions::REGISTRY_ON_CHANGED;
@@ -29,6 +29,8 @@ use crate::manager::Manager;
 use crate::probe::probe;
 use crate::writer::now_ms;
 
+/// For a look into iii's `secrets` worker.
+const SECRET_MS: u64 = 10_000;
 /// The second yes is waited for this long; then the download goes.
 const SECOND_YES: Duration = Duration::from_secs(15 * 60);
 
@@ -656,9 +658,15 @@ impl Manager {
     }
 
     /// Takes away iii's copy, and stops it, and an install of it that runs.
-    /// What the agent keeps itself, its settings and its sign-in, stays.
-    pub async fn registry_remove(self: &Arc<Self>, req: AgentRequest) -> Result<(), String> {
+    /// What the agent keeps itself, its settings and its sign-in, stays, and so
+    /// does a key that iii keeps for it: then the person is told where.
+    pub async fn registry_remove(
+        self: &Arc<Self>,
+        req: AgentRequest,
+    ) -> Result<Option<String>, String> {
         persons(&req.session_id)?;
+        let own = own::find(self.options.registry.own, &req.id);
+        let kept = own.and_then(|own| own.key.as_ref());
         let run = {
             let mut runs = lock(&self.installs.runs);
             let run = runs.get(&req.id).filter(|run| !run.ended()).cloned();
@@ -682,9 +690,21 @@ impl Manager {
         }
         match removed {
             // There was only the install, and that one is gone.
-            Err(why) if run.is_some() && why == UNKNOWN => Ok(()),
-            removed => removed,
+            Err(why) if run.is_some() && why == UNKNOWN => {}
+            removed => removed?,
         }
+        let Some(kept) = kept else {
+            return Ok(None);
+        };
+        let asked = json!({"name": kept.secret});
+        let secret = self.host().call("secrets::get", asked, SECRET_MS).await;
+        let there = secret.is_ok_and(|secret| !secret.is_null());
+        Ok(there.then(|| {
+            format!(
+                "Its key stays in iii's secrets, as {}. Delete it there if you don't want to use the agent again.",
+                kept.secret
+            )
+        }))
     }
 
     async fn change_installed(

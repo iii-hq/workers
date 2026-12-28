@@ -120,6 +120,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   the maker's link, and the key it gives goes to the `secrets` worker, for
   acp-client alone. Without that worker the sign-in says to add it. Sign out
   deletes the key, and its answer has a `note` for the person.
+- **Values and headers stay out of the logs.** With `RUST_LOG` at `debug` or
+  `trace` the libraries for the engine's and the registry's connections print
+  whole messages. They stay at `info` now, whatever it says.
 - **iii can have agents of its own whose maker has a library instead of a
   program.** The library comes from npm once the person said yes to its page,
   like any agent from npm, and is no part of iii. A program that comes with

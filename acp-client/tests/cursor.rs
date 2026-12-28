@@ -584,6 +584,10 @@ async fn it_says_whose_account_pays_and_where_it_runs() {
     assert!(text.starts_with("Grok Build (Cursor) runs on your Cursor account."));
     // The harness leaves out a longer one.
     assert!(text.chars().count() <= 400, "{text}");
+    assert!(
+        text.ends_with("without asking, so only use it in folders you trust."),
+        "{text}"
+    );
     assert_eq!(said["notice"]["url"], "https://cursor.com/pricing");
     assert_eq!(said["full_only"], true);
     assert!(desk.row().await.kept_key);
@@ -619,6 +623,22 @@ async fn a_sign_out_deletes_the_key_and_says_that_it_stays_valid() {
     assert_eq!(end["status"], "failed", "{end}");
     assert_eq!(end["error_kind"], "auth_required");
     assert_eq!(desk.asked("send").len(), 1);
+}
+
+#[tokio::test]
+async fn removing_the_agent_says_that_its_key_stays() {
+    for signed_in in [true, false] {
+        let desk = Desk::new().await;
+        desk.takes(&[KEY]);
+        if signed_in {
+            desk.sign_in(KEY).await;
+        }
+        let agent = serde_json::from_value(json!({"id": ID})).unwrap();
+        let note = desk.worker.registry_remove(agent).await.unwrap();
+        let says = "Its key stays in iii's secrets, as ACP_CLIENT_CURSOR_KEY. Delete it there if you don't want to use the agent again.";
+        assert_eq!(note.as_deref(), signed_in.then_some(says));
+        assert_eq!(desk.kept().is_some(), signed_in);
+    }
 }
 
 #[tokio::test]

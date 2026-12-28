@@ -22,6 +22,7 @@ pub mod host;
 pub mod key;
 pub mod launch;
 mod limits;
+pub mod logs;
 pub mod manager;
 pub mod media;
 mod model_lists;
