@@ -9,27 +9,6 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
-- **A question can leave the agent working.** `harness::ask` takes
-  `keep_working: true`: the turn goes on, and the answer joins it or starts a
-  new one. The entry and the result details carry it. A chat message with a line
-  for each question of such a card closes only the open card it fits best; when
-  two fit alike, all stay open. A turn that finishes with a question still open
-  now reads `awaiting answer`, and withdrawing the last open question clears
-  that. What the model reads about an ask now says, for each mode, whether its
-  turn ends. The entry keeps when its answer was given
-  (`answered_at`), so a Stop pressed after it still holds when the delivery is
-  late, for an hour and until the harness restarts.
-  Before going back to an earlier harness, answer or dismiss every open question
-  with `keep_working`, and let a given answer arrive: that harness can't close
-  such a card, deleting the chat there doesn't finish, and neither does its start
-  while an answer is under way. Starting this version again puts it right.
-- **An option of a question can carry a preview.** `harness::ask` and
-  `harness::ask::open` take `preview` on an option: markdown of up to 4,000
-  characters that a client may show under it. The entry carries it while the
-  question is open, the result details for good.
-  Before going back to an earlier harness, answer or dismiss every open question
-  with a preview: that harness can't close its card, and deleting the chat there
-  doesn't finish. Starting this version again puts it right.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
@@ -130,12 +109,19 @@
   project's file checked and a clean answer, and the agent delivered a file that
   starts nothing. A call that names another file is refused
   (`compose_validate_file_not_read`) and says the file was not read.
-- **An old message closes only the card that must have sent it.** A question from
-  before entries were kept can be answered by a message that names no card. Where
-  another card could have sent it as well, the question stays open now, instead
-  of its answer being refused and lost. `harness::ask::settle` refuses to record a
-  dismissal once the question's answer is given or on its way (`already answered
-  by …`).
+- **A read that fails while the harness starts no longer costs a session its
+  observers.** The startup sweep gave up on it, and nothing observed those
+  bindings again: a parent then heard of its sub-agent's end only at the
+  report's deadline, six hours later. The sweep now runs again, and a list of
+  bindings it cannot read never makes it wait for a worker to connect. A start
+  that finds an observer's id still held reads the binding again before it takes
+  the id over, and leaves alone an observer that a spawn put there meanwhile.
+
+- **A state change missed while the harness was away is delivered after a failed
+  read too.** A one-shot observer of a state key reads that key once it observes
+  again. When that read failed, or the store did, or the session's own harness
+  had not connected yet, the session heard nothing before the observer's
+  deadline. The harness now tries again until then.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
@@ -276,6 +262,20 @@
 - A turn on an account whose removal tmux never answered says that tmux isn't answering.
 - Permissions: agents may call those three reads; sign-ins, `set_default`, pins, edits, removals
   and rules need the person's approval, as `tmux::accounts::*` do; `resolve` is denied.
+- **A question can leave the agent working.** `harness::ask` takes
+  `keep_working: true`: the turn goes on, and the answer joins it or starts a
+  new one. The entry and the result details carry it. A chat message with a line
+  for each question of such a card closes only the open card it fits best; when
+  two fit alike, all stay open. A turn that finishes with a question still open
+  now reads `awaiting answer`, and withdrawing the last open question clears
+  that. What the model reads about an ask now says, for each mode, whether its
+  turn ends. The entry keeps when its answer was given
+  (`answered_at`), so a Stop pressed after it still holds when the delivery is
+  late, for an hour and until the harness restarts.
+  Before going back to an earlier harness, answer or dismiss every open question
+  with `keep_working`, and let a given answer arrive: that harness can't close
+  such a card, deleting the chat there doesn't finish, and neither does its start
+  while an answer is under way. Starting this version again puts it right.
 - Skipping Claude Code's permission prompts (claude-code-skip-permissions §1-§3). The Chat
   settings gain `claude_code: { skip_permissions }` (`false` by default, always in
   `harness::chat-settings::get` and `on-changed`; `set` takes `true`, `false` or `null`, refuses
@@ -367,12 +367,6 @@
 
 ### Fixed
 
-- **A question card without a stored entry is answered once.** Its answer went
-  through the chat's composer. While the chat could not send, the card opened
-  again after three seconds and a second click queued a second answer; both
-  went out later. `harness::ask::answer` now takes such a question too: with
-  the new, optional `turn_id` it finds the question in the conversation, and
-  the first answer wins, in every tab.
 - **The end of a turn in another harness is announced when its queue cannot be read.** The end
   reads the session's queued messages after the turn is written as ended, and a read that failed
   there returned its error: no `harness::on-turn-completed` went out, a parent agent was not told
@@ -542,6 +536,13 @@
   longer cancels a newer one's. An item that moves to another tree fires
   `harness::on-needs-you` `clear` for the root it left and `set` for its new one, at one
   revision.
+- **An option of a question can carry a preview.** `harness::ask` and
+  `harness::ask::open` take `preview` on an option: markdown of up to 4,000
+  characters that a client may show under it. The entry carries it while the
+  question is open, the result details for good.
+  Before going back to an earlier harness, answer or dismiss every open question
+  with a preview: that harness can't close its card, and deleting the chat there
+  doesn't finish. Starting this version again puts it right.
 - Needs-you revisions are kept before anyone can see them. The harness restores the
   high-water mark before it registers `harness::needs-you::list`, and does not start when the
   mark cannot be read or the new one written (20 tries, 250 ms apart; a missing mark is a
@@ -662,6 +663,18 @@
   reply cut after it wrote text still ends the turn on that text. After a reply kept beside
   `harness::set-description`, a next step cut this way also goes on instead of ending on
   the kept reply, which is still the result if the turn then ends with no text.
+- **A question card without a stored entry is answered once.** Its answer went
+  through the chat's composer. While the chat could not send, the card opened
+  again after three seconds and a second click queued a second answer; both
+  went out later. `harness::ask::answer` now takes such a question too: with
+  the new, optional `turn_id` it finds the question in the conversation, and
+  the first answer wins, in every tab.
+- **An old message closes only the card that must have sent it.** A question from
+  before entries were kept can be answered by a message that names no card. Where
+  another card could have sent it as well, the question stays open now, instead
+  of its answer being refused and lost. `harness::ask::settle` refuses to record a
+  dismissal once the question's answer is given or on its way (`already answered
+  by …`).
 - A call an `agent_call` model made under its target's own name (`coder::read-file` with
   `{description, payload}`, which provider-claude-code models send now and then) ran as the
   wrapper would, but stayed in the transcript as the model wrote it: the Chat cards named the
