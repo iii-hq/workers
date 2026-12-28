@@ -2,7 +2,7 @@
 name: kanban-tickets
 description: >-
   Work tickets on the kanban board from an agent session: find and claim a
-  ticket, comment, and observe kanban::on-comment as a feedback loop without
+  ticket, show your plan, mark its criteria with their proof, comment, and observe kanban::on-comment as a feedback loop without
   being notified about your own comments. Finish by moving the ticket to in
   review or done — deleting a ticket is a human action.
 type: how-to
@@ -54,8 +54,12 @@ human reads.
    so reading the board on every notification only inflates your context.
 2. **Claim it** — assign yourself and move it:
    `kanban::ticket::update { "id": "KAN-7", "assignee": "<your-profile-id>", "status": "in_progress", "actor": "<your-profile-id>" }`
-3. **Report** — `kanban::comment::create { "ticket_id": "KAN-7", "body": "…", "author": "<your-profile-id>" }`
-4. **Hand off** — move it to the column the work deserves:
+3. **Plan, and keep it true** — before the work, say the steps; while it goes
+   on, what you are doing now. See *Criteria and the plan* below.
+4. **Mark each criterion** when it is met, with its proof.
+5. **Report** — `kanban::comment::create { "ticket_id": "KAN-7", "body": "…", "author": "<your-profile-id>" }`
+6. **Hand off** — when every criterion is met, move it to the column the work
+   deserves:
    `kanban::ticket::move { "id": "KAN-7", "status": "in_review", "actor": "<your-profile-id>" }`
    when it needs a check, `"status": "done"` when it is finished and
    verified. Never delete it — see *Finishing a ticket* below.
@@ -72,6 +76,89 @@ another agent's concurrent label edit is not overwritten.
 and on a comment so does `author`. Pass your own agent-profile id in both:
 the activity timeline then reads honestly, and — the part that matters — the
 comment filters below key on exactly that string.
+
+**Say which conversation you are, if you run outside iii** (Claude Code, Codex,
+any agent that calls with `iii call`). Read this conversation's iii session id
+once, with `printenv III_SESSION_ID || true`, and write it out as `session_id`
+in every write: `ticket::create`, `update`, `move`, `plan` and `criterion`,
+`comment::create`, `question::record`, `milestone::create` and `update`. Without
+it the board shows nobody at work on your ticket; with it, a conversation that
+iii runs shows, and one iii doesn't know is only linked. Don't put the variable in the
+command: a command with one may ask the person every time. If it printed
+nothing, leave it out. An agent of iii's own leaves it out too: its turn says it.
+
+### Criteria and the plan
+
+A ticket's `criteria` are what done means: one line each, in the order they are
+checked. They are a field of the ticket, not a part of its description, so each
+one is marked by itself and the board shows "3 of 5".
+
+```json
+kanban::ticket::create {
+  "title": "Rotate signing keys without downtime",
+  "criteria": ["Two keys can be active at once. Verify: keys.test.ts", "No delivery is lost during a rotation. Verify: the overlap test"],
+  "actor": "<your-profile-id>"
+}
+kanban::ticket::criterion { "id": "KAN-7", "criterion": "Two keys can be active at once. Verify: keys.test.ts", "met": true, "proof": "7 tests pass", "actor": "<your-profile-id>" }
+```
+
+- **Mark one when you have seen it hold**, right then, not all of them at the
+  end. `proof` says how you know, in a few words, and may carry a link:
+  `{ "text": "Screenshot at 390 px", "link": "iii://storage/…" }`. An agent that
+  gives none is refused, and so is a call that doesn't say who makes it.
+- **Take it back** with `"met": false` when it stops holding, and when you
+  review it and it doesn't hold.
+- `criteria` on `kanban::ticket::update` replaces the whole list. The ones with
+  the same words keep whether they are met; one with other words is a new
+  criterion, not met. What left the list stays in the activity: never drop or
+  reword one to make a ticket pass.
+- A ticket from before this has its criteria in the description. When you claim
+  it, copy them into `criteria`, word for word.
+
+A **plan** is the steps you will take, said before you start. `doing` is what
+you are doing now, in a few words a person who doesn't know the code reads at a
+glance:
+
+```json
+kanban::ticket::plan { "id": "KAN-7", "steps": ["Read how keys are stored", "Sign with both keys", "Test the overlap", "Retire the old key"], "doing": "Reading how keys are stored", "actor": "<your-profile-id>" }
+kanban::ticket::plan { "id": "KAN-7", "doing": "Running the tests, 61 of 96", "actor": "<your-profile-id>" }
+kanban::ticket::plan { "id": "KAN-7", "steps": [{ "title": "Read how keys are stored", "state": "done" }, { "title": "Sign with both keys", "state": "doing" }, "Test the overlap", "Retire the old key"], "doing": "Signing with both keys", "actor": "<your-profile-id>" }
+```
+
+- 3 to 8 steps, each a thing a person would recognise as done. When the plan
+  turns out wrong, send the new one: `steps` sets them all, and a step with the
+  same title keeps its state.
+- Change `doing` when what you do changes, and at most every minute or so while
+  one thing goes on. It costs one small call and writes nothing in the activity.
+- Before you wait for someone, say so in `doing` ("Waiting for the review").
+
+### Milestones
+
+A milestone is a step of a project with a due date. `kanban::milestone::list
+{ "project": "Webhooks v2" }` returns them in order with their counts and the
+day each is due and lands.
+
+```json
+kanban::ticket::update { "id": "KAN-9", "add_milestones": ["Signed payloads"], "actor": "<your-profile-id>" }
+```
+
+Put a ticket in the milestone it is needed for, or in none. Creating and
+changing milestones is planning: the Product Manager and the Tech Lead do it.
+No agent completes, reopens or deletes one. When every ticket of a milestone is
+done it says `ready`; a person looks at it and completes it.
+
+### What comes after what
+
+```json
+kanban::ticket::update { "id": "KAN-67", "add_after": ["KAN-58"], "actor": "<your-profile-id>" }
+```
+
+Say it when a ticket needs what another one brings: its card then shows what it
+waits for. On a ticket that exists use `add_after` and `remove_after`: they leave
+alone what someone else set.
+
+It only informs: the ticket can still be moved, assigned and dispatched, and no
+event says that the wait is over. To know, observe the ticket it waits for.
 
 ### Subtasks, projects and releases
 
@@ -274,13 +361,17 @@ kanban::comment::list {
 ### Do not reach for kanban::on-change when you need author filtering
 
 `kanban::on-change` is the board-wide event: args
-`{ ticket_id?, parent_id?, release_id?, events?, ticket? }`, where `parent_id`
-keeps the parent itself and any of its children, `release_id` keeps tickets in
-that release and the change that moved one out of it, and `events` is any of
+`{ ticket_id?, parent_id?, release_id?, project_id?, events?, ticket? }`, where
+`parent_id` keeps the parent itself and any of its children, `release_id` and
+`project_id` keep tickets in that release or project and the change that moved
+one out of it, and `events` is any of
 `ticket.created`, `ticket.updated`, `ticket.moved`, `ticket.deleted`,
-`ticket.restored`, `comment.created`, and `ticket` takes the same `full` /
-`summary` choice. It carries the ticket and is the right function for keeping
-a board view in sync or for a done-watch.
+`ticket.restored`, `ticket.progress`, `comment.created`, and `ticket` takes the
+same `full` / `summary` choice. It carries the ticket and is the right function
+for keeping a board view in sync or for a done-watch. `ticket.progress` (a plan
+or a criterion changed, your own writes included) comes only when `events` names
+it, and always with the summary, whatever `ticket` asks for: read
+`kanban::ticket::get` for the plan and the criteria themselves.
 
 It selects by **ticket and event name only** — there is no `author` and no
 `exclude_author`. An observer with args
@@ -328,7 +419,11 @@ ids from `kanban::config::info` if the board has been reconfigured.
 - Address tickets by `KAN-n` or by uuid; both work every time.
 - File subtasks with `parent` (one level); set `project` / `release` on tickets
   if they apply, never create or ship them. Progress counts only `done_status`.
-- Pass `actor` on writes and `author` on comments — your agent-profile id.
+- Write what done means as `criteria`; mark each with its proof when you have
+  seen it hold, and never reword one to make it pass.
+- Say your plan before the work and keep `doing` true while it goes on.
+- Pass `actor` on writes and `author` on comments — your agent-profile id — and,
+  only outside iii, `session_id`: what `printenv III_SESSION_ID` prints.
 - Read column ids and priorities from the board instead of assuming them.
 - Finish by moving the ticket: `in_review` when it needs a check, `done` when
   it is finished and verified. **Never delete a ticket** — only a human does.

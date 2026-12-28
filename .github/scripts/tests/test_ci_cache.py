@@ -204,7 +204,7 @@ def test_every_stack_binary_of_this_repository_is_keyed_by_its_own_sources(monke
         assert "pnpm-lock.yaml" in inputs or not (root / worker / "ui").exists()
     # What build.rs lists by hand is found without being listed here.
     ade = keys.describe("ade")
-    assert {"cursor/src/provider-icon.ts", "provider-xai/assets/icon.svg", "packages/traces-ui"} <= set(ade)
+    assert {"judge/assets/marks", "provider-deepseek/assets/icon.svg", "packages/traces-ui"} <= set(ade)
 
 
 class FakeBucket:
