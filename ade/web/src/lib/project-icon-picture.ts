@@ -57,6 +57,18 @@ export function pictureSize(
   }
 }
 
+/** The units with a length of their own, in pixels. */
+const UNITS: Readonly<Record<string, number>> = {
+  '': 1,
+  px: 1,
+  in: 96,
+  cm: 96 / 2.54,
+  mm: 96 / 25.4,
+  q: 96 / 101.6,
+  pt: 96 / 72,
+  pc: 16,
+}
+
 /**
  * An SVG with a size: many logos have only a `viewBox`, and what a browser
  * draws for one without a size differs, down to nothing at all. Parsed, never
@@ -68,8 +80,10 @@ export function sizedSvg(markup: string): string {
   const box = (svg.getAttribute('viewBox') ?? '').trim().split(/[\s,]+/)
   const of = (name: string) => {
     const value = (svg.getAttribute(name) ?? '').trim()
-    // Another unit (100%, 1em) says nothing about the drawing's shape.
-    return /^[\d.]+(px)?$/.test(value) ? Number.parseFloat(value) : 0
+    const unit = /^[\d.]+([a-z]*)$/i.exec(value)?.[1].toLowerCase()
+    // Any other (100%, 1em) says nothing about the drawing's shape.
+    const pixels = unit === undefined ? 0 : (UNITS[unit] ?? 0)
+    return pixels && Number.parseFloat(value) * pixels
   }
   const [width, height] = [of('width'), of('height')]
   // Both from one place: the two are measured in different units.

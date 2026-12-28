@@ -25,9 +25,9 @@ import {
   subscribeFoundIcons,
 } from '@/lib/backend/project-found-icon'
 import {
-  loadProjectPicture,
   type ProjectIconWrite,
   projectPicture,
+  showProjectPicture,
   subscribeProjectPictures,
 } from '@/lib/backend/project-icon'
 import type { ChatProject, ProjectColor } from '@/lib/backend/projects'
@@ -268,10 +268,14 @@ function StoredPicture({
   const settled = data !== undefined
   useEffect(() => {
     if (settled || !frame.current) return
-    return observeFirstIntersection(
-      frame.current,
-      () => void loadProjectPicture(projectId, version),
-    )
+    let leave = () => {}
+    const stop = observeFirstIntersection(frame.current, () => {
+      leave = showProjectPicture(projectId, version)
+    })
+    return () => {
+      stop()
+      leave()
+    }
   }, [projectId, version, settled])
   return (
     <span ref={frame} className={cn('inline-flex shrink-0', className)}>

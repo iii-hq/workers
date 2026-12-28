@@ -187,6 +187,69 @@ describe('ProjectIcon', () => {
     }
   })
 
+  it('asks again when it went to another picture and back meanwhile', async () => {
+    vi.useFakeTimers()
+    try {
+      let answer: (value: unknown) => void = () => {}
+      engine.call.mockReturnValueOnce(
+        new Promise((resolve) => {
+          answer = resolve
+        }),
+      )
+      const at = (version: string) => (
+        <ProjectIcon project={project({ kind: 'picture', version })} />
+      )
+      await draw(at('v1'))
+      // The harness has v2 when it answers, and v1 again after that.
+      await act(async () => answer({ version: 'v2', data: PNG }))
+      expect(folders()).toHaveLength(1)
+      await act(() => vi.advanceTimersByTimeAsync(2_000))
+      expect(pictures()).toHaveLength(1)
+      await act(() => vi.advanceTimersByTimeAsync(300_000))
+      expect(engine.call).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops asking for one that is gone, also while another is shown', async () => {
+    vi.useFakeTimers()
+    try {
+      const icon = { kind: 'picture', version: 'v1' } as const
+      const other = <ProjectIcon project={{ ...project(icon), id: 'prj_2' }} />
+      await draw(other)
+      expect(pictures()).toHaveLength(1)
+      // Deleted while it's waited for, and still on screen for a moment.
+      engine.call
+        .mockRejectedValueOnce(new Error('starting'))
+        .mockRejectedValueOnce(
+          new Error('{"code":"not_found","message":"no project"}'),
+        )
+      await draw(
+        <>
+          {other}
+          <ProjectIcon project={project(icon)} />
+        </>,
+      )
+      await act(() => vi.advanceTimersByTimeAsync(300_000))
+      expect(engine.call).toHaveBeenCalledTimes(3)
+      // And not once more when it has left the screen.
+      engine.call.mockRejectedValue(new Error('starting'))
+      await draw(
+        <>
+          {other}
+          <ProjectIcon project={{ ...project(icon), id: 'prj_3' }} />
+        </>,
+      )
+      expect(engine.call).toHaveBeenCalledTimes(4)
+      await draw(other)
+      await act(() => vi.advanceTimersByTimeAsync(300_000))
+      expect(engine.call).toHaveBeenCalledTimes(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('stops asking when nobody shows it any more', async () => {
     vi.useFakeTimers()
     try {
