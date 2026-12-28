@@ -537,6 +537,25 @@ fn forbidden_unprefixed_step(
              say who calls, so canvas would take it for the person: call it from the turn",
         );
     }
+    if matches!(
+        function_id,
+        "kanban::milestone::complete"
+            | "kanban::milestone::reopen"
+            | "kanban::milestone::delete"
+            | "kanban::project::agents"
+    ) {
+        return Some(
+            "ending a milestone and how many agents work on a project are the person's, on the \
+             board — a step doesn't say who calls, so kanban would take it for them",
+        );
+    }
+    // What the chat's box lists while the person types, as every mention.
+    if function_id.starts_with("kanban::mention::") {
+        return Some(
+            "kanban's mentions are for the chat's box, not for a step — read the board with \
+             kanban::ticket::list or kanban::overview::get",
+        );
+    }
     if function_id.starts_with("home::") && !HOME_READS.contains(&function_id) {
         return Some(
             "only home::get and home::look are supported in a pipe — a step doesn't say who \
@@ -1792,6 +1811,38 @@ mod tests {
         }
         // Another worker whose name ends alike is none of this.
         assert_eq!(forbidden_step("my-canvas::write", true), None);
+    }
+
+    #[test]
+    fn what_a_person_ends_on_the_board_never_rides_a_pipe() {
+        for prefix in ["", "laptop::", "a::b::"] {
+            for (id, says) in [
+                ("kanban::milestone::complete", "the person's, on the board"),
+                ("kanban::milestone::reopen", "the person's, on the board"),
+                ("kanban::milestone::delete", "the person's, on the board"),
+                ("kanban::project::agents", "the person's, on the board"),
+                ("kanban::mention::get", "for the chat's box"),
+                ("kanban::mention::milestone::search", "for the chat's box"),
+            ] {
+                let id = format!("{prefix}{id}");
+                for gate in [false, true] {
+                    let reason = forbidden_step(&id, gate).unwrap_or_else(|| panic!("{id}"));
+                    assert!(reason.contains(says), "{id}: {reason}");
+                    let problem = format!("call 12 ({id}): {reason}");
+                    assert!(problem.chars().count() <= MAX_PROBLEM_CHARS, "{problem}");
+                }
+            }
+            // An agent's own work on the board does.
+            for id in [
+                "kanban::overview::get",
+                "kanban::milestone::list",
+                "kanban::milestone::create",
+                "kanban::ticket::plan",
+                "kanban::ticket::criterion",
+            ] {
+                assert_eq!(forbidden_step(&format!("{prefix}{id}"), true), None, "{id}");
+            }
+        }
     }
 
     #[test]
