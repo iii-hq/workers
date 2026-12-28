@@ -231,7 +231,20 @@ async fn a_lost_answer_changes_nothing() {
                         }
                     }
                 }
-                let days = usage.days(NIGHT + (first + 2) * MIN).await;
+                // A report whose own reading loses its answer says "at least",
+                // and the one after it is right.
+                let now = NIGHT + (first + 2) * MIN;
+                if usage
+                    .world
+                    .lock()
+                    .unwrap()
+                    .lost_write
+                    .is_some_and(|left| left == 1)
+                {
+                    assert!(usage.days(now).await[2].ends_with('+'));
+                }
+                usage.world(|world| world.lost_write = None);
+                let days = usage.days(now).await;
                 let without = without.get_or_insert_with(|| days.clone());
                 assert_eq!(&days, without, "cut {cut}, started again: {again}");
             }
