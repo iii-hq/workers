@@ -16,7 +16,7 @@ use crate::types::turn::TurnRecord;
 const MAX_BYTES: usize = 24 * 1024 * 1024;
 
 pub struct StepRequest {
-    request: Value,
+    pub(super) request: Value,
     /// The last entry it was built from.
     read_to: Option<String>,
     /// The entry of the reply that was added to it.
