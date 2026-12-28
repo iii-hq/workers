@@ -5150,6 +5150,7 @@ export function ChatView({
   // message (D5); a started chat's harness moves only through harness::switch.
   const selectionLocked =
     streamingIndicator ||
+    chatStarting ||
     harnessBlocked ||
     (!importedAwaitingSetup &&
       (sessionHydrating ||

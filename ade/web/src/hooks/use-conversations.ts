@@ -3943,6 +3943,9 @@ export function useConversations(
             ...c,
             workingDir: null,
             projectId: undefined,
+            sessionMetadata: patchSessionMetadata(c.sessionMetadata, {
+              project_id: undefined,
+            }),
             keepFolder: undefined,
           }))
         setActiveId(pending.id)
