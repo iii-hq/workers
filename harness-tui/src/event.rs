@@ -131,7 +131,7 @@ pub enum Reply {
     },
     /// An approval decision answered; `Ok` carries the notice to show.
     Decided {
-        approval: Approval,
+        approval: Box<Approval>,
         result: Result<String, crate::app::Undone>,
     },
     Traces {
