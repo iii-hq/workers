@@ -414,8 +414,30 @@ export async function createWorktree(host: Host, list: WorktreeList, branch: str
   return { path, branch: name, main: false, bare: false, locked: false, prunable: false, dirty: false }
 }
 
+/** The files in `wt` that git ignores and nothing rebuilds, such as `.env`: a
+    plain `git worktree remove` deletes them without a word. Null when there
+    are none. Packages (`node_modules`) and folders tagged as a cache
+    (`CACHEDIR.TAG`, as Cargo's `target`) don't count. */
+async function ignoredFiles(host: Host, wt: string): Promise<string | null> {
+  const list = ['--literal-pathspecs', 'ls-files', '--others', '--ignored', '--exclude-standard', '-z']
+  // A folder that is ignored as a whole is one entry, with a slash at its end.
+  const all = await run(host, wt, [...list, '--directory', '--no-empty-directory'], 'git ls-files')
+  const entries = all.stdout.split('\0').filter((entry) => entry !== '' && basename(entry) !== 'node_modules')
+  const tags = entries.filter((entry) => entry.endsWith('/')).map((folder) => `${folder}CACHEDIR.TAG`)
+  const tagged = new Set<string>()
+  // As many as fit on any system's command line.
+  for (let at = 0; at < tags.length; at += 100) {
+    const found = await run(host, wt, [...list, '--', ...tags.slice(at, at + 100)], 'git ls-files')
+    for (const tag of found.stdout.split('\0')) tagged.add(tag)
+  }
+  const kept = entries.filter((entry) => !tagged.has(`${entry}CACHEDIR.TAG`))
+  if (kept.length === 0) return null
+  const more = kept.length > 3 ? ` and ${kept.length - 3} more` : ''
+  return `files git ignores (${kept.slice(0, 3).join(', ')}${more})`
+}
+
 /** Resolves when `wt` can be removed; otherwise throws why not, in a few
-    words. Uncommitted or untracked files throw an error marked
+    words. Uncommitted, untracked or ignored files throw an error marked
     `dirty: true`, which only `force` gets past, so the caller can ask
     before they are deleted. Git's list and status are read afresh: a lock,
     a nested worktree or an edit can be newer than `list`. */
@@ -441,6 +463,8 @@ export async function checkRemovable(host: Host, list: WorktreeList, wt: Worktre
   const lost: string[] = []
   const status = await run(host, wt.path, STATUS, 'git status')
   if (status.stdout.trim() !== '') lost.push('uncommitted changes')
+  const ignored = await ignoredFiles(host, wt.path)
+  if (ignored !== null) lost.push(ignored)
   // A detached HEAD (a detached worktree, or one mid-rebase) can hold commits
   // no branch has; the worktree's own HEAD reflog goes with it.
   const head = await git(host, wt.path, ['symbolic-ref', '-q', 'HEAD'])

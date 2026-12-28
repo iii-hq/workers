@@ -248,6 +248,43 @@ describe('worktrees', () => {
     expect(existsSync(child)).toBe(true)
   })
 
+  // Prevents: an `.env` that goes with the worktree and nobody was told.
+  it('names the files git ignores before they go, but no packages and no caches', async () => {
+    commit(repo, '.gitignore', '.env*\nnode_modules\ntarget/\ndist/\n*.log\n', 'ignore')
+    const { list, path } = await withBranch('feat/ignored')
+    const wt = list.worktrees.find((entry) => entry.path === path)!
+    const put = (file: string, text = 'x\n') => {
+      mkdirSync(join(path, file, '..'), { recursive: true })
+      writeFileSync(join(path, file), text)
+    }
+    put('node_modules/a/index.js')
+    put('sub/node_modules/b/index.js')
+    put('target/CACHEDIR.TAG', 'Signature: 8a477f597d28d172789f06886806bc55\n')
+    put('target/debug/program')
+    mkdirSync(join(path, 'dist'))
+    await expect(checkRemovable(host, list, wt, false)).resolves.toBeUndefined()
+
+    put('.env', 'SECRET=1\n')
+    await expect(checkRemovable(host, list, wt, false)).rejects.toMatchObject({
+      dirty: true,
+      message: 'repo.feat-ignored has files git ignores (.env)',
+    })
+    // Nothing went, although git by itself would take it.
+    await expect(removeWorktree(host, list, wt)).rejects.toMatchObject({ dirty: true })
+    expect(existsSync(join(path, '.env'))).toBe(true)
+
+    put('dist/page.js')
+    put('sub/.env.local')
+    put('sub/ä b.log')
+    put('new.txt')
+    await expect(checkRemovable(host, list, wt, false)).rejects.toThrow(
+      /^repo\.feat-ignored has uncommitted changes and files git ignores \(\.env, dist\/, sub\/\.env\.local and 1 more\)$/,
+    )
+    // After the yes it goes as before.
+    await removeWorktree(host, list, wt, true)
+    expect(existsSync(path)).toBe(false)
+  })
+
   it('asks for force before dropping commits only a detached HEAD holds, or submodules', async () => {
     const { list, path } = await withBranch('feat/det')
     sh(path, 'checkout', '-q', '--detach')
