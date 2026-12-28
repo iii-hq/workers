@@ -146,6 +146,19 @@ it('brings the files along as new ones, or changes nothing', async () => {
   expect(attachments[0].id).not.toBe('c1')
 })
 
+// Prevents: a person who is told that a file is gone, when it is only too large for one
+// answer of the store.
+it('says that a file is too large to come along', async () => {
+  vi.mocked(getAttachment).mockRejectedValue(new Error('too large'))
+  const [file] = withFile.attachments ?? []
+  const large = { ...withFile, attachments: [{ ...file, size: 48 * 2 ** 20 }] }
+  await show(<Chat message={large} />)
+  await press(edit())
+  await press(named('Go back'))
+  expect(document.body.textContent).toContain('“plan.txt” is too large')
+  expect(goBack).not.toHaveBeenCalled()
+})
+
 it('is there only where it works, and says why not now', async () => {
   await show(<Chat message={typed} able={false} />)
   expect(edit()).toBeNull()

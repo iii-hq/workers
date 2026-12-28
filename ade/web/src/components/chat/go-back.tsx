@@ -146,8 +146,11 @@ interface Options {
 /** Chips that stand for something in the words, which still carry it. */
 const IN_THE_WORDS = ['text/x-skill', 'text/x-file-mention']
 
+/** The largest file the store gives out in one answer (`session::get-attachment`). */
+const MAX_WHOLE_BYTES = 47 * 1024 * 1024
+
 /** The files of a stored message, as fresh ones: the message that is left keeps its
- * own. Throws the name of one that can't be loaded any more. */
+ * own. Throws the name of one that can't be loaded. */
 async function freshFiles(
   sessionId: string,
   message: UserMessage,
@@ -160,7 +163,9 @@ async function freshFiles(
     const bytes = loaded.get(file.id) ?? ownBytes(file)
     if (!bytes) {
       throw new Error(
-        `“${file.name}” can't be loaded any more, so nothing was changed.`,
+        file.size > MAX_WHOLE_BYTES
+          ? `“${file.name}” is too large to put back into the box, so nothing was changed.`
+          : `“${file.name}” can't be loaded any more, so nothing was changed.`,
       )
     }
     return {
