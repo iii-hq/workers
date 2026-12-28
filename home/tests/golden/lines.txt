@@ -348,7 +348,6 @@ harness::harnesses::commands  asks
 harness::harnesses::list  asks
 harness::harnesses::models  asks
 harness::harnesses::on-changed  asks
-harness::hold_queued  asks
 harness::hook::on-post-call  asks
 harness::hook::on-post-generate  asks
 harness::hook::on-post-turn  asks
@@ -381,7 +380,6 @@ harness::projects::update  asks
 harness::projects::upsert  asks
 harness::retry  each time
 harness::send  never
-harness::send_queued  asks
 harness::session-tree  asks
 harness::set-description  asks
 harness::side-chat::close  each time
