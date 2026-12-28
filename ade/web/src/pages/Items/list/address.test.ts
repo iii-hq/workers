@@ -45,6 +45,40 @@ it('reads the addresses of Jira', () => {
   )
 })
 
+it('goes by what a worker says of its own addresses', () => {
+  const own = source('harbor', 'harbor.example', {
+    paths: {
+      pull_request: ['/{scope}/changes/{key}', '/c/{scope}/+/{key}'],
+      issue: ['/issue/{key}'],
+    },
+  })
+  const at = (path: string, isWhole = false) =>
+    itemAt(`https://harbor.example/${path}`, [own], isWhole)?.id
+  const change = 'pull_request:harbor.example/quay/tide#7'
+  expect(at('quay/tide/changes/7')).toBe(change)
+  expect(at('c/quay/tide/+/7/', true)).toBe(change)
+  // The scope is in the key.
+  expect(at('issue/SHOP-7')).toBe('issue:harbor.example/shop#shop-7')
+  expect(at('issue/night-shift-12')).toBe(
+    'issue:harbor.example/night-shift#night-shift-12',
+  )
+  expect(at('issue/7')).toBeUndefined()
+  expect(at('quay/tide/changes/new')).toBeUndefined()
+  expect(at('quay/tide/changes/7/files')).toBe(change)
+  expect(at('quay/tide/changes/7/files', true)).toBeUndefined()
+  expect(at('quay/tide/changes/72')).not.toBe(change)
+  // Then no other service's are guessed, and a dot is a dot.
+  expect(at('quay/tide/pull/7')).toBeUndefined()
+  expect(at('browse/SHOP-7')).toBeUndefined()
+  const odd = (path: string) =>
+    itemAt('https://harbor.example/a/v1x/3/3', [
+      { ...own, paths: { pull_request: [path] } },
+    ])
+  expect(odd('/{scope}/v1.x/{key}')).toBeNull()
+  expect(odd('/{scope}/v1x/{key}/{key}')).toBeNull()
+  expect(odd('/{scope}/v1x/{key}')).not.toBeNull()
+})
+
 it('leaves other addresses to the search', () => {
   for (const text of [
     'https://git.example.com/quay/tide',

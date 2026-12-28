@@ -39,6 +39,7 @@ import {
   createContext,
   Fragment,
   forwardRef,
+  type MouseEvent,
   type ReactNode,
   useContext,
   useEffect,
@@ -136,6 +137,12 @@ import {
 } from '@/lib/context-groups'
 import { openChatFile } from '@/lib/file-navigation'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import {
+  mayBeItem,
+  openItemHere,
+  useNeedsOpener,
+  WhenItemOpens,
+} from '@/lib/open-item'
 import { requestPanelOpen } from '@/lib/panel-context'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { shortAge } from '@/lib/short-age'
@@ -330,6 +337,28 @@ function openSourceControl(cwd: string) {
 function openExternal(url: string) {
   window.open(url, '_blank', 'noopener,noreferrer')
 }
+
+/** Not from another control inside of it. */
+function isOwn({ target, currentTarget }: MouseEvent<HTMLElement>): boolean {
+  const control = (target as Element).closest('button, a, [role="menuitem"]')
+  return control === null || control === currentTarget
+}
+
+/** What a link does by itself: Cmd, Ctrl and the middle button open a tab. */
+const newTabProps = (url: string) => ({
+  onClick: (event: MouseEvent<HTMLElement>) => {
+    if (!isOwn(event) || !(event.metaKey || event.ctrlKey)) return
+    event.preventDefault()
+    openExternal(url)
+  },
+  onMouseDown: (event: MouseEvent<HTMLElement>) => {
+    // Else the browser begins to scroll.
+    if (isOwn(event) && event.button === 1) event.preventDefault()
+  },
+  onAuxClick: (event: MouseEvent<HTMLElement>) => {
+    if (isOwn(event) && event.button === 1) openExternal(url)
+  },
+})
 
 function basename(path: string): string {
   const trimmed = path.replace(/\/+$/, '')
@@ -690,6 +719,15 @@ export function ChatContextPanel({
     ...pullRequests,
     ...engineRows.filter((pr) => !readKeys.has(pullRequestKey(pr))),
   ].filter((pr) => !dismissed.has(pullRequestKey(pr)))
+  const onItemOpened = useContext(WhenItemOpens)
+  /** Beside the chat, where the page of it can show it. */
+  const openLink = (url: string) => {
+    if (openItemHere(url)) onItemOpened()
+    else openExternal(url)
+  }
+  useNeedsOpener(
+    listedPrs.length > 0 || links.some(({ url }) => mayBeItem(url)),
+  )
   /** Engine rows whose state nobody read (no github worker): no chip, no tint. */
   const unknownState = new Set(
     (items?.pull_requests ?? [])
@@ -1397,7 +1435,8 @@ export function ChatContextPanel({
                     ? `#${pr.number} ${pr.title}, ${PR_STATE_LABEL[pr.state]}`
                     : `#${pr.number} ${pr.title}`
                 }
-                onActivate={() => openExternal(pr.url)}
+                onActivate={() => openLink(pr.url)}
+                {...newTabProps(pr.url)}
                 description={
                   stateRead ? (
                     <PullRequestFacts pr={pr} />
@@ -1897,7 +1936,8 @@ export function ChatContextPanel({
               icon={<Globe aria-hidden />}
               label={link.title ?? link.host}
               title={link.url}
-              onActivate={() => openExternal(link.url)}
+              onActivate={() => openLink(link.url)}
+              {...newTabProps(link.url)}
               description={
                 <span className="truncate font-mono text-ink-ghost">
                   {link.url}
@@ -1908,7 +1948,7 @@ export function ChatContextPanel({
                   label={`Actions for ${link.url}`}
                   entries={[
                     {
-                      label: 'Open',
+                      label: mayBeItem(link.url) ? 'Open the website' : 'Open',
                       icon: menuIcons.open,
                       onSelect: () => openExternal(link.url),
                     },

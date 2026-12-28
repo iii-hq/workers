@@ -34,11 +34,13 @@ const TITLES: Partial<Record<Problem['code'], string>> = {
 function Unreadable({
   problem,
   row,
+  url,
   reading,
   onRetry,
 }: {
   problem: Problem
   row?: ItemRow
+  url?: string
   reading: boolean
   onRetry: () => void
 }) {
@@ -66,7 +68,7 @@ function Unreadable({
           {reading ? 'Reading…' : 'Try again'}
         </Button>
         {link(webUrl(problem.sign_in_url), 'Sign in')}
-        {link(webUrl(row?.url), 'Open it there')}
+        {link(webUrl(row?.url ?? url), 'Open it there')}
       </div>
     </div>
   )
@@ -104,6 +106,7 @@ export function ItemDetail({
   worker,
   id,
   row,
+  url,
   visible,
   onMoved,
   onClose,
@@ -111,6 +114,8 @@ export function ItemDetail({
   worker: string
   id: string
   row?: ItemRow
+  /** Where it is on the web, when it was opened from a link. */
+  url?: string
   visible: boolean
   /** It has another `id` than it was opened with, and goes on under that one. */
   onMoved?: (row: ItemRow) => void
@@ -190,6 +195,7 @@ export function ItemDetail({
               <Unreadable
                 problem={failed}
                 row={row}
+                url={url}
                 reading={isFetching}
                 onRetry={() => void refetch()}
               />

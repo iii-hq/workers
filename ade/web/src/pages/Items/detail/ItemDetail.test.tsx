@@ -820,6 +820,26 @@ it('says so when a document is there but says nothing', async () => {
   expect(text()).toContain('There is no description.')
 })
 
+it('leads to the website from a link to what can’t be read here', async () => {
+  answer = new Error('not_found: Nothing there.')
+  const url = 'https://code.example/hidden/ferry/pull/9'
+  await settle(async () =>
+    root.render(
+      <QueryClientProvider client={queries}>
+        <ItemDetail
+          worker="made-up"
+          id="pull_request:code.example/hidden/ferry#9"
+          url={url}
+          visible
+          onClose={() => {}}
+        />
+      </QueryClientProvider>,
+    ),
+  )
+  await wait()
+  expect(button('Open it there').getAttribute('href')).toBe(url)
+})
+
 it('goes on under the new name of an issue that was moved', async () => {
   const moved = answerWith(
     {},

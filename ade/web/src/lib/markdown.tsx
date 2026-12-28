@@ -4,6 +4,7 @@ import type { Element, Root, RootContent, Text } from 'hast'
 import {
   type ComponentPropsWithoutRef,
   createContext,
+  type MouseEvent,
   memo,
   type ReactElement,
   type ReactNode,
@@ -55,6 +56,12 @@ import {
 } from '@/lib/markdown-file-link'
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import {
+  mayBeItem,
+  openItemHere,
+  useNeedsOpener,
+  WhenItemOpens,
+} from '@/lib/open-item'
 import { remotePictureHost } from '@/lib/remote-picture'
 import { SKILL_PREFIX, SKILL_TOKEN_SOURCE } from '@/lib/slash-commands'
 import {
@@ -423,12 +430,66 @@ function LinkTarget({
     )
   }
   return (
+    <WebLink href={href} className={className} title={title}>
+      {children}
+    </WebLink>
+  )
+}
+
+function WebLink({
+  href,
+  className,
+  children,
+  title,
+}: ComponentPropsWithoutRef<'a'>) {
+  const onClick = useItemClick(href)
+  return (
     <a
       href={href}
       className={cn(linkClassName, className)}
       title={title}
       target="_blank"
       rel="noopener noreferrer"
+      onClick={onClick}
+    >
+      {children}
+      <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
+    </a>
+  )
+}
+
+/**
+ * Whether links to pull requests and issues open in the console. Not on the
+ * page of one: another would take its place, with no way back.
+ */
+export const OpensItems = createContext(true)
+
+/** The click of a link that may lead to one; a modifier is the browser's. */
+function useItemClick(href: string | undefined) {
+  const isItem = useContext(OpensItems) && !!href && mayBeItem(href)
+  useNeedsOpener(isItem)
+  const onOpened = useContext(WhenItemOpens)
+  return isItem
+    ? (event: MouseEvent) => {
+        const { metaKey, ctrlKey, shiftKey, altKey } = event
+        if (metaKey || ctrlKey || shiftKey || altKey) return
+        if (!openItemHere(href)) return
+        event.preventDefault()
+        onOpened()
+      }
+    : undefined
+}
+
+function CodeLink({ href, children }: { href: string; children: ReactNode }) {
+  const onClick = useItemClick(href)
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={`open ${href}`}
+      className="chat-inline-code-link"
+      onClick={onClick}
     >
       {children}
       <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
@@ -494,18 +555,11 @@ function InlineCode({
   const kind = text === null ? { kind: 'code' as const } : inlineCodeKind(text)
   if (kind.kind === 'url') {
     return (
-      <a
-        href={kind.href}
-        target="_blank"
-        rel="noopener noreferrer"
-        title={`open ${kind.href}`}
-        className="chat-inline-code-link"
-      >
+      <CodeLink href={kind.href}>
         <code className={cn(INLINE_CODE_CLASS, className)} {...rest}>
           {children}
         </code>
-        <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
-      </a>
+      </CodeLink>
     )
   }
   if (kind.kind === 'file') {
