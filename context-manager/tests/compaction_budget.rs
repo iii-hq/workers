@@ -391,6 +391,83 @@ async fn a_head_that_would_take_everything_is_skipped() {
     assert!(fixture.summarizer.calls().is_empty());
 }
 
+/// Prevents: an inline compaction that takes the notices of the running turn
+/// for turns, and summarises the question that turn answers.
+#[tokio::test]
+async fn an_inline_compaction_keeps_the_question_the_notices_came_after() {
+    let fixture = Fixture::new();
+    let say = |text: &str| json!({ "role": "user", "content": [{ "type": "text", "text": text }], "timestamp": 1 });
+    let read = |id: &str, chars: usize| {
+        [
+            json!({ "role": "assistant", "stop_reason": "function_call", "model": "claude-x",
+                "provider": "claude-code", "timestamp": 2, "content": [
+                    { "type": "function_call", "id": id, "function_id": "coder::read", "arguments": {} }] }),
+            json!({ "role": "function_result", "function_call_id": id, "function_id": "coder::read",
+                "content": [{ "type": "text", "text": "r".repeat(chars) }], "timestamp": 3 }),
+        ]
+    };
+    // The indices are the request's: no message of a custom role is in the view.
+    let mut messages =
+        vec![json!({ "role": "custom", "custom_type": "mark", "content": [], "timestamp": 1 })];
+    messages.extend(prose(6));
+    let question = messages.len();
+    messages.push(say("And in plan.md?"));
+    messages.extend([say("[harness] one"), say("[harness] two")]);
+    messages.extend(read("c1", 200));
+    let cut = |messages: Vec<Value>, notices: Vec<usize>| {
+        let options = json!({ "compaction_budget": BUDGET, "notice_indices": notices });
+        let fixture = &fixture;
+        async move {
+            let response = fixture.assemble(messages, options).await.unwrap();
+            assert_eq!(response["applied"]["compacted"], true, "{response}");
+            response["applied"]["tail_start_index"].as_u64().unwrap() as usize
+        }
+    };
+    let notices = vec![question + 1, question + 2];
+    // The turn before fits too: its question and its reply.
+    assert_eq!(cut(messages.clone(), notices.clone()).await, question - 2);
+    assert_eq!(cut(messages.clone(), vec![]).await, question + 1);
+
+    // Past the budget of a tail, and still well within what the call can keep.
+    let mut long = messages.clone();
+    long.extend(read("c2", 40_000));
+    assert_eq!(cut(long.clone(), notices.clone()).await, question);
+
+    // Too large to keep whole: cut at the newest notice, as without the option.
+    let newest = long.len();
+    long.push(say("[harness] three"));
+    long.extend(read("c3", 40_000));
+    let mut told = notices;
+    told.push(newest);
+    assert_eq!(cut(long.clone(), told).await, newest);
+    assert_eq!(cut(long, vec![]).await, newest);
+}
+
+/// Prevents: a tail within its budget, kept for the question in it, that no
+/// longer fits beside a large prompt, so that the call fails.
+#[tokio::test]
+async fn a_tail_that_leaves_no_room_beside_the_prompt_is_cut_at_the_notices() {
+    let fixture = Fixture::new();
+    let mut messages = prose(2);
+    let mut later = prose(3);
+    let notice = messages.len() + 2;
+    // One exchange of about 7,500 tokens: a question and two notices.
+    for (index, words) in [(0, "And now?"), (2, "[harness] one"), (4, "[harness] two")] {
+        later[index]["content"][0]["text"] = json!(words);
+    }
+    later[5]["content"][0]["text"] = json!("Done.");
+    messages.extend(later);
+    let cut = |notices: Vec<usize>| {
+        // Of a usable 40,000 tokens, 34,000 are not messages.
+        let options = json!({ "request_overhead_tokens": 34_000, "notice_indices": notices });
+        fixture.assemble_on(messages.clone(), options, 50_000, 10_000)
+    };
+    for notices in [vec![notice, notice + 2], vec![]] {
+        let applied = cut(notices).await.unwrap()["applied"].clone();
+        assert_eq!(applied["tail_start_index"], notice, "{applied}");
+    }
+}
+
 #[tokio::test]
 async fn a_preview_tries_no_compaction_but_echoes_the_budget() {
     let fixture = Fixture::new();
