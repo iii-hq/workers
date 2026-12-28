@@ -182,6 +182,11 @@ pub const ROOT_PAGE: u64 = 500;
 /// Stores a session's harness ([`SessionClient::set_harness`]).
 pub const SET_HARNESS_FN: &str = "session::set-harness";
 
+/// How the error starts that [`SessionClient::delivered_messages`] gives when the
+/// chat went to another branch after the step read it. The step then starts
+/// again (`functions::turn`), so it reads both from the same path.
+pub(crate) const PATH_MOVED: &str = "the active path changed while the step read it";
+
 impl SessionSummary {
     /// A top-level metadata string, when set and non-empty.
     pub fn meta_str(&self, key: &str) -> Option<&str> {
@@ -1027,8 +1032,9 @@ impl SessionClient {
 
     /// The user and custom messages on the path that ends at `until`, oldest
     /// first, without the bytes of stored images: what a person, an agent or a
-    /// worker sent. Reads the whole active path when that read fails (its last
-    /// entry was deleted since, say).
+    /// worker sent. Reads the whole active path up to `until` when that read
+    /// fails, and fails with [`PATH_MOVED`] when `until` is not on it any more:
+    /// what the step loaded before is of another branch.
     pub async fn delivered_messages(
         &self,
         session_id: &str,
@@ -1055,7 +1061,13 @@ impl SessionClient {
             Ok(messages) => Ok(messages),
             Err(error) => {
                 tracing::debug!(session_id, %error, "delivered messages read from the whole path");
-                self.messages(session_id, true).await
+                let path = self.messages(session_id, true).await?;
+                match until {
+                    Some(until) => path_up_to(path, until).ok_or_else(|| {
+                        HarnessError::Dependency(format!("{PATH_MOVED}: {session_id}"))
+                    }),
+                    None => Ok(path),
+                }
             }
         }
     }
@@ -1350,6 +1362,13 @@ fn custom_append_payload(
     payload
 }
 
+/// `path` up to and with the entry `until`; `None` when it is not on it.
+fn path_up_to(mut path: Vec<LoadedEntry>, until: &str) -> Option<Vec<LoadedEntry>> {
+    let at = path.iter().position(|entry| entry.entry_id == until)?;
+    path.truncate(at + 1);
+    Some(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1545,5 +1564,19 @@ mod tests {
         .to_string();
         assert!(mismatched.contains("s_2"), "{mismatched}");
         assert!(mismatched.contains("s_1"), "{mismatched}");
+    }
+
+    // Prevents: a step answering one branch of a chat while Memory is asked about
+    // another one, because the chat moved between the step's two reads.
+    #[test]
+    fn a_path_without_the_entry_the_step_ended_at_is_another_one() {
+        let path = |ids: &[&str]| -> Vec<LoadedEntry> {
+            let entry = |id: &&str| serde_json::from_value(json!({ "entry_id": id })).unwrap();
+            ids.iter().map(entry).collect()
+        };
+        let same = path_up_to(path(&["e_1", "e_2", "e_3"]), "e_2").unwrap();
+        let ids: Vec<&str> = same.iter().map(|e| e.entry_id.as_str()).collect();
+        assert_eq!(ids, ["e_1", "e_2"], "nothing that came after the read");
+        assert!(path_up_to(path(&["e_1", "e_9"]), "e_2").is_none());
     }
 }
