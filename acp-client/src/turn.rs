@@ -235,8 +235,8 @@ struct Turn {
     /// after the turn's output.
     early_stop: Option<Value>,
     /// The person's last word was a no on a permission card, and the agent
-    /// began nothing new since (`begins`).
-    declined: bool,
+    /// began nothing new since (`permission::goes_on`): what it was to.
+    declined: Option<permission::Asker>,
     /// `Mapper::said` as the prompt went out: what came before it was not
     /// an answer to it.
     said_before_prompt: usize,
@@ -320,7 +320,7 @@ pub(crate) async fn run(
         cancelling: false,
         held_notice: None,
         early_stop: None,
-        declined: false,
+        declined: None,
         said_before_prompt: 0,
         placed: Default::default(),
         fallback_notice: None,
@@ -2127,7 +2127,7 @@ impl Turn {
                         };
                         // Answered first (the harness waits under its lock); the row before the agent has it, so no reply lands above it.
                         if reply.send(refusal.map_or(Ok(()), Err)).is_ok() && refusal.is_none() {
-                            self.declined = false;
+                            self.declined = None;
                             self.write(vec![row]).await;
                             let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
                             let (id, answer) = rpc.send_fenced("session/prompt", params);
@@ -2323,7 +2323,7 @@ impl Turn {
         })?;
         let acp = answer.get("stopReason").and_then(Value::as_str);
         // Some agents end their turn at a no, as OpenCode 2 does.
-        if self.declined && acp == Some("cancelled") {
+        if self.declined.is_some() && acp == Some("cancelled") {
             self.early_stop = Some(declined_notice());
             return Ok(StopReason::End);
         }
@@ -2405,7 +2405,9 @@ impl Turn {
     /// of the turn's own that carries pictures is handed back, for them to
     /// be parked first (`Pictures::prepare`).
     async fn dispatch(&mut self, live: &mut Live, message: Inbound) -> Option<Value> {
-        self.declined &= !begins(&message);
+        let own = live.acp_session_id.as_str();
+        self.declined
+            .take_if(|no| permission::goes_on(&message, own, no));
         let (session, update) = match message {
             // Not `params["update"]`: that panics on an array or a scalar.
             Inbound::Notification { method, mut params } if method == "session/update" => (
@@ -2625,6 +2627,7 @@ impl Turn {
         let allow = allow::answer(level, &params, folder, named);
         named.note(params["sessionId"].as_str(), &params["toolCall"]);
         if let Some(allow) = allow {
+            self.declined = None;
             let _ = rpc.respond(id, Ok(permission::selected(&allow)));
             return;
         }
@@ -2632,6 +2635,7 @@ impl Turn {
         let name = &self.entry.name;
         let once = permission::allow_once_option(&params);
         if let (Some(Said::Allow), Some(once)) = (&said, once) {
+            self.declined = None;
             let _ = rpc.respond(id, Ok(permission::selected(&once)));
             return;
         }
@@ -2881,7 +2885,7 @@ impl Turn {
         let Some(q) = self.question.take_if(|q| q.question_id == req.question_id) else {
             return false;
         };
-        self.declined = false;
+        self.declined = None;
         let outcome = match &q.asked {
             Asked::Permission { card, reject } => {
                 // Before the agent has its answer, so its next command finds it.
@@ -3146,18 +3150,6 @@ fn v2_end(end: wire::End, answer: Option<Result<Value, RpcError>>) -> Result<Val
         wire::End::Idle(state) => Ok(state),
         // Only an answer ends a turn this way.
         wire::End::PromptError => answer.unwrap_or(Err(RpcError::Closed)),
-    }
-}
-
-/// Whether the agent, or a sub-agent of its, begins something new with
-/// `message`: a tool call, or a request.
-fn begins(message: &Inbound) -> bool {
-    match message {
-        Inbound::Request { .. } => true,
-        Inbound::Notification { params, .. } => {
-            params.pointer("/update/sessionUpdate") == Some(&json!("tool_call"))
-        }
-        _ => false,
     }
 }
 
