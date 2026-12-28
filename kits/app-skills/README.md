@@ -8,7 +8,7 @@ it.
 
 | Skill | What the agent does with it |
 |---|---|
-| [`iii-backend`](skills/claude-code/iii-backend/SKILL.md) | Designs and builds a lean backend on iii: the registry's workers (`database`, `storage`, `state`, `http`, `queue`, `cron`, `rbac-proxy`…) instead of drivers, ORMs and SDKs, the project's code in one worker (a worker of its own only for what other projects can reuse), live updates through observable functions and `iii-browser-sdk`, and Rust where performance and memory matter. |
+| [`iii-backend`](skills/claude-code/iii-backend/SKILL.md) | Designs and builds a lean backend on iii: the registry's workers (`database`, `storage`, `state`, `http`, `queue`, `cron`, `rbac-proxy`…) instead of drivers, ORMs and SDKs, the project's code as one worker per domain, each in the language of that domain's ready library, live updates through observable functions and `iii-browser-sdk`, and Rust where no library decides. |
 | [`iii-cloud-deploy`](skills/claude-code/iii-cloud-deploy/SKILL.md) | Takes an iii backend to iii cloud for its first deploy: suggests it when the backend works or the person asks where to host it, installs the `iii-cloud` worker on the person's own engine, walks them through the account (GitHub first), the project, the keys and the deploy button, fixes what iii cloud's plan asks of the code, and follows the deploy to Ready. The person types every key and presses deploy. |
 | [`iii-storage`](skills/claude-code/iii-storage/SKILL.md) | Uploads a file to the engine's storage and gives the user an `iii://storage/<bucket>/<key>` link, which opens the file in the app's Storage when tapped in the app's terminal or chat, and a signed download link valid for 24 hours. |
 | [`iii-database`](skills/claude-code/iii-database/SKILL.md) | Reads and changes the engine's databases through its `database` worker, so writes show up in the app's Database (an open table says "Table changed", the connection's Logs list each query), and saves queries as `.sql` files in the connection's queries folder, which the app lists under Queries. |
@@ -63,21 +63,21 @@ in this order:
 
 - **Target:** iii 0.28 (engine, CLI and SDKs on one minor version); for another version, the changelog first.
 - **Workers, not libraries:** each infrastructure need maps to a registry worker added with `compose::add`. Project
-  code keeps business rules, pure logic and the iii SDK; anything that opens a socket, a pool, a file or a process
-  belongs in a worker, an adapter worker of its own when the registry has none.
-- **One worker for the project's code:** one module and one function prefix per business context, each owning its
-  tables, with closed schemas, reads, commands and a `private` change event `x::on-changed { id, revision }`
-  announced after the commit. Never a worker per table, entity or context: a worker of its own is only for a
-  capability the registry lacks and other projects can reuse. Migrations are plain SQL applied through
-  `database::transaction`.
+  code keeps business rules, pure logic, the iii SDK and the library that does a domain's own work when no registry
+  worker does it; any other dependency that opens a socket, a pool, a file or a process belongs in a worker, an
+  adapter worker of its own when the registry has none.
+- **One worker per domain:** each in the language whose ecosystem has a ready library for its work, registering only
+  its own functions and owning its tables, with closed schemas, reads, commands and a `private` change event
+  `x::on-changed { id, revision }` announced after the commit. Never a worker per table or entity, and existing code
+  is not split unasked. Migrations are plain SQL applied through `database::transaction`.
 - **Communication:** `call` for an answer, `queue` for what must not be lost, `observe` to react, a stream for large
   or continuous data of one operation.
 - **Live updates:** observable functions, not the deprecated `iii-stream` and `pubsub`. Clients connect through
   `rbac-proxy` (authentication, middleware, an observer hook that pins filters to the session's tenant, a minimal
   allowlist), observe first, read, apply by revision and read again on reconnect. Native mobile apps have no
   official SDK: a minimal client of the protocol, a Rust core over FFI, or a WebView.
-- **Rust:** the registry's infrastructure workers already are; the project's worker in Rust by default in production,
-  TypeScript for the browser and prototypes, ported per worker without touching callers.
+- **Rust:** the registry's infrastructure workers already are; a project worker too in production where no library
+  decides, TypeScript for the browser and prototypes, ported per worker without touching callers.
 - **Ready for iii cloud from the first commit:** one compose file for the machine and iii cloud, with a `cloud:`
   block (`rbac-proxy` at `/`, the `http` routes under `/api` with the same path in both, a health route), the locks
   committed, every key a `secret://NAME` in the `secrets` vault named in the config of the container that reads it
