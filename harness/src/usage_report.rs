@@ -788,20 +788,18 @@ fn with_provider(mut payload: Value, record: &TurnRecord) -> Value {
 /// A model's name as it is reported: `local` for one that is a path or a model
 /// file. llama-server names a model it was started with by its path
 /// (`-m /home/ann/models/x.gguf` without `--alias`), which can hold a person's
-/// name. An id with a slash (`openai/gpt-5.5`) is no path.
+/// name. An id with a slash (`openai/gpt-5.5`) is no path, so a relative folder
+/// (`models/x`) stays.
 fn reported_name(model: &str) -> &str {
     const FILES: [&str; 6] = [".gguf", ".ggml", ".safetensors", ".onnx", ".bin", ".pt"];
-    let name = model.trim();
-    let lower = name.to_ascii_lowercase();
-    let drive = name.as_bytes().get(..3).is_some_and(|start| {
-        start[0].is_ascii_alphabetic() && start[1] == b':' && matches!(start[2], b'/' | b'\\')
-    });
-    // `/x`, `./x`, `../x`, `~/x` and the same with a backslash.
-    let from = name.trim_start_matches(['.', '~']);
-    // `~ann/models/x`; OpenRouter's `~openai/gpt-luna-latest` has one slash.
-    let home = name.starts_with('~') && name.matches(['/', '\\']).count() > 1;
-    let path = drive || home || lower.starts_with("file:") || from.starts_with(['/', '\\']);
-    if path || FILES.iter().any(|end| lower.ends_with(end)) {
+    // A model may come with its provider in front (`llamacpp::/models/x`).
+    let id = model.split_once("::").map_or(model, |(_, id)| id).trim();
+    let lower = id.to_ascii_lowercase();
+    // `~/x` and `~ann/models/x`; OpenRouter's `~openai/gpt-luna-latest` is an id.
+    let home = id.starts_with("~/") || (id.starts_with('~') && id.matches('/').count() > 1);
+    let drive = id.get(1..3) == Some(":/");
+    let path = home || drive || id.starts_with(['/', '.']) || id.contains('\\');
+    if path || lower.starts_with("file:") || FILES.iter().any(|end| lower.ends_with(end)) {
         "local"
     } else {
         model
@@ -1092,6 +1090,9 @@ mod tests {
             "~ann/models/plans",
             "./plans",
             "../ann/plans",
+            ".cache/ann/plans",
+            r"models\ann\plans",
+            "llamacpp::/home/ann/plans",
             r"C:\Users\Ann\plans",
             "d:/models/plans",
             r"\\server\ann\plans",
@@ -1105,11 +1106,13 @@ mod tests {
             "gpt-5.5",
             "openai/gpt-5.5",
             "~openai/gpt-luna-latest",
+            "openrouter::~openai/gpt-luna-latest",
             "ggml-org/gemma-4-12B-it-GGUF:Q8_0",
             "accounts/fireworks/models/kimi-k3",
             "claude-opus-5-6[1m]",
             "qwen3:8b",
             "v:1",
+            "é:/",
             "",
         ] {
             assert_eq!(reported_name(id), id);
