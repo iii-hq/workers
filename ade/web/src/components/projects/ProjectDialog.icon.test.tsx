@@ -202,7 +202,7 @@ describe('the Icon row of Edit project', () => {
       }),
     )
     await pickFile()
-    await click('Emoji')
+    await click('Symbols')
     await click('Picture')
     picture.from.mockResolvedValueOnce('data:image/png;base64,SECOND')
     await pickFile()
