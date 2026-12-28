@@ -252,6 +252,8 @@ fn asked(html: &str, given: &Handover, dark: bool) -> Value {
         "measure": SHOWS,
         "timeout_ms": PAGE_MS,
         "app": app,
+        // `app` implies it today. The demand stands in the call itself.
+        "sandboxed": true,
     })
 }
 
@@ -584,6 +586,7 @@ mod tests {
         for input in [None, Some(json!("text"))] {
             let without = asked("<p>", &given(input), false);
             assert!(without["app"].get("arguments").is_none(), "{without}");
+            assert_eq!(without["sandboxed"], true);
         }
     }
 }
