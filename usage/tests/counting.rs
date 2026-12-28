@@ -365,7 +365,7 @@ async fn the_models_come_from_the_harness_without_its_chats() {
         world.harness = Some(json!({
             "from_ms": 0, "to_ms": 1, "complete": false, "totals": used(3.0),
             "providers": [
-                { "provider": "a", "models": [model("a::x", 1.0)] },
+                { "provider": "a", "models": [model("a::/home/Ana/x.gguf", 1.0)] },
                 { "provider": "b", "models": [model("b::y", 2.0)] },
             ],
             "conversations": [{ "session_id": "s_1", "title": "Ana's plans" }],
@@ -374,7 +374,8 @@ async fn the_models_come_from_the_harness_without_its_chats() {
     let said = json!(usage.report(NOON).await);
     assert_eq!(said["models"]["cost_usd"], 3.0);
     assert_eq!(said["models"]["complete"], false);
-    assert_eq!(said["models"]["by_model"][0], model("b::y", 2.0));
+    let shown = json!([model("b::y", 2.0), model("a::x.gguf", 1.0)]);
+    assert_eq!(said["models"]["by_model"], shown);
     assert!(!said.to_string().contains("Ana"));
     assert!(!said.to_string().contains("s_1"));
 }

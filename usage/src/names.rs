@@ -1,4 +1,4 @@
-//! The name a function is counted under.
+//! The names a report shows: of functions, and of models.
 //!
 //! Some workers register a function for one browser tab, one connection or one
 //! process, with an id in its name (`ade::settings::k3j9x2ab::console-3f2a…`).
@@ -40,6 +40,36 @@ fn of_one(part: &str) -> bool {
         || (!part.is_empty() && digits(part) == part.len())
         || hex.any(|run| id(run, HEX, 1))
         || mixed.any(|run| id(run, MIXED, 3))
+}
+
+/// A model's `<provider>::<name>` for a report. A local model may be named by
+/// the path of its file, which holds a person's name and folders: only the last
+/// part of one is shown.
+pub fn model(name: &str) -> String {
+    let mut at = 0;
+    for part in name.split("::") {
+        if is_path(part) {
+            let path = name[at..].trim_end_matches(['/', '\\']);
+            let last = path.rsplit(['/', '\\']).next().unwrap_or_default();
+            return format!("{}{last}", &name[..at]);
+        }
+        at += part.len() + 2;
+    }
+    name.to_string()
+}
+
+/// An id with a slash is none: `openai/gpt-5.5`, and OpenRouter's
+/// `~openai/gpt-luna-latest`.
+fn is_path(part: &str) -> bool {
+    let part = part.trim_start();
+    let home = part.strip_prefix('~');
+    let home = home.is_some_and(|rest| rest.starts_with('/') || rest.matches('/').count() != 1);
+    home || part.starts_with(['/', '.'])
+        || part.contains('\\')
+        || part.get(1..3) == Some(":/")
+        || part
+            .get(..5)
+            .is_some_and(|start| start.eq_ignore_ascii_case("file:"))
 }
 
 #[cfg(test)]
@@ -90,6 +120,37 @@ mod tests {
             "",
         ] {
             assert_eq!(counted(id), id);
+        }
+    }
+
+    /// Prevents: a person's name and folders shown to every agent, as the name
+    /// of a local model.
+    #[test]
+    fn of_a_models_path_only_the_last_part_is_shown() {
+        for (name, shown) in [
+            ("llamacpp::/home/ana/models/x.gguf", "llamacpp::x.gguf"),
+            ("llamacpp::/home/ana::old/models/x/", "llamacpp::x"),
+            ("llamacpp::llamacpp::/home/ana/x", "llamacpp::llamacpp::x"),
+            ("llamacpp::~/models/x", "llamacpp::x"),
+            ("llamacpp::~ana/models/x", "llamacpp::x"),
+            ("llamacpp::../ana/x", "llamacpp::x"),
+            ("llamacpp::file:///home/ana/x", "llamacpp::x"),
+            (r"llamacpp::C:\Users\Ana\x", "llamacpp::x"),
+            ("llamacpp::d:/ana/x", "llamacpp::x"),
+            ("/home/ana/x", "x"),
+        ] {
+            assert_eq!(model(name), shown);
+        }
+        for name in [
+            "openrouter::anthropic/claude-opus-5-6",
+            "openrouter::~openai/gpt-luna-latest",
+            "fireworks::accounts/fireworks/models/kimi-k3",
+            "ollama::qwen3:8b",
+            "anthropic::claude-opus-5-6[1m]",
+            "é:/",
+            "",
+        ] {
+            assert_eq!(model(name), name);
         }
     }
 }

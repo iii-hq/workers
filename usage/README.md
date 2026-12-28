@@ -58,8 +58,18 @@ call.
 - **A group is the part of a function's id before the first `::`,** mostly a worker. A day names 2,000 functions; the
   calls of any more are together under `other`.
 - **The cost is at the price of the provider's API.** With a subscription nobody paid it.
-- **They are for looking, not for billing.** Any worker can call any function, so don't hang a limit, a bill or a
-  permission on them.
+- **They are for looking, not for billing:** a day can be incomplete, and a call counts whoever made it. So don't hang a
+  limit, a bill or a permission on them.
+
+## Who sees it
+
+A report has the sums of everybody who uses this engine. If agents shouldn't see them, put `usage::report` on `never` in
+the settings of the [`approval-gate`](https://github.com/iii-hq/workers/tree/main/approval-gate) worker, or on
+`always_ask` to be asked each time:
+
+```json
+{ "never": ["usage::report"] }
+```
 
 ## What is kept, and how it goes away
 

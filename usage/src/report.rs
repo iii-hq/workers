@@ -11,6 +11,7 @@ use crate::days::{DAY_MS, day_of, label, parse};
 use crate::engine::Engine;
 use crate::keeper::Keeper;
 use crate::ledger::Counts;
+use crate::names;
 
 pub const BAD_REQUEST: &str = "USAGE_BAD_REQUEST";
 const HARNESS_FN: &str = "harness::metrics::usage";
@@ -92,7 +93,7 @@ pub struct Models {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ModelUsed {
-    /// `<provider>::<model>`.
+    /// `<provider>::<model>`; of a model named by a path, only its last part.
     pub model: String,
     #[serde(flatten)]
     pub used: Used,
@@ -251,7 +252,10 @@ async fn models(engine: &dyn Engine, from: i64, to: i64, now: i64) -> Result<Mod
         .providers
         .into_iter()
         .flat_map(|provider| provider.models);
-    let models = models.map(|HarnessModel { model, used }| ModelUsed { model, used });
+    let models = models.map(|HarnessModel { model, used }| ModelUsed {
+        model: names::model(&model),
+        used,
+    });
     let mut by_model: Vec<_> = models.collect();
     by_model.sort_by(|a, b| b.used.cost_usd.total_cmp(&a.used.cost_usd));
     Ok(Models {
