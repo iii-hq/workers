@@ -227,6 +227,57 @@ async fn a_request_with_one_option_is_declined_with_a_notice() {
     assert!(calls_to(&s, OPEN).is_empty());
 }
 
+/// OpenCode 2 ends its turn at a no. The person stopped nothing and
+/// nothing failed, so the turn ends as any other, with a line on what now.
+#[tokio::test]
+async fn a_turn_the_agent_ends_at_a_no_is_no_stopped_turn() {
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Look"});
+    let over = json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "failed"});
+    let itself = json!({"reason": "cancelled", "message": "The agent stopped the turn itself.", "tone": "warn"});
+    let declined = json!({"reason": "declined",
+        "message": "The agent stopped when its request was declined. Tell it what to do instead."});
+    let no = json!({"answers": [{"header": "Permission", "choice": "Reject"}]});
+    let cases = [
+        (
+            no.clone(),
+            over,
+            "completed",
+            "e_t1_stopped_early",
+            &declined,
+        ),
+        (
+            json!({"dismissed": true}),
+            json!(null),
+            "completed",
+            "e_t1_stopped_early",
+            &declined,
+        ),
+        // It went on after the no, or had a yes: it stopped for its own reasons.
+        (no, call, "cancelled", "e_t1_stopped", &itself),
+        (json!({}), json!(null), "cancelled", "e_t1_stopped", &itself),
+    ];
+    for (choice, then, status, id, data) in cases {
+        let updates: Vec<&Value> = [&then].into_iter().filter(|u| !u.is_null()).collect();
+        let step = json!({"permission": permission(allow_reject()), "answered": updates, "stop_reason": "cancelled"});
+        let s = boot(json!({"prompts": [step]}), json!({}), fast_run()).await;
+        ask_open_echo(&s.host);
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        carded(&s).await;
+        let label = format!("{choice} {then}");
+        assert_eq!(answer(&s, choice).await, json!({"delivered": true}));
+        assert_eq!(s.completed("s1", "t1").await["status"], status, "{label}");
+        let notices: Vec<Value> = s
+            .host
+            .transcript("s1")
+            .into_iter()
+            .filter(|e| e["custom"]["custom_type"] == "notice")
+            .collect();
+        assert_eq!(notices.len(), 1, "{label}: {notices:#?}");
+        assert_eq!(notices[0]["id"], id, "{label}");
+        assert_eq!(&notices[0]["custom"]["data"], data, "{label}");
+    }
+}
+
 #[tokio::test]
 async fn a_failed_ask_open_declines_with_a_notice() {
     let s = boot(asks(allow_reject()), json!({}), fast_run()).await;

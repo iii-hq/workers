@@ -42,7 +42,7 @@ use crate::runtime::{
 };
 use crate::subagents::Subagents;
 use crate::transcript::{
-    End, Mapper, StopReason, Write, early_stop_notice, stop_reason, stopped_notice,
+    End, Mapper, StopReason, Write, declined_notice, early_stop_notice, stop_reason, stopped_notice,
 };
 use crate::uploads::{self, Folder, Prompt};
 use crate::wire::{self, TurnTracker, Wire};
@@ -234,6 +234,9 @@ struct Turn {
     /// Why the agent ended the turn early, from its stop reason: written
     /// after the turn's output.
     early_stop: Option<Value>,
+    /// The person's last answer to a permission card was a no, and the agent
+    /// began nothing new since.
+    declined: bool,
     /// `Mapper::said` as the prompt went out: what came before it was not
     /// an answer to it.
     said_before_prompt: usize,
@@ -317,6 +320,7 @@ pub(crate) async fn run(
         cancelling: false,
         held_notice: None,
         early_stop: None,
+        declined: false,
         said_before_prompt: 0,
         placed: Default::default(),
         fallback_notice: None,
@@ -2313,6 +2317,11 @@ impl Turn {
             sentence.map_or_else(|| error.into(), Failure::Other)
         })?;
         let acp = answer.get("stopReason").and_then(Value::as_str);
+        // Some agents end their turn at a no, as OpenCode 2 does.
+        if self.declined && acp == Some("cancelled") {
+            self.early_stop = Some(declined_notice());
+            return Ok(StopReason::End);
+        }
         self.early_stop = early_stop_notice(acp);
         Ok(stop_reason(acp))
     }
@@ -2518,6 +2527,7 @@ impl Turn {
 
     /// Writes an update `Pictures::prepare` resolved.
     async fn write_prepared(&mut self, update: &Value) {
+        self.goes_on(update);
         let writes = self.mapper.update_prepared(update);
         self.write(writes).await;
     }
@@ -2533,8 +2543,14 @@ impl Turn {
 
     /// Writes an update as the agent sent it: each picture is its line.
     async fn write_unprepared(&mut self, update: &Value) {
+        self.goes_on(update);
         let writes = self.mapper.update(update);
         self.write(writes).await;
+    }
+
+    /// A new tool call after a no: the no isn't what ends the turn.
+    fn goes_on(&mut self, update: &Value) {
+        self.declined &= update["sessionUpdate"] != "tool_call";
     }
 
     /// Writes to the transcript, and keeps the reply the boot sweep closes.
@@ -2867,7 +2883,9 @@ impl Turn {
                     let host = self.manager.host().as_ref();
                     limits::allow_here(host, &self.req.session_id, keep).await;
                 }
-                permission::outcome_for(card, reject.as_deref(), req)
+                let outcome = permission::outcome_for(card, reject.as_deref(), req);
+                self.declined = card.declined(&outcome);
+                outcome
             }
             Asked::Form(form) => match elicitation::mistyped(form, req) {
                 None => elicitation::outcome(form, req),
@@ -2987,6 +3005,7 @@ impl Turn {
         // A notice the agent sent after the prompt went out said something;
         // `/compact` asked for nothing more than the compaction.
         let empty = matches!(result, Ok(StopReason::End))
+            && self.early_stop.is_none()
             && self.mapper.wrote_nothing()
             && self.mapper.said() == self.said_before_prompt
             && !is_compact(&prompt_blocks(&self.req.message, false));
@@ -3031,8 +3050,7 @@ impl Turn {
         };
         let writes = self.mapper.finish(end);
         self.writer.apply(writes).await;
-        // Set only when the agent ended its prompt with no stop sent to it,
-        // and never with `empty`: an early stop is not `StopReason::End`.
+        // Set only when the agent ended its prompt with no stop sent to it.
         let early_stop = self.early_stop.take();
         if status == Cancelled {
             // A turn the agent stopped itself was not stopped by the person.
