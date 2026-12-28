@@ -1,0 +1,10 @@
+# Agent permissions for the reader worker.
+version: 1
+
+rules:
+  # web asks it. An agent uses web::fetch, which checks the address first.
+  - '!reader::web::fetch'
+  # The configuration reload sink is engine plumbing.
+  - '!reader::on-config-change'
+  # Which kinds of links can be read, and which worker is missing.
+  - reader::status
