@@ -20,6 +20,15 @@ use tokio::sync::{Notify, RwLock, mpsc, oneshot};
 mod support;
 use support::host;
 
+/// Scopes the harness claims, so that only `harness::state::*` serves them.
+const RESERVED: [&str; 5] = [
+    harness::said::SCOPE,
+    harness::limits::SCOPE,
+    harness::todo::SCOPE,
+    harness::functions::ext_turn::SCOPE,
+    harness::ask_store::SCOPE,
+];
+
 #[derive(Default)]
 struct Store {
     state: BTreeMap<(String, String), Value>,
@@ -84,6 +93,10 @@ impl Store {
         let scope = data["scope"].as_str().unwrap_or_default();
         let key = data["key"].as_str().unwrap_or_default();
         match function {
+            // The state worker keeps a claimed scope from its public functions.
+            "state::set" | "state::delete" if RESERVED.contains(&scope) => Err(format!(
+                "RESERVED_SCOPE: `{scope}` is private worker bookkeeping"
+            )),
             "state::set" | "harness::state::set" => {
                 self.put(scope, key, data["value"].clone());
                 if self.fail_after_queue_once && scope == "harness_queue" {

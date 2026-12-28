@@ -685,6 +685,14 @@
         ],
         "type": "string"
       },
+      "ExposeMode": {
+        "description": "How allowed functions reach the model (harness.md § Exposure modes).",
+        "enum": [
+          "agent_call",
+          "native"
+        ],
+        "type": "string"
+      },
       "FinishedTodo": {
         "description": "A list the session finished, kept after the agent writes the next one.",
         "properties": {
@@ -703,6 +711,64 @@
           "finished_at_ms",
           "items"
         ],
+        "type": "object"
+      },
+      "FunctionPolicy": {
+        "description": "The fail-closed dispatch policy (harness.md § Functions). Absent on the send => every call denied (a plain chat loop).\n\nA call is judged in this order: `deny` refuses it, `ask_each` asks for it, `allow` runs it, `ask` asks for it, and a function no list reaches is refused.",
+        "properties": {
+          "allow": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ask": {
+            "description": "Functions that run only after the person says yes on a card. The card may offer to always allow that function in the conversation. A policy that has this list, even an empty one, stays with the conversation: a later send without it does not replace it.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ask_each": {
+            "description": "Functions reached by `allow` or `ask` that ask at every call, with no way to always allow them. It grants nothing by itself.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "deny": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "expose": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/ExposeMode"
+              }
+            ],
+            "default": "agent_call"
+          },
+          "rev": {
+            "description": "Which edition of the policy this is, for a sender that changes it while messages sent under an earlier one are still on their way: over a conversation's that asks and has a number, one with a lower number, or with none, changes nothing. It is a small counter of whoever owns the policy, from 1 on, and never a clock: any other sender's would be behind it for good.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "unheld": {
+            "description": "Whoever sends this knows that the conversation's harness may not hold it to a policy that asks, and has the message go there all the same. Without it, a harness that does not declare `limits` gets no message under such a policy (`limits_not_held`). To say only where the person was told so. iii holds every policy, whatever this says.",
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "FunctionResultMessage": {
@@ -1128,7 +1194,11 @@
             ]
           },
           "returnable": {
-            "description": "Give the message back when something waits for the person's tap: it is refused (`waits_for_person`) when something already does, and leaves the queue (`harness::on-message-returned`) when something begins to before the agent read it. For words said aloud: a \"yes\" must not reach the agent after the person tapped No.",
+            "description": "Give the message back when something waits for the person's tap: it is refused (`waits_for_person`) when something already does, and leaves the queue (`harness::on-message-returned`) when something begins to before the agent read it. For words said aloud: a \"yes\" must not reach the agent after the person tapped No. In any conversation; what else is here counts in side chats alone.",
+            "type": "boolean"
+          },
+          "settles": {
+            "description": "The person may still be speaking: until `harness::side-chat::settle` names this message, its turn only reads, asks the person nothing, and `harness::side-chat::take-back` can take it back. Needs an `idempotency_key`; a side chat of another harness's conversation only.",
             "type": "boolean"
           }
         },
@@ -1533,6 +1603,24 @@
               "null"
             ]
           },
+          "instructions": {
+            "description": "`options.system_prompt`, for a harness that declares `instructions`: what its agent is told beside its own system prompt. The conversation's later turns keep it until a send brings another (chat-harnesses H47).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FunctionPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`options.functions` when it asks the person: the conversation's limits, which stay with it as an iii conversation's do. The worker gets `limited: true` for them and asks `harness::limits::check`."
+          },
           "model": {
             "type": [
               "string",
@@ -1545,6 +1633,10 @@
               "string",
               "null"
             ]
+          },
+          "person": {
+            "description": "The turn's message is a person's own (`send::written_by_a_person`). The worker is told in a conversation with limits, where any other message may not be a command of its agent's (`!ls`, `/login`).",
+            "type": "boolean"
           },
           "provider": {
             "type": [
