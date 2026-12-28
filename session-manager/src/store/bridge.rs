@@ -19,11 +19,16 @@ use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
 
 use super::{
-    CommitAppendResult, EntrySummary, SessionStore, StoreError, StoredSize, pick_entries,
+    AppendedUpload, CommitAppendResult, EntrySummary, FinishedUpload, SessionStore, StagedUpload,
+    StartedUpload, StoreError, StoredSize, add_by_listing, copy_in_memory, pick_entries, piece_of,
     summaries_of,
 };
 use crate::functions::store_protocol;
 use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
+
+/// The most bytes one call moves of a file read or uploaded in parts: small
+/// enough for the call to end within the bridge's timeout on a slow link.
+const PIECE_BYTES: usize = 1024 * 1024;
 
 /// What the bridge needs of its connection to the main: a call. A trait
 /// so tests can stand in for a main.
@@ -81,6 +86,14 @@ fn forget_transcript(session_id: &str) {
     });
 }
 
+/// A reply's yes or no.
+fn flag(function_id: &str, reply: &Value, name: &str) -> Result<bool, StoreError> {
+    reply
+        .get(name)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| StoreError(format!("bridge {function_id} response missing `{name}`")))
+}
+
 pub struct BridgeStore {
     remote: Arc<dyn Remote>,
     timeout_ms: u64,
@@ -132,6 +145,88 @@ impl BridgeStore {
     ) -> Result<T, StoreError> {
         serde_json::from_value(value)
             .map_err(|e| StoreError(format!("bridge {function_id} returned malformed data: {e}")))
+    }
+
+    fn parse_attachment(
+        function_id: &str,
+        value: Value,
+    ) -> Result<Option<(AttachmentMeta, Vec<u8>)>, StoreError> {
+        if value.is_null() {
+            return Ok(None);
+        }
+        let stored: store_protocol::StoredAttachment = Self::parse(function_id, value)?;
+        let bytes = BASE64.decode(&stored.data).map_err(|e| {
+            StoreError(format!(
+                "bridge {function_id} returned malformed attachment bytes: {e}"
+            ))
+        })?;
+        Ok(Some((stored.meta, bytes)))
+    }
+
+    /// The bytes `[offset, offset + length)` of an attachment, piece by piece
+    /// ([`PIECE_BYTES`] a call); `None` for them when the file has more than
+    /// `most`, which the first piece tells.
+    async fn read_pieces(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+        (offset, length): (u64, u64),
+        most: u64,
+    ) -> Result<Option<(AttachmentMeta, Option<Vec<u8>>)>, StoreError> {
+        let mut bytes = Vec::new();
+        loop {
+            let at = offset.saturating_add(bytes.len() as u64);
+            let ask = (length - bytes.len() as u64).min(PIECE_BYTES as u64);
+            let reply = self
+                .call_if_served(
+                    store_protocol::READ_ATTACHMENT,
+                    json!({
+                        "session_id": session_id, "attachment_id": attachment_id,
+                        "offset": at, "length": ask,
+                    }),
+                )
+                .await?;
+            let Some(reply) = reply else {
+                return self
+                    .read_from_older_main(session_id, attachment_id, (offset, length))
+                    .await;
+            };
+            let piece = Self::parse_attachment(store_protocol::READ_ATTACHMENT, reply)?;
+            let Some((meta, piece)) = piece else {
+                return Ok(None);
+            };
+            if meta.size > most {
+                return Ok(Some((meta, None)));
+            }
+            bytes.extend_from_slice(&piece);
+            let end = offset.saturating_add(length).min(meta.size);
+            if piece.is_empty() || offset.saturating_add(bytes.len() as u64) >= end {
+                return Ok(Some((meta, Some(bytes))));
+            }
+        }
+    }
+
+    /// A main from before `read-attachment` answers an attachment's metadata
+    /// only in a listing of the session's, and its bytes only all at once.
+    async fn read_from_older_main(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+        (offset, length): (u64, u64),
+    ) -> Result<Option<(AttachmentMeta, Option<Vec<u8>>)>, StoreError> {
+        if length == 0 {
+            let mut metas = self.list_attachments(session_id).await?.into_iter();
+            let found = metas.find(|meta| meta.attachment_id == attachment_id);
+            return Ok(found.map(|meta| (meta, Some(Vec::new()))));
+        }
+        let whole = self
+            .call(
+                store_protocol::GET_ATTACHMENT,
+                json!({ "session_id": session_id, "attachment_id": attachment_id }),
+            )
+            .await?;
+        let whole = Self::parse_attachment(store_protocol::GET_ATTACHMENT, whole)?;
+        Ok(whole.map(|(meta, bytes)| (meta, Some(piece_of(bytes, offset, length)))))
     }
 }
 
@@ -349,29 +444,79 @@ impl SessionStore for BridgeStore {
         .map(|_| ())
     }
 
+    /// Named by the main, in one step with the write. An older main names
+    /// nothing: numbered here, from what it lists just before.
+    async fn add_attachment(
+        &self,
+        meta: &AttachmentMeta,
+        bytes: Vec<u8>,
+    ) -> Result<String, StoreError> {
+        let reply = self
+            .call_if_served(
+                store_protocol::ADD_ATTACHMENT,
+                json!({ "meta": meta, "data": BASE64.encode(&bytes) }),
+            )
+            .await?;
+        let Some(reply) = reply else {
+            return add_by_listing(self, meta, &bytes).await;
+        };
+        let added: store_protocol::AddedResponse =
+            Self::parse(store_protocol::ADD_ATTACHMENT, reply)?;
+        Ok(added.name)
+    }
+
     async fn get_attachment(
         &self,
         session_id: &str,
         attachment_id: &str,
     ) -> Result<Option<(AttachmentMeta, Vec<u8>)>, StoreError> {
-        let v = self
-            .call(
-                store_protocol::GET_ATTACHMENT,
-                json!({ "session_id": session_id, "attachment_id": attachment_id }),
+        self.read_attachment(session_id, attachment_id, 0, u64::MAX)
+            .await
+    }
+
+    async fn get_attachment_up_to(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+        most: u64,
+    ) -> Result<Option<(AttachmentMeta, Option<Vec<u8>>)>, StoreError> {
+        self.read_pieces(session_id, attachment_id, (0, u64::MAX), most)
+            .await
+    }
+
+    async fn read_attachment(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+        offset: u64,
+        length: u64,
+    ) -> Result<Option<(AttachmentMeta, Vec<u8>)>, StoreError> {
+        let found = self
+            .read_pieces(session_id, attachment_id, (offset, length), u64::MAX)
+            .await?;
+        Ok(found.map(|(meta, bytes)| (meta, bytes.unwrap_or_default())))
+    }
+
+    /// The main copies its own file; an older one sends it here and back.
+    async fn copy_attachment(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+        to_session: &str,
+    ) -> Result<bool, StoreError> {
+        let reply = self
+            .call_if_served(
+                store_protocol::COPY_ATTACHMENT,
+                json!({
+                    "session_id": session_id, "attachment_id": attachment_id,
+                    "to_session": to_session,
+                }),
             )
             .await?;
-        if v.is_null() {
-            return Ok(None);
+        match reply {
+            Some(reply) => flag(store_protocol::COPY_ATTACHMENT, &reply, "copied"),
+            None => copy_in_memory(self, session_id, attachment_id, to_session).await,
         }
-        let stored: store_protocol::StoredAttachment =
-            Self::parse(store_protocol::GET_ATTACHMENT, v)?;
-        let bytes = BASE64.decode(&stored.data).map_err(|e| {
-            StoreError(format!(
-                "bridge {} returned malformed attachment bytes: {e}",
-                store_protocol::GET_ATTACHMENT
-            ))
-        })?;
-        Ok(Some((stored.meta, bytes)))
     }
 
     async fn list_attachments(&self, session_id: &str) -> Result<Vec<AttachmentMeta>, StoreError> {
@@ -398,9 +543,7 @@ impl SessionStore for BridgeStore {
                 json!({ "session_id": session_id, "attachment_id": attachment_id }),
             )
             .await?;
-        v.get("deleted")
-            .and_then(|d| d.as_bool())
-            .ok_or_else(|| StoreError("bridge delete_attachment response missing `deleted`".into()))
+        flag(store_protocol::DELETE_ATTACHMENT, &v, "deleted")
     }
 
     async fn delete_attachments(&self, session_id: &str) -> Result<(), StoreError> {
@@ -410,6 +553,100 @@ impl SessionStore for BridgeStore {
         )
         .await
         .map(|_| ())
+    }
+
+    async fn create_upload(
+        &self,
+        upload: &StagedUpload,
+    ) -> Result<Option<StartedUpload>, StoreError> {
+        let reply = self
+            .call_if_served(store_protocol::CREATE_UPLOAD, json!({ "upload": upload }))
+            .await?;
+        reply.map_or(Ok(None), |reply| {
+            Self::parse(store_protocol::CREATE_UPLOAD, reply)
+        })
+    }
+
+    async fn list_uploads(
+        &self,
+        session_id: Option<&str>,
+    ) -> Result<Vec<StagedUpload>, StoreError> {
+        let Some(v) = self
+            .call_if_served(
+                store_protocol::LIST_UPLOADS,
+                json!({ "session_id": session_id }),
+            )
+            .await?
+        else {
+            return Ok(Vec::new());
+        };
+        let uploads = v
+            .get("uploads")
+            .cloned()
+            .ok_or_else(|| StoreError("bridge list_uploads response missing `uploads`".into()))?;
+        Self::parse(store_protocol::LIST_UPLOADS, uploads)
+    }
+
+    /// Piece by piece ([`PIECE_BYTES`] a call). When a call fails halfway,
+    /// the main keeps the pieces before it, and the whole chunk sent again
+    /// goes on from there.
+    async fn append_upload(
+        &self,
+        session_id: &str,
+        upload_id: &str,
+        offset: u64,
+        bytes: Vec<u8>,
+        now: i64,
+    ) -> Result<Option<AppendedUpload>, StoreError> {
+        let mut sent = 0;
+        loop {
+            let piece = &bytes[sent..bytes.len().min(sent + PIECE_BYTES)];
+            let reply = self
+                .call(
+                    store_protocol::APPEND_UPLOAD,
+                    json!({
+                        "session_id": session_id, "upload_id": upload_id,
+                        "offset": offset.saturating_add(sent as u64),
+                        "data": BASE64.encode(piece), "now": now,
+                    }),
+                )
+                .await?;
+            let appended: Option<AppendedUpload> =
+                Self::parse(store_protocol::APPEND_UPLOAD, reply)?;
+            sent += piece.len();
+            if sent == bytes.len() || !appended.as_ref().is_some_and(|a| a.accepted) {
+                return Ok(appended);
+            }
+        }
+    }
+
+    async fn finish_upload(
+        &self,
+        session_id: &str,
+        upload_id: &str,
+        sha256: Option<&str>,
+        now: i64,
+    ) -> Result<FinishedUpload, StoreError> {
+        let v = self
+            .call(
+                store_protocol::FINISH_UPLOAD,
+                json!({
+                    "session_id": session_id, "upload_id": upload_id,
+                    "sha256": sha256, "now": now,
+                }),
+            )
+            .await?;
+        Self::parse(store_protocol::FINISH_UPLOAD, v)
+    }
+
+    async fn delete_upload(&self, session_id: &str, upload_id: &str) -> Result<bool, StoreError> {
+        let v = self
+            .call(
+                store_protocol::DELETE_UPLOAD,
+                json!({ "session_id": session_id, "upload_id": upload_id }),
+            )
+            .await?;
+        flag(store_protocol::DELETE_UPLOAD, &v, "deleted")
     }
 
     /// The main stats its own files: a bridge never guesses a size. Asked
@@ -462,9 +699,65 @@ mod tests {
     /// `function_not_found` for the functions added after `list-entries`,
     /// as a main from before them does. Records every function called.
     struct FakeMain {
-        store: crate::store::FsStore,
+        store: Arc<crate::store::FsStore>,
         legacy: bool,
         calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl FakeMain {
+        fn over(dir: &tempfile::TempDir, legacy: bool) -> Arc<Self> {
+            Arc::new(Self {
+                store: Arc::new(crate::store::FsStore::new(dir.path()).unwrap()),
+                legacy,
+                calls: Default::default(),
+            })
+        }
+
+        /// The functions called since the last time, each with its count.
+        fn called(&self) -> std::collections::BTreeMap<String, usize> {
+            let mut counts = std::collections::BTreeMap::new();
+            for call in std::mem::take(&mut *self.calls.lock().unwrap()) {
+                let name = call.rsplit("::").next().unwrap().to_string();
+                *counts.entry(name).or_default() += 1;
+            }
+            counts
+        }
+
+        /// The protocol's own answer to an attachment or upload function of a
+        /// main of today.
+        async fn attachments(
+            &self,
+            id: &str,
+            payload: &Value,
+        ) -> Option<Result<Value, iii_sdk::errors::Error>> {
+            async fn answer<Req, Resp, Fut>(
+                main: &FakeMain,
+                payload: &Value,
+                function: impl Fn(Arc<dyn SessionStore>, Req) -> Fut,
+            ) -> Option<Result<Value, iii_sdk::errors::Error>>
+            where
+                Req: serde::de::DeserializeOwned,
+                Resp: serde::Serialize,
+                Fut: Future<Output = Result<Resp, iii_sdk::errors::Error>>,
+            {
+                let req = serde_json::from_value(payload.clone()).unwrap();
+                let reply = function(main.store.clone(), req).await;
+                Some(reply.map(|reply| json!(reply)))
+            }
+            use store_protocol as sp;
+            match id {
+                sp::GET_ATTACHMENT => answer(self, payload, sp::get_attachment).await,
+                sp::ADD_ATTACHMENT => answer(self, payload, sp::add_attachment).await,
+                sp::READ_ATTACHMENT => answer(self, payload, sp::read_attachment).await,
+                sp::COPY_ATTACHMENT => answer(self, payload, sp::copy_attachment).await,
+                sp::CREATE_UPLOAD => answer(self, payload, sp::create_upload).await,
+                sp::LIST_UPLOADS => answer(self, payload, sp::list_uploads).await,
+                sp::APPEND_UPLOAD => answer(self, payload, sp::append_upload).await,
+                sp::FINISH_UPLOAD => answer(self, payload, sp::finish_upload).await,
+                sp::DELETE_UPLOAD => answer(self, payload, sp::delete_upload).await,
+                _ => None,
+            }
+        }
     }
 
     #[async_trait]
@@ -474,8 +767,41 @@ mod tests {
             let id = request.function_id;
             self.calls.lock().unwrap().push(id.clone());
             let failed = |e: StoreError| Error::Handler(e.0);
-            let session_id = request.payload["session_id"].as_str().unwrap().to_string();
+            if !self.legacy
+                && let Some(reply) = self.attachments(&id, &request.payload).await
+            {
+                return reply;
+            }
+            let field = |name: &str| request.payload[name].as_str().unwrap_or_default();
+            let session_id = field("session_id").to_string();
             let reply = match id.as_str() {
+                store_protocol::GET_META => {
+                    json!(self.store.get_meta(&session_id).await.map_err(failed)?)
+                }
+                store_protocol::PUT_META => {
+                    let meta = serde_json::from_value(request.payload["meta"].clone()).unwrap();
+                    self.store.put_meta(&meta).await.map_err(failed)?;
+                    Value::Null
+                }
+                store_protocol::LIST_ATTACHMENTS => json!({
+                    "attachments": self.store.list_attachments(&session_id).await.map_err(failed)?
+                }),
+                store_protocol::PUT_ATTACHMENT => {
+                    let meta = serde_json::from_value(request.payload["meta"].clone()).unwrap();
+                    let bytes = BASE64.decode(field("data")).unwrap();
+                    self.store
+                        .put_attachment(&meta, &bytes)
+                        .await
+                        .map_err(failed)?;
+                    Value::Null
+                }
+                store_protocol::GET_ATTACHMENT => json!(
+                    self.store
+                        .get_attachment(&session_id, field("attachment_id"))
+                        .await
+                        .map_err(failed)?
+                        .map(|(meta, bytes)| json!({ "meta": meta, "data": BASE64.encode(bytes) }))
+                ),
                 store_protocol::LIST_ENTRIES => json!({
                     "entries": self.store.list_entries(&session_id).await.map_err(failed)?
                 }),
@@ -489,7 +815,7 @@ mod tests {
                     Value::Null
                 }
                 store_protocol::LIST_ENTRY_SUMMARIES if !self.legacy => serde_json::to_value(
-                    store_protocol::entry_summaries(&self.store, &session_id)
+                    store_protocol::entry_summaries(&*self.store, &session_id)
                         .await
                         .map_err(failed)?,
                 )
@@ -497,7 +823,7 @@ mod tests {
                 store_protocol::GET_ENTRIES if !self.legacy => {
                     let req = serde_json::from_value(request.payload).unwrap();
                     serde_json::to_value(
-                        store_protocol::entries_by_id(&self.store, &req)
+                        store_protocol::entries_by_id(&*self.store, &req)
                             .await
                             .map_err(failed)?,
                     )
@@ -548,7 +874,7 @@ mod tests {
 
         for legacy in [false, true] {
             let main = Arc::new(FakeMain {
-                store: crate::store::FsStore::new(dir.path()).unwrap(),
+                store: Arc::new(crate::store::FsStore::new(dir.path()).unwrap()),
                 legacy,
                 calls: Default::default(),
             });
@@ -603,7 +929,7 @@ mod tests {
     async fn an_older_main_is_read_once_per_request_until_it_writes() {
         let dir = tempfile::tempdir().unwrap();
         let main = Arc::new(FakeMain {
-            store: crate::store::FsStore::new(dir.path()).unwrap(),
+            store: Arc::new(crate::store::FsStore::new(dir.path()).unwrap()),
             legacy: true,
             calls: Default::default(),
         });
@@ -659,5 +985,328 @@ mod tests {
         })
         .await;
         assert_eq!(full_reads(), 3, "a new request downloads again");
+    }
+
+    fn service_over(main: &Arc<FakeMain>) -> crate::service::SessionService {
+        let bridge = BridgeStore {
+            remote: main.clone(),
+            timeout_ms: 1_000,
+        };
+        crate::service::SessionService::new(Arc::new(bridge), &Default::default())
+    }
+
+    fn typed<T: serde::de::DeserializeOwned>(value: Value) -> T {
+        serde_json::from_value(value).unwrap()
+    }
+
+    /// Two and a half pieces: what a chunk and a read are cut into.
+    fn some_bytes() -> Vec<u8> {
+        (0..PIECE_BYTES * 5 / 2).map(|i| (i % 251) as u8).collect()
+    }
+
+    #[tokio::test]
+    async fn an_upload_through_a_bridge_moves_in_pieces_and_is_kept_by_the_main() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = FakeMain::over(&dir, false);
+        let service = service_over(&main);
+        service
+            .ensure(typed(json!({ "session_id": "s_1" })))
+            .await
+            .unwrap();
+        let bytes = some_bytes();
+        let started = service
+            .upload_start(typed(json!({
+                "session_id": "s_1", "name": "a.bin", "mime": "", "size": bytes.len()
+            })))
+            .await
+            .unwrap();
+        let id = started.upload_id;
+        let chunk = |offset: usize, bytes: &[u8]| {
+            service.upload_chunk(typed(json!({
+                "session_id": "s_1", "upload_id": id, "offset": offset,
+                "data": BASE64.encode(bytes),
+            })))
+        };
+        // The connection dropped after the first piece of the chunk: sent
+        // again whole, it goes on from the second.
+        let first = bytes[..PIECE_BYTES].to_vec();
+        main.store
+            .append_upload("s_1", &id, 0, first, 1)
+            .await
+            .unwrap();
+        main.called();
+        let progress = chunk(0, &bytes).await.unwrap();
+        assert_eq!(progress.received, bytes.len() as u64);
+        assert_eq!(main.called(), [("append-upload".to_string(), 3)].into());
+        let refused = chunk(5, b"other").await.unwrap_err();
+        assert_eq!(refused.code(), "session/upload_offset_mismatch");
+
+        let finish = json!({ "session_id": "s_1", "upload_id": id });
+        let done = service.upload_finish(typed(finish)).await.unwrap();
+        let attachment_id = done.attachment.attachment_id;
+        let kept = main.store.get_attachment("s_1", &attachment_id).await;
+        assert!(kept.unwrap().unwrap().1 == bytes);
+
+        // Read back in as many pieces, or only the one asked for.
+        let get = |fields: Value| {
+            let mut req = json!({ "session_id": "s_1", "attachment_id": attachment_id });
+            req.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            service.get_attachment(typed(req))
+        };
+        main.called();
+        let whole = get(json!({})).await.unwrap().unwrap();
+        assert!(whole.data == Some(BASE64.encode(&bytes)));
+        assert_eq!(main.called()["read-attachment"], 3);
+        let piece = get(json!({ "offset": 7, "length": 9 })).await;
+        assert_eq!(
+            piece.unwrap().unwrap().data,
+            Some(BASE64.encode(&bytes[7..16]))
+        );
+        assert_eq!(main.called(), [("read-attachment".to_string(), 1)].into());
+
+        // A copy never leaves the main.
+        let bridge = BridgeStore {
+            remote: main.clone(),
+            timeout_ms: 1_000,
+        };
+        let copied = bridge.copy_attachment("s_1", &attachment_id, "s_2").await;
+        assert!(copied.unwrap());
+        assert_eq!(main.called(), [("copy-attachment".to_string(), 1)].into());
+
+        let started = service
+            .upload_start(typed(json!({
+                "session_id": "s_1", "name": "a.bin", "mime": "", "size": 1
+            })))
+            .await
+            .unwrap();
+        assert_eq!(started.name, "a-2.bin");
+        let abort = json!({ "session_id": "s_1", "upload_id": started.upload_id });
+        let aborted = service.upload_abort(typed(abort)).await.unwrap();
+        assert!(aborted.aborted);
+    }
+
+    #[tokio::test]
+    async fn an_older_main_keeps_small_files_and_refuses_an_upload_in_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = FakeMain::over(&dir, true);
+        let service = service_over(&main);
+        service
+            .ensure(typed(json!({ "session_id": "s_1" })))
+            .await
+            .unwrap();
+        let bytes = some_bytes();
+        let put = || {
+            service.put_attachment(typed(json!({
+                "session_id": "s_1", "name": "a.bin", "mime": "", "data": BASE64.encode(&bytes),
+            })))
+        };
+        let first = put().await.unwrap().attachment;
+        let second = put().await.unwrap().attachment;
+        assert_eq!(second.name, "a-2.bin");
+        // Only the metadata: its file is not sent here for that.
+        main.called();
+        let get = json!({
+            "session_id": "s_1", "attachment_id": second.attachment_id, "include_data": false
+        });
+        let read = service.get_attachment(typed(get)).await.unwrap().unwrap();
+        assert_eq!(read.attachment, second);
+        assert!(!main.called().contains_key("get-attachment"));
+        let refused = service
+            .upload_start(typed(json!({
+                "session_id": "s_1", "name": "b.bin", "mime": "", "size": 1
+            })))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), "session/uploads_unavailable");
+
+        for (fields, data) in [
+            (json!({}), &bytes[..]),
+            (json!({ "offset": 7, "length": 9 }), &bytes[7..16]),
+        ] {
+            let mut req = json!({ "session_id": "s_1", "attachment_id": first.attachment_id });
+            req.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let read = service.get_attachment(typed(req)).await.unwrap().unwrap();
+            assert!(read.data == Some(BASE64.encode(data)));
+        }
+        let bridge = BridgeStore {
+            remote: main.clone(),
+            timeout_ms: 1_000,
+        };
+        let id = &first.attachment_id;
+        assert!(bridge.copy_attachment("s_1", id, "s_2").await.unwrap());
+        let copy = main.store.get_attachment("s_2", id).await.unwrap().unwrap();
+        assert!(copy.0.session_id == "s_2" && copy.1 == bytes);
+
+        // It fails the whole listing for one file that does not read: the
+        // next file is stored all the same, under the name asked for.
+        let broken = dir.path().join("attachments/s_1");
+        let broken = broken.join(format!("{}.json", second.attachment_id));
+        std::fs::write(broken, "").unwrap();
+        assert_eq!(put().await.unwrap().attachment.name, "a.bin");
+    }
+
+    /// A main and a bridge over one store, each with its own session locks:
+    /// only the store can tell which file came first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn files_named_through_two_instances_at_once_get_different_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = FakeMain::over(&dir, false);
+        let services = [
+            Arc::new(service_over(&main)),
+            Arc::new(crate::service::SessionService::new(
+                main.store.clone(),
+                &Default::default(),
+            )),
+        ];
+        let session = json!({ "session_id": "s_1" });
+        services[0].ensure(typed(session.clone())).await.unwrap();
+        let tasks: Vec<_> = (0..200)
+            .map(|i| {
+                let service = services[i % 2].clone();
+                // As many uploads as may be open; both kinds from both sides.
+                let in_parts = i % 14 < 2;
+                tokio::spawn(async move {
+                    let name = if i % 4 < 2 { "a.txt" } else { "A.TXT" };
+                    if in_parts {
+                        let start = json!({
+                            "session_id": "s_1", "name": name, "mime": "", "size": 1
+                        });
+                        service.upload_start(typed(start)).await.unwrap().name
+                    } else {
+                        let put = json!({
+                            "session_id": "s_1", "name": name, "mime": "", "data": "eA=="
+                        });
+                        let put = service.put_attachment(typed(put)).await.unwrap();
+                        put.attachment.name
+                    }
+                })
+            })
+            .collect();
+        let mut told = Vec::new();
+        for task in tasks {
+            told.push(task.await.unwrap());
+        }
+        told.sort();
+        // What each caller was told is what the store has.
+        let uploads = main.store.list_uploads(None).await.unwrap();
+        assert_eq!(uploads.len(), 30);
+        let stored = main.store.list_attachments("s_1").await.unwrap();
+        let mut kept: Vec<String> = uploads.into_iter().map(|upload| upload.name).collect();
+        kept.extend(stored.into_iter().map(|meta| meta.name));
+        kept.sort();
+        assert_eq!(told, kept);
+        let different: std::collections::BTreeSet<String> =
+            told.iter().map(|name| name.to_lowercase()).collect();
+        assert_eq!(different.len(), 200, "{told:?}");
+
+        // One start sent again and again, on both sides: one upload.
+        let session = json!({ "session_id": "s_2" });
+        services[0].ensure(typed(session)).await.unwrap();
+        let tasks: Vec<_> = (0..40)
+            .map(|i| {
+                let service = services[i % 2].clone();
+                tokio::spawn(async move {
+                    let start = json!({
+                        "session_id": "s_2", "name": "a", "mime": "", "size": 1, "client_key": "k"
+                    });
+                    service.upload_start(typed(start)).await.unwrap().upload_id
+                })
+            })
+            .collect();
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert_eq!(main.store.list_uploads(Some("s_2")).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_file_through_a_bridge_takes_one_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = FakeMain::over(&dir, false);
+        let service = service_over(&main);
+        let session = json!({ "session_id": "s_1" });
+        service.ensure(typed(session)).await.unwrap();
+        let mut put = json!({ "session_id": "s_1", "name": "a", "mime": "", "data": "eA==" });
+        service.put_attachment(typed(put.clone())).await.unwrap();
+        main.called();
+        let calls = |name: &str| std::collections::BTreeMap::from([(name.to_string(), 1)]);
+        let and_meta = |name: &str| {
+            let mut calls = calls(name);
+            calls.insert("get-meta".into(), 1);
+            calls
+        };
+
+        let done = service.put_attachment(typed(put.clone())).await.unwrap();
+        assert_eq!(done.attachment.name, "a-2");
+        assert_eq!(main.called(), and_meta("add-attachment"));
+        put["size"] = json!(9);
+        put["client_key"] = json!("k");
+        let started = service.upload_start(typed(put.clone())).await.unwrap();
+        assert_eq!(started.name, "a-3");
+        assert_eq!(main.called(), and_meta("create-upload"));
+
+        // The upload is the main's: its key is known on every side.
+        let direct = crate::service::SessionService::new(main.store.clone(), &Default::default());
+        let again = direct.upload_start(typed(put.clone())).await.unwrap();
+        assert_eq!(again.upload_id, started.upload_id);
+
+        let id = done.attachment.attachment_id;
+        let get = |data: bool| {
+            let get = json!({ "session_id": "s_1", "attachment_id": id, "include_data": data });
+            service.get_attachment(typed(get))
+        };
+        for data in [true, false] {
+            let read = get(data).await.unwrap().unwrap();
+            assert_eq!(read.data, data.then(|| "eA==".to_string()));
+            assert_eq!(main.called(), calls("read-attachment"));
+        }
+        // Too large for one message: told by the first piece, not the last.
+        let mut large = main
+            .store
+            .get_attachment("s_1", &id)
+            .await
+            .unwrap()
+            .unwrap();
+        large.0.size = store_protocol::tests::OVER_ONE_MESSAGE;
+        main.store.put_attachment(&large.0, &large.1).await.unwrap();
+        let refused = get(true).await.unwrap_err();
+        assert_eq!(refused.code(), "session/attachment_too_large");
+        assert_eq!(main.called(), calls("read-attachment"));
+    }
+
+    /// A bridge from before the main named files sends the name it was given
+    /// and never reads the reply. It cannot be told another, so its file keeps
+    /// that one, as its caller believes; every later file goes around it.
+    #[tokio::test]
+    async fn an_older_bridges_file_keeps_the_name_its_caller_was_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = FakeMain::over(&dir, false);
+        let service = service_over(&main);
+        let session = json!({ "session_id": "s_1" });
+        service.ensure(typed(session)).await.unwrap();
+        let put = || {
+            let put = json!({ "session_id": "s_1", "name": "a", "mime": "", "data": "eA==" });
+            service.put_attachment(typed(put))
+        };
+        let mut meta = put().await.unwrap().attachment;
+        for id in ["a_old", "a_older"] {
+            meta.attachment_id = id.into();
+            let request = CallRequest {
+                function_id: store_protocol::PUT_ATTACHMENT.into(),
+                payload: json!({ "meta": meta, "data": "eA==" }),
+                action: None,
+                timeout_ms: None,
+            };
+            main.call(request).await.unwrap();
+        }
+        assert_eq!(put().await.unwrap().attachment.name, "a-2");
+        let stored = main.store.list_attachments("s_1").await.unwrap();
+        let mut names: Vec<&str> = stored.iter().map(|meta| meta.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["a", "a", "a", "a-2"]);
     }
 }
