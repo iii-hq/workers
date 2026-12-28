@@ -657,12 +657,24 @@ pub(crate) fn deliver_first<'a>(
                 return Err(error);
             }
         };
-        let written = match last.filter(|last| !goes_on(last)) {
-            Some(last) => write_promised(deps, &last, at, &released).await.1,
-            // The turn that goes on reads them, and a chat without one has none to promise.
-            None => write(deps, session_id, &released).await,
+        // As in [`answer`]: a Resume can be releasing the first of them just now.
+        let rows = match list_queued(&deps.iii, session_id, timeout).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                hold_again(deps, released).await;
+                return Err(error);
+            }
         };
-        if written.is_err() {
+        let rows = crate::stands_alone::readable(rows);
+        let last = last.filter(|last| !goes_on(last));
+        let is_idle = last.is_some();
+        let written = match last {
+            Some(last) => write_promised(deps, &last, at, &rows).await.1,
+            // The turn that goes on reads them, and a chat without one has none to promise.
+            None => write(deps, session_id, &rows).await,
+        };
+        // None written: what stands alone came first after all, and no turn goes on to it.
+        if written.is_err() || (is_idle && matches!(written, Ok(0))) {
             hold_again(deps, released).await;
         }
         written.map(|_| ())
@@ -725,7 +737,13 @@ pub(crate) fn answer_without<'a>(
     rows: &'a [QueuedMessage],
 ) -> BoxFuture<'a, ()> {
     Box::pin(async move {
-        if !any_written(deps, session_id, rows).await {
+        // What [`deliver_first`] promised is owed a turn whatever it wrote: that can be one
+        // another Resume had released.
+        let is_promise = |last: &TurnRecord| {
+            last.status.is_terminal() && last.continues && last.written_at == Some(at)
+        };
+        let promised = matches!(last_turn(deps, session_id).await, Ok(last) if is_promise(&last));
+        if !promised && !any_written(deps, session_id, rows).await {
             return;
         }
         let answered = async {
@@ -733,8 +751,7 @@ pub(crate) fn answer_without<'a>(
             let mut last = last_turn(deps, session_id).await?;
             // One that goes on reads the transcript. What [`deliver_first`] promised is
             // this one.
-            let promised = last.status.is_terminal() && last.written_at == Some(at);
-            if goes_on(&last) && !promised {
+            if goes_on(&last) && !is_promise(&last) {
                 return Ok(());
             }
             let cfg = deps.cfg().await;
@@ -934,7 +951,7 @@ pub(crate) async fn resume_iii(
         let at = deps.cancels.later_than(asked_at, turn.stopped_at);
         released = release(deps, session_id, by, at).await?;
         if held_by_a_stop(deps, session_id, asked_at, &released).await? {
-            return Ok(released.len());
+            return Ok(0);
         }
         if matches!(last_turn(deps, session_id).await, Ok(turn) if goes_on(&turn)) {
             return Ok(released.len());
@@ -981,7 +998,10 @@ async fn answer(
     let last = last_turn(deps, session_id).await?;
     let at = deps.cancels.later_than(asked_at, last.stopped_at);
     released.extend(release(deps, session_id, by, at).await?);
-    if held_by_a_stop(deps, session_id, asked_at, released).await? || goes_on(&last) {
+    if held_by_a_stop(deps, session_id, asked_at, released).await? {
+        return Ok(0);
+    }
+    if goes_on(&last) {
         return Ok(released.len());
     }
     if released.is_empty() {
@@ -994,15 +1014,22 @@ async fn answer(
         crate::turn_loop::alone::start_waiting(deps, session_id).await?;
         return Ok(released.len());
     }
-    // One turn reads up to what stands alone; its end goes on with the rest.
-    let first = crate::stands_alone::readable(released.clone());
-    let (promise, written) = write_promised(deps, &last, at, &first).await;
+    // All that waits, in the order of the queue: another Resume can be releasing the
+    // first of them just now, and these must not go before it. "Send now" is about the one
+    // message, wherever it stands. One turn reads up to what stands alone; its end goes on
+    // with the rest.
+    let rows = match by {
+        Release::One(_) => released.clone(),
+        _ => list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?,
+    };
+    let rows = crate::stands_alone::readable(rows);
+    let (promise, written) = write_promised(deps, &last, at, &rows).await;
     let Some(mut promise) = promise else {
         let taken = written?;
         hold_again(deps, released.clone()).await;
         return Ok(taken);
     };
-    if let Some(picks) = first.first().and_then(|row| row.picks.as_ref()) {
+    if let Some(picks) = rows.first().and_then(|row| row.picks.as_ref()) {
         picks.apply(&mut promise.options);
     }
     // One that could not be written still waits: the turn's first step reads
@@ -1024,6 +1051,26 @@ async fn answer(
     )
     .await?;
     Ok(released.len())
+}
+
+/// Those of `rows` the chat does not have yet. A row can outlive its message's way into
+/// the chat ([`drop_delivered`]), and then that message has its turn. Unreadable counts
+/// as not there.
+pub(crate) fn not_in_chat<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    rows: Vec<QueuedMessage>,
+) -> BoxFuture<'a, Vec<QueuedMessage>> {
+    Box::pin(async move {
+        let session = deps.session().await;
+        let mut fresh = Vec::new();
+        for row in rows {
+            if !matches!(session.entry(session_id, &row.entry_id).await, Ok(Some(_))) {
+                fresh.push(row);
+            }
+        }
+        fresh
+    })
 }
 
 /// Whether the transcript has any of `rows`. Unreadable counts as yes, since
