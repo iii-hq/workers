@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::types::attachment_names::{FileNames, listed};
+use crate::types::attachment_names::{FileNames, Reader, listed};
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, FunctionResultMessage};
 
@@ -243,7 +243,7 @@ fn items(
                     Some(_) => "teammate message",
                 };
                 let mut lines = vec![format!("[{kind}] {id}")];
-                let content = listed(&user.content, &files);
+                let content = listed(&user.content, &files, Reader::Agent);
                 let body = ContentBlock::join_text(&content);
                 if !body.is_empty() {
                     lines.push(cut(&body, limits.text));

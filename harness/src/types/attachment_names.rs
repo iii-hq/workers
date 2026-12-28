@@ -8,13 +8,12 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use mention_contract::{MentionRef, parse_prose_mention_spans};
+pub use iii_attachment_names::Reader;
+use iii_attachment_names::{key, mentioned, replace, with_id, written};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::content::{ContentBlock, attachment_note, escape_xml_attribute};
-
-const MENTION: &str = "attachment";
 
 /// How much of the names a conversation remembers, in bytes of ids and names:
 /// some hundreds of files. The compaction record carries them.
@@ -80,9 +79,9 @@ impl FileNames {
 
     /// Whether a file other than `id` goes by `name`.
     fn shares(&self, id: &str, name: &str) -> bool {
-        self.0
-            .iter()
-            .any(|file| file.attachment_id != id && file.name.to_lowercase() == name.to_lowercase())
+        let name = key(name);
+        let mut others = self.0.iter().filter(|file| file.attachment_id != id);
+        others.any(|file| key(&file.name) == name)
     }
 }
 
@@ -101,16 +100,15 @@ pub fn place(
     session_id: Option<&str>,
     earlier: &FileNames,
 ) -> Option<Vec<ContentBlock>> {
-    let mentioned: HashSet<String> = blocks
+    let ids: HashSet<String> = blocks
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(tokens(text)),
+            ContentBlock::Text { text } => Some(mentioned(text)),
             _ => None,
         })
         .flatten()
-        .map(|(_, token)| token.id)
         .collect();
-    if mentioned.is_empty() {
+    if ids.is_empty() {
         return None;
     }
     let carried = FileNames::of(blocks);
@@ -122,7 +120,7 @@ pub fn place(
         })
         .collect();
     let has_picture = |id: &str| pictures.contains(&Some(id));
-    let told_apart = mentioned
+    let told_apart = ids
         .iter()
         .any(|id| carried.name(id).is_some() || has_picture(id));
     let mut placed = Vec::with_capacity(blocks.len());
@@ -130,7 +128,8 @@ pub fn place(
     for block in blocks {
         match block {
             ContentBlock::Text { text } => {
-                placed.push(ContentBlock::text(named(text, &carried, earlier)));
+                let text = named(text, &carried, earlier, Reader::Model);
+                placed.push(ContentBlock::text(text));
             }
             // Its note goes with its picture.
             ContentBlock::File { attachment_id, .. }
@@ -172,23 +171,33 @@ pub fn place_wire(content: &Value, session_id: Option<&str>) -> Option<Value> {
 /// files it carries as [`place`] writes them.
 pub fn words(blocks: &[ContentBlock]) -> String {
     let text = ContentBlock::join_text(blocks);
-    named(&text, &FileNames::of(blocks), &FileNames::default()).into_owned()
+    named(
+        &text,
+        &FileNames::of(blocks),
+        &FileNames::default(),
+        Reader::Model,
+    )
 }
 
 /// A message's `blocks` for a record of the conversation that holds only
-/// text: names for the tokens and, as the words then no longer hold the id a
+/// text, for `reader`: names for the tokens and, as the words then no longer hold the id a
 /// file is read by, the id beside the name of each `file` block.
-pub fn listed<'a>(blocks: &'a [ContentBlock], earlier: &FileNames) -> Cow<'a, [ContentBlock]> {
+pub fn listed<'a>(
+    blocks: &'a [ContentBlock],
+    earlier: &FileNames,
+    reader: Reader,
+) -> Cow<'a, [ContentBlock]> {
     let carried = FileNames::of(blocks);
+    let with_names = |text: &str| named(text, &carried, earlier, reader);
     let changes = |block: &ContentBlock| match block {
-        ContentBlock::Text { text } => matches!(named(text, &carried, earlier), Cow::Owned(_)),
+        ContentBlock::Text { text } => with_names(text) != *text,
         _ => false,
     };
     if !blocks.iter().any(changes) {
         return Cow::Borrowed(blocks);
     }
     let listed = blocks.iter().map(|block| match block {
-        ContentBlock::Text { text } => ContentBlock::text(named(text, &carried, earlier)),
+        ContentBlock::Text { text } => ContentBlock::text(with_names(text)),
         ContentBlock::File {
             attachment_id,
             name,
@@ -196,7 +205,7 @@ pub fn listed<'a>(blocks: &'a [ContentBlock], earlier: &FileNames) -> Cow<'a, [C
             size,
         } => ContentBlock::File {
             attachment_id: attachment_id.clone(),
-            name: with_id(&written(name, true), attachment_id),
+            name: with_id(&written(name, true, reader), attachment_id, reader),
             mime: mime.clone(),
             size: *size,
         },
@@ -205,98 +214,24 @@ pub fn listed<'a>(blocks: &'a [ContentBlock], earlier: &FileNames) -> Cow<'a, [C
     Cow::Owned(listed.collect())
 }
 
-/// The attachment tokens of `text`, none inside code.
-fn tokens(text: &str) -> Vec<(std::ops::Range<usize>, MentionRef)> {
-    if !text.contains("@attachment(") {
-        return Vec::new();
-    }
-    let mut tokens = parse_prose_mention_spans(text);
-    tokens.retain(|(_, token)| token.name == MENTION);
-    tokens
-}
-
 /// `text` with names for its tokens. A file the message carries: the name,
 /// and the id too when another file goes by the same one. A file of an
 /// earlier message: the name and the token, whose id reads it. The token of
 /// a file nobody named stays as written.
-fn named<'a>(text: &'a str, carried: &FileNames, earlier: &FileNames) -> Cow<'a, str> {
-    let mut out = String::new();
-    let mut at = 0;
-    for (range, token) in tokens(text) {
+fn named(text: &str, carried: &FileNames, earlier: &FileNames, reader: Reader) -> String {
+    replace(text, reader, |token, apart| {
         let id = &token.id;
-        let Some(name) = carried.name(id).or_else(|| earlier.name(id)) else {
-            continue;
-        };
-        let apart = stands_apart(&text[..range.start], &text[range.end..]);
-        let name_here = written(name, apart);
-        out.push_str(&text[at..range.start]);
-        out.push_str(&if carried.name(id).is_none() {
-            format!("{name_here} ({})", token.token)
+        let here = carried.name(id);
+        let name = here.or_else(|| earlier.name(id))?;
+        let written = written(name, apart, reader);
+        Some(if here.is_none() {
+            format!("{written} ({})", token.token)
         } else if carried.shares(id, name) || earlier.shares(id, name) {
-            with_id(&name_here, id)
+            with_id(&written, id, reader)
         } else {
-            name_here
-        });
-        at = range.end;
-    }
-    if at == 0 {
-        return Cow::Borrowed(text);
-    }
-    out.push_str(&text[at..]);
-    Cow::Owned(out)
-}
-
-/// A file's name as written, and its id as its note has it.
-fn with_id(written: &str, id: &str) -> String {
-    format!("{written} ({})", escape_xml_attribute(id))
-}
-
-/// Whether what goes between `before` and `after` is a word of its own.
-fn stands_apart(before: &str, after: &str) -> bool {
-    let opens = |c: char| c.is_whitespace() || "([{\"'“‘«".contains(c);
-    let closes = |c: char| ".,;:!?…)]}\"'”’»".contains(c);
-    before.chars().next_back().is_none_or(opens)
-        && after
-            .trim_start_matches(closes)
-            .chars()
-            .next()
-            .is_none_or(char::is_whitespace)
-}
-
-/// `name` as a sentence holds it. A plain one that stands apart goes as it is
-/// (`report.pdf`). Any other goes in quotes, as JSON writes it, so that it
-/// can neither end early nor open a tag, code or a line of its own, and what
-/// can't be seen in it shows.
-fn written(name: &str, apart: bool) -> String {
-    let plain = |c: char| c.is_alphanumeric() || matches!(c, '.' | '-' | '_');
-    if apart
-        && name.contains('.')
-        && name.chars().all(plain)
-        && name.starts_with(char::is_alphanumeric)
-        && name.ends_with(char::is_alphanumeric)
-    {
-        return name.to_string();
-    }
-    let mut out = String::with_capacity(name.len() + 2);
-    for c in Value::from(name).to_string().chars() {
-        if matches!(c, '<' | '>' | '`') || is_unseen(c) {
-            for unit in c.encode_utf16(&mut [0; 2]) {
-                out.push_str(&format!("\\u{unit:04x}"));
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// Controls, line separators, and the marks that turn the direction of a
-/// text or take no room in it. The joiners stay: words and emoji need them.
-fn is_unseen(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
-            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+            written
+        })
+    })
 }
 
 fn which_picture(number: usize, of: usize) -> String {

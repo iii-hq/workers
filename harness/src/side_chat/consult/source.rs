@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use super::mask::masked;
 
 use crate::clients::session::LoadedEntry;
-use crate::types::attachment_names::{FileNames, listed};
+use crate::types::attachment_names::{FileNames, Reader, listed};
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::AgentFunction;
@@ -258,7 +258,7 @@ impl Source {
                 let entry_id = entry.entry_id.clone();
                 Some(match message {
                     AgentMessage::User(message) => {
-                        let said = result_text(&listed(&message.content, &files));
+                        let said = result_text(&listed(&message.content, &files, Reader::Model));
                         files.remember(&message.content);
                         Item {
                             n,

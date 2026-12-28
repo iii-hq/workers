@@ -86,8 +86,8 @@ also carries, after any hook annotations (a hook cannot overwrite them):
 
 - `build` — the commit the running Harness binary was built from: 40-hex, `<sha>-dirty` for a
   local build with uncommitted changes under `harness/` or the crates and packages it compiles in
-  (`crates/judge-contract`, `crates/console-ui`, `crates/worker-paths`, `crates/mention-contract`,
-  `packages/console-ui`),
+  (`crates/judge-contract`, `crates/console-ui`, `crates/worker-paths`, `crates/attachment-names`,
+  `crates/mention-contract`, `packages/console-ui`),
   `unknown` when the build had no git checkout (`GIT_SHA` in the build environment overrides all
   of these). Strip `-dirty` before treating it as a commit.
 - `req` — a fingerprint of the request handed to `router::chat`, after hooks and context

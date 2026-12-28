@@ -268,6 +268,13 @@ fn a_name_reads_as_a_name_whatever_is_in_it() {
         ("\u{202e}gnp.exe", r#""\u202egnp.exe""#),
         ("\u{200f}دفتر.pdf", r#""\u200fدفتر.pdf""#),
         ("a\u{e0041}.md", r#""a\udb40\udc41.md""#),
+        // As a Mac names a file: the accent apart from its letter.
+        ("relato\u{301}rio.pdf", "relat\u{f3}rio.pdf"),
+        // A letter that draws nothing.
+        ("a\u{3164}.md", r#""a\u3164.md""#),
+        ("a\u{e0100}.md", r#""a\udb40\udd00.md""#),
+        // Only an agent's prompt acts on these.
+        ("/x @y.md", r#""/x @y.md""#),
         // A token of another file as a name.
         (
             r#"@attachment(id="a_2").png"#,
@@ -320,6 +327,19 @@ fn two_files_of_one_name_are_told_apart_by_their_ids() {
     );
     assert!(ContentBlock::join_text(&sent[1..2]).contains("id=\"a_1\" name=\"image.png\""));
 
+    // They look the same: the accent apart or not, a letter nobody sees, a
+    // joiner, another kind of space.
+    for (one, other) in [
+        ("r\u{e9}sum\u{e9}.md", "re\u{301}sume\u{301}.md"),
+        ("ab.md", "a\u{3164}b.md"),
+        ("ab.md", "a\u{200d}b.md"),
+        ("a b.md", "a\u{202f}b.md"),
+    ] {
+        let words = format!("{} {}", token("a_1"), token("a_2"));
+        let read = sentence(words, &[pdf("a_1", one), pdf("a_2", other)]);
+        assert!(read.contains("(a_1)") && read.ends_with("(a_2)"), "{read}");
+    }
+
     // The other one came earlier; the same file again shares no name.
     let again = [
         text(format!("now {}", token("a_4"))),
@@ -331,10 +351,10 @@ fn two_files_of_one_name_are_told_apart_by_their_ids() {
 
     // No id gets out of its parentheses' note.
     let odd = r#"a"<x>"#;
-    let mention = mention_contract::format_mention(MENTION, odd);
+    let mention = format!("@attachment(id={})", json!(odd));
     assert_eq!(
         sentence(mention, &[pdf(odd, "a.md"), pdf("b", "a.md")]),
-        "a.md (a&quot;&lt;x&gt;)"
+        r#"a.md ("a\"\u003cx\u003e")"#
     );
 }
 
@@ -469,7 +489,7 @@ fn a_record_in_text_lists_the_ids_its_words_no_longer_hold() {
     let blocks = with(format!("read {}", token("a_1")));
     assert_eq!(words(&blocks), "read \"my report.pdf\"");
     assert_eq!(
-        *listed(&blocks, &FileNames::default()),
+        *listed(&blocks, &FileNames::default(), Reader::Model),
         [
             text("read \"my report.pdf\""),
             pdf("a_1", "\"my report.pdf\" (a_1)"),
@@ -479,10 +499,10 @@ fn a_record_in_text_lists_the_ids_its_words_no_longer_hold() {
     let blocks = with(format!("read {}", token("a_2")));
     let earlier = named_files(&[("a_2", "b.md")]);
     assert_eq!(
-        listed(&blocks, &earlier)[0],
+        listed(&blocks, &earlier, Reader::Model)[0],
         text(format!("read b.md ({})", token("a_2")))
     );
     let blocks = with("read it".into());
     assert_eq!(words(&blocks), "read it");
-    assert_eq!(*listed(&blocks, &earlier), blocks);
+    assert_eq!(*listed(&blocks, &earlier, Reader::Model), blocks);
 }

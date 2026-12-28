@@ -204,6 +204,17 @@ fn a_file_goes_by_its_name_and_is_listed_with_its_id() {
         ),
         "{rendered}"
     );
+    // The agent's prompt would act on them.
+    let odd = user(
+        "e1",
+        json!([words("Read @attachment(id=\"a1\")"), file("a1", "@x/y.md")]),
+    );
+    let rendered = text(&[odd], "none", &HashMap::new());
+    let name = r#""\u0040x\u002fy.md""#;
+    assert!(
+        rendered.contains(&format!("Read {name}\nattachment: {name} (a1)")),
+        "{rendered}"
+    );
 }
 
 // Prevents: the new agent reading, inside the block, that it does not
