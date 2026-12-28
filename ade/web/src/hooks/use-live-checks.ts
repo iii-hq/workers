@@ -21,8 +21,8 @@ export const MISSED_READS = 3
 
 /** A chat's tab in the background is `visibility: hidden`, a closed drawer
     `display: none`; both keep what is in them mounted. */
-function onScreen(element: HTMLElement | null): boolean {
-  if (!element) return false
+export function onScreen(element: HTMLElement | null): boolean {
+  if (!element || document.visibilityState === 'hidden') return false
   if (getComputedStyle(element).visibility === 'hidden') return false
   return element.checkVisibility?.() !== false
 }
@@ -76,7 +76,7 @@ export function useLiveChecks({
       const { open, read, shown } = latest.current
       if (reading || !read) return
       // Out of sight it would only use up the person's GitHub limit.
-      if (document.visibilityState === 'hidden' || !onScreen(shown())) return
+      if (!onScreen(shown())) return
       rounds += 1
       const slow = rounds % SLOW_ROUND === 0
       const due = open.filter((row) => {

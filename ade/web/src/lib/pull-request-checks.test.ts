@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checksLabel, countChecks } from './pull-request-checks'
+import { checksLabel, checksShort, countChecks } from './pull-request-checks'
 
 const checks = (buckets: Record<string, number>) =>
   Object.entries(buckets).flatMap(([bucket, n]) =>
@@ -16,6 +16,15 @@ describe('pull request checks', () => {
     [{ skipping: 3 }, 'checks skipped'],
   ])('says %j as "%s"', (buckets, label) => {
     expect(checksLabel(countChecks(checks(buckets)))).toBe(label)
+  })
+
+  it.each([
+    [{ pending: 9, pass: 13 }, '9/22'],
+    [{ pending: 9, pass: 11, fail: 2 }, '2/22'],
+    [{ pass: 22, skipping: 3 }, null],
+    [{ skipping: 3 }, null],
+  ])('says %j in short as %s', (buckets, short) => {
+    expect(checksShort(countChecks(checks(buckets)))).toBe(short)
   })
 
   it('adds up to what ran', () => {

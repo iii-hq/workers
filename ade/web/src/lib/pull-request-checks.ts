@@ -46,3 +46,14 @@ export function checksLabel(counts: CheckCounts): string {
   if (running > 0) return `${running} of ${total} running`
   return passed > 0 ? `${passed} passed` : 'checks skipped'
 }
+
+/** `9/22` of those that run, `2/22` of those that failed; null when all passed:
+    the dot in front says which. */
+export function checksShort({
+  total,
+  failed,
+  running,
+}: CheckCounts): string | null {
+  const part = failed || running
+  return part > 0 ? `${part}/${total}` : null
+}

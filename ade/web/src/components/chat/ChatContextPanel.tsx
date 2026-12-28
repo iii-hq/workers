@@ -141,6 +141,7 @@ import {
 } from '@/lib/context-groups'
 import { openChatFile } from '@/lib/file-navigation'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import { noteChecks, readSharedChecks } from '@/lib/known-checks'
 import { requestPanelOpen } from '@/lib/panel-context'
 import { checksLabel } from '@/lib/pull-request-checks'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
@@ -165,6 +166,7 @@ import {
   resolveSubagentAppearance,
   type SubagentVisualStatus,
 } from './active-subagents'
+import { ChecksDot } from './ChecksMark'
 import { ContextTrackingBody, useContextTracking } from './ContextTracking'
 import { ChecklistGroups } from './checklist/ChecklistDock'
 import {
@@ -641,8 +643,12 @@ export function ChatContextPanel({
       const sameBranch = readTarget.current === target
       readTarget.current = target
       // Without any answer (`gh` out of reach) the rows stay as they are.
-      if (read) setPullRequests((shown) => keepUnread(read, shown, sameBranch))
-      else if (!sameBranch) setPullRequests([])
+      if (read) {
+        for (const row of read.rows) {
+          if (row.checksRead !== false) noteChecks(row, row.counts)
+        }
+        setPullRequests((shown) => keepUnread(read, shown, sameBranch))
+      } else if (!sameBranch) setPullRequests([])
       // Only a read that answered for the branch says it has no PR.
       setPrsReadFor(read?.branchListed ? `${repo}@${branch}` : null)
     })()
@@ -703,10 +709,11 @@ export function ChatContextPanel({
     since: `${repo}@${branch} ${conversation.status} ${focusTick}`,
     read:
       active && ghVia
-        ? async (pr) => {
-            const gh = await withGh()
-            return gh && ghSource(gh).checks(pr.repo, pr.number)
-          }
+        ? (pr) =>
+            readSharedChecks(pr, async () => {
+              const gh = await withGh()
+              return gh && ghSource(gh).checks(pr.repo, pr.number)
+            })
         : null,
     onCounts: (counts) => setPullRequests((rows) => withCounts(rows, counts)),
     onSettled: () => setPrTick((tick) => tick + 1),
@@ -2268,20 +2275,10 @@ function PullRequestFacts({ pr }: { pr: PullRequestRow }) {
       {/* First: the line is cut at its end, and this is what changes. */}
       {pr.checks ? (
         <>
-          <StatusDot
-            tone={
-              pr.checksOld
-                ? 'ghost'
-                : pr.checks === 'fail'
-                  ? 'alert'
-                  : pr.checks === 'pending'
-                    ? 'accent'
-                    : 'ok'
-            }
-            pulse={
-              !pr.checksOld &&
-              (pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0)
-            }
+          <ChecksDot
+            state={pr.checks}
+            running={pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0}
+            old={pr.checksOld}
           />
           <span className="text-ink tabular-nums">{checksText(pr)}</span>
         </>
