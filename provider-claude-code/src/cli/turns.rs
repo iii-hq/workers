@@ -1802,6 +1802,8 @@ impl Worker {
             });
             self.watch_slash(id, &turn_id);
         }
+        // Known before the Enter: a short command is over at once.
+        self.with(id, |s| s.shell = crate::cli::shell::typed(&prompt));
         let typed = match self.pane(id) {
             Some(pane) => {
                 let stopped = || !self.turn_runs(id, &turn_id);
@@ -1813,6 +1815,9 @@ impl Worker {
             }
             None => Err("no terminal attached".to_string()),
         };
+        if typed != Ok(true) {
+            self.with(id, |s| s.shell = None);
+        }
         match typed {
             Ok(true) => {
                 // Handed over: a retry of this turn continues the conversation,

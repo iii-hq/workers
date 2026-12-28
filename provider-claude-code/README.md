@@ -291,6 +291,15 @@ What the Chat gets:
 - **Stop** presses Escape. Slash commands Claude Code runs from a prompt work
   from the Chat; a command that only opens a screen (such as `/status`) comes
   back as that screen's text.
+- **A message that starts with `!`** runs in the shell, with no question asked,
+  and what it printed comes before Claude's reply, in a block of code. It comes
+  once the command is over, errors with the rest, with colours left out. A very
+  long output is what Claude Code keeps of it: its start and the path of the
+  whole. The Chat doesn't show it as a tool call, because the person ran it, not
+  Claude, and says nothing of whether the command worked, which Claude Code
+  doesn't record. A command stopped before it was over shows no output, for the
+  same reason. One run in the terminal's shell mode is named first
+  (`Command in the terminal: !ls`).
 - **Attachments** are saved where Claude Code reads them without asking (the
   session's scratchpad) and listed in the prompt. A stored one is fetched once a
   message, 8 MiB at a time, straight to the disk, and checked against
