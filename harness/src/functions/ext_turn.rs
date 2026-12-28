@@ -1501,7 +1501,10 @@ async fn launch(
         // The write may have landed, and only its answer was lost.
         Err(error) => match get_record(deps, session_id).await {
             Ok(Some(stored)) if stored.turn_id == turn_id => true,
-            _ => return Err(error),
+            _ => {
+                end_unstarted_later(deps, target, session_id, &turn_id);
+                return Err(error);
+            }
         },
     };
     if !started {
@@ -1517,7 +1520,12 @@ async fn launch(
             && !in_transcript(deps, session_id, &row.entry_id).await.unwrap_or(false)
         {
             // Nobody heard of this turn yet.
-            swap_record(deps, Some(&record), previous.as_ref()).await?;
+            if swap_record(deps, Some(&record), previous.as_ref())
+                .await
+                .is_err()
+            {
+                end_unstarted_later(deps, target, session_id, &turn_id);
+            }
             return Err(error);
         }
         let timeout = deps.cfg().await.session_timeout_ms;
@@ -1599,6 +1607,68 @@ async fn launch(
         crate::said::told(deps, session_id).await;
     }
     Ok((turn_id, failed))
+}
+
+/// The first wait before [`end_unstarted_later`] looks; each next one doubles, up to
+/// [`UNSTARTED_MAX`].
+#[cfg(not(test))]
+const UNSTARTED_FIRST: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const UNSTARTED_FIRST: Duration = Duration::from_millis(100);
+const UNSTARTED_MAX: Duration = Duration::from_secs(10);
+/// So often it looks for a record that is not there: a write can land late.
+const UNSTARTED_LOOKS: usize = 3;
+
+/// The launch of `turn_id` failed, and nobody could tell whether its record is stored:
+/// the write or its undoing can have landed with only the answer lost. No worker has that
+/// turn, so nothing would ever end it. It ends as one that did not start once the store
+/// answers, and what was queued behind it goes on.
+// ponytail: in-process. After a harness that died here too, a Stop ends the turn.
+fn end_unstarted_later(deps: &Deps, target: &ForeignTarget, session_id: &str, turn_id: &str) {
+    let (deps, target) = (deps.clone(), target.clone());
+    let (session_id, turn_id) = (session_id.to_string(), turn_id.to_string());
+    tokio::spawn(async move {
+        let mut wait = UNSTARTED_FIRST;
+        let mut looks = 0;
+        while looks < UNSTARTED_LOOKS {
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(UNSTARTED_MAX);
+            match end_unstarted(&deps, &target, &session_id, &turn_id).await {
+                Ok(true) => return,
+                Ok(false) => looks += 1,
+                Err(error) => {
+                    tracing::warn!(%session_id, %turn_id, %error, "could not end a turn that no worker has; trying again");
+                }
+            }
+        }
+    });
+}
+
+/// One look of [`end_unstarted_later`]: `false` when the turn is not the session's
+/// running one.
+async fn end_unstarted(
+    deps: &Deps,
+    target: &ForeignTarget,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<bool, HarnessError> {
+    let _guard = deps.locks.guard(session_id).await;
+    let stored = get_record(deps, session_id).await?;
+    if let Some(stored) = stored.filter(|stored| stored.turn_id == turn_id) {
+        // An earlier look ended it, and only the answer was lost: the queue still waits.
+        if stored.status == TurnStatus::Failed {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let queued = waiting(deps, session_id, timeout).await?;
+            start_or_hold(deps, &stored, queued).await?;
+            return Ok(true);
+        }
+        // The Stop's deadline ends it.
+        if stored.stopping {
+            return Ok(true);
+        }
+    }
+    let end = not_started(target, "it could not be saved".into());
+    finalize_locked(deps, session_id, turn_id, end).await
 }
 
 /// An error, a timeout or an answer without `accepted: true` means the
@@ -2013,15 +2083,24 @@ pub(crate) async fn finalize_locked(
     let Some((finished, queued)) = settle(deps, session_id, turn_id, end).await? else {
         return Ok(false);
     };
-    // What the person wrote has a Resume then. A notice is told again, or goes on after
-    // the session's next turn.
+    start_or_hold(deps, &finished, queued).await?;
+    Ok(true)
+}
+
+/// [`start_queued`]. When it fails, what the person wrote is held, so that it has a
+/// Resume. A notice is told again, or goes on after the session's next turn.
+async fn start_or_hold(
+    deps: &Deps,
+    last: &ExtTurnRecord,
+    queued: Vec<QueuedMessage>,
+) -> Result<(), HarnessError> {
     let mut written = queued.clone();
     written.retain(|row| row.written_at.is_some());
-    if let Err(error) = start_queued(deps, &finished, queued, None).await {
+    let started = start_queued(deps, last, queued, None).await;
+    if started.is_err() {
         crate::held_queue::hold_again(deps, written).await;
-        return Err(error);
     }
-    Ok(true)
+    started
 }
 
 /// Start the first of `queued` in the harness of `last`, the session's ended
@@ -2036,7 +2115,11 @@ async fn start_queued(
     let session_id = last.session_id.as_str();
     let target = last.target();
     let timeout = deps.cfg().await.session_timeout_ms;
-    let mut started = last.user_entry_id.clone();
+    // Not one that `last` never handed over.
+    let mut started = last
+        .user_entry_id
+        .clone()
+        .filter(|_| last.undelivered_entry_id.is_none());
     // A loop, not a recursion through `start_turn_locked`: a start that
     // fails settles here and the next message goes on.
     while !queued.is_empty() {
