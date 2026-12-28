@@ -6,7 +6,9 @@
  * scoped to the conversation's working directory (`fs_scope.root`). The
  * shell worker jail-validates the scope on every call, so this surface
  * carries the same trust as the DirectoryPicker flow. An empty query is a
- * listing: the worker ranks shallow, short paths first.
+ * listing: the worker ranks shallow, short paths first. `~/…` lists
+ * the machine's folders instead, and `/…` those too, behind what the project
+ * has (`folder-paths`).
  *
  * Results are cached per (working dir, query) for a short while so backing
  * over a query doesn't re-walk the repo, and concurrent callers share one
@@ -14,6 +16,7 @@
  */
 
 import { type CallFn, callOr } from '@/lib/attachments/shared'
+import { foldersAt, isFolderPath } from '@/lib/folder-paths'
 import { workspaceScope } from '@/lib/fs-scope'
 
 export const SEARCH_FUNCTION_ID = 'coder::search'
@@ -24,7 +27,7 @@ const CACHE_TTL_MS = 15_000
 const CACHE_MAX_ENTRIES = 64
 
 export interface FileHit {
-  /** Working-directory-relative; folders carry a trailing `/`. */
+  /** Working-directory-relative, or absolute; folders carry a trailing `/`. */
   path: string
   kind: 'file' | 'dir'
 }
@@ -140,6 +143,13 @@ async function doSearch(
   invoke?: CallFn,
 ): Promise<FileHit[]> {
   const call = callOr(invoke)
+  if (query.startsWith('~') && isFolderPath(query)) {
+    return foldersAt(query, call)
+  }
+  // `/lib` can be the end of a path in the project, or a place on the machine.
+  const elsewhere = isFolderPath(query)
+    ? foldersAt(query, call).catch(() => [])
+    : []
   const out = (await call(SEARCH_FUNCTION_ID, {
     query,
     path: '.',
@@ -156,7 +166,7 @@ async function doSearch(
   if (!out || typeof out !== 'object') {
     throw new Error('coder::search returned an unexpected shape')
   }
-  return hitsFromSearchOutput(workingDir, out)
+  return [...hitsFromSearchOutput(workingDir, out), ...(await elsewhere)]
 }
 
 /** A search function bound to one working directory, for the composer. */
