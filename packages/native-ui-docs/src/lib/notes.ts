@@ -120,6 +120,8 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - **The host decides the layout.** Columns side by side when at least two of \`laneWidth\` fit its width (sharing it when all fit), else one lane per page under tabs. Don't pick it from \`iii.env.windowClass\`: a ListDetail's list column is narrower than the window.
 - In pages, \`onSelect\` says which lane the person moved to; in columns it doesn't come. Keep \`selected\` for the lane you want in view.
 - Each lane is usually a List with a \`dragGroup\`, so cards move between lanes.
+- \`folded\` (catalogue 8) makes strips of some lanes, side by side only. A tap on a strip is \`onSelect\`: set it back to false to open it. What folds a lane is yours, a button or a menu. A card dropped on a strip goes to the end of its List.
+- \`marks\` (catalogue 8) stand before the titles: an icon in a tone, or a block in a state and a hue. The title says the same.
 `,
   Chart: `
 - Pressing or dragging along the plot shows the readout (with a mouse, hovering does); letting go sends \`select [index]\`.
@@ -128,6 +130,10 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - \`ahead\` (catalogue 6, bars) has the points still to come, in the shape of \`series\`: hollow bars after a line at now, on the same scale. \`onSelect\` counts them after those of \`series\`. With \`live\`, a bar turns solid when its time comes, by the host's clock; move it into \`series\` when you next send them.
 - An area's fill fades from its line (about 52 %, 24 % with several series) down to the plot's bottom, the same in light and dark, and every line is drawn over every fill.
 - \`zeros\` (catalogue 6, bars) draws a point of 0 as a small tick, so that "there was none" doesn't look like "not read" (null). Bars that share a slot have one tick, when all that was read there is 0. A bar that isn't 0 is then at least 3 dp tall, so that one error among sixty still shows. With \`live\`, the empty points that time adds have no tick until you send a 0 there.
+- **The way ahead on a line** (catalogue 8): \`ahead\` goes on from the last point, dashed, and \`cone: { series, low, high }\` says how sure it is. \`marks\` stand on a line at \`x\`, a point of \`series\` and on into \`ahead\`, or between two: \`due\` a diamond, \`lands\` a disc. An app that declares less keeps the line without it.
+- \`endLabels\` say where each line stands now, \`ticks\` name the axis (the months) while \`labels\` stay the readout's, and \`yLabels={false}\` leaves the range and its hairlines out.
+- Bars take \`highlight\`, the first point in full, with the ones before it paler, and \`values\`, each number over its bar, all or none.
+- An entry \`none\` in \`hues\` is as a missing one here. A thing with no colour takes the tone \`muted\`.
 `,
   Stat: `
 - The sparkline keeps the last 120 points; with \`onSelect\` it scrubs like a Chart. Its line or area is always smooth.
@@ -227,6 +233,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
   Sentence: `
 - A gap is \`{ id, text, label? }\`; a tap on it is \`onSelect(id)\`. Open your editor under the Sentence (chips, a TimePicker) and set \`active\` to the gap being edited.
 - Without \`onSelect\` it is text to read, with the gaps underlined.
+- \`step: true\` on a gap (catalogue 8) puts a minus and a plus around it: \`onChange(id, by)\` says which, -1 or 1, once for each tap. Nothing moves until you set the new \`text\`; \`min\` and \`max\` turn a sign off. \`{ text, tone }\` with no \`id\` is a word in a tone.
 - It wraps at spaces, inside a slot too. Write a slot that is to stay whole with no-break spaces (\`\\u00a0\`).
 `,
   DataGrid: `
@@ -248,6 +255,10 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - \`labelWidth\` lines the lanes up with a Chart under them.
 - \`muted: true\` on a track (catalogue 6) draws all of it in the muted ink, whatever its hue: a job that is switched off, a monitor that is silenced. Say so in its \`detail\` too: a screen reader doesn't.
 - \`nowLabel\` (catalogue 6) puts words in now's chip in place of the time, and \`detailTone\` on a track colours its detail, for the lane that asks for attention.
+- **\`spans\`** on a track (catalogue 8) are stretches of work: \`{ id, from, to, due?, lands?, parts?, label?, detail?, who? }\`, a capsule with what is done of it. \`lands\` after \`due\` is a dashed tail in the late tone. With \`items\` it is a block for each ticket instead, as in [Blocks](/blocks), and an \`id\` that asks in two lanes is joined by a line.
+- Spans that overlap go on lines of their own and the lane grows: give the Timeline no height inside a Scroll, or a \`weight\` and it scrolls under its axis.
+- In a track with spans \`onSelect\` has three arguments, \`(track, span, item)\`, each null when the tap wasn't on one.
+- \`end\`, \`parts\`, \`lead\`, \`detailIcon\`, \`asks\` and \`n\` (catalogue 8) say in the column of labels how far a track is and who waits. \`months\` names the months over the days; steps of days count from the first midnight not before \`from\`, so begin on a Monday to read Mondays.
 `,
   Dial: `
 - \`value\` is minutes from midnight (0 to 1439). Without it and with \`now\`, the hand is the clock's.
@@ -257,6 +268,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
   HeatGrid: `
 - A cell is \`{ r, c, level?, dots?, tone?, label?, dim? }\`; one not named is empty. \`label\` is what a screen reader and the readout say: write it, as a cell's colour says nothing to them.
 - \`onSelect(row, column)\` comes for any cell, an empty one too.
+- \`cell\` (catalogue 8) is the small form: squares at least that wide, with no words. When the weeks don't all fit the first ones are left out, so put the newest last. \`ink\` draws \`level\` in the ink, for a count of things that have a colour each, and \`ahead\` in a cell is a day that hasn't come.
 `,
   ValueView: `
 - **\`undefined\` is not set, \`null\` is JSON's null**: the value travels in a box of one (the \`value\` type), so the host tells them apart.
@@ -317,6 +329,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
   Meter: `
 - With \`onSelect\` (catalogue 5) a tap on a segment, or on its legend entry, sends its index, also for the one already selected: the script decides whether that takes the filter off. \`selected\` keeps its colour and dims the others.
 - \`tones\` (catalogue 6) puts a segment in a tone over its hue, its dot in the legend too.
+- \`states\` (catalogue 8) draws each segment as a part of one thing: give them all the same hue and \`max\` the total, and what they leave is to do. A thing with no colour takes \`tones\` of \`muted\`.
 `,
   Canvas: `
 - **The app has the camera.** The script never hears of a frame: \`onRegion(x, y, w, h, zoom)\` says where the surface came to rest, whoever moved it. Places are in units, dp at zoom 1; \`x\` grows to the right in every language.
@@ -340,9 +353,40 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - \`label\` is required: a screen reader hears it and none of the blocks. Say the count in words beside it too.
 - More than fit, or than ${catalog.limits.maxBlocks}: the last ones give way to +N. It takes no touch: put it in a Card or a row.
 - It draws well in a [widget](/widget) and in a List template.
+- With a \`hue\` (catalogue 8) it is a block per ticket: \`done\` full, \`review\` lighter, \`doing\` with diagonal lines, \`todo\` the empty track. \`hue="none"\` is a hue too, the muted one; without \`hue\` it is as in catalogue 7, in the ink.
+- \`size="square"\` wraps to as many rows as it needs, each block \`side\` dp wide. One block alone is a project's colour beside its name.
+- With \`onSelect\` (catalogue 8) a tap picks the block with an \`id\` under it, or the nearest. \`ask\` draws a line around the one that waits for the person, \`live\` a dot in the one somebody is on; give both a \`label\`, which the readout and a screen reader say.
 `,
   Pin: `
 - \`state\`: \`draft\` (a ring), \`waiting\` (dashed), \`doing\` (an arc that goes round), \`done\` (full, with a check in place of the number). \`hue\` takes the ink's place.
 - It takes no touch: the row does. On a [Canvas](/canvas) the same numbers are \`pins\`, and \`onOpen\` says which was tapped.
+- \`size\` (catalogue 8) is 16 to 40 dp: a milestone's number beside its name, the same one as on its arc of a [Ring](/ring).
+`,
+  Ring: `
+- \`label\` is required and has to say it all: in a small Ring \`detail\` goes first, then the number, and a screen reader hears no arc's length.
+- \`parts\` are \`{ state, value }\`, in any order. What they leave of \`total\` is to do, and nothing that is there is too small to be seen.
+- An arc is as long as its own \`total\`, or as \`value\` when it has one: for the steps of a plan, give each 1. \`arcs={[]}\` is a dotted circle (none yet), and no \`arcs\` no outside at all.
+- \`onSelect(id)\` is a tap on an arc and \`onSelect(null)\` one in the middle. The middle says what you write in \`text\`, \`unit\` and \`detail\`.
+- \`numbers\` puts each arc's \`n\` on it from 160 dp on, as a [Pin](/pin) does beside its name.
+- It draws well in a [widget](/widget) and in a List template, where it takes no touch.
+`,
+  Road: `
+- Dates are epoch ms, and the words are yours: write them with the worker's or the app's own formatter, and say in \`label\` that it is late.
+- Late is by days, never by hours. On the same day the diamond stands for both. With no \`due\` there is no day to be late for, and the disc is in the ink.
+- When \`due\` and \`lands\` are near each other their words move apart, and \`due\` is cut before \`lands\` is.
+- It takes no touch, and draws well in a [widget](/widget) and in a List template.
+`,
+  Tiles: `
+- **It goes by its own width**, not the window's: don't ask \`iii.env.windowClass\`. The last layout whose \`from\` fits holds, so begin with the narrowest.
+- \`ids\` are one per child, in the order of the children, so a \`For\` in the middle needs its ids in the middle. A child that a layout doesn't name isn't drawn and keeps its state.
+- Give it a \`weight\` or a \`height\` and the rows with \`grow\` share what is left; it scrolls when nothing is. In a Scroll it is as tall as its tiles.
+- The Tab key and a screen reader follow the layout, not the order of the children.
+- Not in a List template. In a [widget](/widget) it is cut, never scrolled.
+`,
+  Spine: `
+- The order is yours: the host knows no dates here. \`items\` are one per child, in the order of the children.
+- The child stays a child: a Card with buttons, a line of text, a whole [Blocks](/blocks). Put it in a Scroll, as it is as tall as its rows.
+- \`mark\` is said in words to a screen reader: due, done, waits for you, now. \`dot\` says nothing.
+- It is the [Timeline](/timeline) of a phone: show one or the other by \`iii.env.windowClass\`.
 `,
 }
