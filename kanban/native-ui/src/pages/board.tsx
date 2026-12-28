@@ -143,8 +143,13 @@ const ForYou = () => (
 export const stripShown = (): boolean => !!projectRow(scope())?.milestones.length
 
 const RING = 184
-/** The narrowest a milestone is told, and how wide it is where they don't all fit. */
-const NARROW = 226
+/** Between two milestones. */
+const GAP = 10
+/**
+ * The least a milestone has where they all share the room, and how wide each is where they don't fit. "Signed payloads"
+ * beside "3 days late" is whole from 261 on; four on a tablet of 13 inches have 258 or 261, and stay in sight.
+ */
+const NARROW = 258
 const CARD = 278
 /** What the next one shows of itself beside it, on the narrowest screens too. */
 const PEEK = 34
@@ -154,7 +159,7 @@ function Strip() {
   const p = createMemo(() => projectRow(scope()) as ProjectRow)
   const ids = createMemo(() => p()?.milestones.map((m) => m.id) ?? [], [], { equals: sameIds })
   const hue = () => hueOfProject(p())
-  const fits = () => isWide() && ids().length * NARROW <= room() - RING - EDGE * 2
+  const fits = () => isWide() && ids().length * (NARROW + GAP) - GAP <= room() - RING - EDGE * 2
   const only = () => filters().milestones
   let touched = ''
   let from = ''
@@ -198,9 +203,9 @@ function Strip() {
   const each = () => <For each={ids()}>{card}</For>
   return (
     <Show when={p()}>
-      <Row testTag="strip" gap={10} padding={[isWide() ? 12 : 8, EDGE, isWide() ? 10 : 2, EDGE]}>
+      <Row testTag="strip" gap={GAP} padding={[isWide() ? 12 : 8, EDGE, isWide() ? 10 : 2, EDGE]}>
         <Show when={isWide()}>
-          <Row gap={12} width={RING - 10}>
+          <Row gap={12} width={RING - GAP}>
             <ProjectRing project={p()} size={72} detail={false} />
             <Column gap={0} weight={1}>
               <Show
@@ -228,7 +233,7 @@ function Strip() {
         <Show
           when={fits()}
           fallback={
-            <Scroll testTag="strip-scroll" weight={1} axis="horizontal" snap="start" gap={10} at={at()}>
+            <Scroll testTag="strip-scroll" weight={1} axis="horizontal" snap="start" gap={GAP} at={at()}>
               {each()}
             </Scroll>
           }

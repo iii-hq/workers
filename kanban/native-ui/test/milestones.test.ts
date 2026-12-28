@@ -240,6 +240,17 @@ describe('the strip over the board', () => {
     expect(await width(443)).toBe(278)
   })
 
+  it('all four share the room of a tablet of 13 inches; on one of 11 they scroll, wide enough for their names', async () => {
+    const stands = async (window: number) => {
+      // On its side, without the app's own bar.
+      const env = { windowClass: 'wide', width: window - 86, platform: 'ios' } as const
+      const { host } = await open({}, { env })
+      return [host.findAll('strip-scroll').length, host.prop('ms-sp', 'width'), host.prop('ms-sp', 'weight')]
+    }
+    for (const inches13 of [1376, 1366]) expect(await stands(inches13)).toEqual([0, undefined, 1])
+    for (const inches11 of [1210, 1194, 1180]) expect(await stands(inches11)).toEqual([1, 278, undefined])
+  })
+
   it('stands at the first one still open, and at the one picked from somewhere else, a finished one too', async () => {
     const phone = { env: { windowClass: 'compact', width: 390, platform: 'ios' } } as const
     const { host, fake, answers } = await open({}, phone)
