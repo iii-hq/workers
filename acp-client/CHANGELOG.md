@@ -200,6 +200,12 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Changed
 
+- **The agent reads a file's name where the message has it.** The sentence had
+  the file's path in that place. Now it has the name, as the person sees it
+  (`compare report.pdf with login.png`), and the list below says which path each
+  name is. With more than one picture, each comes behind its name, for agents
+  that take pictures. The prompt of a message without such a file is the same as
+  before.
 - **Attached files of up to 200 MiB.** A file comes from session-manager in
   pieces of 8 MiB, straight to the disk, and is checked against its size and
   SHA-256; it was asked for whole, which one message carries up to 47 MiB. A
@@ -240,6 +246,12 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- **A picture's file is the one that was attached.** The app also sends an image
+  to show, which may be a smaller copy, and that one was saved under the
+  picture's name. The agent's file is now the original. The image's own bytes are
+  saved when the original can't be fetched, or is a picture that agents don't
+  open, such as a phone's HEIC that the app converted: `IMG_1.HEIC` is then
+  `IMG_1.jpg` on the disk.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It
   may hold a secret, and `iii call` refuses it. As with a user name, a password
   or a query string, agents get no `III_URL` and no note: their `iii` tool then

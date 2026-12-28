@@ -31,8 +31,8 @@ iii-config-client = { path = "../crates/config-client" }
 iii-console-ui = { path = "../crates/console-ui" }
 # Saves a stored attachment to a file, in pieces.
 iii-attachment-download = { path = "../crates/attachment-download" }
-# The `@attachment(id="…")` token a person's message may carry.
-mention-contract = { path = "../crates/mention-contract" }
+# How a prompt names the files a message mentions.
+iii-attachment-names = { path = "../crates/attachment-names" }
 # Pictures and attached files travel as base64.
 base64 = "0.22"
 process-wrap = { version = "10", features = ["tokio1"] }
