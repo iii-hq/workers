@@ -335,6 +335,7 @@ async fn start_locked(
         inherits_prompt: true,
         budget_ledger: None,
         voice: None,
+        spoken: false,
     };
     let (started, _) = boxed(|| send::deliver(deps, cfg, session_id, options, delivery)).await?;
     // A stop ends the goal first and looks for a running turn then; here the
