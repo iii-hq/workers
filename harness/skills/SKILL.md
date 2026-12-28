@@ -268,7 +268,9 @@ The model reads a file's name where a user message's text has its token:
 - Two files of one name read `image.png (a_1)` and `image.png (a_2)`.
 - A file of an earlier message keeps the token, whose id reads it:
   `report.pdf (@attachment(id="a_1"))`; one with no known name is the token
-  alone. A token in code stays as written.
+  alone. A token in code stays as written. A compaction keeps the names of the
+  files it summarises (the last 16 KiB of ids and names, `file_names` of its
+  record), so the messages after it read as they did.
 - When the text names a file the message carries, the block of each picture
   stands right before the picture and says which it is: `The picture is number
   1 of the 2 in this message`. That holds for a provider that sends the

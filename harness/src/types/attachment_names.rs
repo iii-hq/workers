@@ -6,29 +6,83 @@
 //! ([`words`]). The transcript keeps the tokens.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use mention_contract::{MentionRef, parse_prose_mention_spans};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::content::{ContentBlock, attachment_note, escape_xml_attribute};
 
 const MENTION: &str = "attachment";
 
-/// The names of files, by attachment id.
-pub type FileNames = HashMap<String, String>;
+/// How much of the names a conversation remembers, in bytes of ids and names:
+/// some hundreds of files. The compaction record carries them.
+const REMEMBERED_BYTES: usize = 16 * 1024;
 
-/// Adds the files `blocks` carry to `names`.
-pub fn collect(blocks: &[ContentBlock], names: &mut FileNames) {
-    for block in blocks {
-        if let ContentBlock::File {
-            attachment_id,
-            name,
-            ..
-        } = block
-        {
-            names.insert(attachment_id.clone(), name.clone());
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct FileName {
+    attachment_id: String,
+    name: String,
+}
+
+/// The names of files, the last one sent last.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FileNames(Vec<FileName>);
+
+impl FileNames {
+    /// The files `blocks` carry.
+    fn of(blocks: &[ContentBlock]) -> Self {
+        let mut files = Self::default();
+        files.add(blocks);
+        files
+    }
+
+    fn add(&mut self, blocks: &[ContentBlock]) {
+        for block in blocks {
+            if let ContentBlock::File {
+                attachment_id,
+                name,
+                ..
+            } = block
+            {
+                self.0.retain(|file| file.attachment_id != *attachment_id);
+                self.0.push(FileName {
+                    attachment_id: attachment_id.clone(),
+                    name: name.clone(),
+                });
+            }
         }
+    }
+
+    /// Adds the files of a message of the conversation, `blocks`, and forgets
+    /// the oldest past [`REMEMBERED_BYTES`].
+    pub fn remember(&mut self, blocks: &[ContentBlock]) {
+        self.add(blocks);
+        let size = |file: &FileName| file.attachment_id.len() + file.name.len();
+        let mut over = self.0.iter().map(size).sum::<usize>();
+        let kept = self.0.iter().position(|file| {
+            let fits = over <= REMEMBERED_BYTES;
+            over -= size(file);
+            fits
+        });
+        self.0.drain(..kept.unwrap_or(self.0.len()));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn name(&self, id: &str) -> Option<&str> {
+        let file = self.0.iter().find(|file| file.attachment_id == id)?;
+        Some(&file.name)
+    }
+
+    /// Whether a file other than `id` goes by `name`.
+    fn shares(&self, id: &str, name: &str) -> bool {
+        self.0
+            .iter()
+            .any(|file| file.attachment_id != id && file.name.to_lowercase() == name.to_lowercase())
     }
 }
 
@@ -59,8 +113,7 @@ pub fn place(
     if mentioned.is_empty() {
         return None;
     }
-    let mut carried = FileNames::new();
-    collect(blocks, &mut carried);
+    let carried = FileNames::of(blocks);
     let pictures: Vec<Option<&str>> = blocks
         .iter()
         .filter_map(|block| match block {
@@ -71,7 +124,7 @@ pub fn place(
     let has_picture = |id: &str| pictures.contains(&Some(id));
     let told_apart = mentioned
         .iter()
-        .any(|id| carried.contains_key(id) || has_picture(id));
+        .any(|id| carried.name(id).is_some() || has_picture(id));
     let mut placed = Vec::with_capacity(blocks.len());
     let mut number = 0;
     for block in blocks {
@@ -112,28 +165,21 @@ pub fn place_wire(content: &Value, session_id: Option<&str>) -> Option<Value> {
         .iter()
         .find(|block| block["type"] == "file" || block["attachment_id"].is_string())?;
     let blocks: Vec<ContentBlock> = serde_json::from_value(content.clone()).ok()?;
-    serde_json::to_value(place(&blocks, session_id, &FileNames::new())?).ok()
+    serde_json::to_value(place(&blocks, session_id, &FileNames::default())?).ok()
 }
 
 /// What a message says ([`ContentBlock::join_text`]), with the names of the
 /// files it carries as [`place`] writes them.
 pub fn words(blocks: &[ContentBlock]) -> String {
-    let mut carried = FileNames::new();
-    collect(blocks, &mut carried);
-    named(
-        &ContentBlock::join_text(blocks),
-        &carried,
-        &FileNames::new(),
-    )
-    .into_owned()
+    let text = ContentBlock::join_text(blocks);
+    named(&text, &FileNames::of(blocks), &FileNames::default()).into_owned()
 }
 
 /// A message's `blocks` for a record of the conversation that holds only
 /// text: names for the tokens and, as the words then no longer hold the id a
 /// file is read by, the id beside the name of each `file` block.
 pub fn listed<'a>(blocks: &'a [ContentBlock], earlier: &FileNames) -> Cow<'a, [ContentBlock]> {
-    let mut carried = FileNames::new();
-    collect(blocks, &mut carried);
+    let carried = FileNames::of(blocks);
     let changes = |block: &ContentBlock| match block {
         ContentBlock::Text { text } => matches!(named(text, &carried, earlier), Cow::Owned(_)),
         _ => false,
@@ -178,18 +224,15 @@ fn named<'a>(text: &'a str, carried: &FileNames, earlier: &FileNames) -> Cow<'a,
     let mut at = 0;
     for (range, token) in tokens(text) {
         let id = &token.id;
-        let Some(name) = carried.get(id).or_else(|| earlier.get(id)) else {
+        let Some(name) = carried.name(id).or_else(|| earlier.name(id)) else {
             continue;
         };
         let apart = stands_apart(&text[..range.start], &text[range.end..]);
         let name_here = written(name, apart);
-        let shared = |(other, taken): (&String, &String)| {
-            other != id && taken.to_lowercase() == name.to_lowercase()
-        };
         out.push_str(&text[at..range.start]);
-        out.push_str(&if !carried.contains_key(id) {
+        out.push_str(&if carried.name(id).is_none() {
             format!("{name_here} ({})", token.token)
-        } else if carried.iter().chain(earlier).any(shared) {
+        } else if carried.shares(id, name) || earlier.shares(id, name) {
             with_id(&name_here, id)
         } else {
             name_here

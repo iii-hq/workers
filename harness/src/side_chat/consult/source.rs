@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use super::mask::masked;
 
 use crate::clients::session::LoadedEntry;
-use crate::types::attachment_names::{FileNames, collect, listed};
+use crate::types::attachment_names::{FileNames, listed};
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::AgentFunction;
@@ -248,7 +248,7 @@ fn escaped(text: &str) -> String {
 
 impl Source {
     pub fn new(entries: &[LoadedEntry], agent: &str) -> Self {
-        let mut files = FileNames::new();
+        let mut files = FileNames::default();
         let items = entries
             .iter()
             .filter_map(|entry| Some((entry, entry.message.as_ref()?)))
@@ -259,7 +259,7 @@ impl Source {
                 Some(match message {
                     AgentMessage::User(message) => {
                         let said = result_text(&listed(&message.content, &files));
-                        collect(&message.content, &mut files);
+                        files.remember(&message.content);
                         Item {
                             n,
                             entry_id,

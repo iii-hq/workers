@@ -188,7 +188,9 @@ harness is the caller, so the harness persists:
 
 - When `context::assemble` returns `applied.compacted: true`, the harness appends a `custom` session
   entry — `{ custom_type: "compaction", data: { summary, tail_start_entry_id, tokens_before } }` —
-  mapping `applied.tail_start_index` onto the entry id of the loaded active path.
+  mapping `applied.tail_start_index` onto the entry id of the loaded active path. `file_names`
+  (`[{ attachment_id, name }]`) keeps the files named before the tail: a kept message that mentions
+  one of them has to read as it did.
 - At the start of every assemble (loop step 3), the harness scans the loaded path for the **latest**
   compaction entry. When present, the candidate window passed to `context::assemble` is only the
   messages from `tail_start_entry_id` onward (compaction entries themselves are never sent), with

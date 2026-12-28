@@ -38,10 +38,8 @@ fn picture(id: Option<&str>) -> ContentBlock {
 }
 
 fn named_files(names: &[(&str, &str)]) -> FileNames {
-    names
-        .iter()
-        .map(|(id, name)| (id.to_string(), name.to_string()))
-        .collect()
+    let blocks: Vec<ContentBlock> = names.iter().map(|(id, name)| pdf(id, name)).collect();
+    FileNames::of(&blocks)
 }
 
 /// What the model gets of a user message with `blocks`, after `earlier`.
@@ -56,7 +54,7 @@ fn sent_after(blocks: &[ContentBlock], earlier: &FileNames) -> Vec<ContentBlock>
 }
 
 fn sent(blocks: &[ContentBlock]) -> Vec<ContentBlock> {
-    sent_after(blocks, &FileNames::new())
+    sent_after(blocks, &FileNames::default())
 }
 
 /// The sentence the model reads for `words` in a message that carries `files`.
@@ -428,6 +426,31 @@ fn a_message_of_nothing_but_tokens_reads_as_its_names() {
 }
 
 #[test]
+fn a_conversation_remembers_the_files_it_named_last() {
+    let mut files = FileNames::default();
+    assert!(files.is_empty());
+    files.remember(&[pdf("a_1", "one.pdf"), pdf("a_2", "two.pdf")]);
+    // Sent again: once in the list, and the last one.
+    files.remember(&[text("again"), pdf("a_1", "one.pdf")]);
+    assert_eq!(
+        files,
+        named_files(&[("a_2", "two.pdf"), ("a_1", "one.pdf")])
+    );
+
+    // Two ids and names of a quarter each leave room for two more.
+    let quarter = |id: &str| pdf(id, &"n".repeat(REMEMBERED_BYTES / 4 - id.len()));
+    for id in ["b_1", "b_2", "b_3"] {
+        files.remember(&[quarter(id)]);
+    }
+    assert!(files.name("a_1").is_some(), "they fit");
+    files.remember(&[quarter("b_4")]);
+    assert_eq!(files.name("a_1"), None, "the oldest go");
+    assert!(files.name("b_1").is_some());
+    files.remember(&[pdf("c_1", &"n".repeat(REMEMBERED_BYTES))]);
+    assert!(files.is_empty(), "one that is too long alone");
+}
+
+#[test]
 fn only_the_words_of_a_user_message_are_renamed() {
     let blocks = [text(token("a_1")), pdf("a_1", "report.pdf")];
     let reply = json!({
@@ -446,7 +469,7 @@ fn a_record_in_text_lists_the_ids_its_words_no_longer_hold() {
     let blocks = with(format!("read {}", token("a_1")));
     assert_eq!(words(&blocks), "read \"my report.pdf\"");
     assert_eq!(
-        *listed(&blocks, &FileNames::new()),
+        *listed(&blocks, &FileNames::default()),
         [
             text("read \"my report.pdf\""),
             pdf("a_1", "\"my report.pdf\" (a_1)"),

@@ -5,6 +5,8 @@
 //! the pictures, here in the other order. Turn 3 mentions one of them again.
 //! What the router received is compared whole, past the harness's window and
 //! context-manager's assembly, and each request extends the one before it.
+//! A compaction then summarises the first two turns: turn 4 sends turn 3 as
+//! it was, and still names the files that only the summary has.
 
 use serde_json::{Value, json};
 
@@ -17,6 +19,10 @@ const ID: &str = "INT-079";
 const FIRST: &str = "I will send two pictures.";
 const COMPARE: &str = r#"Make @attachment(id="a_1") look like @attachment(id="a_2")."#;
 const AGAIN: &str = r#"Is @attachment(id="a_1") done?"#;
+const AGAIN_READ: &str = r#"Is "home page.png" (@attachment(id="a_1")) done?"#;
+const LAST: &str = r#"And @attachment(id="a_2")?"#;
+const LAST_READ: &str = r#"And login.png (@attachment(id="a_2"))?"#;
+const SUMMARY: &str = "The user compares two pictures.";
 
 pub(super) fn scenario() -> ScenarioFixture {
     let model = ModelFixtureV1 {
@@ -43,7 +49,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     Scenario::new(
         ID,
         "attachment-names",
-        "A message's file tokens reach the model as the files' names, each picture right behind its own note; a later mention keeps the token beside the name, and every request extends the one before it.",
+        "A message's file tokens reach the model as the files' names, each picture right behind its own note; a later mention keeps the token beside the name, and every request extends the one before it, and a compaction keeps both.",
         ScenarioDriver::Direct,
         model,
     )
@@ -52,7 +58,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             .idempotency_key("{{run_id}}:integration-079")
             .without_functions(),
     )
-    .terminal_turns(3)
+    .terminal_turns(4)
     .probe_after(
         1,
         "harness::send",
@@ -68,6 +74,13 @@ pub(super) fn scenario() -> ScenarioFixture {
         ),
     )
     .probe_after(2, "harness::send", send(2, json!([{ "type": "text", "text": AGAIN }])))
+    .probe_after_matching(
+        3,
+        "harness::compact",
+        json!({ "session_id": "{{session_id}}", "force": true }),
+        json!({ "status": "ok" }),
+    )
+    .probe_after(3, "harness::send", send(3, json!([{ "type": "text", "text": LAST }])))
     .generation(
         Generation::new(1)
             .expect(request().messages_exact([Message::user(FIRST)]))
@@ -89,12 +102,32 @@ pub(super) fn scenario() -> ScenarioFixture {
                 json!({ "role": "assistant" }),
                 json!({ "role": "user" }),
                 json!({ "role": "assistant" }),
-                Message::user(r#"Is "home page.png" (@attachment(id="a_1")) done?"#),
+                Message::user(AGAIN_READ),
             ]))
             .respond(Response::text("done", 30, 1)),
     )
+    .generation(
+        Generation::new(4)
+            .expect(Request::summary())
+            .respond(Response::text(SUMMARY, 40, 6)),
+    )
+    .generation(
+        Generation::new(5)
+            .expect(
+                Request::new()
+                    .turn_request_step(0)
+                    .system_prompt_regex(&format!("(?s).+{SUMMARY}"))
+                    .messages_subset([
+                        Message::user(AGAIN_READ),
+                        json!({ "role": "assistant" }),
+                        Message::user(LAST_READ),
+                    ])
+                    .without_tools(),
+            )
+            .respond(Response::text("done too", 20, 2)),
+    )
     .verify(|run| {
-        run.expect_assistant_texts(["go on", "both read", "done"])?;
+        run.expect_assistant_texts(["go on", "both read", "done", "done too"])?;
         run.expect_no_duplicate_messages()?;
         let requests = run.step_zero_requests();
         let note = |id: &str, name: &str, number: usize| {
@@ -114,7 +147,19 @@ pub(super) fn scenario() -> ScenarioFixture {
         let sent = &requests[1]["messages"][2]["content"];
         anyhow::ensure!(sent == &expected, "the model got {sent:#}");
         run.expect_request_fingerprints()?;
-        run.expect_append_only_requests()
+        let (compacted, next) = (&requests[2]["messages"], &requests[3]["messages"]);
+        anyhow::ensure!(
+            next[0] == compacted[4],
+            "the compaction changed what it kept: {}",
+            next[0]
+        );
+        // Only the request after the compaction has another prefix.
+        let edited = run.append_only_violations();
+        anyhow::ensure!(
+            edited.iter().all(|(id, _)| requests[3]["request_id"] == id.as_str()),
+            "bound prefix edited between requests: {edited:?}"
+        );
+        Ok(())
     })
     .build()
 }
