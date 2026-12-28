@@ -9,6 +9,7 @@
  * | `patchMeta`      | `session::patch-meta`       | read-modify-write through `session::set-meta` |
  * | `folders`        | `harness::folders::list`    | the old `harness::projects::*` folder catalogue |
  * | `projects`       | `harness::projects::create` | no projects UI; the list groups by folder     |
+ * | `setDescription` | `harness::set-description`  | no Session descriptions setting               |
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
  * | `chatSettings`   | `harness::chat-settings::get` | no Auto-compact or Claude Code settings     |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
@@ -32,7 +33,8 @@
  * (`lib/backend/claude-accounts.ts`).
  *
  * The control-plane functions are internal (chat-projects D37): only
- * `harness::projects::list` and the two `on-changed` events are in the default list, so the catalogue is read with
+ * `harness::projects::list`, `harness::set-description` and the two
+ * `on-changed` events are in the default list, so the catalogue is read with
  * `include_internal: true`, as the apps' AgentCaps and the mention runtime do.
  *
  * One store for the whole tab: the catalogue is read once, then again (after a
@@ -52,6 +54,7 @@ export interface ChatCapabilities {
   patchMeta: boolean
   folders: boolean
   projects: boolean
+  setDescription: boolean
   contextItems: boolean
   chatSettings: boolean
   sideChats: boolean
@@ -112,6 +115,7 @@ export const CAPABILITY_FUNCTIONS = {
   patchMeta: 'session::patch-meta',
   folders: 'harness::folders::list',
   projects: 'harness::projects::create',
+  setDescription: 'harness::set-description',
   contextItems: 'harness::context-items',
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
@@ -130,6 +134,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   patchMeta: false,
   folders: false,
   projects: false,
+  setDescription: false,
   contextItems: false,
   chatSettings: false,
   sideChats: false,
@@ -219,6 +224,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     patchMeta: ids.has(CAPABILITY_FUNCTIONS.patchMeta),
     folders: ids.has(CAPABILITY_FUNCTIONS.folders),
     projects: ids.has(CAPABILITY_FUNCTIONS.projects),
+    setDescription: ids.has(CAPABILITY_FUNCTIONS.setDescription),
     contextItems: ids.has(CAPABILITY_FUNCTIONS.contextItems),
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
