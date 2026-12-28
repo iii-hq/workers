@@ -1566,8 +1566,11 @@ async fn a_stop_in_another_harness_is_noted_for_the_session() {
 
     assert!(!stop(Some("another-turn")).await.unwrap().stopping);
     assert_eq!(cancels.stopped_since("s1", Some(before)), None);
-    // A turn that starts holds the lock: the stop counts while it waits.
+    // A turn that starts holds the lock: the stop counts while it waits, and
+    // one for another turn, which would not, doesn't wait.
     let lock = stack.deps.locks.guard("s1").await;
+    let other = tokio::time::timeout(Duration::from_secs(5), stop(Some("another-turn"))).await;
+    assert!(!other.expect("it waits for nothing").unwrap().stopping);
     let stopping = tokio::spawn({
         let deps = stack.deps.clone();
         async move { crate::functions::stop::handle(&deps, stop_req(None)).await }
