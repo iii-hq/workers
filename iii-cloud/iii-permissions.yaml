@@ -88,6 +88,8 @@ rules:
   - '!iii-cloud::state::reset::dismiss'
   - '!iii-cloud::on-log'
   - '!iii-cloud::on-stream'
+  # iii cloud as a provider of the identity worker: who the person is, as a token. That worker's alone.
+  - '!identity-iii-cloud::*'
   # iii-cloud::propose is open to the agent: it only reads, and prepares the card where the person
   # confirms a rollback, a cancel or a retry (the write stays api::write, denied above).
   # Everything else is open to the agent.
