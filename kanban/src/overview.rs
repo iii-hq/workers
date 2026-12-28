@@ -357,7 +357,7 @@ impl<'a> Reading<'a> {
         }
     }
 
-    /// The tickets of a milestone as its blocks, a canceled one out.
+    /// What a block comes after, its titles cut as the block's own.
     fn after(&self, ticket: &Ticket) -> Vec<Tied> {
         let after = after(self.board, ticket, &self.stages).into_iter();
         let block = |before: Tied| Tied {
@@ -367,6 +367,7 @@ impl<'a> Reading<'a> {
         after.map(block).collect()
     }
 
+    /// The tickets of a milestone as its blocks, a canceled one out.
     fn blocks(&self, entry: &Entry<'a>) -> Vec<Block> {
         let ask = |ticket: &Ticket| asked(ticket).next().is_some();
         let done = |ticket: &'a Ticket| crate::schedule::done_at(ticket, &self.stages);

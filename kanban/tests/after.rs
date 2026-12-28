@@ -163,7 +163,7 @@ fn a_ticket_says_what_it_comes_after_in_the_order_it_was_set() {
     assert_eq!(env.told(&key), (Value::Null, json!(["KAN-3", "KAN-1"])));
 
     let by_id = env.id("KAN-2");
-    assert!(env.set(&key, &["KAN-1", &by_id, "KAN-2", ""]).unwrap());
+    assert!(env.set(&key, &["KAN-1", &by_id, "KAN-2"]).unwrap());
     assert_eq!(env.after(&key), ["KAN-1", "KAN-2"], "the whole list");
     let (from, to) = env.told(&key);
     assert_eq!(from, json!(["KAN-3", "KAN-1"]));
@@ -213,6 +213,39 @@ fn what_is_refused_says_why_with_the_keys_and_leaves_the_board() {
     );
     assert_eq!(json!(env.board), before);
     assert!(env.set("KAN-1", &eleven[..MAX_AFTER]).is_ok());
+}
+
+/// Only `[]` empties the list: a blank entry is a mistake, not an empty list.
+#[test]
+fn a_blank_entry_is_refused_and_takes_nothing_away() {
+    let mut env = Env::new(4);
+    env.set("KAN-4", &["KAN-1", "KAN-2"]).unwrap();
+    env.delete("KAN-1");
+    let before = json!(env.board);
+    for after in [
+        &[""][..],
+        &["  "],
+        &["\t\n", ""],
+        &["", "KAN-2"],
+        &["KAN-2", " ", "KAN-3"],
+        &["KAN-2", "KAN-3", ""],
+    ] {
+        assert_eq!(
+            env.set("KAN-4", after).unwrap_err(),
+            "KAN-4 can't come after a ticket without a key",
+            "{after:?}"
+        );
+    }
+    assert_eq!(json!(env.board), before);
+    assert_eq!(
+        env.create("New", &[" "]).unwrap_err(),
+        "the new ticket can't come after a ticket without a key"
+    );
+    assert!(env.set("KAN-4", &[]).unwrap());
+    assert!(
+        env.card("KAN-4").after_ids.is_empty(),
+        "the deleted one too"
+    );
 }
 
 /// A list as long as a caller likes costs no more than the first of it that is refused.
@@ -288,6 +321,12 @@ fn one_deleted_is_as_if_it_were_not_there_until_it_is_restored() {
     env.set("KAN-4", &["KAN-2", "KAN-3"]).unwrap();
     assert_eq!(env.after("KAN-4"), ["KAN-2", "KAN-3"]);
     env.restore("KAN-1");
+    assert_eq!(env.after("KAN-4"), ["KAN-1", "KAN-2", "KAN-3"]);
+
+    // Wherever it is in the list: what is seen is as it was, so nothing changes.
+    env.delete("KAN-2");
+    assert!(!env.set("KAN-4", &["KAN-1", "KAN-3"]).unwrap());
+    env.restore("KAN-2");
     assert_eq!(env.after("KAN-4"), ["KAN-1", "KAN-2", "KAN-3"]);
 
     // An empty list takes away what isn't seen too.

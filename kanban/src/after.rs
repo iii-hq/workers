@@ -183,7 +183,11 @@ pub fn set(
     let mut asked = HashSet::new();
     let mut ids: Vec<String> = Vec::new();
     let mut added = false;
-    for reference in wanted.iter().filter_map(|wanted| trimmed(Some(wanted))) {
+    for reference in wanted {
+        // Left out, a blank one alone would read as `[]` and empty the list.
+        let Some(reference) = trimmed(Some(reference)) else {
+            return Err(format!("{who} can't come after a ticket without a key"));
+        };
         if !asked.insert(reference.to_lowercase()) {
             continue;
         }
