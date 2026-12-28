@@ -26,7 +26,7 @@ pub fn models_url(api_url: &str) -> Option<String> {
 /// Substrings marking a non-chat modality (embeddings, audio, image, …).
 /// Applied to OpenAI's catalog AND custom OpenAI-compatible endpoints, since
 /// a local server may also expose embedding models on /v1/models.
-const NON_CHAT: [&str; 14] = [
+const NON_CHAT: [&str; 15] = [
     "embed",
     "whisper",
     "tts",
@@ -35,6 +35,7 @@ const NON_CHAT: [&str; 14] = [
     "image",
     "moderation",
     "realtime",
+    "gpt-live",
     "transcribe",
     "search",
     "babbage",
@@ -251,6 +252,7 @@ mod tests {
         assert!(!is_chat_model("whisper-1"));
         assert!(!is_chat_model("dall-e-3"));
         assert!(!is_chat_model("gpt-4o-realtime-preview"));
+        assert!(!is_chat_model("gpt-live-1.2"));
         assert!(!is_chat_model("gpt-image-1"));
         assert!(!is_chat_model("omni-moderation-latest"));
         assert!(!is_chat_model("davinci-002"));

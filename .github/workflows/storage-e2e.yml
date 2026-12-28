@@ -3,6 +3,7 @@ run-name: 'Test · storage_e2e · ${{ github.event_name }}'
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'storage/**'
       - '.github/workflows/storage-e2e.yml'
@@ -19,6 +20,7 @@ env:
 jobs:
   script-tests:
     name: Script self-tests
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -70,6 +72,7 @@ jobs:
 
   e2e:
     name: Harness (--providers=all)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -140,6 +143,7 @@ jobs:
     # backend directly (tests/e2e/writes.rs): MinIO for S3, fake-gcs-server
     # for GCS. The harness above covers the same functions through the engine.
     name: Write controls (MinIO, fake-gcs)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
