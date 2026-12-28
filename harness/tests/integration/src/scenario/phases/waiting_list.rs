@@ -1,4 +1,4 @@
-//! The probe action of INT-080 ([`crate::fixtures::WAITING_LIST_ACTION`]).
+//! The probe action of INT-089 ([`crate::fixtures::WAITING_LIST_ACTION`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

@@ -3013,7 +3013,7 @@ consumers re-read `harness::needs-you::list`.
 
 ### Hook points
 
-Six synchronous hook points, each a private function. At each point the
+Synchronous hook points, each a private function. At each point the
 harness calls the function with the hook input and waits for the merged
 outcome. Its deliver hook runs the chain: the observers whose `sessions` and
 `functions` globs match the input and whose filters match the call, in
@@ -3046,6 +3046,13 @@ Each turn step also carries the namespace as the OpenTelemetry baggage
 directory's search and info) knows where a call without a namespace goes. The
 baggage is set around the turn step only, so a held call released later
 reaches iii-directory as if from an older harness and gets the old output.
+
+`harness::hooks::list` (internal) answers the points in the order a turn
+reaches them, with what an observer may answer besides `continue`
+(`answers`: `deny`, `hold`, `mutate`; none for a point that is watched only),
+the default `on_error`, and the observers active now in the order they run. One
+with `static_prompt: true` only adds its `inject_prompt` to the prompt; its
+target is never called.
 
 | Function | Runs | Input adds | The harness gets back |
 |---|---|---|---|
@@ -3231,8 +3238,9 @@ stands for) and `<harness>::background::list` for another harness's (`waiting`, 
 its agent goes on when one ends; a monitor is `running`). One that listens on a port in
 `shell::servers::list` is a `server`, with that list's id as `server_id`: `running`,
 unless an observer is on its job's end. A server of the chat whose command has ended
-(started with `&`, say), or that runs in another process group than its command and so doesn't
-end with it (`timeout 1h npm run dev`), is listed by itself (`server:<id>`).
+(started with `&`, say), that runs in another process group than its command and so doesn't
+end with it (`timeout 1h npm run dev`), or whose command a page started for the chat, is
+listed by itself (`server:<id>`).
 `title` is the agent's words for the command or the program's name, never the command
 line, which can hold a password. `harness::on-waiting-changed { session_id }` rings
 when the list may have changed; one that comes while you read means read again. For the

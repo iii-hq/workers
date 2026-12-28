@@ -1,4 +1,4 @@
-//! INT-080 — what a chat waits for, with the real shell.
+//! INT-089 — what a chat waits for, with the real shell.
 //!
 //! The run's conversation answers one message. The probe then starts commands in it
 //! through the real `ide` worker and reads `harness::waiting::list` as a client does: once,
@@ -16,7 +16,7 @@ const HELLO: &str = "Say hello.";
 const HELLO_REPLY: &str = "Hello.";
 
 pub(super) fn scenario() -> ScenarioFixture {
-    const ID: &str = "INT-080";
+    const ID: &str = "INT-089";
 
     Scenario::new(
         ID,
