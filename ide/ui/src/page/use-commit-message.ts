@@ -74,8 +74,15 @@ export function useCommitMessage(host: Host, root: string | null, conversationId
         const [changes, subjects, scope] = await Promise.all([
           gitDescribeChanges(host, root, entries),
           gitRecentSubjects(host, root),
-          // A model set for commit messages writes alone, without these settings.
-          config?.model ? undefined : writingScope(host, root),
+          writingScope(host, root).catch(async (error: unknown) => {
+            // A model set for commit messages writes alone, without these
+            // settings. Asked now: it may have been taken back since.
+            const now = await host.iii
+              .call<CommitMessageConfig>('shell::scm::commit-message-config', {})
+              .catch(() => null)
+            if (now?.model) return undefined
+            throw error
+          }),
         ])
         const out = await host.iii.call<GeneratedMessage>(
           'shell::scm::commit-message',
@@ -93,7 +100,7 @@ export function useCommitMessage(host: Host, root: string | null, conversationId
         return null
       }
     },
-    [host, root, fallbackModel, config],
+    [host, root, fallbackModel],
   )
 
   /** Stop waiting: a late answer is dropped. */

@@ -133,13 +133,27 @@ describe('a written commit message', () => {
     expect(box.button('Retry')).toBeDefined()
   })
 
-  it('needs no scope when a model is set for it', async () => {
+  it('goes on without them when a model is set for it, asked at that moment', async () => {
+    const box = open()
+    await settled()
+    scope.mockRejectedValue(new Error("this folder's project can't be read"))
+    model = 'own::model'
+    await box.press('Generate')
+    expect(calls[0].scope).toBeUndefined()
+    await box.write('feat: a')
+
+    model = null
+    await box.press('Try again')
+    expect(calls).toHaveLength(1)
+    expect(box.button('Retry')).toBeDefined()
+  })
+
+  it('names them even where a model is set, which may be taken back meanwhile', async () => {
     model = 'own::model'
     const box = open()
     await settled()
     await box.press('Generate')
-    expect(scope).not.toHaveBeenCalled()
-    expect(calls[0].scope).toBeUndefined()
+    expect(calls[0].scope).toEqual(['repo:ada/app'])
   })
 
   it('offers Shorter and Try again, which send it back with the wish', async () => {
