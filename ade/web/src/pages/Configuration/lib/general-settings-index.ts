@@ -12,6 +12,7 @@ export const GENERAL_ANCHOR = {
   date: 'settings-general-date',
   clock: 'settings-general-clock',
   repositories: 'settings-general-repositories',
+  agentCredits: 'settings-general-agent-credits',
   mergeMethod: 'settings-general-merge-method',
   diffs: 'settings-general-diffs',
   diffLayout: 'settings-general-diff-layout',
@@ -165,6 +166,14 @@ const REPOSITORY_FIELDS: SettingsSearchField[] = [
     label: 'Repositories',
     trail: [],
     anchor: A.repositories,
+  },
+  {
+    key: 'agent-credits',
+    label: 'Remove agent credits when merging',
+    trail: ['Repositories'],
+    description: 'What agents write about themselves in merge messages.',
+    keywords: ['co-author', 'claude', 'codex', 'squash', 'commit message'],
+    anchor: A.agentCredits,
   },
   {
     key: 'merge-method',

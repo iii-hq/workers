@@ -1484,7 +1484,7 @@ reads as `inherit`. A stored value this harness cannot read (written by hand,
 or by a later harness) is kept as written until an update sets it, but counts
 as `off`, and `list` and the writes answer it as `{ mode: "off" }` (see
 [Skipping Claude Code's permission prompts](#claude-code-accounts)).
-Its `repositories` is `{ merge_method? }`: what a merge in the console starts
+Its `repositories` is `{ remove_agent_credits?, merge_method? }`: what a merge in the console starts
 with in this project. A field that is missing follows the Chat settings'
 `repositories`; an update changes only the fields it names, and `null` takes
 the project's own away.
@@ -1554,7 +1554,7 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions }, repositories: { merge_method } }`
+claude_code: { skip_permissions }, repositories: { remove_agent_credits, merge_method } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
@@ -1579,8 +1579,10 @@ naming it (`claude_code`, `claude_code.<key>` or
 
 `repositories.merge_method` is what a merge in the console starts with:
 `"merge"`, `"squash"`, `"rebase"`, or `null` (the default) for the one last
-chosen on the device. It is stored in `harness-chat` and always in the answer,
-like `claude_code`. The harness merges nothing itself.
+chosen on the device. `repositories.remove_agent_credits` (`true` by default)
+has the console take the lines agents put about themselves out of the message a
+merge writes. Both are stored in `harness-chat` and always in the
+answer, like `claude_code`. The harness merges nothing itself.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from

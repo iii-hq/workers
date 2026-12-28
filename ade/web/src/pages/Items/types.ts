@@ -234,6 +234,8 @@ export interface ItemAction {
   blocked?: { why: string; name?: string | null } | null
   /** A merge that only joins the branch's merge queue. */
   queues?: boolean | null
+  /** Its worker says what it will write (`items::merge-message`). */
+  message?: boolean | null
   /** What else happens with it, such as a deployment: sentences to show as
    * they are, before the person decides. */
   also?: string[] | null
@@ -248,6 +250,12 @@ export interface ItemAction {
       }[]
     | null
   needs?: Need[] | null
+}
+
+/** What a merge writes; `field` is the one of its input that replaces it. */
+export interface MergeMessageAnswer {
+  head_sha: string
+  messages: { field: string; name: string; value: string }[]
 }
 
 /**

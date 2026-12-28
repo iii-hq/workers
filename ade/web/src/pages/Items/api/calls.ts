@@ -31,17 +31,20 @@ const NEEDS = {
   files: ['head_sha', 'files[]', 'threads[]', 'problems[]', 'read_at'],
   file: ['kind'],
   choices: ['choices[]', 'problems[]'],
+  'merge-message': ['head_sha', 'messages[]'],
 }
 
 export async function callWorker<Answer>(
   worker: string,
   name: keyof typeof NEEDS,
   input: object = {},
+  timeoutMs?: number,
 ): Promise<Answer> {
   const client = await getIiiClient()
   const answer = await client.call<Answer>(
     `${worker}::items::${name}`,
     input as Record<string, unknown>,
+    ...(timeoutMs ? [{ timeoutMs }] : []),
   )
   const fields = (answer ?? {}) as Record<string, unknown>
   const missing = NEEDS[name].find((need) =>
