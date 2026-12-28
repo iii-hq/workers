@@ -122,7 +122,7 @@ fn in_entries(entries: &[Value], turn_id: &str, whole: bool) -> Option<TurnAnswe
                 let joined = before.clone().any(of_this_turn)
                     || before
                         .find(|entry| entry["message"].is_object())
-                        .is_some_and(|entry| is_a_message_to_it(entry));
+                        .is_some_and(is_a_message_to_it);
                 return (!joined).then(|| TurnAnswer {
                     asked: texts(entry).join("\n"),
                     text: text.to_string(),
