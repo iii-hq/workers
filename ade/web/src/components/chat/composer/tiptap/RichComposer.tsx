@@ -99,6 +99,12 @@ export function RichComposer({ host }: { host: ComposerHost }) {
 
   // The running turn keeps the options it started with.
   const locked = send.streaming || chat.blocked
+  // With harnesses to look at, the picker opens during a turn too, and says why
+  // nothing in it can be changed.
+  const modelPaused =
+    send.streaming && !chat.blocked && models.harnesses
+      ? 'Wait for the current turn to finish.'
+      : null
   useModelChords(shellRef, models, {
     enabled: !(
       locked ||
@@ -185,7 +191,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       prompt={prompt}
       harness={chat.harness}
       capabilities={capabilities}
-      disabled={locked}
+      disabled={locked && !modelPaused}
+      pausedReason={modelPaused}
       layout={phone ? 'narrow' : 'wide'}
     />
   )
@@ -372,7 +379,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           modelOptions={models.options}
           harness={chat.harness}
           harnessChoice={models.harnesses}
-          modelLockedReason={models.lockedReason}
+          modelLockedReason={models.lockedReason ?? modelPaused}
           modelSwitching={models.switching}
           modelProviders={models.providers}
           showReasoningEffort={capabilities.effort}
