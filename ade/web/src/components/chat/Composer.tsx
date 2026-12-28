@@ -377,6 +377,12 @@ interface ComposerProps {
    */
   holdSubmit?: boolean
   /**
+   * Goes up when a held send must not go by itself any more: what it was meant
+   * for is not there now (the folder is gone, the chat moved to another). The
+   * text stays, and only a new send sends it.
+   */
+  dropHeldSubmit?: number
+  /**
    * Where inserts that send themselves wait beside a draft while the
    * composer cannot send. The host's, so a remount does not lose them.
    */
@@ -637,6 +643,7 @@ export function Composer({
   blocked,
   submitBlocked,
   holdSubmit,
+  dropHeldSubmit,
   heldSends,
   claimDraftSend,
   blockedPlaceholder = 'chat unavailable…',
@@ -1289,7 +1296,12 @@ export function Composer({
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.
+  const droppedRef = useRef(dropHeldSubmit)
   useEffect(() => {
+    if (droppedRef.current !== dropHeldSubmit) {
+      droppedRef.current = dropHeldSubmit
+      pendingSubmitRef.current = null
+    }
     if (submitDisabled || !model) return
     if (pendingSubmitRef.current !== null && textRef.current.trim()) {
       pendingSubmitRef.current = null
@@ -1298,7 +1310,14 @@ export function Composer({
     for (const text of heldSendsRef.current.splice(0)) {
       onSubmit({ text, attachments: [] })
     }
-  }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef])
+  }, [
+    dropHeldSubmit,
+    submitDisabled,
+    model,
+    onSubmit,
+    handleSubmit,
+    heldSendsRef,
+  ])
 
   // The drop zone is the whole chat pane, claimed in the capture phase — see
   // `use-file-drop`. A drop onto the transcript, where people actually let go

@@ -24,7 +24,7 @@ afterEach(async () => {
 
 async function render(
   onSubmit: () => void,
-  { submitBlocked = false, holdSubmit = false } = {},
+  { submitBlocked = false, holdSubmit = false, dropHeldSubmit = 0 } = {},
 ) {
   await act(async () =>
     root?.render(
@@ -40,6 +40,7 @@ async function render(
         initialText={PROMPT}
         submitBlocked={submitBlocked}
         holdSubmit={holdSubmit}
+        dropHeldSubmit={dropHeldSubmit}
       />,
     ),
   )
@@ -111,6 +112,33 @@ describe('an Enter while the chat cannot send yet', () => {
   })
 
   const loading = { submitBlocked: true, holdSubmit: true }
+
+  it('stays in the box when what it was for is gone, until the next one', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    await pressEnter()
+    await render(onSubmit, { dropHeldSubmit: 1 })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain(PROMPT)
+    await pressEnter()
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: PROMPT,
+      attachments: [],
+    })
+  })
+
+  it('does not go into the chat that is opened next', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    await pressEnter()
+    // Each chat has a message box of its own (ChatPanel keys the view).
+    await act(async () => root?.unmount())
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    const other = vi.fn()
+    await render(other)
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(other).not.toHaveBeenCalled()
+  })
 
   it('is forgotten once the text is erased', async () => {
     const onSubmit = vi.fn()

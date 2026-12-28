@@ -73,7 +73,8 @@
 - **An Enter right after a reply is no longer ignored.** After each turn the chat looks whether its
   folder is still there, and cannot send meanwhile: 50 ms, or a second on a busy machine. An Enter in
   that time did nothing and the text stayed in the message box. It now goes as soon as it can, as it
-  does while a chat is still loading.
+  does while a chat is still loading. If the folder turns out to be gone, it stays in the box, and
+  the chat says where it moved.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
