@@ -77,6 +77,8 @@ import {
   savePaneChat,
 } from '@/lib/chat-pane-selection'
 import { requestChatShown } from '@/lib/chat-requests'
+import { memoryIndexedDb } from '@/lib/saved-copy/memory-idb'
+import { openSavedCopy, type SavedCopy } from '@/lib/saved-copy/store'
 import { ChatPanel } from './ChatPanel'
 
 function conversation(id: string): Conversation {
@@ -214,6 +216,9 @@ let page: {
   select: (id: string) => void
 }
 
+/** What this browser kept of `chat-c` on the last visit, if anything. */
+let savedChats: SavedCopy | null = null
+
 /** The store as it boots, its rule for the active chat included. */
 function Booting({ children }: { children: () => React.ReactNode }) {
   const [list, setList] = useState<Conversation[]>([draft])
@@ -257,6 +262,7 @@ function Booting({ children }: { children: () => React.ReactNode }) {
     },
     select,
     missingConversationIds: missing,
+    savedChats,
   }))
   return <TooltipProvider>{children()}</TooltipProvider>
 }
@@ -615,6 +621,70 @@ describe('a reload', () => {
     await arrive()
     expect(shownIn('tab-a:pane-2')).toBe('chat-b')
     expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+  })
+
+  describe('with the end of the chat from the last visit', () => {
+    beforeEach(async () => {
+      savedChats = openSavedCopy('garden', memoryIndexedDb().factory)
+      await savedChats.writeList([{ session_id: 'chat-c' }], Date.now())
+      await savedChats.writeChat(
+        'chat-c',
+        [{ id: 'q', role: 'user', text: 'What was said', at: 1 }],
+        Date.now(),
+      )
+    })
+    afterEach(() => {
+      savedChats = null
+    })
+    const newChat = () =>
+      act(async () =>
+        [...host.querySelectorAll('button')]
+          .find((button) => button.textContent === 'New chat')
+          ?.click(),
+      )
+
+    it('shows it until the chat is there', async () => {
+      await reload({ 'pane-1': 'chat-c' })
+      expect(host.textContent).toContain('What was said')
+      expect(shownIn('tab-a:pane-1')).toBeUndefined()
+      await arrive()
+      expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+      expect(host.textContent).not.toContain('What was said')
+    })
+
+    it('has a new chat to write in, which then stays', async () => {
+      await reload({ 'pane-1': 'chat-c' })
+      await newChat()
+      expect(shownIn('tab-a:pane-1')).toBe('draft')
+      await arrive()
+      expect(shownIn('tab-a:pane-1')).toBe('draft')
+    })
+
+    it('never takes the place of a chat somebody writes in', async () => {
+      const late = savedChats
+      savedChats = null
+      await reload({ 'pane-1': 'chat-c' })
+      await use('pane-1')
+      savedChats = late
+      await act(async () => page.arrive([]))
+      expect(shownIn('tab-a:pane-1')).toBe('draft')
+      expect(host.textContent).not.toContain('What was said')
+    })
+
+    it('goes when the chat turns out to be gone', async () => {
+      await reload({ 'pane-1': 'chat-c' })
+      await arrive([conversation('chat-a')], ['chat-c'])
+      expect(host.textContent).not.toContain('What was said')
+      expect(shownIn('tab-a:pane-1')).toBe('draft')
+    })
+
+    it('shows it on a phone too', async () => {
+      mocks.phone = true
+      await reload({ 'pane-1': 'chat-c' })
+      expect(host.textContent).toContain('What was said')
+      await arrive()
+      expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+    })
   })
 
   it('has a chat to write in when the engine never answers', async () => {

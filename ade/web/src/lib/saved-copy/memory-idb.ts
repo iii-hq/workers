@@ -48,6 +48,7 @@ export function memoryIndexedDb(): MemoryIndexedDb {
         return {
           get: (key: string) => ask(() => structuredClone(rows().get(key))),
           getAll: () => ask(() => structuredClone([...rows().values()])),
+          getAllKeys: () => ask(() => [...rows().keys()]),
           delete: (key: string) => ask(() => rows().delete(key)),
           clear: () => ask(() => rows().clear()),
           put: (value: Record<string, unknown>, key?: string) => {

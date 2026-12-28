@@ -22,10 +22,14 @@
 
 - **The chat list is there at once after a reload.** The browser keeps the list from the last visit
   and the sidebar shows it, marked "saved 5m", until the engine has answered. A chat can be opened
-  from it, nothing else. Titles, folders and times are kept, never what was said or an unsent draft.
+  from it, nothing else. Titles, folders and times are kept, never an unsent draft.
   Another project on the same address never shows it; one ADE folder whose engine address leads
   to another engine counts as the same project until that engine answers. Settings › General ›
   "Last chats while connecting" turns it off and deletes it.
+- **The chat you were in is there to read at once after a reload**, marked "saved 5m", until it has
+  loaded. The browser keeps the last 30 messages of the last ten chats for up to 7 days: what was
+  typed and what was answered, as text, never calls, their results, files or pictures. A chat that
+  is deleted or archived leaves it. The same switch turns it off and deletes it.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

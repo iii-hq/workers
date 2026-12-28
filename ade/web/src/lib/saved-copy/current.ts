@@ -28,6 +28,7 @@ const RETRY_MS = 1_000
 /** The first id anybody said on this page. */
 let page: string | null = null
 let doubt = false
+const doubters = new Set<() => void>()
 /** Counts every change of the engine connection. */
 let connection = 0
 /** Whether the current connection is this page's, once it has said so. */
@@ -44,10 +45,23 @@ function isHome(): boolean {
   return bootEngineId() === HOME_ENGINE_ID && !engineWsOverride()
 }
 
+function doubted(): void {
+  if (doubt) return
+  doubt = true
+  for (const tell of doubters) tell()
+}
+
+/** Whether this page can no longer tell whose chats it holds. */
+export const isSavedCopyDoubted = () => doubt
+export function onSavedCopyDoubt(tell: () => void): () => void {
+  doubters.add(tell)
+  return () => doubters.delete(tell)
+}
+
 function heard(id: unknown): boolean {
   if (typeof id !== 'string' || !id) return false
   page ??= id
-  if (id !== page) doubt = true
+  if (id !== page) doubted()
   return !doubt
 }
 
@@ -102,18 +116,18 @@ export function watchSavedCopy(): void {
           if (here !== connection) return false
           if (!said) continue
           undecided = false
-          if (!heard(said.id)) doubt = true
+          if (!heard(said.id)) doubted()
           return !doubt
         }
         if (here === connection) {
           undecided = false
-          doubt = true
+          doubted()
         }
         return false
       }
       client.addConnectionStateListener((state) => {
         connection += 1
-        if (undecided) doubt = true
+        if (undecided) doubted()
         undecided = state === 'connected'
         mine = undecided ? ask(connection) : Promise.resolve(false)
       })

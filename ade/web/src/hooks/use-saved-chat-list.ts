@@ -12,6 +12,7 @@ import {
   savedListRows,
 } from '@/lib/saved-copy/list'
 import { useSavedCopyOn } from '@/lib/saved-copy/setting'
+import type { SavedCopy } from '@/lib/saved-copy/store'
 import type { Conversation } from '@/types/chat'
 import { conversationFromMeta } from './use-conversations'
 
@@ -38,6 +39,7 @@ export function useSavedChatList({
   loading,
   failed,
   conversations,
+  onCopy,
 }: {
   /** On an engine with a session-manager. */
   enabled: boolean
@@ -46,7 +48,9 @@ export function useSavedChatList({
   /** The list could not be read: what is on screen is not the engine's list. */
   failed: boolean
   conversations: readonly Conversation[]
-}): SavedChatList | null {
+  /** The copy that may be shown, each time the address was asked. */
+  onCopy?: (copy: SavedCopy | null) => void
+}): { saved: SavedChatList | null; answered: boolean } {
   const on = useSavedCopyOn()
   const [saved, setSaved] = useState<SavedChatList | null>(null)
   const [answeredOnce, setAnsweredOnce] = useState(false)
@@ -71,7 +75,10 @@ export function useSavedChatList({
     void connectionState
     let active = true
     savedCopyToShow()
-      .then((copy) => copy?.readList<SavedListRow>())
+      .then((copy) => {
+        if (active) onCopy?.(copy)
+        return copy?.readList<SavedListRow>()
+      })
       .then((list) => {
         if (!active) return
         setSaved(
@@ -90,7 +97,7 @@ export function useSavedChatList({
     return () => {
       active = false
     }
-  }, [waiting, connectionState])
+  }, [waiting, connectionState, onCopy])
 
   const latest = useRef(conversations)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -128,5 +135,8 @@ export function useSavedChatList({
     [],
   )
 
-  return on && waiting && (loading || failed) ? saved : null
+  return {
+    saved: on && waiting && (loading || failed) ? saved : null,
+    answered,
+  }
 }

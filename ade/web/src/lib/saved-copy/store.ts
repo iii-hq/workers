@@ -23,9 +23,13 @@ const VALUES = 'values'
 const ENGINE_KEY = 'engine'
 
 export const SAVED_COPY_LIMITS = {
-  /** The list, as JSON. */
+  /** The list, and each chat, as JSON. */
   length: 256 * 1024,
+  /** The chats that were on screen last. */
+  chats: 10,
   ageMs: 30 * 24 * 60 * 60_000,
+  /** What was said is kept for less long than the list. */
+  chatAgeMs: 7 * 24 * 60 * 60_000,
   /** Ids of deleted chats that are remembered. */
   deleted: 500,
 }
@@ -44,6 +48,14 @@ export interface SavedCopy {
   readList<T extends SavedRow>(): Promise<Saved<T[]> | null>
   /** `value` as of `savedAt`; an older one never replaces a newer one. */
   writeList(rows: readonly SavedRow[], savedAt: number): Promise<void>
+  readChat<T>(sessionId: string): Promise<Saved<T[]> | null>
+  /** The end of a chat, oldest message first; the oldest go when it is long.
+   * `false` when the chat isn't in the saved list, so it may be gone. */
+  writeChat(
+    sessionId: string,
+    messages: readonly unknown[],
+    savedAt: number,
+  ): Promise<boolean>
   /** Chats the engine no longer has: gone now, and not to be written again. */
   deleteChats(sessionIds: readonly string[], at: number): Promise<void>
 }
@@ -55,6 +67,8 @@ export interface SavedRow {
 const LIST_KEY = 'list'
 const DELETED = 'deleted:'
 const deletedKey = (sessionId: string) => `${DELETED}${sessionId}`
+const CHAT = 'chat:'
+const chatKey = (sessionId: string) => `${CHAT}${sessionId}`
 
 function openDatabase(
   factory: IDBFactory,
@@ -168,9 +182,16 @@ export function openSavedCopy(
         if (before && current(before) && before.savedAt > savedAt) return
         const gone = remembered(records)
         for (const { key } of records) {
-          if (key !== LIST_KEY && !gone.has(key)) stores.index.delete(key)
+          if (key.startsWith(DELETED) && !gone.has(key))
+            stores.index.delete(key)
         }
         const kept = rows.filter((row) => !gone.has(deletedKey(row.session_id)))
+        // What the engine no longer lists was deleted or archived elsewhere.
+        await keepChats(
+          stores,
+          records,
+          new Set(kept.map((row) => chatKey(row.session_id))),
+        )
         // Too long to keep: better none than one that is out of date.
         if (JSON.stringify(kept).length > SAVED_COPY_LIMITS.length) {
           stores.values.delete(LIST_KEY)
@@ -179,6 +200,39 @@ export function openSavedCopy(
         }
         stores.values.put(kept, LIST_KEY)
         stores.index.put({ key: LIST_KEY, savedAt } satisfies IndexRecord)
+      }),
+    readChat: <T>(sessionId: string) =>
+      run<Saved<T[]> | null>('readonly', null, async (stores) => {
+        if (!(await own(stores))) return null
+        const key = chatKey(sessionId)
+        const [record, value] = await Promise.all([
+          answer<IndexRecord | undefined>(stores.index.get(key)),
+          answer<T[] | undefined>(stores.values.get(key)),
+        ])
+        if (!record || !value || !current(record)) return null
+        return { value, savedAt: record.savedAt }
+      }),
+    writeChat: (sessionId, messages, savedAt) =>
+      run('readwrite', false, async (stores) => {
+        if (!(await own(stores))) return false
+        const rows = await answer<SavedRow[] | undefined>(
+          stores.values.get(LIST_KEY),
+        )
+        if (!rows?.some((row) => row.session_id === sessionId)) return false
+        const records: IndexRecord[] = await answer(stores.index.getAll())
+        const key = chatKey(sessionId)
+        const before = records.find((record) => record.key === key)
+        if (before && current(before) && before.savedAt > savedAt) return true
+        const kept = lastThatFit(messages)
+        const others = records.filter((record) => record.key !== key)
+        if (kept.length) {
+          const record: IndexRecord = { key, savedAt }
+          stores.values.put(kept, key)
+          stores.index.put(record)
+          others.push(record)
+        }
+        await keepChats(stores, others)
+        return true
       }),
     deleteChats: (sessionIds, at) =>
       run('readwrite', undefined, async (stores) => {
@@ -194,6 +248,8 @@ export function openSavedCopy(
             LIST_KEY,
           )
         for (const sessionId of gone) {
+          stores.values.delete(chatKey(sessionId))
+          stores.index.delete(chatKey(sessionId))
           stores.index.put({
             key: deletedKey(sessionId),
             savedAt: at,
@@ -204,20 +260,59 @@ export function openSavedCopy(
 }
 
 /** Not too old, and not from the future: that clock was wrong. */
-function current({ savedAt }: IndexRecord): boolean {
+function current({ key, savedAt }: IndexRecord): boolean {
   const age = Date.now() - savedAt
-  return age >= 0 && age <= SAVED_COPY_LIMITS.ageMs
+  const { ageMs, chatAgeMs } = SAVED_COPY_LIMITS
+  return age >= 0 && age <= (key.startsWith(CHAT) ? chatAgeMs : ageMs)
 }
 
 /** The marks of deleted chats that stay: the newest, up to the limit. */
 function remembered(records: readonly IndexRecord[]): ReadonlySet<string> {
   return new Set(
     records
-      .filter((record) => record.key !== LIST_KEY && current(record))
+      .filter((record) => record.key.startsWith(DELETED) && current(record))
       .sort((a, b) => b.savedAt - a.savedAt)
       .slice(0, SAVED_COPY_LIMITS.deleted)
       .map((record) => record.key),
   )
+}
+
+/** As many of the last messages as may be kept of one chat. */
+function lastThatFit(messages: readonly unknown[]): unknown[] {
+  let length = 2
+  let from = messages.length
+  while (from > 0) {
+    length += JSON.stringify(messages[from - 1]).length + 1
+    if (length > SAVED_COPY_LIMITS.length) break
+    from--
+  }
+  return messages.slice(from)
+}
+
+/**
+ * Keep the chats of `records` that were saved last, of those `listed` when it
+ * is given. The text of any other chat goes, also one whose record is gone.
+ */
+async function keepChats(
+  stores: Stores,
+  records: readonly IndexRecord[],
+  listed?: ReadonlySet<string>,
+): Promise<void> {
+  const chats = records.filter((record) => record.key.startsWith(CHAT))
+  const kept = new Set(
+    chats
+      .filter((record) => current(record) && (listed?.has(record.key) ?? true))
+      .sort((a, b) => b.savedAt - a.savedAt)
+      .slice(0, SAVED_COPY_LIMITS.chats)
+      .map((record) => record.key),
+  )
+  const keys = await answer(stores.values.getAllKeys())
+  for (const key of new Set([...keys, ...chats.map((chat) => chat.key)])) {
+    if (typeof key !== 'string' || !key.startsWith(CHAT) || kept.has(key))
+      continue
+    stores.values.delete(key)
+    stores.index.delete(key)
+  }
 }
 
 /** Delete everything that was saved: the switch is off, or nobody is signed in. */

@@ -167,6 +167,75 @@ function recordingProxy(adePort: number) {
   }
 }
 
+/**
+ * A question with an editor's selection, a call with its result, a reply that
+ * was stopped, and the answer. PRIVATE marks what no browser may keep.
+ */
+function madeUpChat(title: string) {
+  const text = (words: string) => [{ type: 'text', text: words }]
+  const reply = {
+    role: 'assistant',
+    model: 'made-up',
+    provider: 'made-up',
+  }
+  return [
+    {
+      entry_id: 'question',
+      message: {
+        role: 'user',
+        content: text(
+          `What grows in ${title}?\n<ide_selection>PRIVATE</ide_selection>`,
+        ),
+        timestamp: 1,
+      },
+    },
+    {
+      entry_id: 'call',
+      message: {
+        ...reply,
+        stop_reason: 'function_call',
+        content: [
+          {
+            type: 'function_call',
+            id: 'call-1',
+            function_id: 'shell::exec',
+            arguments: { command: `cat PRIVATE-${title}` },
+          },
+        ],
+        timestamp: 2,
+      },
+    },
+    {
+      entry_id: 'result',
+      message: {
+        role: 'function_result',
+        function_call_id: 'call-1',
+        function_id: 'shell::exec',
+        content: text(`PRIVATE result of ${title}`),
+        timestamp: 3,
+      },
+    },
+    {
+      entry_id: 'stopped',
+      message: {
+        ...reply,
+        stop_reason: 'aborted',
+        content: text(`PRIVATE half of a reply about ${title}`),
+        timestamp: 4,
+      },
+    },
+    {
+      entry_id: 'answer',
+      message: {
+        ...reply,
+        stop_reason: 'end',
+        content: text(`Tomatoes grow in ${title}.\n\n\`\`\`sh\nwater\n\`\`\``),
+        timestamp: 5,
+      },
+    },
+  ]
+}
+
 export async function startColdStartStack(options: {
   engineBin: string
   adeBin: string
@@ -301,6 +370,15 @@ export async function startColdStartStack(options: {
       })
       closers.push(() => manager.shutdown())
       manager.registerFunction('session::list', async () => ({ sessions }))
+      manager.registerFunction(
+        'session::messages-tail',
+        async ({ session_id }: { session_id: string }) => {
+          const title = sessions.find(
+            (session) => session.session_id === session_id,
+          )?.title
+          return { messages: title ? madeUpChat(title) : [], has_more: false }
+        },
+      )
       await until('the made-up session-manager to be listed', async () => {
         const listed = await manager.call<
           unknown,

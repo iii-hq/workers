@@ -229,7 +229,7 @@ Light and dark themes via `data-theme` + CSS custom properties. Persisted to `lo
 | Function | Input | Output |
 |---|---|---|
 | `ade::status` | `{}` | `{ url, http_port, engine_url, version }` |
-| `ade::copy-id` (internal) | `{}` | `{ id }` — the id a browser keeps its saved chat list under; `null` without a writable `data_dir` |
+| `ade::copy-id` (internal) | `{}` | `{ id }` — the id a browser keeps its saved chat list and last chats under; `null` without a writable `data_dir` |
 | `ade::workspace::list` | `{}` | `{ tabs: [{ id, name?, columns, screens, sizes, active }], active_tab_id }` |
 | `ade::workspace::open` | `{ screen, session_id?, relative_to?, direction?, sizes?, activate? }` | `{ tab_id, column, placement, screens, sizes, activated }` |
 | `ade::workspace::close` | `{ screen, session_id? }` | `{ tab_ids }` |

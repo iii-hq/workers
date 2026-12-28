@@ -685,7 +685,7 @@ export function ConsoleSettingsTab({
           <SettingsRow
             id={GENERAL_ANCHOR.savedCopy}
             label="Last chats while connecting"
-            description="Keeps the chat list in this browser and shows it until the engine answers. Turning it off deletes that copy."
+            description="Keeps the chat list and the end of your last ten chats in this browser, the chats as text and for up to 7 days, and shows them until the engine answers. Turning it off deletes that copy."
             layout="inline"
             control={
               <Switch

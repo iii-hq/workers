@@ -81,7 +81,6 @@ import type {
   Message as MessageType,
 } from '@/types/chat'
 import { useLiveBackgroundCalls } from './background/background-store'
-import { ConversationSkeleton } from './ConversationSkeleton'
 import { withChecklistMarkers } from './checklist/checklist'
 import { hasComposerHandoff } from './composer-handoff'
 import type { WorktreePickerOptions } from './DirectoryPicker'
@@ -96,6 +95,7 @@ import {
   questionCardNode,
   useOffscreenQuestions,
 } from './question-jump'
+import { SavedChat, type SavedEnd } from './SavedChat'
 import {
   nextTailScrollTop,
   type PrependScrollMetrics,
@@ -142,6 +142,8 @@ interface MessageListProps {
    * so opening a chat never glides through a partial history.
    */
   transcriptHydrated?: boolean
+  /** The end of this chat from the last visit, to read meanwhile. */
+  savedEnd?: SavedEnd | null
   /** Show the model-waiting indicator at the bottom while the agent is
  between visible outputs (after submit, or between fcall-end and the
  next turn's first token). */
@@ -548,6 +550,7 @@ export function resolveRegistrations(
 export function MessageList({
   messages: rawMessages,
   transcriptHydrated = true,
+  savedEnd,
   isThinking,
   thinkingDetail,
   waitingOnPerson = false,
@@ -1963,7 +1966,7 @@ export function MessageList({
             openingIndicator ? 'opacity-100' : 'opacity-0',
           )}
         >
-          <ConversationSkeleton />
+          <SavedChat end={savedEnd} />
         </div>
       ) : null}
       {tailState === 'paused' ? (

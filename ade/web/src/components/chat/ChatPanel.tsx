@@ -61,8 +61,8 @@ import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
 import { ChatView } from './ChatView'
 import { ClaudeAccountsDialogHost } from './ClaudeAccountsDialog'
 import { ConversationLoadNotice } from './ConversationLoadNotice'
-import { ConversationSkeleton } from './ConversationSkeleton'
 import { ImportConversationsDialog } from './ImportConversationsDialog'
+import { SavedChat, SavedChatPane, useSavedEnd } from './SavedChat'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -163,6 +163,7 @@ export function ChatPanel({
     conversationsLoading,
     conversationsError,
     savedChatList: savedList,
+    savedChats,
     conversationLoadErrors,
     retryConversations,
     missingConversationIds,
@@ -225,6 +226,9 @@ export function ChatPanel({
     setQuietId(null)
   }
 
+  // The chat this pane waits for, from the last visit, unless somebody has
+  // begun to write in the one that stands in for it.
+  const savedEnd = useSavedEnd(savedChats, waiting ? ownId : displayedId)
   useEffect(() => {
     if (!displayedId) return
     return watchConversation(displayedId)
@@ -697,7 +701,8 @@ export function ChatPanel({
   // Narrow: one page at a time — the session list, or the open chat.
   // With no active conversation the list is the only meaningful page.
   const showList =
-    !pinned && (!narrow || narrowView === 'list' || !displayedConversation)
+    !pinned &&
+    (!narrow || narrowView === 'list' || !(displayedConversation || savedEnd))
   // A finished chat a live observer will notify reads as waiting, not idle.
   const observerWaiting = useObserverWaiting(backend, showList)
   const listedConversations = useConversationsWithWaiting(
@@ -726,7 +731,7 @@ export function ChatPanel({
   const showChat =
     pinned ||
     !narrow ||
-    (narrowView === 'chat' && Boolean(displayedConversation))
+    (narrowView === 'chat' && Boolean(displayedConversation || savedEnd))
 
   return (
     <div
@@ -864,7 +869,18 @@ export function ChatPanel({
           </PageSidebar>
         ) : null}
 
-        {showChat && displayedConversation ? (
+        {showChat && waiting && savedEnd ? (
+          <SavedChatPane
+            end={savedEnd}
+            title={
+              savedList?.conversations.find((each) => each.id === ownId)
+                ?.title ?? 'Chat'
+            }
+            onBack={narrow ? handleBack : undefined}
+            onClose={onRequestClose}
+            onNewChat={keepStandIn}
+          />
+        ) : showChat && displayedConversation ? (
           <ChatView
             key={displayedConversation.id}
             conversation={displayedConversation}
@@ -889,8 +905,9 @@ export function ChatPanel({
             asideSide={panelSide === 'right' ? 'left' : 'right'}
             takesCaret={opened.caret}
             onUsed={waiting ? keepStandIn : undefined}
+            savedEnd={savedEnd}
           />
-        ) : !narrow || pinned ? (
+        ) : !narrow || pinned || (showChat && savedEnd) ? (
           <section className="flex-1 flex flex-col min-w-0 min-h-0">
             <PageHeader title="Chat" onClose={onRequestClose} />
             {(savedList && conversationsLoading && displayedId) ||
@@ -903,7 +920,7 @@ export function ChatPanel({
                 aria-live="polite"
                 className="min-h-0 flex-1 overflow-hidden"
               >
-                <ConversationSkeleton />
+                <SavedChat end={savedEnd} />
               </div>
             ) : (
               <div className="flex-1 flex flex-col items-center justify-center gap-4">
