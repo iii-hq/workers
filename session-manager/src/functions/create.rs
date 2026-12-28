@@ -37,7 +37,7 @@ pub async fn handle_create(
     deps: &Deps,
     req: CreateRequest,
 ) -> Result<CreateResponse, SessionError> {
-    let (resp, events) = deps.service.create(req).await?;
+    let (resp, events) = deps.service.create_session(req).await?;
     deps.sink.publish_all(&events).await;
     Ok(resp)
 }

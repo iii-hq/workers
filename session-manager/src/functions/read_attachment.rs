@@ -377,7 +377,7 @@ mod tests {
         let store = Arc::new(FsStore::new(dir.path()).unwrap());
         let service = SessionService::new(store, &WorkerConfig::default());
         let (created, _) = service
-            .create(serde_json::from_value::<CreateRequest>(json!({})).unwrap())
+            .create_session(serde_json::from_value::<CreateRequest>(json!({})).unwrap())
             .await
             .unwrap();
         (service, created.session_id)

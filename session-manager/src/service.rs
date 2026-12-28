@@ -360,7 +360,7 @@ impl SessionService {
     // Lifecycle
     // -----------------------------------------------------------------
 
-    pub async fn create(&self, req: CreateRequest) -> ServiceResult<CreateResponse> {
+    pub async fn create_session(&self, req: CreateRequest) -> ServiceResult<CreateResponse> {
         let harness = checked_harness(req.harness)?;
         archive::refuse_archived_at_write(
             req.metadata
@@ -3011,7 +3011,7 @@ mod tests {
         let store = Arc::new(UpdateBeforeRead::new(inner.clone()));
         let service = SessionService::new(store.clone(), &WorkerConfig::default());
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: Some("race".into()),
                 description: None,
                 kind: None,
@@ -3063,7 +3063,7 @@ mod tests {
         let store = Arc::new(UpdateBeforeRead::new(inner.clone()));
         let service = Arc::new(SessionService::new(store.clone(), &WorkerConfig::default()));
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: Some("race".into()),
                 description: None,
                 kind: None,
@@ -3104,7 +3104,7 @@ mod tests {
         let store = Arc::new(UpdateBeforeRead::new(inner.clone()));
         let service = SessionService::new(store.clone(), &WorkerConfig::default());
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: Some("race".into()),
                 description: None,
                 kind: None,
@@ -3225,7 +3225,7 @@ mod tests {
         let service = SessionService::with_config_cell(store, cell.clone());
         for text in ["walrus one", "walrus two"] {
             let (created, _) = service
-                .create(serde_json::from_value(serde_json::json!({})).unwrap())
+                .create_session(serde_json::from_value(serde_json::json!({})).unwrap())
                 .await
                 .expect("create");
             service
@@ -3289,7 +3289,7 @@ mod tests {
             &WorkerConfig::default(),
         );
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: Some("notes".into()),
                 description: None,
                 kind: None,
@@ -3353,7 +3353,7 @@ mod tests {
         let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
         let service = SessionService::new(store, &WorkerConfig::default());
         let (created, _) = service
-            .create(serde_json::from_value(serde_json::json!({})).unwrap())
+            .create_session(serde_json::from_value(serde_json::json!({})).unwrap())
             .await
             .expect("create");
         let result: AgentMessage = serde_json::from_value(serde_json::json!({
@@ -3397,7 +3397,7 @@ mod tests {
         let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
         let service = SessionService::new(store, &WorkerConfig::default());
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: None,
                 description: None,
                 kind: None,
@@ -3497,7 +3497,7 @@ mod tests {
         let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
         let service = SessionService::new(store, &WorkerConfig::default());
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: None,
                 description: None,
                 kind: None,
@@ -3640,7 +3640,7 @@ mod tests {
         exchanges: &[(&str, &str, &str)],
     ) -> String {
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: Some(title.into()),
                 description: None,
                 kind: None,
@@ -3788,7 +3788,7 @@ mod tests {
         texts: &[&str],
     ) -> String {
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: Some(title.into()),
                 description: None,
                 kind: None,
@@ -4107,7 +4107,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let service = ticking_service(&dir);
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: Some("notes".into()),
                 description: None,
                 kind: None,
@@ -4814,7 +4814,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "metadata": { "archived_at": 5 } }))
                 .expect("create request");
         assert!(matches!(
-            service.create(create).await,
+            service.create_session(create).await,
             Err(SessionError::InvalidRequest(_))
         ));
         let ensure = |session_id: &str| -> EnsureRequest {
@@ -4897,7 +4897,7 @@ mod tests {
 
     async fn fs_session(service: &SessionService) -> String {
         let (created, _) = service
-            .create(serde_json::from_value(serde_json::json!({})).unwrap())
+            .create_session(serde_json::from_value(serde_json::json!({})).unwrap())
             .await
             .expect("create");
         created.session_id
