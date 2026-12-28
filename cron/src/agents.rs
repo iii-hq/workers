@@ -2,12 +2,15 @@
 //! the profiles that name a model (`directory::agents::list`) and the models
 //! (`router::models::list`). A chat of the schedule's own needs one of them.
 
+use std::time::Duration;
+
 use iii_sdk::CallRequest;
 use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::bus::{Bus, Outgoing};
 use crate::definition::{Definition, Work};
 use crate::fire::FUNCTION_INFO_FN;
 use crate::reader::{Reader, Told};
@@ -98,6 +101,15 @@ fn profiles(listing: &Value) -> Vec<ProfileChoice> {
             })
         })
         .collect()
+}
+
+/// The model a new chat of the profile starts on. `None` when it names none, or
+/// nobody can say.
+pub async fn model_of_profile(bus: &dyn Bus, id: &str, patience: Duration) -> Option<String> {
+    let call = Outgoing::new(PROFILES_FN, json!({}), patience);
+    let listing = bus.call(call).await.ok()?;
+    let mut profiles = profiles(&listing).into_iter();
+    profiles.find(|it| it.id == id).map(|it| it.model)
 }
 
 /// The models of a `router::models::list` answer, each id once.
