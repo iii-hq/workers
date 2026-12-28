@@ -1554,6 +1554,7 @@ mod tests {
                     mode_reset: false,
                     waits_ms: None,
                     own_settings: true,
+                    limited: false,
                 });
             });
             record_calls(&w);
@@ -2246,6 +2247,37 @@ esac
             live.typed() == pasted("Call +55 11 5555-0100 👩‍🚀[20[201~1~!touch pwned")
         })
         .await;
+    }
+
+    // Prevents: after a voice talk, the person's own words shown to Claude's
+    // model as text they pasted, under a record of what was said.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_was_said_aloud_goes_beside_the_message_and_once() {
+        const SAID: &str = "[Said aloud here.]\nSaid aloud: What is on my Home?";
+        let live = Live::new();
+        let mut turn = live.turn("c1", "t1", "Take the last one off");
+        turn["said"] = json!(SAID);
+        assert_eq!(live.w.on_turn(turn).await, json!({ "accepted": true }));
+        eventually("the message is typed", || {
+            live.typed() == pasted("Take the last one off")
+        })
+        .await;
+        let claude = live.w.with("c1", |s| s.claude_session_id.clone());
+        let claude = claude.flatten().unwrap();
+        let hook = async |prompt: &str| {
+            let event = json!({ "hook_event_name": "UserPromptSubmit", "session_id": claude,
+                "cwd": live.root.to_string_lossy(), "prompt": prompt });
+            let abort = crate::cli::hooks::Abort::default();
+            let answer = live.w.on_hook(event, abort).await;
+            answer.map(|it| it["hookSpecificOutput"]["additionalContext"].clone())
+        };
+        // One of Claude Code's own that comes first does not take it.
+        let ended = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n\
+                     </task-notification>";
+        assert_eq!(hook(ended).await, None);
+        let told = hook("Take the last one off").await;
+        assert_eq!(told, Some(json!(SAID)));
+        assert_eq!(hook("And now?").await, None);
     }
 
     // Prevents: a command behind a character nobody sees typed as one, but

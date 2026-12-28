@@ -5,9 +5,10 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { barCorner, barPath } from '../src/render/data-math'
 import { chrome, inChrome } from './chrome'
 
-const css = ['tokens', 'base', 'surface']
+const css = ['tokens', 'base', 'surface', 'data']
   .map((name) => readFileSync(join(import.meta.dirname, `../src/render/${name}.css`), 'utf8'))
   .join('\n')
 
@@ -51,6 +52,47 @@ describe.skipIf(!chrome)('the styles, in Chromium', () => {
       ],
     )
     expect(at).toEqual(['button', 'board', 'board', 'card', 'board'])
+  }, 60_000)
+
+  it('round a Progress and its value at both ends', async () => {
+    // A corner is not of the box it is cut from: what is under it is found there.
+    const { at } = await painted(
+      `<style>.nui-root * { pointer-events: auto }</style>
+      <div id="under" style="height: 20px; width: 100px"><div class="nui-progress" id="progress" style="height: 20px"><span class="nui-progress-bar" id="value" style="width: 40%"></span></div></div>`,
+      [...[1, 20, 38, 98].map((x): [number, number] => [x, 1]), [38, 10]],
+    )
+    expect(at).toEqual(['under', 'value', 'progress', 'under', 'value'])
+  }, 60_000)
+
+  it('leave every part of a Meter its four corners, and no more of it, however wide it is', async () => {
+    // 10 px to one of the bar's, 8 tall: a part 16 wide, a mark 3 wide, and the track. The mark has 1 px: at 6 of the 10
+    // it is there, where a half circle isn't yet. What is asked for is a px square: both rows are 2 from their edge.
+    const piece = (id: string, from: number, width: number, track = '') =>
+      `<span class="nui-meter-piece ${track}" id="${id}" style="inset-inline-start: ${from}px; width: ${width}px; border-radius: ${barCorner(width, 8, 1 / 3)}px"></span>`
+    const { at } = await painted(
+      `<style>.nui-root * { pointer-events: auto }</style>
+      <div style="transform: scale(10); transform-origin: 0 0; width: 40px"><div class="nui-meter-bar" id="bar" style="height: 8px">${piece('part', 0, 16)}${piece('mark', 18, 3)}${piece('track', 23, 17, 'nui-meter-track')}</div></div>`,
+      [1, 78].flatMap((y) =>
+        [2, 22, 80, 137, 157, 170, 182, 186, 195, 203, 207, 232, 252, 377, 397].map((x): [number, number] => [x, y]),
+      ),
+    )
+    const row = [
+      ...['bar', 'part', 'part', 'part', 'bar', 'bar'],
+      ...['bar', 'mark', 'mark', 'mark', 'bar'],
+      ...['bar', 'track', 'track', 'bar'],
+    ]
+    expect(at).toEqual([...row, ...row])
+  }, 60_000)
+
+  it('leave a chart bar its four corners, and no more of it, however wide it is', async () => {
+    // 10 px to one of the chart's: a bar 40 wide and 20 tall, its corners of 2.
+    const { at } = await painted(
+      `<style>.nui-root * { pointer-events: auto }</style>
+      <div id="under" style="height: 200px; width: 400px"><svg width="400" height="200" viewBox="0 0 40 20" style="pointer-events: none"><path id="path" d="${barPath(0, 0, 40, 20)}"></path></svg></div>`,
+      [2, 197].flatMap((y) => [2, 25, 200, 375, 397].map((x): [number, number] => [x, y])),
+    )
+    const row = ['under', 'path', 'path', 'path', 'under']
+    expect(at).toEqual([...row, ...row])
   }, 60_000)
 
   it('put a pin with its middle on its point, whichever way the text runs', async () => {

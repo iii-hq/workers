@@ -2,7 +2,7 @@
 
 [package]
 name = "tailscale"
-version = "0.2.7"
+version = "0.2.8"
 edition = "2024"
 publish = false
 description = "Tailscale worker for iii — the tailscale CLI as tailscale::* functions (connectivity, peers, exit nodes, preferences, Serve and Funnel publishing, Taildrop, certificates, accounts, updates) and the tailnet's admin API, with an injected Console page"
@@ -36,7 +36,9 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 sha2 = "0.10"
 
 [dev-dependencies]
+futures-util = "0.3"
 serde_json = "1"
+tokio-tungstenite = "0.28"
 wiremock = "0.6"
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
