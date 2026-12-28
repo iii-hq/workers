@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
@@ -104,13 +109,19 @@
   project's file checked and a clean answer, and the agent delivered a file that
   starts nothing. A call that names another file is refused
   (`compose_validate_file_not_read`) and says the file was not read.
-- **A new worker's functions are there at once.** The harness reads the engine's
-  functions again when a worker announces itself, with every schema, and when
-  functions change. When the first was slow and ended last, it put the older
-  list back: a harness or function that had just come was missing for every chat
-  until the next change. The reads take turns now, the harness's first one too,
-  and one that the engine doesn't answer keeps the list there is. At its start
-  the harness listens for changes before it reads, for functions and skills.
+- **A read that fails while the harness starts no longer costs a session its
+  observers.** The startup sweep gave up on it, and nothing observed those
+  bindings again: a parent then heard of its sub-agent's end only at the
+  report's deadline, six hours later. The sweep now runs again, and a list of
+  bindings it cannot read never makes it wait for a worker to connect. A start
+  that finds an observer's id still held reads the binding again before it takes
+  the id over, and leaves alone an observer that a spawn put there meanwhile.
+
+- **A state change missed while the harness was away is delivered after a failed
+  read too.** A one-shot observer of a state key reads that key once it observes
+  again. When that read failed, or the store did, or the session's own harness
+  had not connected yet, the session heard nothing before the observer's
+  deadline. The harness now tries again until then.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
@@ -631,6 +642,13 @@
   reply cut after it wrote text still ends the turn on that text. After a reply kept beside
   `harness::set-description`, a next step cut this way also goes on instead of ending on
   the kept reply, which is still the result if the turn then ends with no text.
+- **A new worker's functions are there at once.** The harness reads the engine's
+  functions again when a worker announces itself, with every schema, and when
+  functions change. When the first was slow and ended last, it put the older
+  list back: a harness or function that had just come was missing for every chat
+  until the next change. The reads take turns now, the harness's first one too,
+  and one that the engine doesn't answer keeps the list there is. At its start
+  the harness listens for changes before it reads, for functions and skills.
 - A call an `agent_call` model made under its target's own name (`coder::read-file` with
   `{description, payload}`, which provider-claude-code models send now and then) ran as the
   wrapper would, but stayed in the transcript as the model wrote it: the Chat cards named the
