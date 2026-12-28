@@ -66,6 +66,10 @@
 
 ### Fixed
 
+- **A Claude account's reset time holds still.** Claude names the same reset a
+  moment earlier or later in each answer. So the shown time jumped between, say,
+  17:00 and 16:59, and a limit card somebody put away came back. A reset named
+  within two seconds of a whole minute is now that minute.
 - On Linux a port is shown for the program that holds it now. When the one that opened it had
   handed it to another and closed its own, the first one stayed there for as long as it ran.
   A port whose program couldn't be read is looked at again once a minute.
