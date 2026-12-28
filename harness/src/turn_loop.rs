@@ -4754,7 +4754,7 @@ pub(crate) async fn append_resume_nudge(
             &nudge,
             Some(&ids::transient_resume_nudge_entry_id(turn_id, attempt)),
             None,
-            Some(&origin(turn_id)),
+            Some(&json!({ "turn_id": turn_id, "resume": true })),
         )
         .await?;
     Ok(())
@@ -5738,6 +5738,7 @@ async fn assemble_context(
         compaction_budget,
         compaction_instructions,
         provider_options,
+        notice_indices: crate::window::notice_indices(entries, candidate),
     };
 
     let mut out = match context.assemble(params).await {
