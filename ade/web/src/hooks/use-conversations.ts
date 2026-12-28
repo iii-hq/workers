@@ -4870,7 +4870,9 @@ export function useConversations(
             }
             const patched = draftAttachmentsRef.current.patch(id, chip.id, {
               attachmentId: uploaded.attachmentId,
-              name: uploaded.name,
+              // Only a name the store gave: the chip may have got another one
+              // while this ran.
+              ...(uploaded.name === chip.name ? {} : { name: uploaded.name }),
             })
             if (!patched) {
               // Removed from the composer while its bytes were in flight:

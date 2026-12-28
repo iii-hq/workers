@@ -104,6 +104,16 @@ describe('filesWithPulledBack', () => {
       ['b', 'image-3.png'],
       ['c', 'image.png'],
     ])
+    expect(
+      filesWithPulledBack(
+        [shot('d', 'a_2')],
+        [{ id: '1', text: 'one', attachments: [shot('a'), shot('b', 'a_1')] }],
+      ).map((f) => [f.id, f.name]),
+    ).toEqual([
+      ['a', 'image-3.png'],
+      ['b', 'image.png'],
+      ['d', 'image-2.png'],
+    ])
   })
 })
 
