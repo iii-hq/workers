@@ -23,6 +23,12 @@ describe('the versions of a commit message', () => {
     expect(written(written(NO_MESSAGE, 'one'), 'one').earlier).toEqual([])
   })
 
+  // Prevents: the own text is lost, because a model once wrote the same.
+  it('stay the person’s own when the same words are written', () => {
+    const box = written(written(typed(NO_MESSAGE, 'my words'), 'my words'), 'one')
+    expect(stepBack(typed(box, 'one, edited')).text).toBe('my words')
+  })
+
   it('end with typing, which keeps both the edited text and the draft before', () => {
     let box = written(written(typed(NO_MESSAGE, 'my words'), 'one'), 'two')
     box = typed(box, 'two, edited')

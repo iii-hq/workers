@@ -19,7 +19,7 @@ export III_STATE_BIN="$bin/state"
 export LLM_ROUTER_BIN="$bin/llm-router"
 export PROVIDER_OPENAI_BIN="$bin/provider-openai"
 # The workers must not find a person's own key or project.
-unset OPENAI_API_KEY III_URL III_NAMESPACE III_CONFIG_NAME
+unset OPENAI_API_KEY III_URL III_NAMESPACE III_CONFIG_NAME III_COMPOSE_DIR
 
 cargo build --locked --manifest-path "$repo/state/Cargo.toml" --bin state
 for worker in llm-router provider-openai; do

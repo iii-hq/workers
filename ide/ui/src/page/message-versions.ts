@@ -28,8 +28,9 @@ export function typed(current: MessageVersions, text: string): MessageVersions {
 /** A message was written for them. */
 export function written(current: MessageVersions, text: string): MessageVersions {
   const { text: before, own, earlier } = current
-  const keep = !isBlank(before) && before !== text
-  return { text, own: false, earlier: keep ? [...earlier, { text: before, own }] : earlier }
+  // The same words again: whose they are stays.
+  if (before === text) return current
+  return { text, own: false, earlier: isBlank(before) ? earlier : [...earlier, { text: before, own }] }
 }
 
 /** One step back. */

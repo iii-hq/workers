@@ -371,8 +371,9 @@ draft** swaps it with what you had typed before.
   timeout, at most 1024 output tokens). `provider::model` is split on the first
   `::` into the router's `provider` and `model`; a bare id sends only `model`.
   `commit_messages.thinking` is sent as `thinking_level`; `default` omits it.
-- **A long diff**: 60000 characters are read. `writing` keeps the start and the
-  end; the other ways keep the start and mark the cut with `[diff truncated]`.
+- **A long diff**: 60000 characters are read, and the page sends no more: it keeps
+  the start and marks the cut with `[diff truncated]`. Of a longer `changes` from
+  another caller, `writing` keeps the start and the end, the other ways the start.
 
 Errors carry `{ code, message }`:
 
