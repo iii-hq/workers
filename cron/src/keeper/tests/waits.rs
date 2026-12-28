@@ -3,17 +3,17 @@
 use super::*;
 use crate::log::Reason;
 
-const LIMITS: &str = "harness::usage-limits::list";
+const LIMITS: &str = "harness::usage-limits::check";
 const SEND: &str = "harness::send";
 const STATUS: &str = "harness::status";
 
-/// A harness whose turns end well, with these chats at a limit.
-fn with_limits(waits: Value) -> Arc<World> {
+/// A harness whose turns end well, and which says this about limits.
+fn with_limits(answer: Value) -> Arc<World> {
     let world = World::new();
     let sent = json!({ "accepted": true, "turn_id": "t-1" });
     world.serves(SEND, Duration::ZERO, Ok(sent));
     ends(&world, "completed");
-    says(&world, waits);
+    says(&world, answer);
     world
 }
 
@@ -22,20 +22,21 @@ fn ends(world: &World, status: &str) {
     world.serves(STATUS, Duration::ZERO, Ok(status));
 }
 
-fn says(world: &World, waits: Value) {
-    world.serves(LIMITS, Duration::ZERO, Ok(json!({ "waits": waits })));
+fn says(world: &World, answer: Value) {
+    world.serves(LIMITS, Duration::ZERO, Ok(answer));
+}
+
+fn no_limit() -> Value {
+    json!({ "ready": true })
 }
 
 fn lifted(world: &World) {
-    says(world, json!([]));
+    says(world, no_limit());
 }
 
-/// Another chat met the limit of the model, which is back at `until`.
+/// The model is at its limit, which is back at `until`.
 fn used_up(until: i64) -> Value {
-    json!([{
-        "session_id": "elsewhere", "turn_id": "t-0", "state": "off", "since_ms": 1,
-        "provider": "acme", "model": "small", "resets_at_ms": until,
-    }])
+    json!({ "ready": false, "reason": "limit", "until_ms": until, "provider_named": true })
 }
 
 fn in_an_hour() -> i64 {
@@ -161,7 +162,7 @@ async fn nothing_is_sent_while_the_limit_holds_and_one_run_is_made_after_seven_f
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_harness_that_knows_no_limits_and_a_function_wait_for_nothing() {
-    let world = with_limits(json!([]));
+    let world = with_limits(no_limit());
     lock(&world.targets).remove(LIMITS);
     let keeper = start(&world).await;
     let (_, expression) = seconds(1).await;
@@ -187,7 +188,7 @@ async fn a_harness_that_knows_no_limits_and_a_function_wait_for_nothing() {
 
 /// Also a quiet one, and one whose runs have a chat each.
 #[tokio::test(flavor = "multi_thread")]
-async fn whatever_its_runs_are_it_waits_only_when_the_limit_is_its_own() {
+async fn it_waits_whatever_its_runs_are() {
     let world = with_limits(used_up(in_an_hour()));
     for more in [json!({ "quiet": true }), json!({ "each_run": "new_chat" })] {
         let target = starts(more);
@@ -204,18 +205,6 @@ async fn whatever_its_runs_are_it_waits_only_when_the_limit_is_its_own() {
         keeper.shutdown();
         *lock(&world.stored) = HashMap::new();
     }
-    // Two accounts met it: the run may go on a third, or on the one that has
-    // room by now.
-    let mut accounts = used_up(in_an_hour());
-    let mut other = accounts[0].clone();
-    (accounts[0]["account"], other["account"]) = (json!("a"), json!("b"));
-    accounts.as_array_mut().unwrap().push(other);
-    says(&world, accounts);
-    let keeper = start(&world).await;
-    let (_, expression) = seconds(1).await;
-    create(&keeper, waking(&expression)).await;
-    until("it is sent", || sent(&world) == 1).await;
-    keeper.shutdown();
 }
 
 /// Whatever the schedule does about what it missed.
@@ -326,6 +315,12 @@ async fn a_change_keeps_the_run_and_looks_again_with_what_is_set_now() {
         ..Wanted::default()
     };
     keeper.update(&id, None, model).await.ok().unwrap();
+    until("it asks about the new one", || {
+        let asked = world.calls_of(LIMITS);
+        asked.last().unwrap().payload["model"] == "large"
+    })
+    .await;
+    lifted(&world);
     until("it is sent", || sent(&world) == 1).await;
     assert_eq!(world.calls_of(SEND)[0].payload["model"], "acme::large");
     assert_eq!(log(&keeper, &id).active[0].scheduled_at, Some(at));
@@ -395,12 +390,7 @@ async fn a_run_by_hand_asks_nothing_and_ends_the_wait_once_it_gets_through() {
 /// The chat's own answer comes first.
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_goes_into_a_chat_that_waits_before_it_carried_on() {
-    let due_at = |due: i64| {
-        json!([{
-            "session_id": "chat-7", "turn_id": "t-0", "state": "waiting", "since_ms": 1,
-            "due_at_ms": due, "model": "another",
-        }])
-    };
+    let due_at = |due: i64| json!({ "ready": false, "reason": "limit", "until_ms": due });
     let world = with_limits(due_at(in_an_hour()));
     let target = starts(json!({ "session_id": "chat-7" }));
     let more = Wanted {
@@ -478,8 +468,7 @@ async fn schedules_that_wait_for_the_same_limit_start_one_after_the_other() {
 /// Nobody names a time, so each tries at a time of its own.
 #[tokio::test(flavor = "multi_thread")]
 async fn schedules_that_wait_without_a_time_start_one_after_the_other_too() {
-    let met = json!({ "session_id": "c", "turn_id": "t-0", "state": "off", "since_ms": now_ms() });
-    let world = with_limits(json!([met]));
+    let world = with_limits(json!({ "ready": true, "met_at_ms": now_ms() }));
     let keeper = start(&world).await;
     let (_, expression) = seconds(1).await;
     let mut made = Vec::new();
@@ -544,7 +533,7 @@ async fn a_wait_behind_the_run_it_owed_hears_of_a_new_time() {
 /// The harness carries the run on, and the fires meanwhile make one more.
 #[tokio::test(flavor = "multi_thread")]
 async fn fires_behind_a_run_at_its_limit_are_owed_one_run() {
-    let world = with_limits(json!([]));
+    let world = with_limits(no_limit());
     let keeper = start(&world).await;
     let (first, expression) = seconds(5).await;
     let queued = Wanted {
@@ -554,13 +543,7 @@ async fn fires_behind_a_run_at_its_limit_are_owed_one_run() {
     let id = create(&keeper, queued).await;
     until("the first is sent", || sent(&world) == 1).await;
     let back = in_an_hour();
-    says(
-        &world,
-        json!([{
-            "session_id": format!("cron-{id}"), "turn_id": "t-1", "state": "waiting",
-            "since_ms": 1, "due_at_ms": back,
-        }]),
-    );
+    says(&world, used_up(back));
     let at_its_limit = json!({
         "status": "failed", "turn_id": "t-1", "observing": true, "result_error": "limit",
         "waiting_for_limit": { "until_ms": back, "provider_named": true },
@@ -596,5 +579,146 @@ async fn a_deleted_schedule_waits_for_nothing() {
     lifted(&world);
     a_while().await;
     assert_eq!(sent(&world), 0);
+    keeper.shutdown();
+}
+
+/// A schedule whose run waits: its provider does not answer.
+async fn one_whose_run_waits(world: &Arc<World>) -> (Worker, String, String) {
+    let keeper = start(world).await;
+    let (_, expression) = seconds(1).await;
+    let id = create(&keeper, waking(&expression)).await;
+    until("it is sent", || sent(world) == 1).await;
+    let away = json!({
+        "status": "failed", "turn_id": "t-1", "result_error": "no answer",
+        "waiting_for_provider": {
+            "reason": "provider_away", "since_ms": 1, "until_ms": in_an_hour(), "tries": 0,
+        },
+    });
+    world.serves(STATUS, Duration::ZERO, Ok(away));
+    until("it is known that it waits", || {
+        carried(&keeper, &id).is_some()
+    })
+    .await;
+    let run = carried(&keeper, &id).unwrap().0.clone();
+    (keeper, id, run)
+}
+
+fn carried(keeper: &Arc<Keeper>, id: &str) -> Option<Arc<(String, crate::fire::Carried)>> {
+    keeper.get(id).ok().unwrap().carried
+}
+
+fn told_that_it_waits(world: &World) -> usize {
+    let events = world.events_of(ON_SCHEDULE_CHANGED_FN);
+    events.iter().filter(|it| it["change"] == "waits").count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_whose_provider_is_away_is_tried_again_by_hand_without_a_second_prompt() {
+    let world = with_limits(no_limit());
+    let (keeper, id, run) = one_whose_run_waits(&world).await;
+    until("it is told", || told_that_it_waits(&world) == 1).await;
+    // An agent's own run asks the harness for its leave, and a retry does not.
+    let refusal = keeper
+        .run_now(&id, Some(grant("mine")))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(refusal.code, codes::ALREADY_RUNNING);
+    assert!(world.calls_of("harness::retry").is_empty());
+
+    // The harness refuses: nothing changes, and it says why.
+    let busy = Err(("harness/rejected", "busy"));
+    world.serves("harness::retry", Duration::ZERO, busy);
+    let refusal = keeper.run_now(&id, None).await.err().unwrap();
+    assert_eq!(refusal.code, codes::ALREADY_RUNNING);
+    assert!(refusal.message.contains("busy"), "{}", refusal.message);
+
+    world.serves(
+        "harness::retry",
+        Duration::ZERO,
+        Ok(json!({ "turn_id": "t-2" })),
+    );
+    let started = keeper.run_now(&id, None).await.ok().unwrap();
+    assert_eq!(started.run.id, run, "the same run");
+    let retried = world.calls_of("harness::retry");
+    assert_eq!(
+        retried[1].payload,
+        json!({ "session_id": format!("cron-{id}") })
+    );
+
+    ends(&world, "completed");
+    until("it ends well", || log(&keeper, &id).totals.ok == 1).await;
+    assert!(carried(&keeper, &id).is_none());
+    until("that is told too", || told_that_it_waits(&world) == 2).await;
+    assert_eq!(sent(&world), 1);
+    keeper.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_and_a_deletion_end_the_wait_of_the_run_on_its_way() {
+    const DONT_WAIT: &str = "harness::usage-limits::dont-wait";
+    for deleted in [false, true] {
+        let world = with_limits(no_limit());
+        world.serves(DONT_WAIT, Duration::ZERO, Ok(Value::Null));
+        let (keeper, id, _) = one_whose_run_waits(&world).await;
+        match deleted {
+            true => keeper.delete(&id).await.ok().unwrap(),
+            false => drop(keeper.pause(&id).await.ok().unwrap()),
+        }
+        until("the harness hears of it", || {
+            !world.calls_of(DONT_WAIT).is_empty()
+        })
+        .await;
+        let asked = &world.calls_of(DONT_WAIT)[0].payload;
+        assert_eq!(
+            asked,
+            &json!({ "session_id": format!("cron-{id}"), "by": "send" })
+        );
+        if !deleted {
+            // The wait is over without another turn.
+            ends(&world, "failed");
+            until("it failed", || log(&keeper, &id).totals.failed == 1).await;
+        }
+        keeper.shutdown();
+    }
+}
+
+/// The provider goes away only after the pause, or this worker started anew
+/// while the run waited: the harness hears of it all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_holds_for_a_wait_nobody_knew_of() {
+    const DONT_WAIT: &str = "harness::usage-limits::dont-wait";
+    let world = with_limits(no_limit());
+    world.serves(DONT_WAIT, Duration::ZERO, Ok(Value::Null));
+    let working = json!({ "status": "running", "turn_id": "t-1" });
+    world.serves(STATUS, Duration::ZERO, Ok(working));
+    let keeper = start(&world).await;
+    let (_, expression) = seconds(1).await;
+    let id = create(&keeper, waking(&expression)).await;
+    until("it is sent", || sent(&world) == 1).await;
+    keeper.pause(&id).await.ok().unwrap();
+    assert!(world.calls_of(DONT_WAIT).is_empty(), "nothing waits yet");
+    let away = json!({
+        "status": "failed", "turn_id": "t-1", "result_error": "no answer",
+        "waiting_for_provider": { "reason": "signed_out", "until_ms": in_an_hour() },
+    });
+    world.serves(STATUS, Duration::ZERO, Ok(away));
+    until("the harness hears of it", || {
+        world.calls_of(DONT_WAIT).len() == 1
+    })
+    .await;
+    keeper.resume(&id, None).await.ok().unwrap();
+    keeper.shutdown();
+
+    let keeper = start(&world).await;
+    until("the run is cut off", || {
+        log(&keeper, &id).totals.interrupted == 1
+    })
+    .await;
+    keeper.pause(&id).await.ok().unwrap();
+    until("the harness hears of it again", || {
+        world.calls_of(DONT_WAIT).len() == 2
+    })
+    .await;
     keeper.shutdown();
 }

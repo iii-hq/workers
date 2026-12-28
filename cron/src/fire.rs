@@ -9,6 +9,7 @@ use tokio::time::Instant;
 
 use crate::bus::{Bus, Outgoing};
 use crate::definition::{AgentWork, Authority, Definition, EachRun, FunctionWork, Work};
+use crate::log::Reason;
 use crate::quiet;
 
 pub const HARNESS_FIRE_FN: &str = "harness::schedules::fire";
@@ -133,6 +134,46 @@ pub struct Firing<'a> {
     /// It starts when its model can work again, and not when it was scheduled.
     /// Its agent hears nothing of that.
     pub waited: bool,
+    /// Hears that the harness carries the run's chat on once its model can work
+    /// again, how that stands, and `None` when it is over.
+    pub on_carried: &'a (dyn Fn(Option<Carried>) + Sync),
+}
+
+/// A run whose turn failed because its model could not work, and whose chat
+/// the harness carries on: it is still the same run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Carried {
+    pub session_id: String,
+    pub reason: Reason,
+    /// Epoch ms, as `until`: when it goes on, or tries again.
+    pub since: Option<i64>,
+    pub until: Option<i64>,
+    pub provider_named: bool,
+    /// How often it was tried again in vain.
+    pub tries: Option<u64>,
+}
+
+impl Carried {
+    fn of(session_id: &str, status: &Value) -> Option<Self> {
+        let limit = &status["waiting_for_limit"];
+        let provider = &status["waiting_for_provider"];
+        let (told, reason) = match (limit.is_null(), provider.is_null()) {
+            (false, _) => (limit, Reason::Limit),
+            (true, false) => {
+                let reason = Reason::named(&provider["reason"]);
+                (provider, reason.unwrap_or(Reason::ProviderAway))
+            }
+            (true, true) => return None,
+        };
+        Some(Self {
+            session_id: session_id.to_string(),
+            reason,
+            since: told["since_ms"].as_i64(),
+            until: told["until_ms"].as_i64(),
+            provider_named: told["provider_named"] == true,
+            tries: told["tries"].as_u64(),
+        })
+    }
 }
 
 /// The chat of a schedule that starts an agent: the one it names, or its own.
@@ -309,8 +350,10 @@ impl Firing<'_> {
             "session_id": session_id,
             "message": prompt,
             // A run that fails is over: another harness does not keep its
-            // prompt for later. An older one ignores this.
-            "options": { "drop_if_refused": true },
+            // prompt for later. One whose model cannot work is not: nobody
+            // sits in front of it, so the harness tries again by itself. An
+            // older one ignores these.
+            "options": { "drop_if_refused": true, "carry_on": true },
         });
         if let Some(model) = &agent.model {
             request["model"] = json!(model);
@@ -401,7 +444,13 @@ impl Firing<'_> {
         let mut unplaced = "the prompt may be waiting in its chat, or have started";
         loop {
             let mut seen = Value::Null;
-            let ended = follow(bus, &session_id, asked_at, first_look, &mut seen, &mut time);
+            let chat = Followed {
+                session_id: &session_id,
+                began: asked_at,
+                queued: waiting,
+                on_carried: self.on_carried,
+            };
+            let ended = follow(bus, chat, first_look, &mut seen, &mut time);
             let why = match ended.await {
                 Some(Outcome::Failed(why)) => Some(why),
                 // Not of this run, while its prompt still waits.
@@ -518,10 +567,10 @@ async fn look(bus: &dyn Bus, session_id: &str, began: i64, patience: Duration) -
         }
     }
     let turn_over = matches!(status["status"].as_str(), Some("completed" | "failed"));
-    // At its limit the harness carries the chat on, whatever it observes.
+    // The harness carries the chat on, whatever it observes.
     if turn_over
         && observes(&status)
-        && !waits_for_its_limit(&status)
+        && !is_carried_on(&status)
         && observed_before(bus, session_id, &status["turn_id"], began, patience).await
     {
         for key in ["observing", "expects_wake"] {
@@ -563,7 +612,7 @@ async fn observed_before(
 /// Whether the `prompt` that was `sent` was answered with: there is nothing.
 /// One that shared its turn, or whose chat has gone on since, may have had
 /// another answer, and one that cannot be read is not that. A chat that
-/// `waited` for its limit answers in another turn than the one that was sent.
+/// `waited` for its model answers in another turn than the one that was sent.
 async fn found_nothing(
     bus: &dyn Bus,
     session_id: &str,
@@ -633,22 +682,40 @@ async fn waits_for_a_person(bus: &dyn Bus, session_id: &str, seen: &Value) -> bo
 /// How long a run may take.
 struct Time {
     up: Instant,
-    /// Its chat waited for its usage limit in between.
+    /// Its chat waited in between until its model could work.
     waited: bool,
+}
+
+/// The chat of a run in progress.
+struct Followed<'a> {
+    session_id: &'a str,
+    /// When the run did, epoch ms.
+    began: i64,
+    /// The run's prompt, as long as it may wait in the chat's queue: what holds
+    /// the chat may then be another's turn.
+    queued: Option<&'a str>,
+    on_carried: &'a (dyn Fn(Option<Carried>) + Sync),
 }
 
 /// Looks at a chat until it stops working, the first time after `first_look`,
 /// and leaves how it was at the last look in `seen`. `None` when the `time` is
-/// up. While the chat waits for its usage limit the time stands still: from a
-/// look that says so until the next one.
+/// up. While the harness carries the chat on the time stands still, from a look
+/// that says so until the next one.
 async fn follow(
     bus: &dyn Bus,
-    session_id: &str,
-    began: i64,
+    chat: Followed<'_>,
     first_look: Duration,
     seen: &mut Value,
     time: &mut Time,
 ) -> Option<Outcome> {
+    let Followed {
+        session_id,
+        began,
+        mut queued,
+        on_carried,
+    } = chat;
+    // The turn that waited when it was asked whose it is.
+    let mut anothers = Value::Null;
     let mut wait = first_look;
     let mut held = false;
     // The turn that was over at the last look, but for what was observed before.
@@ -667,12 +734,25 @@ async fn follow(
             tokio::time::timeout_at(time.up, look).await.ok()?
         };
         wait = FOLLOW_EVERY;
-        // A harness that does not answer says nothing of a limit either.
-        held = status.as_ref().is_some_and(waits_for_its_limit);
+        // A harness that does not answer says nothing of that either.
+        held = status.as_ref().is_some_and(is_carried_on);
         time.waited |= held;
         let Some(status) = status else {
             continue;
         };
+        if let Some(prompt) = queued
+            && held
+            && anothers != status["turn_id"]
+        {
+            match arrived(bus, session_id, prompt).await {
+                Some(true) => queued = None,
+                Some(false) => anothers = status["turn_id"].clone(),
+                None => {}
+            }
+        }
+        if queued.is_none() {
+            on_carried(Carried::of(session_id, &status));
+        }
         *seen = status;
         let outcome = ended(seen);
         if seen[OBSERVED_BEFORE] != true {
@@ -692,10 +772,10 @@ async fn follow(
     }
 }
 
-/// Whether the chat's turn failed at a usage limit and the harness carries on
-/// with it: the run is still the same one.
-fn waits_for_its_limit(status: &Value) -> bool {
-    !status["waiting_for_limit"].is_null()
+/// Whether the chat's turn failed because its model could not work, and the
+/// harness carries on with it: the run is still the same one.
+fn is_carried_on(status: &Value) -> bool {
+    !status["waiting_for_limit"].is_null() || !status["waiting_for_provider"].is_null()
 }
 
 /// Takes a prompt out of the queue of its chat. `Some(false)`: it is not there
@@ -720,10 +800,10 @@ async fn arrived(bus: &dyn Bus, session_id: &str, entry_id: &str) -> Option<bool
 }
 
 /// How an agent's work ended, from `harness::status`. `None` while it works,
-/// is observing something, or waits for a person or its usage limit.
+/// is observing something, or waits for a person or its model.
 fn ended(status: &Value) -> Option<Outcome> {
     let waits = observes(status)
-        || waits_for_its_limit(status)
+        || is_carried_on(status)
         || status["open_asks"].as_u64().is_some_and(|asks| asks > 0);
     match status["status"].as_str()? {
         "cancelled" => Some(Outcome::Failed("the agent was stopped".to_string())),
@@ -1042,6 +1122,7 @@ mod tests {
             run_id: "r1",
             scheduled_at: planned.timestamp_millis(),
             waited: false,
+            on_carried: &|_| (),
         }
         .run(harness)
         .await
@@ -1076,6 +1157,7 @@ mod tests {
                 },
                 "options": {
                     "drop_if_refused": true,
+                    "carry_on": true,
                     "functions": { "allow": ["*"] },
                     "agent": "ops",
                 },
@@ -1086,7 +1168,7 @@ mod tests {
         run(&harness, &schedule(None, Some("ops"))).await;
         assert_eq!(
             harness.sent()["options"],
-            json!({ "drop_if_refused": true, "functions": { "allow": ["*"] } })
+            json!({ "drop_if_refused": true, "carry_on": true, "functions": { "allow": ["*"] } })
         );
     }
 
@@ -1167,7 +1249,7 @@ mod tests {
                 "session_id": "cron-s1-claude-code",
                 "message": "Look at the failed runs",
                 "harness": "claude-code",
-                "options": { "drop_if_refused": true },
+                "options": { "drop_if_refused": true, "carry_on": true },
                 "session": {
                     "title": "Morning check",
                     "kind": "automation",
@@ -1561,6 +1643,7 @@ mod tests {
             run_id: "r1",
             scheduled_at: planned.timestamp_millis(),
             waited: true,
+            on_carried: &|_| (),
         };
         assert_eq!(waited.run(&harness).await, Outcome::Ok);
         let sent = harness.sent_but_for_the_time();
@@ -1608,6 +1691,100 @@ mod tests {
         assert_eq!(outcome, Outcome::Failed("limit".to_string()));
     }
 
+    /// A provider that is away, one nobody is signed in to, then a limit: it is
+    /// one run all the while, and each change is told once.
+    #[tokio::test(start_paused = true)]
+    async fn a_run_whose_provider_is_away_goes_on_and_says_what_it_waits_for() {
+        let away = |reason: &str, tries: u64| {
+            json!({
+                "status": "failed", "turn_id": "t-1", "result_error": "no answer",
+                "waiting_for_provider": {
+                    "reason": reason, "since_ms": 1, "until_ms": 9, "tries": tries,
+                },
+            })
+        };
+        let harness = Harness::with(&[
+            away("provider_away", 0),
+            away("provider_away", 1),
+            away("signed_out", 2),
+            away("a_reason_of_tomorrow", 2),
+            at_its_limit(),
+            json!({ "status": "completed", "turn_id": "t-2" }),
+        ]);
+        let told = std::sync::Mutex::new(Vec::new());
+        let schedule = schedule(None, None);
+        let firing = Firing {
+            definition: &schedule,
+            authority: None,
+            run_id: "r1",
+            scheduled_at: Utc::now().timestamp_millis(),
+            waited: false,
+            on_carried: &|carried| told.lock().unwrap().push(carried),
+        };
+        assert_eq!(firing.run(&harness).await, Outcome::Ok);
+        harness.sent();
+        let told = told.into_inner().unwrap();
+        let first = told[0].as_ref().unwrap();
+        assert_eq!(first.session_id, "cron-s1");
+        assert_eq!((first.since, first.until), (Some(1), Some(9)));
+        let said: Vec<_> = told
+            .iter()
+            .map(|carried| {
+                carried
+                    .as_ref()
+                    .map(|it| (it.reason, it.tries, it.provider_named))
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                Some((Reason::ProviderAway, Some(0), false)),
+                Some((Reason::ProviderAway, Some(1), false)),
+                Some((Reason::SignedOut, Some(2), false)),
+                Some((Reason::ProviderAway, Some(2), false)),
+                Some((Reason::Limit, None, true)),
+                None,
+            ]
+        );
+    }
+
+    /// The turn before it may wait for the provider too: that is not the run's.
+    #[tokio::test(start_paused = true)]
+    async fn a_prompt_behind_another_turn_says_only_its_own_wait() {
+        let away = |turn: &str, tries: u64| {
+            json!({
+                "status": "failed", "turn_id": turn, "result_error": "no answer",
+                "waiting_for_provider": { "reason": "provider_away", "tries": tries },
+            })
+        };
+        let harness = Harness {
+            in_chat: Mutex::new([Ok(Value::Null), Ok(json!({ "id": "e_q_1" }))].into()),
+            ..Harness::queueing(
+                Some(false),
+                &[
+                    away("t-0", 0),
+                    away("t-0", 1),
+                    away("t-1", 2),
+                    json!({ "status": "completed", "turn_id": "t-1" }),
+                ],
+            )
+        };
+        let told = std::sync::Mutex::new(Vec::new());
+        let schedule = schedule(Some("chat-7"), None);
+        let firing = Firing {
+            definition: &schedule,
+            authority: None,
+            run_id: "r1",
+            scheduled_at: Utc::now().timestamp_millis(),
+            waited: false,
+            on_carried: &|carried| told.lock().unwrap().push(carried),
+        };
+        assert_eq!(firing.run(&harness).await, Outcome::Ok);
+        let told = told.into_inner().unwrap();
+        let waits: Vec<_> = told.iter().flatten().map(|it| it.tries).collect();
+        assert_eq!(waits, [Some(2)]);
+    }
+
     /// Prevents: a run that is never over because the harness went away while
     /// its chat waited.
     #[tokio::test(start_paused = true)]
@@ -1643,7 +1820,7 @@ mod tests {
         assert_eq!(sent["session_id"], "chat-7");
         assert_eq!(
             sent["options"],
-            json!({ "drop_if_refused": true, "require_existing_session": true })
+            json!({ "drop_if_refused": true, "carry_on": true, "require_existing_session": true })
         );
         assert_eq!(
             sent["session"],

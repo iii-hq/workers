@@ -302,6 +302,8 @@ fn waiting_of_others(waiting: WaitingRow) -> WaitingRow {
         until,
         provider_named: _,
         passed: _,
+        run_id: _,
+        tries: _,
     } = waiting;
     WaitingRow {
         reason,
@@ -309,6 +311,8 @@ fn waiting_of_others(waiting: WaitingRow) -> WaitingRow {
         until,
         provider_named: None,
         passed: None,
+        run_id: None,
+        tries: None,
     }
 }
 
@@ -668,6 +672,8 @@ mod tests {
             until: Some(21),
             provider_named: Some(true),
             passed: Some(22),
+            run_id: Some("r-2".into()),
+            tries: Some(23),
         }
     }
 
@@ -729,7 +735,7 @@ mod tests {
             &waiting(),
             &waiting_of_others(waiting()),
             "reason until",
-            "since provider_named passed",
+            "since provider_named passed run_id tries",
         );
         let mark = Mark {
             id: "r-1".into(),

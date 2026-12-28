@@ -1,12 +1,14 @@
 //! Whether the model of a schedule can work now, asked before a run starts.
 //!
-//! The harness knows which chats stand at a usage limit, and until when. What
-//! follows from that for a schedule is decided here and nowhere else: who asks
-//! hears [`Answer`] only.
+//! The harness knows which limits were met, where, and until when they hold.
+//! What follows from its answer for a schedule is decided here and nowhere
+//! else: who asks hears [`Answer`] only.
 
+use std::sync::Once;
 use std::time::Duration;
 
 use chrono::Utc;
+use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
 use crate::bus::{Bus, Outgoing};
@@ -14,10 +16,9 @@ use crate::definition::{AgentWork, Definition, EachRun, Work};
 use crate::fire::chat_of;
 use crate::log::{Log, Reason, RunStatus};
 
-/// `{ waits }`: one record for each chat whose last answer failed at a usage
-/// limit, gone once an answer gets through. A harness without it says nothing
+/// `{ ready }`, or why not and until when. A harness without it says nothing
 /// about limits.
-const LIMITS_FN: &str = "harness::usage-limits::list";
+const CHECK_FN: &str = "harness::usage-limits::check";
 /// A fire waits for the answer.
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a limit counts as used up when nobody named a time. Nothing but
@@ -47,26 +48,76 @@ pub async fn now(bus: &dyn Bus, definition: &Definition, log: &Log) -> Answer {
     let Work::Agent { agent } = &definition.target else {
         return Answer::Ready;
     };
-    let call = Outgoing::new(LIMITS_FN, json!({}), TIMEOUT);
-    let answer = bus.call(call).await.unwrap_or_default();
-    let Some(records) = answer["waits"].as_array() else {
-        return Answer::Unknown;
-    };
-    let now = Utc::now().timestamp_millis();
-    let chats = chats(definition, agent, log);
-    let wait =
-        own(agent, &chats, records, now).or_else(|| others(agent, records, through(log), now));
-    wait.map_or(Answer::Ready, Answer::Wait)
+    let call = Outgoing::new(CHECK_FN, asked(definition, agent, log), TIMEOUT);
+    let answer = bus.call(call).await.unwrap_or_else(|error| {
+        unanswered(&error);
+        Value::Null
+    });
+    understood(agent, &answer, Utc::now().timestamp_millis())
 }
 
-/// The chats whose limit is the next run's: the one it goes to or, when each
-/// run has a new one, those of the runs in progress and of the last.
-fn chats(definition: &Definition, agent: &AgentWork, log: &Log) -> Vec<String> {
-    if agent.each_run == EachRun::NewChat {
-        let runs = log.active.iter().chain(&log.latest);
-        return runs.filter_map(|run| run.session_id.clone()).collect();
+/// The run starts all the same: that nobody can say is no reason to wait.
+fn unanswered(error: &Error) {
+    // Each run would say it again.
+    static TOO_OLD: Once = Once::new();
+    if matches!(error, Error::Remote { code, .. } if code == "function_not_found") {
+        TOO_OLD.call_once(|| {
+            tracing::warn!(
+                function_id = CHECK_FN,
+                "the harness worker does not have it, so runs start also when their model is at \
+                 its usage limit: update the harness worker"
+            );
+        });
+    } else {
+        tracing::warn!(function_id = CHECK_FN, %error, "nobody says whether a limit holds");
     }
-    chat_of(definition, None).into_iter().collect()
+}
+
+/// What the next run would go to and run on, as far as the schedule says.
+fn asked(definition: &Definition, agent: &AgentWork, log: &Log) -> Value {
+    let mut asked = json!({});
+    let mut say = |field: &str, value: Option<&str>| {
+        if let Some(value) = value {
+            asked[field] = json!(value);
+        }
+    };
+    let chat = match agent.each_run {
+        // The limit its latest run met is the next one's too, unless it was
+        // changed since, to another harness perhaps.
+        EachRun::NewChat => {
+            let runs = log.active.iter().rev().chain(&log.latest);
+            runs.filter(|run| run.started_at >= Some(definition.updated_at))
+                .find_map(|run| run.session_id.clone())
+        }
+        EachRun::SameChat => chat_of(definition, None),
+    };
+    say("session_id", chat.as_deref());
+    say("harness", agent.other_harness());
+    let (provider, model) = agent.model.as_deref().map_or((None, None), named);
+    say("provider", provider);
+    say("model", model);
+    if let Some(at) = through(log) {
+        asked["answered_at_ms"] = json!(at);
+    }
+    asked
+}
+
+/// `provider::model`, or a model's id alone, split as the harness does.
+fn named(name: &str) -> (Option<&str>, Option<&str>) {
+    let split = name.trim().split_once("::");
+    match split.filter(|(provider, id)| !provider.is_empty() && !id.is_empty()) {
+        Some((provider, id)) => (Some(provider), Some(id)),
+        None => (None, Some(name.trim())),
+    }
+}
+
+/// Whether `answer` is about another model than the schedule names, for sure.
+fn of_another_model(agent: &AgentWork, answer: &Value) -> bool {
+    let met = answer["model"].as_str().map_or((None, None), named);
+    let met = (answer["provider"].as_str().or(met.0), met.1);
+    let wanted = agent.model.as_deref().map_or((None, None), named);
+    let differ = |one: Option<&str>, two: Option<&str>| one.zip(two).is_some_and(|(a, b)| a != b);
+    differ(met.0, wanted.0) || differ(met.1, wanted.1)
 }
 
 /// When the last run that got an answer started: it says better how the limit
@@ -79,315 +130,131 @@ fn through(log: &Log) -> Option<i64> {
         .max()
 }
 
-/// A model as it is named: `provider::model`, or its id alone.
-#[derive(Clone, Copy)]
-struct Model<'a> {
-    provider: Option<&'a str>,
-    id: &'a str,
-}
-
-impl<'a> Model<'a> {
-    /// As the harness splits it.
-    fn named(name: &'a str) -> Self {
-        let split = name.trim().split_once("::");
-        match split.filter(|(provider, id)| !provider.is_empty() && !id.is_empty()) {
-            Some((provider, id)) => Self {
-                provider: Some(provider),
-                id,
-            },
-            None => Self {
-                provider: None,
-                id: name.trim(),
-            },
-        }
-    }
-
-    fn of(record: &'a Value) -> Option<Self> {
-        let named = Self::named(record["model"].as_str()?);
-        Some(Self {
-            provider: record["provider"].as_str().or(named.provider),
-            ..named
+/// What the harness's `answer` means for a run that would start `now`.
+fn understood(agent: &AgentWork, answer: &Value, now: i64) -> Answer {
+    let ms = |field: &str| answer[field].as_i64();
+    let reason = Reason::named(&answer["reason"]).unwrap_or(Reason::Limit);
+    let wait = |until, provider_named| {
+        Answer::Wait(Wait {
+            reason,
+            until,
+            provider_named,
         })
-    }
-
-    /// Whether they are two for sure.
-    fn is_another_than(self, other: Self) -> bool {
-        let providers = self.provider.zip(other.provider);
-        self.id != other.id || providers.is_some_and(|(one, two)| one != two)
-    }
-}
-
-/// Whether the chat of `record` runs in the harness the schedule names.
-fn same_harness(agent: &AgentWork, record: &Value) -> bool {
-    let harness = record["harness"].as_str();
-    harness.filter(|harness| *harness != "iii") == agent.other_harness()
-}
-
-/// When the chat of `record` last met its limit, epoch ms.
-fn met_at(record: &Value) -> i64 {
-    let ms = |field: &str| record[field].as_i64();
-    ms("last_tried_at_ms").or(ms("since_ms")).unwrap_or(0)
-}
-
-/// What the records of its own `chats` say.
-fn own(agent: &AgentWork, chats: &[String], records: &[Value], now: i64) -> Option<Wait> {
-    let wanted = agent.model.as_deref().map(Model::named);
-    // A chat somebody chose carries on with its own answer first, whatever
-    // model the run names, and however long the harness takes to start it.
-    let carries_on_first =
-        |record: &Value| agent.session_id.is_some() && record["state"] == "waiting";
-    let concerns = |record: &&Value| {
-        let chat = record["session_id"].as_str();
-        if !chats.iter().any(|own| Some(own.as_str()) == chat) {
-            return false;
-        }
-        if carries_on_first(record) {
-            return true;
-        }
-        // The harness of a chosen chat is its own: the schedule names none.
-        if agent.session_id.is_none() && !same_harness(agent, record) {
-            // The schedule's lasting chat was moved there, and runs on that
-            // one's model. A new chat starts in the harness the schedule names.
-            return agent.each_run != EachRun::NewChat;
-        }
-        // The schedule may have been given another model since.
-        let models = wanted.zip(Model::of(record));
-        !models.is_some_and(|(wanted, met)| wanted.is_another_than(met))
     };
-    let waits = records.iter().filter(concerns);
-    waits
-        .filter_map(|record| {
-            let soon = Wait {
-                reason: Reason::Limit,
-                until: None,
-                provider_named: false,
-            };
-            until(record, now).or_else(|| carries_on_first(record).then_some(soon))
-        })
-        .max_by_key(|wait| wait.until)
-}
-
-/// How long the chat of `record` stands at its limit. `None` once its time is
-/// past, also for one that something else holds.
-fn until(record: &Value, now: i64) -> Option<Wait> {
-    let ms = |field: &str| record[field].as_i64();
-    let carries_on = ms("due_at_ms").filter(|_| record["state"] == "waiting");
-    let wait = |until, provider_named| Wait {
-        reason: Reason::Limit,
-        until,
-        provider_named,
-    };
-    match carries_on.or(ms("resets_at_ms")) {
-        // `step`: the harness's own time for its next try.
-        Some(at) => {
-            let named = carries_on.is_none() || record["step"].is_null();
-            (at > now).then(|| wait(Some(at), named))
+    match answer["ready"].as_bool() {
+        None => Answer::Unknown,
+        // A limit was met, and nobody said until when.
+        Some(true) => match ms("met_at_ms") {
+            Some(met) if (0..UNNAMED_HOLDS_MS).contains(&(now - met)) => wait(None, false),
+            _ => Answer::Ready,
+        },
+        // While its own chat waits to carry on, on the model it had before.
+        Some(false) if agent.session_id.is_none() && of_another_model(agent, answer) => {
+            Answer::Ready
         }
-        None => {
-            let tried = ms("last_tried_at_ms").or(ms("since_ms"))?;
-            let holds = (0..UNNAMED_HOLDS_MS).contains(&(now - tried));
-            holds.then(|| wait(None, false))
-        }
+        Some(false) => match ms("until_ms").filter(|until| *until > now) {
+            Some(until) => wait(Some(until), answer["provider_named"] == true),
+            // Its time is past, and something else holds the chat, an open
+            // question say. One that somebody chose carries on with its own
+            // answer first; in the schedule's own that is an earlier run's.
+            None if agent.session_id.is_some() => wait(None, false),
+            None => Answer::Ready,
+        },
     }
-}
-
-/// What the records of any chat say about the model the run names.
-///
-/// Certain is only: the same harness, provider and model, both sides named, at
-/// a limit whose end is named and to come. An id alone may be served by another
-/// provider than the one that is used up. And a limit is an account's: does any
-/// of the records name one, the run may go on another that has room, and nothing
-/// here says on which it goes.
-///
-/// A record stays until its own chat gets an answer, so the one that met the
-/// limit last says how it stands, and none does once a run of the schedule got
-/// `through` after it.
-fn others(agent: &AgentWork, records: &[Value], through: Option<i64>, now: i64) -> Option<Wait> {
-    let wanted = Model::named(agent.model.as_deref()?);
-    wanted.provider?;
-    let same: Vec<&Value> = records
-        .iter()
-        .filter(|record| same_harness(agent, record))
-        .filter(|record| {
-            Model::of(record)
-                .is_some_and(|met| met.provider.is_some() && !met.is_another_than(wanted))
-        })
-        .collect();
-    if same.iter().any(|record| !record["account"].is_null()) {
-        return None;
-    }
-    let last = same.iter().max_by_key(|record| met_at(record))?;
-    if through.is_some_and(|at| at > met_at(last)) {
-        return None;
-    }
-    let until = last["resets_at_ms"].as_i64().filter(|at| *at > now)?;
-    Some(Wait {
-        reason: Reason::Limit,
-        until: Some(until),
-        provider_named: true,
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::definition::Wanted;
     use crate::log::Run;
 
     const NOW: i64 = 1_000_000_000;
     const LATER: i64 = NOW + 3_600_000;
 
-    fn agent(fields: Value) -> AgentWork {
-        let mut agent = json!({ "prompt": "Look" });
+    fn schedule(fields: Value) -> Definition {
+        let mut agent = json!({ "prompt": "Look", "model": "small" });
         let more = fields.as_object().unwrap().clone();
         agent.as_object_mut().unwrap().extend(more);
-        serde_json::from_value(agent).unwrap()
-    }
-
-    fn record(fields: Value) -> Value {
-        let mut record = json!({ "session_id": "elsewhere", "turn_id": "t", "state": "off" });
-        let more = fields.as_object().unwrap().clone();
-        record.as_object_mut().unwrap().extend(more);
-        record
-    }
-
-    fn at(until: i64, provider_named: bool) -> Option<Wait> {
-        Some(Wait {
-            reason: Reason::Limit,
-            until: Some(until),
-            provider_named,
-        })
-    }
-
-    #[test]
-    fn its_own_chat_says_until_when() {
-        let unnamed = Some(Wait {
-            reason: Reason::Limit,
-            until: None,
-            provider_named: false,
-        });
-        let agent = agent(json!({ "model": "small" }));
-        for (fields, wait) in [
-            (json!({ "resets_at_ms": LATER }), at(LATER, true)),
-            (
-                json!({ "state": "waiting", "due_at_ms": LATER, "resets_at_ms": NOW + 5 }),
-                at(LATER, true),
-            ),
-            (
-                json!({ "state": "waiting", "due_at_ms": LATER, "step": 1 }),
-                at(LATER, false),
-            ),
-            // Its time is past: also of one that something else holds.
-            (json!({ "resets_at_ms": NOW }), None),
-            (json!({ "state": "waiting", "due_at_ms": NOW - 5 }), None),
-            // Nobody named a time: until somebody would try again.
-            (json!({ "since_ms": NOW - 5 }), unnamed.clone()),
-            (
-                json!({ "state": "gave_up", "since_ms": 5, "last_tried_at_ms": NOW - 5 }),
-                unnamed,
-            ),
-            (json!({ "since_ms": NOW - UNNAMED_HOLDS_MS }), None),
-            (json!({}), None),
-        ] {
-            let record = Value::Object({
-                let mut own = record(fields).as_object().unwrap().clone();
-                own.insert("session_id".into(), json!("cron-s1"));
-                own
-            });
-            let records = [record];
-            let says = |chat: &str| own(&agent, &[chat.to_string()], &records, NOW);
-            assert_eq!(says("cron-s1"), wait, "{records:?}");
-            assert_eq!(says("cron-s2"), None);
-        }
-    }
-
-    #[test]
-    fn a_limit_of_the_model_it_had_before_is_not_its_own() {
-        let chats = ["c".to_string()];
-        let met = |state: &str| {
-            [record(json!({
-                "session_id": "c", "state": state, "due_at_ms": LATER, "resets_at_ms": LATER,
-                "provider": "acme", "model": "small",
-            }))]
+        let wanted = Wanted {
+            name: Some("Look".to_string()),
+            expression: Some("0 0 9 * * *".to_string()),
+            target: Some(serde_json::from_value(json!({ "agent": agent })).unwrap()),
+            ..Wanted::default()
         };
-        for (model, waits) in [
-            (json!("small"), true),
-            (json!("acme::small"), true),
-            (json!(null), true),
-            (json!("large"), false),
-            (json!("other::small"), false),
-        ] {
-            let own_chat = agent(json!({ "model": model }));
-            for state in ["off", "waiting"] {
-                let wait = own(&own_chat, &chats, &met(state), NOW);
-                assert_eq!(wait.is_some(), waits, "{model} {state}");
-            }
-            // Nothing goes into a chosen chat before its own answer did.
-            let chosen = agent(json!({ "model": model, "session_id": "c" }));
-            assert!(own(&chosen, &chats, &met("waiting"), NOW).is_some());
-            assert_eq!(own(&chosen, &chats, &met("off"), NOW).is_some(), waits);
+        Definition::draft("s1".to_string(), wanted, "Acme".to_string(), Utc::now())
+            .unwrap_or_else(|refusal| panic!("{refusal:?}"))
+    }
+
+    fn agent_of(definition: &Definition) -> &AgentWork {
+        match &definition.target {
+            Work::Agent { agent } => agent,
+            Work::Function(_) => panic!("it starts an agent"),
         }
     }
 
+    fn run(status: RunStatus, at: i64) -> Run {
+        let mut run = Run::new("r".to_string(), status, Some(at));
+        run.started_at = Some(at);
+        run.session_id = Some(format!("cron-s1-{at}"));
+        run
+    }
+
     #[test]
-    fn a_chosen_chat_goes_first_however_long_it_takes_to_start() {
-        let chats = ["c".to_string()];
-        let of = |state: &str, due: i64| {
-            [record(
-                json!({ "session_id": "c", "state": state, "due_at_ms": due }),
-            )]
+    fn it_asks_about_what_the_next_run_goes_to_and_runs_on() {
+        let asks = |fields: Value, log: &Log| {
+            let definition = schedule(fields);
+            asked(&definition, agent_of(&definition), log)
         };
-        let soon = Some(Wait {
-            reason: Reason::Limit,
-            until: None,
-            provider_named: false,
+        let new = Log::default();
+        assert_eq!(
+            asks(json!({}), &new),
+            json!({ "session_id": "cron-s1", "model": "small" })
+        );
+        assert_eq!(
+            asks(
+                json!({ "model": "acme::small", "session_id": "main" }),
+                &new
+            ),
+            json!({ "session_id": "main", "provider": "acme", "model": "small" })
+        );
+        assert_eq!(
+            asks(json!({ "harness": "codex", "model": "acme::small" }), &new),
+            json!({
+                "session_id": "cron-s1-codex", "harness": "codex", "provider": "acme",
+                "model": "small",
+            })
+        );
+        // A new chat each time: what the latest run met is the next one's too.
+        let each = json!({ "each_run": "new_chat" });
+        assert_eq!(asks(each.clone(), &new), json!({ "model": "small" }));
+        let since = Utc::now().timestamp_millis() + 60_000;
+        let mut log = Log {
+            latest: Some(run(RunStatus::Failed, since)),
+            runs: vec![run(RunStatus::Failed, since), run(RunStatus::Ok, 7)],
+            ..Log::default()
+        };
+        let mut wanted = json!({
+            "session_id": format!("cron-s1-{since}"), "model": "small", "answered_at_ms": 7,
         });
-        let chosen = agent(json!({ "session_id": "c" }));
-        assert_eq!(own(&chosen, &chats, &of("waiting", NOW - 5), NOW), soon);
-        assert_eq!(own(&chosen, &chats, &of("late", NOW - 5), NOW), None);
-        // What waits in the schedule's own chat is an answer to an earlier run.
-        let its_own = agent(json!({ "model": "small" }));
-        assert_eq!(own(&its_own, &chats, &of("waiting", NOW - 5), NOW), None);
-    }
-
-    #[test]
-    fn a_chat_moved_to_another_harness_stands_at_that_ones_limit() {
-        let chats = ["c".to_string()];
-        let moved = [record(json!({
-            "session_id": "c", "harness": "codex", "model": "other", "resets_at_ms": LATER,
-        }))];
-        let agent = agent(json!({ "model": "acme::small" }));
-        assert_eq!(own(&agent, &chats, &moved, NOW), at(LATER, true));
-    }
-
-    #[test]
-    fn another_harness_or_model_set_since_ends_the_wait() {
-        let chats = ["c".to_string()];
-        let met = [record(json!({
-            "session_id": "c", "harness": "claude-code", "model": "large", "resets_at_ms": LATER,
-        }))];
-        let says = |fields: Value| own(&agent(fields), &chats, &met, NOW).is_some();
-        for (harness, waits) in [("claude-code", true), ("codex", false)] {
-            let fields = json!({ "each_run": "new_chat", "harness": harness });
-            assert_eq!(says(fields), waits, "{harness}");
-        }
-        for (model, waits) in [("large", true), ("small", false)] {
-            let fields = json!({ "session_id": "c", "model": model });
-            assert_eq!(says(fields), waits, "{model}");
-        }
+        assert_eq!(asks(each.clone(), &log), wanted);
+        log.active = vec![run(RunStatus::Running, since + 1)];
+        wanted["session_id"] = json!(format!("cron-s1-{}", since + 1));
+        assert_eq!(asks(each.clone(), &log), wanted);
+        // It was changed since.
+        log = Log {
+            latest: Some(run(RunStatus::Failed, 9)),
+            ..Log::default()
+        };
+        assert_eq!(asks(each, &log), json!({ "model": "small" }));
     }
 
     #[test]
     fn a_failure_of_its_own_does_not_hide_the_answer_before_it() {
-        let run = |status: RunStatus, at: i64| {
-            let mut run = Run::new("r".to_string(), status, Some(at));
-            run.started_at = Some(at);
-            run
-        };
         let failed = run(RunStatus::Failed, 9);
-        let runs = vec![failed.clone(), run(RunStatus::Ok, 7), run(RunStatus::Ok, 5)];
         let log = Log {
-            latest: Some(failed),
-            runs,
+            latest: Some(failed.clone()),
+            runs: vec![failed, run(RunStatus::Ok, 7), run(RunStatus::Ok, 5)],
             ..Log::default()
         };
         assert_eq!(through(&log), Some(7));
@@ -395,60 +262,94 @@ mod tests {
     }
 
     #[test]
-    fn another_chats_limit_counts_only_when_it_is_the_same_for_sure() {
-        let named = json!({ "provider": "acme", "model": "small", "resets_at_ms": LATER });
-        let but = |fields: Value| {
-            let mut one = record(named.clone());
-            let more = fields.as_object().unwrap().clone();
-            one.as_object_mut().unwrap().extend(more);
-            one
+    fn it_waits_as_long_as_the_answer_says() {
+        let own = schedule(json!({}));
+        let chosen = schedule(json!({ "session_id": "main" }));
+        let wait = |until: Option<i64>, provider_named: bool| {
+            Answer::Wait(Wait {
+                reason: Reason::Limit,
+                until,
+                provider_named,
+            })
         };
-        let same = agent(json!({ "model": "acme::small" }));
-        let says = |records: &[Value]| others(&same, records, None, NOW);
-        assert_eq!(says(&[but(json!({}))]), at(LATER, true));
-        assert_eq!(
-            says(&[but(json!({ "provider": null, "model": "acme::small" }))]),
-            at(LATER, true)
-        );
-        // The one that met it last, not the one that waits longest.
-        let one = |ms: i64| but(json!({ "resets_at_ms": ms }));
-        let met = |ms: i64, tried: i64| {
-            but(json!({ "resets_at_ms": ms, "since_ms": 1, "last_tried_at_ms": tried }))
+        let of = |reason: Reason| {
+            Answer::Wait(Wait {
+                reason,
+                until: Some(LATER),
+                provider_named: false,
+            })
         };
-        let both = [met(LATER + 5, NOW - 9), met(LATER, NOW - 5)];
-        assert_eq!(says(&both), at(LATER, true));
-        assert_eq!(says(&[met(LATER, NOW - 9), met(NOW, NOW - 5)]), None);
-        // A run got through since: the limit was lifted early.
-        assert_eq!(others(&same, &both, Some(NOW - 4), NOW), None);
-        assert_eq!(others(&same, &both, Some(NOW - 6), NOW), at(LATER, true));
-        for (what, records) in [
-            ("no record", vec![]),
+        let hour_ago = NOW - UNNAMED_HOLDS_MS;
+        for (answer, means) in [
+            (json!({ "ready": true }), Answer::Ready),
             (
-                "another provider",
-                vec![but(json!({ "provider": "other" }))],
-            ),
-            ("no provider", vec![but(json!({ "provider": null }))]),
-            ("another model", vec![but(json!({ "model": "large" }))]),
-            ("another harness", vec![but(json!({ "harness": "codex" }))]),
-            ("past", vec![but(json!({ "resets_at_ms": NOW }))]),
-            ("no time", vec![but(json!({ "resets_at_ms": null }))]),
-            (
-                "an account, when the run may go on another",
-                vec![but(json!({ "account": "a" }))],
+                json!({ "ready": false, "reason": "limit", "until_ms": LATER, "provider_named": true }),
+                wait(Some(LATER), true),
             ),
             (
-                "an account beside a record without one",
-                vec![one(LATER), but(json!({ "account": "a" }))],
+                json!({ "ready": false, "reason": "limit", "until_ms": LATER }),
+                wait(Some(LATER), false),
             ),
+            (
+                json!({ "ready": false, "reason": "provider_away", "until_ms": LATER }),
+                of(Reason::ProviderAway),
+            ),
+            (
+                json!({ "ready": false, "reason": "signed_out", "until_ms": LATER }),
+                of(Reason::SignedOut),
+            ),
+            // A reason of a newer harness.
+            (
+                json!({ "ready": false, "reason": "asleep", "until_ms": LATER }),
+                wait(Some(LATER), false),
+            ),
+            // Nobody named a time: an hour from when it was met.
+            (
+                json!({ "ready": true, "met_at_ms": NOW - 5 }),
+                wait(None, false),
+            ),
+            (
+                json!({ "ready": true, "met_at_ms": hour_ago }),
+                Answer::Ready,
+            ),
+            // No such function, or another answer.
+            (Value::Null, Answer::Unknown),
+            (json!({ "waits": [] }), Answer::Unknown),
         ] {
-            assert_eq!(says(&records), None, "{what}");
+            for definition in [&own, &chosen] {
+                assert_eq!(
+                    understood(agent_of(definition), &answer, NOW),
+                    means,
+                    "{answer}"
+                );
+            }
         }
-        // An id alone, or a profile, does not say whose model it is.
-        for vague in [json!({ "model": "small" }), json!({ "profile": "ops" })] {
-            assert_eq!(others(&agent(vague), &[but(json!({}))], None, NOW), None);
+        // The model it had before: only a chosen chat goes first.
+        for (model, means) in [
+            (json!("large"), Answer::Ready),
+            (json!("acme::large"), Answer::Ready),
+            (json!("acme::small"), wait(Some(LATER), true)),
+            (json!(null), wait(Some(LATER), true)),
+        ] {
+            let answer = json!({
+                "ready": false, "reason": "limit", "until_ms": LATER, "provider_named": true,
+                "model": model,
+            });
+            assert_eq!(understood(agent_of(&own), &answer, NOW), means, "{model}");
+            let waits = wait(Some(LATER), true);
+            assert_eq!(
+                understood(agent_of(&chosen), &answer, NOW),
+                waits,
+                "{model}"
+            );
         }
-        let there = agent(json!({ "model": "acme::small", "harness": "codex" }));
-        let records = [but(json!({ "harness": "codex" }))];
-        assert_eq!(others(&there, &records, None, NOW), at(LATER, true));
+        // Something else than the limit holds the chat.
+        for held in [
+            json!({ "ready": false, "reason": "limit" }),
+            json!({ "ready": false, "reason": "limit", "until_ms": NOW }),
+        ] {
+            assert_eq!(understood(agent_of(&own), &held, NOW), Answer::Ready);
+            assert_eq!(understood(agent_of(&chosen), &held, NOW), wait(None, false));
+        }
     }
 }

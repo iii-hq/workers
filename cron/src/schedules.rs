@@ -306,7 +306,7 @@ pub struct SavedRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_by: Option<Asker>,
     /// While its model cannot work: nothing runs, and one run is made for all
-    /// the fires that pass.
+    /// the fires that pass. Or the run in progress waits, with its `run_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<WaitingRow>,
 }
@@ -316,7 +316,8 @@ pub struct SavedRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WaitingRow {
     pub reason: Reason,
-    /// The first time that did not run, epoch ms.
+    /// The first time that did not run, or with a `run_id` when that run began
+    /// to wait. Epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<i64>,
     /// When it goes on, or tries again. Epoch ms.
@@ -329,23 +330,47 @@ pub struct WaitingRow {
     /// How many times have passed. One run is made for them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passed: Option<u64>,
+    /// The run in progress that met what it waits for on its way, and goes on
+    /// by itself. Absent when nothing was sent yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// How often that run was tried again in vain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tries: Option<u64>,
 }
 
 impl WaitingRow {
-    fn of(waiting: &Waiting) -> Self {
-        Self {
+    /// What the schedule waits for. A run on its way says best how it stands.
+    fn of(kept: &Kept) -> Option<Self> {
+        let passed = kept.waiting().map(|waiting| waiting.passed);
+        if let Some((run_id, carried)) = kept.carried.as_deref() {
+            return Some(Self {
+                reason: carried.reason,
+                since: carried.since,
+                until: carried.until,
+                provider_named: Some(carried.provider_named),
+                passed,
+                run_id: Some(run_id.clone()),
+                tries: carried.tries,
+            });
+        }
+        kept.waiting().map(|waiting| Self {
             reason: waiting.reason,
             since: Some(waiting.since),
             until: waiting.until,
             provider_named: Some(waiting.provider_named),
-            passed: Some(waiting.passed),
-        }
+            passed,
+            run_id: None,
+            tries: None,
+        })
     }
 }
 
 impl SavedRow {
     fn of(kept: &Kept, now: DateTime<Utc>) -> Self {
-        let Kept { definition, log } = kept;
+        let Kept {
+            definition, log, ..
+        } = kept;
         let (skipped_at, skipped_by) = kept.skip(now).map(|skip| (skip.at, skip.by)).unzip();
         Self {
             revision: definition.revision,
@@ -367,7 +392,7 @@ impl SavedRow {
             running_ids: log.active.iter().map(|run| run.id.clone()).collect(),
             skipped_at,
             skipped_by,
-            waiting: kept.waiting().map(WaitingRow::of),
+            waiting: WaitingRow::of(kept),
         }
     }
 }
@@ -773,7 +798,9 @@ pub(crate) fn owner_of(authority: Option<&Authority>, since: Option<i64>) -> Own
 impl Planned {
     /// A saved schedule. `None` when it cannot be read.
     fn saved(kept: Kept, now: DateTime<Utc>) -> Option<Self> {
-        let Kept { definition, log } = &kept;
+        let Kept {
+            definition, log, ..
+        } = &kept;
         let cadence = definition.cadence().ok()?;
         let totals = &log.totals;
         let failed = totals.failed + totals.blocked + totals.interrupted;
@@ -1745,6 +1772,7 @@ mod tests {
         let kept = Kept {
             definition: Arc::new(definition),
             log: Arc::new(serde_json::from_value(fields).unwrap()),
+            carried: None,
         };
         Planned::saved(kept, now()).unwrap()
     }
@@ -2200,6 +2228,7 @@ mod tests {
             Kept {
                 definition: Arc::new(definition),
                 log: Arc::new(serde_json::from_value(log).unwrap()),
+                carried: None,
             }
         };
         let offered = choices(vec![kept(1, "sync orders"), kept(2, "Back up")]);
