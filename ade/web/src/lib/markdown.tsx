@@ -553,7 +553,7 @@ function MarkdownFileMention({ path, range }: FileMentionRef) {
   if (!openFile || path.endsWith('/')) return pill
   return (
     <FileReferenceButton
-      reference={{ path, range }}
+      reference={{ path, range, inFolder: true }}
       look="mention"
       title={`open ${path} in the IDE (current file on disk)`}
     >

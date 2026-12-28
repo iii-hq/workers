@@ -62,8 +62,8 @@ export function messageFileDirectories(
 
 /** A path that needs no folder. What `~/` stands for, only the IDE's worker
     knows: it may run on another machine than this console. */
-function standsAlone({ path, fromCall }: FileMentionRef): boolean {
-  return path.startsWith('/') || (path.startsWith('~/') && !fromCall)
+function standsAlone({ path, inFolder }: FileMentionRef): boolean {
+  return path.startsWith('/') || (path.startsWith('~/') && !inFolder)
 }
 
 /** Validate a local path and its coordinates without bypassing worker-side authorization. */
@@ -111,11 +111,17 @@ export function resolveChatFile(
 export function openChatFile(ref: FileMentionRef, workingDir: string | null) {
   latestFileIntent += 1
   const path = resolveChatFile(ref, workingDir)
+  const homePath = path.startsWith('~/') ? path : undefined
   requestPanelOpen({
     pageId: 'ide',
     context: {
       type: 'file',
-      path,
+      // An IDE that doesn't know the home folder looks in the chat's.
+      path:
+        homePath && workingDir
+          ? resolveChatFile({ ...ref, inFolder: true }, workingDir)
+          : path,
+      ...(homePath ? { homePath } : {}),
       ...(ref.range ? { line: ref.range.from, endLine: ref.range.to } : {}),
       ...(ref.column ? { column: ref.column } : {}),
     },

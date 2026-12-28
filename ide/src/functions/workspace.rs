@@ -97,7 +97,7 @@ fn workspace_roots(cfg: &ShellConfig) -> WorkspaceRootsResponse {
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd);
     }
-    let home = home_folder(std::env::var_os("HOME"));
+    let home = home_folder(std::env::var_os("HOME"), cfg);
     candidates.extend(home.clone());
     candidates.push(PathBuf::from("/"));
 
@@ -118,13 +118,13 @@ fn workspace_roots(cfg: &ShellConfig) -> WorkspaceRootsResponse {
 }
 
 /// `HOME` as the folder it really is, or none: a relative or missing one says
-/// nothing about where the files are.
-fn home_folder(home: Option<OsString>) -> Option<PathBuf> {
+/// nothing about where the files are, and a denylisted one is not named.
+fn home_folder(home: Option<OsString>, cfg: &ShellConfig) -> Option<PathBuf> {
     let home = PathBuf::from(home?);
     let canon = home
         .is_absolute()
         .then(|| std::fs::canonicalize(home).ok())??;
-    canon.is_dir().then_some(canon)
+    (canon.is_dir() && !is_denylisted(&canon, cfg)).then_some(canon)
 }
 
 fn validate_workspace_path(
@@ -278,11 +278,16 @@ mod tests {
         std::fs::create_dir(&real).unwrap();
         let link = tmp.path().join("home");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        assert_eq!(home_folder(Some(link.into())), Some(real.clone()));
-        assert_eq!(home_folder(Some(real.join("gone").into())), None);
-        assert_eq!(home_folder(Some("ada".into())), None);
-        assert_eq!(home_folder(Some("".into())), None);
-        assert_eq!(home_folder(None), None);
+        let mut cfg = ShellConfig::default();
+        let home = |path: PathBuf, cfg: &ShellConfig| home_folder(Some(path.into()), cfg);
+        assert_eq!(home(link.clone(), &cfg), Some(real.clone()));
+        assert_eq!(home(real.join("gone"), &cfg), None);
+        assert_eq!(home("ada".into(), &cfg), None);
+        assert_eq!(home("".into(), &cfg), None);
+        assert_eq!(home_folder(None, &cfg), None);
+        // Denied reads like missing: its path is not told.
+        cfg.fs.denylist_paths = vec![real];
+        assert_eq!(home(link, &cfg), None);
     }
 
     #[test]
