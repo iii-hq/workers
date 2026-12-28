@@ -12,6 +12,7 @@
 use tokio::sync::oneshot;
 
 use super::*;
+use crate::definition::Work;
 use crate::log::Waiting;
 use crate::ready::{self, Answer, Wait};
 
@@ -180,6 +181,8 @@ impl Keeper {
                         return None;
                     }
                     let begins = match held {
+                        // That wait is over: this fire is none of it.
+                        Held::Already if entry.unowed.load(Ordering::SeqCst) => return None,
                         Held::Already => None,
                         Held::Begins(wait, target) => {
                             changed.store(definition.target != *target, Ordering::SeqCst);
@@ -310,9 +313,6 @@ impl Keeper {
             Err(_) if at_once => entry.looking.lock().await,
             Err(_) => return,
         };
-        if !self.catch_up_on_a_pause(entry).await {
-            return;
-        }
         let over = self
             .write_log(entry, on_disk, |definition, log| {
                 nobody_wants_it(definition, log).then(|| log.waited_in_vain())?
@@ -357,6 +357,9 @@ impl Keeper {
     /// Asks again. Is the limit still used up, the wait goes on as was
     /// answered.
     async fn may_go_on(&self, entry: &Entry) -> bool {
+        if !self.catch_up_on_a_pause(entry).await {
+            return false;
+        }
         let log = entry.log();
         let Some(waiting) = &log.waiting else {
             return false;
