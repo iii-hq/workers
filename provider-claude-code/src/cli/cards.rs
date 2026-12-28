@@ -689,6 +689,7 @@ impl Worker {
     /// `harness::ask::answer`, which settles the card and hands the answer to
     /// `<ns>::harness::answer` (and so to the hook).
     pub async fn answer_by_message(self: &Arc<Self>, id: &str, message: &Value) {
+        let before = self.with(id, |s| s.stopped_ms).unwrap_or(0);
         let open: Vec<(String, Value)> = self
             .with(id, |s| {
                 s.asks
@@ -722,7 +723,12 @@ impl Worker {
         };
         // Picks read from the person's words; what was attached (or could
         // not be) reaches Claude Code in the free text, and the person in a notice.
-        let text = self.message_text(id, message).await;
+        let stopped = || self.stopped_since(id, before);
+        let text = crate::cli::turns::unless(stopped, self.message_text(id, message)).await;
+        // The Stop that ended the message's turn dropped the card's hook too.
+        let Some(text) = text else {
+            return;
+        };
         let answers = Value::Array(crate::cli::ask::answers_with_attachments(
             &request,
             &text.words,
