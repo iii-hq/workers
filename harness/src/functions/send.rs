@@ -2002,7 +2002,7 @@ pub(super) async fn claim_parked(
 /// delete by the row's own id.
 pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    let Some((row, _guard)) = claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
+    let Some((row, guard)) = claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
     else {
         return Ok(UnqueueResponse { removed: false });
     };
@@ -2013,6 +2013,11 @@ pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse
         let record = super::ext_turn::get_record(deps, &req.session_id).await?;
         crate::stands_alone::go_on_later(deps, &req.session_id, record.is_some());
     }
+    drop(guard);
+    // An idle chat's other views have nothing else to hear it by.
+    deps.events
+        .emit_queued(&req.session_id, &row.entry_id, row.queued_at)
+        .await;
     Ok(UnqueueResponse { removed: true })
 }
 
@@ -2797,8 +2802,13 @@ pub(crate) async fn deliver(
         return queue_behind_held(deps, cfg, session_id, &options, &d, at).await;
     }
     let held_first = (!held.is_empty()).then_some(at);
+    // Only what this send brings into the chat is owed a turn should it fail.
+    let held = match held_first {
+        Some(_) => crate::held_queue::not_in_chat(deps, session_id, held).await,
+        None => held,
+    };
     let delivered = append_and_seed(deps, cfg, session_id, options, &d, held_first).await;
-    if delivered.is_err() && !held.is_empty() {
+    if delivered.is_err() && held_first.is_some() {
         Box::pin(with_delivery_guard(
             &deps.locks,
             session_id,

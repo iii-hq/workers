@@ -287,7 +287,10 @@ export function useQueuedEdits({
         const original = originalOf(id)
         if (original) originalsRef.current.set(id, original)
       }
-      if (paused(id)) return Promise.resolve(true)
+      // Paused, it stays in the queue; unless it is on its way out from before:
+      // then that request is adopted, or its release would send the original.
+      const isOut = reservationsRef.current.has(id) || releasingRef.current.has(id)
+      if (paused(id) && !isOut) return Promise.resolve(true)
       // One request per message. Browsing back in while the first is still
       // out (↑, ↓, ↑ faster than the harness answers) adopts it: the
       // release that was waiting on it stands down, and no second request
