@@ -8,12 +8,14 @@
  * below the form drives `configuration::set`). Mirrors SkillsConfig
  * (workers/iii-directory/src/config.rs): skills_folder,
  * local_skills_folder, agent profile/skill roots, registry_url, timeouts,
- * filtering, auto-download, function search, search hints, and registry search.
+ * filtering, auto-download, skill phrases, function search, search hints, and
+ * registry search.
  */
 
 import {
   Chip,
   type ConfigFormProps,
+  type ExtensionIii,
   Input,
   type JsonValue,
   Select,
@@ -36,6 +38,7 @@ import {
   withFunctionSearchMode,
   withoutRetiredKeys,
 } from './model'
+import { SkillPhrases } from './skill-phrases'
 
 type JsonObject = { [key: string]: JsonValue }
 
@@ -83,7 +86,7 @@ const INLINE_ERROR_POINTERS = new Set([
   '/function_search_model_download',
 ])
 
-export function DirectoryConfigForm(props: ConfigFormProps) {
+export function DirectoryConfigForm(props: ConfigFormProps & { iii?: Pick<ExtensionIii, 'call'> }) {
   const value = asObject(props.value)
   const unassociatedErrors = [...(props.errors?.entries() ?? [])].filter(
     ([pointer]) => !INLINE_ERROR_POINTERS.has(pointer),
@@ -248,6 +251,15 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
           />
         </SettingsList>
       </SettingsSection>
+
+      <SkillPhrases
+        value={value.skill_phrases}
+        iii={props.iii}
+        onChange={(phrases) => {
+          const { skill_phrases: _before, ...rest } = value
+          commit(phrases === undefined ? rest : { ...rest, skill_phrases: phrases })
+        }}
+      />
 
       <SettingsSection title="Function search" description="How functions are ranked. Changes apply without a restart.">
         <SettingsList>

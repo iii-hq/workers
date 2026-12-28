@@ -91,7 +91,7 @@ vi.mock('@iii-dev/console-ui', () => ({
       {children}
     </section>
   ),
-  Switch: ({ onChange: _onChange, ...props }: { onChange?: unknown }) => <input type="checkbox" {...props} readOnly />,
+  Switch: (props: InputHTMLAttributes<HTMLInputElement>) => <input type="checkbox" {...props} />,
 }))
 
 function renderConfiguration(
@@ -302,16 +302,67 @@ describe('DirectoryConfigForm numeric editing', () => {
     expect(container.textContent).toContain('Keep this host error')
   })
 
-  it.each([
-    'function_search_judge_timeout_ms',
-    'function_search_judge_min_relevance',
-  ])('clears %s on blur to restore its worker default', async (field) => {
-    const form = await mountConfiguration({ [field]: 1, registry_search: false })
-    const input = form.input(field)
+  it.each(['function_search_judge_timeout_ms', 'function_search_judge_min_relevance'])(
+    'clears %s on blur to restore its worker default',
+    async (field) => {
+      const form = await mountConfiguration({ [field]: 1, registry_search: false })
+      const input = form.input(field)
+      await act(async () => input.focus())
+      await type(input, '')
+      await act(async () => input.blur())
+      expect(form.saved).toHaveBeenCalledExactlyOnceWith({ registry_search: false })
+    },
+  )
+
+  it('saves the phrases of a skill when the field is left, and none when it is emptied', async () => {
+    const form = await mountConfiguration({ registry_search: false, skill_phrases: { mine: ['watch'], other: [] } })
+    const input = form.input('dir-cfg-skill-phrases-mine')
+    expect(input.value).toBe('watch')
+    await act(async () => input.focus())
+    await type(input, 'watch, keep an eye on, ')
+    expect(form.saved).not.toHaveBeenCalled()
+    await act(async () => input.blur())
+    expect(form.saved).toHaveBeenLastCalledWith({
+      registry_search: false,
+      skill_phrases: { mine: ['watch', 'keep an eye on'], other: [] },
+    })
     await act(async () => input.focus())
     await type(input, '')
     await act(async () => input.blur())
-    expect(form.saved).toHaveBeenCalledExactlyOnceWith({ registry_search: false })
+    expect(form.saved).toHaveBeenLastCalledWith({ registry_search: false, skill_phrases: { other: [] } })
+    expect(form.input('dir-cfg-skill-phrases-other').disabled).toBe(true)
+  })
+
+  // Prevents: a phrase that never works, shown as if it did.
+  it('says which phrase breaks a rule, and saves none of them until it is right', async () => {
+    const form = await mountConfiguration({ skill_phrases: { mine: ['watch'], other: ['c++'] } })
+    expect(container.textContent).toContain('Left out: “c++” must start and end with a letter or digit.')
+    const input = form.input('dir-cfg-skill-phrases-mine')
+    await act(async () => input.focus())
+    await type(input, 'watch, ab')
+    expect(container.textContent).not.toContain('Not saved')
+    await act(async () => input.blur())
+    expect(form.saved).not.toHaveBeenCalled()
+    expect(input.value).toBe('watch, ab')
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(container.textContent).toContain('Not saved: “ab” has fewer than 3 characters.')
+    await act(async () => input.focus())
+    await type(input, 'watch, abc')
+    await act(async () => input.blur())
+    expect(form.saved).toHaveBeenLastCalledWith({ skill_phrases: { mine: ['watch', 'abc'], other: ['c++'] } })
+    expect(input.getAttribute('aria-invalid')).toBeNull()
+  })
+
+  // Prevents: a look at "off" costs the person the phrases they wrote.
+  it('gives the phrases back when a skill is switched off and on again', async () => {
+    const saved = { skill_phrases: { mine: ['watch', 'keep an eye on'] } }
+    const form = await mountConfiguration(saved)
+    const flip = () =>
+      act(async () => container.querySelector<HTMLInputElement>('[aria-label="Phrases for mine"]')?.click())
+    await flip()
+    expect(form.saved).toHaveBeenLastCalledWith({ skill_phrases: { mine: [] } })
+    await flip()
+    expect(form.saved).toHaveBeenLastCalledWith(saved)
   })
 
   it('discards pending input when the host replaces the configured value', async () => {

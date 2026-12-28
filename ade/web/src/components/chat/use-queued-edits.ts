@@ -7,7 +7,12 @@ import {
 } from 'react'
 import type { Attachment, UserMessage } from '@/types/chat'
 
-export type QueuedEditPayload = { text: string; attachments: Attachment[] }
+export type QueuedEditPayload = {
+  text: string
+  attachments: Attachment[]
+  /** Skills that go along because their phrases were lit in the text. */
+  skills?: string[]
+}
 
 /** Why an edit (or an untouched original) came back to the composer. */
 export type KeptReason = 'edit' | 'original'
@@ -45,10 +50,14 @@ function sameAttachments(a: readonly Attachment[], b: readonly Attachment[]) {
   return a.length === b.length && a.every((item, i) => item.id === b[i]?.id)
 }
 
+const skillsIn = ({ skills = [] }: QueuedEditPayload) =>
+  JSON.stringify([...skills].sort())
+
 function samePayload(a: QueuedEditPayload, b: QueuedEditPayload) {
   return (
     a.text.trim() === b.text.trim() &&
-    sameAttachments(a.attachments, b.attachments)
+    sameAttachments(a.attachments, b.attachments) &&
+    skillsIn(a) === skillsIn(b)
   )
 }
 
@@ -151,7 +160,11 @@ export function useQueuedEdits({
     (id: string): QueuedEditPayload | undefined => {
       const draft = queuedDraftsRef.current.find((d) => d.id === id)
       if (draft) {
-        return { text: draft.content, attachments: draft.attachments ?? [] }
+        return {
+          text: draft.content,
+          attachments: draft.attachments ?? [],
+          ...(draft.skills ? { skills: draft.skills } : {}),
+        }
       }
       return originalsRef.current.get(id)
     },
@@ -321,6 +334,8 @@ export function useQueuedEdits({
     (id: string, payload: QueuedEditPayload) => {
       const claim = holdsRef.current.get(id)
       const original = originalOf(id)
+      // A composer that went away can't tell its skills any more.
+      const skills = payload.skills ?? original?.skills
       void take(id).then((reserved) => {
         const empty =
           payload.text.trim().length === 0 && payload.attachments.length === 0
@@ -335,7 +350,7 @@ export function useQueuedEdits({
         } else if (
           !empty &&
           original !== undefined &&
-          !samePayload(original, payload)
+          !samePayload(original, { ...payload, skills })
         ) {
           keepAsDraft(conversationId, payload, 'edit')
         }

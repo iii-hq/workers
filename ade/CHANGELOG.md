@@ -38,6 +38,12 @@
 - **A star on every model.** A click on it makes the model a favorite, or takes that away. There
   is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
   already have stay, and are shared by every harness that offers the model.
+- **Say it, and the skill comes along** (rich text composer). "babysit this PR" lights up when you
+  gave a skill the phrase `babysit`, and the message takes the skill with it, as if you had picked
+  it from the `/` menu. The words show the skill when you point at them or tap them; Escape in them
+  takes it back. A phrase out of a skill's own file is only offered, with a dotted line, until you
+  press Tab or choose "Use it" in its card. Pasted text, quotes, code and a message that starts with
+  `/` never light up. Settings › Chat has the switch. Needs an iii-directory that answers `phrases`.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

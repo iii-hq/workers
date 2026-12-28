@@ -105,6 +105,11 @@ function_search_judge_side_lane_min_relevance: 0.3
 # Registry judge ranking evaluates only the pool returned by upstream lexical
 # search; it cannot recover workers that the registry did not return.
 
+# Your own phrases for a skill, by its id: words in a message that ask for it.
+# They replace the ones its file lists (`triggers:`); [] means none.
+# skill_phrases:
+#   babysit-pr: [babysit, keep an eye on]
+
 # Local semantic model directory: the pinned MiniLM bundle. Changing it
 # requires restart; `null` disables Hybrid, and makes the judge's fallback BM25-only.
 # function_search_model_path: ~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf

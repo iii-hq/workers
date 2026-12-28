@@ -127,6 +127,9 @@ pub struct SkillFrontmatter {
     /// Whether model-facing indexes should omit this skill from invocation candidates.
     #[serde(default, rename = "disable-model-invocation")]
     pub disable_model_invocation: bool,
+    /// Phrases in a person's message that ask for this skill.
+    #[serde(default, deserialize_with = "crate::phrases::in_file")]
+    pub triggers: Vec<String>,
 }
 
 // ───────────────────────── pure helpers ──────────────────────────────

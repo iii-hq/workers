@@ -53,6 +53,7 @@ import type { AgentOptionsHandle } from '../agent-options/use-agent-options'
 import type { WorktreePickerOptions } from '../DirectoryPicker'
 import type { ProviderOptionSelection } from '../model-picker/lib/types'
 import type { HarnessChoice } from '../model-picker/types'
+import type { QueuedForEdit } from '../queue-history'
 
 /**
  * One message as it leaves the composer: the text trimmed, and each chip's
@@ -60,6 +61,8 @@ import type { HarnessChoice } from '../model-picker/types'
  */
 export interface ComposerSubmitPayload {
   text: string
+  /** Skills that go along because their phrases were lit in the text. */
+  skills?: string[]
   attachments: Attachment[]
 }
 
@@ -216,7 +219,7 @@ export interface ComposerQueueHost {
    * Editable messages, oldest first. When the one being edited is no longer
    * here, it was delivered: drop the copy, or it is sent twice.
    */
-  messages: Array<{ id: string; text: string; attachments: Attachment[] }>
+  messages: QueuedForEdit[]
   /** Send the edit, or remove the message (`null`). */
   onEdit: (id: string, payload: ComposerSubmitPayload | null) => void
   /** Take it out of the queue; `false` = it stayed or already went: drop the copy. */

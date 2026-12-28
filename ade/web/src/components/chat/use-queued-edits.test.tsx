@@ -53,12 +53,15 @@ function setup(opts: {
   removeQueued: (cid: string, id: string) => Promise<boolean>
   listQueued?: (cid: string) => Promise<{ id: string }[]>
   canSend?: boolean
+  message?: UserMessage
 }) {
   const send = vi.fn()
   const keepAsDraft = vi.fn()
   const warn = vi.fn()
   const hook = renderHook(() => {
-    const [drafts, setDrafts] = useState<UserMessage[]>([queued])
+    const [drafts, setDrafts] = useState<UserMessage[]>([
+      opts.message ?? queued,
+    ])
     const ref = { current: drafts }
     const edits = useQueuedEdits({
       conversationId: 'c1',
@@ -121,6 +124,24 @@ describe('useQueuedEdits', () => {
     expect(hook.result.current.edits.held.size).toBe(0)
   })
 
+  // Prevents: Escape in a waiting message that went out meanwhile is lost
+  // without a word.
+  it('keeps an edit that only took a skill back', async () => {
+    const { hook, keepAsDraft } = setup({
+      removeQueued: async () => false,
+      message: { ...queued, skills: ['babysit-pr'] },
+    })
+    const edit = { text: 'original ask', attachments: [] }
+    act(() => hook.result.current.edits.edit('q1', edit))
+    await flush()
+    expect(keepAsDraft).toHaveBeenCalledWith('c1', edit, 'edit')
+    keepAsDraft.mockClear()
+    const same = { ...edit, skills: ['babysit-pr'] }
+    act(() => hook.result.current.edits.edit('q1', same))
+    await flush()
+    expect(keepAsDraft).not.toHaveBeenCalled()
+  })
+
   it('sends the edit once a retried removal confirms the original is out', async () => {
     // The first unqueue failed, but the queue still lists the message, so
     // it was not removed and Enter may try again.
@@ -173,6 +194,22 @@ describe('useQueuedEdits', () => {
     expect(keepAsDraft).toHaveBeenCalledWith(
       'c1',
       { text: 'original ask', attachments: [] },
+      'original',
+    )
+  })
+
+  // Prevents: a look at a waiting message costs it the skill it asked for.
+  it('sends an untouched original back with its skills', async () => {
+    const { hook, send } = setup({
+      removeQueued: async () => true,
+      message: { ...queued, skills: ['babysit-pr'] },
+    })
+    act(() => void hook.result.current.edits.reserve('q1'))
+    await flush()
+    act(() => hook.result.current.edits.release('q1'))
+    await flush()
+    expect(send).toHaveBeenCalledWith(
+      { text: 'original ask', attachments: [], skills: ['babysit-pr'] },
       'original',
     )
   })
@@ -270,6 +307,22 @@ describe('useQueuedEdits', () => {
       'edit',
     )
     expect(hook.result.current.edits.held.size).toBe(0)
+  })
+
+  // Prevents: a message that went out, and once more as a draft of its own.
+  it('leaves an unchanged one with skills alone when it already went', async () => {
+    const { hook, keepAsDraft } = setup({
+      removeQueued: async () => false,
+      message: { ...queued, skills: ['babysit-pr'] },
+    })
+    act(() =>
+      hook.result.current.edits.abandon('q1', {
+        text: 'original ask',
+        attachments: [],
+      }),
+    )
+    await flush()
+    expect(keepAsDraft).not.toHaveBeenCalled()
   })
 
   it('leaves an abandoned message alone when it was never taken back', async () => {

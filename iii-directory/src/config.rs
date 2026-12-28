@@ -5,6 +5,7 @@
 //! configured `skills_folder`. There is no state-backed registry, no
 //! glob arrays, no scopes — everything lives on disk under one root.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -502,6 +503,14 @@ pub struct SkillsConfig {
     /// Read once at boot: changing it requires a restart.
     #[serde(default = "default_function_search_model_download")]
     pub function_search_model_download: bool,
+
+    /// The person's own phrases for a skill, by the `id` of its row in
+    /// `directory::skills::list`: words in a message that ask for it, such as
+    /// `babysit-pr: ["babysit", "keep an eye on"]`. They replace the ones the
+    /// skill's file lists (`triggers:`); an empty list means none.
+    /// Hot-reloadable.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skill_phrases: BTreeMap<String, Vec<String>>,
 }
 
 fn default_inject_hint() -> bool {
@@ -546,6 +555,7 @@ impl Default for SkillsConfig {
                 default_function_search_judge_choice_min_probability(),
             function_search_model_path: default_function_search_model_path(),
             function_search_model_download: default_function_search_model_download(),
+            skill_phrases: BTreeMap::new(),
         }
     }
 }

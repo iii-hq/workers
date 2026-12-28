@@ -47,6 +47,12 @@ function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
 
 const WAITS_FOR_FILES = 'This goes out as soon as its files are here.'
 
+/** A send that waits: what was written then, and the skills that were lit. */
+interface HeldSend {
+  text: string
+  skills: readonly string[]
+}
+
 /**
  * Everything about the draft but its looks: the files in it, the queued
  * message being edited, and when a send goes. The rules are the host's
@@ -113,49 +119,59 @@ export function useDraftState(
 
   // The draft a send waits for: an Enter while the chat still loads, or an
   // answer with nowhere to go yet. Once it changes, it is the person's again.
-  const waiting = useRef<string | null>(null)
+  const waiting = useRef<HeldSend | null>(null)
   // How many pastes and drops still have files on their way, and the draft whose
   // send waits for them: without them it would be another message.
   const arriving = useRef(0)
-  const waitsForFiles = useRef<string | null>(null)
+  const waitsForFiles = useRef<HeldSend | null>(null)
   // The send came while an input method was writing a word: finishing that word
   // changes the draft, and is no change of mind.
   const sentInWord = useRef(false)
 
-  const read = useCallback((): ComposerSubmitPayload => {
-    // An unchanged draft keeps its own spelling, unless files sit in it:
-    // their places are measured in the document's.
-    const sent: SentDraft | undefined =
-      filesRef.current.length > 0 ? editorRef.current?.read() : undefined
-    const written = sent?.text ?? textRef.current
-    const text = written.trim()
-    const lead = written.length - written.trimStart().length
-    const places = new Map(sent?.chips.map((c) => [c.id, c.offset]))
-    return {
-      text,
-      attachments: filesRef.current.map((file) => {
-        const at = places.get(file.id)
-        return at === undefined || text === ''
-          ? file
-          : { ...file, offset: Math.min(Math.max(at - lead, 0), text.length) }
-      }),
-    }
-  }, [editorRef])
+  /** `held`: the skills that were lit when it was sent. One that lit up since
+   *  stays here, one that was taken back since too. */
+  const read = useCallback(
+    (held?: readonly string[]): ComposerSubmitPayload => {
+      // An unchanged draft keeps its own spelling, unless files sit in it:
+      // their places are measured in the document's.
+      const sent: SentDraft | undefined =
+        filesRef.current.length > 0 ? editorRef.current?.read() : undefined
+      const written = sent?.text ?? textRef.current
+      const text = written.trim()
+      const lead = written.length - written.trimStart().length
+      const places = new Map(sent?.chips.map((c) => [c.id, c.offset]))
+      const skills = (editorRef.current?.skills() ?? []).filter(
+        (id) => !held || held.includes(id),
+      )
+      return {
+        text,
+        ...(skills.length > 0 ? { skills } : {}),
+        attachments: filesRef.current.map((file) => {
+          const at = places.get(file.id)
+          return at === undefined || text === ''
+            ? file
+            : { ...file, offset: Math.min(Math.max(at - lead, 0), text.length) }
+        }),
+      }
+    },
+    [editorRef],
+  )
 
   const submit = useCallback(
-    (beforeSend?: () => void) => {
+    (beforeSend?: () => void, held?: readonly string[]) => {
       const { send: now, queue } = hostRef.current
-      const payload = read()
+      const payload = read(held)
+      const asked = { text: textRef.current, skills: payload.skills ?? [] }
       const empty = payload.text === '' && payload.attachments.length === 0
       const browsed = browsedRef.current
       if (!canSendRef.current) {
         if (now.holdSubmit && browsed === null && payload.text !== '') {
-          waiting.current = textRef.current
+          waiting.current = asked
         }
         return
       }
       if (arriving.current > 0) {
-        waitsForFiles.current = textRef.current
+        waitsForFiles.current = asked
         sentInWord.current =
           editorRef.current?.editor()?.view.composing ?? false
         setNotice(WAITS_FOR_FILES)
@@ -185,8 +201,11 @@ export function useDraftState(
     // Asking uses the claim up, so only now, and also when it is not needed:
     // left over, it would send the next composer's draft.
     const claimed = claimDraftSend()
-    const decided = waiting.current ?? claimed
-    if (decided?.trim() && decided === textRef.current) submit()
+    // Of a send decided before this composer nobody saw a phrase light up.
+    const decided = waiting.current ?? { text: claimed ?? '', skills: [] }
+    if (decided.text.trim() && decided.text === textRef.current) {
+      submit(undefined, decided.skills)
+    }
     for (const text of heldSends.current.splice(0)) {
       hostRef.current.send.submit({ text, attachments: [] })
     }
@@ -197,9 +216,11 @@ export function useDraftState(
     (text: string, ids: string[]) => {
       textRef.current = text
       setHasText(text.trim() !== '')
-      if (waiting.current !== text) waiting.current = null
-      if (waitsForFiles.current !== null && waitsForFiles.current !== text) {
-        waitsForFiles.current = sentInWord.current ? text : null
+      if (waiting.current?.text !== text) waiting.current = null
+      if (waitsForFiles.current && waitsForFiles.current.text !== text) {
+        waitsForFiles.current = sentInWord.current
+          ? { ...waitsForFiles.current, text }
+          : null
         if (!sentInWord.current) setNotice(null)
       }
       if (browsedRef.current === null) {
@@ -281,18 +302,18 @@ export function useDraftState(
       arriving.current -= 1
       // The files change the draft themselves; only the person's own changes
       // take the send back.
-      const sends = waitsForFiles.current !== null
+      const sends = waitsForFiles.current
       const whole = take(found ?? []) !== false
       waitsForFiles.current = null
       if (!whole) return
       if (found === null || found.includes(null)) {
         setNotice('A file is gone. Attach it again, or send without it.')
       } else if (sends && arriving.current > 0) {
-        waitsForFiles.current = textRef.current
+        waitsForFiles.current = { ...sends, text: textRef.current }
         setNotice(WAITS_FOR_FILES)
       } else if (sends) {
         setNotice(null)
-        submitRef.current()
+        submitRef.current(undefined, sends.skills)
       }
     },
     [editorRef],
@@ -409,7 +430,8 @@ export function useDraftState(
       show(target.attachments.map(withoutOffset))
       textRef.current = target.text
       setHasText(target.text.trim() !== '')
-      editorRef.current?.load(target.text, target.attachments)
+      const sentWith = target.id === null ? undefined : (target.skills ?? [])
+      editorRef.current?.load(target.text, target.attachments, sentWith)
       if (target.id !== null) {
         void hostRef.current.queue?.onReserve(target.id).then((reserved) => {
           if (reserved || browseCount.current !== count) return
@@ -436,9 +458,10 @@ export function useDraftState(
           textRef.current,
           direction,
           filesRef.current,
+          editorRef.current?.choseSkills(),
         ),
       ),
-    [load],
+    [editorRef, load],
   )
 
   // The queue's Edit. A request already here on mount was answered before.
@@ -459,6 +482,7 @@ export function useDraftState(
           textRef.current,
           request.id,
           filesRef.current,
+          editorRef.current?.choseSkills(),
         ),
       )
       editorRef.current?.focus()
@@ -528,7 +552,7 @@ export function useDraftState(
           textRef.current = text
           setHasText(true)
           seed.onTextChange(text)
-          waiting.current = text
+          waiting.current = { text, skills: [] }
         }
       }, composerId),
     ]

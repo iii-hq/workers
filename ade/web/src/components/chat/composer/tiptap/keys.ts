@@ -25,6 +25,7 @@ import { isSendEvent, type SendKey } from '@/lib/send-key'
 import { moveToBoundary } from './boundary-keys'
 import { applyMarkdownEdit, markdownSelection } from './draft'
 import { hasAncestor } from './input-rules'
+import { pickAtCaret } from './skill-phrases'
 
 /** What the composer around the editor does with a key; true = it took it. */
 export interface ComposerKeyHandlers {
@@ -135,6 +136,7 @@ export function handleComposerKey(
       return newLine(editor, view)
     case 'Tab':
       if (event.altKey || event.metaKey || event.ctrlKey) return false
+      if (!event.shiftKey && pickAtCaret(view)) return true
       return tab(editor, view, event.shiftKey)
     case 'ArrowUp':
     case 'ArrowDown':

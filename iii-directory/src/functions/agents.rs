@@ -748,7 +748,7 @@ fn compose_prompt(chain: &[&FsAgent]) -> Result<String, String> {
 }
 
 /// Origin index for `source`: the project's `kits.lock` plus worker markers.
-fn origin_index(cfg: &SkillsConfig) -> OriginIndex {
+pub(crate) fn origin_index(cfg: &SkillsConfig) -> OriginIndex {
     OriginIndex::load(
         crate::kits::lock::KitsLock::read_lenient(&crate::kits::paths::kits_lock()),
         &cfg.resolved_skills_folder(),
