@@ -30,6 +30,8 @@ import { composerCardClass } from '../../composer-chrome'
 import { stageComposerHandoff } from '../../composer-handoff'
 import { animateComposerHeight } from '../../composer-height'
 import { DirectoryPicker } from '../../DirectoryPicker'
+import { usePastedKeysInDraft } from '../../pasted-keys/use-pasted-keys'
+import { useSecretCommand } from '../../pasted-keys/use-secret-command'
 import { StarterPrompts } from '../../StarterPrompts'
 import { useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
@@ -37,6 +39,7 @@ import type { ComposerHost } from '../host'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
+import { appendReference, insertReference } from './secret-reference'
 import { useDraftState } from './use-draft-state'
 import '../../conversation-design.css'
 
@@ -88,7 +91,16 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     if (oneRow || (phone && hidden)) setSettingsOpen(true)
   }, [openRequest, phone, oneRow])
 
-  const state = useDraftState(host, editorRef)
+  // A pasted key becomes a chip above the draft, and a secret only its name.
+  const pastedKeys = usePastedKeysInDraft({
+    shell: shellRef,
+    sessionId: chat.sessionId,
+    enabled: chat.keepsKeysOut === undefined ? false : chat.keepsKeysOut,
+    draft: () => editorRef.current?.read().text ?? '',
+    append: (text) => appendReference(editorRef.current, text),
+    insert: (text) => insertReference(editorRef.current, text),
+  })
+  const state = useDraftState(host, editorRef, pastedKeys.holdsSend)
   // The menu and the height follow the editor on the page.
   const [editor, setEditor] =
     useState<ReturnType<DraftEditorHandle['editor']>>(null)
@@ -97,6 +109,13 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       return animateComposerHeight(slotRef.current, editor.view.dom)
     }
   }, [editor])
+
+  const slash = useSecretCommand(host.commands.slash, pastedKeys.addSecret)
+  const secrets = pastedKeys.addSecret && {
+    names: pastedKeys.names,
+    refer: pastedKeys.referTo,
+    add: pastedKeys.addSecret,
+  }
 
   const submit = () =>
     state.submit(() => {
@@ -191,6 +210,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   return (
     <div
       ref={shellRef}
+      {...pastedKeys.capture}
       onFocusCapture={() => markComposerUsed(chat.composerId)}
       data-composer="rich"
       data-composer-streaming={send.streaming || undefined}
@@ -227,7 +247,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           frameRef={cardRef}
           harness={chat.harness}
           compact={capabilities.compact}
-          commands={host.commands}
+          commands={{ ...host.commands, slash }}
+          secrets={secrets}
           files={files}
           onNotice={state.say}
         />
@@ -266,6 +287,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
             </div>
           ) : null}
           {chat.header}
+          {pastedKeys.strip}
           {/* The editor keeps its place in both layouts, or it would start
               over when a phone is turned. */}
           <div className={oneRow ? 'flex items-end gap-1 p-1' : undefined}>

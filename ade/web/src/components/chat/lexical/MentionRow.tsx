@@ -6,7 +6,9 @@ import {
   GitPullRequest,
   GitPullRequestDraft,
   type IconComponent,
+  Lock,
   Package,
+  Plus,
   UserRound,
 } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
@@ -117,6 +119,35 @@ export function SlashRow({
         >
           <OriginIcon aria-hidden="true" className="size-4 shrink-0" />
           <span className="truncate">{origin.label}</span>
+        </span>
+      ) : null}
+    </>
+  )
+}
+
+/** A secret kept for this chat, by its name, or the row that adds one. */
+export function SecretRow({
+  name,
+  detail,
+  add = false,
+}: {
+  name: string
+  detail?: string
+  add?: boolean
+}) {
+  const Icon = add ? Plus : Lock
+  return (
+    <>
+      <Icon
+        aria-hidden="true"
+        className="size-4 shrink-0 text-muted-foreground"
+      />
+      <span className="min-w-0 max-w-[60%] shrink-0 truncate font-inter text-sm font-medium text-foreground">
+        {name}
+      </span>
+      {detail ? (
+        <span className="min-w-0 flex-1 truncate font-inter text-sm text-muted-foreground">
+          {detail}
         </span>
       ) : null}
     </>

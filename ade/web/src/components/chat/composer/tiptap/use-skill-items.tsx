@@ -2,13 +2,27 @@ import { useEffect, useMemo } from 'react'
 import {
   fuzzyFilterSlash,
   SKILL_PREFIX,
+  type SlashCommand,
   slashCommandLabel,
 } from '@/lib/slash-commands'
 import { useSlashEntries } from '@/lib/slash-lists'
-import { namesIt } from '@/lib/slash-search'
-import { SlashRow } from '../../lexical/MentionRow'
+import { namesIt, searchSlash } from '@/lib/slash-search'
+import type { MenuSection } from '../../lexical/FlipMenu'
+import { SecretRow, SlashRow } from '../../lexical/MentionRow'
 import type { MenuContent, MenuItem } from './menu-content'
 import type { ComposerTrigger } from './trigger'
+
+/** The secrets a chat keeps on this page. The menu gets their names and nothing else. */
+export interface SecretChoices {
+  names: readonly string[]
+  /** Writes the reference to one of them at the caret. */
+  refer: (name: string) => void
+  /** Opens "Add a secret". */
+  add: () => void
+}
+
+const SKILLS: MenuSection = { key: 'skills', label: 'Skills' }
+const SECRETS: MenuSection = { key: 'secrets', label: 'Secrets' }
 
 const SIGNS = {
   skill: { sign: '$', title: 'Skills' },
@@ -20,15 +34,21 @@ const TOO_SHORT = /^[_-]?.?$/u
 
 /**
  * What `$` and `:` list: the skills, the best match first. `$` puts the
- * skill's name into the message, as `/skill:` does; `:` the text it has.
+ * skill's name into the message, as `/skill:` does; `:` the text it has. Behind
+ * `$` the secrets this chat keeps follow, by name.
  */
 export function useSkillItems({
   trigger,
   insertText,
+  secrets,
+  run,
 }: {
   trigger: ComposerTrigger | null
   /** Puts the text of the skill with this id where its name was typed. */
   insertText: (id: string) => void
+  secrets?: SecretChoices
+  /** Takes the typed letters out and then acts. */
+  run: (act: () => void) => void
 }): MenuContent {
   const kind =
     trigger?.kind === 'skill' || trigger?.kind === 'skill-text'
@@ -67,11 +87,41 @@ export function useSkillItems({
       pick: kind === 'skill' ? `${entry.command} ` : () => insertText(id),
     }
   })
+  const named = (first: SlashCommand | undefined, typed: string) =>
+    first !== undefined &&
+    !TOO_SHORT.test(trigger.query) &&
+    namesIt(typed, first)
+  const skillFits = named(found[0], query)
+  if (kind === 'skill' && secrets) {
+    const kept = searchSlash(
+      trigger.query,
+      secrets.names.map((name) => ({ command: `/${name}`, description: '' })),
+    )
+    const secretFits = named(kept[0], trigger.query)
+    const fit = skillFits || secretFits ? 'name' : 'close'
+    const skillRows = items.map((item) => ({ ...item, section: SKILLS }))
+    const secretRows = kept.map(({ command }) =>
+      secretItem(command.slice(1), secrets, run),
+    )
+    // What was typed comes first: Enter takes the first row.
+    const rows =
+      secretFits && !skillFits
+        ? [...secretRows, addSecretItem(secrets, run), ...skillRows]
+        : [...skillRows, ...secretRows, addSecretItem(secrets, run)]
+    return {
+      items: rows,
+      fit,
+      note:
+        note ??
+        (fit === 'name'
+          ? undefined
+          : found.length + kept.length === 0
+            ? 'No skill or secret of this name. It goes out as text.'
+            : 'It goes out as text unless you pick one.'),
+    }
+  }
   const none = items.length === 0
-  const fit =
-    !none && !TOO_SHORT.test(trigger.query) && namesIt(query, found[0])
-      ? 'name'
-      : 'close'
+  const fit = skillFits ? 'name' : 'close'
   return {
     title: none ? undefined : title,
     items,
@@ -84,5 +134,32 @@ export function useSkillItems({
         : fit === 'name'
           ? undefined
           : 'It goes out as text unless you pick one.'),
+  }
+}
+
+function secretItem(
+  name: string,
+  secrets: SecretChoices,
+  run: (act: () => void) => void,
+): MenuItem {
+  const text = { name, detail: 'The agent reads only this name.' }
+  return {
+    key: `secret:${name}`,
+    section: SECRETS,
+    row: <SecretRow {...text} />,
+    text,
+    pick: () => run(() => secrets.refer(name)),
+  }
+}
+
+function addSecretItem(
+  secrets: SecretChoices,
+  run: (act: () => void) => void,
+): MenuItem {
+  return {
+    key: 'add-secret',
+    section: SECRETS,
+    row: <SecretRow name="Add a secret…" add />,
+    pick: () => run(secrets.add),
   }
 }

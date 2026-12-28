@@ -14,6 +14,10 @@
 - **Add a secret to a message on purpose.** `/secret` in the message box opens a dialog for a value of
   any kind and its name. It goes the way of a pasted key: only the name is in the message, and the
   card of `harness::ask::secret` has the value filled in.
+- **Secrets are found with `$`, like skills.** In the new message box `$` also lists the secrets this
+  chat keeps, by name, with "Add a secret…" as the last row. In the message and in what was sent, a
+  secret shows as a chip with its name; what the agent reads stays the same sentence. The new
+  message box now also catches a pasted key, as the usual one does.
 
 ### Changed
 

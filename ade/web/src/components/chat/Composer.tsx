@@ -95,6 +95,7 @@ import { ChatSettingsSheet } from './ChatSettingsSheet'
 import { ComposerModelPicker } from './ComposerModelPicker'
 import type { ComposerSubmitPayload } from './composer/host'
 import { usePastedKeysInDraft } from './pasted-keys/use-pasted-keys'
+import { useSecretCommand } from './pasted-keys/use-secret-command'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -885,6 +886,7 @@ export function Composer({
       else appendToDraft(text)
     },
   })
+  const pageCommands = useSecretCommand(slashCommands, pastedKeys.addSecret)
   const holdsSendRef = useRef(pastedKeys.holdsSend)
   holdsSendRef.current = pastedKeys.holdsSend
 
@@ -1441,9 +1443,8 @@ export function Composer({
         disabled={inputDisabled}
         autoFocus={autoFocus}
         slashCompact={harnessControls.compact}
-        slashCommands={slashCommands}
+        slashCommands={pageCommands}
         slashHarness={harness}
-        onAddSecret={pastedKeys.addSecret}
         externalInput={externalInput}
         composerId={composerId}
         initialContent={resolvedInitialContent}
