@@ -475,6 +475,21 @@ it.each(['great :D', ':-p', 'about 5 $'])('sends %j as it is', async (text) => {
   expect(onSubmit.mock.lastCall?.[0].text).toBe(text)
 })
 
+// Prevents: a text that never comes because somebody looked at another window.
+it('puts the text of a skill in while the box has no caret', async () => {
+  const { answer, land } = late({ id: 'review', body: 'Read the diff' })
+  answers = { [SKILLS]: () => skills('review'), [SKILL]: answer }
+  await open('Now :rev')
+  await press('Enter')
+  await act(async () => editor().view.dom.blur())
+  await settle()
+  await land()
+  await settle()
+  expect(words()).toContain('Now Read the diff')
+  expect(words()).not.toContain(':rev')
+  expect(editor().isFocused).toBe(false)
+})
+
 it('puts the text of a skill behind : where its name was', async () => {
   const { answer, land } = late({
     id: 'review',

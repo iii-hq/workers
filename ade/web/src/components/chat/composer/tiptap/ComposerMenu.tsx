@@ -127,14 +127,25 @@ export function ComposerMenu({
     }
   }, [editor, ownCommands, files])
 
+  /** The sign out of the editor, which can be ahead of what is drawn. */
+  const now = () =>
+    editor &&
+    !editor.isDestroyed &&
+    dismissed.current === null &&
+    editor.state.doc !== untouched.current
+      ? findTrigger(editor.state, { ownCommands, files })
+      : null
+
   const replace = (text: string) => {
-    if (!editor || !trigger) return
-    editor.view.dispatch(editor.state.tr.delete(trigger.from, trigger.to))
+    // A skill's text can come while the person is in another window.
+    const typed = trigger ?? now()
+    if (!editor || !typed) return
+    editor.view.dispatch(editor.state.tr.delete(typed.from, typed.to))
     // Behind `，` a sign can open a menu, but a skill's token needs a space.
     const before = editor.state.selection.$from.nodeBefore?.text ?? ' '
     const glued = text.startsWith(SKILL_PREFIX) && !/[\s(]$/.test(before)
     insertDraftText(editor, glued ? ` ${text}` : text)
-    editor.view.focus()
+    if (trigger) editor.view.focus()
   }
   const slash = useSlashItems({
     trigger,
@@ -150,11 +161,9 @@ export function ComposerMenu({
   const mentions = useMentionItems(trigger, commands, search, replace)
   const place = placeOf(trigger)
   const skillText = useSkillText({
-    place,
-    placeNow: () =>
-      editor && !editor.isDestroyed && dismissed.current === null
-        ? placeOf(findTrigger(editor.state, { ownCommands, files }))
-        : '',
+    // Without the caret the menu is hidden, but nothing about it has changed.
+    place: editor?.isFocused === false ? placeOf(now()) : place,
+    placeNow: () => placeOf(now()),
     // The line below is where the person goes on.
     insert: (text) => replace(`${text}\n`),
     onFail: onNotice,
