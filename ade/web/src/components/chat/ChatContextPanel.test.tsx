@@ -755,6 +755,9 @@ describe('ChatContextPanel', () => {
           : respond(fn, payload),
       )
       const timers = vi.spyOn(window, 'setInterval')
+      // An answer is shared for a while: a round is really later here.
+      let now = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
       const view = await render(chat('main', { workingDir: '/work/repo' }))
       const section = view.querySelector(
         'section[aria-label="Pull requests and issues"]',
@@ -768,6 +771,7 @@ describe('ChatContextPanel', () => {
         const live = timers.mock.calls
           .filter(([, every]) => every === LIVE_CHECKS_MS)
           .at(-1)?.[0] as () => void
+        now += LIVE_CHECKS_MS
         await act(async () => {
           live()
           await new Promise((resolve) => setTimeout(resolve, 0))
@@ -795,6 +799,7 @@ describe('ChatContextPanel', () => {
       })
       expect(ghCalls().filter((c) => c.startsWith('pr list'))).toHaveLength(2)
       timers.mockRestore()
+      clock.mockRestore()
     })
 
     it('turns merge when ready on with gh and reads the PR again', async () => {
