@@ -145,6 +145,10 @@ pub struct SaidRequest {
     /// The deployment `state` compares with: before it went live, and since. Default: the one that serves.
     #[serde(default)]
     pub deployment_id: Option<String>,
+    /// Nobody asked for this, a page of the person's reads it by itself: an env file that is a pipe (1Password's, which
+    /// may ask the person first) is not opened for it, and `unhidden` names it. From anybody else it changes nothing.
+    #[serde(default)]
+    pub unasked: Option<bool>,
 }
 
 /// The log of a window as sentences. The lines that iii cloud marks as a warning or an error are read first, all of
@@ -863,11 +867,12 @@ fn clean(message: &str, secrets: &Hider) -> String {
     clean
 }
 
-/// Lines of a log, each with the worker that wrote it: without what is hidden in them here.
+/// Lines of a log for an agent, the oldest first, each with the worker that wrote it: without what is hidden in them
+/// here, and what may be a part of a private key whose other lines aren't among them.
 pub(crate) fn hide_all(mut all: Vec<(Option<String>, String)>, known: &Hider) -> Vec<String> {
     all.iter_mut()
         .for_each(|(_, text)| *text = clean(text, known));
-    let keys = veil::logged_keys(&all, |(worker, text)| (worker.as_deref(), text));
+    let keys = veil::cut_keys(&all, |(worker, text)| (worker.as_deref(), text));
     let keys: HashSet<&str> = keys.into_iter().collect();
     let told = |text: &str| veil::masked(text, (0, text.len()), &secrets(text, &keys));
     all.iter().map(|(_, text)| told(text)).collect()
@@ -2455,7 +2460,12 @@ pub async fn said_within(ctx: &Ctx, request: SaidRequest, limit: Duration) -> Re
         crashes: Crashed::Kept,
     };
     let here = looks_here(ctx, &request.search).await;
-    let told = read_said(ctx, request, limit, how, (pipe::Look::to_hide(), here)).await?;
+    let unasked = request.unasked;
+    // On the heap: it is large.
+    let read = Box::pin(async move {
+        read_said(ctx, request, limit, how, (pipe::Look::to_hide(), here)).await
+    });
+    let told = pipe::for_page(ctx, unasked, read).await?;
     Ok(crate::agent_log::said(ctx, told).await)
 }
 
