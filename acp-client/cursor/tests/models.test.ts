@@ -158,12 +158,17 @@ test('what is not offered is refused with the choices, and changes nothing', asy
 test.each([
   ['its own name', LIST, 'auto'],
   ['another name', [LIST[1], { id: 'default-1', displayName: 'Default', aliases: ['auto'] }], 'default-1'],
-  ["Cursor's router", [LIST[1], { id: 'auto-smart', displayName: 'Auto' }], 'auto-smart'],
-  ['none, so the first', [LIST[1], LIST[0]], 'router'],
-])('a chat starts on auto where the account has it: %s', async (_, list, start) => {
-  const running = withList(list).start()
+  ['no name, beside Cursor’s router', [LIST[1], { id: 'auto-smart', displayName: 'Router' }], 'auto'],
+  ['no name at all', [LIST[1], LIST[0]], 'auto'],
+])('a chat starts on auto, whatever the list calls it: %s', async (_, list, start) => {
+  const place = withList(list)
+  const running = place.start()
   await running.signIn()
-  expect((await running.open()).result.configOptions[0].currentValue).toBe(start)
+  const { sessionId, configOptions } = (await running.open()).result
+  expect(configOptions[0].currentValue).toBe(start)
+  expect(configOptions[0].options.map((option: { value: string }) => option.value)).toContain(start)
+  await running.prompt(sessionId)
+  expect(place.calls('send')[0]!.send.model).toEqual({ id: start })
 })
 
 test('a resumed chat starts anew, and the list is asked once in a process', async () => {
