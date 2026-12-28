@@ -61,6 +61,8 @@ interface CommitDraft {
 }
 
 const commitDrafts = createPaneMemory<CommitDraft>()
+/** The box opened last for each draft: what is in it by now is that one's. */
+const lastBoxes = createPaneMemory<object>()
 
 interface CommitBoxProps {
   host: Host
@@ -125,10 +127,11 @@ export function CommitBox({ host, root, conversationId, memoryKey, scm, messageR
   const away = useRef(false)
   useEffect(() => {
     away.current = false
+    if (draftKey !== null) lastBoxes.write(draftKey, away)
     return () => {
       away.current = true
     }
-  }, [])
+  }, [draftKey])
 
   const writing = gen.state.phase === 'writing'
   const ticked = scm.included
@@ -151,9 +154,10 @@ export function CommitBox({ host, root, conversationId, memoryKey, scm, messageR
     }
   }
 
-  /** The page was left while the message was written: it waits in the box. */
+  /** The page was left while the message was written: it waits in the box,
+      unless that was opened again meanwhile. */
   const keepForReturn = (text: string) => {
-    if (draftKey === null) return
+    if (draftKey === null || lastBoxes.read(draftKey) !== away) return
     const blank = { amend: false, amendSeed: null, signOff: false, runHooks: true, author: '' }
     const left = commitDrafts.read(draftKey) ?? { ...blank, versions: NO_MESSAGE, branch: branchSeen }
     if (left.branch !== branchSeen) return
