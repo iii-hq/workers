@@ -1176,7 +1176,8 @@ it for what they do with iii. It also lets a client tell another harness's
 agent what the conversation is for.
 
 Its first user is the `home` worker of `2026-12-home-views`, which numbers its
-decisions in the same row (H42 to H46, H50, H59 to H66 and H69 are there).
+decisions in the same row (H42 to H46, H50, H59 to H66, H69, H74 and H75 are
+there).
 Nothing here knows of it.
 
 | # | Decision | Why |
@@ -1191,8 +1192,9 @@ Nothing here knows of it.
 | H54 | `iii call x::y …`, alone on its line with every special character in quotes, counts as `x::y`. Any other way to write a call is denied, with how to write it; another subcommand, option or engine asks, and so does **a command whose name is known only when it runs** (`$TOOL x`, `… | sh`, or `timeout $T x`, where the variable may bring one), also in a text that another program may run (`awk 'BEGIN{system("$T ps")}'`), unless `call x::y` follows it in plain sight: that is another way to write a call. **A program that only reads or writes text runs nothing it is given** (H72). A command that does nothing with iii is the agent's own rules' business. | The person's card says what runs. A model writes it right the second time. |
 | H72 | What a text says of iii depends on who gets it. A short list of programs only read or write text (`grep`, `rg`, `echo`, `cat`, `tee`, `jq`, `git commit`, `git log`, `gh pr` and the like): their arguments and here-documents are not read, unless an option of theirs runs something (`git -c`, `rg --pre`, `sort --compress-program`), what they write or keep goes to a program that is not on the list, or a shell runs something inside it (`$(…)`, a backtick, `<(…)`). **Any other program** given a text in which `iii`, whatever is glued before it, is followed by a subcommand, or by a word a shell could make one of, asks: `make -f -`, `python3 -c`, `awk`, `sed`. So does one in which a name that a shell puts in there (`$T`, `$(…)`, a backtick) is followed by a subcommand, written out; not `$1, $2`, nor what an option is given (`make -C $DIR build`). | Before it, one ordinary command in eight was asked about or refused for a commit message or a search that names `iii call`; and `git -c alias.x='!iii compose down' x` was not. |
 | H55 | In Claude Code a conversation with limits runs in the mode `default`, never `auto`, never with a skip flag, and its PreToolUse gate blocks a command when it cannot run itself (`onFailure: "block"`, Claude Code 2.1.295). It does not start with the hooks off, in a version nobody can tell, or without the engine's address for its shell. | Its auto mode has no card. Without `III_URL` its `iii` follows a `worker-compose.yaml` of the folder. |
-| H56 | In Codex it runs in `workspace-write` (or `read-only`), where a command has no network, so whatever calls iii must ask to leave the sandbox; the request goes to `check`, and `auto_allow` allows nothing. No card has an "always" of Codex's own, whatever it is about; without the engine's address the turn fails. Only the built-in `codex` declares `limits`. | The sandbox holds what a parser cannot read. Codex keeps "commands that start with `bash -c`" and "allow this host" for every conversation. |
-| H57 | Every other ACP agent, and a person's own `codex` entry, declares no `limits`. | Each decides what it asks about; most ask for nothing. A message under a policy that asks doesn't reach one (`limits_not_held`), whoever sends it, now or after it waited, a steer and a retry too: what the harness's worker declares then counts, not what it did when the conversation began. Unless the policy says `unheld: true`: its sender knows, because the person was told. The word is part of the policy, so it stays with the conversation as the rest does (H49), and is never a sub-agent's (H58). What the harness's own worker tells of, its agent has done already: it is taken. |
+| H56 | In Codex it runs in `workspace-write` (or `read-only`), where a command has no network, so whatever calls iii must ask to leave the sandbox; the request goes to `check`, and `auto_allow` allows nothing. No card has an "always" of Codex's own, whatever it is about; without the engine's address the turn fails. Only the built-in `codex` declares `limits`, and **not while a rule of the person's own in Codex lets `iii`, or a program that runs whatever it is given, out of the sandbox with no request**: acp-client reads those rules for each description and when a turn starts, and says which rule, in which file (`limits_detail`). One it can't make sense of counts as such; one for another program (`git status`) changes nothing. | The sandbox holds what a parser cannot read. Codex keeps "commands that start with `bash -c`" and "allow this host" for every conversation, and "don't ask again for commands that start with `iii call`", picked in a terminal weeks ago, would undo the limits with nobody told. |
+| H57 | Every other ACP agent, and a person's own `codex` entry, declares no `limits`. | Each decides what it asks about; most ask for nothing. A message under a policy that asks doesn't reach one (`limits_not_held`), whoever sends it, now or after it waited, a steer and a retry too: what the harness's worker declares then counts, not what it did when the conversation began. Unless the policy says `unheld: true`: its sender knows, because the person was told. The word is part of the policy, so it stays with the conversation as the rest does (H49), goes to the harness's worker with each turn, and is never a sub-agent's (H58). What the harness's own worker tells of, its agent has done already: it is taken. |
+| H73 | A standing observer (`once: false`) of a conversation with limits is **not told of what that conversation did itself**: a call it or a sub-agent of its made, or a message, turn or other `session::*` event of its own. The delivery is recorded as `own-call`. An observer that fires once, and a sub-agent's report, come as before. | A chat that observes what it does notifies itself, for as long as nobody looks, and pays for each turn. |
 | H58 | `harness::switch` refuses such a conversation (`not_switchable`), and an iii conversation with limits starts a sub-agent only in a harness that declares `limits` (`limits_not_held`), whatever `unheld` says. | The policy is in the record a switch drops. |
 | H71 | In a conversation with limits the worker is told which messages **a person wrote** (`person: true`, by the rule that lets a message answer an iii card: not one said aloud). Any other one is typed as a message: never a command of the agent's (`!ls`, `/logout`), which is refused with the reason, and never the answer to an open card, which it waits behind. | A notification or another agent could otherwise run a shell line, or say "Allow once", as the person. |
 | H67 | `approval::let-through {session_id, limits: true}` (approval-gate): the person says once that this conversation's own limits do the asking. The gate then holds no call that only its mode held, and that only while the harness says, with each call, that the conversation has limits. `never`, `always_ask`, the `rules`, a `policy` function and a sub-agent in another harness stay as they are. | In its default setting the gate asks about every call, and its card comes first: the one with "Always allow this here" was never seen. The grants it has (`approve-always`) go over the operator's own rules. |
@@ -1209,9 +1211,12 @@ Nothing here knows of it.
 // <ns>::harness::describe: capabilities gains
 instructions?: boolean      // takes a turn's `instructions`
 limits?: boolean            // holds what its agent runs to harness::limits::check
+// <ns>::harness::describe, and an entry of harness::harnesses::list, gain
+limits_detail?: string      // where `limits` is not set: why not now, for the person to read
 // <ns>::harness::turn gains
 instructions?: string       // at most 32 KB; only where declared
 limited?: true              // the conversation's policy asks; sent whether or not `limits` is declared
+unheld?: true               // with `limited`: the policy says so (H57)
 person?: true               // with `limited`: a person wrote the message; <ns>::harness::steer gains it too
 // and may answer why it takes no turn, for the person to read
 { accepted: false, reason?: string }
@@ -1234,7 +1239,8 @@ limited?: true              // the conversation has limits: the harness judges t
 {"code":"limits_not_yours"}          an agent's send with a policy that asks
 {"code":"limits_not_held","harness"} a message under a policy that asks without `unheld`, or a sub-agent, in a
                                      harness that does not declare `limits`. Of a message that waited it is the
-                                     `failure.code` of its turn, retryable: it goes first once it may
+                                     `failure.code` of its turn, retryable: it goes first once it may. So it is
+                                     of a turn whose worker sees only then that it can't (H56)
 {"code":"not_limited","session_id"}  check, on a conversation without limits
 {"code":"asked_every_time","function_id"}
 ```
@@ -1321,6 +1327,14 @@ Plainly, since a client may tell the person that a conversation is held:
 - **An observer the conversation set up before it had limits**, at a moment when the
   state can't be read three times in a row: it goes on as without them, since nothing at
   hand says that they came. One set up under limits calls nothing then.
+- **A loop through somebody else.** H73 knows a call by the conversation's mark on it.
+  What a worker does in answer to one has no mark: a chat that writes a key and observes
+  `state::on-changed`, or observes the end of a schedule it runs, still notifies itself, and
+  so do two chats that observe each other. It would take the SDKs (Rust, TypeScript,
+  Python), or the engine, passing on the mark of the call a function is serving to the
+  calls and events it makes meanwhile; the harness reads it already. Until then the yes to
+  `harness::observe` is what stands before it, so whoever writes a policy puts that in
+  `ask_each`.
 - **What another client of the person's sends.** A policy that asks replaces the
   conversation's, also a wider one (`rev` holds only against one that is older in the same
   count, or has none), and after `let-through` the gate's mode does not ask in its place.
@@ -1334,15 +1348,21 @@ Plainly, since a client may tell the person that a conversation is held:
   any command that sets `III_URL`; a line nested more than 64 deep or longer than a million characters. None of
   them is refused. Of 400 commands an agent types in a day's work around iii (its commits,
   pull requests, searches, notes, builds), 2 asked and none was refused.
-- **The person's own rules in the agent**: a `prefix_rule` in `~/.codex/rules`, those
-  that Codex wrote in other conversations included, that lets a command out of the
-  sandbox with no request; Claude Code's "Always allow in this project" on the card of a
+- **The person's own rules in the agent**: a `prefix_rule` of Codex's for a program that
+  ends up calling iii by itself (a test, a build, `git push` with its hooks, a script), of
+  which nothing tells before; one for `iii` or for what runs anything ends the limits
+  aloud (H56), sometimes for a rule that would not have (`python3 -u x.py`). A
+  `PermissionRequest` hook of the person's that says yes to Codex's requests.
+  Claude Code's "Always allow in this project" on the card of a
   script, which is one of its rules from then on; "accept edits", or a mode changed in the terminal; a managed
   Claude Code policy that turns hooks off; `--bare` or `--safe-mode` in `claude_args`;
   a Claude Code before 2.1.295 whose gate cannot start, which goes on by its own rules.
 - **MCP servers** of Claude Code and Codex, and any other ACP agent.
 - **A function that runs others which its payload does not name** (H70 reads the ones
-  that do): `code-runner::*` and `sandbox-code-runner::*` (a program with an SDK),
+  that do): `code-runner::*` (a program with an SDK; its bridge refuses it
+  `harness::limits::*`, `approval::let-through` and the answer to a card, as it does
+  `voice::talk::*` and `home::chat::*`, but not what another worker calls for it later),
+  `sandbox-code-runner::*` (a program on a connection of its own, which nothing stands before),
   `tmux::*` (keys typed into a shell), `workflow::start` (agents of its own),
   `cron::schedules::run` and `::resume` (a saved target), `queue::publish`,
   `iii::durable::publish` and the redrives (whoever listens),
@@ -1353,8 +1373,9 @@ Plainly, since a client may tell the person that a conversation is held:
   likes. A third party's worker that calls what it is told is one of these too.
 - **What a bridge calls** on another engine always asks: this policy speaks of this
   engine's functions.
-- **Those who are not agents**: another worker or an operator can call
-  `harness::function::resolve`, and the terminal can open a conversation's Claude
+- **Those who are not agents**: another worker or an operator can answer a card
+  (`harness::ask::answer`, as the apps do), though not run the call past it with
+  `harness::function::resolve`; and the terminal can open a conversation's Claude
   Code session after it was deleted here. What the person types in that terminal is
   the person's.
 - A process outside Codex's sandbox that the person allowed and Codex later types
@@ -1403,6 +1424,15 @@ account:
   the others asked; in the sandbox neither `iii call` nor a script reached the
   engine. Its refusal often ends the turn, and the agent is never told the
   reason. Its "don't ask again" writes a rule for every conversation, so no card has it.
+- **A rule of the person's in Codex** (the CLI it bundles, 0.172, asked about invented
+  ones). With `prefix_rule(pattern=["iii", "call"], decision="allow")` a call reached the
+  engine with no request, 4 of 4 times. With H56: the description says `limits: false`
+  and names the rule; a message fails with it, also the first after it was written; with
+  the person's word it runs; with the rule gone the next turn is held again, in the same
+  session. The same with the rule that Codex itself wrote for "don't ask again". The
+  reader was compared with `codex execpolicy check` on 28 commands: it takes no allowed one
+  for anything less, and says it can't read what Codex runs as a program (a variable, a
+  loop, `"ba" + "sh"`).
 
 Not tried: either agent on an account, with its real model.
 
@@ -1414,6 +1444,12 @@ Not tried: either agent on an account, with its real model.
   first built: the gate's card still came first for every other one.
 - Claude Code's own rules (`Bash(iii call x::y:*)`) in its settings: read at its start
   only, and a pipe or a variable slips by.
+- Codex without the person's rules. `--ignore-rules` is of `codex exec` alone: its
+  app-server (0.172) has no flag, setting or variable for it, and only the machine's
+  administrator can add a stricter rule. A permission profile with one folder it may not
+  read keeps an allowed command in the sandbox, but takes the network from the ones the
+  person says yes to as well: no call would get through. A `PreToolUse` hook can't ask
+  there. Another `CODEX_HOME` has no sign-in.
 - The limits in a record of their own, set by the client's worker: a lost record
   would mean no limits, with nobody knowing.
 - `--system-prompt-snapshot off`, by which other instructions would reach a running
