@@ -1,6 +1,7 @@
 pub mod account;
 pub mod agent_path;
 mod allow;
+mod antigravity;
 mod asked;
 mod between;
 pub mod builtin;
@@ -31,6 +32,7 @@ mod pi;
 pub mod preview;
 pub mod probe;
 pub mod process;
+mod quota;
 pub mod reconcile;
 pub mod registry;
 pub mod report;

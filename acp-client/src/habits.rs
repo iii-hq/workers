@@ -3,9 +3,11 @@
 //! Kiro's Autopilot, which is told by itself ([`Modes::of`]).
 
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::antigravity::Watch;
 use crate::builtin::names_package;
 use crate::cache::{AgentCache, OptionKind};
 use crate::config::AgentEntry;
@@ -34,6 +36,9 @@ pub(crate) struct Habits {
     /// It has no mode that asks. In a chat that asks, its process starts with
     /// something that does.
     asks_at_start: Option<AsksBy>,
+    /// It keeps the steps of a conversation in a database of its own, which
+    /// says more about a prompt's end than its answer does ([`Watch`]).
+    keeps_steps: bool,
     pub(crate) modes: Modes,
 }
 
@@ -92,6 +97,7 @@ const NONE: Habits = Habits {
     drops_early_cancel: false,
     ends_with_a_stop: false,
     asks_at_start: None,
+    keeps_steps: false,
     modes: CODEX,
 };
 
@@ -99,6 +105,7 @@ const NONE: Habits = Habits {
 const ANTIGRAVITY: Habits = Habits {
     writes: &[OptionKind::Model],
     ends_with_a_stop: true,
+    keeps_steps: true,
     ..NONE
 };
 
@@ -195,6 +202,21 @@ impl Habits {
     pub(crate) fn opens(entry: &AgentEntry, params: &mut Value) {
         if Habits::asks_by(entry) == Some(AsksBy::Nothing) {
             params["_meta"] = json!({"iii": {"mode": "full"}});
+        }
+    }
+
+    /// A look at the prompt about to go to `session` of the agent `entry`
+    /// runs, for one that keeps its steps. `grace` is how long the prompt may
+    /// stay open after its answer, `since` as in [`Watch::begin`].
+    pub(crate) async fn watch(
+        entry: &AgentEntry,
+        session: &str,
+        grace: Duration,
+        since: &mut Option<i64>,
+    ) -> Option<Watch> {
+        match Habits::of(entry).keeps_steps {
+            true => Some(Watch::begin(entry, session, grace, since).await),
+            false => None,
         }
     }
 

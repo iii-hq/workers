@@ -55,6 +55,8 @@ const MODEL_LISTED: Duration = Duration::from_secs(2);
 pub const CANCEL_GRACE: Duration = Duration::from_secs(10);
 /// Kiro was seen to drop one sent within half a second of the prompt.
 const CANCEL_HOLD: Duration = Duration::from_secs(2);
+/// T3 Code waits as long before it looks.
+const REPLY_CHECK: Duration = Duration::from_secs(10);
 pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 /// `session/close` at the idle stop; the process is stopped either way.
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -158,6 +160,9 @@ pub struct RunTimings {
     pub cancel_grace: Duration,
     /// How long a stop's `session/cancel` waits for the agent to begin.
     pub cancel_hold: Duration,
+    /// How long after an answer a prompt that stays open is looked into, for
+    /// an agent that keeps its steps.
+    pub reply_check: Duration,
     pub stop_grace: Duration,
     /// At most one streamed transcript write per batch.
     pub stream_batch: Duration,
@@ -182,6 +187,7 @@ impl Default for RunTimings {
             model_listed: MODEL_LISTED,
             cancel_grace: CANCEL_GRACE,
             cancel_hold: CANCEL_HOLD,
+            reply_check: REPLY_CHECK,
             stop_grace: process::STOP_GRACE,
             stream_batch: STREAM_BATCH,
             progress_every: PROGRESS_EVERY,
@@ -541,6 +547,8 @@ pub(crate) struct Live {
     pub(crate) named: Named,
     /// What its running tool calls are about, for the cards that ask.
     pub(crate) asked: Asked,
+    /// Where the steps of this process begin, for an agent that keeps them.
+    pub(crate) steps_since: Option<i64>,
 }
 
 impl Live {
