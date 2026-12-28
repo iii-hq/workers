@@ -63,6 +63,9 @@ pub struct Deps {
     /// When the collected events of a standing rule go out, by binding id; see
     /// [`crate::bindings::brake`].
     pub collect_timers: crate::timer::OneShots,
+    /// The rules whose collected events wait for the end of a turn; see
+    /// [`crate::bindings::turn_ends`].
+    pub turn_ends: crate::bindings::turn_ends::TurnEnds,
     /// One writer of a rule's brake at a time, by binding id: a flood would
     /// lose its compare-and-set again and again.
     pub brake_locks: SessionLocks,
@@ -125,6 +128,7 @@ impl Deps {
             observing_again: crate::bindings::ObservingAgain::default(),
             expiry_timers: crate::timer::OneShots::new(),
             collect_timers: crate::timer::OneShots::new(),
+            turn_ends: crate::bindings::turn_ends::TurnEnds::default(),
             brake_locks: SessionLocks::new(),
             ask_timers: crate::timer::OneShots::new(),
             kicks: crate::engine_events::RecoveryKicks::default(),

@@ -732,7 +732,9 @@ async fn brake_count(
     match verdict {
         Verdict::Deliver => Ok(counted),
         Verdict::Collect { moved, .. } => {
-            if moved || !deps.collect_timers.is_armed(&binding.id) {
+            let waits = deps.collect_timers.is_armed(&binding.id)
+                || deps.turn_ends.waits(&binding.owner.session_id, &binding.id);
+            if moved || !waits {
                 schedule_release(deps, &counted);
             }
             Err(DeliverResult::stopped(
@@ -746,9 +748,6 @@ async fn brake_count(
         }
     }
 }
-
-/// How soon a release looks again while the rule's turn still runs.
-const RELEASE_AGAIN_MS: i64 = 10_000;
 
 /// So long before a rule's end what it collected goes out.
 const BEFORE_END_MS: i64 = 2_000;
@@ -786,6 +785,32 @@ fn release_at(deps: &Deps, binding_id: &str, at: i64) {
         .arm(binding_id, at, async move { release(&worker, &id).await });
 }
 
+/// A turn of `session_id` is over, and its record says so: what rules
+/// collected while it ran goes out.
+pub(crate) fn turn_ended(deps: &Deps, session_id: &str) {
+    for binding_id in deps.turn_ends.ended(session_id) {
+        release_at(deps, &binding_id, AgentMessage::now_ms());
+    }
+}
+
+/// When a release looks again.
+enum Next {
+    Never,
+    At(i64),
+    /// When the turn the rule started in `session_id` ends ([`turn_ended`]), at
+    /// the latest at `latest`.
+    AfterTurn {
+        session_id: String,
+        latest: Option<i64>,
+    },
+}
+
+impl From<Option<i64>> for Next {
+    fn from(at: Option<i64>) -> Self {
+        at.map_or(Self::Never, Self::At)
+    }
+}
+
 /// The timer of a rule's collected events: one at a time per rule, so a batch
 /// is never on its way twice. The next timer is set last: one that fires while
 /// this still counts as running would be dropped, and nothing would set it
@@ -798,11 +823,21 @@ async fn release(deps: &Deps, binding_id: &str) {
     let sending = deps.deliveries.enter(&key);
     let next = try_release(deps, binding_id).await.unwrap_or_else(|error| {
         tracing::warn!(binding = %binding_id, %error, "collected events wait for the store");
-        Some(AgentMessage::now_ms() + STORE_AGAIN_MS)
+        Next::At(AgentMessage::now_ms() + STORE_AGAIN_MS)
     });
     drop(sending);
-    if let Some(at) = next {
-        release_at(deps, binding_id, at);
+    match next {
+        Next::Never => {}
+        Next::At(at) => release_at(deps, binding_id, at),
+        Next::AfterTurn { session_id, latest } => {
+            if let Some(at) = latest {
+                release_at(deps, binding_id, at);
+            }
+            // It ended while this still counted as running.
+            if !deps.turn_ends.waits(&session_id, binding_id) {
+                release_at(deps, binding_id, AgentMessage::now_ms());
+            }
+        }
     }
 }
 
@@ -811,14 +846,11 @@ fn sending_key(binding_id: &str) -> String {
 }
 
 /// Deliver what is due. Returns when to look again.
-async fn try_release(
-    deps: &Deps,
-    binding_id: &str,
-) -> Result<Option<i64>, crate::error::HarnessError> {
+async fn try_release(deps: &Deps, binding_id: &str) -> Result<Next, crate::error::HarnessError> {
     use crate::bindings::brake::{Caller, Cause, LastTurn, Verdict, cause, stopped_text};
     let store = deps.bindings().await;
     let Some(binding) = store.get(binding_id).await? else {
-        return Ok(None);
+        return Ok(Next::Never);
     };
     let owner = &binding.owner.session_id;
     // As [`handle`] does before it delivers anything.
@@ -827,16 +859,26 @@ async fn try_release(
         .is_some()
         || crate::bindings::gc::Retirement::of(&binding).is_some()
     {
-        return Ok(None);
+        return Ok(Next::Never);
     }
     let now = AgentMessage::now_ms();
     let ending = is_ending(&binding, now);
     let timeout_ms = deps.cfg().await.session_timeout_ms;
-    let turn = crate::state::get_turn_unhydrated(&deps.iii, owner, timeout_ms).await?;
+    // Before the read: a turn that ends after it finds this waiting.
+    deps.turn_ends.wait(owner, binding_id);
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, owner, timeout_ms).await;
     let running = Cause::OwnTurn(LastTurn::Running);
-    if !ending && cause(&binding, turn.as_ref(), Caller::Outside) == running {
-        return Ok(Some(now + RELEASE_AGAIN_MS));
+    if !ending
+        && let Ok(turn) = &turn
+        && cause(&binding, turn.as_ref(), Caller::Outside) == running
+    {
+        return Ok(Next::AfterTurn {
+            session_id: owner.clone(),
+            latest: binding.lifecycle.expires_at.map(|end| end - BEFORE_END_MS),
+        });
     }
+    deps.turn_ends.stop_waiting(owner, binding_id);
+    turn?;
     let decided = {
         let _writer = deps.brake_locks.guard(binding_id).await;
         store
@@ -855,10 +897,10 @@ async fn try_release(
             deps.events
                 .emit_observers_changed(&binding.owner.session_id)
                 .await;
-            return Ok(None);
+            return Ok(Next::Never);
         }
-        Some((Verdict::Collect { .. }, binding)) => return Ok(due(&binding)),
-        _ => return Ok(None),
+        Some((Verdict::Collect { .. }, binding)) => return Ok(due(&binding).into()),
+        _ => return Ok(Next::Never),
     };
     // Marked for the whole delivery, as [`claim_and_dispatch`] marks its own.
     let _in_flight = deps.deliveries.enter(binding_id);
@@ -866,7 +908,7 @@ async fn try_release(
     if let Some(error) = &error {
         tracing::warn!(binding = %binding_id, %error, attempt = batch.attempts, "collected events not delivered");
         if !batch.was_last_attempt() {
-            return Ok(due(&binding));
+            return Ok(due(&binding).into());
         }
     }
     let limits = limits(deps).await;
@@ -878,7 +920,7 @@ async fn try_release(
             .await?
     };
     let Some(((), binding)) = sent else {
-        return Ok(None);
+        return Ok(Next::Never);
     };
     let (binding, retired) = if error.is_none() {
         take_slot(deps, binding).await
@@ -897,7 +939,7 @@ async fn try_release(
     };
     record_fire(deps, &binding, fire).await;
     // What came while they were on their way, or did not fit.
-    Ok(due(&binding).filter(|_| !retired))
+    Ok(due(&binding).filter(|_| !retired).into())
 }
 
 /// Notify the session of a batch, under the same entry id at every attempt.
