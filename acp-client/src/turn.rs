@@ -702,7 +702,6 @@ impl Turn {
                 Some(_) => process::spawn_app_server(
                     &spec,
                     codex::bridge::Options {
-                        initial_mode: env.get("INITIAL_AGENT_MODE").cloned(),
                         iii_url: engine_url.clone(),
                     },
                 ),
