@@ -103,6 +103,13 @@ impl Data {
             "state::claim-namespace" => json!({ "claimed": true }),
             "engine::functions::list" => json!({ "functions": [] }),
             "engine::workers::register" => json!({ "success": true }),
+            // Nothing is archived here.
+            "session::archived" => json!({ "sessions": p["session_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| (id.as_str().unwrap().to_string(), Value::Null))
+                .collect::<serde_json::Map<_, _>>() }),
             "session::get" => self
                 .sessions
                 .get(&sid)
