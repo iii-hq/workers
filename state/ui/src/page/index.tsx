@@ -21,6 +21,8 @@ import { StateBrowser } from './browser'
 export function StateManagerPage({
   host,
   panelSide = 'left',
+  tabId = '',
+  paneId = '',
   onRequestClose,
   panelContext,
   commands,
@@ -45,6 +47,7 @@ export function StateManagerPage({
         host={host}
         subscribe={subscribe}
         panelSide={panelSide}
+        paneKey={paneId || tabId}
         panelContext={panelContext}
         commands={commands}
       />
