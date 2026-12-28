@@ -272,7 +272,7 @@
 
 ### Fixed
 
-- **Ctrl+C shows at once on a slow line.** After a flood of output, a terminal on a phone or a distant
+- **Ctrl+C shows within seconds on a slow line.** After a flood of output, a terminal on a phone or a distant
   machine ran seconds or minutes behind, because everything printed was already on its way. Now the
   program waits when the line is slower than it is, as in any terminal.
 - **A folder that is slow to open no longer takes the worker down.**

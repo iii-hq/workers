@@ -48,6 +48,10 @@ const SIGHUP_TERMINATION_WAIT: StdDuration = StdDuration::from_millis(150);
 const SIGTERM_TERMINATION_WAIT: StdDuration = StdDuration::from_millis(250);
 #[cfg(unix)]
 const SIGKILL_TERMINATION_WAIT: StdDuration = StdDuration::from_secs(2);
+/// Reads that may wait to be sent. Few: what waits here still goes out before
+/// anything typed after it shows.
+const READS_AHEAD: usize = 2;
+const PAGE_LEFT_POLL_INTERVAL: StdDuration = StdDuration::from_millis(50);
 
 #[derive(Clone)]
 pub struct PtyManager {
@@ -579,7 +583,7 @@ impl PtyManager {
         mut reader: Box<dyn Read + Send>,
         mut child: Box<dyn Child + Send + Sync>,
     ) {
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, String>>(64);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, String>>(READS_AHEAD);
         tokio::task::spawn_blocking(move || {
             let mut chunk = vec![0_u8; 16 * 1024];
             loop {
@@ -634,17 +638,20 @@ impl PtyManager {
                                 signal: None,
                                 error: None,
                             };
-                            let delivered =
-                                if flow.waits(&output_function_id, bytes, Instant::now()) {
-                                    if !confirm_output(&iii, &output_function_id, event).await {
+                            let delivered = if flow.waits(&access_key, bytes, Instant::now()) {
+                                let sent = confirm_output(&iii, &output_function_id, event);
+                                tokio::select! {
+                                    answered = sent => if !answered {
                                         flow.unanswered(Instant::now());
-                                    }
-                                    // Whether the page is still there is not
-                                    // decided here: it may only be slow.
-                                    true
-                                } else {
-                                    emit_output(&iii, &output_function_id, event).await
-                                };
+                                    },
+                                    () = page_left(&session, &access_key) => {}
+                                }
+                                // Whether the page is still there is not
+                                // decided here: it may only be slow.
+                                true
+                            } else {
+                                send_output(&iii, &output_function_id, event, None).await
+                            };
                             if !delivered {
                                 detach_failed_output(&session, &output_function_id, &access_key)
                                     .await;
@@ -682,7 +689,7 @@ impl PtyManager {
                 #[cfg(unix)]
                 clear_terminated_process_group(&session);
                 if let Some((output_function_id, access_key)) = output_target(&session).await {
-                    let delivered = emit_output(
+                    let delivered = send_output(
                         &iii,
                         &output_function_id,
                         OutputEvent {
@@ -694,6 +701,7 @@ impl PtyManager {
                             signal,
                             error,
                         },
+                        None,
                     )
                     .await;
                     if !delivered {
@@ -1240,31 +1248,39 @@ fn release_session_permit(session: &PtySession) -> Result<(), String> {
     Ok(())
 }
 
-/// Sends output and waits until the page has it, and so all that went before.
-/// False when no answer came in time, or the page is gone.
+/// Sends output and waits until the page has it, and with it nearly all that
+/// went before. False when no answer came in time, or the page is gone.
 async fn confirm_output(iii: &IIIClient, function_id: &str, event: OutputEvent) -> bool {
-    let payload = match serde_json::to_value(event) {
-        Ok(payload) => payload,
-        Err(error) => {
-            tracing::warn!(error = %error, "terminal output serialization failed");
-            return false;
-        }
-    };
-    let answer = iii
-        .call(CallRequest {
-            function_id: function_id.to_string(),
-            payload,
-            action: None,
-            timeout_ms: Some(CONFIRM_TIMEOUT.as_millis() as u64),
-        })
-        .await;
-    if let Err(error) = &answer {
-        tracing::debug!(error = %error, "no answer to terminal output");
-    }
-    answer.is_ok()
+    let iii = iii.clone();
+    let function_id = function_id.to_string();
+    // A task of its own: the call ends in order when nobody waits any more.
+    tokio::spawn(async move { send_output(&iii, &function_id, event, Some(CONFIRM_TIMEOUT)).await })
+        .await
+        .unwrap_or(false)
 }
 
-async fn emit_output(iii: &IIIClient, function_id: &str, event: OutputEvent) -> bool {
+/// Returns once the page that attached with `access_key` no longer shows the
+/// terminal, or the terminal is being closed.
+async fn page_left(session: &PtySession, access_key: &str) {
+    loop {
+        tokio::time::sleep(PAGE_LEFT_POLL_INTERVAL).await;
+        let shown = output_target(session)
+            .await
+            .is_some_and(|(_, current)| current == access_key);
+        if !shown || ensure_session_open(&session.lifecycle.lock().await).is_err() {
+            return;
+        }
+    }
+}
+
+/// Without `answer_within` nobody waits for the page: true means only that the
+/// output is on its way.
+async fn send_output(
+    iii: &IIIClient,
+    function_id: &str,
+    event: OutputEvent,
+    answer_within: Option<StdDuration>,
+) -> bool {
     let payload = match serde_json::to_value(event) {
         Ok(payload) => payload,
         Err(error) => {
@@ -1272,21 +1288,18 @@ async fn emit_output(iii: &IIIClient, function_id: &str, event: OutputEvent) -> 
             return false;
         }
     };
-    match iii
+    let sent = iii
         .call(CallRequest {
             function_id: function_id.to_string(),
             payload,
-            action: Some(CallAction::Void),
-            timeout_ms: None,
+            action: answer_within.is_none().then_some(CallAction::Void),
+            timeout_ms: answer_within.map(|wait| wait.as_millis() as u64),
         })
-        .await
-    {
-        Ok(_) => true,
-        Err(error) => {
-            tracing::debug!(error = %error, "terminal output delivery failed");
-            false
-        }
+        .await;
+    if let Err(error) = &sent {
+        tracing::debug!(error = %error, "terminal output delivery failed");
     }
+    sent.is_ok()
 }
 
 #[cfg(test)]
@@ -2067,6 +2080,64 @@ mod tests {
                 .map_or(1, |frame| frame.sequence.saturating_add(1))
         );
         harness.close_all().await;
+    }
+
+    /// Prints more than may be on its way, then leaves a file behind. The page
+    /// never answers in these tests.
+    async fn flood(harness: &PtyTestHarness, opened: &HarnessOpen) -> std::path::PathBuf {
+        harness
+            .write(
+                opened,
+                b"head -c 200000 /dev/zero | tr '\\0' x; : > printed\r",
+            )
+            .await;
+        let printed = Path::new(&harness.cwd).join("printed");
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        assert!(!printed.exists(), "the program waits for the page");
+        printed
+    }
+
+    #[tokio::test]
+    async fn a_program_waits_for_a_slow_page_and_goes_on_when_the_page_leaves() {
+        let harness = PtyTestHarness::new("/bin/sh").await;
+        let opened = harness.open().await;
+        let printed = flood(&harness, &opened).await;
+
+        harness.detach(&opened).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !printed.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the program goes on once the page has left");
+
+        let attached = harness
+            .attach(&opened.session_id, &opened.reconnect_token, 0)
+            .await;
+        assert!(!attached.truncated);
+        assert!(
+            attached
+                .replay
+                .windows(2)
+                .all(|frames| frames[0].sequence + 1 == frames[1].sequence)
+        );
+        harness.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_terminal_closes_while_its_program_waits_for_the_page() {
+        let harness = PtyTestHarness::new("/bin/sh").await;
+        let opened = harness.open().await;
+        flood(&harness, &opened).await;
+
+        let closed = tokio::time::timeout(
+            Duration::from_secs(5),
+            harness.close(&opened.session_id, &opened.access_key),
+        )
+        .await
+        .expect("the close doesn't wait for the page");
+        assert!(closed.closed);
     }
 
     #[tokio::test]

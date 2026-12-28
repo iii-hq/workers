@@ -8,30 +8,33 @@
 
 use std::time::{Duration, Instant};
 
-/// Output between two answers: 64 KiB, what T3 Code lets travel as well. It is
-/// a second on a slow phone line, and no limit to notice on a fast one.
+/// Output between two answers. About 95 KB on the wire, so two seconds at
+/// 50 KB/s. It also limits a fast line to 64 KiB per round trip: nothing to
+/// notice nearby, 640 KiB/s when the answer takes 100 ms.
 const CONFIRM_EVERY_BYTES: usize = 64 * 1024;
-/// How long an answer may take. Over a line slower than this allows, output
-/// piles up as it did before.
-pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long an answer may take: enough for 7 KB/s. On a slower line output
+/// piles up. A page that is gone doesn't take this long, the engine answers for
+/// it.
+pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long nothing is asked of a page that didn't answer: a phone that sleeps
 /// must not hold up a build.
 const LEFT_ALONE: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub struct OutputFlow {
-    page: String,
+    access_key: String,
     unconfirmed: usize,
     left_alone_until: Option<Instant>,
 }
 
 impl OutputFlow {
-    /// Counts `bytes` for `page`. True when the call that carries them has to
-    /// wait for its answer.
-    pub fn waits(&mut self, page: &str, bytes: usize, now: Instant) -> bool {
-        if self.page != page {
+    /// Counts `bytes` for the page that attached with `access_key`; a page that
+    /// comes back has a new one and starts anew. True when the call that
+    /// carries them has to wait for its answer.
+    pub fn waits(&mut self, access_key: &str, bytes: usize, now: Instant) -> bool {
+        if self.access_key != access_key {
             *self = Self {
-                page: page.to_string(),
+                access_key: access_key.to_string(),
                 ..Self::default()
             };
         }
@@ -71,7 +74,7 @@ mod tests {
     }
 
     #[test]
-    fn typing_never_waits() {
+    fn typing_rarely_waits() {
         let mut flow = OutputFlow::default();
         let now = Instant::now();
         assert!((0..1_000).all(|_| !flow.waits("a", 8, now)));
@@ -89,9 +92,10 @@ mod tests {
     }
 
     #[test]
-    fn another_page_starts_anew() {
+    fn a_page_that_attaches_again_starts_anew() {
         let mut flow = OutputFlow::default();
         let now = Instant::now();
+        assert!(flow.waits("a", CONFIRM_EVERY_BYTES, now));
         flow.unanswered(now);
         assert!(!flow.waits("b", CONFIRM_EVERY_BYTES - 1, now));
         assert!(flow.waits("b", 1, now));
