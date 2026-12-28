@@ -83,10 +83,16 @@ async fn until(all: &Setups, id: &str, is: impl Fn(&Snapshot) -> bool) {
 /// The checkout lasts until somebody stops it.
 #[cfg(unix)]
 fn endless_checkout(repo: &Path) {
+    after_checkout(repo, "sleep 600");
+}
+
+/// `script` runs once the files are written.
+#[cfg(unix)]
+fn after_checkout(repo: &Path, script: &str) {
     use std::os::unix::fs::PermissionsExt;
     let hook = repo.join(".git/hooks/post-checkout");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\nsleep 600\n").unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
@@ -461,4 +467,76 @@ async fn a_cancel_after_a_worktree_was_handed_out_removes_nothing() {
     assert!(work.exists());
     assert_eq!(sh(&repo, &["worktree", "list"]).lines().count(), 2);
     assert!(!sh(&repo, &["branch", "--list", "a"]).is_empty());
+}
+
+/// Cancels a call whose hook has got as far as making `started`.
+#[cfg(unix)]
+async fn cancelled_in_its_hook(repo: &Path, script: &str) -> Duration {
+    let started = repo.with_file_name("started");
+    after_checkout(
+        repo,
+        &script.replace("STARTED", &format!("touch '{}'", started.display())),
+    );
+    let all = Setups::new(None);
+    let made = {
+        let (all, repo) = (all.clone(), repo.to_path_buf());
+        tokio::spawn(async move { make(&all, &repo, "chat", "a").await })
+    };
+    for _ in 0..500 {
+        if started.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(started.exists());
+    let asked = std::time::Instant::now();
+    let answer = all.cancel("chat").await;
+    let took = asked.elapsed();
+    assert!(answer.cancelled, "{answer:?}");
+    assert_eq!(made.await.unwrap().unwrap_err().code, "S225");
+    assert!(!repo.with_file_name("repo.a").exists());
+    assert_eq!(sh(repo, &["branch", "--list", "a"]), "");
+    took
+}
+
+/// Killed at once, git leaves the lock files it holds in that moment.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancel_asks_first_and_waits_for_what_git_started() {
+    let (_dir, repo) = cloned();
+    let ended = repo.with_file_name("ended");
+    let script = format!(
+        "trap \"sleep 0.3; touch '{}'; exit 1\" TERM\nSTARTED\nsleep 600 & wait",
+        ended.display()
+    );
+    cancelled_in_its_hook(&repo, &script).await;
+    assert!(ended.exists());
+}
+
+// Prevents: a hook that will not end, and goes on in a folder that is gone.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancel_kills_a_hook_that_does_not_listen() {
+    let (_dir, repo) = cloned();
+    let pid = repo.with_file_name("pid");
+    // What it starts does not listen either.
+    let script = format!(
+        "trap '' TERM\nsleep 600 &\necho $$ $! > '{}'\nSTARTED\nwait",
+        pid.display()
+    );
+    let took = cancelled_in_its_hook(&repo, &script).await;
+    assert!(took < Duration::from_secs(20), "{took:?}");
+    for pid in std::fs::read_to_string(pid).unwrap().split_whitespace() {
+        let pid: i32 = pid.parse().unwrap();
+        let mut lives = true;
+        for _ in 0..250 {
+            // SAFETY: a plain syscall that only asks.
+            lives = unsafe { libc::kill(pid, 0) } == 0;
+            if !lives {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!lives, "{pid} goes on");
+    }
 }

@@ -374,7 +374,8 @@ async fn add(
     let folder_taken = taken(&format!("'{path}'"));
     let mut left = false;
     if out.code.is_none() {
-        // Stopped half-way, so git could not take its own folder back.
+        // Stopped half-way. Git takes back only what it was still writing: not
+        // a folder whose hook runs already.
         let args = ["worktree", "remove", "--force", "--force", "--", &path];
         let _ = git(repo, &args, CHECKOUT_LIMIT).await;
         left = folder.symlink_metadata().is_ok();

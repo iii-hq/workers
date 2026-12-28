@@ -122,17 +122,12 @@ pub async fn git_for(
         }
     };
     let Some(ended) = ended else {
-        kill_group(pid);
-        let _ = child.start_kill();
-        let _ = child.wait().await;
+        end(&mut child, pid, limit).await;
         return Ok(stopped("it was cancelled".into()));
     };
     match ended {
         Err(_) => {
-            kill_group(pid);
-            // Where there are no groups, at least git itself.
-            let _ = child.start_kill();
-            let _ = child.wait().await;
+            end(&mut child, pid, limit).await;
             Ok(stopped(format!(
                 "git took longer than {}s",
                 limit.as_secs()
@@ -283,14 +278,60 @@ impl Drop for Pipe {
     }
 }
 
-fn kill_group(pid: Option<u32>) {
-    #[cfg(unix)]
-    if let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()) {
-        // SAFETY: a plain syscall on the group `git` started above.
-        unsafe { libc::killpg(pid, libc::SIGKILL) };
+/// For what git started, once git is gone: a hook has nothing to take back here.
+const LAST_CHANCE: Duration = Duration::from_secs(2);
+
+/// Ends git and all that it started: asked first, and killed if that is not enough.
+/// Asked, git takes its lock files back, and a worktree it is still filling, which
+/// lasts as long as deleting the files does: it gets `limit` for that, as for the
+/// command. Killed in the middle, it leaves a folder it no longer knows.
+async fn end(child: &mut tokio::process::Child, pid: Option<u32>, limit: Duration) {
+    let mut group = Group(pid);
+    if signal_group(pid, ASK) {
+        let _ = tokio::time::timeout(limit, child.wait()).await;
+        let others = async {
+            while signal_group(pid, IS_THERE) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        if tokio::time::timeout(LAST_CHANCE, others).await.is_ok() {
+            group.0 = None;
+            return;
+        }
     }
-    #[cfg(not(unix))]
-    let _ = pid;
+    drop(group);
+    // Where there are no groups, at least git itself.
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+}
+
+/// Killed when it goes, also when the worker does while it waits in `end`.
+struct Group(Option<u32>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        signal_group(self.0, KILL);
+    }
+}
+
+const IS_THERE: i32 = 0;
+const KILL: i32 = 9;
+const ASK: i32 = 15;
+
+/// To everyone in the group that `git` started above. `false` when nobody is
+/// left in it, and where there are no groups.
+#[cfg(unix)]
+fn signal_group(pid: Option<u32>, signal: i32) -> bool {
+    let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()) else {
+        return false;
+    };
+    // SAFETY: a plain syscall; the group is git's own.
+    unsafe { libc::killpg(pid, signal) == 0 }
+}
+
+#[cfg(not(unix))]
+fn signal_group(_pid: Option<u32>, _signal: i32) -> bool {
+    false
 }
 
 type PathLock = Arc<tokio::sync::Mutex<()>>;
