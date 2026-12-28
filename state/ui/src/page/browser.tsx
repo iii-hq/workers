@@ -142,6 +142,13 @@ function ColumnBody({
 /** The newest open request each pane has answered. The console hands it in
  * again when the page comes back, and it must not win twice. */
 const answered = new Map<string, number>()
+/** The newest any pane has. One that comes back to its own place later, in
+ * another workspace tab, is not who it was meant for. */
+let newestAnswered = 0
+function answer(paneKey: string, id: number) {
+  answered.set(paneKey, id)
+  newestAnswered = Math.max(newestAnswered, id)
+}
 
 export function StateBrowser({
   host,
@@ -165,6 +172,7 @@ export function StateBrowser({
 
   const [kept, keep] = usePaneState<unknown>(`state:${paneKey}:place`, null)
   const [left] = useState(() => parsePlace(kept))
+  const [meantForOthers] = useState(left.scope === null ? 0 : newestAnswered)
   const [scope, setScope] = useState(left.scope)
   const [key, setKey] = useState(left.key)
   useEffect(() => keep({ scope, key }), [keep, scope, key])
@@ -262,30 +270,32 @@ export function StateBrowser({
   // key" affordance) selects a scope, then its key, as each list loads —
   // the page can mount before the first fetch resolves.
   useEffect(() => {
-    if (!panelContext || panelContext.id === answered.get(paneKey)) return
+    if (!panelContext || panelContext.id === answered.get(paneKey) || panelContext.id <= meantForOthers) return
     const context = parseStatePanelContext(panelContext.context)
     if (!context) {
-      answered.set(paneKey, panelContext.id)
+      answer(paneKey, panelContext.id)
       return
     }
     if (scopes === null) return
     if (!scopes.includes(context.scope)) {
-      answered.set(paneKey, panelContext.id)
+      answer(paneKey, panelContext.id)
       return
     }
     if (scope !== context.scope) {
       setScope(context.scope)
       setKey(null)
+      // The keys on hand are the other scope's; the new ones come.
+      setKeys(null)
       return
     }
     if (keys === null) return
     if (!keys.includes(context.key)) {
-      answered.set(paneKey, panelContext.id)
+      answer(paneKey, panelContext.id)
       return
     }
-    answered.set(paneKey, panelContext.id)
+    answer(paneKey, panelContext.id)
     setKey(context.key)
-  }, [panelContext, paneKey, scopes, scope, keys])
+  }, [panelContext, paneKey, meantForOthers, scopes, scope, keys])
 
   useStateEvents(subscribe, (e) => {
     if (e.event_type === 'state:deleted') {
