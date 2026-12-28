@@ -19,7 +19,7 @@ import {
   usePage,
 } from '@iii-dev/native-ui'
 import { kanban } from '../api'
-import { priorityLabel, statusLabel } from '../format'
+import { mark, priorityLabel, statusLabel } from '../format'
 import { columns, meta, nameOf, online, projects, readable, releases, toast, wrote } from '../state'
 import { pick, pickAgent } from './pick'
 
@@ -45,7 +45,7 @@ export function NewPage(props: { params: JsonObject }) {
     const cols = columns()
     const i = await iii.ui.actionMenu(statusRow ?? null, {
       title: 'Column',
-      actions: cols.map((c) => ({ label: c.label, checked: c.id === status() })),
+      actions: cols.map((c) => ({ label: c.label, ...mark(c.id === status()) })),
     })
     if (cols[i]) setStatus(cols[i].id)
   }
@@ -53,7 +53,7 @@ export function NewPage(props: { params: JsonObject }) {
     const values = meta()?.priorities ?? []
     const i = await iii.ui.actionMenu(priorityRow ?? null, {
       title: 'Priority',
-      actions: values.map((p) => ({ label: priorityLabel(p), checked: p === priority() })),
+      actions: values.map((p) => ({ label: priorityLabel(p), ...mark(p === priority()) })),
     })
     if (values[i]) setPriority(values[i])
   }
@@ -151,7 +151,7 @@ export function NewPage(props: { params: JsonObject }) {
             testTag="new-assignee"
             icon={assignee() ? 'bot' : 'circle-dashed'}
             title="Assignee"
-            subtitle={assignee() ? nameOf(assignee() as string) : 'Unassigned'}
+            subtitle={assignee() ? nameOf(assignee() as string) : 'Nobody yet'}
             chevron
             onPress={() => void chooseAssignee()}
           />
