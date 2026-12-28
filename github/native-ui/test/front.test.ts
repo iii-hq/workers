@@ -686,7 +686,7 @@ describe('a repository that is not there', () => {
 })
 
 describe('what is fetched and where links go', () => {
-  it('no picture, recording or report is kept on the device', async () => {
+  it('a picture is kept on the device for who is signed in, a recording or a report for nobody', async () => {
     const w = world()
     const seen: Json[] = []
     const look = async (page: string, params: Json, options: Json = {}, steps: string[] = []) => {
@@ -702,7 +702,11 @@ describe('what is fetched and where links go', () => {
     await look('artifact', { ...at, artifact: 1 }, WIDE)
     await look('picture', { ...at, artifact: 1, url: '' })
     expect(seen.length).toBeGreaterThan(15)
-    for (const f of seen) expect(f).toEqual({ fn: 'github::pr::artifact-media', payload: expect.anything() })
+    const [pictures, others] = [seen.filter((f) => f.payload.login), seen.filter((f) => !f.payload.login)]
+    expect([pictures.length > 10, others.length > 0]).toEqual([true, true])
+    for (const f of pictures)
+      expect(f).toMatchObject({ fn: 'github::pr::artifact-media', key: 'ana', payload: { login: 'ana' } })
+    for (const f of others) expect(f).toEqual({ fn: 'github::pr::artifact-media', payload: expect.anything() })
   })
 
   it('an agent gets the address of the item, wherever its GitHub is', async () => {
