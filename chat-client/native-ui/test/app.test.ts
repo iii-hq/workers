@@ -31,7 +31,7 @@ describe('the list', () => {
     const w = world()
     w.conversations[0].muted = true
     const { host } = await open(w)
-    expect(host.items('conversations')[1]).toMatchObject({ hasCount: false, icon: 'volume-x' })
+    expect(host.items('conversations')[1]).toMatchObject({ hasCount: false, muted: true })
   })
 
   test('a machine that asks to come in is let in with its code', async () => {
@@ -182,7 +182,7 @@ describe('a conversation', () => {
 
   test('one can answer in a thread, react, edit and delete', async () => {
     const w = world()
-    const menus = pick('React', '🎉', 'Edit', 'Delete', 'Reply in a thread')
+    const menus = pick('React', 'Edit', 'Delete', 'Reply in a thread')
     const { host, did, say } = await open(w, { actionMenu: menus, confirm: () => true })
     await host.itemPress('conversations', 'general')
     await host.tick(20)
@@ -191,6 +191,8 @@ describe('a conversation', () => {
       await host.tick(20)
     }
     await menu('b')
+    await host.press('react-🎉')
+    expect(host.prop('reactions', 'open')).toBe(false)
     expect(did('message::react')).toEqual([{ message: 'b', emoji: '🎉', on: true }])
     await menu('c')
     expect(host.prop('message', 'value')).toBe('mine')
@@ -226,9 +228,69 @@ describe('a conversation', () => {
     expect(host.items('messages')[0]).toMatchObject({
       hasText: false,
       picture: { fn: 'chat-client::file::part', payload: { message: 'a', file: 'f' } },
-      files: 'contrato.pdf · 3 KB',
+      file0: { on: true, name: 'contrato.pdf', size: '3 KB', icon: 'file-text' },
+      file1: { on: false },
+      hasMoreFiles: false,
     })
     expect(JSON.stringify(host.items('messages')[0])).not.toContain('"key":"f')
+    // A tap shows it whole, on a page of its own, where it can be shared.
+    await host.itemEmit('messages', 'a', { type: 'Image' }, 'press', [1, 1])
+    await host.tick(20)
+    expect(host.prop('picture', 'title')).toBe('tela.png')
+    expect(host.find('share')).toBeTruthy()
+  })
+
+  test('a reaction is a chip: a tap adds the same one, or takes theirs back', async () => {
+    const w = world()
+    const by = (emoji: string, mine: boolean) => ({ emoji, mine, people: [{ name: 'bia', display_name: 'Bia' }] })
+    w.messages = [message('a', 1, 'done', { reactions: [by('🎉', false), by('👍', true)] })]
+    const { host, did } = await open(w)
+    await host.itemPress('conversations', 'general')
+    await host.tick(20)
+    expect(host.items('messages')[0]).toMatchObject({
+      reaction0: { on: true, text: '🎉 1', mine: false },
+      reaction1: { on: true, text: '👍 1', mine: true },
+      reaction2: { on: false },
+    })
+    await host.itemPress('messages', 'a', { testTag: 'reaction-0' })
+    await host.itemPress('messages', 'a', { testTag: 'reaction-1' })
+    await host.tick(20)
+    expect(did('message::react')).toEqual([
+      { message: 'a', emoji: '🎉', on: true },
+      { message: 'a', emoji: '👍', on: false },
+    ])
+  })
+
+  test('what an agent wrote for a person is marked, under the name and the picture of that person', async () => {
+    const w = world()
+    w.messages = [message('a', 1, 'a summary', { agent: true })]
+    const { host } = await open(w)
+    await host.itemPress('conversations', 'general')
+    await host.tick(20)
+    expect(host.items('messages')[0]).toMatchObject({ name: 'Bia', agent: true })
+  })
+
+  test('what did not go out can be sent again without looking for a menu', async () => {
+    const w = world()
+    w.messages = [
+      message('a', 0, 'hello', { person: { name: 'ana', display_name: 'Ana' }, error: 'no', outbox_id: 'o1' }),
+    ]
+    const { host, did } = await open(w)
+    await host.itemPress('conversations', 'general')
+    await host.tick(20)
+    expect(host.items('messages')[0]).toMatchObject({ failed: true, note: 'Not sent: no' })
+    await host.itemPress('messages', 'a', { text: 'Send again' })
+    await host.tick(20)
+    expect(did('message::retry')).toEqual([{ id: 'o1' }])
+  })
+
+  test('who is writing is said under the title, where nothing moves for it', async () => {
+    const { host, say } = await open(world())
+    await host.itemPress('conversations', 'dm')
+    await host.tick(20)
+    expect(host.prop('conversation', 'subtitle')).toBe('Encrypted')
+    await say({ type: 'typing', conversation: 'dm', thread: null, person: { name: 'bia', display_name: 'Bia' } })
+    expect(host.prop('conversation', 'subtitle')).toBe('Bia is writing…')
   })
 
   test('a change made with a key that is not accepted says so', async () => {
@@ -362,7 +424,8 @@ describe('new conversations, search and people', () => {
     await host.tick(20)
     await host.type('name', 'Salários 2027')
     await host.toggle('private')
-    await host.toggle('person-bia')
+    await host.press('person-bia')
+    expect(host.prop('person-bia', 'selected')).toBe(true)
     expect(host.prop('person-caio', 'enabled')).toBe(false)
     await host.press('create')
     await host.tick(20)

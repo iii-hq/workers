@@ -8,7 +8,7 @@ import { X } from '@iii-workers/icons'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Message } from './api'
 import { type ChatModel, type News, type State, waitingFor } from './model'
-import { plain } from './parse'
+import { plain } from './plain'
 
 export const PAGE_ID = 'chat-client'
 const STAYS = 8_000

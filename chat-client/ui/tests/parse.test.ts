@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { inline, onlyEmoji, parse, plain } from '../src/parse'
+import { inline, onlyEmoji, parse } from '../src/parse'
+import { plain } from '../src/plain'
 
 const names = { people: new Set(['ana', 'bia.costa']), channels: new Set(['general']) }
 const kinds = (text: string) => inline(text, names).map((p) => ('text' in p ? `${p.is}:${p.text}` : p.is))

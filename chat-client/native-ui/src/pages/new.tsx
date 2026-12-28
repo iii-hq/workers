@@ -1,29 +1,43 @@
 import {
+  Avatar,
   Button,
+  Card,
   Checkbox,
   Column,
   createMemo,
   createSignal,
   EmptyState,
   For,
+  Icon,
   iii,
   type JsonObject,
+  ListRow,
   Page,
+  Row,
   Scroll,
+  Sheet,
   Show,
+  StatusPanel,
   Switch,
   Text,
   TextField,
+  type Tone,
   usePage,
 } from '@iii-dev/native-ui'
 import type { Conversation, Person } from '../api'
 import { act, call } from '../api'
+import { LEAD, Section } from '../parts'
 import { conversation, openWith, people, readLists, setOpen } from '../state'
 
-const why = (p: Person) => (!p.in_chat ? 'has not opened the chat yet' : p.key_changed ? 'security key changed' : null)
+const why = (p: Person) => (!p.in_chat ? 'Has not opened the chat yet' : p.key_changed ? 'Security key changed' : null)
 
+/** Everybody one can write to, as rows: a tap chooses, another takes it back. */
 function PeoplePicker(props: { chosen: string[]; onChange: (names: string[]) => void }) {
   const others = createMemo(() => people().filter((p) => p.active && !p.me))
+  const toggle = (name: string) =>
+    props.onChange(
+      props.chosen.includes(name) ? props.chosen.filter((other) => other !== name) : [...props.chosen, name],
+    )
   return (
     <Show
       when={others().length > 0}
@@ -35,19 +49,19 @@ function PeoplePicker(props: { chosen: string[]; onChange: (names: string[]) => 
         />
       }
     >
-      <Column gap={4}>
+      <Column>
         <For each={others()}>
           {(p) => (
-            <Checkbox
+            <ListRow
               testTag={`person-${p.name}`}
+              title={p.display_name}
+              subtitle={why(p)}
               enabled={!why(p)}
-              checked={props.chosen.includes(p.name)}
-              onChange={(on) =>
-                props.onChange(on ? [...props.chosen, p.name] : props.chosen.filter((n) => n !== p.name))
-              }
-            >
-              {why(p) ? `${p.display_name} (${why(p)})` : p.display_name}
-            </Checkbox>
+              selected={props.chosen.includes(p.name)}
+              onPress={() => toggle(p.name)}
+              leading={<Avatar name={p.display_name} size={LEAD} />}
+              trailing={<Icon visible={props.chosen.includes(p.name)} name="check" size={18} />}
+            />
           )}
         </For>
       </Column>
@@ -65,11 +79,11 @@ export function DirectPage() {
     setBusy(false)
   }
   return (
-    <Page testTag="direct" title="New direct message">
-      <Scroll weight={1}>
-        <Column gap={16} padding={[16, 20]}>
-          <Text tone="secondary">Only the people in it can read it. One person, or a few.</Text>
-          <PeoplePicker chosen={chosen()} onChange={setChosen} />
+    <Page
+      testTag="direct"
+      title="New direct message"
+      bottom={
+        <Row padding={[8, 12]}>
           <Button
             testTag="begin"
             kind="primary"
@@ -79,6 +93,15 @@ export function DirectPage() {
           >
             Start
           </Button>
+        </Row>
+      }
+    >
+      <Scroll weight={1}>
+        <Column>
+          <Text role="small" tone="muted" padding={[12, 16, 8, 16]}>
+            One person, or a few. Only the people in it can read it.
+          </Text>
+          <PeoplePicker chosen={chosen()} onChange={setChosen} />
         </Column>
       </Scroll>
     </Page>
@@ -109,25 +132,11 @@ export function ChannelPage() {
     if (made) void page.pop()
   }
   return (
-    <Page testTag="channel" title="New channel">
-      <Scroll weight={1}>
-        <Column gap={16} padding={[16, 20]}>
-          <TextField
-            testTag="name"
-            label="Name"
-            placeholder="releases"
-            autocorrect={false}
-            value={name()}
-            onChange={setName}
-          />
-          <TextField testTag="topic" label="What it is for (optional)" value={topic()} onChange={setTopic} />
-          <Switch testTag="private" checked={secret()} onChange={setSecret} a11yLabel="Private" label="Private" />
-          <Text role="small" tone="muted">
-            {secret()
-              ? 'Only the people you add can see it, and it is encrypted. This cannot be changed later.'
-              : 'Everyone on the team can find it and join.'}
-          </Text>
-          <PeoplePicker chosen={chosen()} onChange={setChosen} />
+    <Page
+      testTag="channel"
+      title="New channel"
+      bottom={
+        <Row padding={[8, 12]}>
           <Button
             testTag="create"
             kind="primary"
@@ -137,6 +146,33 @@ export function ChannelPage() {
           >
             Create channel
           </Button>
+        </Row>
+      }
+    >
+      <Scroll weight={1}>
+        <Column>
+          <Column gap={16} padding={[16, 16, 4, 16]}>
+            <TextField
+              testTag="name"
+              label="Name"
+              leadingIcon="hash"
+              placeholder="releases"
+              autocorrect={false}
+              value={name()}
+              onChange={setName}
+            />
+            <TextField testTag="topic" label="What it is for (optional)" value={topic()} onChange={setTopic} />
+            <Column gap={4}>
+              <Switch testTag="private" checked={secret()} onChange={setSecret} a11yLabel="Private" label="Private" />
+              <Text role="small" tone="muted">
+                {secret()
+                  ? 'Only the people you add can see it, and it is encrypted. This cannot be changed later.'
+                  : 'Everyone on the team can find it and join.'}
+              </Text>
+            </Column>
+          </Column>
+          <Section>People</Section>
+          <PeoplePicker chosen={chosen()} onChange={setChosen} />
         </Column>
       </Scroll>
     </Page>
@@ -172,58 +208,88 @@ export function MembersPage(props: { params: JsonObject }) {
       confirm: 'Accept new key',
     })
     if (yes)
-      await act(
-        async () => (await call('person::trust', { person: person.name }), await readLists(), await look(person)),
-      )
+      await act(async () => {
+        await call('person::trust', { person: person.name })
+        await readLists()
+        await look(person)
+      })
+  }
+  /** The person whose number is on screen. */
+  const asked = () => people().find((p) => p.name === safety()?.name)
+  const says = (p: Person): [string | null, Tone] => {
+    if (p.key_changed) return ['Security key changed', 'warning']
+    if (!p.active) return ['Left the team', 'faint']
+    if (p.me) return [null, 'faint']
+    if (!p.in_chat) return ['Has not opened the chat yet', 'faint']
+    return p.verified ? ['Number compared', 'success'] : [null, 'faint']
   }
   return (
     <Page testTag="members" title="People">
       <Scroll weight={1}>
-        <Column gap={12} padding={[16, 20]}>
+        <Column padding={[8, 0]}>
           <For each={here()}>
             {(p) => (
-              <Column gap={8}>
-                <Button
-                  testTag={`member-${p.name}`}
-                  kind="ghost"
-                  icon={p.key_changed ? 'triangle-alert' : p.verified ? 'shield-check' : 'user'}
-                  enabled={!p.me && p.in_chat}
-                  onPress={() => void look(p)}
-                >
-                  {`${p.display_name}${p.me ? ' (you)' : p.active ? '' : ' (left the team)'}${p.key_changed ? ': security key changed' : ''}`}
-                </Button>
-                <Show when={safety()?.name === p.name}>
-                  <Column gap={8} padding={[0, 12]}>
-                    <Text role="small" tone="secondary">
-                      Compare this number with {p.display_name} in person or on a call. When both of you see the same,
-                      nobody is in between.
-                    </Text>
-                    <Text testTag="safety" role="code" selectable>
-                      {safety()?.number}
-                    </Text>
-                    <Show
-                      when={!p.key_changed}
-                      fallback={
-                        <Button testTag="accept-key" onPress={() => void accept(p)}>
-                          Accept new key
-                        </Button>
-                      }
-                    >
-                      <Checkbox
-                        testTag="verified"
-                        checked={!!safety()?.verified}
-                        onChange={(on) => void verify(p.name, on)}
-                      >
-                        We compared it, and it is the same
-                      </Checkbox>
-                    </Show>
-                  </Column>
-                </Show>
-              </Column>
+              <ListRow
+                testTag={`member-${p.name}`}
+                title={p.me ? `${p.display_name} (you)` : p.display_name}
+                subtitle={says(p)[0]}
+                subtitleTone={says(p)[1]}
+                chevron={!p.me && p.in_chat}
+                onPress={() => {
+                  if (!p.me && p.in_chat) void look(p)
+                }}
+                leading={<Avatar name={p.display_name} size={LEAD} />}
+              />
             )}
           </For>
         </Column>
       </Scroll>
+      <Sheet
+        testTag="safety-sheet"
+        open={safety() !== null}
+        title={asked()?.display_name ?? ''}
+        onDismiss={() => setSafety(null)}
+      >
+        <Show when={asked()} keyed={false}>
+          {(p) => (
+            <Column gap={14} padding={[0, 0, 16, 0]}>
+              <Show when={p().key_changed}>
+                <StatusPanel
+                  variant="warn"
+                  icon="triangle-alert"
+                  headline="Security key changed"
+                  detail={`${p().display_name} started over, or somebody else is writing under this name.`}
+                />
+              </Show>
+              <Text role="small" tone="secondary">
+                Compare this number with {p().display_name} in person or on a call. When both of you see the same,
+                nobody is in between.
+              </Text>
+              <Card>
+                <Text testTag="safety" role="code" selectable>
+                  {safety()?.number}
+                </Text>
+              </Card>
+              <Show
+                when={!p().key_changed}
+                fallback={
+                  <Button testTag="accept-key" kind="primary" onPress={() => void accept(p())}>
+                    Accept new key
+                  </Button>
+                }
+              >
+                <Checkbox
+                  testTag="verified"
+                  checked={!!safety()?.verified}
+                  onChange={(on) => void verify(p().name, on)}
+                >
+                  We compared it, and it is the same
+                </Checkbox>
+              </Show>
+            </Column>
+          )}
+        </Show>
+      </Sheet>
     </Page>
   )
 }

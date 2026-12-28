@@ -1,6 +1,6 @@
 /** Everything before the chat opens: joining, keys, letting this machine in. */
 
-import type { JSX } from '@iii-dev/native-ui'
+import type { IconName, JSX } from '@iii-dev/native-ui'
 import {
   Button,
   Card,
@@ -10,6 +10,7 @@ import {
   EmptyState,
   For,
   iii,
+  Row,
   Scroll,
   Show,
   Spinner,
@@ -18,12 +19,14 @@ import {
   TextField,
 } from '@iii-dev/native-ui'
 import { act, call } from '../api'
+import { reading, Tile } from '../parts'
 import { keptRecovery, postponeRecovery, recovery, refresh, setRecovery, status } from '../state'
 
-function Step(props: { title: string; words?: string | null; children?: JSX.Element }) {
+function Step(props: { icon: IconName; title: string; words?: string | null; children?: JSX.Element }) {
   return (
     <Scroll weight={1}>
-      <Column gap={16} padding={[24, 20]}>
+      <Column alignSelf="center" width={reading()} gap={16} padding={[28, 20]}>
+        <Tile icon={props.icon} size={48} />
         <Text role="title">{props.title}</Text>
         <Show when={props.words}>
           <Text tone="secondary">{props.words}</Text>
@@ -51,6 +54,7 @@ function RecoveryCode(props: { code: string }) {
   const [saved, setSaved] = createSignal(false)
   return (
     <Step
+      icon="key-round"
       title="Save your recovery code"
       words="Your private messages are locked for your machines, and nobody else can open them, not even the team's server. If you lose all your machines, this code is the only way back to them. Once you tap Done it is not shown again."
     >
@@ -62,7 +66,10 @@ function RecoveryCode(props: { code: string }) {
           testTag="copy-code"
           icon="copy"
           onPress={() =>
-            void act(async () => (await iii.clipboard.writeText(props.code), iii.ui.toast('Copied', 'success')))
+            void act(async () => {
+              await iii.clipboard.writeText(props.code)
+              iii.ui.toast('Copied', 'success')
+            })
           }
         >
           Copy
@@ -71,12 +78,14 @@ function RecoveryCode(props: { code: string }) {
       <Checkbox testTag="saved" checked={saved()} onChange={setSaved}>
         I saved it where I keep my passwords
       </Checkbox>
-      <Button testTag="done" kind="primary" enabled={saved()} onPress={() => void keptRecovery()}>
-        Done
-      </Button>
-      <Button testTag="later" kind="ghost" onPress={postponeRecovery}>
-        Do it later
-      </Button>
+      <Row gap={8} align="center">
+        <Button testTag="done" kind="primary" enabled={saved()} onPress={() => void keptRecovery()}>
+          Done
+        </Button>
+        <Button testTag="later" kind="ghost" onPress={postponeRecovery}>
+          Do it later
+        </Button>
+      </Row>
     </Step>
   )
 }
@@ -115,6 +124,7 @@ function NewMachine() {
   const { busy, run } = useBusy()
   return (
     <Step
+      icon="laptop"
       title="Let this machine in"
       words={`You already use the chat on another machine. Open Team chat there: it says that “${status()?.machine}” asks to come in. See that it shows this same code, and let this machine in.`}
     >
@@ -124,9 +134,11 @@ function NewMachine() {
           <Text tone="muted">The team's server cannot be reached now. This goes on by itself when it can.</Text>
         }
       >
-        <Text testTag="pairing-code" role="display">
-          {status()?.pairing_code}
-        </Text>
+        <Card>
+          <Text testTag="pairing-code" role="display">
+            {status()?.pairing_code}
+          </Text>
+        </Card>
       </Show>
       <Button testTag="ask-again" enabled={!busy()} onPress={() => void run(() => call('setup::ask-again'))}>
         Ask again
@@ -174,6 +186,7 @@ export function Setup() {
       </Show>
       <Show when={is('no_team')}>
         <Step
+          icon="messages-square"
           title="Join your team's chat"
           words="Channels, direct messages and files, only for your team, on a server that is yours."
         >
@@ -181,7 +194,11 @@ export function Setup() {
         </Step>
       </Show>
       <Show when={is('choose_team')}>
-        <Step title="Which team?" words="This machine is on more than one team. The chat shows one at a time.">
+        <Step
+          icon="users"
+          title="Which team?"
+          words="This machine is on more than one team. The chat shows one at a time."
+        >
           <For each={status()?.teams ?? []}>
             {(t) => (
               <Button enabled={!busy()} onPress={() => void run(() => call('team::use', { team: t.id }))}>
@@ -193,6 +210,7 @@ export function Setup() {
       </Show>
       <Show when={is('new_person')}>
         <Step
+          icon="messages-square"
           title={`Welcome, ${status()?.me?.display_name ?? ''}`}
           words={`You are joining ${team()}. Channels are open to the team; direct messages and private channels are encrypted on your machines, so only the people in them can read them.`}
         >
@@ -216,6 +234,7 @@ export function Setup() {
       </Show>
       <Show when={is('refused')}>
         <Step
+          icon="shield-off"
           title="This machine was turned away"
           words={`On another machine of @${status()?.me?.name ?? status()?.team?.name ?? ''} somebody pressed “Not mine”. This one cannot open that person's chat, nor start over in their name. If that was a mistake, leave here, and join again with a new invite made on the other machine.`}
         >
@@ -231,6 +250,7 @@ export function Setup() {
       </Show>
       <Show when={is('removed', 'started_over')}>
         <Step
+          icon="laptop"
           title={
             stage() === 'removed' ? 'This machine was removed from your chat' : 'You started over on another machine'
           }
@@ -254,7 +274,10 @@ export function Setup() {
         <Show
           when={error()?.code === 'NOT_A_MEMBER'}
           fallback={
-            <Step title={onHost() ? "The team's chat lives on this machine" : 'The chat cannot be opened'}>
+            <Step
+              icon={onHost() ? 'server' : 'circle-alert'}
+              title={onHost() ? "The team's chat lives on this machine" : 'The chat cannot be opened'}
+            >
               <StatusPanel
                 testTag="blocked"
                 variant={onHost() ? 'info' : 'warn'}
@@ -269,6 +292,7 @@ export function Setup() {
           }
         >
           <Step
+            icon="users"
             title="You are not on this team any more"
             words="Somebody removed you, or this machine, from it. If that was a mistake, ask an admin for a new invite under the same name: your channels, messages and keys are still here."
           >

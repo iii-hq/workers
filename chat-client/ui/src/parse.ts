@@ -169,17 +169,6 @@ export function parse(source: string, names: Names): Block[] {
   return blocks
 }
 
-/** One line without marks, for lists and notices. */
-export function plain(source: string): string {
-  return source
-    .replace(/(`{3,}|~{3,})[\w+#.-]*/g, ' ')
-    .replace(/!?\[([^\]\n]+)\]\([^)\s]+\)/g, '$1')
-    .replace(/(\*\*|~~|`)/g, '')
-    .replace(/^\s*(?:[>#]+|[-*•])\s+/gm, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
 /** Nothing but one to three emoji: shown large. */
 export const onlyEmoji = (text: string) =>
   /^(?:\p{Extended_Pictographic}(?:\p{Emoji_Modifier}|\uFE0F|\u200D\p{Extended_Pictographic})*\s*|\p{Regional_Indicator}{2}\s*){1,3}$/u.test(

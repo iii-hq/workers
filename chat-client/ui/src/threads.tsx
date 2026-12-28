@@ -5,7 +5,7 @@ import type { Message, ThreadItem } from './api'
 import { useWhen } from './bits'
 import { useChat } from './model'
 import { Panel } from './panels'
-import { plain } from './parse'
+import { plain } from './plain'
 import { useScreen } from './screen'
 
 const words = (m: Message) => (m.deleted ? 'Deleted message' : plain(m.text) || m.files[0]?.name || '')

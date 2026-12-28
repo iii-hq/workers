@@ -1,16 +1,21 @@
 import {
+  Avatar,
   Badge,
+  type BadgeVariant,
   Button,
   Column,
   createEffect,
   createList,
   createMemo,
   EmptyState,
+  Icon,
   IconButton,
+  type IconName,
   iii,
   List,
   ListDetail,
   ListRow,
+  type NodeRef,
   onMount,
   Page,
   Row,
@@ -18,8 +23,11 @@ import {
   StatusPanel,
   Text,
   Timestamp,
+  type Tone,
 } from '@iii-dev/native-ui'
+import { plain } from '../../../ui/src/plain'
 import type { Conversation } from '../api'
+import { firstName, LEAD } from '../parts'
 import {
   conversations,
   machines,
@@ -45,61 +53,72 @@ interface Line {
   kind: 0 | 1
   title: string
   subtitle: string
-  icon: string
+  subtitleTone: Tone
+  /** A person is their picture; anything else is an icon on a tile. */
+  who: string
+  icon: IconName | null
+  shape: 'circle' | 'rounded'
   at: number | null
   hasAt: boolean
   count: string
+  countIcon: IconName | null
+  countLook: BadgeVariant
   hasCount: boolean
-  hot: boolean
+  muted: boolean
   selected: boolean
 }
 
+const EMPTY: Line = {
+  key: '',
+  kind: 0,
+  title: '',
+  subtitle: '',
+  subtitleTone: 'faint',
+  who: '',
+  icon: null,
+  shape: 'rounded',
+  at: null,
+  hasAt: false,
+  count: '',
+  countIcon: null,
+  countLook: 'default',
+  hasCount: false,
+  muted: false,
+  selected: false,
+}
+
 function line(c: Conversation, selected: boolean): Line {
-  const who = c.last ? (c.last.mine ? 'You' : c.last.person.display_name) : ''
-  const said = c.last?.text.replace(/\s+/g, ' ') ?? ''
+  const who = c.last ? (c.last.mine ? 'You' : firstName(c.last.person.display_name)) : ''
+  const said = plain(c.last?.text ?? '')
   const fresh = c.member && !c.muted && c.unread > 0
+  const alone = c.kind === 'direct' && c.people.length <= 2
   return {
+    ...EMPTY,
     key: c.id,
-    kind: 0,
     title: c.title,
-    subtitle: said ? (c.kind === 'direct' && !c.last?.mine ? said : `${who}: ${said}`) : c.topic,
-    icon: c.muted
-      ? 'volume-x'
-      : c.kind === 'open'
-        ? 'hash'
-        : c.kind === 'private'
-          ? 'lock'
-          : c.people.length > 2
-            ? 'users'
-            : 'message-circle',
+    subtitle: said ? (alone && !c.last?.mine ? said : `${who}: ${said}`) : c.topic,
+    subtitleTone: fresh ? 'secondary' : 'faint',
+    who: alone ? c.title : '',
+    icon: alone ? null : c.kind === 'direct' ? 'users' : c.kind === 'private' ? 'lock' : 'hash',
+    shape: c.kind === 'direct' ? 'circle' : 'rounded',
     at: c.last?.at ?? null,
     hasAt: !!c.last,
     count: String(c.mentions || c.unread),
+    countIcon: c.mentions > 0 ? 'at-sign' : null,
+    countLook: c.mentions > 0 ? 'accent' : 'default',
     hasCount: fresh,
-    hot: fresh && c.mentions > 0,
+    muted: c.muted,
     selected,
   }
 }
 
-const section = (title: string): Line => ({
-  key: `section ${title}`,
-  kind: 1,
-  title,
-  subtitle: '',
-  icon: 'hash',
-  at: null,
-  hasAt: false,
-  count: '',
-  hasCount: false,
-  hot: false,
-  selected: false,
-})
+const section = (title: string): Line => ({ ...EMPTY, key: `section ${title}`, kind: 1, title })
 
 const THREADS = 'threads'
 const threadsLine = (unread: number): Line => ({
-  ...section('Threads'),
+  ...EMPTY,
   key: THREADS,
-  kind: 0,
+  title: 'Threads',
   icon: 'message-square',
   count: String(unread),
   hasCount: unread > 0,
@@ -123,8 +142,8 @@ function Conversations() {
     list.set([...(threads().length > 0 ? [threadsLine(unreadThreads())] : []), ...lines(conversations(), open())]),
   )
   const cameIn = () => machines().filter((m) => m.new)
-  return (
-    <Column weight={1}>
+  const Notices = () => (
+    <Column gap={8} padding={[8, 12, 0, 12]}>
       <Show when={waiting()[0]} keyed={false}>
         {(ask) => (
           <StatusPanel
@@ -133,7 +152,6 @@ function Conversations() {
             icon="laptop"
             headline={`${ask().name} asks to open your chat`}
             detail="Let it in only if it is yours."
-            padding={[8, 12]}
             action={
               <Button testTag="see-machine" small kind="primary" onPress={() => void iii.nav.push('machines')}>
                 Check it
@@ -149,9 +167,8 @@ function Conversations() {
           icon="shield-check"
           headline={`${cameIn().length === 1 ? cameIn()[0].name : `${cameIn().length} machines`} came into your chat`}
           detail="It reads and writes as you. If it is not yours, remove it."
-          padding={[8, 12]}
           action={
-            <Button testTag="see-new-machine" small kind="primary" onPress={() => void iii.nav.push('machines')}>
+            <Button testTag="see-new-machine" small onPress={() => void iii.nav.push('machines')}>
               Check it
             </Button>
           }
@@ -164,7 +181,6 @@ function Conversations() {
           icon="key-round"
           headline="Your recovery code is not saved yet"
           detail="Without it, losing your machines loses your private messages."
-          padding={[8, 12]}
           action={
             <Button testTag="see-code" small onPress={() => void iii.nav.push('machines')}>
               See it
@@ -172,40 +188,50 @@ function Conversations() {
           }
         />
       </Show>
-      <List
-        testTag="conversations"
-        weight={1}
-        source={list}
-        onRefresh={() => void refresh()}
-        templates={[
-          (row) => (
-            <ListRow
-              title={row.title}
-              subtitle={row.subtitle}
-              icon={row.icon}
-              selected={row.selected}
-              onPress={(item: Line) => (item.key === THREADS ? void iii.nav.push('threads') : setOpen(item.key))}
-              trailing={
-                <Row gap={8} align="center">
-                  <Timestamp visible={row.hasAt} at={row.at} style="short" role="micro" tone="muted" />
-                  <Badge visible={row.hasCount} variant="accent" text={row.count} />
-                </Row>
-              }
-            />
-          ),
-          (row) => <Text role="smallStrong" tone="secondary" padding={[14, 16, 6, 16]} text={row.title} />,
-        ]}
-        empty={<EmptyState icon="messages-square" title="No conversations yet" />}
-      />
     </Column>
+  )
+  return (
+    <List
+      testTag="conversations"
+      weight={1}
+      source={list}
+      onRefresh={() => void refresh()}
+      header={
+        <Show when={waiting().length > 0 || cameIn().length > 0 || status()?.code_not_kept}>
+          <Notices />
+        </Show>
+      }
+      templates={[
+        (row) => (
+          <ListRow
+            title={row.title}
+            subtitle={row.subtitle}
+            subtitleTone={row.subtitleTone}
+            selected={row.selected}
+            onPress={(item: Line) => (item.key === THREADS ? void iii.nav.push('threads') : setOpen(item.key))}
+            leading={<Avatar name={row.who} icon={row.icon} shape={row.shape} size={LEAD} />}
+            trailing={
+              <Row gap={8} align="center">
+                <Icon visible={row.muted} name="volume-x" size={14} tone="faint" />
+                <Badge visible={row.hasCount} variant={row.countLook} icon={row.countIcon} text={row.count} />
+                <Timestamp visible={row.hasAt} at={row.at} style="short" role="small" tone="faint" />
+              </Row>
+            }
+          />
+        ),
+        (row) => <Text role="micro" tone="muted" padding={[18, 16, 6, 16]} text={row.title} />,
+      ]}
+      empty={<EmptyState icon="messages-square" title="No conversations yet" />}
+    />
   )
 }
 
 export function RootPage() {
   onMount(start)
   const ready = createMemo(() => status()?.stage === 'ready' && !recovery())
+  let plus: NodeRef | undefined
   const add = async () => {
-    const which = await iii.ui.actionMenu(null, {
+    const which = await iii.ui.actionMenu(plus ?? null, {
       actions: [
         { label: 'New direct message', icon: 'message-circle' },
         { label: 'New channel', icon: 'hash' },
@@ -234,18 +260,28 @@ export function RootPage() {
           visible={ready()}
           onPress={() => void iii.nav.push('machines')}
         />,
-        <IconButton testTag="new" icon="plus" label="New conversation" visible={ready()} onPress={() => void add()} />,
+        <IconButton
+          testTag="new"
+          ref={(node) => {
+            plus = node
+          }}
+          icon="plus"
+          label="New conversation"
+          visible={ready()}
+          onPress={() => void add()}
+        />,
       ]}
       top={
         <Show when={ready() && !online()}>
-          <StatusPanel
-            testTag="offline"
-            variant="warn"
-            icon="wifi-off"
-            headline="Offline"
-            detail="You can read and write; messages go out when the team's server is back."
-            padding={[8, 12]}
-          />
+          <Column padding={[8, 12, 0, 12]}>
+            <StatusPanel
+              testTag="offline"
+              variant="warn"
+              icon="wifi-off"
+              headline="Offline"
+              detail="You can read and write; messages go out when the team's server is back."
+            />
+          </Column>
         </Show>
       }
     >

@@ -1,4 +1,5 @@
 import {
+  Avatar,
   createList,
   createSignal,
   EmptyState,
@@ -10,16 +11,21 @@ import {
   Row,
   Show,
   TextField,
+  Timestamp,
 } from '@iii-dev/native-ui'
+import { plain } from '../../../ui/src/plain'
 import type { Hit } from '../api'
 import { call, say } from '../api'
+import { LEAD } from '../parts'
 
 interface Found {
   key: string
   conversation: string
   thread: string
+  who: string
   title: string
   subtitle: string
+  at: number
 }
 
 export function SearchPage() {
@@ -48,8 +54,10 @@ export function SearchPage() {
           key: m.id,
           conversation: m.conversation,
           thread: m.thread ?? m.id,
-          title: m.text.replace(/\s+/g, ' ') || m.files.map((f) => f.name).join(', '),
+          who: m.person.display_name,
+          title: plain(m.text) || m.files.map((f) => f.name).join(', '),
           subtitle: `${m.mine ? 'You' : m.person.display_name} · ${kind === 'direct' ? 'direct message' : `#${title}`}`,
+          at: m.at,
         })),
       )
     } catch (e) {
@@ -87,7 +95,6 @@ export function SearchPage() {
       <List
         testTag="hits"
         weight={1}
-        dividers
         source={list}
         templates={[
           (row) => (
@@ -95,6 +102,8 @@ export function SearchPage() {
               title={row.title}
               titleLines={2}
               subtitle={row.subtitle}
+              leading={<Avatar name={row.who} size={LEAD} />}
+              trailing={<Timestamp at={row.at} style="short" role="small" tone="faint" />}
               onPress={(item: Found) =>
                 void iii.nav.push('thread', { conversation: item.conversation, message: item.thread })
               }

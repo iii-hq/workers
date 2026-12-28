@@ -7,6 +7,7 @@
  */
 import { defineApp } from '@iii-dev/native-ui'
 import { ThreadPage } from './pages/conversation'
+import { PicturePage } from './pages/files'
 import { MachinesPage } from './pages/machines'
 import { ChannelPage, DirectPage, MembersPage } from './pages/new'
 import { RootPage } from './pages/root'
@@ -20,6 +21,7 @@ defineApp({
     thread: ThreadPage,
     threads: ThreadsPage,
     search: SearchPage,
+    picture: PicturePage,
     machines: MachinesPage,
     members: MembersPage,
     direct: { component: DirectPage, modal: true },

@@ -1,4 +1,5 @@
 import {
+  Avatar,
   Badge,
   createEffect,
   createList,
@@ -10,12 +11,16 @@ import {
   Row,
   Timestamp,
 } from '@iii-dev/native-ui'
+import { plain } from '../../../ui/src/plain'
 import type { Message, ThreadItem } from '../api'
+import { firstName, LEAD } from '../parts'
 import { refresh, threads } from '../state'
 
 interface Line {
   key: string
   conversation: string
+  /** Who began it. */
+  who: string
   title: string
   subtitle: string
   at: number
@@ -23,14 +28,15 @@ interface Line {
   hasCount: boolean
 }
 
-const words = (m: Message) => (m.deleted ? 'Deleted message' : m.text.replace(/\s+/g, ' ') || (m.files[0]?.name ?? ''))
-const who = (m: Message) => (m.mine ? 'You' : m.person.display_name)
+const words = (m: Message) => (m.deleted ? 'Deleted message' : plain(m.text) || (m.files[0]?.name ?? ''))
+const who = (m: Message) => (m.mine ? 'You' : firstName(m.person.display_name))
 const unread = (t: ThreadItem) => t.message.replies?.unread ?? 0
 
 const line = (t: ThreadItem): Line => ({
   key: t.message.id,
   conversation: t.conversation,
-  title: `${who(t.message)}: ${words(t.message)}`,
+  who: t.message.person.display_name,
+  title: words(t.message),
   subtitle: `${t.kind === 'direct' ? t.title : `#${t.title}`} · ${who(t.last)}: ${words(t.last)}`,
   at: t.message.replies?.last_at ?? t.last.at,
   count: String(unread(t)),
@@ -49,7 +55,6 @@ export function ThreadsPage() {
       <List
         testTag="threads"
         weight={1}
-        dividers
         source={list}
         onRefresh={() => void refresh()}
         templates={[
@@ -58,13 +63,14 @@ export function ThreadsPage() {
               title={row.title}
               titleLines={2}
               subtitle={row.subtitle}
+              leading={<Avatar name={row.who} size={LEAD} />}
               onPress={(item: Line) =>
                 void iii.nav.push('thread', { conversation: item.conversation, message: item.key })
               }
               trailing={
                 <Row gap={8} align="center">
-                  <Timestamp at={row.at} style="short" role="micro" tone="muted" />
-                  <Badge visible={row.hasCount} variant="accent" text={row.count} />
+                  <Badge visible={row.hasCount} text={row.count} />
+                  <Timestamp at={row.at} style="short" role="small" tone="faint" />
                 </Row>
               }
             />

@@ -8,6 +8,7 @@ import {
   For,
   IconButton,
   iii,
+  ListRow,
   Page,
   Row,
   Scroll,
@@ -17,6 +18,7 @@ import {
 } from '@iii-dev/native-ui'
 import type { Ask, Machine } from '../api'
 import { act, call } from '../api'
+import { Section, Tile } from '../parts'
 import { keptRecovery, machines, readLists, status, waiting } from '../state'
 
 export function MachinesPage() {
@@ -74,83 +76,85 @@ export function MachinesPage() {
       <Text testTag="ask-code" role="display">
         {p.ask.code}
       </Text>
-      <Button
-        testTag="approve"
-        kind="primary"
-        enabled={!busy()}
-        onPress={() => void run(() => call('machine::approve', { id: p.ask.id, code: p.ask.code }))}
-      >
-        The code is the same, let it in
-      </Button>
-      <Button testTag="dismiss" enabled={!busy()} onPress={() => void dismiss(p.ask)}>
-        Not mine
-      </Button>
+      <Row gap={8} wrap>
+        <Button
+          testTag="approve"
+          kind="primary"
+          enabled={!busy()}
+          onPress={() => void run(() => call('machine::approve', { id: p.ask.id, code: p.ask.code }))}
+        >
+          Same code, let it in
+        </Button>
+        <Button testTag="dismiss" enabled={!busy()} onPress={() => void dismiss(p.ask)}>
+          Not mine
+        </Button>
+      </Row>
     </Card>
   )
   return (
-    <Page testTag="machines-page" title="Your machines">
+    <Page testTag="machines-page" title="Machines">
       <Scroll weight={1}>
-        <Column gap={16} padding={[16, 20]}>
-          <For each={waiting()}>{(ask) => <Asking ask={ask} />}</For>
-          <Text role="smallStrong" tone="secondary">
-            Machines that read and write as you
-          </Text>
+        <Column>
+          <Show when={waiting().length > 0}>
+            <Column gap={8} padding={[12, 12, 0, 12]}>
+              <For each={waiting()}>{(ask) => <Asking ask={ask} />}</For>
+            </Column>
+          </Show>
+          <Section>Your machines</Section>
           <For each={real()}>
             {(m) => (
-              <Row gap={10} align="center">
-                <Column weight={1} gap={2}>
-                  <Text role="strong">{m.name}</Text>
-                  <Show
-                    when={!m.this}
-                    fallback={
-                      <Text role="micro" tone="muted">
-                        The machine this app is connected to
-                      </Text>
-                    }
-                  >
-                    <Timestamp at={m.added_at} style="date" role="micro" tone="muted" />
-                  </Show>
-                </Column>
-                <Badge visible={fresh().includes(m.id)} variant="accent" text="new" />
-                <IconButton
-                  testTag={`remove-${m.id}`}
-                  visible={!m.this}
-                  icon="trash-2"
-                  label={`Remove ${m.name}`}
-                  enabled={!busy()}
-                  onPress={() => void remove(m)}
-                />
-              </Row>
+              <ListRow
+                title={m.name}
+                subtitle={m.this ? 'This app is connected to it' : null}
+                leading={<Tile icon="laptop" />}
+                trailing={
+                  <Row gap={8} align="center">
+                    <Badge visible={fresh().includes(m.id)} variant="accent" text="new" />
+                    <Timestamp visible={!m.this} at={m.added_at} style="date" role="small" tone="faint" />
+                    <IconButton
+                      testTag={`remove-${m.id}`}
+                      visible={!m.this}
+                      icon="trash-2"
+                      label={`Remove ${m.name}`}
+                      enabled={!busy()}
+                      onPress={() => void remove(m)}
+                    />
+                  </Row>
+                }
+              />
             )}
           </For>
-          <Show when={codeOpen()}>
-            <Card testTag="code-card" tone="attention" gap={12}>
-              <Text role="strong">Recovery code</Text>
-              <Show
-                when={code()}
-                fallback={
+          <Column gap={16} padding={[8, 16, 20, 16]}>
+            <Text role="small" tone="muted">
+              Each of them reads and writes as you. To add another, or to make a new recovery code, open Team chat in
+              the ADE.
+            </Text>
+            <Show when={codeOpen()}>
+              <Card testTag="code-card" tone="attention" gap={12}>
+                <Text role="strong">Recovery code</Text>
+                <Show
+                  when={code()}
+                  fallback={
+                    <Text>
+                      One was made and you have not said that you saved it. It cannot be shown any more: if you do not
+                      have it, make a new one in Team chat in the ADE.
+                    </Text>
+                  }
+                >
                   <Text>
-                    One was made and you have not said that you saved it. It cannot be shown any more: if you do not
-                    have it, make a new one in Team chat in the ADE.
+                    The only way back to your private messages if you lose all your machines. Save it where you keep
+                    your passwords:
                   </Text>
-                }
-              >
-                <Text>
-                  The only way back to your private messages if you lose all your machines. Save it where you keep your
-                  passwords:
-                </Text>
-                <Text testTag="pending-code" role="code" selectable>
-                  {code()}
-                </Text>
-              </Show>
-              <Button testTag="have-code" onPress={() => void keptRecovery()}>
-                I saved it
-              </Button>
-            </Card>
-          </Show>
-          <Text role="small" tone="muted">
-            To add another machine or make a new recovery code, open Team chat in the ADE.
-          </Text>
+                  <Text testTag="pending-code" role="code" selectable>
+                    {code()}
+                  </Text>
+                </Show>
+                <Button testTag="have-code" onPress={() => void keptRecovery()}>
+                  I saved it
+                </Button>
+              </Card>
+            </Show>
+          </Column>
         </Column>
       </Scroll>
     </Page>

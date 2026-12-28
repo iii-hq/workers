@@ -24,7 +24,7 @@ import { hasDraft, useDrafts } from './drafts'
 import { unreadThreads, useChat } from './model'
 import { askToNotify, canAskToNotify, dismissNotifyHint, useNotifyState } from './notices'
 import { listed } from './order'
-import { plain } from './parse'
+import { plain } from './plain'
 import { say } from './say'
 import { useScreen } from './screen'
 
