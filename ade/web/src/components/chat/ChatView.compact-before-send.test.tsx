@@ -284,10 +284,12 @@ it('stays at Keep after a Stop until the harness took the message', async () => 
   }
   const refused = await stopped('And the docs.')
   expect(chip()?.textContent).toBe('Keep216k')
+  // The next one goes out before the harness answered the first.
+  const taken = await stopped('And the tests.')
+  expect(stream).toHaveBeenCalledTimes(2)
+  expect(taken.compactFirst).toBeUndefined()
   await act(async () => refused.onSendFailed(new Error('down')))
   expect(chip()?.textContent).toBe('Keep216k')
-  const taken = await stopped('And the docs.')
-  expect(taken.compactFirst).toBeUndefined()
   await act(async () => taken.onSent())
   expect(chip()?.textContent).toBe('Compact216k')
 })
