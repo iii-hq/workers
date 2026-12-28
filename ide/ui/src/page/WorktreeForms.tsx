@@ -74,7 +74,10 @@ export function NewWorktreeForm({
         value={branch}
         onChange={(event) => setBranch(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === 'Escape') onCancel()
+          if (event.key !== 'Escape') return
+          // Taken: a dictation, say, isn't ended by it too.
+          event.preventDefault()
+          onCancel()
         }}
         placeholder={`Branch (Enter to create${target ? ` from ${target}` : ''})`}
         aria-label="New worktree branch"
@@ -117,7 +120,10 @@ export function BranchNameForm({
         if (name.trim() !== '' && name.trim() !== initial && !busy && !isWriting) onSubmit(name)
       }}
       onKeyDown={(event) => {
-        if (event.key === 'Escape') onCancel()
+        if (event.key !== 'Escape') return
+        // Taken: a dictation, say, isn't ended by it too.
+        event.preventDefault()
+        onCancel()
       }}
     >
       <input
