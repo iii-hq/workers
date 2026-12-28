@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import CASES from '../../../../tests/data/protected-paths.json'
+import CASES from '../../../../tests/fixtures/protected-paths.json'
 import { isProtectedPath, workerRelative } from '../protected-paths'
 
 const DEFAULTS = ['**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/secrets/**']

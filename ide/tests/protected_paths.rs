@@ -1,4 +1,4 @@
-//! The worker's side of `tests/data/protected-paths.json`. The IDE's page reads
+//! The worker's side of `tests/fixtures/protected-paths.json`. The IDE's page reads
 //! the same globs with a matcher of its own (`ui/src/page/protected-paths.ts`)
 //! and runs the same cases, so the two can't drift apart unseen.
 
@@ -15,7 +15,7 @@ struct Case {
 
 #[test]
 fn a_glob_protects_what_the_shared_cases_say() {
-    let cases: Vec<Case> = serde_json::from_str(include_str!("data/protected-paths.json")).unwrap();
+    let cases: Vec<Case> = serde_json::from_str(include_str!("fixtures/protected-paths.json")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     for Case {
