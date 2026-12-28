@@ -372,8 +372,8 @@ iii call kanban::ticket::update --json '{"id":"KAN-67","add_after":["KAN-58"]}'
 
 - Refused, saying why: a ticket that isn't there or is deleted, the ticket
   itself, one that already comes after it (through others too), a blank entry,
-  and more than 10. `remove_after` refuses nothing: one that isn't in the list
-  is skipped.
+  and more than 10. `remove_after` takes out a deleted ticket too, skips one that
+  isn't in the list, and refuses a blank entry and one that names no ticket.
 - A whole ticket lists them in `after`, each `{ id, key, title, done, status,
   stage }`; a card and a milestone's ticket in `kanban::overview::get` have
   `{ id, key, title, done }`, and leave an empty list out. `done` means that
@@ -381,9 +381,11 @@ iii call kanban::ticket::update --json '{"id":"KAN-67","add_after":["KAN-58"]}'
   Moved back, it is waited for again.
 - `kanban::ticket::get` also says who comes after the ticket, in `waited_by`: the
   same fields, by number, at most 50, and `waited_by_total` when there are more.
-- A deleted ticket is in neither list, and is there again once restored. If
-  another was meanwhile put where the restored one would close a circle, the
-  restored one leaves that one out of its list, with an activity line.
+- A deleted ticket is in neither list, and is there again once restored, even
+  when that makes 11. A new `after` leaves in place the deleted ones it doesn't
+  name; `remove_after` or `[]` takes them out. If another was meanwhile put where
+  the restored one would close a circle, the restored one leaves that one out of
+  its list, with an activity line.
 - A card carries `after_ids` too: every id, the deleted ones included. When the
   ticket waited for changes, only its own event is sent, none for the tickets
   that wait: a view finds by `after_ids` the cards that event is about.

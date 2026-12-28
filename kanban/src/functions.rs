@@ -360,7 +360,7 @@ pub struct TicketUpdateInput {
     /// Tickets (uuid or key) to put at the end of the ones it comes after, refused as `after` refuses them; one already there is skipped. Applied after `after` and `remove_after`.
     #[serde(default)]
     pub add_after: Option<Vec<String>>,
-    /// Tickets (uuid or key) it comes after no more; one that isn't there is skipped. Applied after `after`, before `add_after`.
+    /// Tickets (uuid or key) it comes after no more, deleted ones too; one that isn't in the list is skipped, one that names no ticket is refused. Applied after `after`, before `add_after`.
     #[serde(default)]
     pub remove_after: Option<Vec<String>>,
     #[serde(default)]
