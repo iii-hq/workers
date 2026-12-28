@@ -101,6 +101,19 @@ pub fn acting() -> Option<Acting> {
     ACTING.try_with(Clone::clone).ok()
 }
 
+/// What the board calls the person this call is for: the calling member, or
+/// `user` on this machine.
+pub fn me() -> String {
+    acting().map_or_else(|| ME.to_string(), |member| member.name)
+}
+
+/// Whether this call names a person by `name`.
+pub fn is_person(name: &str) -> bool {
+    acting().map_or(name == ME, |member| {
+        member.people.iter().any(|person| person == name)
+    })
+}
+
 /// Whose agent `name` is when this call writes it: the calling member, or
 /// nobody for a person and for an agent of this machine.
 pub fn owner_of(name: &str) -> Option<String> {

@@ -2,7 +2,8 @@
 //! handlers that route every mutation through the store and then call the
 //! event functions (`kanban::on-change`, `kanban::on-comment`).
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
@@ -20,27 +21,42 @@ use serde_json::{Value, json};
 use crate::agents::{self, AgentList};
 use crate::board::{
     self, ActivityFilter, BoardContext, CommentFilter, CreateCommentInput, CreateTicketInput,
-    TicketBrief, TicketFilter, TicketRow, TicketView, UpdatePatch, row, ticket_view, view_of,
+    TicketBrief, TicketFilter, TicketRow, TicketView, UpdatePatch, row, row_at, ticket_view,
+    view_of,
 };
-use crate::config::Column;
-use crate::config::KanbanConfig;
-use crate::events::{self, BOARD_KEY, ChangeEvent, ObserverCounts, Which, observer_counts};
+use crate::config::{Column, KanbanConfig};
+use crate::criteria::CriterionInput;
+use crate::days::Offset;
+use crate::events::{
+    self, BOARD_KEY, ChangeEvent, ObserverCounts, PROGRESS_EVENT, TicketPayload, Which,
+    observer_counts, plan_events,
+};
+use crate::for_you::{Person, need};
+use crate::limits;
 use crate::mentions;
+use crate::milestones::{self, MilestoneRef};
+use crate::overview::{self, MilestoneRow};
 use crate::plan::{
     self, Buckets, ConvertInput, ConvertInto, EntityView, ProjectFields, ProjectView,
     ReleaseFields, ReleaseView,
 };
+use crate::progress;
 use crate::remote::Link;
 use crate::route::{self, Place};
+use crate::schedule;
+use crate::session_links::{self, Said};
+use crate::stages::Stage;
 use crate::store::{
     Activity, Board, BoardStore, Comment, ConfigCell, Pill, Refused, Ticket, config_snapshot,
 };
+use crate::working::{AtWork, Moment};
 use crate::{backup, inbox, members, questions, remote, share, team};
 
-pub const FUNCTION_IDS: [&str; 50] = [
+pub const FUNCTION_IDS: [&str; 64] = [
     "kanban::config::info",
     "kanban::board::get",
     "kanban::board::rekey",
+    "kanban::overview::get",
     "kanban::ticket::create",
     "kanban::ticket::get",
     route::LOOKUP_FN,
@@ -51,6 +67,8 @@ pub const FUNCTION_IDS: [&str; 50] = [
     "kanban::ticket::move",
     "kanban::ticket::delete",
     "kanban::ticket::restore",
+    "kanban::ticket::criterion",
+    "kanban::ticket::plan",
     "kanban::comment::create",
     "kanban::comment::list",
     "kanban::activity::list",
@@ -64,6 +82,14 @@ pub const FUNCTION_IDS: [&str; 50] = [
     "kanban::project::update",
     "kanban::project::archive",
     "kanban::project::restore",
+    "kanban::project::agents",
+    "kanban::milestone::list",
+    "kanban::milestone::get",
+    "kanban::milestone::create",
+    "kanban::milestone::update",
+    "kanban::milestone::complete",
+    "kanban::milestone::reopen",
+    "kanban::milestone::delete",
     "kanban::release::list",
     "kanban::release::create",
     "kanban::release::update",
@@ -73,6 +99,10 @@ pub const FUNCTION_IDS: [&str; 50] = [
     "kanban::label::convert",
     mentions::SEARCH_FN,
     mentions::GET_FN,
+    mentions::PROJECT_SEARCH_FN,
+    mentions::PROJECT_GET_FN,
+    mentions::MILESTONE_SEARCH_FN,
+    mentions::MILESTONE_GET_FN,
     "kanban::inbox::list",
     "kanban::inbox::read",
     "kanban::member::list",
@@ -87,7 +117,6 @@ pub const FUNCTION_IDS: [&str; 50] = [
     "kanban::backup::list",
     "kanban::backup::create",
     "kanban::backup::restore",
-    events::ON_NOTICE_FN,
 ];
 
 /// What only the person of this machine does. The permission files are advice
@@ -132,6 +161,8 @@ pub struct Ctx {
     pub team: team::Team,
     /// Held while what a person has seen is written ([`crate::inbox`]).
     pub inbox: tokio::sync::Mutex<()>,
+    /// Who works on which ticket ([`crate::working`]): poked after every write.
+    pub working: crate::working::Watch,
     doors: RwLock<HashMap<&'static str, Door>>,
 }
 
@@ -144,6 +175,7 @@ impl Ctx {
             config,
             config_id: crate::configuration::config_id(),
             dispatch: Default::default(),
+            working: Default::default(),
             remote: Default::default(),
             team: Default::default(),
             inbox: Default::default(),
@@ -191,6 +223,9 @@ pub struct BoardGetInput {
     /// Only tickets in this release (id or name); empty string = tickets in no release.
     #[serde(default)]
     pub release_id: Option<String>,
+    /// Whose days the milestones' dates are: the name of a timezone, as America/Sao_Paulo. Default UTC.
+    #[serde(default)]
+    pub zone: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -221,6 +256,15 @@ pub struct TicketCreateInput {
     /// Release id or name.
     #[serde(default)]
     pub release: Option<String>,
+    /// Milestones of the ticket's project (id or name) it is a part of. Without a project, the ticket gets the milestone's.
+    #[serde(default)]
+    pub milestones: Option<Vec<String>>,
+    /// The day it should be done, `YYYY-MM-DD`.
+    #[serde(default)]
+    pub due_at: Option<String>,
+    /// What done means: one line each, something that can be checked ("Refuses a wrong signature").
+    #[serde(default)]
+    pub criteria: Option<Vec<CriterionInput>>,
     /// Who is making the change. Defaults to `user`.
     #[serde(default)]
     pub actor: Option<String>,
@@ -267,7 +311,7 @@ pub struct TicketListInput {
     /// Only tickets updated after this ISO timestamp.
     #[serde(default)]
     pub updated_since: Option<String>,
-    /// At most this many tickets (after `offset`), in board order.
+    /// At most this many tickets (after `offset`), in the order of `sort`.
     #[serde(default)]
     pub limit: Option<u64>,
     /// Skip this many tickets before `limit`: the next page starts at the rows you have. `total` says how many there are.
@@ -285,9 +329,44 @@ pub struct TicketListInput {
     /// Only tickets in this release (id or name); empty string = tickets in no release.
     #[serde(default)]
     pub release_id: Option<String>,
+    /// Only tickets in this milestone (its id, or its name with `project_id`); empty string = tickets in no milestone.
+    #[serde(default)]
+    pub milestone_id: Option<String>,
+    /// Only tickets in one of these columns (ids).
+    #[serde(default)]
+    pub statuses: Option<Vec<String>>,
+    /// Only tickets in a column that means one of these: todo, doing, review, done, canceled. `["todo", "doing", "review"]` are the open ones.
+    #[serde(default)]
+    pub stages: Option<Vec<Stage>>,
+    /// Only tickets of one of these agent profiles (ids, or `user`); an empty string among them matches unassigned.
+    #[serde(default)]
+    pub assignees: Option<Vec<String>>,
+    /// Only what waits for the person: a ticket with an open question, one in review with every criterion met and nobody on it, and one of theirs (`user`) due within 7 days or late.
+    #[serde(default)]
+    pub needs_you: bool,
+    /// Default `board`.
+    #[serde(default)]
+    pub sort: TicketSort,
+    /// Whose days a due date is in: the name of a timezone, as America/Sao_Paulo. Default UTC.
+    #[serde(default)]
+    pub zone: Option<String>,
 }
 
-fn double_option<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketSort {
+    /// Their place in the columns.
+    #[default]
+    Board,
+    /// The last changed first.
+    Updated,
+    /// The highest priority first.
+    Priority,
+    /// What waits for the person first (questions, then what is ready, then theirs), then what is worked on now, then what is nearest to done; done and canceled last.
+    NeedsYou,
+}
+
+pub(crate) fn double_option<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     de: D,
 ) -> Result<Option<Option<T>>, D::Error> {
     Option::<T>::deserialize(de).map(Some)
@@ -333,6 +412,24 @@ pub struct TicketUpdateInput {
     /// is refused with EDIT_CONFLICT and changes nothing. Pass it when you rewrite a title or a description.
     #[serde(default)]
     pub if_unchanged_since: Option<String>,
+    /// Replaces the milestones the ticket is in (id or name); `[]` takes it out of all. Prefer add_milestones / remove_milestones: they edit the ones it has when the write runs.
+    #[serde(default)]
+    pub milestones: Option<Vec<String>>,
+    /// Milestones to put the ticket in (id or name), all of its project: one of another project is refused, and a ticket without a project gets the milestone's.
+    #[serde(default)]
+    pub add_milestones: Option<Vec<String>>,
+    /// Milestones to take the ticket out of (id or name).
+    #[serde(default)]
+    pub remove_milestones: Option<Vec<String>>,
+    /// Put the ticket's live subtasks in the same milestones: the ones this call names, or all of the ticket's. A subtask counts only in the milestones it is in itself.
+    #[serde(default)]
+    pub add_subtasks: bool,
+    /// The day it should be done, `YYYY-MM-DD`, or null to clear it.
+    #[serde(default, deserialize_with = "double_option")]
+    pub due_at: Option<Option<String>>,
+    /// Replaces the whole list of what done means. An entry with the same words as one there keeps whether it is met and its proof; with other words, whatever its id, it is a new one, not met.
+    #[serde(default)]
+    pub criteria: Option<Vec<CriterionInput>>,
     #[serde(default)]
     pub actor: Option<String>,
     /// Return the compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full ticket.
@@ -546,24 +643,27 @@ pub struct ReleaseShipInput {
 pub struct LabelConvertInput {
     /// The label to convert; matched ASCII case-insensitively.
     pub label: String,
-    /// Convert into a project or a release.
+    /// Convert into a project, a release or a milestone of a project.
     pub into: ConvertInto,
-    /// An existing project or release (id or name) to add the tickets to.
+    /// An existing project, release or milestone (id or name) to add the tickets to.
     #[serde(default)]
     pub id: Option<String>,
-    /// Without `id`: the name of the project or release to create, or to reuse when one has this name.
+    /// Without `id`: the name of the one to create, or to reuse when one has this name.
     #[serde(default)]
     pub name: Option<String>,
-    /// Description of a project or release created by this call.
+    /// Milestones: the project (id or name) it is a step of. Required with `name`.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Description of what this call creates.
     #[serde(default)]
     pub description: Option<String>,
-    /// Target date `YYYY-MM-DD` of a release created by this call.
+    /// Target date `YYYY-MM-DD` of a release or milestone created by this call.
     #[serde(default)]
     pub target_at: Option<String>,
-    /// Also move tickets that are in another project or release. Default false: they are kept where they are.
+    /// Also move tickets that are in another project or release; for a milestone, the ones in another project. Default false: they are kept where they are.
     #[serde(default)]
     pub replace: bool,
-    /// Remove the label from the tickets that end up in the project or release. Default false.
+    /// Remove the label from the tickets that end up in it. Default false.
     #[serde(default)]
     pub remove_label: bool,
     /// Releases: mark the release released when every live ticket in it is done, dated at the last of them.
@@ -597,7 +697,7 @@ pub struct ConfigInfo {
     pub done_status: String,
     /// The column that counts as canceled (out of progress and release totals); null when the board has none.
     pub canceled_status: Option<String>,
-    /// Board columns left to right.
+    /// Board columns left to right, each with its stage.
     pub columns: Vec<Column>,
     pub priorities: Vec<String>,
     pub agents_path: String,
@@ -613,6 +713,8 @@ pub struct ConfigInfo {
 pub struct BoardColumnView {
     pub id: String,
     pub label: String,
+    /// What the column means: todo, doing, review, done or canceled.
+    pub stage: Stage,
     pub tickets: Vec<TicketRow>,
     /// Tickets in the column that pass the filters, before `offset` and `limit`.
     pub total: u64,
@@ -644,6 +746,11 @@ pub struct BoardView {
     pub projects: Vec<ProjectView>,
     /// Every release, by target date (none last) then name.
     pub releases: Vec<ReleaseView>,
+    /// The milestones of the projects that are not archived, completed ones too, by project and in their order: their dates, their tickets by stage, and when they land.
+    pub milestones: Vec<MilestoneRow>,
+    /// Only when `zone` was given: its clock, for a reader that knows no timezones. Each is `[from_ms, minutes]`: from that instant on (epoch ms), clocks are that many minutes ahead of UTC, behind it below 0. The first holds at the oldest instant here (and before it); then one for each change, up to a year after now or after the newest instant here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offsets: Option<Vec<Offset>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -653,6 +760,9 @@ pub struct TicketList {
     pub count: u64,
     /// Tickets that pass the filters, before `offset` and `limit`.
     pub total: u64,
+    /// Only when `zone` was given: its clock, for a reader that knows no timezones. Each is `[from_ms, minutes]`: from that instant on (epoch ms), clocks are that many minutes ahead of UTC, behind it below 0. The first holds at the oldest instant here (and before it); then one for each change, up to a year after now or after the newest instant here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offsets: Option<Vec<Offset>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -678,6 +788,16 @@ pub fn written(view: TicketView, compact: bool) -> TicketWritten {
     } else {
         TicketWritten::Full(Box::new(view))
     }
+}
+
+/// What `kanban::ticket::update` returns: the ticket, and what it left behind.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TicketUpdated {
+    #[serde(flatten)]
+    pub ticket: TicketWritten,
+    /// The milestones the ticket left because it changed project; absent when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_milestones: Vec<MilestoneRef>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -717,7 +837,7 @@ pub struct Deleted {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ConvertResult {
-    /// The project or release after the conversion; with `dry_run`, the existing one or null.
+    /// The project, release or milestone after the conversion; with `dry_run`, the existing one or null.
     pub entity: Option<EntityView>,
     pub created: bool,
     /// Ticket keys per outcome, from where the tickets were before the call.
@@ -780,18 +900,20 @@ pub struct LookupTicket {
 
 /* ── plumbing ─────────────────────────────────────────────────────────── */
 
-/// The `updated_at` of the newest ticket write on `board` (compared as instants, like `next_at`; a value that
+/// The stamp of the newest write to a ticket or a plan of `board` (compared as instants, like `next_at`; a value that
 /// does not parse counts as the oldest), or the Unix epoch on an empty board.
 pub fn newest_write(board: &Board) -> String {
     board
         .tickets
         .values()
-        .max_by_key(|ticket| {
-            chrono::DateTime::parse_from_rfc3339(&ticket.updated_at)
+        .map(|ticket| &ticket.updated_at)
+        .chain(board.plans.values().map(|plan| &plan.at))
+        .max_by_key(|at| {
+            chrono::DateTime::parse_from_rfc3339(at)
                 .map(|at| at.timestamp_millis())
                 .unwrap_or(i64::MIN)
         })
-        .map(|ticket| ticket.updated_at.clone())
+        .cloned()
         .unwrap_or_else(|| "1970-01-01T00:00:00.000Z".to_string())
 }
 
@@ -829,7 +951,8 @@ impl<T> Outcome<T> {
 /// The `kanban::on-change` events of one write, one per announced ticket: the
 /// first under the call's own `event` name (carrying the comment, if any), any
 /// further one (a parent written by an attach, a ticket moved by a ship) as
-/// `ticket.updated`. `at` is the write's timestamp.
+/// `ticket.updated`. `ticket.progress` carries the ticket's summary only.
+/// `at` is the write's timestamp.
 pub fn change_events(
     board: &Board,
     event: &str,
@@ -844,46 +967,77 @@ pub fn change_events(
             event: if index == 0 { event } else { "ticket.updated" }.to_string(),
             ticket_id: view.ticket.id.clone(),
             ticket_key: view.ticket.key.clone(),
-            ticket: view.clone().into(),
+            ticket: match TicketPayload::from(view.clone()) {
+                whole if event == PROGRESS_EVENT => whole.summarized(),
+                whole => whole,
+            },
             comment: comment.filter(|_| index == 0).cloned(),
             activity: view.ticket.activity.last().cloned(),
             at: at.to_string(),
             releases: board::event_releases(board, &view.ticket, at),
             board: None,
+            projects: board::event_projects(board, &view.ticket, at),
+            parent_key: view.parent.as_ref().map(|parent| parent.key.clone()),
         })
         .collect()
 }
 
+/// The refusals a caller tells apart by their code; the rest are sentences.
+const CODES: [&str; 3] = [
+    milestones::OTHER_PROJECT,
+    milestones::PERSON_ONLY,
+    limits::PERSON_ONLY,
+];
+
+/// The error of a refused call: a message that starts with one of [`CODES`]
+/// (`CODE: what happened`) has it for its code on the wire.
+pub(crate) fn refused(message: String) -> Error {
+    let coded = message
+        .split_once(": ")
+        .and_then(|(code, rest)| Some((CODES.into_iter().find(|known| *known == code)?, rest)));
+    match coded {
+        Some((code, rest)) => Error::Remote {
+            code: code.to_string(),
+            message: rest.to_string(),
+            stacktrace: None,
+        },
+        None => Error::Handler(message),
+    }
+}
+
 /// Run one mutation under the store lock, then tell whoever listens
-/// ([`events::announce`]). The events, and the releases they select observers
-/// by, are built under the lock, and only when somebody does.
+/// ([`events::announce`]). The events, what they select observers by, and a
+/// `plan.updated` for each project, release or milestone written are built
+/// under the lock, and only when somebody does.
 pub(crate) async fn apply<T>(
     ctx: &Ctx,
     event: &str,
     run: impl FnOnce(&mut Board, &BoardContext, &str) -> Result<Outcome<T>, Refused>,
 ) -> Result<Outcome<T>, Error> {
     let listened = events::anyone_listens(ctx);
-    let (outcome, events) = ctx
+    let (outcome, events, plans) = ctx
         .store
         .update(|board, config| {
             let at = board::next_at(board, chrono::Utc::now().timestamp_millis());
+            let before = board.clone();
             let outcome = run(board, &BoardContext::from(config), &at)?;
-            let events = if listened {
-                change_events(
-                    board,
-                    event,
-                    &outcome.tickets,
-                    outcome.comment.as_ref(),
-                    &at,
+            let (events, plans) = if listened {
+                let comment = outcome.comment.as_ref();
+                (
+                    change_events(board, event, &outcome.tickets, comment, &at),
+                    plan_events(&before, board, &at),
                 )
             } else {
-                Vec::new()
+                (Vec::new(), Vec::new())
             };
-            Ok((outcome, events))
+            Ok((outcome, events, plans))
         })
         .await?;
     for event in &events {
         events::announce(ctx, event).await;
+    }
+    for event in &plans {
+        events::announce_plan(ctx, event).await;
     }
     if crate::dispatch::relevant(
         &config_snapshot(&ctx.config).dispatch,
@@ -891,6 +1045,7 @@ pub(crate) async fn apply<T>(
     ) {
         ctx.dispatch.poke();
     }
+    ctx.working.poke();
     Ok(outcome)
 }
 
@@ -913,7 +1068,7 @@ pub fn views<'a>(
 }
 
 /// The outcome of a mutation of one ticket, plus the tickets it wrote besides
-/// (`related`: the old and new parent of an attach). The events are called
+/// (`related`: the old and new parent of an attach, its subtasks). Its own event is called
 /// only when the ticket differs from how it was before: a patch, move, delete
 /// or restore that changed nothing calls no event function (its activity tail
 /// would be stale). The result is the ticket's view on the board after the write.
@@ -932,19 +1087,34 @@ pub fn ticket_outcome(
             context.canceled_status.as_deref(),
         )
     });
-    let tickets = if before == after {
-        Vec::new()
-    } else {
-        view.iter()
-            .cloned()
-            .chain(views(board, context, related))
-            .collect()
-    };
+    // Subtasks may be written while the ticket itself stays as it was.
+    let tickets = view
+        .iter()
+        .filter(|_| before != after)
+        .cloned()
+        .chain(views(board, context, related))
+        .collect();
     Outcome {
         result: view,
         tickets,
         comment: None,
     }
+}
+
+/// Now, for an answer about this board: the time in a zone, and who works.
+pub(crate) fn moment(
+    ctx: &Ctx,
+    board: &Board,
+    config: &KanbanConfig,
+    zone: Option<&str>,
+) -> Result<Moment, Error> {
+    let person = Person {
+        name: members::me(),
+        people: ctx.members.roster().people(),
+    };
+    ctx.working
+        .moment(board, &BoardContext::from(config), zone, person)
+        .map_err(Error::Handler)
 }
 
 async fn read(ctx: &Ctx) -> Result<Board, Error> {
@@ -966,7 +1136,7 @@ async fn config_info(ctx: Arc<Ctx>, _: Empty) -> Result<ConfigInfo, Error> {
         default_status: config.default_status.clone(),
         done_status: config.done_status.clone(),
         canceled_status: config.canceled_status.clone(),
-        columns: config.columns.clone(),
+        columns: config.staged_columns(),
         priorities: config.priorities.clone(),
         agents_path: config.agents_path.clone(),
         agents_path_resolved: config.agents_path_resolved().display().to_string(),
@@ -1010,7 +1180,12 @@ async fn config_info_here(
 
 /// The board projection `kanban::board::get` returns — pure, so the filters
 /// are testable without an engine.
-pub fn board_view(board: &Board, config: &KanbanConfig, input: &BoardGetInput) -> BoardView {
+pub fn board_view(
+    board: &Board,
+    config: &KanbanConfig,
+    input: &BoardGetInput,
+    moment: &Moment,
+) -> BoardView {
     let wanted: Vec<&str> = input
         .statuses
         .as_deref()
@@ -1030,7 +1205,8 @@ pub fn board_view(board: &Board, config: &KanbanConfig, input: &BoardGetInput) -
         ..TicketFilter::default()
     };
     let context = BoardContext::from(config);
-    BoardView {
+    let stages = context.stages();
+    let mut view = BoardView {
         columns: config
             .columns
             .iter()
@@ -1041,9 +1217,10 @@ pub fn board_view(board: &Board, config: &KanbanConfig, input: &BoardGetInput) -
                 BoardColumnView {
                     id: column.id.clone(),
                     label: column.label.clone(),
+                    stage: stages.of(&column.id),
                     tickets: board::page(matching, limit(input.offset), limit(input.limit))
                         .into_iter()
-                        .map(|ticket| row(ticket, input.compact))
+                        .map(|ticket| row_at(board, ticket, input.compact, moment))
                         .collect(),
                     total,
                 }
@@ -1069,17 +1246,25 @@ pub fn board_view(board: &Board, config: &KanbanConfig, input: &BoardGetInput) -
         id_prefix: config.id_prefix.clone(),
         data_path_resolved: config.data_path_resolved().display().to_string(),
         board_file: config.board_file().display().to_string(),
-        updated_at: board::now(),
+        updated_at: moment
+            .calendar
+            .now
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         as_of: newest_write(board),
         projects: plan::project_views(board, &context, true),
         releases: plan::release_views(board, &context),
-    }
+        milestones: overview::milestone_rows(board, config, moment),
+        offsets: None,
+    };
+    view.offsets = moment.calendar.offsets(input.zone.as_deref(), &view);
+    view
 }
 
 async fn board_get(ctx: Arc<Ctx>, input: BoardGetInput) -> Result<BoardView, Error> {
     let config = config_snapshot(&ctx.config);
     let board = read(&ctx).await?;
-    Ok(board_view(&board, &config, &input))
+    let moment = moment(&ctx, &board, &config, input.zone.as_deref())?;
+    Ok(board_view(&board, &config, &input, &moment))
 }
 
 async fn ticket_create(ctx: Arc<Ctx>, input: TicketCreateInput) -> Result<TicketWritten, Error> {
@@ -1094,6 +1279,9 @@ async fn ticket_create(ctx: Arc<Ctx>, input: TicketCreateInput) -> Result<Ticket
         parent: input.parent,
         project: input.project,
         release: input.release,
+        milestones: input.milestones,
+        due_at: input.due_at,
+        criteria: input.criteria,
         actor: input.actor,
     };
     let outcome = apply(&ctx, "ticket.created", |board, context, at| {
@@ -1122,6 +1310,8 @@ pub struct TicketGetView {
     /// Activity entries the ticket has in total; `activity` holds fewer when
     /// older non-comment entries were left out (`kanban::activity::list` pages them all).
     pub activity_total: u64,
+    /// The agent session at work on it now; null when none is.
+    pub working: Option<AtWork>,
 }
 
 /// Non-comment activity entries `kanban::ticket::get` returns (the newest).
@@ -1170,23 +1360,25 @@ pub fn bound_for_get(mut view: TicketView) -> TicketGetView {
     TicketGetView {
         view,
         activity_total,
+        working: None,
     }
 }
 
 async fn ticket_get(ctx: Arc<Ctx>, input: TicketGetInput) -> Result<TicketGetView, Error> {
     let config = config_snapshot(&ctx.config);
     let board = read(&ctx).await?;
-    board::find_ticket(&board, &input.id)
-        .map(|ticket| {
-            ticket_view(
-                &board,
-                ticket,
-                &config.done_status,
-                config.canceled_status.as_deref(),
-            )
-        })
-        .map(bound_for_get)
-        .ok_or_else(|| not_found(&input.id))
+    let ticket = board::find_ticket(&board, &input.id).ok_or_else(|| not_found(&input.id))?;
+    let view = ticket_view(
+        &board,
+        ticket,
+        &config.done_status,
+        config.canceled_status.as_deref(),
+    );
+    let moment = moment(&ctx, &board, &config, None)?;
+    Ok(TicketGetView {
+        working: moment.on(&ticket.id).map(AtWork::from),
+        ..bound_for_get(view)
+    })
 }
 
 /// Why `kanban::ticket::lookup` refuses `input` (`invalid_request`): no keys, or more than
@@ -1274,8 +1466,21 @@ pub(crate) fn invalid_request(message: String) -> Error {
     }
 }
 
-/// What `kanban::ticket::list` returns — pure, so paging is testable without an engine.
-pub fn ticket_list_view(board: &Board, input: &TicketListInput) -> TicketList {
+/// What `kanban::ticket::list` returns — pure, so it is testable without an engine.
+pub fn ticket_list_view(
+    board: &Board,
+    config: &KanbanConfig,
+    input: &TicketListInput,
+    moment: &Moment,
+) -> Result<TicketList, String> {
+    let milestone_id = match input.milestone_id.as_deref().map(str::trim) {
+        None => None,
+        Some("") => Some(String::new()),
+        Some(reference) => {
+            let project = input.project_id.as_deref();
+            Some(milestones::named(board, reference, project)?.id.clone())
+        }
+    };
     let filter = TicketFilter {
         status: input.status.clone(),
         assignee: input.assignee.clone(),
@@ -1284,24 +1489,86 @@ pub fn ticket_list_view(board: &Board, input: &TicketListInput) -> TicketList {
         parent_id: input.parent_id.clone(),
         project_id: input.project_id.clone(),
         release_id: input.release_id.clone(),
+        milestone_id,
         ..TicketFilter::default()
     };
-    let matching = board::list_tickets(board, &filter);
+    let context = BoardContext::from(config);
+    let stages = context.stages();
+    let today = moment.calendar.today();
+    let one_of = |wanted: &Option<Vec<String>>, value: &str| match wanted {
+        None => true,
+        Some(wanted) => wanted.iter().any(|wanted| wanted.trim() == value),
+    };
+    let busy: HashSet<&str> = moment
+        .workers
+        .iter()
+        .map(|worker| worker.ticket_id.as_str())
+        .collect();
+    let need = |ticket: &Ticket| {
+        let busy = busy.contains(ticket.id.as_str());
+        need(ticket, &moment.person, &stages, busy, today)
+    };
+    let mut matching = board::list_tickets(board, &filter);
+    matching.retain(|ticket| {
+        one_of(&input.statuses, &ticket.status)
+            && one_of(
+                &input.assignees,
+                ticket.assignee.as_deref().unwrap_or_default().trim(),
+            )
+            && input
+                .stages
+                .as_ref()
+                .is_none_or(|wanted| wanted.contains(&stages.of(&ticket.status)))
+            && (!input.needs_you || need(ticket).is_some())
+    });
+    // Stable sorts: equals stay in board order.
+    match input.sort {
+        TicketSort::Board => {}
+        TicketSort::Updated => matching
+            .sort_by_key(|ticket| Reverse(board::changed_at(ticket, board.plans.get(&ticket.id)))),
+        TicketSort::Priority => matching.sort_by_key(|ticket| {
+            let mut priorities = config.priorities.iter();
+            Reverse(priorities.position(|priority| *priority == ticket.priority))
+        }),
+        TicketSort::NeedsYou => matching.sort_by_cached_key(|ticket| {
+            let stage = stages.of(&ticket.status);
+            let rank = match (need(ticket), stage) {
+                (Some(need), _) => need as u8,
+                _ if stage.is_open() && busy.contains(ticket.id.as_str()) => 3,
+                (_, Stage::Review) => 4,
+                (_, Stage::Doing) => 5,
+                (_, Stage::Todo) => 6,
+                (_, Stage::Done) => 7,
+                (_, Stage::Canceled) => 8,
+            };
+            let mut columns = config.columns.iter();
+            let column = match rank {
+                0..=3 => None,
+                _ => columns.position(|column| column.id == ticket.status),
+            };
+            let done =
+                (stage == Stage::Done).then(|| schedule::done_at(ticket, &stages).to_string());
+            (rank, Reverse(column), Reverse(done))
+        }),
+    }
     let total = matching.len() as u64;
     let tickets: Vec<TicketRow> = board::page(matching, limit(input.offset), limit(input.limit))
         .into_iter()
-        .map(|ticket| row(ticket, input.compact))
+        .map(|ticket| row_at(board, ticket, input.compact, moment))
         .collect();
-    TicketList {
+    Ok(TicketList {
         count: tickets.len() as u64,
         total,
+        offsets: moment.calendar.offsets(input.zone.as_deref(), &tickets),
         tickets,
-    }
+    })
 }
 
 async fn ticket_list(ctx: Arc<Ctx>, input: TicketListInput) -> Result<TicketList, Error> {
+    let config = config_snapshot(&ctx.config);
     let board = read(&ctx).await?;
-    Ok(ticket_list_view(&board, &input))
+    let moment = moment(&ctx, &board, &config, input.zone.as_deref())?;
+    ticket_list_view(&board, &config, &input, &moment).map_err(refused)
 }
 
 async fn ticket_links(ctx: Arc<Ctx>, input: TicketLinksInput) -> Result<TicketLinks, Error> {
@@ -1312,7 +1579,7 @@ async fn ticket_links(ctx: Arc<Ctx>, input: TicketLinksInput) -> Result<TicketLi
     let rows = |tickets: Vec<&Ticket>| -> Vec<TicketRow> {
         tickets
             .into_iter()
-            .map(|ticket| row(ticket, false))
+            .map(|ticket| row(&board, ticket, false))
             .collect()
     };
     Ok(TicketLinks {
@@ -1321,7 +1588,7 @@ async fn ticket_links(ctx: Arc<Ctx>, input: TicketLinksInput) -> Result<TicketLi
     })
 }
 
-async fn ticket_update(ctx: Arc<Ctx>, input: TicketUpdateInput) -> Result<TicketWritten, Error> {
+async fn ticket_update(ctx: Arc<Ctx>, input: TicketUpdateInput) -> Result<TicketUpdated, Error> {
     let patch = UpdatePatch {
         title: input.title,
         description: input.description,
@@ -1335,6 +1602,12 @@ async fn ticket_update(ctx: Arc<Ctx>, input: TicketUpdateInput) -> Result<Ticket
         parent: input.parent,
         project: input.project,
         release: input.release,
+        milestones: input.milestones,
+        add_milestones: input.add_milestones,
+        remove_milestones: input.remove_milestones,
+        add_subtasks: input.add_subtasks,
+        due_at: input.due_at,
+        criteria: input.criteria,
     };
     let actor = input
         .actor
@@ -1349,22 +1622,30 @@ async fn ticket_update(ctx: Arc<Ctx>, input: TicketUpdateInput) -> Result<Ticket
             board::check_unchanged(ticket, &patch, since)?;
         }
         let updated = board::update_ticket(board, &input.id, &patch, &actor, context, at)?;
-        let related = updated
+        let (related, left) = updated
             .as_ref()
-            .map(|result| result.related.clone())
+            .map(|result| (result.related.clone(), result.left_milestones.clone()))
             .unwrap_or_default();
-        Ok(ticket_outcome(
+        let written = ticket_outcome(
             board,
             context,
             before,
             updated.map(|result| result.ticket),
             &related,
-        ))
+        );
+        Ok(Outcome {
+            result: written.result.map(|ticket| (ticket, left)),
+            tickets: written.tickets,
+            comment: None,
+        })
     })
     .await?;
     outcome
         .result
-        .map(|ticket| written(ticket, input.compact))
+        .map(|(ticket, left_milestones)| TicketUpdated {
+            ticket: written(ticket, input.compact),
+            left_milestones,
+        })
         .ok_or_else(|| not_found(&input.id))
 }
 
@@ -1693,7 +1974,7 @@ async fn release_ship(ctx: Arc<Ctx>, input: ReleaseShipInput) -> Result<ShipResu
                 release,
                 moved: moved
                     .iter()
-                    .map(|id| row(&board.tickets[id], false))
+                    .map(|id| row(board, &board.tickets[id], false))
                     .collect(),
             },
             tickets: views(board, context, &moved),
@@ -1729,6 +2010,7 @@ async fn label_convert(ctx: Arc<Ctx>, input: LabelConvertInput) -> Result<Conver
         into: input.into,
         id: input.id,
         name: input.name,
+        project: input.project,
         description: input.description,
         target_at: input.target_at,
         replace: input.replace,
@@ -1763,7 +2045,7 @@ async fn label_convert(ctx: Arc<Ctx>, input: LabelConvertInput) -> Result<Conver
                 tickets: converted
                     .changed
                     .iter()
-                    .map(|id| row(&board.tickets[id], false))
+                    .map(|id| row(board, &board.tickets[id], false))
                     .collect(),
             },
             comment: None,
@@ -1791,6 +2073,45 @@ async fn mention_get(
     let board = read(&ctx).await?;
     let config = config_snapshot(&ctx.config);
     Ok(board::find_ticket(&board, &input.id).map(|ticket| mentions::view(&board, ticket, &config)))
+}
+
+async fn mention_project_search(
+    ctx: Arc<Ctx>,
+    input: MentionSearchRequest,
+) -> Result<MentionSearchResponse, Error> {
+    let context = BoardContext::from(&config_snapshot(&ctx.config));
+    let board = read(&ctx).await?;
+    Ok(MentionSearchResponse {
+        items: mentions::search_projects(&board, &context, &input),
+    })
+}
+
+async fn mention_project_get(
+    ctx: Arc<Ctx>,
+    input: MentionGetRequest,
+) -> Result<Option<MentionView>, Error> {
+    let context = BoardContext::from(&config_snapshot(&ctx.config));
+    let board = read(&ctx).await?;
+    Ok(mentions::project_view(&board, &context, &input.id))
+}
+
+async fn mention_milestone_search(
+    ctx: Arc<Ctx>,
+    input: MentionSearchRequest,
+) -> Result<MentionSearchResponse, Error> {
+    let board = read(&ctx).await?;
+    Ok(MentionSearchResponse {
+        items: mentions::search_milestones(&board, &input),
+    })
+}
+
+async fn mention_milestone_get(
+    ctx: Arc<Ctx>,
+    input: MentionGetRequest,
+) -> Result<Option<MentionView>, Error> {
+    let context = BoardContext::from(&config_snapshot(&ctx.config));
+    let board = read(&ctx).await?;
+    Ok(mentions::milestone_view(&board, &context, &input.id))
 }
 
 /* ── registration ─────────────────────────────────────────────────────── */
@@ -1864,6 +2185,23 @@ where
     Fut: Future<Output = Result<O, Error>> + Send + 'static,
 {
     register_with(ctx, id, description, None, handler);
+}
+
+/// [`register`] for a function people see by a name of its own: its `title`.
+fn register_titled<I, O, F, Fut>(
+    ctx: &Arc<Ctx>,
+    id: &'static str,
+    title: &'static str,
+    description: &'static str,
+    handler: F,
+) where
+    I: DeserializeOwned + JsonSchema + Send + 'static,
+    O: Serialize + JsonSchema + Send + 'static,
+    F: Fn(Arc<Ctx>, I) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<O, Error>> + Send + 'static,
+{
+    let metadata = serde_json::json!({ "title": title });
+    register_with(ctx, id, description, Some(metadata), handler);
 }
 
 fn register_with<I, O, F, Fut>(
@@ -1969,6 +2307,22 @@ fn register_here<I, O, F, Fut>(
     ctx.iii.register_function(id, function);
 }
 
+/// The answer of a function, on its way.
+type Answer<O> = Pin<Box<dyn Future<Output = Result<O, Error>> + Send>>;
+
+/// The handler of a function an agent writes or asks with: it also takes the conversation of an agent outside iii,
+/// and [`crate::session_links::caller`] is that one while it runs.
+fn said<I, O, F, Fut>(handler: F) -> impl Fn(Arc<Ctx>, Said<I>) -> Answer<O> + Send + Sync + 'static
+where
+    F: Fn(Arc<Ctx>, I) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<O, Error>> + Send + 'static,
+{
+    move |ctx, Said { asked, session_id }| {
+        let work = handler(ctx, asked);
+        Box::pin(async move { session_links::serve(session_id.as_deref(), work).await })
+    }
+}
+
 /// Registration metadata of the mention search function: console plumbing,
 /// hidden from agents and traces like the get function that declares it.
 pub fn mention_search_metadata() -> Value {
@@ -1994,14 +2348,21 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::board::get",
-        "Read the board: every configured column with its tickets and their total, the done column, every project and release with its counts, plus the resolved paths and priorities. Narrow it with statuses, updated_since, limit and parent_id / project_id / release_id (empty string = none), page a long column with offset and limit, and ask for compact rows to keep the response small.",
+        "Read the board: every configured column with its tickets and their total, the done column, every project and release with its counts, the milestones with their dates, plus the resolved paths and priorities. A row says who works on the ticket now. Narrow it with statuses, updated_since, limit and parent_id / project_id / release_id (empty string = none), page a long column with offset and limit, and ask for compact rows to keep the response small.",
         board_get,
+    );
+    register_titled(
+        ctx,
+        "kanban::overview::get",
+        "See how the projects are going",
+        "Read every project at once: how many tickets are done, its pace (tickets done a week), when it lands with the agents it has now against when it is due (state: done, late, early, on_time, quiet = nothing changed for 5 days, none = nothing to compare, with why), its milestones with the same, how many agents work on it. Also what waits for the person (open questions, tickets ready to look at, their own due soon), who works on what now, what happened last, and tickets done by day. With project (id or name) it is about that one, with the tickets of each milestone. Give zone, the person's timezone, so that days are theirs.",
+        overview::overview_get,
     );
     register(
         ctx,
         "kanban::ticket::create",
-        "Create a ticket on the board and return it; pass compact to get back only its compact row (id, key, title, status, priority, assignee, comment_count, open_questions). Optionally make it a subtask (parent), or file it under a project or release (id or name).",
-        ticket_create,
+        "Create a ticket on the board and return it; pass compact to get back only its compact row (id, key, title, status, priority, assignee, comment_count, open_questions). Say what done means in criteria, one line each. Optionally make it a subtask (parent), file it under a project or release (id or name), put it in milestones of its project, or give it a due date (due_at, YYYY-MM-DD).",
+        said(ticket_create),
     );
     register(
         ctx,
@@ -2018,7 +2379,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::ticket::list",
-        "List tickets in board order, optionally narrowed to a column, an assignee, an updated_since timestamp, a parent (its subtasks), a project or a release (empty string = none); offset and limit page the result and total counts every match; compact rows carry only id, key, title, status, priority, assignee, comment_count and open_questions.",
+        "List tickets, optionally narrowed to columns (statuses) or what the columns mean (stages), to assignees, an updated_since timestamp, a parent (its subtasks), a project, a release or a milestone (empty string = none), or to what waits for the person (needs_you); sort says the order (board by default, updated, priority, needs_you); offset and limit page the result and total counts every match; compact rows carry only id, key, title, status, priority, assignee, comment_count and open_questions.",
         ticket_list,
     );
     register(
@@ -2030,20 +2391,20 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::ticket::update",
-        "Update a ticket field (title, description, status, priority, assignee, labels, parent, project, release) and return the ticket (compact returns only its compact row). To change labels pass add_labels / remove_labels (they edit the current labels, so concurrent edits do not overwrite each other); labels replaces the whole set. parent makes the ticket a subtask (one level: the parent must be live and not a subtask, a ticket with subtasks cannot become one) and null detaches it; the activity is recorded on both tickets. project and release take an id or a name; null clears. A patch that changes nothing records and fires nothing. Pass if_unchanged_since (the updated_at you read) when you rewrite a title or a description: EDIT_CONFLICT says that somebody changed it meanwhile, and nothing is written.",
-        ticket_update,
+        "Update a ticket field (title, description, status, priority, assignee, labels, parent, project, release, milestones, due_at, criteria) and return the ticket (compact returns only its compact row). To change labels pass add_labels / remove_labels (they edit the current labels, so concurrent edits do not overwrite each other); labels replaces the whole set. parent makes the ticket a subtask (one level: the parent must be live and not a subtask, a ticket with subtasks cannot become one) and null detaches it; the activity is recorded on both tickets. project and release take an id or a name; null clears. add_milestones / remove_milestones put the ticket in milestones of its project; a ticket that changes project leaves the old one's, and left_milestones in the answer lists them. criteria sets the whole list of what done means, and kanban::ticket::criterion marks one as met. A patch that changes nothing records and fires nothing. Pass if_unchanged_since (the updated_at you read) when you rewrite a title or a description: EDIT_CONFLICT says that somebody changed it meanwhile, and nothing is written.",
+        said(ticket_update),
     );
     register(
         ctx,
         "kanban::ticket::claim",
         "Take a ticket before you work on it: in one write you become its assignee and it moves to in_progress (or status). When somebody else is working on it the call is refused with ALREADY_CLAIMED, which says who, since when and in which session: leave the ticket to them, or pass take_over when that work has stopped. TICKET_CLOSED: it is done, canceled or deleted. The claim ends when the ticket is closed, goes back a column or gets another assignee. Claiming what you hold already changes nothing.",
-        ticket_claim,
+        said(ticket_claim),
     );
     register(
         ctx,
         "kanban::ticket::move",
         "Move a ticket to a column (and position inside it); used by the board drag and drop. Moving a ticket to where it already is changes nothing; a deleted ticket cannot be moved. Returns the ticket, or only its compact row with compact.",
-        ticket_move,
+        said(ticket_move),
     );
     register(
         ctx,
@@ -2057,11 +2418,25 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "Put a soft-deleted ticket back on the board. A subtask whose parent is deleted, gone or a subtask itself comes back detached (activity on both tickets, an event for each). Restoring a ticket that is not deleted changes nothing.",
         ticket_restore,
     );
+    register_titled(
+        ctx,
+        "kanban::ticket::criterion",
+        "Mark what is done on a ticket",
+        "Say that one of a ticket's criteria (its id, or its words) is met, with the proof: a few words about how you know (\"12 tests pass\") and a link when there is something to open. Mark each one as soon as it is met; when all are, move the ticket to review. met: false takes it back. Returns how the ticket stands, not the whole ticket. The list itself is set with criteria on kanban::ticket::update.",
+        said(progress::ticket_criterion),
+    );
+    register_titled(
+        ctx,
+        "kanban::ticket::plan",
+        "Write the plan of a ticket",
+        "Write the plan of the ticket you work on: steps is the whole list, in order, each todo, doing or done; doing says in a few words what you are doing now (\"Running the tests, 61 of 96\") and can be sent alone, as often as it changes. A person follows both live, so write the plan before you start and keep it true. It leaves no line in the ticket's activity. Returns how the ticket stands, with the ids of the steps.",
+        said(progress::ticket_plan),
+    );
     register(
         ctx,
         "kanban::comment::create",
         "Comment on a ticket, or reply to a comment by passing parent_id. Returns the new comment and the ticket (only its compact row with compact).",
-        comment_create,
+        said(comment_create),
     );
     register(
         ctx,
@@ -2097,7 +2472,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::sessions::links",
-        "Which agent sessions changed which tickets: one row per ticket and session (first and latest change, how many, the latest kind and turn), recorded from the session of the agent turn that made each change. Filter by project (id or name; an empty string = no project), by ticket (uuid or key), by session, or by several sessions at once with session_ids (at most 50, e.g. a conversation and its subagents; each row names its session_id; more is invalid_request). Changes made outside an agent turn (a person in the console) carry no session.",
+        "Which agent sessions changed which tickets: one row per ticket and session (first and latest change, how many, the latest kind and turn), recorded from the session of the agent turn that made each change. Filter by project (id or name; an empty string = no project), by ticket (uuid or key), by session, or by several sessions at once with session_ids (at most 50, e.g. a conversation and its subagents; each row names its session_id; more is invalid_request). An agent outside iii (Claude Code, Codex) is known by the session_id it gave with the change. A change by a person carries no session.",
         sessions_links,
     );
     register_here(
@@ -2136,6 +2511,62 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "kanban::project::restore",
         "Put an archived project back. Restoring a project that is not archived changes nothing.",
         project_restore,
+    );
+    register_here(
+        ctx,
+        "kanban::project::agents",
+        "Set how many agents may work on a project at once, by changing the dispatch rules that name it in the kanban configuration. A person decides this, never an agent. One more goes to the rule with the longest queue, one less comes from the one with the fewest running, and each keeps at least one. Returns the number before and after, and each rule's part; dry_run answers the same without changing anything. When the project would land with as many: kanban::overview::get with agents.",
+        Some(json!({ "title": "Change how many agents a project has" })),
+        said(limits::project_agents),
+    );
+    register_titled(
+        ctx,
+        "kanban::milestone::list",
+        "See the milestones of a project",
+        "List milestones, the steps of a project in their order, each with its due date, when it lands at the project's pace and how many days that is off (off_days, above 0 = late), its state (planned, active, ready: every ticket done and waiting for a person to complete it, completed) and its tickets by stage. Of one project (id or name), or of every project that is not archived. Completed ones only with include_completed.",
+        milestones::milestone_list,
+    );
+    register_titled(
+        ctx,
+        "kanban::milestone::get",
+        "See one milestone and its tickets",
+        "Read one milestone with its tickets, as compact rows: the ones still to be done, or every one with tickets: \"all\". Give its id, or its name with the project.",
+        milestones::milestone_get,
+    );
+    register_titled(
+        ctx,
+        "kanban::milestone::create",
+        "Add a milestone to a project",
+        "Add a milestone to a project: a step with a name and a due date (target_at, YYYY-MM-DD), last unless after says which one it follows (null = first). Names are unique in a project. Then put tickets in it with add_milestones on kanban::ticket::update, or milestones on kanban::ticket::create.",
+        said(milestones::milestone_create),
+    );
+    register_titled(
+        ctx,
+        "kanban::milestone::update",
+        "Change a milestone",
+        "Rename a milestone, or change its description, its dates (null clears one) or its place in the project (order, from 1; the others make room). Give its id, or its name with the project.",
+        said(milestones::milestone_update),
+    );
+    register_titled(
+        ctx,
+        "kanban::milestone::complete",
+        "Complete a milestone",
+        "Mark a milestone as completed. A person decides this, never an agent. Its tickets that are not done must go somewhere: move_open_to is another open milestone of the project (id or name), or null to leave them in none; it is required when there are such tickets. Returns the milestone and the tickets moved.",
+        said(milestones::milestone_complete),
+    );
+    register_titled(
+        ctx,
+        "kanban::milestone::reopen",
+        "Reopen a completed milestone",
+        "Open a completed milestone again. A person decides this, never an agent. Tickets moved out when it was completed do not come back.",
+        said(milestones::milestone_reopen),
+    );
+    register_titled(
+        ctx,
+        "kanban::milestone::delete",
+        "Delete a milestone",
+        "Delete a milestone and take its tickets out of it; they stay in the project. A person decides this, never an agent. A completed one is reopened first.",
+        said(milestones::milestone_delete),
     );
     register(
         ctx,
@@ -2176,7 +2607,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::label::convert",
-        "Turn a label into a project or a release: create one (or reuse the one with that name, or pass an existing id) and file every ticket carrying the label under it. Reports which tickets were added, already there, in another project/release (kept unless replace) or deleted (skipped). Running it twice adds nothing; dry_run changes nothing.",
+        "Turn a label into a project, a release or a milestone: create one (or reuse the one with that name, or pass an existing id) and file every ticket carrying the label under it. A milestone needs its project; a ticket without a project gets it, and one already in another milestone of it is in both. Reports which tickets were added, already there, in another project/release (kept unless replace) or deleted (skipped). Running it twice adds nothing; dry_run changes nothing.",
         label_convert,
     );
     register_with(
@@ -2192,6 +2623,34 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "Resolve a @kanban(id=…) chat mention to its pill, preview card and agent summary; null for an unknown id. Declares the kanban mention provider.",
         Some(mentions::provider().metadata()),
         mention_get,
+    );
+    register_with(
+        ctx,
+        mentions::PROJECT_SEARCH_FN,
+        "Search the projects that are not archived for the chat @kanban-project mention menu, by name; best match first.",
+        Some(mention_search_metadata()),
+        mention_project_search,
+    );
+    register_with(
+        ctx,
+        mentions::PROJECT_GET_FN,
+        "Resolve a @kanban-project(id=…) chat mention to its pill, preview card and agent summary; null for an unknown id. Declares the kanban-project mention provider.",
+        Some(mentions::project_provider().metadata()),
+        mention_project_get,
+    );
+    register_with(
+        ctx,
+        mentions::MILESTONE_SEARCH_FN,
+        "Search milestones for the chat @kanban-milestone mention menu, by their name or their project's; best match first, open ones before completed ones.",
+        Some(mention_search_metadata()),
+        mention_milestone_search,
+    );
+    register_with(
+        ctx,
+        mentions::MILESTONE_GET_FN,
+        "Resolve a @kanban-milestone(id=…) chat mention to its pill, preview card and agent summary; null for an unknown id. Declares the kanban-milestone mention provider.",
+        Some(mentions::milestone_provider().metadata()),
+        mention_milestone_get,
     );
     register(
         ctx,

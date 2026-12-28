@@ -16,6 +16,7 @@ import {
   type JsonObject,
   List,
   ListRow,
+  onCleanup,
   onMount,
   Page,
   Show,
@@ -26,7 +27,8 @@ import {
 } from '@iii-dev/native-ui'
 import { type Agent, kanban, type Release, type Summary } from '../api'
 import { allLabels, fold } from '../filters'
-import { hueOf, plural, shortDate, statusLabel } from '../format'
+import { plural, projectHue, shortDate, statusLabel } from '../format'
+import { faceHue } from '../look'
 import { keyNumber, pickRefusal } from '../rules'
 import { agents, columns, loadAgents, projects, readable, releases } from '../state'
 
@@ -52,7 +54,7 @@ export async function pick(params: PickParams): Promise<{ value: string | null }
   return { value: typeof value === 'string' ? value : null }
 }
 
-/** An agent id, null for Unassigned, undefined after Back. */
+/** An agent id, null for nobody, undefined after Back. */
 export async function pickAgent(current: string | null): Promise<string | null | undefined> {
   const picked = await pick({ kind: 'agent', current })
   return picked ? picked.value : undefined
@@ -115,6 +117,7 @@ export function PickPage(props: { params: JsonObject }) {
     }
   })
 
+  onCleanup(() => clearTimeout(timer))
   const typed = (value: string) => {
     setText(value)
     clearTimeout(timer)
@@ -133,25 +136,29 @@ export function PickPage(props: { params: JsonObject }) {
             key: a.id,
             title: a.name,
             subtitle: a.person ? '' : a.id,
-            icon: a.person ? 'user' : 'bot',
-            hue: hueOf(a.color),
+            icon: a.person ? 'user-round' : 'bot',
+            hue: faceHue(a.name, a.color),
             value: a.id,
             selected: a.id === current,
           })
-        const found = (list: Agent[]) => list.map(row).filter((r) => matchesQuery(r.title, r.subtitle))
+        const found = (list: PickRow[]) => list.filter((r) => matchesQuery(r.title, r.subtitle))
         // Nothing new goes to somebody who left.
-        const people = found(agents().filter((a) => a.person && !a.gone))
-        const profiles = found(agents().filter((a) => !a.person))
-        const none = choice({
-          key: 'none',
-          title: 'Unassigned',
-          icon: 'circle-dashed',
-          value: '',
-          selected: current === null,
-        })
+        const people = found(
+          agents()
+            .filter((a) => a.person && !a.gone)
+            .map(row),
+        )
+        const profiles = found(
+          agents()
+            .filter((a) => !a.person)
+            .map(row),
+        )
         return [
-          ...(matchesQuery(none.title) ? [none] : []),
-          ...(people.length ? [header('People'), ...people] : []),
+          ...found([
+            choice({ key: '@none', title: 'Nobody yet', icon: 'circle-dashed', value: '', selected: current === null }),
+            choice({ key: 'user', title: 'You', icon: 'user-round', value: 'user', selected: current === 'user' }),
+          ]),
+          ...people,
           ...(people.length && profiles.length ? [header('Your agents')] : []),
           ...profiles,
         ]
@@ -167,7 +174,7 @@ export function PickPage(props: { params: JsonObject }) {
               title: p.archived ? `${p.name} (archived)` : p.name,
               subtitle: plural(p.total, 'ticket'),
               icon: 'folder',
-              hue: hueOf(p.color),
+              hue: projectHue(p.color),
               value: p.id,
               selected: p.id === current,
             }),

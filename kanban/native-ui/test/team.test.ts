@@ -5,63 +5,78 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
-  activityOf,
   callsOf,
   cards,
   type FakeKanban,
+  fromMenu,
+  goTo,
   keysOf,
+  laneOrder,
   onTeam,
   onTop,
+  openCard,
   remoteInfo,
+  type Started,
   sample,
+  sentenceOf,
   shown,
   start,
+  talkOf,
   topCard,
 } from './fake'
 
-/** A machine on a team, with the team's board on screen. */
-async function onTeamBoard() {
-  const started = await start({ fake: onTeam() })
-  const { host, answers } = started
-  answers.menus.push('Go to the team board')
-  await host.press('board-menu')
+/** Goes to the other board, by the button at the start of the header. */
+async function goToBoard({ host, answers }: Pick<Started, 'host' | 'answers'>, label: string) {
+  answers.menus.push(label)
+  await host.press('board-switch')
   await host.settle()
-  return { ...started, team: started.fake.team as FakeKanban }
+}
+
+const TEAM = 'Team board'
+const OWN = 'Board of this machine'
+
+/** A machine on a team, with the team's board on screen. */
+async function onTeamBoard(fake = onTeam()) {
+  const started = await start({ fake })
+  await goToBoard(started, TEAM)
+  return { ...started, team: fake.team as FakeKanban }
 }
 
 async function openLogin() {
   const started = await onTeamBoard()
-  await started.host.itemPress('lane:in_progress', 'team-t1')
-  await started.host.settle()
+  await openCard(started.host, 'in_progress', 'team-t1')
   return started
 }
 
+const boardOf = (host: Started['host']) => String(host.prop('board-switch', 'label')).split('.')[0]
+const laneOf = (host: Started['host']) => laneOrder(host)[host.lanes('lanes').selected]
+
 describe('the two boards', () => {
   it('without a team there is one, and nothing says otherwise', async () => {
-    const { host, answers } = await start()
-    expect(host.prop('board', 'subtitle')).toBe('5 tickets')
-    answers.menus.push('Go to the team board')
-    await host.press('board-menu')
-    await host.settle()
+    const { host } = await start()
+    expect(shown(host, 'board-switch')).toBe(false)
     expect(keysOf(host, 'in_progress')).toEqual(['KAN-1'])
     expect(callsOf(host, 'board::get').every((p) => !('board' in p))).toBe(true)
   })
 
   it('goes to the team’s and back, each with its own cards, filters and lane', async () => {
-    const { host, answers } = await onTeamBoard()
-    expect(host.prop('board', 'subtitle')).toBe('Team · 2 tickets')
+    const started = await start({ fake: onTeam() })
+    const { host } = started
+    expect(boardOf(host)).toBe(OWN)
+    const first = laneOf(host)
+    await goToBoard(started, TEAM)
+    expect(boardOf(host)).toBe(TEAM)
     expect(keysOf(host, 'in_progress')).toEqual(['TEAM-1'])
     expect(keysOf(host, 'in_review')).toEqual([])
     expect(callsOf(host, 'board::get').at(-1)).toMatchObject({ board: 'team' })
-    await host.select('lanes', 1)
+    await goTo(host, 'todo')
     expect(host.storage.get('lane:team')).toBe('todo')
     expect(host.storage.get('board')).toBe('team')
-    answers.menus.push('Go to the board of this machine')
-    await host.press('board-menu')
-    await host.settle()
-    expect(host.prop('board', 'subtitle')).toBe('This machine · 5 tickets')
+    await goToBoard(started, OWN)
     expect(keysOf(host, 'in_progress')).toEqual(['KAN-1'])
-    expect(host.lanes('lanes').selected).toBe(0)
+    expect(laneOf(host)).toBe(first)
+    await goToBoard(started, TEAM)
+    expect(laneOf(host)).toBe('todo')
   })
 
   it('opens on the board it was left on; one that is gone gives way to this machine’s', async () => {
@@ -82,11 +97,12 @@ describe('the two boards', () => {
   })
 
   it('a move goes to the board its card was on, also when the person left it meanwhile', async () => {
-    const { host, answers, fake, team } = await onTeamBoard()
+    const started = await onTeamBoard()
+    const { host, fake, team } = started
     fake.hold('ticket::move')
     await host.drop('lane:in_review', 'team-t1', 0, 'lane:in_progress')
-    answers.menus.push('Go to the board of this machine')
-    await host.press('board-menu')
+    started.answers.menus.push(OWN)
+    await host.press('board-switch')
     fake.release('ticket::move')
     await host.settle()
     expect(callsOf(host, 'ticket::move')).toEqual([
@@ -95,6 +111,18 @@ describe('the two boards', () => {
     expect(team.get('TEAM-1')?.status).toBe('in_review')
     // The late answer is not a card of this board.
     expect(keysOf(host, 'in_review')).toEqual(['KAN-4'])
+  })
+
+  it('the number of a ticket finds it on either, and shows the board it is on', async () => {
+    const { host } = await start({ fake: onTeam() })
+    await host.press('search-toggle')
+    await host.type('search', 'team-2')
+    await host.submit('search')
+    await host.settle()
+    expect(topCard(host)).toMatchObject({ name: 'ticket', params: { key: 'TEAM-2' } })
+    expect(callsOf(host, 'ticket::get').at(-1)).toEqual({ id: 'TEAM-2', board: 'team' })
+    await host.back()
+    expect(boardOf(host)).toBe(TEAM)
   })
 
   it('says why the team’s board is not there, and what to do about it', async () => {
@@ -117,24 +145,30 @@ describe('the two boards', () => {
 
 describe('whose it is', () => {
   it('a ticket says whose agent holds it, who works on it, and who did what', async () => {
-    const { host } = await openLogin()
-    expect(host.find('assignee').props).toMatchObject({ text: 'Tech Lead · Clara', icon: 'bot' })
-    expect(host.prop('claim', 'text')).toBe('Tech Lead · Clara took this 3h ago and is working on it')
-    expect(activityOf(host).map((i) => i.text)).toEqual([
-      'Clara created this in In progress',
-      'Tech Lead · Clara started working on this',
-    ])
-    expect(cards(host, 'todo')[0]).toMatchObject({ assigneeIcon: 'user' })
+    const { host, team } = await openLogin()
+    expect(sentenceOf(host, 'state')).toContain('with Tech Lead · Clara,')
+    const taken = () => JSON.stringify(host.findAll('claim'))
+    expect(taken()).toContain('Taken by Tech Lead · Clara')
+    expect(talkOf(host).map((i) => i.text)).toEqual(['2 changes. Tech Lead · Clara started working on this'])
+    expect(cards(host, 'todo')[0]).toMatchObject({ who: 'Duda', whoIcon: 'user-round' })
+    expect(cards(host, 'in_progress')[0]).toMatchObject({ who: 'Tech Lead · Clara', whoIcon: 'bot' })
+    // Over, as soon as it says so.
+    const login = team.get('TEAM-1')
+    if (login) login.claim = null
+    await team.elsewhere('ticket::move', { id: 'TEAM-1', status: 'done', actor: 'clara' })
+    await host.settle()
+    await host.tick(500)
+    expect(host.findAll('claim')).toHaveLength(0)
   })
 
   it('a ticket goes to a person or to an agent of one’s own, and to nobody who left', async () => {
-    const { host, team } = await openLogin()
-    await host.press('assignee')
+    const { host, answers, team } = await openLogin()
+    answers.menus.length = 0
+    await host.select('state', 'who')
     await host.settle()
     const rows = host.items('pick-list') as { title: string; key: string }[]
     expect(rows.map((r) => r.title)).toEqual([
-      'Unassigned',
-      'People',
+      'Nobody yet',
       'You',
       'Clara',
       'Duda',
@@ -149,11 +183,41 @@ describe('whose it is', () => {
   })
 })
 
+describe('the questions of a team’s agents', () => {
+  const question = { question: 'Which one?', options: ['This', 'That'] }
+
+  it('one waits for the person whose agent asked, and for nobody else', async () => {
+    const fake = onTeam()
+    const team = fake.team as FakeKanban
+    team.ask('TEAM-1', question, { author: 'tech-lead', owner: 'clara' })
+    const { host } = await onTeamBoard(fake)
+    expect(laneOrder(host)).not.toContain('@you')
+    expect(cards(host, 'in_progress')[0]).toMatchObject({ waits: false })
+    await openCard(host, 'in_progress', 'team-t1')
+    // It is there to read, and only Clara's machine can answer it.
+    expect(talkOf(host).some((i) => i.who === 'Tech Lead · Clara' && i.text?.includes('Which one?'))).toBe(true)
+    expect(host.findAll('question')).toHaveLength(0)
+  })
+
+  it('one of the person’s own agent is answered on the team’s board', async () => {
+    const fake = onTeam()
+    const team = fake.team as FakeKanban
+    team.ask('TEAM-2', question, { author: 'tech-lead', owner: 'user' })
+    const { host } = await onTeamBoard(fake)
+    expect(cards(host, 'todo')[0]).toMatchObject({ waits: true, a0: 'This' })
+    await goTo(host, 'todo')
+    await host.itemPress('lane:todo', 'team-t2', { type: 'Button', testTag: 'answer-0' })
+    await host.settle()
+    expect(callsOf(host, 'question::answer')).toMatchObject([{ ticket_id: 'team-t2', board: 'team' }])
+  })
+})
+
 describe('a text two people edit', () => {
   async function clash(answer: string[]) {
     const started = await openLogin()
     const { host, answers, team } = started
-    await host.press('edit-description')
+    answers.menus.push('Edit description')
+    await host.press('ticket-menu')
     await host.settle()
     await host.type(onTop(host, 'text-field'), 'Mine')
     await team.elsewhere('ticket::update', { id: 'TEAM-1', description: 'Theirs', actor: 'duda' })
@@ -166,7 +230,7 @@ describe('a text two people edit', () => {
   it('is not written over unseen: the person says that theirs stays', async () => {
     const { host, team } = await clash(['Drop mine, keep theirs'])
     expect(team.get('TEAM-1')?.description).toBe('Theirs')
-    expect(topCard(host)?.name).toBe('root')
+    expect(topCard(host)?.name).toBe('ticket')
   })
 
   it('or that their own does', async () => {
@@ -208,8 +272,8 @@ describe('the inbox', () => {
     await host.itemPress('inbox-list', 'n1')
     await host.settle()
     expect(callsOf(host, 'inbox::read')).toEqual([{ ids: ['n1'] }])
-    expect(topCard(host)?.name).toBe('root')
-    expect(host.prop('ticket', 'title')).toBe('TEAM-1')
+    expect(topCard(host)).toMatchObject({ name: 'ticket', params: { key: 'TEAM-1' } })
+    expect(callsOf(host, 'ticket::get').at(-1)).toEqual({ id: 'TEAM-1', board: 'team' })
     expect(shown(host, 'inbox-unread')).toBe(false)
   })
 
@@ -226,9 +290,7 @@ describe('the inbox', () => {
 describe('the team page', () => {
   async function teamPage(fake: FakeKanban, ui?: Parameters<typeof start>[0]) {
     const started = await start({ fake, ...ui })
-    started.answers.menus.push('Team')
-    await started.host.press('board-menu')
-    await started.host.settle()
+    await fromMenu(started, 'Team')
     return started
   }
 

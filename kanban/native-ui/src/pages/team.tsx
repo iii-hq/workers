@@ -27,8 +27,10 @@ import {
   TextField,
 } from '@iii-dev/native-ui'
 import { kanban, type People, type Person, type Which } from '../api'
+import { which } from '../boards'
 import { shortDate } from '../format'
-import { online, readable, readRemote, remote, switchBoard, toast, which } from '../state'
+import { online, readable, readRemote, remote, switchBoard, toast } from '../state'
+import { EDGE } from '../ui'
 
 const about = (p: Person) =>
   [
@@ -164,7 +166,7 @@ export function TeamPage() {
   return (
     <Page testTag="team" title="Team">
       <Scroll>
-        <Column gap={16} padding={[12, 12]}>
+        <Column gap={16} padding={[12, EDGE]}>
           <Show when={remote()}>
             {(r: () => NonNullable<ReturnType<typeof remote>>) => (
               <Card testTag="team-board" gap={6}>
@@ -252,7 +254,7 @@ export function TeamPage() {
                       testTag={`person:${person.name}`}
                       title={person.you ? `${person.label} (you)` : person.label}
                       subtitle={about(person)}
-                      leading={<Icon name="user" size={18} tone={person.active ? 'secondary' : 'faint'} />}
+                      leading={<Icon name="user-round" size={18} tone={person.active ? 'secondary' : 'faint'} />}
                       trailing={
                         <IconButton
                           testTag={`remove:${person.name}`}

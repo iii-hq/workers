@@ -1,108 +1,109 @@
 /**
- * The root page (design §2–§5, §7): "Kanban" over a ListDetail whose list
- * fills the width (listFill) with the board's Lanes, one List of cards per
- * column, and whose detail is the open ticket. The host arranges it: one lane
- * per page under tabs on a phone, the lanes side by side on a wide screen,
- * and back to one lane (the open card's) beside the ticket.
+ * The root page: one header for every view (the project, its colour and the
+ * menu of the others; Board and List; the search; New ticket; the rest behind
+ * the ⋮) over the board by state or the list.
  */
 
 import {
-  Badge,
   Button,
-  Card,
-  Chip,
-  Column,
   createEffect,
-  createList,
   createMemo,
-  createRoot,
   createSignal,
   EmptyState,
-  For,
   Icon,
   IconButton,
   iii,
-  Lanes,
-  List,
-  ListDetail,
+  Match,
   type NodeRef,
   on,
   onCleanup,
   onMount,
   Page,
   Row,
+  Segmented,
   Show,
   Spinner,
-  StatusDot,
   StatusPanel,
   Text,
+  TextField,
 } from '@iii-dev/native-ui'
-import { kanban, type Summary } from '../api'
-import { allRows, dropIndex, type Lane, partial, subtaskStats } from '../board'
-import { type CardRow, createCardCache } from '../cards'
-import { createFeeder } from '../feed'
-import { activeCount, EMPTY_FILTERS, matches } from '../filters'
-import { count, priorityLabel, shareText } from '../format'
+import { Switch as Choose } from 'solid-js'
+import { chooseProject, findTicket, newTicket, openTicket, stopFinding, tell } from '../actions'
+import { which } from '../boards'
+import { restoreChoices, setView, type View, view } from '../choices'
+import { names, shownRows } from '../derived'
+import { activeCount, withoutScope } from '../filters'
+import { mark, projectHue } from '../format'
+import { otherWords, whoWords } from '../look'
+import { keyNumber } from '../rules'
+import { squareOf } from '../stages'
 import {
-  agentOf,
-  agents,
-  complete,
-  filtering,
+  boardRows,
+  clearFilters,
   filters,
   goLive,
   inbox,
-  lane,
-  lanes,
   load,
   loadError,
-  loaded,
-  matchContext,
   meta,
-  more,
-  moveTicket,
+  narrowed,
+  needWhole,
   online,
-  openCard,
-  paging,
-  readable,
+  projectOf,
+  readingAll,
   remote,
   restore,
-  selected,
+  scope,
   setFilters,
-  setLane,
   setNow,
-  setSelected,
   stampVisit,
   switchBoard,
-  toast,
-  which,
-  wrote,
 } from '../state'
-import { pickAgent } from './pick'
-import { TicketView } from './ticket'
+import { EDGE, isRoomy, isWide, room, Swatch } from '../ui'
+import { asks, followAsks, readAsks, settle } from '../waiting'
+import { Board, columnOnScreen } from './board'
+import { ListBar, ListView, listKeys } from './list'
 
-/** The cards each lane shows: every row, or the ones that pass the filters (one pass per change, shared). */
-const shownByLane = createRoot(() =>
-  createMemo(() => {
-    const f = filters()
-    const on = filtering()
-    const ctx = matchContext()
-    return new Map(lanes().map((l) => [l.id, on ? l.rows.filter((row) => matches(row, f, ctx)) : l.rows]))
-  }),
-)
-const shownRows = (l: Lane): Summary[] => shownByLane().get(l.id) ?? l.rows
+const VIEWS: { id: View; label: string }[] = [
+  { id: 'board', label: 'Board' },
+  { id: 'list', label: 'List' },
+]
+
+/** The tickets on screen are the ones of every project, of some, or of none. */
+export const projectName = (): string => {
+  const { projects: ids } = filters()
+  if (!ids.length) return 'All projects'
+  if (ids.length > 1) return `${ids.length} projects`
+  if (gone()) return 'Project gone'
+  return ids[0] ? names.project(ids[0]) : 'No project'
+}
+
+const unread = () => inbox()?.unread ?? 0
+/** Where this machine has a team's board next to its own. */
+const isTwo = () => !!remote() || which() === 'team'
+/** Why the team's board can't be used now, when it is the one on screen. */
+const teamDown = () => (which() === 'team' ? (remote()?.error ?? null) : null)
+
+/** The project kept on the device was deleted since. */
+const gone = () => !!meta() && !!scope() && !projectOf(scope())
 
 export function RootPage() {
   const [ready, setReady] = createSignal(false)
+  const [searching, setSearching] = createSignal(false)
   let menuButton: NodeRef | undefined
 
   onMount(() => {
-    void restore().finally(() => setReady(true))
+    // The board first: some choices are kept for each.
+    void restore()
+      .then(restoreChoices)
+      .finally(() => setReady(true))
   })
 
   // Live only while some page of the app is on screen: observe, then read; visible again observes and reads again.
   createEffect(() => {
     if (!ready() || !iii.env.visible) return
-    onCleanup(goLive())
+    onCleanup(followAsks())
+    onCleanup(goLive(readAsks))
     setNow(Date.now())
     const tick = setInterval(() => setNow(Date.now()), 60_000)
     onCleanup(() => {
@@ -116,101 +117,144 @@ export function RootPage() {
     on(
       () => iii.env.online,
       (now, before) => {
-        if (now && before === false && iii.env.visible && ready()) void load(true)
+        if (now && before === false && iii.env.visible && ready()) {
+          void load(true)
+          void readAsks()
+        }
       },
     ),
   )
+  // The list orders every ticket, so it needs them all.
+  createEffect(() => ready() && needWhole('list', view() === 'list'))
+  // A question whose ticket isn't here: looked for once the board or the questions change.
+  createEffect(on([boardRows, asks], () => settle()))
 
-  const total = () => lanes().reduce((sum, l) => sum + l.total, 0)
-  const subtitle = () => {
-    // Which board this is, where there are two.
-    const where = remote() || which() === 'team' ? (which() === 'team' ? 'Team' : 'This machine') : ''
-    if (!meta()) return where || null
-    const shown = () => lanes().reduce((sum, l) => sum + shownRows(l).length, 0)
-    const tickets = filtering()
-      ? `${shown()} of ${count(total())} tickets`
-      : `${count(total())} ${total() === 1 ? 'ticket' : 'tickets'}`
-    return where ? `${where} · ${tickets}` : tickets
-  }
-  const unread = () => inbox()?.unread ?? 0
-  /** Why the team's board can't be used now, when it is the one on screen. */
-  const teamDown = () => (which() === 'team' ? (remote()?.error ?? null) : null)
-
-  const newTicket = async () => {
-    const m = meta()
-    if (!m) return
-    // A phone shows one lane: the new ticket starts there. A wide board starts it where the board says.
-    const status = iii.env.windowClass === 'compact' && lane() ? (lane() as string) : m.defaultStatus
-    const result = await iii.nav.push<{ key: string; status: string }>('new', { status })
-    if (result && typeof result.key === 'string') openCard({ key: result.key, status: String(result.status ?? status) })
-  }
-
-  const boardMenu = async () => {
+  const shows = (name: View) => view() === name
+  const more = async () => {
     const items: [string, string, () => unknown][] = [
-      ...(remote()
-        ? [
-            which() === 'team'
-              ? (['Go to the board of this machine', 'monitor', () => switchBoard('local')] as [
-                  string,
-                  string,
-                  () => unknown,
-                ])
-              : (['Go to the team board', 'users', () => switchBoard('team')] as [string, string, () => unknown]),
-          ]
-        : []),
-      [unread() ? `Inbox (${unread()})` : 'Inbox', 'inbox', () => iii.nav.push('inbox')],
+      ['Filters', 'funnel', () => iii.nav.push('filters')],
+      ['Inbox', 'inbox', () => iii.nav.push('inbox')],
       ['Releases', 'rocket', () => iii.nav.push('releases')],
       ['Projects', 'folder', () => iii.nav.push('projects')],
       ['Team', 'users', () => iii.nav.push('team')],
-      ['Refresh', 'refresh-cw', () => load()],
+      ['Refresh', 'refresh-cw', () => Promise.all([load(), readAsks()])],
     ]
-    if (filtering()) items.push(['Clear filters', 'x', () => setFilters(EMPTY_FILTERS)])
+    if (!isWide() && shows('list')) items.unshift(['New ticket', 'plus', () => newTicket()])
+    if (narrowed()) items.push(['Clear filters', 'x', clearFilters])
+    const n = activeCount(withoutScope(filters()))
+    const hints: Record<string, string | undefined> = {
+      Filters: n ? `${n} on` : undefined,
+      Inbox: unread() ? `${unread()} new` : undefined,
+    }
     const choice = await iii.ui.actionMenu(menuButton ?? null, {
-      actions: items.map(([label, icon]) => ({ label, icon })),
+      actions: items.map(([label, icon]) => ({ label, icon, hint: hints[label] })),
     })
-    await items[choice]?.[2]()
+    await tell(() => items[choice]?.[2]())
   }
 
   return (
     <Page
       testTag="board"
-      title="Kanban"
-      subtitle={subtitle()}
-      actions={[
-        <IconButton
-          testTag="inbox-unread"
-          icon="inbox"
-          label={`Inbox (${unread()})`}
-          tone="accent"
-          visible={unread() > 0}
-          onPress={() => void iii.nav.push('inbox')}
-        />,
-        <IconButton
-          testTag="filters"
-          icon="funnel"
-          label={filtering() ? `Filters (${activeCount(filters())})` : 'Filters'}
-          active={filtering()}
-          enabled={!!meta()}
-          onPress={() => void iii.nav.push('filters')}
-        />,
-        <IconButton
-          testTag="new-ticket"
-          icon="plus"
-          label="New ticket"
-          enabled={online() && !!meta()}
-          onPress={() => void newTicket()}
-        />,
-        <IconButton
-          testTag="board-menu"
-          ref={(node) => {
-            menuButton = node
-          }}
-          icon="ellipsis-vertical"
-          label="More"
-          onPress={() => void boardMenu()}
-        />,
-      ]}
-      top={
+      // The project, then the ways to look at it; what is done with them is at the end.
+      leading={
+        // The inner row always has a width: on an iPhone and an iPad the page's title, which this one leaves empty, takes
+        // its share of what is free from a row without one, and cuts the name or the views. The outer one has none: the
+        // desktop app draws a bar's child with a width at the top of the bar, and one without in the middle.
+        <Row>
+          <Row testTag="header" gap={8} width={nameRoom() + (isTwo() ? 44 : 0) + (isWide() ? VIEWS_ROOM : 0)}>
+            <BoardButton />
+            <ProjectButton />
+            <Segmented
+              testTag="views-wide"
+              visible={isWide()}
+              options={VIEWS.map((v) => v.label)}
+              selected={VIEWS.findIndex((v) => shows(v.id))}
+              onSelect={(i: number) => VIEWS[i] && setView(VIEWS[i].id)}
+            />
+          </Row>
+        </Row>
+      }
+      actions={
+        // One row: the hosts put a page's actions at the top of the bar, where the field is the taller one.
+        <Row gap={4}>
+          <Show when={isRoomy()}>
+            <Search testTag="search" width={220} />
+          </Show>
+          <IconButton
+            testTag="inbox-unread"
+            visible={unread() > 0}
+            icon="inbox"
+            label={`Inbox, ${unread()} new`}
+            tone="accent"
+            onPress={() => void iii.nav.push('inbox')}
+          />
+          <IconButton
+            testTag="search-toggle"
+            visible={!isRoomy()}
+            icon="search"
+            label={searching() ? 'Close the search' : 'Search'}
+            active={searching() || !!filters().q}
+            enabled={!!meta()}
+            onPress={() => setSearching(!searching())}
+          />
+          <IconButton
+            testTag="choose"
+            visible={!isWide() && shows('list') && !!meta()}
+            icon="square-check"
+            label={listKeys.choosing() ? 'Stop choosing' : 'Choose tickets'}
+            active={listKeys.choosing()}
+            onPress={() => listKeys.choose()}
+          />
+          <Button
+            testTag="new-ticket-wide"
+            visible={isWide()}
+            small
+            kind="primary"
+            icon="plus"
+            enabled={online() && !!meta()}
+            onPress={() => void newTicket()}
+          >
+            Ticket
+          </Button>
+          <IconButton
+            testTag="new-ticket"
+            visible={!isWide() && !shows('list')}
+            icon="plus"
+            label="New ticket"
+            enabled={online() && !!meta()}
+            // A phone shows one lane: the new ticket starts there.
+            onPress={() => void newTicket(columnOnScreen())}
+          />
+          <IconButton
+            testTag="board-menu"
+            ref={(node) => {
+              menuButton = node
+            }}
+            icon="ellipsis-vertical"
+            label="More"
+            active={narrowed()}
+            onPress={() => void more()}
+          />
+        </Row>
+      }
+      top={[
+        <Show when={!isWide()}>
+          <Row padding={[8, EDGE, 4, EDGE]}>
+            <Segmented
+              testTag="views"
+              weight={1}
+              options={VIEWS.map((v) => v.label)}
+              selected={VIEWS.findIndex((v) => shows(v.id))}
+              onSelect={(i: number) => VIEWS[i] && setView(VIEWS[i].id)}
+            />
+          </Row>
+        </Show>,
+        <Show when={searching() && !isRoomy()}>
+          <Search testTag="search" padding={[4, EDGE]} autofocus />
+        </Show>,
+        <Show when={shows('board') && narrowed() && meta()}>
+          <Narrowed />
+        </Show>,
         <Show when={teamDown() ?? loadError()}>
           {(message: () => string) => (
             <StatusPanel
@@ -218,7 +262,7 @@ export function RootPage() {
               variant="alert"
               headline={teamDown() ? 'The team board is not available' : "Couldn't read the board"}
               detail={message()}
-              padding={[8, 12]}
+              padding={[8, EDGE]}
               action={
                 <Show
                   when={remote()?.code === 'NOT_A_MEMBER' && teamDown()}
@@ -235,332 +279,274 @@ export function RootPage() {
               }
             />
           )}
+        </Show>,
+      ]}
+      bottom={
+        <Show when={shows('list')}>
+          <ListBar />
         </Show>
       }
+      shortcuts={shows('list') ? KEYS : []}
+      onShortcut={(id: string) => listKeys.press(id)}
     >
       <Show
         when={meta()}
         fallback={
-          <Show when={!loadError()}>
+          <Show when={!loadError() && !teamDown()}>
             <Spinner testTag="board-loading" padding={32} />
           </Show>
         }
       >
-        <Show
-          when={meta()?.columns.length}
-          fallback={
+        <Choose>
+          <Match when={!meta()?.columns.length}>
             <EmptyState
               testTag="no-columns"
               icon="columns-2"
               title="No columns configured"
-              description="Add one in the Kanban settings of the console."
+              description="Add one in the worker's configuration."
             />
-          }
-        >
-          <ListDetail
-            testTag="board-split"
-            listTitle="Board"
-            listFill
-            detailFullHeight
-            showDetail={selected() !== null}
-            onDismiss={() => setSelected(null)}
-            list={<Board onNew={() => void newTicket()} />}
-            detail={
-              <Show when={selected()} keyed>
-                {(key: string) => <TicketView ticketKey={key} />}
-              </Show>
-            }
-          />
-        </Show>
+          </Match>
+          <Match when={!boardRows().length && !readingAll()}>
+            <Nothing
+              title="No ticket yet"
+              words="Write the first one here, or ask an agent to put its work on the board."
+            />
+          </Match>
+          <Match when={!shownRows().length && !readingAll() && gone()}>
+            <EmptyState
+              testTag="project-gone"
+              icon="folder"
+              title="This project is gone"
+              description="Its tickets, if they were kept, are in the other projects."
+              actions={
+                <Button testTag="all-projects" small onPress={() => setFilters({ ...filters(), projects: [] })}>
+                  Show all projects
+                </Button>
+              }
+            />
+          </Match>
+          <Match when={!shownRows().length && !readingAll() && !narrowed()}>
+            <Nothing
+              title={`Nothing in ${projectName()} yet`}
+              words="A ticket belongs to a project from its own page, or from the start."
+            />
+          </Match>
+          <Match when={!shownRows().length && !readingAll()}>
+            <EmptyState
+              testTag="no-match"
+              icon="funnel"
+              title="No ticket is like that"
+              description={`${projectName()} has others.`}
+              actions={
+                <Button testTag="clear" small onPress={clearFilters}>
+                  Clear filters
+                </Button>
+              }
+            />
+          </Match>
+          <Match when={shows('list')}>
+            <ListView />
+          </Match>
+          <Match when={true}>
+            <Board />
+          </Match>
+        </Choose>
       </Show>
     </Page>
   )
 }
 
-/** The lanes: one List of cards per column, all in one drag group. */
-function Board(props: { onNew: () => void }) {
-  const columns = createMemo(() => meta()?.columns ?? [], undefined, {
-    equals: (a, b) => a.length === b.length && a.every((c, i) => c.id === b[i]?.id && c.label === b[i]?.label),
-  })
-  const sources = new Map<string, ReturnType<typeof createList<CardRow>>>()
-  const sourceOf = (id: string) => {
-    let source = sources.get(id)
-    if (!source) {
-      source = createList<CardRow>({ key: 'key' })
-      sources.set(id, source)
-    }
-    return source
-  }
-  /** List node → its lane: the source of a drop. */
-  const listLane = new Map<NodeRef, string>()
+const KEYS = [
+  { id: 'next', keys: 'j', label: 'Next ticket' },
+  { id: 'previous', keys: 'k', label: 'Previous ticket' },
+  { id: 'choose', keys: 'x', label: 'Choose the ticket' },
+  { id: 'open', keys: 'enter', label: 'Open the ticket' },
+]
 
-  const index = () => {
-    const at = columns().findIndex((c) => c.id === lane())
-    return at < 0 ? 0 : at
-  }
-  // A lane that is gone (the configuration changed) falls back to the first.
-  createEffect(() => {
-    const cols = columns()
-    if (cols.length && !cols.some((c) => c.id === lane())) setLane(cols[0].id)
-  })
+/** What the header's buttons leave to the project's name: they are of a fixed size, the name is not (nor are the person's letters). */
+const nameRoom = () => {
+  const all = isWide() ? Math.min(360, Math.round(room() * 0.3)) : room() - 190
+  return all - (isTwo() ? 44 : 0) - (!isWide() && unread() ? 44 : 0)
+}
+/** Room for the views after it, larger letters included. */
+const VIEWS_ROOM = 170
 
-  // What every card shares; a new object only when one of these changes (then every row is computed again).
-  const highlight = createMemo(() => filters().labels, undefined, {
-    equals: (a, b) => a.length === b.length && a.every((l, i) => l === b[i]),
-  })
-  const base = createMemo(() => {
-    const m = meta()
-    return {
-      match: matchContext(),
-      agents: new Map(agents().map((a) => [a.id, a])),
-      highlight: highlight(),
-      priorities: m?.priorities ?? [],
-      done: m?.done ?? '',
-    }
-  })
-  // What a card looks up on the board: its parent's key, its subtasks (only on a whole board: a part would count short).
-  const lookups = createMemo(() => {
-    const m = meta()
-    const rows = allRows(lanes())
-    return {
-      keys: new Map(rows.map((r) => [r.id, r.key])),
-      subs: complete() ? subtaskStats(rows, m?.done ?? '', m?.canceled ?? null) : null,
-    }
-  })
-  const rowOf = createCardCache()
-  const feed = createFeeder()
+const BOARDS = [
+  { id: 'local', label: 'Board of this machine', icon: 'monitor' },
+  { id: 'team', label: 'Team board', icon: 'users' },
+] as const
 
-  // The cards of each lane follow the lanes, the filters and the context; only what changed travels.
-  createEffect(() => {
-    const shared = base()
-    const ctx = { ...shared, ...lookups(), selected: selected() }
-    const ids = new Set<string>()
-    for (const l of lanes()) {
-      feed(
-        sourceOf(l.id),
-        shownRows(l).map((row) => rowOf(row, ctx, shared)),
-      )
-      for (const row of l.rows) ids.add(row.id)
-    }
-    // Rows of tickets no lane holds any more are forgotten.
-    rowOf.prune(ids)
-  })
-
-  const counts = () =>
-    columns().map((c) => {
-      const l = lanes().find((x) => x.id === c.id)
-      if (!l) return ''
-      return filtering() && complete() && l.total > 0 ? `${shownRows(l).length}/${count(l.total)}` : count(l.total)
+/** Which board this is, and the way to the other: only where there are two. */
+function BoardButton() {
+  let anchor: NodeRef | undefined
+  const board = () => BOARDS[which() === 'team' ? 1 : 0]
+  const choose = async () => {
+    const choice = await iii.ui.actionMenu(anchor ?? null, {
+      title: 'Board',
+      actions: BOARDS.map(({ id, label, icon }) => ({ label, icon, ...mark(id === which()) })),
     })
-
-  const drop = (to: string) => (key: string | number, at: number, source: NodeRef | null) => {
-    const id = String(key)
-    const target = lanes().find((l) => l.id === to)
-    const from = source ? listLane.get(source) : undefined
-    const row = target && allRows(lanes()).find((r) => r.id === id)
-    if (!target || !row || from === undefined) return
-    if (!online()) {
-      toast('The engine is not connected', 'error')
-      return
-    }
-    // The cards the lane shows, all of them: the host may hold only the first ones while a big lane is fed.
-    const visible = shownRows(target).map((r) => r.id)
-    const where = dropIndex(target.rows, visible, Number.isFinite(at) ? Math.max(0, Math.floor(at)) : 0, id)
-    // Dropped where it already is: nothing to write.
-    if (row.status === to && target.rows.findIndex((r) => r.id === id) === where) return
-    void moveTicket(id, to, where)
+    if (BOARDS[choice]) switchBoard(BOARDS[choice].id)
   }
-
-  const open = (item: CardRow) => openCard({ key: item.ticketKey, status: item.status })
-
   return (
-    <Lanes
-      testTag="lanes"
-      titles={columns().map((c) => c.label)}
-      counts={counts()}
-      selected={index()}
-      onSelect={(i: number) => {
-        const c = columns()[i]
-        if (c) setLane(c.id)
+    <IconButton
+      testTag="board-switch"
+      ref={(node) => {
+        anchor = node
       }}
-    >
-      <For each={columns()}>
-        {(column) => {
-          const laneState = () => lanes().find((l) => l.id === column.id)
-          // A lane that goes (the configuration changed) takes its list and source with it.
-          let node: NodeRef | undefined
-          onCleanup(() => {
-            if (node) listLane.delete(node)
-            sources.delete(column.id)
-          })
-          const [pulling, setPulling] = createSignal(false)
-          return (
-            <List
-              testTag={`lane:${column.id}`}
-              ref={(list) => {
-                node = list
-                listLane.set(list, column.id)
-              }}
-              weight={1}
-              source={sourceOf(column.id)}
-              dragGroup="board"
-              gap={8}
-              contentPadding={[8, 12]}
-              refreshing={pulling()}
-              onRefresh={() => {
-                setPulling(true)
-                void load(true).finally(() => setPulling(false))
-              }}
-              onEndReached={() => {
-                if (!filtering()) void more(column.id)
-              }}
-              onDrop={drop(column.id)}
-              templates={[
-                (row) => (
-                  <Card selected={row.selected} gap={6} onPress={open} onLongPress={(item: CardRow) => cardMenu(item)}>
-                    <Row gap={4} visible={row.hasParent}>
-                      <Icon name="corner-down-right" size={14} tone="faint" />
-                      <Text role="small" tone="muted" text={row.parent} />
-                    </Row>
-                    <Text role="strong" maxLines={3} text={row.title} />
-                    <Row gap={4} wrap visible={row.hasChips}>
-                      <Chip text={row.l0} selected={row.sel0} visible={row.hasL0} />
-                      <Chip text={row.l1} selected={row.sel1} visible={row.hasL1} />
-                      <Chip text={row.l2} selected={row.sel2} visible={row.hasL2} />
-                      <Chip text={row.more} visible={row.hasMore} />
-                      <Chip text={row.p0} icon={row.p0Icon} visible={row.hasP0} />
-                      <Chip text={row.p1} icon={row.p1Icon} visible={row.hasP1} />
-                    </Row>
-                    <Row gap={6}>
-                      <Text role="idSmall" tone="muted" text={row.ticketKey} />
-                      <Badge text={row.priority} variant={row.priorityVariant} visible={row.hasPriority} />
-                      <Row weight={1} />
-                      <Row gap={4} visible={row.changed}>
-                        <StatusDot tone="accent" />
-                        <Text role="small" tone="muted" text={row.changedAt} />
-                      </Row>
-                      <Row gap={2} visible={row.hasSubs}>
-                        <Icon name="list-tree" size={14} />
-                        <Text role="small" tone="muted" text={row.subs} />
-                        <StatusDot tone="warn" visible={row.subsWarn} />
-                      </Row>
-                      <Row gap={2} visible={row.hasComments}>
-                        <Icon name="message-circle" size={14} />
-                        <Text role="small" tone="muted" text={row.comments} />
-                      </Row>
-                      <Icon name={row.assigneeIcon} hue={row.assigneeHue} size={16} />
-                    </Row>
-                  </Card>
-                ),
-              ]}
-              empty={
-                <Show when={loaded() && laneState()} fallback={<Spinner padding={24} />}>
-                  <Show
-                    when={filtering()}
-                    fallback={
-                      <EmptyState
-                        icon="columns-2"
-                        title={`No tickets in ${column.label}`}
-                        actions={
-                          <Button small icon="plus" enabled={online()} onPress={props.onNew}>
-                            New ticket
-                          </Button>
-                        }
-                      />
-                    }
-                  >
-                    <EmptyState
-                      icon="funnel"
-                      title="No ticket here matches the filters"
-                      actions={
-                        <Button small onPress={() => setFilters(EMPTY_FILTERS)}>
-                          Clear filters
-                        </Button>
-                      }
-                    />
-                  </Show>
-                </Show>
-              }
-              footer={
-                <Show when={!filtering() && laneState() && partial(laneState() as Lane)}>
-                  <Column gap={6} padding={12} align="center">
-                    <Text role="small" tone="muted">
-                      {`Showing ${laneState()?.rows.length ?? 0} of ${laneState()?.total ?? 0}`}
-                    </Text>
-                    <Button
-                      small
-                      testTag={`more:${column.id}`}
-                      loading={paging().has(column.id)}
-                      enabled={online()}
-                      onPress={() => void more(column.id)}
-                    >
-                      Load more
-                    </Button>
-                  </Column>
-                </Show>
-              }
-            />
-          )
-        }}
-      </For>
-    </Lanes>
+      visible={isTwo()}
+      icon={board().icon}
+      label={`${board().label}. Choose a board`}
+      tone={which() === 'team' ? 'accent' : 'secondary'}
+      size={36}
+      onPress={() => void choose()}
+    />
   )
 }
 
-/** The long press on a card (or a lift released without moving, D7). */
-async function cardMenu(item: CardRow): Promise<void> {
-  const m = meta()
-  if (!m) return
-  const choice = await iii.ui.actionMenu(null, {
-    title: item.ticketKey,
-    subtitle: item.title,
-    actions: [
-      { label: 'Open', icon: 'arrow-right' },
-      { label: 'Move to…', icon: 'columns-2' },
-      { label: 'Assign…', icon: 'bot' },
-      { label: 'Priority…', icon: 'flag' },
-      { label: 'Copy key', icon: 'copy' },
-      { label: 'Share', icon: 'share-2' },
-    ],
-  })
-  const row = allRows(lanes()).find((r) => r.id === item.key)
-  if (choice < 0 || !row) return
-  try {
-    if (choice === 0) openCard(row)
-    else if (choice === 1) {
-      const to = await iii.ui.actionMenu(null, {
-        title: `Move ${row.key} to`,
-        actions: m.columns.map((c) => ({ label: c.label, checked: c.id === row.status })),
-      })
-      const column = m.columns[to]
-      if (column && column.id !== row.status) await moveTicket(row.id, column.id)
-    } else if (choice === 2) await assign(row)
-    else if (choice === 3) await setPriority(row)
-    else if (choice === 4) {
-      await iii.clipboard.writeText(row.key)
-      toast(`Copied ${row.key}`)
-    } else if (choice === 5) await iii.share({ text: shareText(row.key, row.title), title: row.key })
-  } catch (err) {
-    toast(readable(err), 'error')
+/** The project on screen: its colour, its name and the menu of the others, all of it one button. */
+function ProjectButton() {
+  let anchor: NodeRef | undefined
+  const choose = () => void tell(() => chooseProject(anchor ?? null))
+  // A name that may not fit gives way to the arrows; one that does has them right after it.
+  const long = () => 60 + projectName().length * 8.5 > nameRoom()
+  return (
+    <Row testTag="project-row" gap={8} width={long() ? nameRoom() : undefined}>
+      <Show when={scope()} fallback={<Icon name="layers" size={16} tone="secondary" />}>
+        <Swatch block={squareOf(projectHue(projectOf(scope())?.color))} label="" />
+      </Show>
+      <Text
+        testTag="project"
+        role="heading"
+        maxLines={1}
+        weight={long() ? 1 : undefined}
+        a11yLabel={`${projectName()}. Choose a project`}
+        ref={(node) => {
+          anchor = node
+        }}
+        onPress={choose}
+      >
+        {projectName()}
+      </Text>
+      <IconButton
+        testTag="project-menu"
+        icon="chevrons-up-down"
+        label="Choose a project"
+        size={28}
+        tone="muted"
+        onPress={choose}
+      />
+    </Row>
+  )
+}
+
+/** A word of the title, or the number of a ticket: Enter opens the one it names. */
+function Search(props: { testTag: string; width?: number; padding?: [number, number]; autofocus?: boolean }) {
+  const [text, setText] = createSignal(filters().q)
+  let timer: number | undefined
+  onCleanup(() => clearTimeout(timer))
+  const say = (q: string) => {
+    clearTimeout(timer)
+    if (q !== filters().q) setFilters({ ...filters(), q })
   }
+  // The filters were cleared, or changed on their own page: what was typed and not looked for yet goes with them.
+  createEffect(
+    on(
+      filters,
+      ({ q }, before) => {
+        if (q === text() || (timer !== undefined && q === before?.q && narrowed())) return
+        clearTimeout(timer)
+        timer = undefined
+        setText(q)
+      },
+      { defer: true },
+    ),
+  )
+  return (
+    <TextField
+      testTag={props.testTag}
+      width={props.width}
+      padding={props.padding}
+      autofocus={props.autofocus}
+      value={text()}
+      onChange={(value: string) => {
+        setText(value)
+        clearTimeout(timer)
+        timer = setTimeout(() => {
+          timer = undefined
+          say(text())
+        }, 300)
+      }}
+      onSubmit={() => {
+        clearTimeout(timer)
+        timer = undefined
+        const number = text().trim().replace(/^#/, '')
+        const named = boardRows().find(
+          (t) => t.key.toLowerCase() === number.toLowerCase() || String(keyNumber(t.key)) === number,
+        )
+        const [, prefix = meta()?.prefix, n] = /^(?:([a-z][a-z0-9]*)-)?(\d+)$/i.exec(number) ?? []
+        // It named a ticket: the board behind it isn't narrowed to that number.
+        const found = () => {
+          setText('')
+          say('')
+        }
+        if (named) {
+          found()
+          return void openTicket(named.key)
+        }
+        say(text())
+        stopFinding()
+        // The board on screen may hold only its first rows: the worker knows them all.
+        if (prefix && n) void findTicket(`${prefix}-${n}`.toUpperCase(), found)
+      }}
+      placeholder="A word or a number"
+      leadingIcon="search"
+      keyboard="search"
+      imeAction="search"
+      clearable
+    />
+  )
 }
 
-async function assign(row: Summary): Promise<void> {
-  const picked = await pickAgent(row.assignee)
-  if (picked === undefined || picked === row.assignee) return
-  if (!online()) return toast('The engine is not connected', 'error')
-  wrote(await kanban.update(row.id, { assignee: picked }))
-  toast(picked ? `Assigned ${row.key} to ${agentOf(picked)?.name ?? picked}` : `Unassigned ${row.key}`)
-}
-
-async function setPriority(row: Summary): Promise<void> {
-  const priorities = meta()?.priorities ?? []
-  const choice = await iii.ui.actionMenu(null, {
-    title: `Priority of ${row.key}`,
-    actions: priorities.map((p) => ({ label: priorityLabel(p), checked: p === row.priority })),
+/** The board with filters on says which: the list's sentence does it there. */
+function Narrowed() {
+  const words = createMemo(() => {
+    const f = filters()
+    const who = f.assignees.length ? [`with ${whoWords(f, names)}`] : []
+    const several = f.projects.length > 1 ? ['of several projects'] : []
+    return [...several, ...who, ...otherWords(f, names).map((o) => `${o.before} ${o.text}`)].join(', ')
   })
-  const priority = priorities[choice]
-  if (!priority || priority === row.priority) return
-  if (!online()) return toast('The engine is not connected', 'error')
-  wrote(await kanban.update(row.id, { priority }))
+  return (
+    <Row testTag="narrowed" gap={8} padding={[6, EDGE, 2, EDGE]}>
+      <Icon name="funnel" size={14} tone="muted" />
+      <Text role="small" tone="secondary" weight={1} maxLines={2}>
+        {`Only tickets ${words()}`}
+      </Text>
+      <Button testTag="clear-narrowed" small kind="ghost" onPress={clearFilters}>
+        Clear
+      </Button>
+    </Row>
+  )
+}
+
+function Nothing(props: { title: string; words: string }) {
+  return (
+    <EmptyState
+      testTag="nothing"
+      icon="kanban"
+      title={props.title}
+      description={props.words}
+      actions={
+        <Button
+          testTag="first-ticket"
+          small
+          kind="primary"
+          icon="plus"
+          enabled={online()}
+          onPress={() => void newTicket()}
+        >
+          New ticket
+        </Button>
+      }
+    />
+  )
 }

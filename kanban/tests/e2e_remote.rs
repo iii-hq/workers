@@ -450,6 +450,7 @@ impl Machine {
         iii_kanban::inbox::start(&ctx).await.unwrap();
         functions::register_functions(&ctx);
         iii_kanban::members::follow(&ctx);
+        iii_kanban::working::register(&ctx);
         questions::register(&ctx);
         let caller = connect(engine, "caller-e2e", namespace).await;
         let machine = Self {
@@ -1271,6 +1272,132 @@ async fn the_board_knows_whose_agent_wrote() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_team_follows_what_each_ones_agents_do() {
+    let Some(engine) = engine() else { return };
+    let _slot = ENGINE_SLOT.lock().await;
+    let proxy = Proxy::start(&engine).await;
+    let server = Machine::server(&engine, &proxy.url()).await;
+    let ana = Machine::member(&engine, "ana", &server).await;
+    let bruno = Machine::member(&engine, "bruno", &server).await;
+    let turn = [(SESSION_KEY, "s-ana"), (TURN_KEY, "t-1")];
+    let by_agent = async |function_id: &str, payload: Value| {
+        run_with_baggage(&turn, ana.try_call(function_id, payload)).await
+    };
+
+    // A project of hers and one of the team's, each with a milestone.
+    let project = json!({ "name": "Web", "board": "team" });
+    ana.call("kanban::project::create", project).await;
+    let events = json!(["plan.updated", "working.updated", "ticket.progress"]);
+    let told = bruno
+        .observe(
+            ON_CHANGE_FN,
+            json!({ "board": "team", "project_id": "Web", "events": events }),
+        )
+        .await;
+    ana.call("kanban::project::create", json!({ "name": "Garden" }))
+        .await;
+    for (project, name) in [("Web", "Beta"), ("Garden", "Spring")] {
+        let step = json!({ "project": project, "name": name, "target_at": "2099-12-31" });
+        ana.call("kanban::milestone::create", step).await;
+    }
+    let steps = ana.call("kanban::milestone::list", json!({})).await;
+    assert_eq!(column(&steps["milestones"], "name"), ["Spring", "Beta"]);
+    assert_eq!(column(&steps["milestones"], "board"), ["-", "team"]);
+    let search = json!({ "query": "beta" });
+    let found = ana.call("kanban::mention::milestone::search", search).await;
+    assert_eq!(found["items"].as_array().unwrap().len(), 1, "{found}");
+
+    // Her tech-lead takes a ticket and works on it, on her machine.
+    let ticket = json!({
+        "title": "Sign in", "project": "Web", "milestones": ["Beta"], "actor": "tech-lead",
+        "assignee": "tech-lead", "status": "in_progress", "criteria": ["Tests pass"],
+    });
+    by_agent("kanban::ticket::create", ticket).await.unwrap();
+    let plan = json!({ "id": "TEAM-1", "actor": "tech-lead", "doing": "Reading", "steps": ["Read", "Write"] });
+    by_agent("kanban::ticket::plan", plan).await.unwrap();
+    ana.ctx
+        .working
+        .change(|sessions| sessions.began("s-ana", 1_000, true));
+    let at_work = async |machine: &Machine| machine.ticket("TEAM-1").await["working"].clone();
+    server
+        .until("her agent is at work there", async || {
+            !at_work(&server).await.is_null()
+        })
+        .await;
+    for (machine, owner) in [(&server, "ana"), (&bruno, "ana"), (&ana, "user")] {
+        let work = at_work(machine).await;
+        assert_eq!(
+            [&work["who"], &work["owner"], &work["doing"]],
+            ["tech-lead", owner, "Reading"]
+        );
+    }
+    let overview = json!({ "board": "team" });
+    let all = bruno.call("kanban::overview::get", overview).await;
+    assert_eq!(all["working"][0]["owner"], "ana");
+    assert_eq!(all["projects"][0]["agents"]["working"], 1);
+    bruno
+        .until("bruno hears of all three", async || {
+            let events = events_of(&told);
+            ["plan.updated", "working.updated", "ticket.progress"]
+                .iter()
+                .all(|event| events.iter().any(|told| told == event))
+        })
+        .await;
+
+    // Done, with the proof: it waits for her, and for nobody else.
+    let met =
+        json!({ "id": "TEAM-1", "criterion": "Tests pass", "met": true, "actor": "tech-lead" });
+    let unproven = by_agent("kanban::ticket::criterion", met.clone()).await;
+    assert!(unproven.unwrap_err().to_string().contains("proof"));
+    let mut proven = met;
+    proven["proof"] = json!("12 tests");
+    let standing = by_agent("kanban::ticket::criterion", proven).await.unwrap();
+    assert_eq!(standing["criterion"]["owner"], "user");
+    let review = json!({ "id": "TEAM-1", "status": "in_review", "actor": "tech-lead" });
+    by_agent("kanban::ticket::move", review).await.unwrap();
+    ana.ctx
+        .working
+        .change(|sessions| sessions.ended("s-ana", 2_000));
+    server
+        .until("nobody is at work", async || {
+            at_work(&server).await.is_null()
+        })
+        .await;
+    for (machine, board, waiting) in [
+        (&ana, "team", 1),
+        (&bruno, "team", 0),
+        (&server, "local", 0),
+    ] {
+        let overview = json!({ "board": board });
+        let all = machine.call("kanban::overview::get", overview).await;
+        assert_eq!(all["for_you"].as_array().unwrap().len(), waiting, "{all}");
+        let mine = json!({ "board": board, "needs_you": true });
+        let mine = machine.call("kanban::ticket::list", mine).await;
+        assert_eq!(mine["total"], waiting);
+    }
+
+    // What only a person does, and what only the machine with the board does.
+    let done = json!({ "milestone": "Beta", "project": "Web", "move_open_to": null });
+    let refused = by_agent("kanban::milestone::complete", done.clone()).await;
+    assert_eq!(code(&refused.unwrap_err()), "MILESTONE_PERSON_ONLY");
+    let done = ana.call("kanban::milestone::complete", done).await;
+    assert_eq!(done["milestone"]["completed_by"], "user");
+    let all = json!({ "include_completed": true });
+    let all = server.call("kanban::milestone::list", all).await;
+    assert_eq!(all["milestones"][0]["completed_by"], "ana");
+    let agents = json!({ "project": "Web", "agents": 3 });
+    let refused = ana.refused("kanban::project::agents", agents).await;
+    assert!(
+        refused.to_string().contains("machine that holds it"),
+        "{refused}"
+    );
+
+    for machine in [ana, bruno, server] {
+        machine.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn of_two_agents_that_claim_a_ticket_one_gets_it() {
     let Some(engine) = engine() else { return };
     let _slot = ENGINE_SLOT.lock().await;
@@ -1510,13 +1637,18 @@ async fn a_project_moves_to_the_team_with_its_history() {
     let ana = Machine::beside(&engine, "ana", &server).await;
     ana.call("kanban::project::create", json!({ "name": "Web" }))
         .await;
+    let step = json!({ "project": "Web", "name": "Beta", "target_at": "2099-12-31" });
+    let beta = ana.call("kanban::milestone::create", step).await;
     for ticket in [
         json!({ "title": "Epic", "project": "Web", "status": "done" }),
         json!({ "title": "Private" }),
-        json!({ "title": "Part", "project": "Web", "parent": "KAN-1", "description": "after KAN-1, not KAN-2" }),
+        json!({ "title": "Part", "project": "Web", "parent": "KAN-1", "description": "after KAN-1, not KAN-2",
+                "milestones": ["Beta"], "criteria": ["KAN-1 is closed"], "due_at": "2099-12-01" }),
     ] {
         ana.call("kanban::ticket::create", ticket).await;
     }
+    let plan = json!({ "id": "KAN-3", "actor": "tech-lead", "steps": ["Read it"] });
+    ana.call("kanban::ticket::plan", plan).await;
     ana.call(
         "kanban::comment::create",
         json!({ "ticket_id": "KAN-3", "author": "tech-lead", "body": "KAN-1 is done" }),
@@ -1551,6 +1683,19 @@ async fn a_project_moves_to_the_team_with_its_history() {
     assert_eq!(there["comments"][0]["body"], "TEAM-1 is done");
     assert_eq!(there["comments"][0]["owner"], "ana");
     assert_eq!(server.ticket("TEAM-1").await["status"], "done");
+    // With what done means, the plan of its agent and the milestone, which is the same one there.
+    assert_eq!(there["due_at"], "2099-12-01");
+    assert_eq!(there["criteria"][0]["text"], "TEAM-1 is closed");
+    assert_eq!(there["plan"]["steps"][0]["title"], "Read it");
+    assert_eq!(there["plan"]["owner"], "ana");
+    assert_eq!(there["milestone_ids"], json!([beta["id"]]));
+    let steps = server.call("kanban::milestone::list", json!({})).await;
+    assert_eq!(column(&steps["milestones"], "name"), ["Beta"]);
+    let step = ana
+        .call("kanban::milestone::get", json!({ "milestone": beta["id"] }))
+        .await;
+    assert_eq!(step["board"], "team");
+    assert_eq!(column(&step["tickets"], "key"), ["TEAM-2"]);
 
     // The old key finds it, a comment on it lands there, and it is here no more.
     assert_eq!(ana.ticket("KAN-3").await["key"], "TEAM-2");

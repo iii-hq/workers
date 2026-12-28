@@ -3,8 +3,9 @@
  * and activity, agents, projects and releases that the calls read and
  * change the way kanban/src/board.rs does (a move renumbers its column and
  * compacts the one it left; a create or a status change goes to the end),
- * the `kanban::on-change` calls those writes make, and a way to hold a call
- * open or to answer it otherwise.
+ * the `kanban::on-change` calls those writes make, the questions agents ask
+ * and how they end (kanban/src/questions.rs), and a way to hold a call open
+ * or to answer it otherwise.
  */
 
 import { createTestHost, type Env, HostError, type TestHost, type TestHostOptions } from '@iii-dev/native-ui/testing'
@@ -16,7 +17,7 @@ export const HOUR = 3_600_000
 
 /** The host holds a bound enum field as its index (catalog.json › enums). */
 export const HUE = { none: 0, blue: 1, purple: 2, teal: 3, green: 4, amber: 5, rose: 6 }
-export const VARIANT = { default: 0, ok: 1, warn: 2, alert: 3, accent: 4 }
+export const TONE = { default: 0, muted: 2, danger: 7, attention: 9 }
 /** Timestamps are real time (the VM's `Date.now` is): `T(-2 * HOUR)` is two hours ago. */
 export const T = (offset = 0) => new Date(Date.now() + offset).toISOString()
 
@@ -72,7 +73,7 @@ export class FakeKanban {
   tickets: FakeTicket[] = []
   agents: Payload[] = AGENTS.map((a) => ({ ...a }))
   projects: Payload[] = [
-    { id: 'p1', name: 'iii cloud', color: 'blue', lead: 'tech-lead', archived_at: null },
+    { id: 'p1', name: 'Webhooks v2', color: 'blue', lead: 'tech-lead', archived_at: null },
     { id: 'p2', name: 'Old site', color: 'rose', lead: null, archived_at: T(-100 * HOUR) },
   ]
   releases: Payload[] = [
@@ -91,6 +92,8 @@ export class FakeKanban {
   notices: Payload[] = []
   /** The host that delivers `kanban::on-change` calls, when set (`emit`). */
   host: TestHost | null = null
+  /** The events of the writes from now on are lost on their way. */
+  deaf = false
   /** Answers by function id (without `kanban::`) that win over the fake's own. */
   overrides: Record<string, (payload: Payload) => unknown> = {}
   private held = new Map<string, Held[]>()
@@ -127,9 +130,9 @@ export class FakeKanban {
       comments: [],
       activity: [
         {
-          id: `a${this.seq}`,
+          id: `a${this.seq++}`,
           ticket_id: `t${n}`,
-          seq: this.seq++,
+          seq: 1,
           type: 'ticket.created',
           actor: 'user',
           at,
@@ -160,7 +163,79 @@ export class FakeKanban {
 
   summary(t: FakeTicket): Payload {
     const { description: _d, comments, activity: _a, created_by: _c, claim: _l, ...rest } = t
-    return { ...rest, comment_count: comments.length, ...(this.isTeam ? { board: 'team' } : {}) }
+    return {
+      ...rest,
+      comment_count: comments.length,
+      open_questions: this.open(t).length,
+      ...(this.isTeam ? { board: 'team' } : {}),
+    }
+  }
+
+  /** The questions no reply closed yet. */
+  private open(t: FakeTicket): Payload[] {
+    return t.comments.filter(
+      (c) => c.question && !c.recorded_by && !t.comments.some((r) => r.parent_id === c.id && r.answer),
+    )
+  }
+
+  /** The replies the harness has already taken, by the question's comment: they are refused (`already answered by …`). */
+  taken = new Map<string, string>()
+
+  /** An agent asks on a ticket, an option being its label or all of it (`questions.rs` mirrors the harness's card): the question's comment. */
+  ask(
+    ref: string,
+    questions: Payload | Payload[],
+    more: { why?: string; author?: string; owner?: string; at?: number } = {},
+  ): Payload {
+    const t = this.get(ref) as FakeTicket
+    const n = this.seq
+    const at = this.stamp()
+    const asked = more.at ?? Date.parse(at)
+    return this.append(t, {
+      author: more.author ?? t.assignee ?? 'sess_1',
+      ...(more.owner ? { owner: more.owner } : {}),
+      body: '⛔ Needs you',
+      created_at: new Date(asked).toISOString(),
+      question: {
+        session_id: 'sess_1',
+        question_id: `q${n}`,
+        questions: (Array.isArray(questions) ? questions : [questions]).map((q) => ({
+          header: 'Choice',
+          multi_select: false,
+          ...q,
+          options: (q.options ?? []).map((o: unknown) => (typeof o === 'string' ? { label: o } : o)),
+        })),
+        ...(more.why ? { about: { why: more.why } } : {}),
+        blocking: true,
+        asked_at: asked,
+      },
+    })
+  }
+
+  /** Somebody writes on a ticket. */
+  comment(ref: string, body: string, author: string): Payload {
+    return this.append(this.get(ref) as FakeTicket, { body, author })
+  }
+
+  /** A question ends: answered in the Chat, withdrawn by its agent, or by the clock. */
+  settleAsk(comment: Payload, outcome: string, text: string, by = 'chat'): Payload {
+    const t = this.get(comment.ticket_id) as FakeTicket
+    return this.append(t, {
+      parent_id: comment.id,
+      author: outcome === 'withdrawn' ? 'harness' : by,
+      body: text,
+      answer: { answer_text: text, outcome, by: { channel: by } },
+    })
+  }
+
+  private append(t: FakeTicket, fields: Payload): Payload {
+    const at = this.stamp()
+    const comment: Payload = { id: `c${this.seq}`, ticket_id: t.id, parent_id: null, created_at: at, ...fields }
+    t.comments.push(comment)
+    t.updated_at = at
+    this.record(t, 'comment.created', comment.author, at, [], comment.id)
+    void this.emit('comment.created', t, at, comment)
+    return comment
   }
 
   view(t: FakeTicket): Payload {
@@ -179,6 +254,8 @@ export class FakeKanban {
     })
     return {
       ...t,
+      open_questions: this.open(t).length,
+      comment_count: t.comments.length,
       ...(this.isTeam ? { board: 'team' } : {}),
       parent: parent ? brief(parent) : null,
       children: children.map(brief),
@@ -192,9 +269,10 @@ export class FakeKanban {
 
   private record(t: FakeTicket, type: string, actor: string, at: string, changes: Payload[] = [], comment?: string) {
     t.activity.push({
-      id: `a${this.seq}`,
+      id: `a${this.seq++}`,
       ticket_id: t.id,
-      seq: this.seq++,
+      // Counted in each ticket from 1, like board.rs `record`.
+      seq: t.activity.length + 1,
       type,
       actor,
       at,
@@ -210,15 +288,15 @@ export class FakeKanban {
   private sending: Promise<unknown>[] = []
 
   /** The `kanban::on-change` call of a write, delivered by the host when one is attached. */
-  emit(event: string, t: FakeTicket, at = t.updated_at): Promise<void> {
-    if (!this.host) return Promise.resolve()
+  emit(event: string, t: FakeTicket, at = t.updated_at, comment: Payload | null = null): Promise<void> {
+    if (!this.host || this.deaf) return Promise.resolve()
     const sent = this.host.emitObserved('kanban::on-change', {
       event,
       ...(this.isTeam ? { board: 'team' } : {}),
       ticket_id: t.id,
       ticket_key: t.key,
       ticket: this.summary(t),
-      comment: null,
+      comment,
       activity: t.activity[t.activity.length - 1] ?? null,
       at,
     })
@@ -229,9 +307,31 @@ export class FakeKanban {
   /** A write made by someone else (an agent, the console): the worker's answer, its events delivered. */
   async elsewhere(fn: string, payload: Payload): Promise<unknown> {
     const result = this.answer(`kanban::${fn}`, { actor: 'backend-engineer', ...payload })
+    await this.told()
+    return result
+  }
+
+  /** What someone else does, its events still on their way: the result delivers them, when the test wants. */
+  later(work: () => unknown): () => Promise<void> {
+    const { host } = this
+    const calls: string[] = []
+    const post = (_fn: string, args: Payload) => {
+      calls.push(JSON.stringify(args))
+      return Promise.resolve([])
+    }
+    this.host = { emitObserved: post } as never
+    work()
+    this.host = host
+    return async () => {
+      for (const args of calls) await host?.emitObserved('kanban::on-change', JSON.parse(args))
+      await host?.settle()
+    }
+  }
+
+  /** The events of the writes so far, delivered and drawn. */
+  async told(): Promise<void> {
     await Promise.all(this.sending.splice(0))
     await this.host?.settle()
-    return result
   }
 
   hold(fn: string): void {
@@ -255,6 +355,7 @@ export class FakeKanban {
       'board::get',
       'ticket::list',
       'ticket::get',
+      'ticket::lookup',
       'ticket::links',
       'ticket::create',
       'ticket::update',
@@ -262,6 +363,8 @@ export class FakeKanban {
       'ticket::delete',
       'ticket::restore',
       'comment::create',
+      'question::list',
+      'question::answer',
       'agent::list',
       'project::list',
       'release::list',
@@ -372,6 +475,19 @@ export class FakeKanban {
       }
       case 'ticket::get':
         return this.view(found(p.id))
+      case 'ticket::lookup': {
+        const named = (p.keys as string[]).map((key) => [key, this.get(key)] as const)
+        const has = (t?: FakeTicket) => !!t && (p.include_deleted || !t.deleted_at)
+        const tickets = named.filter(([, t]) => has(t)).map(([, t]) => ({ key: t?.key, id: t?.id, title: t?.title }))
+        const missing = named.filter(([, t]) => !has(t)).map(([key]) => key)
+        if (!this.team || !missing.length) return { tickets, missing }
+        // What is not here is looked for on the team's board.
+        const there = this.team.answer(fn, { ...p, keys: missing }) as { tickets: Payload[]; missing: string[] }
+        return {
+          tickets: [...tickets, ...there.tickets.map((t) => ({ ...t, board: 'team' }))],
+          missing: there.missing,
+        }
+      }
       case 'ticket::links': {
         const t = found(p.id)
         const keys = (text: string) => (text.match(/KAN-\d+/g) ?? []).map((k) => k.toUpperCase())
@@ -486,23 +602,54 @@ export class FakeKanban {
       case 'comment::create': {
         const t = found(p.ticket_id)
         if (!String(p.body ?? '').trim()) fail('body is required')
-        const at = this.stamp()
         let parent = p.parent_id ? t.comments.find((c) => c.id === p.parent_id) : undefined
         if (p.parent_id && !parent) fail(`comment not found: ${p.parent_id}`)
         if (parent?.parent_id) parent = t.comments.find((c) => c.id === parent?.parent_id)
-        const comment = {
-          id: `c${this.seq}`,
-          ticket_id: t.id,
-          parent_id: parent?.id ?? null,
-          body: p.body,
-          author: p.author ?? 'user',
-          created_at: at,
-        }
-        t.comments.push(comment)
-        t.updated_at = at
-        this.record(t, 'comment.created', comment.author, at, [], comment.id)
-        void this.emit('comment.created', t)
+        const comment = this.append(t, { parent_id: parent?.id ?? null, body: p.body, author: p.author ?? 'user' })
         return { comment, ticket: this.view(t) }
+      }
+      case 'question::list': {
+        const all = this.tickets
+          .flatMap((t) => t.comments.filter((c) => c.question).map((c) => ({ t, c })))
+          .map(({ t, c }) => ({ comment: c, state: this.open(t).includes(c) ? 'open' : 'answered', answer: null }))
+          .sort((a, b) => (a.comment.created_at < b.comment.created_at ? 1 : -1))
+        const from = p.cursor ? all.findIndex((q) => q.comment.id === p.cursor) + 1 : 0
+        const rows = all.slice(from).filter((q) => !p.state || q.state === p.state)
+        const questions = rows.slice(0, p.limit ?? 100)
+        return {
+          questions,
+          count: questions.length,
+          cursor: rows.length > questions.length ? questions[questions.length - 1].comment.id : null,
+        }
+      }
+      case 'question::answer': {
+        const t = found(p.ticket_id)
+        const asked = t.comments.find((c) => c.id === p.comment_id) ?? fail('question comment not found on this ticket')
+        if (!String(p.user ?? '').trim() || !!p.dismissed === !!p.answers)
+          fail('user and exactly one of answers or dismissed are required')
+        const closed = t.comments.find((c) => c.parent_id === asked.id && c.answer)
+        const by = this.taken.get(asked.id) ?? closed?.answer.by.channel
+        if (closed?.answer.outcome === 'withdrawn') fail('harness/invalid_request: question withdrawn by the asker')
+        if (by) fail(`harness/invalid_request: already answered by ${by}`)
+        const { questions } = asked.question
+        if (p.answers && p.answers.length !== questions.length)
+          fail(`harness/invalid_request: expected ${questions.length} answers`)
+        const lines = (p.answers ?? []).map((a: Payload, i: number) => {
+          const q = questions[i]
+          if (a.header !== q.header) fail(`harness/invalid_request: answer ${i} does not match question ${q.header}`)
+          if (a.choice && a.other) fail('harness/invalid_request: a single choice takes choice or other, not both')
+          for (const c of [a.choice, ...(a.choices ?? [])])
+            if (c && !q.options.some((o: Payload) => o.label === c)) fail(`harness/invalid_request: no option ${c}`)
+          return `${q.header}: ${a.skipped ? 'skipped' : [a.choice, ...(a.choices ?? []), a.other].filter(Boolean).join(', ')}`
+        })
+        const outcome = p.dismissed ? 'dismissed' : 'answered'
+        this.append(t, {
+          parent_id: asked.id,
+          author: p.user,
+          body: lines.join('\n'),
+          answer: { answer_text: lines.join('\n'), outcome, by: { channel: 'kanban', user: p.user } },
+        })
+        return { outcome }
       }
       case 'agent::list':
         return { source: 'directory', agents: this.agents }
@@ -569,6 +716,8 @@ export async function start(
     mount?: boolean
     /** Deliver the writes' `kanban::on-change` calls through the host (default true). */
     live?: boolean
+    /** The time the app starts at, and `tick` moves; without it, this machine's. */
+    now?: number
   } = {},
 ): Promise<Started> {
   const fake = options.fake ?? sample()
@@ -580,6 +729,7 @@ export async function start(
     env: options.env,
     ui: options.ui ?? answers.ui(),
     storage: options.storage,
+    now: options.now,
   })
   if (options.live !== false) {
     fake.host = host
@@ -637,38 +787,17 @@ export function sample(): FakeKanban {
     description: '## Done\n\n- Built it\n- Tested it, see [the run](https://ci.example.com/run/7)\n\nPart of KAN-1.',
   })
   f.add({ title: 'Write the docs', status: 'backlog', priority: 'low' })
-  const at = f.stamp()
-  review.comments.push(
-    {
-      id: 'c1',
-      ticket_id: review.id,
-      parent_id: null,
-      body: 'Pushed the fix; ready for review.',
-      author: 'backend-engineer',
-      created_at: at,
-    },
-    {
-      id: 'c2',
-      ticket_id: review.id,
-      parent_id: 'c1',
-      body: 'Looks good, **merging**.',
-      author: 'user',
-      created_at: at,
-    },
-  )
-  review.activity.push(
-    {
-      id: 'ac1',
-      ticket_id: review.id,
-      seq: f.seq++,
-      type: 'comment.created',
-      actor: 'backend-engineer',
-      at,
-      comment_id: 'c1',
-    },
-    { id: 'ac2', ticket_id: review.id, seq: f.seq++, type: 'comment.created', actor: 'user', at, comment_id: 'c2' },
-  )
-  review.updated_at = at
+  // Before the test's own writes: the board starts with a conversation.
+  const said = f.answer('kanban::comment::create', {
+    ticket_id: review.id,
+    body: 'Pushed the fix; ready for review.',
+    author: 'backend-engineer',
+  }) as Payload
+  f.answer('kanban::comment::create', {
+    ticket_id: review.id,
+    body: 'Looks good, **merging**.',
+    parent_id: said.comment.id,
+  })
   return f
 }
 
@@ -739,6 +868,50 @@ export function onTeam(): FakeKanban {
   return f
 }
 
+const laneTag = (node: { props?: Record<string, unknown> }) => String(node.props?.testTag ?? '')
+
+/** The lanes in the order they are drawn, by column (`@you`: what waits for the person). */
+export const laneOrder = (host: TestHost) => host.lanes('lanes').lanes.map((l) => laneTag(l).slice('lane:'.length))
+
+/** The count over a lane. */
+export function countOf(host: TestHost, column: string): string | null | undefined {
+  return host.lanes('lanes').counts[laneOrder(host).indexOf(column)]
+}
+
+/** The person goes to a lane: a phone's tab. */
+export async function goTo(host: TestHost, column: string): Promise<void> {
+  await host.select('lanes', laneOrder(host).indexOf(column))
+}
+
+/** What the ⋮ of the board opens. */
+export async function fromMenu({ host, answers }: Pick<Started, 'host' | 'answers'>, label: string): Promise<void> {
+  answers.menus.push(label)
+  await host.press('board-menu')
+  await host.settle()
+}
+
+/** The words of a Sentence, as a person reads them (no-break spaces as spaces). */
+export function sentenceOf(host: TestHost, target: string | number): string {
+  const parts = host.prop(target, 'parts') as (string | { text: string })[]
+  return parts
+    .map((p) => (typeof p === 'string' ? p : p.text))
+    .join(' ')
+    .replace(/\u00a0/g, ' ')
+    .replace(/ ([.,])/g, '$1')
+}
+
+/** Back to the page under it, and what a person takes to touch something there. */
+export async function back(host: TestHost): Promise<void> {
+  await host.back()
+  await host.tick(500)
+}
+
+/** Opens a ticket from its card. */
+export async function openCard(host: TestHost, column: string, id: string): Promise<void> {
+  await host.itemPress(`lane:${column}`, id)
+  await host.settle()
+}
+
 /** The payloads of every `call` of `fn` (without `kanban::`), in order. */
 export function callsOf(host: TestHost, fn: string): Payload[] {
   return host.requests
@@ -753,6 +926,10 @@ export function cards(host: TestHost, lane: string): Payload[] {
 
 export const keysOf = (host: TestHost, lane: string) => cards(host, lane).map((c) => c.ticketKey)
 
+/** A call the engine never answered: the write may have been made (`did`), or not. */
+export const unanswered = (code: 'timeout' | 'connection_lost' = 'timeout') =>
+  new HostError(code, 'invocation timed out')
+
 export function shown(host: TestHost, testTag: string): boolean {
   const all = host.findAll(testTag)
   return all.length > 0 && all.every((n) => n.props?.visible !== false)
@@ -760,29 +937,29 @@ export function shown(host: TestHost, testTag: string): boolean {
 
 type Item = Record<string, any>
 
-/** The items of a ticket's List (default: the one on screen as `activity`). */
-export const ticketList = (host: TestHost, list: string | number = 'activity'): Item[] => host.items(list) as Item[]
+/** The items of a ticket's List (default: the one on screen as `conversation`). */
+export const ticketList = (host: TestHost, list: string | number = 'conversation'): Item[] => host.items(list) as Item[]
 
-/** The events and comments of a ticket's List, in order. */
-export const activityOf = (host: TestHost, list: string | number = 'activity') =>
-  ticketList(host, list).filter((i) => i.kind === 0 || i.kind === 1)
+/** The changes (one line for several, unless unfolded) and the comments of a ticket's List, in order. */
+export const talkOf = (host: TestHost, list: string | number = 'conversation') =>
+  ticketList(host, list).filter((i) => i.kind === 0 || i.kind === 1 || i.isRun)
 
 /** The description's pieces (kind 2). */
-export const piecesOf = (host: TestHost, list: string | number = 'activity') =>
+export const piecesOf = (host: TestHost, list: string | number = 'conversation') =>
   ticketList(host, list).filter((i) => i.kind === 2)
 
 /** The description as drawn: its pieces joined. */
-export const descriptionOf = (host: TestHost, list: string | number = 'activity') =>
+export const descriptionOf = (host: TestHost, list: string | number = 'conversation') =>
   piecesOf(host, list)
     .map((i) => i.text)
     .join('')
 
 /** One item by key. */
-export const itemOf = (host: TestHost, key: string, list: string | number = 'activity') =>
+export const itemOf = (host: TestHost, key: string, list: string | number = 'conversation') =>
   ticketList(host, list).find((i) => i.key === key)
 
 /** A tap on `href` in the description piece that holds it. */
-export async function tapLink(host: TestHost, href: string, list: string | number = 'activity'): Promise<void> {
+export async function tapLink(host: TestHost, href: string, list: string | number = 'conversation'): Promise<void> {
   const piece = piecesOf(host, list).find((i) => String(i.text).includes(`(${href}`))
   if (!piece) throw new Error(`no description piece links to ${href}`)
   await host.itemEmit(list, piece.key, { type: 'Markdown' }, 'link', [href])

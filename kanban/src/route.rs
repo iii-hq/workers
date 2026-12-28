@@ -19,7 +19,7 @@ use crate::functions::{Ctx, invalid_request};
 use crate::inbox::{self, Notice};
 use crate::mentions;
 use crate::remote::Link;
-use crate::store::Board;
+use crate::store::{Board, Milestone};
 use crate::team::coded;
 
 /// The code of a call for a team board this machine has not joined.
@@ -33,11 +33,14 @@ const INBOX_READ_FN: &str = "kanban::inbox::read";
 
 /// The functions that answer for both boards when the call names nothing, and
 /// the field their rows are in.
-const MERGED: [(&str, &str); 7] = [
+const MERGED: [(&str, &str); 10] = [
     ("kanban::project::list", "projects"),
     ("kanban::release::list", "releases"),
+    ("kanban::milestone::list", "milestones"),
     ("kanban::sessions::links", "links"),
     (mentions::SEARCH_FN, "items"),
+    (mentions::PROJECT_SEARCH_FN, "items"),
+    (mentions::MILESTONE_SEARCH_FN, "items"),
     (LOOKUP_FN, "tickets"),
     (INBOX_FN, "notices"),
     (INBOX_READ_FN, ""),
@@ -61,18 +64,23 @@ enum Kind {
     Ticket,
     Project,
     Release,
+    Milestone,
 }
 
-/// What a call names, tickets first.
+/// What a call names, tickets first. A milestone is looked for in what else is
+/// named: only alone it says which board.
 fn references(function_id: &str, payload: &Value) -> Vec<(Kind, &'static str, String)> {
     let of = |id: &str| function_id.starts_with(id);
-    let own = if of("kanban::project::") {
+    let own = if of("kanban::project::") || of("kanban::mention::project::") {
         Kind::Project
     } else if of("kanban::release::") {
         Kind::Release
+    } else if of("kanban::mention::milestone::") {
+        Kind::Milestone
     } else if of("kanban::label::") {
         match payload["into"].as_str() {
             Some("project") => Kind::Project,
+            Some("milestone") => Kind::Milestone,
             _ => Kind::Release,
         }
     } else {
@@ -89,13 +97,18 @@ fn references(function_id: &str, payload: &Value) -> Vec<(Kind, &'static str, St
         (Kind::Release, "release"),
         (Kind::Release, "release_id"),
     ]);
-    fields
+    let (milestones, rest): (Vec<_>, Vec<_>) = fields
         .into_iter()
+        .chain(["milestone", "milestone_id"].map(|field| (Kind::Milestone, field)))
+        .chain(["milestones", "add_milestones"].map(|field| (Kind::Milestone, field)))
         .filter_map(|(kind, field)| {
-            let named = payload.get(field)?.as_str()?.trim();
+            let value = payload.get(field)?;
+            // The first of a list: they are all of one project.
+            let named = value.as_str().or_else(|| value.get(0)?.as_str())?.trim();
             (!named.is_empty()).then(|| (kind, field, named.to_string()))
         })
-        .collect()
+        .partition(|(kind, ..)| *kind == Kind::Milestone);
+    if rest.is_empty() { milestones } else { rest }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -159,6 +172,18 @@ fn spot(board: &Board, prefixes: &Prefixes, kind: Kind, named: &str) -> Spot {
             Some(_) => Spot::Here,
             None => there(),
         },
+        Kind::Milestone => {
+            let is = |milestone: &&Milestone| {
+                milestone.id.eq_ignore_ascii_case(named) || board::same_name(&milestone.name, named)
+            };
+            match board.milestones.values().find(is) {
+                Some(milestone) => match &milestone.moved_to {
+                    Some(id) => Spot::There(id.clone()),
+                    None => Spot::Here,
+                },
+                None => there(),
+            }
+        }
     }
 }
 
@@ -185,7 +210,10 @@ fn by_name(
     };
     if let Spot::There(reference) = spot(board, prefixes, *kind, first) {
         let mut payload = payload.clone();
-        payload[*field] = json!(reference);
+        match payload[*field].get_mut(0) {
+            Some(first) => *first = json!(reference),
+            None => payload[*field] = json!(reference),
+        }
         return Ok(Some(payload));
     }
     // The rest has to be here too: say so better than "unknown project".
@@ -258,7 +286,7 @@ pub fn mark(function_id: &str, answer: &mut Value) {
         // A mention's shape is the chat's, and its id finds the ticket.
         for row in rows
             .iter_mut()
-            .filter(|_| function_id != mentions::SEARCH_FN)
+            .filter(|_| !function_id.starts_with("kanban::mention::"))
         {
             row[BOARD_KEY] = json!(TEAM);
         }
@@ -303,7 +331,7 @@ pub async fn with_team(
     let limit = payload["limit"].as_u64().map(|limit| limit as usize);
     match function_id {
         // Both are the best first, with no score to compare: take turns.
-        mentions::SEARCH_FN => {
+        mentions::SEARCH_FN | mentions::PROJECT_SEARCH_FN | mentions::MILESTONE_SEARCH_FN => {
             let most = limit
                 .unwrap_or(usize::MAX)
                 .min(ours.len().max(theirs.len()) * 2);
@@ -426,6 +454,11 @@ mod tests {
                          "archived_at": "2", "moved_to": "p-9" },
             },
             "releases": {},
+            "milestones": {
+                "m-1": { "id": "m-1", "project_id": "p-1", "name": "Beta", "created_at": "1", "updated_at": "1" },
+                "m-2": { "id": "m-2", "project_id": "p-2", "name": "GA", "created_at": "1", "updated_at": "1",
+                         "deleted_at": "2", "moved_to": "m-9" },
+            },
         }))
         .unwrap()
     }
@@ -482,6 +515,23 @@ mod tests {
         assert_eq!(
             goes("kanban::ticket::create", json!({ "title": "t" })).unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn a_milestone_says_the_board_when_nothing_else_does() {
+        let get =
+            |name: &str| goes("kanban::milestone::get", json!({ "milestone": name })).unwrap();
+        assert_eq!(get("beta"), None);
+        assert_eq!(get("Theirs"), Some(json!({ "milestone": "Theirs" })));
+        assert_eq!(get("m-2"), Some(json!({ "milestone": "m-9" })), "it moved");
+        // Two projects can have one of the same name: the ticket or the project decides.
+        let named = json!({ "milestone": "Theirs", "project": "Mine" });
+        assert_eq!(goes("kanban::milestone::get", named).unwrap(), None);
+        let filed = json!({ "id": "TEAM-1", "add_milestones": ["Beta"] });
+        assert_eq!(
+            goes("kanban::ticket::update", filed.clone()).unwrap(),
+            Some(filed)
         );
     }
 

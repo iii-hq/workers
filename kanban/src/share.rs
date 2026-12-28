@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
+use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,8 +21,9 @@ use crate::board::{self, BoardContext};
 use crate::events;
 use crate::functions::{self, Ctx};
 use crate::members;
+use crate::milestones;
 use crate::route::NO_TEAM_BOARD;
-use crate::store::{Board, Change, Project, Release, Ticket};
+use crate::store::{Board, Change, Milestone, Plan as Steps, Project, Release, Ticket};
 use crate::team::coded;
 
 /// Through the door only: name the projects, releases and keys, then send the
@@ -112,6 +114,8 @@ struct Key {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PlanInput {
     projects: Vec<Project>,
+    /// Of those projects, in their order.
+    milestones: Vec<Milestone>,
     releases: Vec<Release>,
     tickets: Vec<Key>,
 }
@@ -120,6 +124,7 @@ pub struct PlanInput {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Plan {
     projects: HashMap<String, String>,
+    milestones: HashMap<String, String>,
     releases: HashMap<String, String>,
     keys: HashMap<String, String>,
 }
@@ -127,6 +132,8 @@ pub struct Plan {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ImportInput {
     tickets: Vec<Ticket>,
+    /// The plans their agents wrote, by ticket.
+    plans: HashMap<String, Steps>,
     /// The columns of the board they come from that close a ticket.
     done_status: String,
     canceled_status: Option<String>,
@@ -171,6 +178,11 @@ fn outgoing(chosen: &[&Ticket], plan: &Plan) -> Vec<Ticket> {
             }
             ticket.project_id = there(&plan.projects, &ticket.project_id);
             ticket.release_id = there(&plan.releases, &ticket.release_id);
+            ticket.milestone_ids = ticket
+                .milestone_ids
+                .iter()
+                .filter_map(|id| plan.milestones.get(id).cloned())
+                .collect();
             ticket.parent_id = ticket
                 .parent_id
                 .filter(|parent| plan.keys.contains_key(parent));
@@ -180,11 +192,12 @@ fn outgoing(chosen: &[&Ticket], plan: &Plan) -> Vec<Ticket> {
 }
 
 /// Cut into calls of a size the connection takes at once.
-fn batches(tickets: Vec<Ticket>) -> Vec<Vec<Ticket>> {
+fn batches(tickets: Vec<Ticket>, plans: &IndexMap<String, Steps>) -> Vec<Vec<Ticket>> {
     let mut batches: Vec<Vec<Ticket>> = Vec::new();
     let mut room = 0;
     for ticket in tickets {
-        let size = serde_json::to_string(&ticket).map_or(0, |body| body.len());
+        let sent = (&ticket, plans.get(&ticket.id));
+        let size = serde_json::to_string(&sent).map_or(0, |body| body.len());
         if batches.is_empty() || size > room {
             batches.push(Vec::new());
             room = BATCH_BYTES;
@@ -240,11 +253,27 @@ pub async fn share(ctx: Arc<Ctx>, input: ShareInput) -> Result<Shared, Error> {
     let mut projects = used(|ticket| ticket.project_id.as_ref());
     projects.extend(project.map(|project| &project.id));
     let releases = used(|ticket| ticket.release_id.as_ref());
+    // All of a project that moves, else the ones the tickets are in.
+    let steps: HashSet<&String> = chosen
+        .iter()
+        .flat_map(|ticket| &ticket.milestone_ids)
+        .collect();
+    let mut milestones: Vec<Milestone> = board
+        .milestones
+        .values()
+        .filter(|step| step.deleted_at.is_none())
+        .filter(|step| {
+            steps.contains(&step.id) || project.is_some_and(|own| own.id == step.project_id)
+        })
+        .cloned()
+        .collect();
+    milestones.sort_by_key(|step| step.order);
     let ask = PlanInput {
         projects: projects
             .into_iter()
             .filter_map(|id| board.projects.get(id).cloned())
             .collect(),
+        milestones,
         releases: releases
             .into_iter()
             .filter_map(|id| board.releases.get(id).cloned())
@@ -260,8 +289,10 @@ pub async fn share(ctx: Arc<Ctx>, input: ShareInput) -> Result<Shared, Error> {
     let plan: Plan = serde_json::from_value(link.call(PLAN_FN, json!(ask)).await?)
         .map_err(|error| Error::Serde(error.to_string()))?;
     let config = ctx.store.config();
-    for tickets in batches(outgoing(&chosen, &plan)) {
+    for tickets in batches(outgoing(&chosen, &plan), &board.plans) {
+        let steps = |ticket: &Ticket| Some((ticket.id.clone(), board.plan(&ticket.id)?.clone()));
         let batch = ImportInput {
+            plans: tickets.iter().filter_map(steps).collect(),
             tickets,
             done_status: config.done_status.clone(),
             canceled_status: config.canceled_status.clone(),
@@ -274,8 +305,9 @@ pub async fn share(ctx: Arc<Ctx>, input: ShareInput) -> Result<Shared, Error> {
         let there = plan.projects.get(&project.id)?;
         Some((project.id.clone(), there.clone()))
     });
-    let changes = still
+    let (changes, plans) = still
         .update(|board, config| {
+            let before = board.clone();
             let at = board::next_at(board, chrono::Utc::now().timestamp_millis());
             let context = BoardContext::from(config);
             let mut gone = Vec::new();
@@ -304,13 +336,19 @@ pub async fn share(ctx: Arc<Ctx>, input: ShareInput) -> Result<Shared, Error> {
                 project.archived_at = Some(at.clone());
                 project.updated_at = at.clone();
                 project.moved_to = Some(there.clone());
+                for (id, there) in &plan.milestones {
+                    if let Some(step) = board.milestones.get_mut(id) {
+                        step.moved_to = Some(there.clone());
+                    }
+                }
             }
-            Ok(functions::views(board, &context, &gone)
+            let changes = functions::views(board, &context, &gone)
                 .into_iter()
                 .flat_map(|view| {
                     functions::change_events(board, "ticket.deleted", &[view], None, &at)
                 })
-                .collect::<Vec<_>>())
+                .collect::<Vec<_>>();
+            Ok((changes, events::plan_events(&before, board, &at)))
         })
         .await?;
     drop(still);
@@ -322,6 +360,9 @@ pub async fn share(ctx: Arc<Ctx>, input: ShareInput) -> Result<Shared, Error> {
     for change in &changes {
         events::announce(&ctx, change).await;
     }
+    for plan in &plans {
+        events::announce_plan(&ctx, plan).await;
+    }
     Ok(shared)
 }
 
@@ -330,6 +371,7 @@ fn moved_change(from: &str, to: &str) -> Change {
         field: MOVED.into(),
         from: json!(from),
         to: json!(to),
+        ..Change::default()
     }
 }
 
@@ -338,7 +380,7 @@ fn moved_change(from: &str, to: &str) -> Change {
 /// The id of what a member brings, on this board: the same thing, one of the
 /// same name (two people who bring the project `web` mean the same), or it.
 fn settle<T: Clone>(
-    here: &mut indexmap::IndexMap<String, T>,
+    here: &mut IndexMap<String, T>,
     brought: &T,
     id: fn(&T) -> &str,
     name: fn(&T) -> &str,
@@ -353,14 +395,40 @@ fn settle<T: Clone>(
     id(brought).to_string()
 }
 
+/// The same for a milestone, whose name is its project's own.
+fn settle_step(board: &mut Board, brought: &Milestone, project_id: &str) -> Option<String> {
+    if let Some(known) = board.milestones.get(&brought.id) {
+        return known.deleted_at.is_none().then(|| known.id.clone());
+    }
+    let steps = milestones::of_project(board, project_id);
+    if let Some(known) = steps
+        .iter()
+        .find(|step| board::same_name(&step.name, &brought.name))
+    {
+        return Some(known.id.clone());
+    }
+    let step = Milestone {
+        project_id: project_id.to_string(),
+        order: steps.len() as u64 + 1,
+        moved_to: None,
+        ..brought.clone()
+    };
+    board.milestones.insert(step.id.clone(), step);
+    Some(brought.id.clone())
+}
+
 pub async fn import_plan(ctx: Arc<Ctx>, input: PlanInput) -> Result<Plan, Error> {
-    Ok(ctx
+    let (plan, plans) = ctx
         .store
         .update(|board, config| {
+            let before = board.clone();
+            let at = board::next_at(board, chrono::Utc::now().timestamp_millis());
             let mut plan = Plan::default();
             for mut project in input.projects {
                 project.archived_at = None;
                 project.moved_to = None;
+                // How many agents it had is a matter of the rules over there.
+                project.agents_changes.clear();
                 let here = settle(&mut board.projects, &project, |p| &p.id, |p| &p.name);
                 if let Some(known) = board.projects.get(&here)
                     && known.archived_at.is_some()
@@ -373,6 +441,12 @@ pub async fn import_plan(ctx: Arc<Ctx>, input: PlanInput) -> Result<Plan, Error>
                 }
                 plan.projects.insert(project.id, here);
             }
+            for step in &input.milestones {
+                let project_id = plan.projects.get(&step.project_id).cloned();
+                let here = project_id.and_then(|id| settle_step(board, step, &id));
+                plan.milestones
+                    .extend(here.map(|here| (step.id.clone(), here)));
+            }
             for release in &input.releases {
                 let here = settle(&mut board.releases, release, |r| &r.id, |r| &r.name);
                 plan.releases.insert(release.id.clone(), here);
@@ -384,9 +458,13 @@ pub async fn import_plan(ctx: Arc<Ctx>, input: PlanInput) -> Result<Plan, Error>
                 };
                 plan.keys.insert(ticket.id, key);
             }
-            Ok(plan)
+            Ok((plan, events::plan_events(&before, board, &at)))
         })
-        .await?)
+        .await?;
+    for event in &plans {
+        events::announce_plan(&ctx, event).await;
+    }
+    Ok(plan)
 }
 
 /// A ticket that came in and nobody touched since: a repeated call may bring
@@ -433,6 +511,10 @@ fn admit(board: &mut Board, mut ticket: Ticket, context: &BoardContext, at: &str
     ticket.release_id = ticket
         .release_id
         .filter(|id| board.releases.contains_key(id));
+    ticket.milestone_ids.retain(|id| {
+        let step = milestones::live(board, id);
+        step.is_some_and(|step| Some(&step.project_id) == ticket.project_id.as_ref())
+    });
     let machine = members::acting().map(|member| member.machine);
     for comment in &mut ticket.comments {
         comment.ticket_id = ticket.id.clone();
@@ -447,7 +529,7 @@ fn admit(board: &mut Board, mut ticket: Ticket, context: &BoardContext, at: &str
     }
     ticket.updated_at = at.to_string();
     let change = moved_change(&from, &ticket.key);
-    let who = members::acting().map_or_else(|| members::ME.to_string(), |member| member.name);
+    let who = members::me();
     board::record(&mut ticket, "ticket.updated", &who, at, vec![change], None);
     board.tickets.insert(ticket.id.clone(), ticket);
     true
@@ -466,7 +548,13 @@ pub async fn import(ctx: Arc<Ctx>, mut input: ImportInput) -> Result<Value, Erro
                 }
                 // Each write is stamped after the one before it.
                 let at = board::next_at(board, chrono::Utc::now().timestamp_millis());
-                imported += u64::from(admit(board, ticket, &context, &at));
+                let id = ticket.id.clone();
+                if admit(board, ticket, &context, &at) {
+                    imported += 1;
+                    board
+                        .plans
+                        .extend(input.plans.remove(&id).map(|plan| (id, plan)));
+                }
             }
             Ok(imported)
         })
@@ -617,6 +705,7 @@ mod tests {
     #[test]
     fn a_closed_ticket_stays_closed_whatever_the_column_is_called() {
         let from = ImportInput {
+            plans: HashMap::new(),
             tickets: Vec::new(),
             done_status: "shipped".into(),
             canceled_status: Some("dropped".into()),
@@ -640,7 +729,10 @@ mod tests {
                 one.tickets.values().next().unwrap().clone()
             })
             .collect();
-        let sizes: Vec<usize> = batches(tickets).iter().map(Vec::len).collect();
+        let sizes: Vec<usize> = batches(tickets, &IndexMap::new())
+            .iter()
+            .map(Vec::len)
+            .collect();
         assert_eq!(sizes, [2, 2, 1]);
     }
 }

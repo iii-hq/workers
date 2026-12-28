@@ -32,12 +32,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::board::{self, ReleaseRef};
+use crate::board;
 use crate::config;
 use crate::events;
 use crate::functions::{Ctx, Empty};
 use crate::members::{self, Acting, ME, Roster, identity};
+use crate::session_links;
 use crate::store::Refused;
+use crate::working::RunsThere;
 
 pub const HELLO_FN: &str = "kanban::team::hello";
 pub const CALL_FN: &str = "kanban::team::call";
@@ -63,6 +65,8 @@ const TEAM_PREFIX: &str = "TEAM";
 /// A machine says hello every [`crate::remote::HELLO_EVERY`]; one that has
 /// not for this long is gone.
 const GONE_AFTER: Duration = Duration::from_secs(100);
+/// Agents of one machine at once that a board shows.
+const MAX_RUNNING: usize = 200;
 
 pub(crate) fn coded(code: &str, message: impl Into<String>) -> Error {
     Refused::coded(code, message).0
@@ -71,32 +75,38 @@ pub(crate) fn coded(code: &str, message: impl Into<String>) -> Error {
 /* ── names ────────────────────────────────────────────────────────────── */
 
 /// The fields that name a person or an agent profile, wherever they sit.
-const NAME_FIELDS: [&str; 11] = [
+const NAME_FIELDS: [&str; 13] = [
     "actor",
     "assignee",
     "assignee_owner",
     "author",
     "by",
+    "completed_by",
     "created_by",
     "exclude_author",
     "lead",
     "owner",
     "recorded_by",
     "user",
+    "who",
 ];
-/// The fields that say who wrote something, next to which `owner` says whose
-/// agent that is.
-const WRITER_FIELDS: [&str; 3] = ["actor", "author", "by"];
+/// The one that lists names.
+const NAME_LIST: &str = "assignees";
+/// The fields that say who wrote something, or works, next to which `owner`
+/// says whose agent that is.
+const WRITER_FIELDS: [&str; 4] = ["actor", "author", "by", "who"];
 /// The recorded changes whose values are names.
 const NAME_CHANGES: [&str; 2] = ["assignee", "lead"];
 /// The writes, and the field each is signed in.
-const SIGNED: [(&str, &str); 10] = [
+const SIGNED: [(&str, &str); 12] = [
     ("kanban::ticket::create", "actor"),
     ("kanban::ticket::update", "actor"),
     ("kanban::ticket::claim", "actor"),
     ("kanban::ticket::move", "actor"),
     ("kanban::ticket::delete", "actor"),
     ("kanban::ticket::restore", "actor"),
+    ("kanban::ticket::criterion", "actor"),
+    ("kanban::ticket::plan", "actor"),
     ("kanban::release::ship", "actor"),
     ("kanban::label::convert", "actor"),
     ("kanban::comment::create", "author"),
@@ -216,6 +226,7 @@ fn rename(value: &mut Value, name: &dyn Fn(&str) -> Option<String>) {
                     {
                         swap(field);
                     }
+                    Value::Array(names) if key == NAME_LIST => names.iter_mut().for_each(swap),
                     Value::Array(_) | Value::Object(_) => rename(field, name),
                     _ => {}
                 }
@@ -238,7 +249,7 @@ fn own(value: &mut Value, owner: &str, is_person: &dyn Fn(&str) -> bool) {
             let agent = WRITER_FIELDS
                 .iter()
                 .find_map(|key| fields.get(*key).and_then(Value::as_str))
-                .is_some_and(|writer| !is_person(writer));
+                .is_some_and(|writer| !writer.is_empty() && !is_person(writer));
             if agent && fields.get("owner").is_none_or(Value::is_null) {
                 fields.insert("owner".into(), json!(owner));
             }
@@ -265,6 +276,8 @@ struct Seat {
     /// When its token ends. The roster has it as well, and `identity` tells of
     /// no change to it.
     expires_at: Option<String>,
+    /// The agent sessions whose turn runs there.
+    running: Vec<RunsThere>,
 }
 
 /// The machines that said hello, by engine connection.
@@ -328,8 +341,19 @@ impl Team {
         seats.values().map(|seat| seat.machine.clone()).collect()
     }
 
+    /// What runs on the connected machines, by the member each is of.
+    pub fn running(&self, team: &Roster) -> Vec<(String, Vec<RunsThere>)> {
+        let seats = self.seats();
+        let busy = seats.values().filter(|seat| !seat.running.is_empty());
+        busy.filter_map(|seat| {
+            let member = team.by_machine(&seat.machine)?;
+            Some((member.name, seat.running.clone()))
+        })
+        .collect()
+    }
+
     /// Call a change of this board on every connected machine.
-    pub async fn push(&self, ctx: &Ctx, change: &Value, releases: &[ReleaseRef]) {
+    pub async fn push(&self, ctx: &Ctx, change: &Value, metadata: Option<&Value>) {
         let seats: Vec<(String, String)> = self
             .seats()
             .values()
@@ -342,7 +366,7 @@ impl Team {
             return;
         }
         let team = ctx.members.roster();
-        let change = events::pushed(change, releases);
+        let change = events::pushed(change, metadata);
         for (machine, sink) in seats {
             let mut payload = change.clone();
             match team.by_machine(&machine) {
@@ -375,6 +399,9 @@ pub struct HelloInput {
     /// The prefix this connection registers functions under, when an rbac-proxy gave it one.
     #[serde(default)]
     pub prefix: Option<String>,
+    /// The agent sessions whose turn runs on that machine now.
+    #[serde(default)]
+    pub running: Vec<RunsThere>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -458,10 +485,13 @@ pub async fn hello(ctx: Arc<Ctx>, input: HelloInput) -> Result<Hello, Error> {
         machine: member.machine.clone(),
         heard: Instant::now(),
         expires_at,
+        running: input.running.into_iter().take(MAX_RUNNING).collect(),
     };
     if ctx.team.seats().insert(connection, seat).is_none() {
         tracing::info!(member = member.name, "a machine of the team connected");
     }
+    // Who works may be others now, also because a machine went without a word.
+    ctx.working.poke();
     Ok(Hello {
         protocol: PROTOCOL,
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -480,6 +510,9 @@ pub struct DoorCall {
     pub function_id: String,
     #[serde(default)]
     pub payload: Value,
+    /// The agent session that made the call, when the one over there knows it.
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 fn acting(ctx: &Ctx, team: &Roster, connection: &str) -> Result<Acting, Error> {
@@ -514,6 +547,7 @@ pub async fn serve(
     let DoorCall {
         function_id,
         payload,
+        session_id,
     } = input;
     let handler = ctx.handler(&function_id).ok_or_else(|| {
         coded(
@@ -535,7 +569,8 @@ pub async fn serve(
     if let Some(fields) = payload.as_object_mut() {
         names.sign(&function_id, fields)?;
     }
-    let mut answer = members::acting_as(member, handler(ctx, payload)).await?;
+    let work = members::acting_as(member, handler(ctx, payload));
+    let mut answer = session_links::serve(session_id.as_deref(), work).await?;
     names.answer(&mut answer);
     Ok(answer)
 }
@@ -945,6 +980,31 @@ mod tests {
                 { "assignee": "user", "assignee_owner": null },
             ])
         );
+    }
+
+    #[test]
+    fn who_works_and_who_completed_are_names_too() {
+        let mut answer = json!({
+            "working": [{ "who": "tech-lead", "owner": "ana" }, { "who": "tech-lead" }, { "who": "" }],
+            "milestones": [{ "completed_by": "ana" }, { "completed_by": "user" }],
+            "criteria": [{ "by": "tech-lead", "owner": "bruno" }],
+        });
+        ana().answer(&mut answer);
+        assert_eq!(
+            answer,
+            json!({
+                "working": [
+                    { "who": "tech-lead", "owner": "user" },
+                    { "who": "tech-lead", "owner": "clara" },
+                    { "who": "" },
+                ],
+                "milestones": [{ "completed_by": "user" }, { "completed_by": "clara" }],
+                "criteria": [{ "by": "tech-lead", "owner": "bruno" }],
+            })
+        );
+        let mut asked = json!({ "assignees": ["user", "clara", "tech-lead"] });
+        ana().payload(&mut asked);
+        assert_eq!(asked, json!({ "assignees": ["ana", "user", "tech-lead"] }));
     }
 
     #[test]

@@ -18,7 +18,7 @@
 //! naming: here, on both boards, `user` is you and a teammate has a name.
 
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use iii_helpers::observability::OtelConfig;
@@ -38,6 +38,7 @@ use crate::configuration;
 use crate::events::{self, Which};
 use crate::functions::{Ctx, Empty};
 use crate::members::{self, identity};
+use crate::session_links;
 use crate::team::{
     self, CALL_FN, HELLO_FIRST, HELLO_FN, Hello, NOT_A_MEMBER, NOT_SHARED, PROTOCOL, coded,
 };
@@ -167,7 +168,7 @@ impl Remote {
         }
         let started = next.map(|config| {
             tracing::info!(server = config.server, "kanban connects to the team board");
-            let link = Arc::new(Link::new(config));
+            let link = Arc::new(Link::new(config, Arc::downgrade(ctx)));
             tokio::spawn(run(ctx.clone(), link.clone()));
             link
         });
@@ -199,6 +200,7 @@ impl Remote {
 /// One team board: its settings, its connection and how it is doing.
 pub struct Link {
     config: RemoteConfig,
+    ctx: Weak<Ctx>,
     /// A uuid the server calls this machine's changes on.
     id: String,
     state: watch::Sender<State>,
@@ -218,9 +220,10 @@ pub struct Link {
 }
 
 impl Link {
-    fn new(config: RemoteConfig) -> Self {
+    fn new(config: RemoteConfig, ctx: Weak<Ctx>) -> Self {
         Self {
             config,
+            ctx,
             id: uuid::Uuid::new_v4().simple().to_string(),
             state: watch::Sender::new(State::Connecting),
             stop: watch::Sender::new(false),
@@ -238,6 +241,13 @@ impl Link {
         match host_of(&url) {
             "" => self.config.server.clone(),
             host => host.to_string(),
+        }
+    }
+
+    /// Say hello now, over a connection that works: what runs here changed.
+    pub fn greet(&self) {
+        if *self.state.borrow() == State::Ready {
+            self.doubt.notify_one();
         }
     }
 
@@ -343,7 +353,12 @@ impl Link {
     /// [`Link::call`] for an answer that can do without the team's part.
     pub async fn call_if_ready(&self, function_id: &str, payload: Value) -> Result<Value, Error> {
         let client = self.connected()?;
-        let door = json!({ "function_id": function_id, "payload": payload });
+        let session = session_links::caller().map(|caller| caller.session_id);
+        let door = json!({
+            "function_id": function_id,
+            "payload": payload,
+            "session_id": session,
+        });
         let mut answer = self.send(&client, CALL_FN, door.clone()).await;
         // The server's kanban restarted: it ran nothing, so say hello again.
         if answer.as_ref().is_err_and(|e| has_code(e, HELLO_FIRST))
@@ -394,10 +409,17 @@ impl Link {
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
+        let running = self.ctx.upgrade().map(|ctx| ctx.working.running_here());
+        let running = running.unwrap_or_default();
         let answer = client
             .call(CallRequest {
                 function_id: HELLO_FN.into(),
-                payload: json!({ "token": self.token(), "client": self.id, "prefix": prefix }),
+                payload: json!({
+                    "token": self.token(),
+                    "client": self.id,
+                    "prefix": prefix,
+                    "running": running,
+                }),
                 action: None,
                 timeout_ms: Some(HELLO_TIMEOUT_MS),
             })

@@ -186,7 +186,7 @@ pub async fn restore(ctx: Arc<Ctx>, input: RestoreInput) -> Result<Restored, Err
         return Err(Error::Handler(format!("no backup named {}", input.name)));
     }
     let still = ctx.store.exclusive().await;
-    let board = read_board(&folder.join(&input.name))
+    let board = read_board(&folder.join(&input.name), &config)
         .await
         .map_err(Error::Handler)?;
     debug_assert_eq!(board.version, BOARD_VERSION);

@@ -15,10 +15,26 @@ use iii_kanban::events::{
 };
 use iii_kanban::functions::{
     self, BoardGetInput, BoardView, CommentCreateInput, ConfigInfo, TicketCreateInput,
-    TicketMoveInput, TicketUpdateInput, board_view,
+    TicketMoveInput, TicketUpdateInput,
 };
 use iii_kanban::store::{Board, Comment, Ticket, read_board, write_board};
+use iii_kanban::working::Moment;
 use serde_json::{Value, json};
+
+/// The board as it is answered now, with nobody at work.
+fn board_view(board: &Board, config: &KanbanConfig, input: &BoardGetInput) -> BoardView {
+    functions::board_view(board, config, input, &moment())
+}
+
+fn moment() -> Moment {
+    let zone = iii_kanban::days::zone(None).unwrap();
+    let calendar = iii_kanban::days::Calendar::new(chrono::Utc::now(), zone);
+    Moment {
+        calendar,
+        workers: Vec::new(),
+        person: Default::default(),
+    }
+}
 
 fn context() -> BoardContext {
     BoardContext {
@@ -31,6 +47,7 @@ fn context() -> BoardContext {
             .map(|(id, label)| Column {
                 id: id.into(),
                 label: label.into(),
+                stage: None,
             })
             .collect(),
         priorities: ["low", "medium", "high", "urgent"]
@@ -955,7 +972,7 @@ fn summarize_carries_the_board_card_fields() {
     )
     .unwrap();
     create_comment(&mut board, &comment(&created.id, "hi", None, None), &at(2)).unwrap();
-    let summary = summarize(&ticket(&board, &created.id));
+    let summary = summarize(&ticket(&board, &created.id), None);
     assert_eq!(summary.comment_count, 1);
     assert_eq!(summary.assignee.as_deref(), Some("iii"));
     assert_eq!(summary.key, "KAN-1");
@@ -1019,7 +1036,13 @@ fn list_tickets_filters_by_column_and_assignee() {
 async fn the_board_file_round_trips_and_a_missing_file_is_an_empty_board() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("nested").join("board.json");
-    assert!(read_board(&file).await.unwrap().tickets.is_empty());
+    assert!(
+        read_board(&file, &KanbanConfig::default())
+            .await
+            .unwrap()
+            .tickets
+            .is_empty()
+    );
 
     let mut board = Board::empty();
     let created = create_ticket(&mut board, &titled("Persisted"), &context(), &at(1)).unwrap();
@@ -1041,16 +1064,25 @@ async fn the_board_file_round_trips_and_a_missing_file_is_an_empty_board() {
         "absent optional activity fields stay absent on disk"
     );
 
-    let reread = read_board(&file).await.unwrap();
+    let reread = read_board(&file, &KanbanConfig::default()).await.unwrap();
     assert_eq!(reread.tickets, board.tickets);
     assert!(
         std::fs::read_dir(file.parent().unwrap()).unwrap().count() == 1,
         "no temp file is left behind"
     );
+    // Nor by a write that fails: something is in the way of the name.
+    let taken = dir.path().join("taken/board.json");
+    std::fs::create_dir_all(taken.join("in the way")).unwrap();
+    let error = write_board(&taken, &board).await.unwrap_err();
+    assert!(error.contains("cannot write"), "{error}");
+    assert_eq!(
+        std::fs::read_dir(taken.parent().unwrap()).unwrap().count(),
+        1
+    );
 
     std::fs::write(&file, "{not json").unwrap();
     assert!(
-        read_board(&file)
+        read_board(&file, &KanbanConfig::default())
             .await
             .unwrap_err()
             .contains("not valid JSON")
@@ -1099,6 +1131,8 @@ fn change_event(event: &str) -> ChangeEvent {
         at: at(9),
         releases: vec![],
         board: None,
+        projects: vec![],
+        parent_key: None,
     }
 }
 
@@ -1116,9 +1150,7 @@ fn comment_event(author: &str, parent: Option<&str>) -> CommentEvent {
             author: author.into(),
             owner: None,
             created_at: at(9),
-            question: None,
-            answer: None,
-            recorded_by: None,
+            ..Comment::default()
         },
         author: author.into(),
         at: at(9),
@@ -1458,7 +1490,7 @@ fn matches_ticket_treats_an_empty_reference_as_no_filter() {
 #[test]
 fn the_catalog_names_every_function_once_with_typed_object_schemas() {
     let ids = functions::FUNCTION_IDS;
-    assert_eq!(ids.len(), 50);
+    assert_eq!(ids.len(), 64);
     let mut unique = ids.to_vec();
     unique.sort();
     unique.dedup();

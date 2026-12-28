@@ -1,7 +1,7 @@
 //! Bridge to the `configuration` worker through the shared
 //! `iii-config-client` crate: register the `kanban` entry (seeding only when
 //! nothing is stored yet), fetch the authoritative value, and hot-apply each
-//! `configuration::on-updated` update of it into the live [`ConfigCell`].
+//! `configuration::on-updated` update of it into the live [`crate::store::ConfigCell`].
 
 use std::sync::Arc;
 
@@ -10,9 +10,9 @@ use iii_sdk::CallRequest;
 use serde_json::{Value, json};
 
 use crate::config::{self, CONFIG_DESCRIPTION, CONFIG_ID, CONFIG_NAME, KanbanConfig};
-use crate::events;
 use crate::functions::Ctx;
-use crate::store::ConfigCell;
+use crate::store::config_snapshot;
+use crate::{events, limits};
 
 /// Process-stable entry identity; the form family remains CONFIG_ID.
 pub fn config_id() -> &'static str {
@@ -59,22 +59,28 @@ pub async fn fetch(ctx: &Ctx) -> Result<KanbanConfig, String> {
         .unwrap_or_default())
 }
 
-fn swap(cell: &ConfigCell, next: KanbanConfig) {
-    *cell.write().unwrap_or_else(|p| p.into_inner()) = next;
+/// Read the live value and put it in force, one at a time, so that an older one
+/// never takes the place of a newer. The projects whose number of agents it
+/// changes keep since when, right before: nobody reads the new number without.
+/// The team board it names, if any, is followed ([`crate::remote`]).
+pub async fn refresh(ctx: &Arc<Ctx>) -> Result<(), String> {
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let next = fetch(ctx).await?;
+    limits::keep(ctx, &config_snapshot(&ctx.config), &next).await;
+    let remote = next.remote.clone();
+    *ctx.config.write().unwrap_or_else(|p| p.into_inner()) = next;
+    ctx.remote.apply(ctx, remote);
+    // A new key prefix here can be what it waits for.
+    ctx.remote.retry();
+    Ok(())
 }
 
-/// Take the stored value up: swap the cell, follow its team board, if any
-/// ([`crate::remote`]), and tell the pages (`config.updated` on
-/// `kanban::on-change`).
+/// [`refresh`], and tell the pages (`config.updated` on `kanban::on-change`).
 async fn reload(ctx: &Arc<Ctx>) {
-    match fetch(ctx).await {
-        Ok(next) => {
-            let board_file = next.board_file();
-            let remote = next.remote.clone();
-            swap(&ctx.config, next);
-            ctx.remote.apply(ctx, remote);
-            // A new key prefix here can be what it waits for.
-            ctx.remote.retry();
+    match refresh(ctx).await {
+        Ok(()) => {
+            let board_file = config_snapshot(&ctx.config).board_file();
             tracing::info!(board_file = %board_file.display(), "kanban configuration reloaded");
             events::announce_reload(ctx).await;
         }

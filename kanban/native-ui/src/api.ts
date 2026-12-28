@@ -1,8 +1,7 @@
 /**
  * Typed wrappers over the kanban worker's functions and the `kanban::on-change`
- * event function it observes, as the native app uses them (design §8; the wire source is
- * kanban/src/functions.rs and events.rs, the same ids and payloads the
- * console UI uses in ui/src/shared.tsx). Every answer is read entry by
+ * event function it observes, as the native app uses them (the wire source is
+ * kanban/src/functions.rs, questions.rs and events.rs). Every answer is read entry by
  * entry: a bad entry is skipped, a field of the wrong type takes its default.
  */
 
@@ -11,6 +10,8 @@ import { IiiError, iii, type JsonObject, type Unsubscribe } from '@iii-dev/nativ
 export interface Column {
   id: string
   label: string
+  /** `todo`, `doing`, `review`, `done` or `canceled`, when the configuration says so (stages.ts works it out otherwise). */
+  stage?: string | null
 }
 
 export interface Pill {
@@ -38,6 +39,8 @@ export interface Summary {
   parent_id: string | null
   project_id: string | null
   release_id: string | null
+  /** Questions on it that nobody answered yet. */
+  open_questions: number
   /** The board it is on (absent = this machine's). */
   board?: Which
 }
@@ -63,6 +66,33 @@ export interface Brief {
   release_id: string | null
 }
 
+export interface AskOption {
+  label: string
+  description: string
+  /** What the agent would choose. */
+  recommended: boolean
+}
+
+export interface AskItem {
+  header: string
+  question: string
+  multi: boolean
+  options: AskOption[]
+  /** An answer in the person's own words is taken too. */
+  free: boolean
+}
+
+/** What an agent asks (`Question`, kanban/src/store.rs): one ask may hold several questions. */
+export interface Ask {
+  session_id: string
+  items: AskItem[]
+  why: string
+  /** Epoch ms. */
+  asked_at: number
+}
+
+export type Outcome = 'answered' | 'dismissed' | 'withdrawn' | 'expired_default' | 'not_delivered'
+
 export interface Comment {
   id: string
   parent_id: string | null
@@ -71,6 +101,31 @@ export interface Comment {
   /** Whose agent `author` is, on a team's board. */
   owner?: string | null
   created_at: string
+  /** Set on a question an agent asked. */
+  question: Ask | null
+  /** Set on the reply that closed a question. */
+  answer: { text: string; outcome: Outcome } | null
+  /** The agent that wrote down a choice it made without asking: closed from the start. */
+  recorded_by: string | null
+}
+
+/** An open question: the comment that asks it and its ticket. */
+export interface OpenAsk extends Ask {
+  /** The question comment's id. */
+  id: string
+  ticket_id: string
+  author: string
+  /** On a team's board, whose agent asks: only their machine can hand it the answer. */
+  owner?: string | null
+}
+
+/** One question's answer, as `kanban::question::answer` takes it. */
+export interface AskAnswer {
+  header: string
+  choice?: string
+  choices?: string[]
+  other?: string
+  skipped?: boolean
 }
 
 export interface Change {
@@ -189,9 +244,7 @@ export interface Release {
 }
 
 /** One column of a board read: its first rows and how many it has. */
-export interface LaneRead {
-  id: string
-  label: string
+export interface LaneRead extends Column {
   rows: Summary[]
   total: number
 }
@@ -227,12 +280,16 @@ export interface Links {
 /** A `kanban::on-change` delivery (args `ticket: summary`): a card, or `config.updated` alone. */
 export interface ChangeEvent {
   event: string
-  /** The board it happened on. */
-  board: Which
+  /** The board it happened on (absent = this machine's). */
+  board?: Which
   at: string
   ticket: Summary | null
   /** The status this write moved the ticket from, when its activity says so. */
   from: string | null
+  /** The comment a `comment.created` brought. */
+  comment: Comment | null
+  /** The ticket's last activity: this write's own, or an older one when the write recorded none (a card put higher). */
+  activity: Activity | null
 }
 
 export const CHANGE_FN = 'kanban::on-change'
@@ -289,6 +346,7 @@ export function summaryOf(raw: Raw): Summary | null {
     parent_id: strOrNull(raw.parent_id),
     project_id: strOrNull(raw.project_id),
     release_id: strOrNull(raw.release_id),
+    open_questions: num(raw.open_questions),
     ...(raw.board === 'team' ? { board: 'team' as const } : {}),
   }
 }
@@ -308,8 +366,42 @@ function briefOf(raw: Raw): Brief | null {
   }
 }
 
+/** Null when nothing in it can be asked: the comment is then read as words. */
+function askOf(v: unknown): Ask | null {
+  const raw = obj(v)
+  const items = arr(raw?.questions)
+    .map(obj)
+    .filter((q): q is Raw => !!q && !!str(q.question).trim())
+    .map((q) => ({
+      header: str(q.header),
+      question: str(q.question).trim(),
+      multi: q.multi_select === true,
+      options: arr(q.options)
+        .map(obj)
+        .filter((o): o is Raw => !!o && !!str(o.label))
+        .map((o) => ({
+          label: str(o.label),
+          description: str(o.description).trim(),
+          recommended: o.recommended === true,
+        })),
+      // Left out by the worker while it is true.
+      free: q.free_text !== false,
+    }))
+  if (!raw || !items.length) return null
+  return {
+    session_id: str(raw.session_id),
+    items,
+    why: str(obj(raw.about)?.why).trim(),
+    asked_at: num(raw.asked_at),
+  }
+}
+
+const OUTCOMES: readonly string[] = ['answered', 'dismissed', 'withdrawn', 'expired_default', 'not_delivered']
+
 function commentOf(raw: Raw): Comment | null {
   if (typeof raw.id !== 'string' || !raw.id) return null
+  const answer = obj(raw.answer)
+  const outcome = str(answer?.outcome)
   return {
     id: raw.id,
     parent_id: strOrNull(raw.parent_id),
@@ -317,6 +409,36 @@ function commentOf(raw: Raw): Comment | null {
     author: str(raw.author, 'user') || 'user',
     owner: strOrNull(raw.owner),
     created_at: str(raw.created_at),
+    question: askOf(raw.question),
+    // A reply that closes a question closes it whatever its outcome is called.
+    answer: answer
+      ? { text: str(answer.answer_text), outcome: (OUTCOMES.includes(outcome) ? outcome : 'answered') as Outcome }
+      : null,
+    recorded_by: strOrNull(raw.recorded_by),
+  }
+}
+
+/** A question as `question::list` gives it, while it is open and asks something. */
+function openAskOf(v: unknown): OpenAsk | null {
+  const raw = obj(v)
+  const inner = obj(raw?.comment)
+  const comment = inner && commentOf(inner)
+  const ticket = strOrNull(inner?.ticket_id)
+  if (!raw || !comment || !ticket || raw.state !== 'open') return null
+  return openAsk(comment, ticket)
+}
+
+/** The open question a comment asks, or null (words, a choice written down, nothing to answer). */
+export function openAsk(comment: Comment, ticketId: string): OpenAsk | null {
+  if (!comment.question || comment.recorded_by) return null
+  const asked = comment.question.asked_at || Date.parse(comment.created_at)
+  return {
+    ...comment.question,
+    asked_at: Number.isNaN(asked) ? 0 : asked,
+    id: comment.id,
+    ticket_id: ticketId,
+    author: comment.author,
+    owner: comment.owner ?? null,
   }
 }
 
@@ -337,6 +459,12 @@ function activityOf(raw: Raw): Activity | null {
   }
 }
 
+/** The questions of a ticket that no reply closed yet, the oldest first (kanban/src/questions.rs `open_questions`). */
+export function openIn(comments: readonly Comment[]): Comment[] {
+  const closed = new Set(comments.filter((c) => c.answer).map((c) => c.parent_id))
+  return comments.filter((c) => c.question && !c.recorded_by && !closed.has(c.id))
+}
+
 export function ticketOf(v: unknown): Ticket | null {
   const raw = obj(v)
   const summary = raw && summaryOf(raw)
@@ -349,6 +477,7 @@ export function ticketOf(v: unknown): Ticket | null {
   return {
     ...summary,
     comment_count: comments.length,
+    open_questions: openIn(comments).length,
     description: str(raw.description),
     created_by: str(raw.created_by, 'user') || 'user',
     claim: claim?.by ? { by: str(claim.by), owner: strOrNull(claim.owner), at: str(claim.at) } : null,
@@ -361,9 +490,10 @@ export function ticketOf(v: unknown): Ticket | null {
   }
 }
 
+/** `user` is the person, on a ticket and as who wrote on it: a profile of that name can't be told apart from them. */
 export function agentsOf(v: unknown): Agent[] {
   return each(obj(v)?.agents, (raw) =>
-    typeof raw.id === 'string' && raw.id
+    typeof raw.id === 'string' && raw.id && raw.id !== 'user'
       ? { id: raw.id, name: str(raw.name) || raw.id, color: strOrNull(raw.color) }
       : null,
   )
@@ -470,7 +600,9 @@ export function releasesOf(v: unknown): Release[] {
 
 function columnsOf(v: unknown): Column[] {
   return each(v, (raw) =>
-    typeof raw.id === 'string' && raw.id ? { id: raw.id, label: str(raw.label) || raw.id } : null,
+    typeof raw.id === 'string' && raw.id
+      ? { id: raw.id, label: str(raw.label) || raw.id, stage: strOrNull(raw.stage) }
+      : null,
   )
 }
 
@@ -487,7 +619,8 @@ export function configOf(v: unknown): Config {
   }
 }
 
-export function boardOf(v: unknown): BoardRead {
+/** `rowsOf`: the cards of a column, read beforehand (`readBoard`). */
+export function boardOf(v: unknown, rowsOf = (column: Raw) => summariesOf(column.tickets)): BoardRead {
   const raw = obj(v) ?? {}
   const config = configOf(raw)
   // A row whose status is not its column's would be drawn in the wrong lane, and one twice on the board
@@ -495,9 +628,15 @@ export function boardOf(v: unknown): BoardRead {
   const seen = new Set<string>()
   const columns = each(raw.columns, (c) => {
     if (typeof c.id !== 'string' || !c.id) return null
-    const rows = summariesOf(c.tickets).filter((t) => t.status === c.id && !t.deleted_at && !seen.has(t.id))
+    const rows = rowsOf(c).filter((t) => t.status === c.id && !t.deleted_at && !seen.has(t.id))
     for (const t of rows) seen.add(t.id)
-    return { id: c.id, label: str(c.label) || c.id, rows, total: Math.max(num(c.total), rows.length) }
+    return {
+      id: c.id,
+      label: str(c.label) || c.id,
+      stage: strOrNull(c.stage),
+      rows,
+      total: Math.max(num(c.total), rows.length),
+    }
   })
   return {
     ...config,
@@ -507,6 +646,33 @@ export function boardOf(v: unknown): BoardRead {
     projects: projectsOf(raw.projects),
     releases: releasesOf(raw.releases),
   }
+}
+
+/** Cards read in one turn, and the pause before the next: each turn has a deadline, and a touch can come between two. */
+const CARDS_A_TURN = 400
+const PAUSE = 1
+
+/** A board of thousands, read a few hundred cards at a time. */
+async function readBoard(v: unknown): Promise<BoardRead> {
+  const ready = new Map<Raw, Summary[]>()
+  let room = CARDS_A_TURN
+  for (const column of arr(obj(v)?.columns).map(obj)) {
+    if (!column) continue
+    const tickets = arr(column.tickets)
+    const rows: Summary[] = []
+    for (let at = 0; at < tickets.length; ) {
+      if (!room) {
+        await new Promise<void>((done) => setTimeout(done, PAUSE))
+        room = CARDS_A_TURN
+      }
+      const some = tickets.slice(at, at + room)
+      rows.push(...summariesOf(some))
+      at += some.length
+      room -= some.length
+    }
+    ready.set(column, rows)
+  }
+  return boardOf(v, (column) => ready.get(column) ?? [])
 }
 
 export function linksOf(v: unknown): Links {
@@ -519,19 +685,23 @@ export function changeOf(v: unknown): ChangeEvent | null {
   const raw = obj(v)
   if (!raw || typeof raw.event !== 'string') return null
   const board: Which = raw.board === 'team' ? 'team' : 'local'
-  if (raw.event === CONFIG_EVENT) return { event: CONFIG_EVENT, board, at: str(raw.at), ticket: null, from: null }
+  if (raw.event === CONFIG_EVENT)
+    return { event: CONFIG_EVENT, board, at: str(raw.at), ticket: null, from: null, comment: null, activity: null }
   const ticketRaw = obj(raw.ticket)
   const ticket = ticketRaw && summaryOf(ticketRaw)
   if (!ticket) return null
   // The status change of this very write (its activity entry is stamped with the event's time).
-  const activity = obj(raw.activity)
-  const status =
-    activity && str(activity.at) === str(raw.at)
-      ? arr(activity.changes)
-          .map(obj)
-          .find((c) => c?.field === 'status')
-      : undefined
-  return { event: raw.event, board, at: str(raw.at), ticket, from: status ? strOrNull(status.from) : null }
+  const activity = activityOf(obj(raw.activity) ?? {})
+  const status = activity?.at === str(raw.at) ? activity.changes.find((c) => c.field === 'status') : undefined
+  return {
+    event: raw.event,
+    board,
+    at: str(raw.at),
+    ticket,
+    from: status ? strOrNull(status.from) : null,
+    comment: commentOf(obj(raw.comment) ?? {}),
+    activity,
+  }
 }
 
 // ── Calls ───────────────────────────────────────────────────────────────────
@@ -542,15 +712,18 @@ const JOIN_TIMEOUT_MS = 90_000
 /** Rows of each column in the first board read, and per page after. */
 export const FIRST_PAGE = 50
 export const NEXT_PAGE = 100
+/** Open questions per read, and the most the app holds. */
+const ASKS_PAGE = 200
+const MOST_ASKS = 1000
 
 /** The board calls are about. */
-let scope: Which = 'local'
-export const setScope = (which: Which): void => {
-  scope = which
+let about: Which = 'local'
+export const setBoard = (which: Which): void => {
+  about = which
 }
 
-/** What is of this machine whichever board is on screen. */
-const OF_MACHINE = /^(agent|inbox|team|config)::/
+/** What is of this machine whichever board is on screen, and the search by key, which looks on both. */
+const OF_MACHINE = /^((agent|inbox|team|config)::|ticket::lookup$)/
 /** The lists that answer for both boards unless told which one. */
 const OF_BOTH = /^(project::list|release::list|member::.*)$/
 
@@ -569,7 +742,7 @@ function onBoard(fn: string, payload: JsonObject, which: Which): JsonObject {
 function call(
   fn: string,
   fields: JsonObject = {},
-  which: Which = scope,
+  which: Which = about,
   timeoutMs = CALL_TIMEOUT_MS,
 ): Promise<unknown> {
   const payload = onBoard(fn, fields, which)
@@ -587,6 +760,9 @@ function call(
     )
   })
 }
+
+/** An answer that doesn't say what became of what was asked for: it may have been done. */
+export class Unsaid extends Error {}
 
 /** A write's ticket, or a failure in words when the worker answered something else. */
 async function written(fn: string, payload: JsonObject, which?: Which): Promise<Ticket> {
@@ -607,11 +783,11 @@ export const kanban = {
   },
   /** A member, or an open invite by its id. */
   removeMember: (who: string, which: Which) => call('member::remove', { who }, which).then(peopleOf),
-  join: (invite: string) => call('team::join', { invite }, scope, JOIN_TIMEOUT_MS),
+  join: (invite: string) => call('team::join', { invite }, about, JOIN_TIMEOUT_MS),
   inbox: () => call('inbox::list', { limit: 50 }).then(inboxOf),
   markRead: (what: { ids: string[] } | { up_to: string }) => call('inbox::read', what),
   /** The board, `limit` rows per column (none = every row). */
-  board: (limit?: number) => call('board::get', limit ? { limit } : {}).then(boardOf),
+  board: (limit?: number) => call('board::get', limit ? { limit } : {}).then(readBoard),
   page: (status: string, offset: number, limit = NEXT_PAGE) =>
     call('ticket::list', { status, offset, limit }).then((v) => {
       const raw = obj(v) ?? {}
@@ -623,8 +799,50 @@ export const kanban = {
     if (!ticket) throw new Error(`No ticket matches ${id}`)
     return ticket
   },
+  /** The ticket `key` names, a deleted one too, and the board it is on, or null when there is none. */
+  lookup: async (key: string): Promise<{ key: string; board: Which } | null> => {
+    const found = arr(obj(await call('ticket::lookup', { keys: [key], include_deleted: true }))?.tickets)
+    const ticket = obj(found[0])
+    const known = strOrNull(ticket?.key)
+    return known ? { key: known, board: ticket?.board === 'team' ? 'team' : 'local' } : null
+  },
   links: (id: string) => call('ticket::links', { id }).then(linksOf),
   agents: () => call('agent::list').then(agentsOf),
+  /**
+   * Every open question, the newest first. A worker with more than `MOST_ASKS` of them has something else wrong; one
+   * without the function has none to show.
+   */
+  asks: async (): Promise<OpenAsk[]> => {
+    const byId = new Map<string, OpenAsk>()
+    let cursor: string | null = null
+    do {
+      const raw: Raw | null = obj(
+        await call('question::list', { state: 'open', limit: ASKS_PAGE, ...(cursor ? { cursor } : {}) }),
+      )
+      const page = arr(raw?.questions).map(openAskOf)
+      for (const ask of page) if (ask && !byId.has(ask.id)) byId.set(ask.id, ask)
+      const next = strOrNull(raw?.cursor)
+      cursor = page.length && next !== cursor ? next : null
+    } while (cursor && byId.size < MOST_ASKS)
+    return [...byId.values()]
+  },
+  /**
+   * Answers a question; `answers` null = the agent decides. Resolves with how the harness closed it, and rejects with
+   * `Unsaid` when what came back doesn't say.
+   */
+  answer: async (ask: Pick<OpenAsk, 'id' | 'ticket_id'>, answers: AskAnswer[] | null): Promise<Outcome> => {
+    const raw = obj(
+      await call('question::answer', {
+        ticket_id: ask.ticket_id,
+        comment_id: ask.id,
+        ...(answers ? { answers: answers as unknown as JsonObject[] } : { dismissed: true }),
+        user: 'user',
+      }),
+    )
+    const outcome = str(raw?.outcome)
+    if (!OUTCOMES.includes(outcome)) throw new Unsaid("The kanban worker didn't say how the question ended")
+    return outcome as Outcome
+  },
   projects: () => call('project::list', { include_archived: true }).then((v) => projectsOf(obj(v)?.projects)),
   releases: () => call('release::list').then((v) => releasesOf(obj(v)?.releases)),
   create: (payload: JsonObject) => written('ticket::create', payload),

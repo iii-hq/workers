@@ -11,19 +11,20 @@ import {
   createSignal,
   EmptyState,
   Icon,
-  iii,
   List,
   ListRow,
   onMount,
   Page,
+  Row,
   Show,
   Spinner,
   StatusDot,
   StatusPanel,
 } from '@iii-dev/native-ui'
+import { openTicket } from '../actions'
 import type { Notice, NoticeKind, Which } from '../api'
-import { ago } from '../format'
-import { inbox, markRead, now, online, readable, readInbox, signed, switchBoard, toast } from '../state'
+import { inbox, markRead, online, readable, readInbox, signed, switchBoard, toast } from '../state'
+import { Ago, EDGE } from '../ui'
 
 const DID: Record<NoticeKind, string> = {
   assigned: 'assigned this to you',
@@ -34,7 +35,7 @@ const DID: Record<NoticeKind, string> = {
 }
 
 const ICON: Record<NoticeKind, string> = {
-  assigned: 'user',
+  assigned: 'user-round',
   question: 'circle-question-mark',
   mention: 'at-sign',
   reply: 'corner-down-right',
@@ -45,7 +46,7 @@ interface NoticeRow {
   key: string
   ticket: string
   board: Which
-  at: string
+  at: number
   read: boolean
   unread: boolean
   icon: string
@@ -57,12 +58,12 @@ const noticeRow = (n: Notice): NoticeRow => ({
   key: n.id,
   ticket: n.key,
   board: n.board,
-  at: n.at,
+  at: Date.parse(n.at),
   read: n.read,
   unread: !n.read,
   icon: ICON[n.kind],
   title: `${signed(n.by, n.owner)} ${DID[n.kind]}`,
-  subtitle: [`${n.key}  ${n.title}`, n.text, ago(n.at, now())].filter(Boolean).join(' · '),
+  subtitle: [`${n.key}  ${n.title}`, n.text].filter(Boolean).join(' · '),
 })
 
 export function InboxPage() {
@@ -76,8 +77,8 @@ export function InboxPage() {
 
   const open = (row: NoticeRow) => {
     if (!row.read) mark({ ids: [row.key] })
-    switchBoard(row.board, row.ticket)
-    iii.nav.popToRoot()
+    switchBoard(row.board)
+    void openTicket(row.ticket)
   }
 
   return (
@@ -92,7 +93,7 @@ export function InboxPage() {
               variant="warn"
               headline="What waits for you on the team board is not here"
               detail={why()}
-              padding={[8, 12]}
+              padding={[8, EDGE]}
             />
           )}
         </Show>
@@ -101,7 +102,7 @@ export function InboxPage() {
         <Show when={(inbox()?.unread ?? 0) > 0}>
           <Button
             testTag="read-all"
-            padding={[8, 12]}
+            padding={[8, EDGE]}
             enabled={online()}
             onPress={() => {
               const newest = inbox()?.notices[0]?.at
@@ -124,7 +125,12 @@ export function InboxPage() {
               subtitle={row.subtitle}
               onPress={open}
               leading={<Icon name={row.icon} size={18} tone="muted" />}
-              trailing={<StatusDot tone="accent" visible={row.unread} />}
+              trailing={
+                <Row gap={8}>
+                  <Ago at={row.at} />
+                  <StatusDot tone="accent" visible={row.unread} />
+                </Row>
+              }
             />
           ),
         ]}
