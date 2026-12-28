@@ -16,7 +16,7 @@ use super::list::{Listed, cannot, drop_branch, holder, listed, real, refuse};
 use super::mark::{self, Mark};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
-use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
+use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate, is_denylisted};
 
 pub const CREATE_FN_ID: &str = "shell::worktree::create";
 
@@ -108,7 +108,12 @@ async fn plain_name(repo: At<'_>, name: &str) -> Result<String, FsError> {
 pub(super) fn allowed(folder: &Path, cfg: &ShellConfig) -> Result<(), FsError> {
     let (roots, denied) =
         crate::exec::policy::jail_inputs(cfg).map_err(|e| FsError::new("S216", e.message))?;
-    crate::fs::host::confine_path(&folder.to_string_lossy(), &roots, &denied).map(|_| ())
+    let real = crate::fs::host::confine_path(&folder.to_string_lossy(), &roots, &denied)?;
+    // A denied folder counts however it is named.
+    if is_denylisted(&real, cfg) {
+        return Err(FsError::not_found_or_denied(&folder.to_string_lossy()));
+    }
+    Ok(())
 }
 
 /// With `cache`, the files of the new worktree share their disk space with a
@@ -121,6 +126,8 @@ pub async fn create(
     let path = req.path.clone();
     let cwd = handle_validate(WorkspaceValidateRequest { path }, cfg.clone()).await?;
     let cwd = PathBuf::from(cwd.path);
+    // Git works in these two, so they have to be allowed like the new folder.
+    allowed(&cwd, &cfg)?;
     let at = |dir| At { dir, cfg: &cfg };
     let mut worktrees = listed(at(&cwd)).await?;
     if all_back(at(&cwd), &worktrees).await? {
@@ -129,6 +136,7 @@ pub async fn create(
     let main = worktrees
         .first()
         .ok_or_else(|| cannot(format!("{} is not in a git repository", cwd.display())))?;
+    allowed(&main.path, &cfg)?;
     // `<repo>.<branch>` beside a submodule would land in the superproject.
     if main.path.to_string_lossy().contains("/.git/") {
         return Err(cannot("worktrees of a submodule are not supported"));
@@ -138,34 +146,37 @@ pub async fn create(
         Some(name) => plain_name(repo, name).await?,
         None => format!("chat-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
     };
-    if let Some(wt) = worktrees
-        .iter()
-        .find(|wt| wt.branch.as_ref() == Some(&branch))
-    {
-        let path = wt.path.to_string_lossy().into_owned();
-        if wt.folder_gone {
-            return Err(refuse(format!(
-                "{branch} is still checked out at {path}, whose folder is gone; prune that worktree first"
-            )));
+    let having = |all: &[Listed]| {
+        let wt = all.iter().find(|wt| wt.branch.as_ref() == Some(&branch));
+        wt.map(|wt| (wt.path.clone(), wt.folder_gone))
+    };
+    if let Some((there, _)) = having(&worktrees) {
+        allowed(&there, &cfg)?;
+        // Git lists it while its files are still being written. Whoever makes it
+        // holds its folder until it is whole, or gone again.
+        let _made = hold(&real(&there)).await;
+        let path = there.to_string_lossy().into_owned();
+        match having(&listed(repo).await?) {
+            Some((now, true)) if now == there => {
+                return Err(refuse(format!(
+                    "{branch} is still checked out at {path}, whose folder is gone; prune that worktree first"
+                )));
+            }
+            Some((now, false)) if now == there => {
+                mark::touch(at(&there)).await;
+                return Ok(CreateResponse {
+                    folder: same_subfolder(&worktrees, &cwd, &there),
+                    path,
+                    branch,
+                    created: false,
+                    base: None,
+                    commit: None,
+                    note: None,
+                });
+            }
+            // Taken back meanwhile: this call makes its own.
+            _ => {}
         }
-        allowed(&wt.path, &cfg)?;
-        let _one_at_a_time = hold(&real(&wt.path)).await;
-        // A clean-up took it while this waited.
-        if !wt.path.is_dir() {
-            return Err(refuse(format!(
-                "the worktree of {branch} was just removed; ask again"
-            )));
-        }
-        mark::touch(at(&wt.path)).await;
-        return Ok(CreateResponse {
-            folder: same_subfolder(&worktrees, &cwd, &wt.path),
-            path,
-            branch,
-            created: false,
-            base: None,
-            commit: None,
-            note: None,
-        });
     }
     let folder = folder_for(repo.dir, &branch);
     let _one_at_a_time = hold(&folder).await;
@@ -289,21 +300,23 @@ async fn add(
         return Ok(None);
     }
     // Somebody else made the branch or the folder in this very moment: theirs
-    // stays. A hook can print anything, but git hands on its exit code and
-    // ends with one of these when it refuses by itself.
+    // stays. A hook can print anything, and end with git's own exit code: only
+    // these very names are git's word.
     let by_git = matches!(out.code, Some(128 | 255));
-    let refused = |what: &str| {
-        let git_said = |l: &&str| l.starts_with("fatal:") && l.contains("already exists");
-        out.stderr
-            .lines()
-            .filter(git_said)
-            .any(|l| by_git && l.contains(what))
+    let taken = |what: &str| {
+        let said = format!("fatal: {what} already exists");
+        by_git && out.stderr.lines().any(|line| line == said)
     };
+    let branch_taken = taken(&format!("a branch named '{branch}'"));
+    let folder_taken = taken(&format!("'{path}'"));
     if out.code.is_none() {
         // Stopped half-way, so git could not take its own folder back.
         let args = ["worktree", "remove", "--force", "--force", "--", &path];
         let _ = git(repo, &args, CHECKOUT_LIMIT).await;
-    } else if !refused("") && holder(repo, branch).await?.as_deref() == Some(folder) {
+    } else if !branch_taken
+        && !folder_taken
+        && holder(repo, branch).await?.as_deref() == Some(folder)
+    {
         // Git takes a worktree back itself when its checkout fails. One it
         // still lists is whole: only the hook after the checkout failed.
         return Ok(Some(HOOK_FAILED.into()));
@@ -311,7 +324,7 @@ async fn add(
     // `-b` makes the branch before the folder. It goes only while nothing
     // has it checked out and it still is where it was made.
     if let Some(start) = start
-        && !refused("a branch named")
+        && !branch_taken
     {
         drop_branch(repo, branch, &start.commit).await?;
     }
