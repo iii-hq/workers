@@ -104,6 +104,20 @@
 
 ### Changed
 
+- **The model reads a file's name where the message mentions it.** A user message's
+  `@attachment(id="a_…")` tokens reach the model as the names of their files (`compare
+  report.pdf with login.png`), with the id beside a name that two files share, and with the
+  token kept beside the name of an earlier message's file. In a message that names a file it
+  carries, the `<attachment>` note of each picture stands right before the picture and tells
+  which of the message's pictures it is. A compaction record keeps the names of the files
+  before the tail it leaves (`file_names`, up to 16 KiB, the oldest forgotten first), so that
+  the kept messages are sent as they were. Titles, previews, side chats, memory queries and the
+  context given to another harness's agent get the names as well. The transcript keeps the
+  tokens, and a message without them is sent byte for byte as before. A conversation that
+  already has such messages is read anew once, on its first turn after the update: its cached
+  prefix changes, and a model whose reasoning is bound to that prefix loses the earlier
+  reasoning.
+
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was
   `expects_wake`) and, verbose, `observers` (was `armed_wakes`); both old keys still go out with
