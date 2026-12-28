@@ -168,12 +168,21 @@ def test_native_ui_job_runs_for_the_sdk_the_apps_the_crate_and_the_workspace() -
         "packages/native-ui/src/list.ts",
         "browser/native-ui/src/app.tsx",
         "crates/native-ui/src/lib.rs",
+        "home/src/widgets.json",
+        "home/src/catalog.rs",
+        "home/tests/say.mjs",
         "pnpm-lock.yaml",
         "pnpm-workspace.yaml",
         ".github/workflows/ci.yml",
     ):
         assert discover.native_ui_changed([path]) is True, path
-    for path in ("browser/src/main.rs", "browser/ui/page.tsx", "packages/console-ui/index.d.ts", "README.md"):
+    for path in (
+        "browser/src/main.rs",
+        "browser/ui/page.tsx",
+        "home/README.md",
+        "packages/console-ui/index.d.ts",
+        "README.md",
+    ):
         assert discover.native_ui_changed([path]) is False, path
 
 
