@@ -48,6 +48,11 @@ pub struct CompactOptions {
     /// it again to steer a later compaction.
     #[serde(default)]
     pub instructions: Option<String>,
+    /// Indices into `messages` of the user messages that nobody sent: what
+    /// the caller tells the model on its own (a notice, a reminder). None of
+    /// them begins a turn, so the tail keeps the question they came after.
+    #[serde(default)]
+    pub notice_indices: Option<Vec<usize>>,
     /// `router::chat` `provider_options`, namespaced by provider id (e.g.
     /// the conversation's account under `claude-code`), forwarded verbatim
     /// to every summariser call. Absent: the router's defaults.
@@ -131,6 +136,7 @@ pub async fn handle(deps: &Deps, req: CompactRequest) -> Result<CompactResponse,
         budget,
         input_budget,
         tail_turns,
+        options.notice_indices.as_deref().unwrap_or_default(),
         PromptSteering {
             previous_summary: options.previous_summary.as_deref(),
             instructions: options.instructions.as_deref(),
@@ -153,6 +159,7 @@ async fn summarise(
     budget: u64,
     input_budget: u64,
     tail_turns: usize,
+    notices: &[usize],
     steering: PromptSteering<'_>,
     provider_options: Option<&ProviderOptions>,
     estimator: &dyn Estimator,
@@ -163,11 +170,12 @@ async fn summarise(
     // An explicit compaction must free room: when the kept turn alone is
     // oversized (the one that overflowed the window), cut inside it until
     // the verbatim tail leaves at least half the input budget free.
+    let ceiling = input_budget / 2;
     let selection = fit_tail(
         messages,
         &sizes,
-        select(messages, &sizes, budget, tail_turns),
-        input_budget / 2,
+        select(messages, &sizes, budget, tail_turns, notices, ceiling),
+        ceiling,
     );
     let head = &messages[..selection.head_len];
     if head.is_empty() {
