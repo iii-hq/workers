@@ -254,6 +254,7 @@ github::issue::list  read
 github::issue::reopen  each time
 github::issue::view  read
 github::item  read
+github::linked-items::find  asks
 github::linked-items::read  asks
 github::pending  read
 github::pr::artifact  read
