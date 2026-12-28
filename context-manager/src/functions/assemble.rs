@@ -197,6 +197,11 @@ pub struct AssembleOptions {
     /// used as the anchor if compaction runs again.
     #[serde(default)]
     pub previous_summary: Option<String>,
+    /// Indices into `messages` of the user messages that nobody sent, as
+    /// `context::compact`'s `notice_indices`: an inline compaction begins no
+    /// turn at them.
+    #[serde(default)]
+    pub notice_indices: Option<Vec<usize>>,
     /// Also return `input_indices` and `summary_origin` (default false). For
     /// a byte-level generation witness only; ordinary callers leave it off.
     #[serde(default)]
@@ -598,6 +603,12 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
             .lease_key
             .clone()
             .unwrap_or_else(|| lease::default_lease_key(&request_messages));
+        let told = options.notice_indices.as_deref().unwrap_or_default();
+        let notices: Vec<usize> = (0..view_to_orig.len())
+            .filter(|&view| told.contains(&view_to_orig[view]))
+            .collect();
+        // What the prompt, the tools and the overhead leave of the budget.
+        let room = soft_budget.saturating_sub(token_count.saturating_sub(sizes.iter().sum()));
         let attempt = try_compact(
             deps,
             &req.model,
@@ -607,6 +618,8 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
                 lease_key: &lease_key,
                 tail_turns: options.tail_turns.unwrap_or(config.tail_turns),
                 tail_budget: soft_budget,
+                tail_ceiling: room / 2,
+                notices: &notices,
                 input_budget: gate_budget,
                 max_result_tokens,
                 steering: PromptSteering {
@@ -906,6 +919,11 @@ struct InlineCompaction<'a> {
     tail_turns: usize,
     /// Sizes the verbatim tail: the soft threshold.
     tail_budget: u64,
+    /// The largest tail kept when a cut at one of the notices could make it
+    /// smaller: half of what the messages can take.
+    tail_ceiling: u64,
+    /// The messages of the view that begin no turn.
+    notices: &'a [usize],
     /// Sizes the summariser's requests: the model's `usable`.
     input_budget: u64,
     max_result_tokens: u64,
@@ -935,7 +953,14 @@ async fn try_compact(
 
     let outcome = async {
         let budget = preserve_recent_budget(plan.tail_budget, None);
-        let selection = select(working, sizes, budget, plan.tail_turns);
+        let selection = select(
+            working,
+            sizes,
+            budget,
+            plan.tail_turns,
+            plan.notices,
+            plan.tail_ceiling,
+        );
         // Never compact the ENTIRE working set during assembly: an empty
         // verbatim tail assembles into an empty messages array, which
         // providers hard-reject ("messages: at least one message is
@@ -1189,6 +1214,33 @@ mod tests {
         // Two turns back, still inside the window.
         assert!(matches!(first(4), ContentBlock::Image { .. }));
         assert!(matches!(first(6), ContentBlock::Image { .. }));
+    }
+
+    /// The harness puts each picture's note right before it when the words
+    /// name them: the marker has to stay there, or it would point at another.
+    #[test]
+    fn a_picture_that_ages_out_leaves_its_marker_behind_its_own_note() {
+        let note = |id: &str| json!({ "type": "text", "text": format!("<attachment id=\"{id}\" name=\"{id}.png\" mime=\"image/png\" size=\"4\">\nThe picture is in this message\n</attachment>") });
+        let picture = json!({ "type": "image", "mime": "image/png", "data": "AAAA" });
+        let mut messages = vec![
+            message(json!({
+                "role": "user", "timestamp": 1,
+                "content": [note("a_1"), picture, note("a_2"), picture]
+            })),
+            message(json!({
+                "role": "assistant", "content": [{ "type": "text", "text": "ok" }],
+                "stop_reason": "end", "model": "m", "provider": "p", "timestamp": 2
+            })),
+            message(json!({
+                "role": "user", "content": [{ "type": "text", "text": "and now?" }], "timestamp": 3
+            })),
+        ];
+        age_images(&mut messages, 0);
+        let marker = json!({ "type": "text", "text": USER_IMAGE_NOTED });
+        assert_eq!(
+            serde_json::to_value(messages[0].content()).unwrap(),
+            json!([note("a_1"), marker, note("a_2"), marker])
+        );
     }
 
     #[test]
