@@ -53,6 +53,16 @@ impl fmt::Display for Address {
 impl Address {
     /// The errors never repeat the text: it can hold a login.
     pub fn parse(text: &str) -> Result<Self, FsError> {
+        let address = Self::parse_once(text)?;
+        // What is cloned and stored has to be an address as well, and the same.
+        let stored = address.to_string();
+        if Self::parse_once(&stored)?.to_string() != stored {
+            return Err(refuse(NONE));
+        }
+        Ok(address)
+    }
+
+    fn parse_once(text: &str) -> Result<Self, FsError> {
         let text = text.trim();
         let odd = |c: char| c.is_control() || c.is_whitespace();
         if text.is_empty() || text.starts_with('-') || text.contains(odd) {
@@ -145,7 +155,8 @@ impl Address {
         let url = Url::parse(&format!("ssh://{rest}")).map_err(|_| refuse(NONE))?;
         let host = url.host_str().ok_or_else(|| refuse(NONE))?;
         let user = url.username();
-        let login = url.password().is_some() || !matches!(user, "" | "git");
+        let login =
+            url.password().is_some() || !matches!(user, "" | "git") || url.query().is_some();
         let path = url.path().trim_matches('/');
         Self::checked(Form::Ssh, user == "git", host, url.port(), path, login)
     }
@@ -176,13 +187,14 @@ impl Address {
         path: &str,
         login_removed: bool,
     ) -> Result<Self, FsError> {
+        let name = repository_path(path).rsplit('/').next().unwrap_or_default();
         // Brackets and colons as in `[::1]`.
         let known = |c: char| c.is_ascii_alphanumeric() || ".-_[]:".contains(c);
         let hidden = ["%00", "%0a", "%0d"];
         if host.is_empty()
             || host.starts_with('-')
             || !host.chars().all(known)
-            || path.is_empty()
+            || matches!(name, "" | "." | "..")
             || path.starts_with('-')
             || hidden.iter().any(|code| lower(path).contains(code))
             // As in a login that ended up here. No path of a repository on the
@@ -211,12 +223,18 @@ impl Address {
 
     /// The same repository, whichever way it is reached.
     pub fn same_as(&self, other: &Self) -> bool {
-        let id = |address: &Self| {
-            let path = lower(address.path.trim_matches('/'));
-            let path = path.strip_suffix(".git").unwrap_or(&path).to_string();
-            (lower(&address.host), path)
-        };
+        let id = |address: &Self| (lower(&address.host), lower(repository_path(&address.path)));
         id(self) == id(other)
+    }
+}
+
+/// `path` without what git does not need: `acme/web` of `/acme/web/.git`.
+fn repository_path(path: &str) -> &str {
+    let path = path.trim_matches('/');
+    let end = path.len().saturating_sub(".git".len());
+    match path.split_at_checked(end) {
+        Some((name, last)) if last.eq_ignore_ascii_case(".git") => name.trim_end_matches('/'),
+        _ => path,
     }
 }
 
@@ -286,6 +304,27 @@ mod tests {
             assert!(!parsed.login_removed, "{text}");
             // What was stored is read again the same.
             assert_eq!(Address::parse(address).unwrap(), parsed);
+        }
+    }
+
+    /// The harness reads an address too, and tests that with the same list.
+    #[test]
+    fn it_reads_the_list_that_the_harness_reads() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            typed: String,
+            cloned: Option<String>,
+            #[serde(default)]
+            login_removed: bool,
+        }
+        let list = include_str!("../../tests/fixtures/repository-addresses.json");
+        let cases: Vec<Case> = serde_json::from_str(list).unwrap();
+        for case in cases {
+            let read = Address::parse(&case.typed).ok();
+            let cloned = read.as_ref().map(ToString::to_string);
+            assert_eq!(cloned, case.cloned, "{}", case.typed);
+            let login = read.is_some_and(|address| address.login_removed);
+            assert_eq!(login, case.login_removed, "{}", case.typed);
         }
     }
 

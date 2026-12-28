@@ -24,6 +24,11 @@ use crate::fs::error::FsError;
 /// What git's lock says meanwhile.
 const NOTE: &str = "iii is removing this worktree; its folder has another name meanwhile";
 
+/// What a dry run says of a worktree that is aside. The rest of a sentence, as
+/// in `Fate::Stays`.
+pub const UNDER_WAY: &str =
+    "it is being removed, or that broke off; without dry_run it is set right first";
+
 pub struct Aside {
     folder: PathBuf,
     admin: PathBuf,
@@ -47,6 +52,42 @@ fn lock_file(admin: &Path) -> PathBuf {
     admin.join("locked")
 }
 
+/// Git's lock for the worktree, there in one step with all of [`NOTE`] in it and
+/// locked for the system: a worker that ends in between leaves none that nobody
+/// knows. `AlreadyExists` when somebody else locked it.
+fn locked_with_note(admin: &Path) -> io::Result<fs::File> {
+    let made = |path: &Path| {
+        let file = fs::File::create_new(path)?;
+        let written = file.try_lock().map_err(io::Error::from);
+        match written.and_then(|()| (&file).write_all(NOTE.as_bytes())) {
+            Ok(()) => Ok(file),
+            Err(e) => {
+                // An empty one would keep the worktree locked for good.
+                drop(file);
+                let _ = fs::remove_file(path);
+                Err(e)
+            }
+        }
+    };
+    let draft = admin.join(format!("iii-lock-{}", uuid::Uuid::new_v4().simple()));
+    let file = made(&draft);
+    let linked = file.and_then(|file| {
+        fs::hard_link(&draft, lock_file(admin))?;
+        Ok(file)
+    });
+    let _ = fs::remove_file(&draft);
+    match linked {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => made(&lock_file(admin)),
+        done => done,
+    }
+}
+
+/// Whether a worker began to remove the worktree and has not ended. Changes
+/// nothing, unlike [`bring_back`].
+pub fn is_under_way(admin: &Path) -> bool {
+    fs::read_to_string(lock_file(admin)).is_ok_and(|note| note == NOTE)
+}
+
 impl Aside {
     /// `folder` as [`real`] gives it. The caller holds it. The error is the
     /// rest of a sentence that starts with "it".
@@ -56,7 +97,7 @@ impl Aside {
             let place = place.display();
             return Err(format!("cannot be moved aside, as there is a {place}"));
         }
-        let lock = match fs::File::create_new(lock_file(admin)) {
+        let lock = match locked_with_note(admin) {
             Ok(file) => Arc::new(file),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err("is locked".into()),
             Err(e) => return Err(format!("cannot be locked: {e}")),
@@ -75,11 +116,6 @@ impl Aside {
     }
 
     fn start(&self) -> Result<(), String> {
-        // Before the note: nobody else may find it there and not locked.
-        let locked = self.lock.try_lock();
-        locked.map_err(|e| format!("cannot be locked: {e}"))?;
-        let written = (&*self.lock).write_all(NOTE.as_bytes());
-        written.map_err(|e| format!("cannot be locked: {e}"))?;
         let noted = note_down(&self.folder, &self.admin);
         noted.map_err(|e| format!("cannot be moved aside, as that cannot be noted: {e}"))?;
         fs::rename(&self.folder, &self.place).map_err(|e| format!("cannot be moved aside: {e}"))
