@@ -246,6 +246,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- **A picture's file is the one that was attached.** The app also sends an image
+  to show, which may be a smaller copy, and that one was saved under the
+  picture's name. The agent's file is now the original. The image's own bytes are
+  saved only when the original can't be fetched.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It
   may hold a secret, and `iii call` refuses it. As with a user name, a password
   or a query string, agents get no `III_URL` and no note: their `iii` tool then

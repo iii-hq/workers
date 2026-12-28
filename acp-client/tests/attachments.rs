@@ -296,7 +296,8 @@ async fn a_file_that_cannot_be_fetched_is_named_as_such() {
 
 #[tokio::test]
 async fn a_picture_and_its_file_twin_are_written_and_listed_once() {
-    let png = "iVBORw0KGgo=";
+    // The message has a smaller copy of the picture.
+    let (png, copy) = ("iVBORw0KGgo=", "c21hbGw=");
     let s = boot(json!({}), json!({}), fast_run()).await;
     attachments(
         &s,
@@ -311,7 +312,7 @@ async fn a_picture_and_its_file_twin_are_written_and_listed_once() {
         {"type": "text", "text": "why?"},
         {"type": "file", "attachment_id": "a1", "name": "checkout-error.png", "mime": "image/png", "size": 8},
         file("a2", "payload.json"),
-        {"type": "image", "mime": "image/png", "data": png, "attachment_id": "a1"},
+        {"type": "image", "mime": "image/png", "data": copy, "attachment_id": "a1"},
     ]);
     s.turn("s1", "t1", message(content)).await.unwrap();
     s.completed("s1", "t1").await;
@@ -324,17 +325,43 @@ async fn a_picture_and_its_file_twin_are_written_and_listed_once() {
     assert_eq!(std::fs::read(lines[1]).unwrap(), b"\x89PNG\r\n\x1a\n");
     assert_eq!(
         prompt[2],
-        json!({"type": "image", "mimeType": "image/png", "data": png})
+        json!({"type": "image", "mimeType": "image/png", "data": copy})
     );
-    // The twin's bytes were used: only metadata was fetched for it.
-    let fetched_data: Vec<Value> = s
-        .host
-        .calls()
-        .into_iter()
-        .filter(|(id, p)| id == "session::get-attachment" && p["attachment_id"] == "a1")
-        .map(|(_, p)| p["include_data"].clone())
-        .collect();
-    assert_eq!(fetched_data, [json!(false)]);
+}
+
+// Prevents: a small copy saved under the name of a picture, or no picture
+// where session-manager can't give the original.
+#[tokio::test]
+async fn a_picture_is_saved_from_the_original_else_from_the_messages_copy() {
+    let picture =
+        json!({"type": "image", "mime": "image/png", "data": "c21hbGw=", "attachment_id": "a1"});
+    let original = file("a1", "login.png");
+    for (blocks, stored, saved) in [
+        (vec![&original, &picture], true, "original"),
+        (vec![&picture, &original], true, "original"),
+        (vec![&original, &picture], false, "small"),
+        (vec![&picture, &original], false, "small"),
+        // Without a `file` block, nothing says that there is another.
+        (vec![&picture], true, "small"),
+    ] {
+        let s = boot(json!({}), json!({}), fast_run()).await;
+        s.host.answer_with("session::get-attachment", move |_| {
+            if !stored {
+                return Err("the store is gone".to_string());
+            }
+            Ok(json!({"attachment": {"name": "login.png", "size": 8}, "data": "b3JpZ2luYWw="}))
+        });
+        let mut content = vec![json!({"type": "text", "text": "why?"})];
+        content.extend(blocks.into_iter().cloned());
+        s.turn("s1", "t1", message(json!(content))).await.unwrap();
+        s.completed("s1", "t1").await;
+        let prompt = prompt(&s);
+        let path = text(&prompt[1]).lines().nth(1).unwrap();
+        assert!(path.ends_with("/login.png"), "{path}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), saved);
+        // The agent looks at the copy, as before.
+        assert_eq!(prompt[2]["data"], "c21hbGw=");
+    }
 }
 
 #[tokio::test]

@@ -573,13 +573,18 @@ impl Prompt<'_> {
         }
         // The apps send a picture as a `file` block and an `image` twin
         // with the same `attachment_id`: written and listed once, from the
-        // twin's bytes when it carries them.
+        // stored original. The twin's bytes, which may be of a smaller copy,
+        // are for when that can't be had.
         let twins: HashMap<&str, &str> = files
             .iter()
             .filter(|b| b["type"] == "image")
             .filter_map(|b| Some((b["attachment_id"].as_str()?, b["data"].as_str()?)))
             .filter(|(id, data)| !id.is_empty() && !data.is_empty())
             .collect();
+        let original = |id: &str| {
+            let mut stored = files.iter().filter(|b| b["type"] == "file");
+            stored.find(|b| b["attachment_id"] == id).copied()
+        };
         let named = !tokens.is_empty();
         let mut names = Names::new(Reader::Agent);
         let mut sent: Vec<Sent> = Vec::new();
@@ -595,7 +600,10 @@ impl Prompt<'_> {
                 .position(|s| id.is_some() && s.id.as_deref() == id);
             let at = known.unwrap_or(sent.len());
             if known.is_none() {
-                let file = self.block(block, twin, named, &mut unnamed, &mut limit);
+                let original = id.and_then(original);
+                let stored = id.filter(|_| twin.is_none() || original.is_some());
+                let block = original.unwrap_or(block);
+                let file = self.block(block, stored, twin, named, &mut unnamed, &mut limit);
                 let file = file.await;
                 names.add(id, &file.name);
                 sent.push(file);
@@ -678,11 +686,13 @@ impl Prompt<'_> {
         prompt
     }
 
-    /// Writes one `file` or `image` block's file (`twin`: the bytes of its
-    /// `image` twin; `named`: the prompt has its name).
+    /// Writes one `file` or `image` block's file: `stored`, the attachment
+    /// session-manager has, else the bytes of its `image` `twin` (`named`: the
+    /// prompt has its name).
     async fn block(
         &mut self,
         block: &Value,
+        stored: Option<&str>,
         twin: Option<&str>,
         named: bool,
         unnamed: &mut u32,
@@ -690,9 +700,9 @@ impl Prompt<'_> {
     ) -> Sent {
         let id = block["attachment_id"].as_str().filter(|id| !id.is_empty());
         let inline = block["data"].as_str().filter(|d| !d.is_empty()).or(twin);
-        let stored = match (id, inline) {
-            (Some(id), None) => Some(self.download(id, limit).await),
-            _ => None,
+        let stored = match stored {
+            Some(id) => Some(self.download(id, limit).await),
+            None => None,
         };
         let attachment = match (&stored, id) {
             (Some(Ok(saved)), _) => saved.attachment.clone(),
@@ -716,10 +726,13 @@ impl Prompt<'_> {
             true => &names::for_path(&name),
             false => &name,
         };
-        let written = match (stored, inline.map(decode)) {
-            (Some(saved), _) => saved.and_then(|saved| self.folder.keep(file, &saved)),
-            (None, Some(Some(bytes))) => self.folder.write(file, bytes).await,
-            (None, _) => Err(NotSaved::Failed("the message has no bytes of it".into())),
+        let kept = match stored {
+            Some(saved) => saved.and_then(|saved| self.folder.keep(file, &saved)),
+            None => Err(NotSaved::Failed("the message has no bytes of it".into())),
+        };
+        let written = match (kept, inline.map(decode)) {
+            (Err(_), Some(Some(bytes))) => self.folder.write(file, bytes).await,
+            (kept, _) => kept,
         };
         if let Err(error) = &written {
             tracing::warn!(session_id = %self.session_id, %error, "could not save an attached file for the agent");
