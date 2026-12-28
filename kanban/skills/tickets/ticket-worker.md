@@ -1,6 +1,6 @@
 ---
 title: ticket-worker
-description: Work a kanban ticket you were dispatched onto — claim it, create your own comment observer and its done-watch before reporting, report on the ticket, and dispose of every observer the moment the ticket lands in done.
+description: Work a kanban ticket you were dispatched onto — claim it, write your plan on it, mark each criterion with its proof, create your own comment observer and its done-watch before reporting, report on the ticket, and dispose of every observer the moment the ticket lands in done.
 type: how-to
 ---
 
@@ -16,15 +16,15 @@ to land as a ticket comment. Your chat is not a channel.
 - `kanban::config::info {}` — the real column ids (never assume `in_review` / `done`), which of
   them is `done_status`, the key prefix, and the board file path.
 - `engine::functions::info { "function_ids": ["kanban::ticket::get", "kanban::ticket::update",
-  "kanban::comment::create", "kanban::comment::list", "kanban::ticket::move",
-  "kanban::on-comment", "kanban::on-change", "harness::observe", "harness::observers::list",
+  "kanban::ticket::plan", "kanban::ticket::criterion", "kanban::comment::create",
+  "kanban::comment::list", "kanban::ticket::move", "kanban::on-comment", "kanban::on-change", "harness::observe", "harness::observers::list",
   "harness::unobserve"] }` — the exact schemas behind every call below, and the args of the two
   kanban event functions (`args_format`).
 - `directory::skills::get { "id": "kanban/tickets/kanban-tickets" }` — the deep reference: comment threads,
   the activity timeline, `kanban::on-change`, the soft-delete rules. Fetch it when you need any of
   those; skip it otherwise.
 - `kanban::ticket::get { "id": "KAN-8" }` — read the ticket you were dispatched onto, whole,
-  its `comments` and `activity` included, before you change anything. The key (`KAN-8`) and the
+  its `criteria`, `comments` and `activity` included, before you change anything. The key (`KAN-8`) and the
   uuid both work, case-insensitively. A subtask also carries a `parent` (a brief with key, title
   and `status`); a feature ticket carries `children` and a `progress` count.
 
@@ -34,6 +34,11 @@ Your profile id is the string in your frontmatter (`backend-engineer`, `frontend
 Use it verbatim as `actor` on every write and `author` on every comment — it is also the string
 the comment observer's args key on, so a typo silently breaks the loop.
 
+If you run outside iii (Claude Code, Codex: you call with `iii call`), read this conversation's
+iii session id once with `printenv III_SESSION_ID || true` and write it out as `session_id` in
+every `kanban::` write below, the claim first: it is how the board shows that you are at work
+(when iii runs this conversation; one iii doesn't know is only linked).
+
 1. **Check the parent.** If the ticket has a `parent` whose `status` is the `done_status`
    column, the feature it belongs to already closed: do not claim. Comment on **your own ticket** saying the parent is done and that you stopped, and
    stop. The dispatcher decides whether the ticket is cut or the parent reopens.
@@ -42,18 +47,31 @@ the comment observer's args key on, so a typo silently breaks the loop.
 3. **Observe comments and create the teardown — before you report.** See *The pair* below. Reporting
    first is the failure this step exists to prevent: the reviewer's answer arrives after your
    turn ended and notifies nobody.
-4. **Work**, then verify it the way your own profile requires.
-5. **Report on the ticket** — `kanban::comment::create { "ticket_id": "KAN-8", "author":
-   "<your id>", "body": "..." }` — with the calls you made and what they returned. A summary
+4. **Write your plan**, before you touch a file: `kanban::ticket::plan { "id": "KAN-8", "steps":
+   ["…", "…"], "doing": "…", "actor": "<your id>" }`, 3 to 8 steps a person would recognise. If the
+   ticket has no `criteria` but its description lists them, copy them into `criteria` now, word for
+   word.
+5. **Work**, and keep `doing` true: a few words, changed when what you do changes ("Running the
+   tests, 61 of 96"). Mark a step done by sending `steps` again with its `state`. Verify the way
+   your own profile requires, and the moment you have seen a criterion hold, mark it:
+   `kanban::ticket::criterion { "id": "KAN-8", "criterion": "<its id or its words>", "met": true,
+   "proof": "<what you saw>", "actor": "<your id>" }`. A proof is an observation ("7 tests pass",
+   a screenshot's link), never "done". If it stops holding, take it back with `"met": false`.
+6. **Report on the ticket** — `kanban::comment::create { "ticket_id": "KAN-8", "author":
+   "<your id>", "body": "..." }` — with the calls you made and what they returned, in short: the
+   criteria already carry their proofs. A summary
    in your chat is invisible to the reviewer. Report on your own ticket, never on the parent:
    the parent's thread belongs to the dispatcher, and your hand-off is the ticket you own.
-6. **Hand off** — `kanban::ticket::move` to `in_review` when someone else must check it, and to
-   `done` only when the ticket's own `Verify:` targets passed and you observed them. Moving
-   your ticket never moves the parent; do not touch the parent's status, `project` or
-   `release`.
-7. **On an observer's notification** (a review comment, a rejection): re-read the ticket with `kanban::ticket::get`
+7. **Hand off** — when every criterion is met, `kanban::ticket::move` to `in_review` when someone
+   else must check it, and to `done` only when the ticket's own `Verify:` targets passed and you
+   observed them. One you could not meet stays not met: say why in the report, and hand off only
+   if the reviewer is the one who can settle it. Never reword or drop a criterion to get there.
+   Moving your ticket never moves the parent; do not touch the parent's status, `project`,
+   `release` or milestones.
+8. **On an observer's notification** (a review comment, a rejection): re-read the ticket with `kanban::ticket::get`
    first — a late or re-created fire can deliver a comment for work that already closed. Answer
-   on the ticket, then observe again (both) if the work is still open.
+   on the ticket, then observe again (both) if the work is still open. A rejection takes back the
+   criteria that did not hold: those are your work now, so write the plan for them.
 
 ## The pair: never create a comment observer without its done-watch
 
@@ -169,6 +187,8 @@ kanban::comment::list {
 - **You reported on the parent.** Symptom: the dispatcher's observer on the parent fires with your
   report mixed into the feature's thread, and your own ticket's reviewer sees nothing. Fix:
   `ticket_id` is always your ticket.
+- **The board says nobody knows how far you are.** Symptom: a person asks on the ticket, or stops
+  you. Cause: no plan, or a `doing` from an hour ago. Fix: step 4, and change it as you go.
 - **You reached for a function that does not exist.** Agents cannot call `harness::send`; the wire is
   the ticket. Fix: `engine::functions::list` / `directory::search_functions` before naming an id.
 
@@ -178,13 +198,17 @@ kanban::comment::list {
 - [ ] Ticket read whole — description, comments, activity — before any write.
 - [ ] If the ticket has a `parent`, its `status` was read; a parent in the done column means
       comment on your own ticket and stop, no claim.
-- [ ] Claimed with `assignee`, `status`, and `actor` all set to your profile id.
+- [ ] Claimed with `assignee`, `status`, and `actor` all set to your profile id (and, outside
+      iii, `session_id` on this and every write).
 - [ ] `kanban::on-comment` observer created with `exclude_author` = your `author`, labelled
       `<KEY>-comments`, bounded by `lifecycle`.
 - [ ] `kanban::on-change` done-watch created on the same ticket, labelled `<KEY>-teardown`,
       before the first report.
 - [ ] A `cron::on-tick` check-in reading `kanban::comment::list` with the same filters, so the
       loop cannot fall silent.
+- [ ] Plan written before the work, and `doing` true when you stopped.
+- [ ] Every criterion marked met with a proof you observed, or left not met with the reason in
+      the report; none reworded or dropped.
 - [ ] Report posted as a comment on your own ticket (never the parent) naming what you ran and
       what it returned.
 - [ ] Ticket moved to the lane the evidence earned.
