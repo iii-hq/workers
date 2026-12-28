@@ -686,8 +686,9 @@ async fn what_was_picked_or_reset_in_the_copy_meanwhile_stays() {
     }
     // Nor does it get the original's agent session, which still has the options.
     reset("s6").await.unwrap();
+    let made = json!({"meta": {"forked_from": "s1"}});
     s.host
-        .answer("session::get", json!({"meta": {"forked_from": "s1"}}));
+        .answer_with("session::get", move |_| Ok(made.clone()));
     for (copy, whole) in [("s6", false), ("s7", true)] {
         let request = json!({"session_id": copy, "from_session_id": "s1",
             "last_turn_id": "t1", "entry_id": "e_1"});
