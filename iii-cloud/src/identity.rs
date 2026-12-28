@@ -42,7 +42,9 @@ const IDENTITY: &str = "identity";
 
 /// iii cloud looked, and the answer is no.
 pub const REFUSED: &str = "NOT_A_MEMBER";
-/// What an iii cloud from before these tokens says of the route, with the status and code of an address nobody can open.
+/// The code iii cloud says no with, as [`crate::cloud::cloud_error`] shows it.
+const NOT_FOUND: &str = "(NOT_FOUND)";
+/// What an iii cloud from before these tokens says of the route, with the same status and code.
 const NO_ROUTE: &str = "No such API endpoint.";
 /// The person of this machine has to sign in to iii cloud.
 pub const SIGN_IN_REQUIRED: &str = "SIGN_IN_REQUIRED";
@@ -195,12 +197,12 @@ impl Provider {
             ))
             .await
             .map_err(|error| match error.status {
-                // That says nothing about the person.
                 Some(404) if error.message.contains(NO_ROUTE) => CloudError::new(
                     "CLOUD_ERROR",
                     "This iii cloud does not say who its people are to a computer yet.",
                 ),
-                Some(404) => refused(format!(
+                // Any other 404, such as a proxy's page, says nothing about the person.
+                Some(404) if error.message.contains(NOT_FOUND) => refused(format!(
                     "This iii cloud account can open no computer at {audience}. Ask who made it to share it with the team, or an admin of this team for an invite."
                 )),
                 _ => signed_out(error),

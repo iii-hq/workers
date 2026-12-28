@@ -188,13 +188,21 @@ async fn who_has_no_token_is_told_what_to_do() {
         1,
     )
     .await;
+    // A proxy on the way.
+    answers(
+        &cloud,
+        "page.iii.cloud",
+        ResponseTemplate::new(404).set_body_string("<html>404</html>"),
+        1,
+    )
+    .await;
     let h = signed_in(&cloud).await;
     let provider = Provider::new(h.ctx.clone());
     let error = provider.token(of(BOX)).await.err().unwrap();
     assert_eq!(error.code, "NOT_A_MEMBER");
     assert!(error.message.contains(BOX), "{}", error.message);
     // Nobody can say now, which is no answer about the person.
-    for audience in ["off.iii.cloud", "old.iii.cloud"] {
+    for audience in ["off.iii.cloud", "old.iii.cloud", "page.iii.cloud"] {
         let error = provider.token(of(audience)).await.err().unwrap();
         assert_eq!(error.code, "CLOUD_ERROR", "{audience}");
     }
