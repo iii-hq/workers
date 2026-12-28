@@ -299,6 +299,29 @@ describe('Settings › Chat › Skills and servers', () => {
     expect(toggle('servers:linear')).not.toBeNull()
   })
 
+  // Prevents: a list from an hour ago that looks like one read just now.
+  it('keeps a list that cannot be read again, and says so', async () => {
+    await open()
+    const read = engine.answers['mcp-client::servers::list']
+    engine.answers['mcp-client::servers::list'] = () => {
+      throw { code: 'function_not_found', message: 'not found' }
+    }
+    act(() => void window.dispatchEvent(new Event('focus')))
+    await flush()
+    expect(toggle('servers:linear')).not.toBeNull()
+    expect(list('servers')?.textContent).toContain(
+      "The mcp-client worker isn't running. The list above is from before.",
+    )
+    engine.answers['mcp-client::servers::list'] = read
+    act(() =>
+      [...(list('servers')?.querySelectorAll('button') ?? [])]
+        .find((button) => button.textContent === 'Try again')
+        ?.click(),
+    )
+    await flush()
+    expect(list('servers')?.textContent).not.toContain('from before')
+  })
+
   it('says that a list is slow, and that one is empty', async () => {
     vi.useFakeTimers()
     seedChatSettingsForTests(settings({ skills: { old: false } }))

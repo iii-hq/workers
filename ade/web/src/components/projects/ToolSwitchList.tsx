@@ -25,17 +25,20 @@ const NOTES: Record<ToolKind, Record<ToolListState, string>> = {
     reading: 'Reading the skills…',
     slow: 'Still reading the skills. This takes longer than usual.',
     ready: 'No skills yet.',
-    missing: "The iii-directory worker isn't running, so there is no list.",
+    missing: "The iii-directory worker isn't running.",
     failed: 'The skills could not be read.',
   },
   servers: {
     reading: 'Reading the MCP servers…',
     slow: 'Still reading the MCP servers. This takes longer than usual.',
     ready: 'No MCP servers yet. Add one on the MCP client page.',
-    missing: "The mcp-client worker isn't running, so there is no list.",
+    missing: "The mcp-client worker isn't running.",
     failed: 'The MCP servers could not be read.',
   },
 }
+
+/** Under a list from before, when it can't be read again. */
+const STALE = 'The list above is from before.'
 
 /** The table of skills and MCP servers, one row per name, with a search. */
 export function ToolSwitchList({
@@ -82,7 +85,8 @@ export function ToolSwitchList({
       />
       <div className="flex min-w-0 flex-col gap-5">
         {kinds.map((kind) => {
-          const { state } = catalog[kind]
+          const { state, rows: listed } = catalog[kind]
+          const unread = state === 'missing' || state === 'failed'
           const shown = filterToolRows(rows[kind], query)
           const note =
             state !== 'ready' || rows[kind].length === 0
@@ -124,8 +128,10 @@ export function ToolSwitchList({
                 </ul>
               ) : null}
               <div className="flex flex-wrap items-center gap-2 text-xs text-ink-faint">
-                <p role="status">{note}</p>
-                {state === 'missing' || state === 'failed' ? (
+                <p role="status">
+                  {unread && listed ? `${note} ${STALE}` : note}
+                </p>
+                {unread ? (
                   <Button
                     type="button"
                     size="xs"
