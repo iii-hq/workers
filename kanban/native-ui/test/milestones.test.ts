@@ -239,6 +239,45 @@ describe('the strip over the board', () => {
     expect(await width(443)).toBe(278)
   })
 
+  it('stands at the first one still open, and at the one picked from somewhere else, a finished one too', async () => {
+    const phone = { env: { windowClass: 'compact', width: 390, platform: 'ios' } } as const
+    const { host, fake, answers } = await open({}, phone)
+    const at = () => host.prop('strip-scroll', 'at')
+    expect(at()).toBe(1)
+    // A touch on a card leaves the strip where it is, and so does the one that lets go of it.
+    for (const picked of [['ga'], []]) {
+      await press(host, 'ms-ga')
+      await host.tick(1000)
+      expect(host.storage.get('filters')).toMatchObject({ milestones: picked })
+      expect(at()).toBe(1)
+    }
+    // Picked in the filters, with the board under them; let go of on the strip, it stays there too.
+    const chip = async (name: string) => {
+      answers.menus.push('Filters')
+      await press(host, 'board-menu')
+      const found = host.findAll({ type: 'Chip' }).find((n) => String(n.props?.text).includes(name))
+      await press(host, found?.id as number)
+      await host.back()
+      await host.settle()
+    }
+    await chip('Dashboard GA')
+    expect(at()).toBe(3)
+    await chip('Retry policy')
+    expect(at()).toBe(0)
+    await chip('Dashboard GA')
+    for (const picked of [[], ['rp'], []]) {
+      await press(host, 'ms-rp')
+      await host.tick(1000)
+      expect(host.storage.get('filters')).toMatchObject({ milestones: picked })
+      expect(at()).toBe(0)
+    }
+    // The first one still open is over: the next one.
+    await fake.elsewhere('milestone::complete', { milestone: 'sp', move_open_to: 'sa' })
+    answers.menus.push('Refresh')
+    await press(host, 'board-menu')
+    expect(at()).toBe(2)
+  })
+
   it('another project does not keep the milestone of the one before', async () => {
     const { host, answers } = await open()
     await press(host, 'ms-ga')

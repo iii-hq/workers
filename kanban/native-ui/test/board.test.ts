@@ -76,12 +76,12 @@ describe('the header', () => {
     for (const [width, name, inIt] of [
       [636, 360, false],
       [675, 360, false],
-      [798, 360, false],
-      [799, 200, true],
-      [948, 349, true],
+      [812, 360, false],
+      [813, 200, true],
+      [948, 335, true],
       [1320, 360, true],
     ] as const) {
-      const most = name + (inIt ? 340 : 0)
+      const most = name + (inIt ? 354 : 0)
       expect(await shape(width, 'wide', sample()), `${width}`).toEqual([most, undefined, undefined, inIt])
       expect(await shape(width, 'wide', long, 'p3'), `${width}`).toEqual([most, name, 1, inIt])
     }

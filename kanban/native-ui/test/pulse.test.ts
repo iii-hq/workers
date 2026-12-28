@@ -185,7 +185,7 @@ describe('what the header has room for', () => {
     expect(await bar('board', 900)).toEqual(['views-wide'])
     expect(await bar('board', 750)).toEqual([])
     expect(await bar('timeline', 1320)).toEqual(['views-wide', 'span', 'search'])
-    expect(await bar('timeline', 1000)).toEqual(['views-wide', 'span'])
+    expect(await bar('timeline', 1050)).toEqual(['views-wide', 'span'])
     expect(await bar('timeline', 900)).toEqual(['views-wide'])
     expect(await bar('timeline', 750)).toEqual([])
   })

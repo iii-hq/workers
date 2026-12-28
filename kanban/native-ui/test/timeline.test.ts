@@ -313,6 +313,8 @@ describe('down the page, on a phone', () => {
     await host.press('open-board')
     await host.tick(1_000)
     expect(host.storage.get('filters')).toMatchObject({ milestones: ['rp'] })
+    // Its card is the one in sight over them, and not the first one still open.
+    expect(host.prop('strip-scroll', 'at')).toBe(0)
     // All of it is done: the board opens at the column that has it, and not at an empty one.
     const { titles, selected } = host.lanes('lanes')
     expect(titles[selected]).toBe('Done')

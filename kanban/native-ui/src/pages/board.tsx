@@ -142,6 +142,25 @@ function Strip() {
   const hue = () => hueOfProject(p())
   const fits = () => isWide() && ids().length * NARROW <= room() - RING - EDGE * 2
   const only = () => filters().milestones
+  let touched = ''
+  let from = ''
+  /**
+   * The card it stands at: the first one picked, else the first still open. A touch on a card moves nothing, picked or let
+   * go of: the next touch at that spot would be on another card.
+   */
+  const at = createMemo((stands: number) => {
+    const all = p()?.milestones ?? []
+    const picked = all.findIndex((m) => only().includes(m.id))
+    const open = Math.max(
+      0,
+      all.findIndex((m) => m.state !== 'completed'),
+    )
+    const was = from
+    from = `${scope()} ${open}`
+    if (picked >= 0) return all[picked].id === touched ? stands : picked
+    touched = ''
+    return from === was ? stands : open
+  }, 0)
   const card = (id: string) => {
     const m = () => p()?.milestones.find((x) => x.id === id)
     return (
@@ -154,7 +173,10 @@ function Strip() {
           weight={fits() ? 1 : undefined}
           width={fits() ? undefined : Math.min(CARD, room() - EDGE * 2 - PEEK)}
           selected={only().includes(id)}
-          onPress={() => onlyMilestone(id)}
+          onPress={() => {
+            touched = id
+            onlyMilestone(id)
+          }}
         />
       </Show>
     )
@@ -192,14 +214,7 @@ function Strip() {
         <Show
           when={fits()}
           fallback={
-            <Scroll
-              testTag="strip-scroll"
-              weight={1}
-              axis="horizontal"
-              snap="start"
-              gap={10}
-              at={Math.max(0, p()?.milestones.findIndex((m) => m.state !== 'completed') ?? 0)}
-            >
+            <Scroll testTag="strip-scroll" weight={1} axis="horizontal" snap="start" gap={10} at={at()}>
               {each()}
             </Scroll>
           }
