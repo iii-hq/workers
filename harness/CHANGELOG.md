@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **An agent can say what only the person can do.** `harness::waiting::needs-person
   { what, ids? }` marks what its conversation waits for: "Wake the Mac". The conversation
   is then in `harness::needs-you::list` with the new kind `action`, and leaves it by itself
