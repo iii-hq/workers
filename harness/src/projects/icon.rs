@@ -208,7 +208,7 @@ mod tests {
             json!({ "kind": "letters", "text": "🦆" }),
             json!({ "kind": "letters", "text": "健康顾" }),
             json!({ "kind": "letters", "text": "\u{301}" }),
-            json!({ "kind": "letters", "text": format!("A{}", "\u{301}".repeat(32)) }),
+            json!({ "kind": "letters", "text": format!("A{}", "\u{301}".repeat(40)) }),
             json!({ "kind": "picture" }),
             json!({ "kind": "picture", "data": "https://example.com/logo.png" }),
             json!({ "kind": "picture", "data": "data:image/svg+xml;base64,PHN2Zz4=" }),
