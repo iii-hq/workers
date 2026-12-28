@@ -1,0 +1,158 @@
+{
+  "function_id": "harness::hooks::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "HooksListRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "HookAnswer": {
+        "description": "What an observer of a hook point may answer besides `continue`. A point with none is watched only.",
+        "oneOf": [
+          {
+            "description": "`decision: deny`: what was about to happen does not.",
+            "enum": [
+              "deny"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`decision: hold`: it waits until the holder releases it.",
+            "enum": [
+              "hold"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`mutations`: it goes on with something changed.",
+            "enum": [
+              "mutate"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "HookObserver": {
+        "properties": {
+          "functions": {
+            "description": "The called functions it is limited to.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "on_error": {
+            "$ref": "#/definitions/OnError"
+          },
+          "priority": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "The sessions it is limited to.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "static_prompt": {
+            "description": "It only adds its `inject_prompt` to the system prompt (on-pre-generate): `target` is never called, so it cannot fail either.",
+            "type": "boolean"
+          },
+          "target": {
+            "description": "The function the observer calls.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "on_error",
+          "priority",
+          "target"
+        ],
+        "type": "object"
+      },
+      "HookRow": {
+        "properties": {
+          "answers": {
+            "description": "What an observer may answer besides `continue`; empty when the point is watched only.",
+            "items": {
+              "$ref": "#/definitions/HookAnswer"
+            },
+            "type": "array"
+          },
+          "function_id": {
+            "description": "The function to observe (`harness::hook::on-pre-turn`).",
+            "type": "string"
+          },
+          "observers": {
+            "description": "The observers active now, in the order they run.",
+            "items": {
+              "$ref": "#/definitions/HookObserver"
+            },
+            "type": "array"
+          },
+          "on_error": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/OnError"
+              }
+            ],
+            "description": "What a failing observer means unless its args say otherwise."
+          },
+          "point": {
+            "description": "The `point` of the hook input (`pre_turn`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answers",
+          "function_id",
+          "observers",
+          "on_error",
+          "point"
+        ],
+        "type": "object"
+      },
+      "OnError": {
+        "description": "What an observer that fails or times out means.",
+        "oneOf": [
+          {
+            "description": "The point is denied.",
+            "enum": [
+              "fail_closed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The observer is skipped.",
+            "enum": [
+              "fail_open"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "hooks": {
+        "items": {
+          "$ref": "#/definitions/HookRow"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "hooks"
+    ],
+    "title": "HooksListResponse",
+    "type": "object"
+  }
+}

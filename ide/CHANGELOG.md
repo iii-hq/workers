@@ -272,6 +272,18 @@
 
 ### Fixed
 
+- **A `worker:` written as a bare path, and a reserved `environment` name, get
+  their notice too.** The check of a written `worker-compose.yaml` passed on
+  one validator code, `INVALID_COMPOSE_FILE`. A `worker: ./workers/orders`,
+  which `compose::add` accepts and the file does not, and an
+  `environment: { III_NAMESPACE: ... }` came back with no notice, and the file
+  started nothing. `UNSUPPORTED_WORKER_SOURCE` and `RESERVED_ENV_OVERRIDE` are
+  passed on as well; their messages name the container and, for the second,
+  the reserved name. A file that names an `env_file` gets no notice for a
+  reserved name: the validator reads that file on the daemon's disk.
+- **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
+  console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
+  invisible, the others pale.
 - **Ctrl+C shows within seconds on a slow line.** After a flood of output, a
   terminal on a phone or a distant machine ran seconds or minutes behind,
   because everything printed was already on its way. Now the program waits when
