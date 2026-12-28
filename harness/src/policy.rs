@@ -275,6 +275,14 @@ impl CompiledPolicy {
         }
     }
 
+    /// This policy as it is with nothing switched off.
+    pub(crate) fn with_all_switched_on(&self) -> Self {
+        Self {
+            switched_off: None,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn switched_off(&self) -> Option<&SwitchedOff> {
         self.switched_off.as_deref()
     }

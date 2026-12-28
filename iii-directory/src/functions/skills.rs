@@ -182,6 +182,8 @@ pub struct SkillGetInput {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SkillGetOutput {
     pub id: String,
+    /// The name agents call the skill by, as `directory::skills::list` has it.
+    pub name: String,
     /// Frontmatter `title:` when present and non-empty, otherwise the
     /// first `# H1` line in the body, otherwise the bare `id`.
     pub title: String,
@@ -618,10 +620,11 @@ fn skill_sources(cfg: &SkillsConfig, entries: &[FsSkill]) -> HashMap<String, Age
             let source = origins.classify_project_skill(rel);
             // The project's overrides usually sit inside the managed folder
             // (`skills/iii`), where a worker can have the same folder. An
-            // override's id starts below it, a worker's with its name.
-            let named = rel.starts_with(skill.id.split('/').next().unwrap_or_default());
+            // override's id is its path below it, a worker's starts with it.
+            let below = path.strip_prefix(&own).ok();
+            let id = below.and_then(|below| fs_source::rel_to_id(below).ok());
             return match source.kind {
-                SourceKind::Worker if path.starts_with(&own) && !named => {
+                SourceKind::Worker if id.as_ref() == Some(&skill.id) => {
                     AgentSource::simple(SourceKind::Local)
                 }
                 _ => source,
@@ -806,6 +809,7 @@ fn read_skill_output(
     let (fm, body) = fs_source::read_skill_with_frontmatter(&fs.abs_path)?;
     let display = display_id(&fs.id, siblings);
     let title = resolve_title(&fm, &body, &display);
+    let name = name_or_last_part(fm.name, &display);
     let kind = clean_optional(fm.kind);
     let function_id = clean_optional(fm.function_id);
     let disable_model_invocation = fm.disable_model_invocation;
@@ -817,6 +821,7 @@ fn read_skill_output(
     };
     Ok(SkillGetOutput {
         id: display,
+        name,
         title,
         kind,
         function_id,
@@ -1083,6 +1088,7 @@ pub async fn get_skill(cfg: &SkillsConfig, req: SkillGetInput) -> Result<SkillGe
     let (fm, body) = fs_source::read_skill_with_frontmatter(&fs.abs_path)?;
     let display = display_id(&fs.id, &siblings);
     let title = resolve_title(&fm, &body, &display);
+    let name = name_or_last_part(fm.name, &display);
     let kind = clean_optional(fm.kind);
     let function_id = clean_optional(fm.function_id);
     let disable_model_invocation = fm.disable_model_invocation;
@@ -1094,6 +1100,7 @@ pub async fn get_skill(cfg: &SkillsConfig, req: SkillGetInput) -> Result<SkillGe
     };
     Ok(SkillGetOutput {
         id: display,
+        name,
         title,
         kind,
         function_id,
@@ -1535,6 +1542,12 @@ fn last_part(id: &str) -> &str {
     id.rsplit('/').next().unwrap_or(id)
 }
 
+/// The name agents call a skill by: its frontmatter's, else the last part of
+/// its id.
+fn name_or_last_part(name: Option<String>, id: &str) -> String {
+    clean_optional(name).unwrap_or_else(|| last_part(id).to_string())
+}
+
 /// Build a `SkillEntry` for `list` output. Reads the file body and
 /// frontmatter so the row carries title + type + function_id +
 /// description; on read failure the row still surfaces the id with
@@ -1557,7 +1570,7 @@ pub(crate) fn skill_entry_from_fs(
         match fs_source::read_skill_with_frontmatter(&fs.abs_path) {
             Ok((fm, body)) => {
                 let title = resolve_title(&fm, &body, &display);
-                let name = clean_optional(fm.name);
+                let name = fm.name;
                 let kind = clean_optional(fm.kind);
                 let function_id = clean_optional(fm.function_id);
                 let disable_model_invocation = fm.disable_model_invocation;
@@ -1583,7 +1596,7 @@ pub(crate) fn skill_entry_from_fs(
             Err(_) => (None, display.clone(), None, None, false, String::new()),
         };
     SkillEntry {
-        name: name.unwrap_or_else(|| last_part(&display).to_string()),
+        name: name_or_last_part(name, &display),
         id: display,
         on_disk_id: fs.id,
         title,
@@ -2091,7 +2104,7 @@ First paragraph.
         )
         .await
         .unwrap();
-        assert_eq!(out.id, "ns/doc");
+        assert_eq!((&*out.id, &*out.name), ("ns/doc", "doc"));
         assert_eq!(out.title, "Real title");
         assert_eq!(out.kind.as_deref(), Some("how-to"));
         assert!(out.body.contains("Body H1"));
@@ -2744,6 +2757,7 @@ First paragraph.
                 skill("kanban/index", "skills/kanban/SKILL.md"),
                 skill("iii/index", "skills/iii/index.md"),
                 skill("deploy/index", "skills/iii/deploy/SKILL.md"),
+                skill("iii/review", "skills/iii/iii/review.md"),
                 skill("notes/index", "skills/notes/index.md"),
                 skill("review/index", ".agents/skills/review/SKILL.md"),
                 skill("mine/index", "home/.agents/skills/mine/SKILL.md"),
@@ -2758,6 +2772,7 @@ First paragraph.
         assert_eq!(source("iii/index"), (SourceKind::Worker, Some("iii")));
         // The project's own, in the folder of the same name.
         assert_eq!(source("deploy/index"), (SourceKind::Local, None));
+        assert_eq!(source("iii/review"), (SourceKind::Local, None));
         assert_eq!(source("notes/index"), (SourceKind::Local, None));
         assert_eq!(source("review/index"), (SourceKind::Local, None));
         assert_eq!(source("mine/index"), (SourceKind::Global, None));

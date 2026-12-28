@@ -118,10 +118,10 @@ function skillRow(skills: SkillEntry[]): ToolRow {
   const [first] = skills
   const name = skillName(first)
   const words = skills.map(placeOf).filter(Boolean)
-  // Two copies in one place are told apart by their ids.
+  // Copies in one place, or in places nobody names, are told apart by their ids.
   const places =
-    new Set(words).size < words.length
-      ? skills.map((s) => [placeOf(s), `(${s.id})`].join(' ').trim())
+    new Set(words).size < skills.length && skills.length > 1
+      ? skills.map((s) => (placeOf(s) ? `${placeOf(s)} (${s.id})` : s.id))
       : words
   return {
     key: `skills:${toolKey(name)}`,
