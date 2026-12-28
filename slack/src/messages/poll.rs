@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use iii_sdk::Filter;
 use serde_json::{Value, json};
 
 use super::ask::{Refusal, ask};
@@ -90,32 +91,43 @@ pub fn workspaces(filters: &Value, cfg: &WorkerConfig) -> (Vec<String>, Vec<Stri
 }
 
 /// The configured workspaces to read for a filter: those it names, else the
-/// default one, unless the filter rules that out.
+/// default one, without those it rules out.
 fn asked(filters: &Value, cfg: &WorkerConfig) -> Vec<String> {
     let (mut asked, unknown) = workspaces(filters, cfg);
-    let default = cfg.default_ws().name;
-    if asked.is_empty() && !rules_out(filters, "input.workspace", default) {
-        asked.push(default.to_string());
+    if asked.is_empty() {
+        asked.push(cfg.default_ws().name.to_string());
     }
-    asked.retain(|name| !unknown.contains(name));
+    asked.retain(|name| !unknown.contains(name) && passes(filters, name) != Some(false));
     asked
 }
 
-/// Whether nothing with this value passes the filter, as far as `$and`, `$or`
-/// and the comparisons with it tell.
-fn rules_out(filters: &Value, path: &str, value: &str) -> bool {
-    let each = |key: &str| filters[key].as_array().filter(|all| !all.is_empty());
-    let rule = &filters[path];
-    let lists = |key: &str| {
-        let listed = rule[key].as_array();
-        listed.map(|listed| listed.iter().any(|one| one == value))
+/// Whether a message from this workspace passes the filter. `None` when that
+/// depends on more than the workspace.
+fn passes(filters: &Value, workspace: &str) -> Option<bool> {
+    let each = |filters: &Value| -> Vec<Option<bool>> {
+        let filters = filters.as_array().into_iter().flatten();
+        filters.map(|one| passes(one, workspace)).collect()
     };
-    each("$and").is_some_and(|all| all.iter().any(|one| rules_out(one, path, value)))
-        || each("$or").is_some_and(|all| all.iter().all(|one| rules_out(one, path, value)))
-        || rule.get("$eq").is_some_and(|one| one != value)
-        || rule.get("$ne").is_some_and(|one| one == value)
-        || lists("$in") == Some(false)
-        || lists("$nin") == Some(true)
+    let not = |passes: Option<bool>| passes.map(|passes| !passes);
+    let clauses = filters.as_object().into_iter().flatten();
+    let clauses = clauses.map(|(key, rule)| match key.as_str() {
+        "$and" => all(&each(rule)),
+        "$or" => not(all(&each(rule).into_iter().map(not).collect::<Vec<_>>())),
+        "$not" => not(passes(rule, workspace)),
+        "input.workspace" => {
+            let filter = Filter::parse(&json!({ "input.workspace": rule })).ok()?;
+            Some(filter.matches_value(&json!({ "input": { "workspace": workspace } })))
+        }
+        _ => None,
+    });
+    all(&clauses.collect::<Vec<_>>())
+}
+
+fn all(clauses: &[Option<bool>]) -> Option<bool> {
+    if clauses.contains(&Some(false)) {
+        return Some(false);
+    }
+    (!clauses.contains(&None)).then_some(true)
 }
 
 /// Slack's events come for the default workspace only.
@@ -191,7 +203,8 @@ fn unheard(observers: &[(String, Value)], cfg: &WorkerConfig) -> BTreeSet<String
         let asked = asked(filters, cfg);
         if asked.is_empty() && workspaces(filters, cfg).1.is_empty() {
             found.insert(format!(
-                "Observer {id} of slack::on-message hears nothing of its own: its filter rules out the default workspace and names no other. Name input.workspace with $eq or $in, at the top of the filter, not inside $or."
+                "Observer {id} of slack::on-message hears nothing of its own: its filter leaves no workspace to read. Name one in input.workspace with $eq or $in, at the top of the filter, not inside $or, or drop the condition that rules it out; configured: {}.",
+                cfg.workspace_names().join(", ")
             ));
         }
         let named = named_places(filters, cfg);
@@ -393,18 +406,22 @@ pub async fn step_for(
 fn no_user_token(place: &Place, cfg: &WorkerConfig) -> Option<String> {
     let ws = cfg.workspace(Some(place.workspace())).ok()?;
     let field = ws.field("user_token");
+    let setting = match ws.observers_read_as_person() {
+        true => String::new(),
+        false => format!(" and turn on {}", ws.field("observe_as_person")),
+    };
     match place {
         _ if ws.has_user() => None,
         Place::ForMe { .. } => Some(format!(
-            "{field} is not configured, so messages for you cannot be told apart: whoever observes slack::on-message with input.for_me hears nothing from workspace {}. Add your user token with the scope search:read.",
+            "{field} is not configured, so messages for you cannot be told apart: whoever observes slack::on-message with input.for_me hears nothing from workspace {}. Add your user token with the scope search:read{setting}.",
             ws.name
         )),
         Place::Person { user, .. } if !has_events(&ws, cfg) => Some(format!(
-            "{field} is not configured, so nothing finds what {user} writes in workspace {}. Add a user token with the scope search:read.",
+            "{field} is not configured, so nothing looks for what {user} writes in workspace {}. Add a user token with the scope search:read{setting}.",
             ws.name
         )),
         Place::Person { user, .. } => Some(format!(
-            "{field} is not configured, so what {user} writes in workspace {} is only heard of through Slack's events. Add a user token with the scope search:read.",
+            "{field} is not configured, so what {user} writes in workspace {} is only heard of through Slack's events. Add a user token with the scope search:read{setting}.",
             ws.name
         )),
         Place::Channel { .. } | Place::Thread { .. } => None,
@@ -806,7 +823,7 @@ mod tests {
             user: "U1".into(),
         };
         let nobody = no_user_token(&person("default"), &cfg).unwrap();
-        assert!(nobody.contains("nothing finds what U1 writes"), "{nobody}");
+        assert!(nobody.contains("nothing looks for what U1 writes in workspace default. Add a user token with the scope search:read and turn on observe_as_person."), "{nobody}");
         cfg.signing_secret = Some("s".into());
         cfg.public_base_url = Some("https://engine.example".into());
         let acme = crate::workspaces::WorkspaceConfig {
@@ -820,7 +837,7 @@ mod tests {
             "{events}"
         );
         let elsewhere = no_user_token(&person("acme"), &cfg).unwrap();
-        assert!(elsewhere.contains("nothing finds"), "{elsewhere}");
+        assert!(elsewhere.contains("nothing looks for"), "{elsewhere}");
     }
 
     #[test]
@@ -834,15 +851,37 @@ mod tests {
             json!({ "$and": [{ "input.own": { "$eq": false } }] }),
             json!({ "$and": [{ "input.channel": { "$ne": "C1" } }] }),
             json!({ "$and": [{ "input.thread_ts": { "$eq": "10.1" } }] }),
+            json!({ "$and": [{ "input.for_me": { "$eq": false } }] }),
+            json!({ "$and": [{ "$or": [{ "input.channel": { "$eq": "C1" } }, { "input.channel": { "$eq": "C2" } }] }] }),
         ];
         for filters in &nothing {
             let said = of(filters.clone(), &cfg());
             assert_eq!(said.len(), 1, "{filters}");
             assert!(said[0].starts_with("Observer sub_1 "), "{said:?}");
-            assert!(said[0].contains("turn on the bridge"), "{said:?}");
-            let needs = "the last two also need user_token and observe_as_person.";
-            assert!(said[0].contains(needs), "{said:?}");
+            let advice = "At the top of the filter, not inside $or, name input.channel with $eq or $in, input.user the same way, or input.for_me with $eq true; the last two also need user_token and observe_as_person. Or turn on the bridge for Slack's events.";
+            assert!(said[0].ends_with(advice), "{said:?}");
         }
+        let user_token = Some("xoxp-1".to_string());
+        let both = WorkerConfig {
+            user_token: user_token.clone(),
+            ..cfg()
+        };
+        let said = of(json!({}), &both);
+        assert!(
+            said[0].contains("the last two also need observe_as_person. Or turn"),
+            "{said:?}"
+        );
+        let person = WorkerConfig {
+            user_token,
+            ..WorkerConfig::default()
+        };
+        let said = of(json!({}), &person);
+        assert!(
+            said[0].ends_with(
+                "with $eq true. Or turn on the bridge for Slack's events, with a bot token."
+            ),
+            "{said:?}"
+        );
         for path in ["input.channel", "input.user"] {
             let named = json!({ "$and": [{ path: { "$eq": "X1" } }] });
             assert!(of(named, &cfg()).is_empty(), "{path}");
@@ -868,15 +907,30 @@ mod tests {
             json!({ "$and": [{ "input.workspace": { "$ne": "default" } }, { "input.channel": { "$eq": "C1" } }] }),
             json!({ "$and": [{ "input.workspace": { "$nin": ["default"] } }] }),
             json!({ "$and": [{ "$or": [{ "input.workspace": { "$eq": "acme" } }, { "input.workspace": { "$in": ["b"] } }] }] }),
+            json!({ "$and": [{ "$not": { "$and": [{ "input.workspace": { "$eq": "default" } }] } }, { "input.channel": { "$eq": "C1" } }] }),
+            json!({ "$and": [{ "input.workspace": { "$prefix": "ac" } }] }),
+            json!({ "$and": [{ "input.workspace": { "$eq": "default" } }, { "input.workspace": { "$ne": "default" } }] }),
         ];
         for filters in &without_default {
             assert!(places(filters, &bridged).is_empty(), "{filters}");
             let said = of(filters.clone(), &bridged);
             assert_eq!(said.len(), 1, "{filters}");
-            assert!(said[0].contains("Name input.workspace"), "{said:?}");
+            assert!(said[0].contains("leaves no workspace to read"), "{said:?}");
+            assert!(said[0].ends_with("configured: default, acme."), "{said:?}");
         }
-        for rule in [json!({ "$ne": "acme" }), json!({ "$nin": ["acme"] })] {
-            let filters = json!({ "$and": [{ "input.workspace": rule }] });
+        let one_left = json!({ "$and": [{ "input.workspace": { "$in": ["default", "acme"], "$ne": "default" } }, { "input.channel": { "$eq": "C1" } }] });
+        let left: Vec<_> = places(&one_left, &bridged)
+            .iter()
+            .map(|p| p.workspace().to_string())
+            .collect();
+        assert_eq!(left, ["acme"]);
+        let not_in_one_channel = json!({ "$not": { "$and": [{ "input.workspace": { "$eq": "default" } }, { "input.channel": { "$eq": "C1" } }] } });
+        for clause in [
+            json!({ "input.workspace": { "$ne": "acme" } }),
+            json!({ "input.workspace": { "$nin": ["acme"] } }),
+            not_in_one_channel,
+        ] {
+            let filters = json!({ "$and": [clause] });
             assert!(of(filters.clone(), &bridged).is_empty(), "{filters}");
         }
         // An unknown workspace has a problem of its own.
