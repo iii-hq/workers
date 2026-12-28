@@ -24,9 +24,11 @@ export interface Filters {
   projects: string[]
   /** Release ids; `''` = no release. */
   releases: string[]
+  /** Milestone ids; `''` = in none. */
+  milestones: string[]
 }
 
-export type FacetKey = 'labels' | 'assignees' | 'priorities' | 'updated' | 'projects' | 'releases'
+export type FacetKey = 'labels' | 'assignees' | 'priorities' | 'updated' | 'projects' | 'releases' | 'milestones'
 type FilterKey = 'q' | FacetKey
 
 /** `lastVisit`: when the board was last seen here; `own`: ticket id → the `updated_at` of this app's last write to it. */
@@ -45,6 +47,7 @@ export const EMPTY_FILTERS: Filters = {
   updated: 'any',
   projects: [],
   releases: [],
+  milestones: [],
 }
 
 export const UPDATED_WINDOWS: { id: UpdatedWindow; label: string }[] = [
@@ -104,55 +107,76 @@ function updatedAfter(ticket: Summary, window: UpdatedWindow, since: number, ctx
   return window === 'visit' ? at > since && !isOwnWrite(ticket, ctx) : at >= since
 }
 
+const PLAIN = /^[\x20-\x7e]*$/
+
 /** Lower case without accents: "acentuacao" finds "acentuação". */
 export function fold(text: string): string {
-  return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+  return (PLAIN.test(text) ? text : text.normalize('NFD').replace(/\p{M}/gu, '')).toLowerCase()
+}
+
+/** What a search looks through, worked out once per version of a ticket: each letter typed asks every one of them. */
+const sought = new WeakMap<Summary, { key: string; title: string }>()
+export function soughtIn(ticket: Summary): { key: string; title: string } {
+  let its = sought.get(ticket)
+  if (!its) {
+    its = { key: ticket.key.toLowerCase(), title: fold(ticket.title) }
+    sought.set(ticket, its)
+  }
+  return its
 }
 
 const DIGITS = /^\d+$/
 
-/**
- * The query folded once, not once per ticket: the board and every facet
- * count test each card, and a pasted page of text took 99 ms in one step.
- */
+/** The query folded once for the board and every facet count: a pasted page of text took 99 ms in one step. */
 let lastQuery = { raw: '', folded: '' }
 function foldedQuery(raw: string): string {
   if (lastQuery.raw !== raw) lastQuery = { raw, folded: fold(raw.trim()) }
   return lastQuery.folded
 }
 
-function matchesQuery(ticket: Summary, raw: string): boolean {
-  if (!raw) return true
+/** Whether a ticket has the words, or a number that begins like them; null while nothing is looked for. */
+function finder(raw: string): ((t: Summary) => boolean) | null {
   const q = foldedQuery(raw)
-  if (!q) return true
-  const key = ticket.key.toLowerCase()
-  if (key.includes(q) || fold(ticket.title).includes(q)) return true
+  if (!q) return null
   const digits = q.startsWith('#') ? q.slice(1) : q
-  const number = key.split('-').pop() ?? ''
-  return DIGITS.test(digits) && number.startsWith(digits)
+  const byNumber = DIGITS.test(digits)
+  return (t) => {
+    const { key, title } = soughtIn(t)
+    return key.includes(q) || title.includes(q) || (byNumber && !!key.split('-').pop()?.startsWith(digits))
+  }
 }
 
 function labelMode(f: Filters): 'any' | 'all' {
   return new Set(f.labels).size > 1 ? f.labelMode : 'any'
 }
 
-/** Whether `ticket` passes every filter but `skip` (the facet counts skip their own). */
-export function matches(ticket: Summary, f: Filters, ctx: MatchContext, skip?: FilterKey): boolean {
-  if (skip !== 'q' && !matchesQuery(ticket, f.q)) return false
+/** The milestones a ticket counts for: `''` when it is in none. */
+export const milestonesOf = (t: Summary): readonly string[] => (t.milestone_ids.length ? t.milestone_ids : [''])
+
+/** Whether a ticket passes every filter but `skip` (the facet counts skip their own): only what is on is asked of each. */
+export function matcher(f: Filters, ctx: MatchContext, skip?: FilterKey): (ticket: Summary) => boolean {
+  const asked: ((t: Summary) => boolean)[] = []
+  const on = (key: FilterKey & keyof Filters) => skip !== key && f[key].length > 0
+  if (on('projects')) asked.push((t) => f.projects.includes(t.project_id ?? ''))
+  const finds = skip === 'q' ? null : finder(f.q)
+  if (finds) asked.push(finds)
   if (f.labels.length > 0 && (skip !== 'labels' || labelMode(f) === 'all')) {
-    const has = (label: string) => ticket.labels.includes(label)
-    if (labelMode(f) === 'all' ? !f.labels.every(has) : !f.labels.some(has)) return false
+    const all = labelMode(f) === 'all'
+    asked.push((t) => {
+      const has = (label: string) => t.labels.includes(label)
+      return all ? f.labels.every(has) : f.labels.some(has)
+    })
   }
-  if (skip !== 'assignees' && f.assignees.length > 0 && !f.assignees.includes(ticket.assignee ?? '')) return false
-  if (skip !== 'priorities' && f.priorities.length > 0 && !f.priorities.includes(ticket.priority)) return false
-  if (skip !== 'projects' && f.projects.length > 0 && !f.projects.includes(ticket.project_id ?? '')) return false
-  if (skip !== 'releases' && f.releases.length > 0 && !f.releases.includes(ticket.release_id ?? '')) return false
-  if (skip !== 'updated') {
-    const since = updatedSince(f.updated, ctx)
-    if (since !== null && !updatedAfter(ticket, f.updated, since, ctx)) return false
-  }
-  return true
+  if (on('assignees')) asked.push((t) => f.assignees.includes(t.assignee ?? ''))
+  if (on('priorities')) asked.push((t) => f.priorities.includes(t.priority))
+  if (on('releases')) asked.push((t) => f.releases.includes(t.release_id ?? ''))
+  if (on('milestones')) asked.push((t) => milestonesOf(t).some((m) => f.milestones.includes(m)))
+  const since = skip === 'updated' ? null : updatedSince(f.updated, ctx)
+  if (since !== null) asked.push((t) => updatedAfter(t, f.updated, since, ctx))
+  return (ticket) => asked.every((passes) => passes(ticket))
 }
+export const matches = (ticket: Summary, f: Filters, ctx: MatchContext, skip?: FilterKey): boolean =>
+  matcher(f, ctx, skip)(ticket)
 
 /** How many tickets each option would keep, given the other filters: the count beside each chip. */
 export function facetCounts(
@@ -163,13 +187,15 @@ export function facetCounts(
 ): Map<string, number> {
   const counts = new Map<string, number>()
   const bump = (value: string) => counts.set(value, (counts.get(value) ?? 0) + 1)
+  const passes = matcher(f, ctx, key)
   for (const ticket of tickets) {
-    if (!matches(ticket, f, ctx, key)) continue
+    if (!passes(ticket)) continue
     if (key === 'labels') new Set(ticket.labels).forEach(bump)
     else if (key === 'assignees') bump(ticket.assignee ?? '')
     else if (key === 'priorities') bump(ticket.priority)
     else if (key === 'projects') bump(ticket.project_id ?? '')
     else if (key === 'releases') bump(ticket.release_id ?? '')
+    else if (key === 'milestones') milestonesOf(ticket).forEach(bump)
     else {
       for (const window of UPDATED_WINDOWS) {
         const since = updatedSince(window.id, ctx)
@@ -195,7 +221,8 @@ export function isEmpty(f: Filters): boolean {
     !f.assignees.length &&
     !f.priorities.length &&
     !f.projects.length &&
-    !f.releases.length
+    !f.releases.length &&
+    !f.milestones.length
   )
 }
 
@@ -211,7 +238,8 @@ export function activeCount(f: Filters): number {
     f.assignees.length +
     f.priorities.length +
     f.projects.length +
-    f.releases.length
+    f.releases.length +
+    f.milestones.length
   )
 }
 
@@ -228,6 +256,7 @@ export function coerceFilters(value: unknown): Filters {
     updated: UPDATED_WINDOWS.some((w) => w.id === v.updated) ? (v.updated as UpdatedWindow) : 'any',
     projects: strings(v.projects),
     releases: strings(v.releases),
+    milestones: strings(v.milestones),
   }
 }
 
