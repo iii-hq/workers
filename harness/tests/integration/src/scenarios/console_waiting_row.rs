@@ -2,7 +2,7 @@
 //!
 //! Driven by Playwright (`ade/web/e2e/waiting-row.spec.ts`): after the conversation's one
 //! turn the test starts commands in it through the real `ide` worker, and the Console shows
-//! and stops them. INT-080 holds the harness alone to the same.
+//! and stops them. INT-089 holds the harness alone to the same.
 
 use super::ScenarioDriver;
 use super::dsl::{Generation, Message, Model, Request, Response, Scenario, Send};

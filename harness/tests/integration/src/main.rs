@@ -28,7 +28,7 @@ enum Command {
     Validate(SelectionArgs),
     /// Boot one stack and ADE for manual or Playwright stimulus.
     Playground(PlaygroundArgs),
-    /// Be a command that INT-080 and UI-080 start: go on until the file is there, then listen on a
+    /// Be a command that INT-089 and UI-080 start: go on until the file is there, then listen on a
     /// free port with `--listen`, or else end.
     #[command(hide = true)]
     WaitFor(WaitForArgs),
