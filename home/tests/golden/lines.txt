@@ -340,6 +340,7 @@ harness::delete-session-tree-status  each time
 harness::folders::delete  each time
 harness::folders::list  asks
 harness::folders::upsert  asks
+harness::fork  asks
 harness::function::call  asks
 harness::function::resolve  asks
 harness::handoff::render  asks
@@ -358,6 +359,7 @@ harness::limits::check  asks
 harness::limits::forget  asks
 harness::limits::get  asks
 harness::link-card  asks
+harness::merge-fork  asks
 harness::metrics  asks
 harness::metrics::account-split  asks
 harness::metrics::usage  asks
