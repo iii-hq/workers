@@ -3568,51 +3568,58 @@ async fn render_pdf_context_rejects_requests_without_page_interception() {
 /// without, `/check` titles itself with what the browser sent back. Every
 /// page asked for is recorded.
 fn serve_login_site() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
-    use std::io::{Read, Write};
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local addr");
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = asked.clone();
     std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            // Chromium also opens connections it sends nothing on.
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-            let mut buf = [0u8; 8192];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            // No answer to those: a late request on one would get the page of a
-            // browser without cookies. Closed, it is asked again.
-            if n == 0 {
-                continue;
-            }
-            let request = String::from_utf8_lossy(&buf[..n]).to_string();
-            let path = request.split(' ').nth(1).unwrap_or("").to_string();
-            let cookies = match path.as_str() {
-                "/login" => {
-                    "Set-Cookie: dated=1; Max-Age=86400; Path=/; HttpOnly\r\n\
-                     Set-Cookie: undated=1; Path=/; HttpOnly\r\n"
-                }
-                _ => "",
-            };
-            let title = format!(
-                "dated={} undated={}",
-                request.contains(" dated=1"),
-                request.contains("undated=1")
-            );
-            let body = format!("<!doctype html><title>{title}</title>");
-            if !path.is_empty() && path != "/favicon.ico" {
-                log.lock().unwrap().push(path);
-            }
-            let _ = stream.write_all(
-                format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
-                     {cookies}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            );
+        // A thread each, without a time limit: Chromium also opens connections
+        // it sends nothing on, or sends something on much later. An answer
+        // before the request would look like a lost login.
+        for stream in listener.incoming().flatten() {
+            let log = log.clone();
+            std::thread::spawn(move || answer_login_site(stream, &log));
         }
     });
     (format!("http://{addr}"), asked)
+}
+
+fn answer_login_site(mut stream: std::net::TcpStream, log: &std::sync::Mutex<Vec<String>>) {
+    use std::io::{Read, Write};
+    let mut request = Vec::new();
+    let mut buf = [0u8; 8192];
+    while !request.ends_with(b"\r\n\r\n") {
+        match stream.read(&mut buf) {
+            Ok(n) if n > 0 => request.extend_from_slice(&buf[..n]),
+            _ => return,
+        }
+    }
+    let request = String::from_utf8_lossy(&request);
+    let path = request.split(' ').nth(1).unwrap_or("").to_string();
+    let cookies = match path.as_str() {
+        "/login" => {
+            "Set-Cookie: dated=1; Max-Age=86400; Path=/; HttpOnly\r\n\
+             Set-Cookie: undated=1; Path=/; HttpOnly\r\n"
+        }
+        _ => "",
+    };
+    let title = format!(
+        "dated={} undated={}",
+        request.contains(" dated=1"),
+        request.contains("undated=1")
+    );
+    let body = format!("<!doctype html><title>{title}</title>");
+    if path != "/favicon.ico" {
+        log.lock().unwrap().push(path);
+    }
+    let _ = stream.write_all(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
+             {cookies}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    );
 }
 
 /// A worker that starts on a profile another one is using leaves that one's
@@ -3857,6 +3864,7 @@ async fn a_login_outlives_sleep_and_a_stop_of_the_whole_group() {
     h.worker = spawn(&h);
 
     open("/login").await;
+    assert_eq!(checked().await, "dated=true undated=true", "the login");
     open("/other").await;
     let mode = std::fs::metadata(&data_dir).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700, "the browser's folder is private");
