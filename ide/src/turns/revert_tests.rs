@@ -557,6 +557,57 @@ async fn a_folder_that_a_command_moved_is_said_not_undone() {
     assert_eq!(fs::read_to_string(work.at("lib/a.txt")).unwrap(), "a\n");
 }
 
+/// The same after a tool edited a file in it: that one comes back, the others are
+/// only where the command moved them.
+#[tokio::test]
+async fn a_moved_folder_with_an_edited_file_is_said_not_undone() {
+    let work = Work::new().await;
+    fs::create_dir(work.at("src")).unwrap();
+    work.write("src/a.txt", "old\n");
+    work.write("src/b.txt", "b\n");
+    work.begin("t").await;
+    let file = work.at("src/a.txt");
+    let edit = || fs::write(&file, "new\n").unwrap();
+    work.call("s", &work.root(), "coder::update-file", &file, edit)
+        .await;
+    let act = || fs::rename(work.at("src"), work.at("lib")).unwrap();
+    work.call("s", &work.root(), "shell::exec", Path::new(""), act)
+        .await;
+    work.saw(&[("src", "deleted"), ("lib", "created")]).await;
+    work.end("t").await;
+
+    let out = work.undo(None).await;
+    let failed = |rel: &str| {
+        let path = work.at(rel).to_string_lossy().into_owned();
+        let result = out.results.iter().find(|result| result.path == path);
+        !result.expect(rel).success
+    };
+    assert!(!failed("src/a.txt"), "{:?}", out.results);
+    assert!(failed("src") && failed("lib"), "{:?}", out.results);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "old\n");
+    assert_eq!(fs::read_to_string(work.at("lib/b.txt")).unwrap(), "b\n");
+}
+
+/// A folder that is gone with files that are all on the list is back with them.
+#[tokio::test]
+async fn a_folder_whose_files_all_come_back_is_undone() {
+    let work = Work::new().await;
+    fs::create_dir(work.at("src")).unwrap();
+    work.write("src/a.txt", "a\n");
+    work.write("src/b.txt", "b\n");
+    let act = || fs::remove_dir_all(work.at("src")).unwrap();
+    let seen = [
+        ("src", "deleted"),
+        ("src/a.txt", "deleted"),
+        ("src/b.txt", "deleted"),
+    ];
+    work.turn(act, &seen).await;
+
+    let out = work.undo(None).await;
+    assert_eq!((out.reverted, out.failed), (3, 0), "{:?}", out.results);
+    assert_eq!(fs::read_to_string(work.at("src/b.txt")).unwrap(), "b\n");
+}
+
 /// A link that a command moved into the place of another one may be the only one.
 #[tokio::test]
 async fn an_older_link_that_was_moved_here_stays() {
@@ -597,42 +648,51 @@ async fn an_undo_never_writes_through_an_old_link_the_turn_moved() {
 /// isn't the turn's file.
 #[tokio::test]
 async fn an_edit_through_an_old_link_is_said_not_undone() {
-    let work = Work::new().await;
-    fs::write(work.outside("theirs.txt"), "old\n").unwrap();
-    symlink(work.outside("theirs.txt"), work.at("link")).unwrap();
-    work.begin("t").await;
-    let link = work.at("link");
-    let edit = || fs::write(&link, "new\n").unwrap();
-    work.call("s", &work.root(), "coder::update-file", &link, edit)
-        .await;
-    work.end("t").await;
+    // A turn that failed or was stopped has no snapshot from after it.
+    for photo_after in [true, false] {
+        let end = async |work: &Work| match photo_after {
+            true => work.end("t").await,
+            false => work.log.on_turn_completed("s", "t").await.unwrap(),
+        };
+        let work = Work::new().await;
+        fs::write(work.outside("theirs.txt"), "old\n").unwrap();
+        symlink(work.outside("theirs.txt"), work.at("link")).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        work.begin("t").await;
+        let link = work.at("link");
+        let edit = || fs::write(&link, "new\n").unwrap();
+        work.call("s", &work.root(), "coder::update-file", &link, edit)
+            .await;
+        end(&work).await;
 
-    let out = work.undo(None).await;
-    assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
-    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        let out = work.undo(None).await;
+        assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
 
-    // Within the folder it is undone, as the watch told of it.
-    let work = Work::new().await;
-    work.write("AGENTS.md", "old\n");
-    symlink("AGENTS.md", work.at("CLAUDE.md")).unwrap();
-    work.begin("t").await;
-    let link = work.at("CLAUDE.md");
-    let edit = || fs::write(&link, "new\n").unwrap();
-    work.call("s", &work.root(), "coder::update-file", &link, edit)
-        .await;
-    work.saw(&[("AGENTS.md", "modified")]).await;
-    work.end("t").await;
+        // Within the folder it is undone, as the watch told of it.
+        let work = Work::new().await;
+        work.write("AGENTS.md", "old\n");
+        symlink("AGENTS.md", work.at("CLAUDE.md")).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        work.begin("t").await;
+        let link = work.at("CLAUDE.md");
+        let edit = || fs::write(&link, "new\n").unwrap();
+        work.call("s", &work.root(), "coder::update-file", &link, edit)
+            .await;
+        work.saw(&[("AGENTS.md", "modified")]).await;
+        end(&work).await;
 
-    // Asked for alone, the link doesn't bring back the file it leads to.
-    let alone = link.to_string_lossy().into_owned();
-    let out = work.undo(Some(&[alone])).await;
-    assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
-    assert_eq!(fs::read_to_string(&link).unwrap(), "new\n");
+        // Asked for alone, the link doesn't bring back the file it leads to.
+        let alone = link.to_string_lossy().into_owned();
+        let out = work.undo(Some(&[alone])).await;
+        assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
+        assert_eq!(fs::read_to_string(&link).unwrap(), "new\n");
 
-    let out = work.undo(None).await;
-    assert_eq!(out.failed, 0, "{:?}", out.results);
-    assert_eq!(leads_to(&link), "AGENTS.md");
-    assert_eq!(fs::read_to_string(&link).unwrap(), "old\n");
+        let out = work.undo(None).await;
+        assert_eq!(out.failed, 0, "{:?}", out.results);
+        assert_eq!(leads_to(&link), "AGENTS.md");
+        assert_eq!(fs::read_to_string(&link).unwrap(), "old\n");
+    }
 }
 
 #[tokio::test]

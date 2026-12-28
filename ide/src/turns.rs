@@ -2484,15 +2484,21 @@ impl Before {
         None
     }
 
-    /// Whether `path` is the link that it was before the turn: git holds it as the same,
-    /// or no tree has it, as an ignored one, and it is older than the turn.
-    async fn is_old_link(&self, path: &str) -> bool {
-        match self.modes.get(path) {
-            Some(mode) => *mode == LINK && self.same.contains_key(path),
-            None => {
-                let made = disk::link_made_at(Path::new(path)).await;
-                made.is_some_and(|made| made < self.started_at)
+    /// Whether `path` is the link that it was before the turn, whose undo is `step`: git
+    /// holds it as the same, or it is older than the turn. Where a tree has it, it leads
+    /// where it led too: an older one can have been moved here.
+    async fn is_old_link(&self, path: &str, step: &RevertStep) -> bool {
+        let is_older = async || {
+            let made = disk::link_made_at(Path::new(path)).await;
+            made.is_some_and(|made| made < self.started_at)
+        };
+        match (self.modes.get(path), step) {
+            (None, _) => is_older().await,
+            (Some(&LINK), _) if self.same.contains_key(path) => true,
+            (Some(&LINK), RevertStep::Restore { revision }) => {
+                is_older().await && disk::revision(path).await.as_ref() == Some(revision)
             }
+            _ => false,
         }
     }
 
@@ -2599,7 +2605,7 @@ impl TurnLog {
                 }
             }
             let ends_it = matches!(step, RevertStep::Remove | RevertStep::Restore { .. });
-            if ends_it && before.is_old_link(&file.path).await {
+            if ends_it && before.is_old_link(&file.path, &step).await {
                 // It is as it was. What it leads to can be a file of the turn itself.
                 let to = tokio::fs::canonicalize(&file.path).await.ok();
                 let to = to.map(|to| to.to_string_lossy().into_owned());
@@ -2799,12 +2805,17 @@ impl TurnLog {
             .filter(|folder| folder.is_empty() || folder.ends_with('/'))
             .collect();
         let since = turn.since();
-        // It held files, and none of them is on the turn's list.
+        // It held a file that isn't on the turn's list, so nobody brings that one back.
+        let from = turn.files.iter().filter_map(|file| file.from.as_deref());
+        let from = from.filter_map(|path| rel_under(&root, path));
+        let listed: HashSet<String> = paths.iter().cloned().chain(from).collect();
         let is_moved_folder = |rel: &str| {
             let inside = format!("{rel}/");
-            let held = entries.range(inside.clone()..).next();
-            held.is_some_and(|(path, _)| path.starts_with(&inside))
-                && !paths.iter().any(|path| path.starts_with(&inside))
+            let mut held = entries
+                .range(inside.clone()..)
+                .map(|(path, _)| path)
+                .take_while(|path| path.starts_with(&inside));
+            held.any(|path| !listed.contains(path))
         };
         for (index, rel) in &rels {
             let file = &mut turn.files[*index];
