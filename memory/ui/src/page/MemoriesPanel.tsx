@@ -251,6 +251,13 @@ export function MemoriesPanel({
     }
   }
 
+  // The filter stays in sight when nothing has its tag any more: without it
+  // the bank would look empty, with no way back.
+  const shownTags =
+    tag && !tags.some((t) => t.tag === tag)
+      ? [...tags, { tag, count: 0 }]
+      : tags
+
   const page = Math.floor(offset / pageSize) + 1
   const pages = Math.max(1, Math.ceil(total / pageSize))
 
@@ -377,10 +384,10 @@ export function MemoriesPanel({
         ) : null}
       </form>
 
-      {tags.length > 0 ? (
+      {shownTags.length > 0 ? (
         <div className="mem-ui-row wrap">
           <span className={uiClasses.eyebrow}>Tags</span>
-          {tags.map(({ tag: t, count }) => (
+          {shownTags.map(({ tag: t, count }) => (
             <button
               key={t}
               type="button"
@@ -458,6 +465,11 @@ export function MemoriesPanel({
             ))}
           </ul>
         )
+      ) : memories.length === 0 && tag ? (
+        <EmptyState
+          title={`nothing tagged #${tag}`}
+          description="clear the tag above to see the other memories."
+        />
       ) : memories.length === 0 ? (
         <EmptyState
           title="nothing remembered yet"

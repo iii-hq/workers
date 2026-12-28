@@ -205,8 +205,12 @@ export function MemoryPage({
     } | null
     if (!context || typeof context.bank !== 'string') return
     openBank(context.bank)
-    if (context.type === 'memory') setPanel('memories')
-  }, [panelContext, paneKey, meantForOthers, openBank, setPanel])
+    if (context.type === 'memory') {
+      // The tag it was filtered by may not be that memory's.
+      setTag(null)
+      setPanel('memories')
+    }
+  }, [panelContext, paneKey, meantForOthers, openBank, setPanel, setTag])
 
   // The page's primary verbs, for the palette and for the keyboard while
   // this pane has the focus.

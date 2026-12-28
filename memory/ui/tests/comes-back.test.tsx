@@ -44,11 +44,16 @@ let banks: string[]
 /** Bank lists held back until the test lets them go; null answers at once. */
 let held: (() => void)[] | null
 let failing: boolean
+/** What the worker calls when something changed. */
+let ring = () => {}
 const lists: { bank: string; tag?: string }[] = []
 const host = {
   iii: {
     browserId: 'b',
-    on: () => () => {},
+    on: (_: string, changed: () => void) => {
+      ring = changed
+      return () => {}
+    },
     observe: () => () => {},
     call: async (id: string, input: { bank: string; tag?: string }) => {
       if (id === 'memory::list') lists.push({ bank: input.bank, tag: input.tag })
@@ -114,7 +119,9 @@ it('keeps the bank when the list fails', async () => {
   left({ bank: 'work', tag: 'food', drilled: true })
   failing = true
   await open()
-  expect(kept()).toMatchObject({ bank: 'work', tag: 'food', drilled: true })
+  failing = false
+  await act(async () => ring())
+  expect(shown()).toBe('work food')
 })
 
 it('shows the usual bank, without the tag, when the one it was left with is gone', async () => {
@@ -148,6 +155,12 @@ it.each([null, 'old'])(
     expect(shown()).toBe('work -')
   },
 )
+
+it('shows a memory it is asked for without the tag it was filtered by', async () => {
+  left({ bank: 'work', tag: 'food' })
+  await open(request(5, 'work'))
+  expect(shown()).toBe('work -')
+})
 
 it('answers a request once, and leaves a pane alone that comes back later', async () => {
   left({ bank: 'main' })
