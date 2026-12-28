@@ -543,6 +543,34 @@ async fn a_stopped_turn_stops_the_child_of_its_call() {
     assert_eq!(card["is_error"], false);
 }
 
+/// The same when the agent ends its turn at the person's no: the call it left
+/// open would keep the child working for good.
+#[tokio::test]
+async fn a_turn_that_ends_at_a_no_stops_the_child_of_its_call() {
+    let options = json!([{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+        {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]);
+    let permission =
+        json!({"toolCall": {"toolCallId": "p1", "title": "Run ls"}, "options": options});
+    let step =
+        json!({"updates": launch("c1"), "permission": permission, "stop_reason": "cancelled"});
+    let s = start(json!({"prompts": [step]}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let id = child("call:t1:c1");
+    let no = json!({"session_id": "s1", "turn_id": "t1", "question_id": "q_t1_1",
+        "answers": [{"header": "Permission", "choice": "Reject"}]});
+    eventually("the no is taken", || async {
+        let answer = s.host.invoke("acp-fake::harness::answer", no.clone()).await;
+        answer.is_ok_and(|answer| answer["delivered"] == true)
+    })
+    .await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(
+        statuses(&s, &id),
+        [working(), ("done".into(), Some("stopped".into()))]
+    );
+}
+
 #[tokio::test]
 async fn a_failed_child_is_an_error_and_its_card_failed() {
     let error = json!({"state": "idle", "stopReason": "error", "error": {"code": -32603, "message": "boom"}});
