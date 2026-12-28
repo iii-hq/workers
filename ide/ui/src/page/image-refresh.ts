@@ -8,9 +8,9 @@ import { IMAGE_PREVIEW_MAX_BYTES } from './large-file'
 const latest = new WeakMap<EditorCacheEntry, symbol>()
 
 /** Reads an open picture again and puts it in the old one's place, which
-    stays on screen until then. False when nothing changed: a picture that is
-    gone or half written keeps the last whole one, and its next write asks
-    again. */
+    stays on screen until then. False when nothing changed: a file that is gone,
+    empty or written while it was read keeps the last picture, and its next
+    write asks again. */
 export async function refreshImage(
   host: Host,
   absPath: string,
