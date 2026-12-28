@@ -1,4 +1,5 @@
 import type { Editor } from '@tiptap/core'
+import type { EditorState, Transaction } from '@tiptap/pm/state'
 import {
   Fragment,
   type Ref,
@@ -42,6 +43,7 @@ import { cn } from '@/lib/utils'
 import { menuSection, renderMentionRow } from '../../lexical/MentionsPlugin'
 import { useFileSearch } from '../../lexical/use-file-search'
 import type { ComposerCommandsHost, ComposerFilesHost } from '../host'
+import { isDraftLoad } from './draft'
 import { MenuFrame } from './MenuFrame'
 import type { MenuContent, MenuItem } from './menu-content'
 import { useHighlight } from './menu-highlight'
@@ -92,12 +94,21 @@ export function ComposerMenu({
   const ownCommands = Boolean(harness && harness !== DEFAULT_HARNESS_ID)
   const hasFiles = files.search !== undefined
   const hasPulls = files.searchPullRequests !== undefined
+  // A draft that was put in whole asks for nothing until it is edited.
+  const untouched = useRef<EditorState['doc'] | null>(null)
+  // Also the one the editor opened with, such as an unsent message.
+  useEffect(() => {
+    untouched.current = editor?.state.doc ?? null
+  }, [editor])
   useEffect(() => {
     if (!editor) return
-    const follow = () => {
-      const next = editor.isFocused
-        ? findTrigger(editor.state, { ownCommands, hasFiles, hasPulls })
-        : null
+    const follow = ({ transaction }: { transaction?: Transaction }) => {
+      const { doc } = editor.state
+      if (transaction && isDraftLoad(transaction)) untouched.current = doc
+      const next =
+        editor.isFocused && doc !== untouched.current
+          ? findTrigger(editor.state, { ownCommands, hasFiles, hasPulls })
+          : null
       if (next?.from !== dismissed.current) dismissed.current = null
       const shown = dismissed.current === null ? next : null
       setTrigger((current) =>
@@ -117,14 +128,25 @@ export function ComposerMenu({
     }
   }, [editor, ownCommands, hasFiles, hasPulls])
 
+  /** The sign out of the editor, which can be ahead of what is drawn. */
+  const now = () =>
+    editor &&
+    !editor.isDestroyed &&
+    dismissed.current === null &&
+    editor.state.doc !== untouched.current
+      ? findTrigger(editor.state, { ownCommands, hasFiles, hasPulls })
+      : null
+
   const replace = (text: string) => {
-    if (!editor || !trigger) return
-    editor.view.dispatch(editor.state.tr.delete(trigger.from, trigger.to))
+    // A skill's text can come while the person is in another window.
+    const typed = trigger ?? now()
+    if (!editor || !typed) return
+    editor.view.dispatch(editor.state.tr.delete(typed.from, typed.to))
     // Behind `，` a sign can open a menu, but a skill's token needs a space.
     const before = editor.state.selection.$from.nodeBefore?.text ?? ' '
     const glued = text.startsWith(SKILL_PREFIX) && !/[\s(]$/.test(before)
     insertDraftText(editor, glued ? ` ${text}` : text)
-    editor.view.focus()
+    if (trigger) editor.view.focus()
   }
   const slash = useSlashItems({
     trigger,
@@ -141,13 +163,9 @@ export function ComposerMenu({
   const hash = useHashItems(trigger, files)
   const place = placeOf(trigger)
   const skillText = useSkillText({
-    place,
-    placeNow: () =>
-      editor && !editor.isDestroyed && dismissed.current === null
-        ? placeOf(
-            findTrigger(editor.state, { ownCommands, hasFiles, hasPulls }),
-          )
-        : '',
+    // Without the caret the menu is hidden, but nothing about it has changed.
+    place: editor?.isFocused === false ? placeOf(now()) : place,
+    placeNow: () => placeOf(now()),
     // The line below is where the person goes on.
     insert: (text) => replace(`${text}\n`),
     onFail: onNotice,
@@ -201,7 +219,8 @@ export function ComposerMenu({
         return true
       }
       if (event.key !== 'Enter' && event.key !== 'Tab') return false
-      const chosen = items[active]
+      // Enter can be the message's; Tab would only leave the box.
+      const chosen = items[event.key === 'Tab' ? Math.max(active, 0) : active]
       if (chosen) pick(chosen)
       return chosen !== undefined
     },
