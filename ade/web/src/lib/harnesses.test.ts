@@ -407,6 +407,6 @@ describe('what a hook set in iii can do in a harness', () => {
   })
 
   it('says nothing for an engine that does not tell', () => {
-    expect(line(undefined, undefined)).toBeUndefined()
+    expect(line(undefined, null)).toBeUndefined()
   })
 })
