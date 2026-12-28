@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **Whoever starts chats by the clock can ask first.** `harness::usage-limits::check`
   (internal) says whether a chat, or a new one with a given model, would run into a
   usage limit the harness knows of, and when to ask again.
