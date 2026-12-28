@@ -53,7 +53,7 @@ import { reloadReady } from '@/lib/reload-hold'
 import { ChatView } from './ChatView'
 import { loadEditorText } from './LexicalShell'
 
-type Rows = { id: string; text: string }[]
+type Rows = { id: string; text: string; plain?: boolean }[]
 /** A message of its own in each test: one taken back never queues again. */
 let PLUMS: Rows[number]
 let count = 0
@@ -419,6 +419,52 @@ it.each([
     )
   },
 )
+
+it.each([
+  ['found during the Stop', false],
+  ['known before', true],
+])('a Stop leaves a message whose files it does not have in the queue: %s', async (_when, known) => {
+  const withFiles = [{ ...PLUMS, plain: false }]
+  await open()
+  await read(known ? withFiles : 'fail')
+  await stop()
+  if (!known) await read(withFiles)
+  expect(removeQueued).not.toHaveBeenCalled()
+  expect(mocks.draft).toBe('')
+  expect(abortRun).toHaveBeenCalledOnce()
+  expect(spoken()).toEqual([expect.stringContaining('could not pause')])
+})
+
+it('an Enter waits for the harness to answer the Stop', async () => {
+  let stopped: () => void = () => {}
+  abortRun.mockReturnValue(
+    new Promise<void>((resolve) => {
+      stopped = resolve
+    }),
+  )
+  await open('No, the pears')
+  await read([])
+  await pressStop()
+  await pass()
+  expect(abortRun).toHaveBeenCalledOnce()
+  await enter()
+  expect(queueMessage).not.toHaveBeenCalled()
+  await act(async () => stopped())
+  await pass()
+  expect(queueMessage).toHaveBeenCalledOnce()
+})
+
+it('a Stop nobody answers does not hold back what is written for good', async () => {
+  abortRun.mockReturnValue(new Promise<void>(noop))
+  await open('No, the pears')
+  await read([])
+  await pressStop()
+  await enter()
+  await pass(29_000)
+  expect(queueMessage).not.toHaveBeenCalled()
+  await pass(1_000)
+  expect(queueMessage).toHaveBeenCalledOnce()
+})
 
 it('a Stop pressed while the connection is down waits for the queue until it is back', async () => {
   await open()
