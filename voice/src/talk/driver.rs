@@ -19,7 +19,7 @@ use tokio::sync::{Mutex, Notify, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::machine::{Effect, How, LinkEnd, Machine, NotSent, Rules};
+use super::machine::{Effect, How, LinkEnd, Machine, NotSent, Rules, TurnEnd};
 use super::mouth::loud;
 use super::trouble::{self, Why};
 use super::{Bill, Conversation, Speaker, TalkEvent, TalkOver, TalkState, prompt};
@@ -175,9 +175,7 @@ enum Note {
     },
     TurnEnded {
         turn: String,
-        failed: bool,
-        /// Another turn goes on with it.
-        goes_on: bool,
+        end: TurnEnd,
     },
     Fetched {
         turn: String,
@@ -600,11 +598,7 @@ impl Run {
             Note::Returned(entry) => machine.returned(&entry),
             Note::Messages(messages) => machine.messages(messages),
             Note::TurnBegan { turn, entry } => machine.turn_began(&turn, entry.as_deref()),
-            Note::TurnEnded {
-                turn,
-                failed,
-                goes_on,
-            } => machine.turn_ended(&turn, failed, goes_on),
+            Note::TurnEnded { turn, end } => machine.turn_ended(&turn, end),
             Note::Fetched { turn, messages } => machine.fetched(&turn, messages),
             Note::Look => self.look.notify_one(),
             Note::Looked(waiting) => machine.waiting(waiting),
@@ -1243,13 +1237,25 @@ fn read_event(function_id: &str, event: &Value) -> Option<Note> {
         }),
         "harness::on-turn-completed" => Some(Note::TurnEnded {
             turn: text_of(event, "turn_id")?,
-            failed: event["status"] == json!("failed"),
-            goes_on: event["terminal"] == json!(false),
+            end: turn_end(event),
         }),
         "harness::on-needs-you" => Some(Note::Look),
         "harness::on-message-returned" => Some(Note::Returned(text_of(event, "entry_id")?)),
         "session::on-deleted" => Some(Note::Gone),
         _ => None,
+    }
+}
+
+/// How a turn of `harness::on-turn-completed` ended. Claude Code's ends as its
+/// card opens, and iii's when its agent asks something: the tap begins another.
+/// One that waits for the person in the middle, as iii at a call that needs
+/// their yes and Codex always, has not ended.
+fn turn_end(event: &Value) -> TurnEnd {
+    match event["status"].as_str() {
+        Some("failed") => TurnEnd::Failed,
+        Some("completed") if event["open_asks"].as_u64() > Some(0) => TurnEnd::Asks,
+        _ if event["terminal"] == json!(false) => TurnEnd::GoesOn,
+        _ => TurnEnd::Whole,
     }
 }
 
