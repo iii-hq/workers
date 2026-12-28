@@ -4,15 +4,17 @@
 //!
 //! Registers `kanban::native-ui`: internal, with the `native_ui` descriptor in
 //! its metadata (title, icon, blurb, the bundle's path, sha256 and size, and
-//! catalogue 2), and serving `{path: "kanban/native.js"}` → `{content, hash,
+//! catalogue 8), and serving `{path: "kanban/native.js"}` → `{content, hash,
 //! size}`. The iii app finds it on its probe, fetches the bundle, checks the
-//! hash and runs it in a QuickJS VM: the board as lanes (one per page on a
-//! phone, side by side on a wide screen), a ticket with its conversation,
-//! new tickets, filters, and the releases and projects to read.
+//! hash and runs it in a QuickJS VM: the pulse of every project and of one
+//! (what waits, how far each is and when it lands), the board (one column per
+//! page on a phone, side by side on a wide screen) and the list, the questions
+//! agents ask answered in place, a ticket with its conversation, new tickets
+//! and projects, filters, and the releases to read; and six widgets for Home.
 //!
-//! The bundle is compiled from `native-ui/` by `buildNativeUi` (TSX over the
-//! `@iii-dev/native-ui` SDK) and embedded at compile time, like the console
-//! UI in `ui.rs`. The registration machinery (descriptor, content handler,
+//! The bundle and the widgets' declarations are compiled from `native-ui/` by
+//! `buildNativeUi` (TSX over the `@iii-dev/native-ui` SDK) and embedded at
+//! compile time, like the console UI in `ui.rs`. The registration machinery (descriptor, content handler,
 //! `III_KANBAN_NATIVE_UI_WATCH` hot reload) lives in the shared
 //! `iii-native-ui` crate (path-linked from `workers/crates/native-ui`).
 
@@ -23,10 +25,10 @@ use iii_sdk::IIIClient;
 
 pub const BUNDLE_PATH: &str = "kanban/native.js";
 
-/// The catalogue the bundle needs: Markdown, Lanes, named hues, List drag and
-/// drop and `ListDetail.listFill` are catalogue 2. An older iii app shows
-/// "Needs a newer iii app" instead of running it.
-pub const CATALOG: u32 = 2;
+/// The catalogue the bundle needs: the pulse is made of catalogue 8's tiles,
+/// rings, blocks and charts. An older iii app shows "Needs a newer iii app"
+/// instead of running it.
+pub const CATALOG: u32 = 8;
 
 /// Built by `build.rs` (`buildNativeUi` over `native-ui/`).
 const BUNDLE: &str = include_str!(concat!(
@@ -34,15 +36,22 @@ const BUNDLE: &str = include_str!(concat!(
     "/native-ui/dist/native.js"
 ));
 
+/// The widgets' declarations, which the same build writes next to it.
+const WIDGETS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/native-ui/dist/native.widgets.json"
+));
+
 pub fn native_ui() -> NativeUi {
     NativeUi::new("kanban")
         .app(
             "Kanban",
             "columns-2",
-            "The board on your phone: follow the agents' tickets, answer them, move and assign.",
+            "What waits for you, how far each project is and when it lands, the board and the list.",
         )
         .bundle(BUNDLE_PATH, BUNDLE)
         .catalog(CATALOG)
+        .widgets(WIDGETS)
 }
 
 /// Register the kanban worker's native app. Call once, after the `kanban::*`
@@ -76,13 +85,20 @@ mod tests {
             "native.js is above the app's 1 MiB limit"
         );
         // The app's own calls and the function it observes are compiled in.
-        for needle in ["kanban::on-change", "board::get", "ticket::move"] {
+        for needle in [
+            "kanban::on-change",
+            "overview::get",
+            "board::get",
+            "ticket::move",
+            "question::list",
+            "question::answer",
+        ] {
             assert!(BUNDLE.contains(needle), "native.js must mention {needle}");
         }
     }
 
     #[test]
-    fn descriptor_carries_the_app_the_bundle_hash_and_catalogue_2() {
+    fn descriptor_carries_the_app_the_bundle_hash_and_catalogue_8() {
         let meta = native_ui().metadata();
         assert_eq!(meta["internal"], true);
         let d = &meta["native_ui"];
@@ -93,7 +109,29 @@ mod tests {
         assert_eq!(d["bundle"]["path"], BUNDLE_PATH);
         assert_eq!(d["bundle"]["hash"], iii_native_ui::sha256_hex(BUNDLE));
         assert_eq!(d["bundle"]["size"], BUNDLE.len());
-        assert_eq!(d["catalog"], 2);
+        assert_eq!(d["catalog"], 8);
         assert_eq!(d["dev"], false);
+    }
+
+    #[test]
+    fn descriptor_carries_the_widgets_and_the_functions_their_forms_ask() {
+        let meta = native_ui().metadata();
+        let widgets = meta["native_ui"]["widgets"].as_array().unwrap();
+        let ids: Vec<_> = widgets.iter().map(|w| w["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            ids,
+            ["waits", "far", "lands", "milestone", "done", "working"]
+        );
+        for widget in widgets {
+            assert!(!widget["blurb"].as_str().unwrap().is_empty());
+            for param in widget["params"].as_array().unwrap() {
+                let asked = param["fn"].as_str().unwrap();
+                assert!(
+                    [crate::choices::PROJECTS_FN, crate::choices::MILESTONES_FN].contains(&asked),
+                    "{asked} is not served"
+                );
+                assert_eq!(param["default"], crate::choices::ANY);
+            }
+        }
     }
 }

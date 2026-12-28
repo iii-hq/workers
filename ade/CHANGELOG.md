@@ -4,11 +4,8 @@
 
 ### Changed
 
-- **The composer says what really holds for permissions.** A chat on Claude Code showed iii's
-  "Manual", "Auto" or "Full", which have no effect there: Claude Code has a mode of its own. The
-  composer now names that mode in its place, "Skips prompts" when Claude Code asks for nothing. A
-  chat on iii with no approval worker connected showed nothing; it now says "No prompts". A click
-  leads to the setting that decides, the project's or the general one, or to the workers page.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -16,6 +13,11 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **The composer says what really holds for permissions.** A chat on Claude Code showed iii's
+  "Manual", "Auto" or "Full", which have no effect there: Claude Code has a mode of its own. The
+  composer now names that mode in its place, "Skips prompts" when Claude Code asks for nothing. A
+  chat on iii with no approval worker connected showed nothing; it now says "No prompts". A click
+  leads to the setting that decides, the project's or the general one, or to the workers page.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
