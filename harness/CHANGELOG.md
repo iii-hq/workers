@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **A message can wait for the running turn to end.** `harness::send` with
   `options.after_turn` keeps a person's message out of the turn that runs: it gets
   one of its own afterwards, on the model it was sent with. Without the option a
