@@ -222,6 +222,28 @@ it('leaves out what is off, and offers it once it is named in full', async () =>
   expect(onSubmit.mock.lastCall?.[0].text).toBe('/skill:review')
 })
 
+// Prevents: a skill that is off still offered as the agent's own command, or
+// taken from an agent that doesn't go by the switches and has it.
+it("leaves an agent's own skill out where the agent does", async () => {
+  answers = {
+    [SKILLS]: () => skills(),
+    [COMMANDS]: () => commands('init', '$review'),
+  }
+  const inChat = (agentObeys: boolean) =>
+    chatSkillsOf({
+      chatId: 'agent',
+      project: null,
+      general: { skills: { review: false }, servers: {} },
+      agentObeys,
+      write: vi.fn(),
+    })
+  await render('acp-rich-off', undefined, { chatSkills: inChat(true) })
+  await type('/')
+  expect(rows()).toEqual(['init'])
+  await render('acp-rich-off', undefined, { chatSkills: inChat(false) })
+  expect(rows()).toEqual(['init', '$review'])
+})
+
 // Prevents: `/compact` picked where it is only a word.
 it('offers behind other words only what works there', async () => {
   answers = { [SKILLS]: () => skills('review') }

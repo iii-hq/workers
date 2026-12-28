@@ -837,6 +837,7 @@ export function ChatView({
     chatId: conversation.id,
     // As the harness tells it: a folder decides only for a chat without a choice.
     project: conversation.projectId ? chatProject : folderProject,
+    agentObeys: harnessControls.tools_off === true,
     enabled: realBackend,
     warn: (text) =>
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),

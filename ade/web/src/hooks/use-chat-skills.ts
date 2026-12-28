@@ -17,11 +17,13 @@ import { parseToolSwitches, type ToolsPatch } from '@/lib/tool-switches'
 export function useChatSkills({
   chatId,
   project,
+  agentObeys,
   enabled,
   warn,
 }: {
   chatId: string
   project: ChatProject | null
+  agentObeys: boolean
   enabled: boolean
   warn: (text: string) => void
 }): ChatSkills | undefined {
@@ -43,6 +45,7 @@ export function useChatSkills({
       chatId,
       project: projectId ? parseToolSwitches(own) : null,
       general: tools,
+      agentObeys,
       write: (patch, name) => {
         save(patch).catch((err) => {
           const why = parseProjectError(err)?.message ?? errText(err)
@@ -52,5 +55,5 @@ export function useChatSkills({
         })
       },
     })
-  }, [able, chatId, projectId, own, tools, setTools])
+  }, [able, chatId, projectId, own, tools, agentObeys, setTools])
 }

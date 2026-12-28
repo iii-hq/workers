@@ -16,6 +16,8 @@ export interface ChatSkills {
   off: (name: string) => OffLevel | null
   /** The chat belongs to a project, so "on" can mean only there. */
   inProject: boolean
+  /** The chat's agent goes by the switches, so its own menu lacks them too. */
+  agentObeys: boolean
   /** The person picked it although it is off. */
   useOnce: (id: string) => void
   /** Whether they did, in this chat. */
@@ -32,12 +34,14 @@ export function chatSkills({
   chatId,
   project,
   general,
+  agentObeys = false,
   write,
 }: {
   chatId: string
   /** The switches of the chat's project; null without one. */
   project: ToolSwitches | null
   general: ToolSwitches
+  agentObeys?: boolean
   /** Saves `patch` in the chat's project, or in general without one. */
   write: (patch: ToolsPatch, name: string) => void
 }): ChatSkills {
@@ -48,6 +52,7 @@ export function chatSkills({
   return {
     off: (name) => offLevel(project, general, 'skills', name),
     inProject: project !== null,
+    agentObeys,
     useOnce,
     picked: (id) => pickedIn.get(chatId)?.has(id) ?? false,
     switchOn: (id, name) => {

@@ -384,7 +384,12 @@ export function useSlashEntries({
     if (!leads) {
       return [...page.filter((entry) => entry.anywhere), ...usable]
     }
-    const commands = other ? (own.entries ?? []) : []
+    const commands = (other ? (own.entries ?? []) : []).filter(
+      // Codex writes its skills with a `$`.
+      ({ command }) =>
+        !chatSkills?.agentObeys ||
+        !chatSkills.off(command.replace(/^\/\$?/, '')),
+    )
     const taken = takenNames(page, other ? own.entries : [])
     const all = workers.entries ?? []
     const brought = all.map(
@@ -411,7 +416,16 @@ export function useSlashEntries({
         ),
       ],
     )
-  }, [other, own.entries, workers.entries, usable, compact, page, leads])
+  }, [
+    other,
+    own.entries,
+    workers.entries,
+    usable,
+    chatSkills,
+    compact,
+    page,
+    leads,
+  ])
   const refreshAll = useCallback(() => {
     void refresh(SKILLS, fetchSkillEntries)
     void readCommands(other)
