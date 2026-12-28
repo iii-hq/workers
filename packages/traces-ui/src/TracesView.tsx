@@ -1318,6 +1318,7 @@ function TracesPage({
   // started, now and on every later request.
   const onFocus = (traceId: string) => {
     focusedAtRef.current = Date.now()
+    restoredTraceRef.current = undefined
     sessionSeedRef.current = true
     initialAppliedRef.current = true
     if (traceId !== selectedTraceIdRef.current) pickTrace(traceId)

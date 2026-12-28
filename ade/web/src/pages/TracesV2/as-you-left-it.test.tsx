@@ -68,6 +68,7 @@ const opened = () => [
 async function show(
   initialState?: TracesViewState,
   settings?: ComponentProps<typeof TracesView>['settings'],
+  subscribeFocus?: ComponentProps<typeof TracesView>['subscribeFocus'],
 ) {
   await act(async () =>
     root.render(
@@ -82,6 +83,7 @@ async function show(
             open: () => {},
           }}
           initialState={initialState}
+          subscribeFocus={subscribeFocus}
           onStateChange={kept}
         />
       </QueryClientProvider>,
@@ -172,13 +174,14 @@ it('starts with the filters and the trace it was left with', async () => {
   })
 })
 
-it('opens it again when the list is still known', async () => {
-  const state = { ...left, list: { ...left.list, filters: {} }, search: '' }
-  await show({ ...state, trace: 'picked' })
-  await act(async () => root.unmount())
-  root = createRoot(document.body.appendChild(document.createElement('div')))
-  await show({ ...state, trace: 'picked' })
-  expect(opened()).toEqual(['picked'])
+it('opens the trace that was asked for, not the one it was left with', async () => {
+  // A click on a trace opens the page, which hears of it while it mounts.
+  await show({ ...left, trace: 'picked' }, undefined, (open) => {
+    open('newest')
+    return () => {}
+  })
+  expect(kept.mock.lastCall?.[0]).toMatchObject({ trace: 'newest' })
+  expect(opened()).toEqual(['newest'])
 })
 
 it('opens the newest turn when the trace is gone', async () => {
