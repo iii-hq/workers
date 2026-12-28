@@ -59,6 +59,10 @@ pub struct AssembleCompaction {
     pub status: String,
     #[serde(default)]
     pub failure: Option<CompactFailure>,
+    /// The harness's own: a hook refused a summary at the budget first, and
+    /// this one had to be made at the model's limit after all.
+    #[serde(skip)]
+    pub after_refusal: bool,
 }
 
 impl AssembleCompaction {
@@ -69,7 +73,7 @@ impl AssembleCompaction {
 
     /// An attempt that should not be repeated in this turn.
     pub fn failed_or_busy(&self) -> bool {
-        matches!(self.status.as_str(), "failed" | "busy" | "refused")
+        matches!(self.status.as_str(), "failed" | "busy" | "refused") || self.after_refusal
     }
 
     /// Context-manager stopped before the summary (`defer_compaction`).
@@ -199,6 +203,8 @@ pub struct AssembleParams {
     /// The turn's provider options, for the summariser's `router::chat` (the
     /// conversation's Claude Code account, D161).
     pub provider_options: Option<Value>,
+    /// As [`CompactParams::notice_indices`], for an inline compaction.
+    pub notice_indices: Vec<usize>,
 }
 
 pub struct CountTokensParams {
@@ -233,6 +239,10 @@ pub struct CompactParams {
     /// The user turns kept verbatim; `None`: context-manager's default. A
     /// forced compaction sends 1.
     pub tail_turns: Option<u32>,
+    /// The user messages that nobody sent ([`crate::window::notice_indices`]).
+    /// A context-manager that doesn't know the option may open the tail at
+    /// one, as before.
+    pub notice_indices: Vec<usize>,
 }
 
 /// `context::compact`'s response, discriminated on `status`.
@@ -312,6 +322,9 @@ impl ContextClient {
         }
         if let Some(turns) = params.tail_turns {
             options["tail_turns"] = json!(turns);
+        }
+        if !params.notice_indices.is_empty() {
+            options["notice_indices"] = json!(params.notice_indices);
         }
         let resp = self
             .iii
@@ -407,6 +420,9 @@ fn assemble_payload(params: AssembleParams) -> Value {
     if let Some(provider_options) = params.provider_options.filter(Value::is_object) {
         options["provider_options"] = provider_options;
     }
+    if !params.notice_indices.is_empty() {
+        options["notice_indices"] = json!(params.notice_indices);
+    }
     let mut payload = json!({
         "messages": params.messages,
         "model": model,
@@ -446,6 +462,7 @@ mod tests {
             compaction_budget: None,
             compaction_instructions: None,
             provider_options: None,
+            notice_indices: vec![],
         };
         let payload = assemble_payload(params(Some(json!({ "type": "json" }))));
         assert!(payload["options"].get("provenance").is_none(), "{payload}");
@@ -464,6 +481,7 @@ mod tests {
             "compaction_budget",
             "compaction_instructions",
             "provider_options",
+            "notice_indices",
         ] {
             assert!(payload["options"].get(key).is_none(), "{payload}");
         }
@@ -490,7 +508,9 @@ mod tests {
             compaction_budget: Some(180_000),
             compaction_instructions: Some("Keep the PR numbers.".into()),
             provider_options: Some(json!({ "claude-code": { "account": "work" } })),
+            notice_indices: vec![2],
         });
+        assert_eq!(payload["options"]["notice_indices"], json!([2]));
         assert_eq!(payload["options"]["compaction_budget"], 180_000);
         assert_eq!(
             payload["options"]["compaction_instructions"],
