@@ -286,4 +286,30 @@ describe('workspace layout ring', () => {
     expect(fetchWorkspaceLayout).toHaveBeenCalledTimes(reads)
     expect(setWorkspaceLayout).toHaveBeenCalledTimes(writes)
   })
+
+  it('takes the place of the window used last once that is closed, without a click', async () => {
+    vi.useFakeTimers()
+    await mount()
+    await settle()
+    const mine = server.windowId
+    vi.mocked(document.hasFocus).mockReturnValue(false)
+    server = { ...home(['chat']), windowId: 'window-2' }
+    await ring()
+    await settle()
+    expect(handlers.has(RING_FN)).toBe(false)
+
+    // The other window says it is gone, and the engine is away just then.
+    const key = 'iii-workspace-window-closed'
+    const closed = { windowId: 'window-2', at: Date.now() }
+    localStorage.setItem(key, JSON.stringify(closed))
+    window.dispatchEvent(new StorageEvent('storage', { key }))
+    await settle(1_000)
+    expect(server.windowId).toBe('window-2')
+    vi.mocked(fetchWorkspaceLayout).mockRejectedValueOnce(new Error('away'))
+    await settle(2_100)
+    expect(server.windowId).toBe('window-2')
+    await settle(3_000)
+    expect(server.windowId).toBe(mine)
+    expect(handlers.has(RING_FN)).toBe(true)
+  })
 })

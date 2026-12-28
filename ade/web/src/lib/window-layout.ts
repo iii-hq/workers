@@ -17,7 +17,8 @@
  * window used last, named by its `windowId`. It is what agents read with
  * `ade::workspace::list` and change with `open` and `close`. Only the window it
  * names follows those changes at once. If that one is gone, the next window
- * used takes over what was opened meanwhile (`lib/layout-merge.ts`).
+ * used takes over what was opened meanwhile (`lib/layout-merge.ts`). One that is
+ * on screen then counts as used.
  */
 
 import { errorCode } from '@iii-dev/console-ui/format'
@@ -39,6 +40,8 @@ const STORAGE_KEY = 'iii-workspace-window'
 /** Windows whose tab and pane ids another window has taken over. */
 const TAKEN_KEY = 'iii-workspace-window-taken'
 const MAX_TAKEN = 64
+/** The window the stored layout names, once it was closed, and when. */
+const CLOSED_KEY = 'iii-workspace-window-closed'
 /** Taken by the first window that starts from a stored layout no window named. */
 const UNNAMED = 'stored'
 
@@ -100,9 +103,26 @@ function take(windowId: string): boolean {
   return true
 }
 
+interface Closed {
+  windowId: string
+  at: number
+}
+
+function lastClosed(): Closed | null {
+  const closed = read<Closed>('localStorage', CLOSED_KEY)
+  return typeof closed?.at === 'number' ? closed : null
+}
+
+function forgetClosed(): void {
+  if (lastClosed()) save('localStorage', CLOSED_KEY, null)
+}
+
+const isVisible = () => document.visibilityState === 'visible'
+/** A window that is only reloaded says it left as well, and is back soon. */
+const CLOSED_AFTER_MS = 3_000
+
 /** Whether the person is in this window right now. */
-const inUse = () =>
-  document.visibilityState === 'visible' && document.hasFocus()
+const inUse = () => isVisible() && document.hasFocus()
 
 /** What this window starts with: its own state from before a reload, else a
     copy of the window last used on this device. */
@@ -175,6 +195,7 @@ export class WindowLayout {
     this.known = state.known
     this.knownShown = state.known
     this.saveOwn()
+    this.returned()
     window.addEventListener('pagehide', () => this.mark(true))
     window.addEventListener('pageshow', (event) => {
       if (!event.persisted) return
@@ -199,13 +220,27 @@ export class WindowLayout {
     save('sessionStorage', STORAGE_KEY, this.state())
   }
 
-  /** Used last on this device: the next window starts from this one. */
+  /** Used last on this device: the next window starts from this one. Not from
+      one that only heard of something, or took a closed one's place. */
   private saveForNextWindow(): void {
-    if (this.shown) save('localStorage', STORAGE_KEY, this.state())
+    if (!this.shown) return
+    if (inUse() || load('localStorage')?.windowId === this.windowId)
+      save('localStorage', STORAGE_KEY, this.state())
+  }
+
+  /** It was only reloaded: nobody takes its place. */
+  private returned(): void {
+    if (lastClosed()?.windowId === this.windowId) forgetClosed()
   }
 
   /** Say whether this window is gone, and its ids are free with it. */
   mark(left: boolean): void {
+    if (!left) this.returned()
+    else if (this.named)
+      save('localStorage', CLOSED_KEY, {
+        windowId: this.windowId,
+        at: Date.now(),
+      })
     const state = this.state(left)
     save('sessionStorage', STORAGE_KEY, state)
     // The device's copy is another window's once that one is used.
@@ -224,9 +259,7 @@ export class WindowLayout {
     this.shown = value
     this.knownShown = this.known
     this.saveOwn()
-    // Not from a window that only heard of something, such as a deleted chat.
-    if (inUse() || load('localStorage')?.windowId === this.windowId)
-      this.saveForNextWindow()
+    this.saveForNextWindow()
   }
 
   /** Whether the stored layout is this window's. */
@@ -241,6 +274,47 @@ export class WindowLayout {
       function changed, so that no other one does. */
   needsConfirming(): boolean {
     return this.named && this.unconfirmed
+  }
+
+  /** Whether the window the stored layout names was closed a moment ago, on
+      this device, and this one is on screen: it takes its place, though nobody
+      has clicked in it yet. */
+  canFollowClosed(windowId?: unknown): boolean {
+    const closed = lastClosed()
+    return (
+      isVisible() &&
+      closed !== null &&
+      Date.now() - closed.at >= CLOSED_AFTER_MS &&
+      (windowId === undefined || windowId === closed.windowId)
+    )
+  }
+
+  /** Call `follow` once that is so. */
+  onLastClosed(follow: () => void): () => void {
+    let timer: number | undefined
+    const look = () => {
+      window.clearTimeout(timer)
+      const closed = lastClosed()
+      if (!closed || !isVisible()) return
+      const left = closed.at + CLOSED_AFTER_MS - Date.now()
+      timer = window.setTimeout(
+        () => {
+          if (this.canFollowClosed()) follow()
+        },
+        Math.max(0, left),
+      )
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === CLOSED_KEY) look()
+    }
+    look()
+    window.addEventListener('storage', onStorage)
+    document.addEventListener('visibilitychange', look)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('storage', onStorage)
+      document.removeEventListener('visibilitychange', look)
+    }
   }
 
   /** Whether an empty change is due, to store what this window took over or kept. */
@@ -331,7 +405,13 @@ export class WindowLayout {
     this.storeless = stored === null
     if (!stored) return this.settled && { ...this.settled }
     const own = this.settled ?? this.copyOf(stored)
-    if (stored.windowId !== this.windowId && !inUse()) {
+    // Another window has taken its place already, maybe on another device.
+    if (lastClosed()?.windowId !== stored.windowId) forgetClosed()
+    if (
+      stored.windowId !== this.windowId &&
+      !inUse() &&
+      !this.canFollowClosed(stored.windowId)
+    ) {
       // Another window was used since, and this one isn't now (a write that
       // came late, a deleted draft): the stored layout stays that one's.
       const base = { ...own }
@@ -384,6 +464,7 @@ export class WindowLayout {
     this.unsaved = false
     this.unconfirmed = false
     this.setNamed(true)
+    forgetClosed()
     this.saveForNextWindow()
   }
 
