@@ -1070,7 +1070,9 @@ async fn generate_step(
     // session's own function registering as its first step stamps hit that).
     // ponytail: a broad policy (`*`) still hears every change to any function;
     // judging only the contracts the session fetched (function_contract_ledger) is the upgrade.
-    let current_surface = functions.permitted_digests(&policy);
+    // What a person switched off is not gone from the registry, and one of its
+    // contracts can change while it is off.
+    let current_surface = functions.permitted_digests(&policy.with_all_switched_on());
     let registry_changed = registry_notice(
         record.functions_acknowledged.as_deref(),
         &current_surface,
@@ -6877,8 +6879,8 @@ fn notice_message(text: String) -> Value {
 /// ([`FunctionsSnapshot::permitted_digests`]), or when it is being stamped for
 /// the first time; `Some` only when one it may call changed or left. A function
 /// that only joined the permitted set is no staleness: nothing the session
-/// fetched before describes it, and one of an MCP server that a person switched
-/// off has not left. The caller stamps the current digests regardless.
+/// fetched before describes it. The caller stamps the current digests regardless,
+/// those of the MCP servers that are switched off among them.
 ///
 /// [`FunctionsSnapshot::permitted_digests`]: crate::discovery::FunctionsSnapshot::permitted_digests
 pub(crate) fn registry_notice(
@@ -6887,13 +6889,9 @@ pub(crate) fn registry_notice(
     policy: &CompiledPolicy,
     snapshot: &crate::discovery::FunctionsSnapshot,
 ) -> Option<String> {
-    let all_on = policy
-        .switched_off()
-        .map(|_| snapshot.permitted_digests(&policy.with_all_switched_on()));
-    let live = all_on.as_deref().unwrap_or(current);
     let stale = acknowledged?
         .iter()
-        .any(|digest| live.binary_search(digest).is_err());
+        .any(|digest| current.binary_search(digest).is_err());
     stale.then(|| {
         format!(
             "{REGISTRY_CHANGED_NOTICE} {}",
@@ -9445,15 +9443,25 @@ mod tests {
         let server = || exec_fn("mcp::linear::whoami", object.clone());
         let at_first = snap(&[exec_fn("task::exec", object.clone()), server()]);
         let acknowledged = at_first.permitted_digests(&before);
+        assert_eq!(
+            at_first.permitted_digests(&policy).len(),
+            1,
+            "it is not offered"
+        );
         let notice = |now: &crate::discovery::FunctionsSnapshot| {
-            let current = now.permitted_digests(&policy);
-            assert_eq!(current.len(), 1, "the server's function is not offered");
+            let current = now.permitted_digests(&policy.with_all_switched_on());
             super::registry_notice(Some(&acknowledged), &current, &policy, now)
         };
         assert_eq!(notice(&at_first), None);
         let changed = json!({ "type": "object", "required": ["command"] });
-        let changed = snap(&[exec_fn("task::exec", changed), server()]);
-        assert!(notice(&changed).is_some());
+        let another = snap(&[exec_fn("task::exec", changed.clone()), server()]);
+        assert!(notice(&another).is_some());
+        // Its own contract too, for when it is on again.
+        let its_own = snap(&[
+            exec_fn("task::exec", object.clone()),
+            exec_fn("mcp::linear::whoami", changed),
+        ]);
+        assert!(notice(&its_own).is_some());
     }
 
     /// The E2E race behind the notice that survived scoping (kanban_c1, PR
