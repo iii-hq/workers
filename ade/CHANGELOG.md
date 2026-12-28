@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **A kit's example prompt can name any effort level.** The wizard sets it where the chosen model
   lists it. Before, a prompt could name only six, so not `max`. The level in the settings of the
   Telegram bot and of the Codex worker is a text field now, for the same reason.
