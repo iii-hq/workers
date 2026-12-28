@@ -1,0 +1,990 @@
+//! Limits over the side chat's fake engine: no live engine, no model.
+
+use std::time::Duration;
+
+use super::*;
+use crate::ask_store::{self, AskState};
+use crate::functions::send::{self, DeliveryChannel};
+use crate::side_chat::tests::{Fake, MAIN, code, main_record};
+use crate::types::message::AgentMessage;
+use crate::types::turn::{
+    CallCheckpoint, CallState, FunctionPolicy, TurnOptions, TurnRecord, TurnStatus,
+};
+
+const LOOK: &str = "home::look";
+const POST: &str = "slack::chat::post";
+const SHELL: &str = "shell::exec";
+
+fn policy() -> FunctionPolicy {
+    serde_json::from_value(json!({
+        "allow": ["home::*"],
+        "ask": ["*"],
+        "ask_each": [SHELL],
+        "deny": ["home::import", "approval::*"],
+    }))
+    .unwrap()
+}
+
+/// Every client sends this with every message.
+fn from_chats() -> Value {
+    json!({ "allow": ["*"], "deny": [] })
+}
+
+/// The fake's conversation, with a turn that runs under [`policy`].
+async fn limited() -> (Fake, TurnRecord) {
+    let fake = Fake::with_conversation().await;
+    let mut record = main_record();
+    record.turn_id = "t_1".into();
+    record.status = TurnStatus::Running;
+    record.options.functions = Some(policy());
+    record.options.budget_root_session_id = None;
+    record.options.max_total_tokens = None;
+    fake.put_turn(&record).await;
+    (fake, record)
+}
+
+async fn called(deps: &Deps, record: &TurnRecord, function: &str, args: Value) -> PreCallOutcome {
+    called_in(deps, record, function, "default", args, true).await
+}
+
+async fn called_in(
+    deps: &Deps,
+    record: &TurnRecord,
+    function: &str,
+    namespace: &str,
+    args: Value,
+    may_hold: bool,
+) -> PreCallOutcome {
+    pre_call(
+        deps, record, 1, "fc_1", function, namespace, &args, None, may_hold,
+    )
+    .await
+}
+
+fn runs(outcome: &PreCallOutcome) -> bool {
+    matches!(outcome, PreCallOutcome::Continue { .. })
+}
+
+fn held(outcome: &PreCallOutcome) -> bool {
+    matches!(outcome, PreCallOutcome::Hold { held_by, .. } if held_by == HOLDER)
+}
+
+fn denied(outcome: &PreCallOutcome) -> bool {
+    matches!(outcome, PreCallOutcome::Deny(_))
+}
+
+/// The held call as the turn loop stores it after a hold.
+async fn park(fake: &Fake, record: &mut TurnRecord, function: &str, by: &str, args: Value) {
+    let call: CallCheckpoint = serde_json::from_value(json!({ "state": CallState::Pending,
+        "function_id": function, "held_by": by, "held_arguments": args }))
+    .unwrap();
+    record.calls.insert("fc_1".into(), call);
+    record.status = TurnStatus::AwaitingFunctions;
+    fake.put_turn(record).await;
+}
+
+/// The call is held and its card is there.
+async fn asked(fake: &Fake, record: &mut TurnRecord, function: &str) -> ask_store::Entry {
+    let outcome = called(&fake.deps, record, function, json!({ "text": "hi" })).await;
+    assert!(held(&outcome), "{function}: {outcome:?}");
+    park(fake, record, function, HOLDER, json!({ "text": "hi" })).await;
+    card(fake, record).await
+}
+
+async fn card(fake: &Fake, record: &TurnRecord) -> ask_store::Entry {
+    let cards = ask_store::all(&fake.deps).await.unwrap();
+    let mut open = cards
+        .into_iter()
+        .filter(|card| card.session_id == record.session_id && card.is_open());
+    let card = open.next().expect("a card");
+    assert!(open.next().is_none(), "one card for one call");
+    card
+}
+
+async fn choose(
+    deps: &Deps,
+    card: &ask_store::Entry,
+    choice: &str,
+) -> Result<ask_store::Entry, HarnessError> {
+    let request = json!({ "session_id": card.session_id, "question_id": card.question_id,
+        "answers": [{ "header": "Permission", "choice": choice }], "by": { "channel": "chat" } });
+    ask_store::answer(deps, serde_json::from_value(request).unwrap()).await
+}
+
+/// Until `done` holds, for what an answer sets going in the background.
+async fn eventually(mut done: impl AsyncFnMut() -> bool) {
+    for _ in 0..200 {
+        if done().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("it never happened");
+}
+
+/// The call is over, one way or the other.
+async fn over(fake: &Fake) {
+    eventually(async || {
+        let turn = fake.turn(MAIN).await.unwrap();
+        turn.calls["fc_1"].state == CallState::Done
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_the_policy_runs_runs_and_the_rest_waits_for_the_person() {
+    let (fake, mut turn) = limited().await;
+    assert!(runs(&called(&fake.deps, &turn, LOOK, json!({})).await));
+    assert!(denied(
+        &called(&fake.deps, &turn, "home::import", json!({})).await
+    ));
+    assert!(ask_store::all(&fake.deps).await.unwrap().is_empty());
+
+    let card = asked(&fake, &mut turn, POST).await;
+    let permission = card.card.permission.clone().unwrap();
+    assert_eq!(permission["plain"], "Call slack::chat::post");
+    assert_eq!(
+        permission["details"]["input"],
+        json!({ "text": "hi" }).to_string()
+    );
+    assert_eq!(permission["always"], "session_only");
+    let labels: Vec<_> = card.questions[0].options.iter().map(|o| &o.label).collect();
+    assert_eq!(labels, ["Allow once", ALLOW_HERE, "Deny"]);
+    assert_eq!(fake.deps.needs_you.list(&Default::default()).items.len(), 1);
+    assert!(fake.calls_to(POST).is_empty(), "it waits");
+
+    choose(&fake.deps, &card, "Allow once").await.unwrap();
+    over(&fake).await;
+    assert_eq!(fake.calls_to(POST), [json!({ "text": "hi" })]);
+    // Once is once.
+    turn.turn_id = "t_2".into();
+    asked(&fake, &mut turn, POST).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_no_runs_nothing_and_tells_the_agent_so() {
+    let (fake, mut turn) = limited().await;
+    let card = asked(&fake, &mut turn, POST).await;
+    choose(&fake.deps, &card, "Deny").await.unwrap();
+    over(&fake).await;
+    assert!(fake.calls_to(POST).is_empty());
+    let told = fake.calls_to("session::append").pop().unwrap().to_string();
+    assert!(told.contains("denied_by_person"), "{told}");
+    assert!(always(&fake.deps, MAIN).await.unwrap().is_empty());
+}
+
+// Prevents: a yes for one function here standing for another, for the same one
+// on another machine, or in another conversation, a sub-agent's too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn always_here_is_one_function_in_one_place_and_one_conversation() {
+    let (fake, mut turn) = limited().await;
+    let card = asked(&fake, &mut turn, POST).await;
+    choose(&fake.deps, &card, ALLOW_HERE).await.unwrap();
+    over(&fake).await;
+    assert_eq!(fake.calls_to(POST).len(), 1);
+    assert_eq!(always(&fake.deps, MAIN).await.unwrap(), [POST]);
+
+    let deps = &fake.deps;
+    turn.turn_id = "t_2".into();
+    assert!(runs(&called(deps, &turn, POST, json!({})).await));
+    // Also where nobody could be asked: they were.
+    assert!(runs(
+        &called_in(deps, &turn, POST, "default", json!({}), false).await
+    ));
+    for (function, namespace) in [("slack::chat::update", "default"), (POST, "laptop")] {
+        let other = called_in(deps, &turn, function, namespace, json!({}), false).await;
+        assert!(denied(&other), "{function} in {namespace}: {other:?}");
+    }
+    let mut child = turn.clone();
+    child.session_id = "s_child".into();
+    assert!(denied(
+        &called_in(deps, &child, POST, "default", json!({}), false).await
+    ));
+
+    // What came to ask every time, or to be denied, does.
+    let functions = turn.options.functions.as_mut().unwrap();
+    functions.ask_each.push(POST.into());
+    assert!(denied(
+        &called_in(deps, &turn, POST, "default", json!({}), false).await
+    ));
+    let functions = turn.options.functions.as_mut().unwrap();
+    functions.ask_each.clear();
+    functions.deny.push(POST.into());
+    assert!(denied(&called(deps, &turn, POST, json!({})).await));
+    turn.options.functions = Some(policy());
+
+    // Forgotten, or lost: the person is asked again.
+    forget(deps, MAIN).await.unwrap();
+    assert!(held(&called(deps, &turn, POST, json!({})).await));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_asks_every_time_offers_no_always() {
+    let (fake, mut turn) = limited().await;
+    let card = asked(&fake, &mut turn, SHELL).await;
+    let labels: Vec<_> = card.questions[0].options.iter().map(|o| &o.label).collect();
+    assert_eq!(labels, ["Allow once", "Deny"]);
+    let permission = card.card.permission.clone().unwrap();
+    assert_eq!(permission["always"], "none");
+    assert_eq!(permission["risk"]["level"], "high");
+    // Nor is one taken that a client makes up, or that was kept before.
+    let refused = choose(&fake.deps, &card, ALLOW_HERE).await;
+    assert!(refused.is_err(), "{refused:?}");
+    keep_always(&fake.deps, MAIN, SHELL).await.unwrap();
+    turn.turn_id = "t_2".into();
+    assert!(held(&called(&fake.deps, &turn, SHELL, json!({})).await));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_always_at_once_both_stay() {
+    let (fake, _) = limited().await;
+    let mut all = tokio::task::JoinSet::new();
+    for n in 0..20 {
+        let deps = fake.deps.clone();
+        all.spawn(async move { keep_always(&deps, MAIN, &format!("a::f{n}")).await.unwrap() });
+    }
+    all.join_all().await;
+    assert_eq!(always(&fake.deps, MAIN).await.unwrap().len(), 20);
+}
+
+// Prevents: a yes that outlives the policy it was given under.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_denied_by_the_time_of_the_yes_does_not_run() {
+    let (fake, mut turn) = limited().await;
+    let card = asked(&fake, &mut turn, POST).await;
+    let functions = turn.options.functions.as_mut().unwrap();
+    functions.deny.push("slack::*".into());
+    fake.put_turn(&turn).await;
+    choose(&fake.deps, &card, ALLOW_HERE).await.unwrap();
+    over(&fake).await;
+    assert!(fake.calls_to(POST).is_empty());
+}
+
+// Prevents: the person asked twice for one call, and another worker's release
+// taken for the person's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_on_the_gates_card_is_enough_and_another_hooks_release_is_none() {
+    let (fake, turn) = limited().await;
+    let released = async |by: &str, function: &str| {
+        let args = json!({});
+        release(
+            &fake.deps, &turn, by, "fc_1", function, "default", args, None,
+        )
+        .await
+    };
+    for function in [POST, SHELL] {
+        assert!(runs(
+            &released(crate::hooks::APPROVAL_GATE_ID, function).await
+        ));
+        assert!(runs(&released(HOLDER, function).await));
+        assert!(held(&released("test::hook", function).await), "{function}");
+    }
+    for by in [crate::hooks::APPROVAL_GATE_ID, HOLDER, "test::hook"] {
+        assert!(denied(&released(by, "home::import").await), "{by}");
+        assert!(runs(&released(by, LOOK).await), "{by}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_that_restarted_takes_the_answer_and_only_one() {
+    let (fake, mut turn) = limited().await;
+    let card = asked(&fake, &mut turn, POST).await;
+    // The step that ran again shows the same card.
+    assert!(held(
+        &called(&fake.deps, &turn, POST, json!({ "text": "hi" })).await
+    ));
+    let again = self::card(&fake, &turn).await;
+    assert_eq!(again.question_id, card.question_id);
+
+    let before = fake.deps.clone();
+    let restarted = Deps::new(
+        before.iii,
+        before.config,
+        crate::discovery::new_cell(),
+        crate::skills::new_cell(),
+        before.events,
+        before.hooks,
+    );
+    // Two devices at once.
+    let (one, other) = tokio::join!(
+        choose(&restarted, &card, "Allow once"),
+        choose(&restarted, &card, ALLOW_HERE),
+    );
+    assert_eq!([&one, &other].iter().filter(|a| a.is_ok()).count(), 1);
+    over(&fake).await;
+    assert_eq!(fake.calls_to(POST).len(), 1);
+    // A third one, later: nothing waits for it.
+    assert!(choose(&restarted, &card, "Allow once").await.is_err());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(fake.calls_to(POST).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_ends_takes_its_card_with_it_and_a_deleted_session_its_always() {
+    let (fake, mut turn) = limited().await;
+    let card = asked(&fake, &mut turn, POST).await;
+    withdraw_cards(&fake.deps, &turn).await;
+    let cards = ask_store::all(&fake.deps).await.unwrap();
+    assert_eq!(cards[0].question_id, card.question_id);
+    assert_eq!(cards[0].state, AskState::Withdrawn);
+    keep_always(&fake.deps, MAIN, POST).await.unwrap();
+    let event = json!({ "session_id": MAIN, "deleted_at": 5 });
+    let deleted = serde_json::from_value(event).unwrap();
+    crate::functions::on_session_deleted::handle(&fake.deps, deleted)
+        .await
+        .unwrap();
+    assert!(fake.state(SCOPE, MAIN).is_null());
+}
+
+// ── ways around it ──
+
+async fn functions_of(fake: &Fake) -> FunctionPolicy {
+    let turn = fake.turn(MAIN).await.unwrap();
+    turn.options.functions.unwrap()
+}
+
+// Prevents: opening the conversation in Chats, whose every message brings
+// `allow: ["*"]`, undoing what the person set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_that_does_not_ask_never_replaces_one_that_does() {
+    for status in [
+        TurnStatus::Completed,
+        TurnStatus::Failed,
+        TurnStatus::Cancelled,
+        TurnStatus::Running,
+        TurnStatus::AwaitingFunctions,
+    ] {
+        for functions in [
+            from_chats(),
+            json!({ "allow": [], "deny": [] }),
+            Value::Null,
+        ] {
+            let (fake, mut turn) = limited().await;
+            turn.status = status;
+            fake.put_turn(&turn).await;
+            let options = json!({ "functions": functions });
+            let request = json!({ "message": "Go on.", "options": options });
+            fake.send(MAIN, request).await.unwrap();
+            assert_eq!(functions_of(&fake).await, policy(), "{status:?} {options}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_that_asks_holds_from_the_message_that_brings_it_on() {
+    let mut narrower = policy();
+    narrower.allow.clear();
+    for status in [
+        TurnStatus::Completed,
+        TurnStatus::Running,
+        TurnStatus::AwaitingFunctions,
+    ] {
+        let (fake, mut turn) = limited().await;
+        turn.status = status;
+        fake.put_turn(&turn).await;
+        let options = json!({ "functions": narrower });
+        let request = json!({ "message": "Go on.", "options": options });
+        fake.send(MAIN, request).await.unwrap();
+        assert_eq!(functions_of(&fake).await, narrower, "{status:?}");
+    }
+    // And one that asks nothing any more is still the conversation's own.
+    let (fake, _) = limited().await;
+    let strict = json!({ "allow": ["home::look"], "ask": [] });
+    let request = json!({ "message": "Go on.", "options": { "functions": strict } });
+    fake.send(MAIN, request).await.unwrap();
+    let request = json!({ "message": "Now.", "options": { "functions": from_chats() } });
+    fake.send(MAIN, request).await.unwrap();
+    assert_eq!(functions_of(&fake).await.allow, ["home::look"]);
+}
+
+// Prevents: a call that started before the person tightened what the
+// conversation may do, giving it back what it had with every sentence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_older_than_the_conversations_does_not_come_back() {
+    let at = |rev: Option<u64>, allow: &[&str]| {
+        let allow = allow.iter().map(ToString::to_string).collect();
+        FunctionPolicy {
+            allow,
+            rev,
+            ..policy()
+        }
+    };
+    let wide = &["home::*", "slack::*"];
+    let tight = at(Some(7), &["home::look"]);
+    for status in [
+        TurnStatus::Completed,
+        TurnStatus::Running,
+        TurnStatus::AwaitingFunctions,
+    ] {
+        for (sent, holds) in [
+            (at(Some(6), wide), false),
+            (at(Some(7), wide), true),
+            (at(Some(8), wide), true),
+            // Of a client that doesn't know that there are numbers.
+            (at(None, wide), false),
+        ] {
+            let (fake, mut turn) = limited().await;
+            turn.status = status;
+            turn.options.functions = Some(tight.clone());
+            fake.put_turn(&turn).await;
+            let request = json!({ "message": "Post it.", "options": { "functions": sent } });
+            fake.send(MAIN, request).await.unwrap();
+            let expected = if holds { &sent } else { &tight };
+            assert_eq!(&functions_of(&fake).await, expected, "{status:?}");
+        }
+    }
+    // One without a number is replaced by any that asks.
+    for rev in [None, Some(1)] {
+        assert!(at(rev, wide).replaces(&at(None, &[])));
+    }
+    // Nor does a number make up for not asking.
+    let chats = FunctionPolicy {
+        rev: Some(9),
+        ..serde_json::from_value(from_chats()).unwrap()
+    };
+    assert!(!chats.replaces(&tight));
+}
+
+// Prevents: an agent that writes itself a policy which asks nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_never_sets_what_the_person_is_asked() {
+    let (fake, _) = limited().await;
+    for functions in [
+        json!({ "allow": ["*"], "ask": [] }),
+        json!({ "allow": ["*"], "ask_each": ["a::b"] }),
+    ] {
+        for to in [MAIN, "s_other"] {
+            let request = json!({ "session_id": to, "message": "Go on.",
+                "options": { "functions": functions } });
+            let request = serde_json::from_value(request).unwrap();
+            let sent = send::handle_from_invoke(&fake.deps, request, MAIN, false).await;
+            let error = sent.expect_err("refused");
+            assert_eq!(code(&error).as_deref(), Some("limits_not_yours"));
+        }
+    }
+    assert_eq!(functions_of(&fake).await, policy());
+}
+
+/// An observer's notification, a child's report and a drained queue each start
+/// a turn on options of their own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_nobody_sent_keeps_the_limits() {
+    for channel in [
+        DeliveryChannel::Notification,
+        DeliveryChannel::InvokedAgent,
+        DeliveryChannel::Direct,
+    ] {
+        let (fake, mut turn) = limited().await;
+        turn.status = TurnStatus::Completed;
+        fake.put_turn(&turn).await;
+        let mut options = turn.options.clone();
+        options.functions = serde_json::from_value(from_chats()).unwrap();
+        let message = AgentMessage::user_text("[notification] it fired");
+        let cfg = fake.deps.cfg().await;
+        let (started, _) = send::deliver(
+            &fake.deps,
+            cfg.as_ref(),
+            MAIN,
+            options,
+            send::Delivery {
+                channel,
+                continuation_entry_id: None,
+                message: &message,
+                entry_id: Some("e_fired"),
+                origin: None,
+                lineage: &send::TurnLineage::default(),
+                caller_holds_session_lock: false,
+                skills_explicit: false,
+                inherits_prompt: true,
+                budget_ledger: None,
+                written_at: None,
+                voice: None,
+                keyed: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_ne!(started.turn_id, turn.turn_id);
+        assert_eq!(functions_of(&fake).await, policy(), "{channel:?}");
+    }
+}
+
+/// `harness::function::call`: another worker calls for the conversation, with
+/// nobody to show a card to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_made_for_the_conversation_from_outside_asks_nobody_and_runs_nothing() {
+    use crate::functions::function_call::{FunctionCallResponse, handle};
+    let (fake, _) = limited().await;
+    let call = async |function: &str| {
+        let request = json!({ "session_id": MAIN, "turn_id": "t_1",
+            "call": { "id": "fc_9", "function_id": function, "arguments": {} } });
+        let request = serde_json::from_value(request).unwrap();
+        match handle(&fake.deps, request).await.unwrap() {
+            FunctionCallResponse::Result(result) => serde_json::to_value(result).unwrap(),
+            FunctionCallResponse::Pending(_) => panic!("{function} waits for nobody"),
+        }
+    };
+    for function in [POST, SHELL, "home::import"] {
+        let answer = call(function).await;
+        assert_eq!(answer["is_error"], true, "{function}: {answer}");
+        assert!(fake.calls_to(function).is_empty(), "{function}");
+    }
+    call(LOOK).await;
+    assert_eq!(fake.calls_to(LOOK).len(), 1);
+    assert!(ask_store::all(&fake.deps).await.unwrap().is_empty());
+}
+
+#[test]
+fn only_a_policy_that_asks_stays() {
+    let mut options: TurnOptions = main_record().options;
+    let chats: FunctionPolicy = serde_json::from_value(from_chats()).unwrap();
+    options.functions = Some(chats.clone());
+    options.keep_asking_as(Some(&chats));
+    options.keep_asking_as(None);
+    assert_eq!(options.functions, Some(chats));
+    options.keep_asking_as(Some(&policy()));
+    assert_eq!(options.functions, Some(policy()));
+    options.functions = None;
+    options.keep_asking_as(Some(&policy()));
+    assert_eq!(options.functions, Some(policy()));
+}
+
+#[test]
+fn a_function_the_policy_asks_about_is_stored_as_it_was_sent() {
+    let sent = json!({ "allow": ["home::*"], "ask": [], "deny": [], "expose": "agent_call" });
+    let stored: FunctionPolicy = serde_json::from_value(sent.clone()).unwrap();
+    assert!(stored.asks());
+    assert_eq!(serde_json::to_value(&stored).unwrap(), sent);
+    // One without them keeps its shape, for older readers.
+    let plain: FunctionPolicy = serde_json::from_value(from_chats()).unwrap();
+    let plain = serde_json::to_value(plain).unwrap();
+    assert!(plain.get("ask").is_none() && plain.get("ask_each").is_none());
+}
+
+/// An observer set up while the conversation ran everything calls on, with
+/// nobody there, under the policy it has by then.
+#[test]
+fn an_observer_calls_only_what_runs_by_itself_by_now() {
+    let chats: FunctionPolicy = serde_json::from_value(from_chats()).unwrap();
+    assert!(
+        still_runs(None, POST, &Value::Null).is_ok()
+            && still_runs(Some(&chats), POST, &Value::Null).is_ok()
+    );
+    let limits = policy();
+    assert!(still_runs(Some(&limits), LOOK, &Value::Null).is_ok());
+    for function in [POST, SHELL, "home::import"] {
+        let answer = still_runs(Some(&limits), function, &Value::Null);
+        assert!(answer.is_err(), "{function}");
+    }
+    let all: FunctionPolicy = serde_json::from_value(json!({ "allow": ["*"], "ask": [] })).unwrap();
+    let own = json!({ "scope": "harness_turn", "key": MAIN });
+    assert!(still_runs(Some(&all), "state::set", &own).is_err());
+    let notes = json!({ "scope": "notes", "key": "harness_turn" });
+    assert!(still_runs(Some(&all), "state::set", &notes).is_ok());
+    let write = pipe(&[step("state::set", own)]);
+    assert!(still_runs(Some(&all), "fp::pipe", &write).is_err());
+    let shown = pipe(&[step(LOOK, json!({})), step(POST, json!({}))]);
+    let error = still_runs(Some(&with_pipes()), "fp::pipe", &shown).unwrap_err();
+    assert!(error.contains(POST), "{error}");
+}
+
+// Prevents: a payload that ends the harness, or keeps it busy.
+#[test]
+fn calls_inside_calls_are_not_followed_to_the_last() {
+    let all: FunctionPolicy = serde_json::from_value(json!({ "allow": ["*"], "ask": [] })).unwrap();
+    let mut nested = pipe(&[step(LOOK, json!({}))]);
+    assert!(still_runs(Some(&all), "fp::pipe", &nested).is_ok());
+    for _ in 0..100 {
+        nested = pipe(&[step("fp::pipe", nested)]);
+    }
+    assert!(still_runs(Some(&all), "fp::pipe", &nested).is_err());
+    let small = std::thread::Builder::new().stack_size(2 << 20);
+    let read = move || {
+        for depth in [3_000, 100_000] {
+            let steps = r#"{"through":["#.repeat(depth);
+            let args = ["call", "fp::pipe", "--json", &steps];
+            let command = json!({ "command": "iii", "args": args });
+            assert!(still_runs(Some(&all), SHELL, &command).is_err());
+        }
+    };
+    small.spawn(read).unwrap().join().unwrap();
+}
+
+// Prevents: a moment without the state taking what an ordinary conversation
+// observes, or letting what one with limits observes go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_that_cannot_be_read_holds_only_a_conversation_with_limits() {
+    let (fake, _) = limited().await;
+    let binding = |capability: Value| -> Binding {
+        serde_json::from_value(json!({
+            "id": "b_1", "created_at": 0, "capability": capability,
+            "owner": { "session_id": MAIN }, "target": { "function_id": LOOK },
+            "conditions": [{ "function_id": LOOK }],
+        }))
+        .unwrap()
+    };
+    let limited = binding(json!(policy()));
+    let ordinary = binding(from_chats());
+    let away = |reads: usize| fake.data.lock().unwrap().unread_turns = reads;
+    // It answers in the end: the limits hold, whatever the binding remembers.
+    away(2);
+    let now = by_now(&fake.deps, &ordinary).await.unwrap();
+    assert_eq!(now, Some(policy()));
+    away(usize::MAX);
+    assert!(by_now(&fake.deps, &limited).await.is_err());
+    assert_eq!(by_now(&fake.deps, &ordinary).await, Ok(None));
+    let deliver = async |binding: &Binding| {
+        let done = crate::conditions::evaluate(&fake.deps, binding, json!({})).await;
+        done.unwrap_err().gate
+    };
+    assert_eq!(deliver(&limited).await, "condition-policy");
+    // Past the limits: the stand-in's condition answers nothing.
+    assert_ne!(deliver(&ordinary).await, "condition-policy");
+}
+
+// Prevents: an agent that may write state writing itself another policy, or
+// another mode for approval-gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_agent_writes_what_holds_it() {
+    let (fake, mut turn) = limited().await;
+    turn.options.functions = serde_json::from_value(json!({ "allow": ["*"], "ask": [] })).unwrap();
+    for scope in ["harness_turn", "harness_limits", "approval_settings"] {
+        let args = json!({ "scope": scope, "key": MAIN, "value": {} });
+        for function in ["state::set", "state::update", "state::compare-and-set"] {
+            let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+            assert!(denied(&outcome), "{function} {scope}");
+        }
+        assert!(runs(&called(&fake.deps, &turn, "state::get", args).await));
+    }
+    let notes = json!({ "scope": "notes", "key": "harness_turn", "value": {} });
+    assert!(runs(&called(&fake.deps, &turn, "state::set", notes).await));
+}
+
+// Prevents: a card whose yes is worth nothing, since the dispatch refuses the
+// call anyway.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_is_asked_about_what_no_agent_ever_calls() {
+    let (fake, mut turn) = limited().await;
+    turn.options.functions = serde_json::from_value(json!({ "allow": [], "ask": ["*"] })).unwrap();
+    for function in [
+        "harness::limits::always",
+        "harness::ask::answer",
+        "harness::state::compare-and-set",
+        "harness::on-timer",
+    ] {
+        let outcome = called(&fake.deps, &turn, function, json!({})).await;
+        assert!(denied(&outcome), "{function}");
+    }
+    assert!(ask_store::all(&fake.deps).await.unwrap().is_empty());
+}
+
+/// [`policy`] that runs the calls that make others.
+fn with_pipes() -> FunctionPolicy {
+    let mut policy = policy();
+    let pipes = [
+        "fp::*",
+        "cron::schedules::*",
+        "bridge.*",
+        "laptop::fp::*",
+        "queue::enqueue",
+        "engine::queue::enqueue",
+    ];
+    policy.allow.extend(pipes.map(String::from));
+    policy
+}
+
+fn step(function: &str, payload: Value) -> Value {
+    json!({ "function": function, "payload": payload })
+}
+
+fn pipe(steps: &[Value]) -> Value {
+    json!({ "through": steps })
+}
+
+// Prevents: a call the policy asks about, or refuses, made by a worker that the
+// policy lets run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_makes_others_is_judged_as_the_strictest_of_them() {
+    let (fake, mut turn) = limited().await;
+    turn.options.functions = Some(with_pipes());
+    let look = || step(LOOK, json!({}));
+    let post = || step(POST, json!({ "text": "hi" }));
+    let batch = |calls: Vec<Value>| json!({ "calls": calls });
+    let target = |function: &str| json!({ "target": { "function_id": function, "input": {} } });
+    let pipes = "fp::pipe";
+    for (function, args, stands) in [
+        (pipes, pipe(&[look(), look()]), "runs"),
+        ("fp::batch", batch(vec![look()]), "runs"),
+        ("cron::schedules::create", target(LOOK), "runs"),
+        // An update of the time alone.
+        ("cron::schedules::update", json!({ "id": "s_1" }), "runs"),
+        (pipes, pipe(&[look(), post()]), "asks"),
+        ("fp::batch", batch(vec![look(), post()]), "asks"),
+        ("laptop::fp::batch", batch(vec![post()]), "asks"),
+        ("cron::schedules::create", target(POST), "asks"),
+        ("cron::schedules::update", target(SHELL), "asks"),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "agent": { "prompt": "x" } } }),
+            "asks",
+        ),
+        ("queue::enqueue", json!({ "function_id": LOOK }), "runs"),
+        ("queue::enqueue", json!({ "function_id": POST }), "asks"),
+        ("queue::enqueue", json!({ "data": {} }), "asks"),
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": "harness::limits::always" }),
+            "refused",
+        ),
+        // On another engine these names are other functions.
+        ("bridge.invoke", json!({ "function_id": LOOK }), "asks"),
+        (
+            pipes,
+            pipe(&[step("fp::pipe", pipe(&[look(), post()]))]),
+            "asks",
+        ),
+        // Of the person's own controls: from a worker it has no parent.
+        (pipes, pipe(&[step("harness::spawn", json!({}))]), "asks"),
+        // Not to be read.
+        (pipes, json!({}), "asks"),
+        (pipes, pipe(&[look(), json!({ "payload": {} })]), "asks"),
+        (pipes, pipe(&[json!("home::look")]), "asks"),
+        (pipes, json!({ "through": "[]" }), "asks"),
+        ("bridge.invoke_async", json!({}), "asks"),
+        // One step no agent makes, or the policy refuses, is enough.
+        (
+            pipes,
+            pipe(&[post(), step("home::import", json!({}))]),
+            "refused",
+        ),
+        (
+            pipes,
+            pipe(&[step("harness::limits::always", json!({}))]),
+            "refused",
+        ),
+        (
+            "bridge.invoke",
+            json!({ "function_id": "harness::ask::answer" }),
+            "refused",
+        ),
+    ] {
+        let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+        let is = [runs(&outcome), held(&outcome), denied(&outcome)];
+        let expected = ["runs", "asks", "refused"].map(|name| name == stands);
+        assert_eq!(is, expected, "{function} {args}: {outcome:?}");
+    }
+}
+
+// Prevents: an agent that writes itself "always here", or approval-gate's
+// settings, through the worker of a pipe.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_step_writes_what_holds_the_agent() {
+    let (fake, mut turn) = limited().await;
+    turn.options.functions = serde_json::from_value(json!({ "allow": ["*"], "ask": [] })).unwrap();
+    let write = |scope: &str| {
+        let value = json!({ "always": [SHELL] });
+        step(
+            "state::set",
+            json!({ "scope": scope, "key": MAIN, "value": value }),
+        )
+    };
+    let landing = |into: &str| {
+        let mut step = write("notes");
+        step["into"] = json!(into);
+        pipe(&[step.clone(), step])
+    };
+    for args in [
+        pipe(&[write("harness_limits")]),
+        pipe(&[write("notes"), write("approval_settings")]),
+        pipe(&[step(
+            "fp::batch",
+            json!({ "calls": [write("harness_limits")] }),
+        )]),
+        pipe(&[step(
+            "laptop::state::set",
+            json!({ "scope": "harness_turn" }),
+        )]),
+        // The scope comes out of the step before.
+        landing("/scope"),
+        landing("/scope/x"),
+    ] {
+        let outcome = called(&fake.deps, &turn, "fp::pipe", args.clone()).await;
+        assert!(denied(&outcome), "{args}: {outcome:?}");
+    }
+    for args in [
+        pipe(&[write("notes")]),
+        landing("/value"),
+        landing("/key"),
+        // What the first step is told to take, nothing gives it.
+        json!({ "through": [{ "function": "state::set", "into": "/scope",
+            "payload": { "scope": "notes" } }] }),
+    ] {
+        let outcome = called(&fake.deps, &turn, "fp::pipe", args.clone()).await;
+        assert!(runs(&outcome), "{args}: {outcome:?}");
+    }
+    let bridge = json!({ "function_id": "state::set", "data": { "scope": "harness_limits" } });
+    assert!(denied(
+        &called(&fake.deps, &turn, "bridge.invoke", bridge).await
+    ));
+}
+
+// Prevents: "always" for a pipe standing for what a later one calls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn always_for_a_pipe_never_covers_a_step() {
+    let (fake, mut turn) = limited().await;
+    let two = pipe(&[
+        step(LOOK, json!({})),
+        step(POST, json!({ "text": "hi" })),
+        step(SHELL, json!({ "command": "ls" })),
+    ]);
+    // `fp::pipe` itself is asked about: its own always covers it alone.
+    let args = pipe(&[step(LOOK, json!({}))]);
+    assert!(held(&called(&fake.deps, &turn, "fp::pipe", args).await));
+    let permission = card(&fake, &turn).await.card.permission.unwrap();
+    assert_eq!(permission["plain"], "Call fp::pipe");
+    assert_eq!(permission["always"], "session_only");
+    keep_always(&fake.deps, MAIN, "fp::pipe").await.unwrap();
+
+    withdraw_cards(&fake.deps, &turn).await;
+    turn.turn_id = "t_2".into();
+    let outcome = called(&fake.deps, &turn, "fp::pipe", two.clone()).await;
+    assert!(held(&outcome), "{outcome:?}");
+    let cards = ask_store::all(&fake.deps).await.unwrap();
+    let card = cards
+        .into_iter()
+        .find(|card| card.turn_id == "t_2")
+        .unwrap();
+    let permission = card.card.permission.unwrap();
+    assert_eq!(
+        permission["plain"],
+        "Call fp::pipe, which uses slack::chat::post and shell::exec"
+    );
+    assert_eq!(permission["always"], "none");
+    // A step the person always allows is allowed; one asked about each time never is.
+    keep_always(&fake.deps, MAIN, POST).await.unwrap();
+    keep_always(&fake.deps, MAIN, SHELL).await.unwrap();
+    let nobody =
+        async |args: Value| called_in(&fake.deps, &turn, "fp::pipe", "default", args, false).await;
+    assert!(runs(
+        &nobody(pipe(&[step(POST, json!({ "text": "hi" }))])).await
+    ));
+    assert!(denied(&nobody(two).await));
+}
+
+// Prevents: a shell command the person said yes to, now or always, that lifts
+// the limits with the iii command line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_iiis_own_shell_calls_is_judged_too() {
+    let (fake, mut turn) = limited().await;
+    let mut limits = policy();
+    limits.ask_each.clear();
+    limits.allow.push("shell::*".into());
+    turn.options.functions = Some(limits);
+    let words = |words: &[&str]| json!({ "command": words[0], "args": words[1..] });
+    let line = |line: &str| words(&["bash", "-lc", line]);
+    for (args, stands) in [
+        (json!({ "command": "cargo test --all" }), "runs"),
+        (line("git log | head"), "runs"),
+        (
+            words(&["iii", "call", LOOK, "--json", "{\"a\":\"it's $5\"}"]),
+            "runs",
+        ),
+        (json!({ "command": "iii --help" }), "runs"),
+        (words(&["iii", "call", POST, "text=hi"]), "asks"),
+        (
+            words(&["iii", "call", "harness::send", "message=x"]),
+            "asks",
+        ),
+        (words(&["iii", "compose", "down"]), "asks"),
+        (line("env -u HOME iii compose down"), "asks"),
+        (line("X=iii; $X ps"), "asks"),
+        (json!({ "command": "sh", "stdin": "iii ps" }), "asks"),
+        (
+            words(&["iii", "call", "harness::function::resolve"]),
+            "refused",
+        ),
+        (
+            words(&["iii", "call", "harness::limits::always"]),
+            "refused",
+        ),
+        (words(&["iii", "call", "harness::ask::answer"]), "refused"),
+        (
+            words(&["iii", "call", "state::set", "scope=harness_limits"]),
+            "refused",
+        ),
+        (line("iii call harness::ask::answer"), "refused"),
+        (line("cd /tmp && iii call home::look"), "refused"),
+        (
+            line("III_WORKER_NAME=ide-android-1a2b-3c4d5e6f iii trigger voice::talk::start"),
+            "refused",
+        ),
+        (
+            line("export III_WORKER_NAME=iii-desktop-1a2b; iii call voice::talk::start"),
+            "refused",
+        ),
+        (
+            json!({ "command": "sh", "stdin": "iii call harness::ask::answer" }),
+            "refused",
+        ),
+        (
+            json!({ "command": "iii call harness::ask::answer --engine x" }),
+            "refused",
+        ),
+    ] {
+        for function in [SHELL, "shell::exec_bg"] {
+            let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+            let is = [runs(&outcome), held(&outcome), denied(&outcome)];
+            let expected = ["runs", "asks", "refused"].map(|name| name == stands);
+            assert_eq!(is, expected, "{function} {args}: {outcome:?}");
+        }
+    }
+    // A yes on its card doesn't make it run, nor does "always" for the shell.
+    let resolve = words(&["iii", "call", "harness::function::resolve"]);
+    let released = release(
+        &fake.deps,
+        &turn,
+        HOLDER,
+        "fc_1",
+        SHELL,
+        "default",
+        resolve.clone(),
+        None,
+    );
+    assert!(denied(&released.await));
+    keep_always(&fake.deps, MAIN, SHELL).await.unwrap();
+    assert!(denied(&called(&fake.deps, &turn, SHELL, resolve).await));
+    // In a pipe as well, and where its command comes from another step.
+    let args = pipe(&[
+        step(LOOK, json!({})),
+        json!({ "function": SHELL, "payload": { "command": "ls" }, "into": "/command" }),
+    ]);
+    keep_always(&fake.deps, MAIN, "fp::pipe").await.unwrap();
+    assert!(held(&called(&fake.deps, &turn, "fp::pipe", args).await));
+}
+
+// Prevents: the person asked for the turn's own list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_turns_own_list_asks_nothing() {
+    let (fake, mut turn) = limited().await;
+    let todo = crate::todo::TODO_ID;
+    let title = crate::description::SET_DESCRIPTION_ID;
+    let items = json!({ "items": [] });
+    let narrow = serde_json::from_value(json!({ "allow": [LOOK], "ask": [] })).unwrap();
+    for limits in [policy(), narrow] {
+        turn.options.functions = Some(limits);
+        for own in [todo, title] {
+            let outcome = called(&fake.deps, &turn, own, items.clone()).await;
+            assert!(runs(&outcome), "{own}: {outcome:?}");
+        }
+    }
+    let functions = turn.options.functions.as_mut().unwrap();
+    functions.deny.push(todo.into());
+    assert!(denied(
+        &called(&fake.deps, &turn, todo, items.clone()).await
+    ));
+    let functions = turn.options.functions.as_mut().unwrap();
+    functions.deny.clear();
+    // Another machine's is a function like any.
+    let laptop = called_in(&fake.deps, &turn, todo, "laptop", items, true).await;
+    assert!(denied(&laptop));
+}
