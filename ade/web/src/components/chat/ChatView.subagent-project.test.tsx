@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   defaultWorkingDir: '/home/default' as string | null | Promise<string>,
   picked: '/work/other',
   shell: true,
+  ensureSession: undefined as undefined | (() => Promise<void>),
   focus: vi.fn(),
   composerWorkingDir: undefined as string | null | undefined,
   composerModel: undefined as string | null | undefined,
@@ -46,6 +47,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
     setDraftText: mocks.setDraftText,
     setDraftAttachments: mocks.setDraftAttachments,
     moveToProject: mocks.moveToProject,
+    ensureSession: mocks.ensureSession,
     shellAvailable: mocks.shell,
     worktreeAvailable: false,
     memoryAvailable: false,
@@ -155,6 +157,7 @@ beforeEach(() => {
   mocks.moveToProject.mockReset().mockResolvedValue()
   mocks.defaultWorkingDir = '/home/default'
   mocks.shell = true
+  mocks.ensureSession = undefined
   mocks.picked = '/work/other'
   mocks.focus.mockClear()
   setChatCapabilitiesForTests({ projects: true })
@@ -193,6 +196,44 @@ it('gives a new chat whose folder is gone the default one', async () => {
     await mocks.composerSubmit?.({ text: 'hello', attachments: [] })
   })
   expect(onUpdateWorkingDir).toHaveBeenCalledWith('root', '/home/default')
+  expect(notice()).toBeNull()
+})
+
+// The first message creates the session. From then on the chat counts as
+// started, and its folder is looked at as one while the message is on its way.
+it('starts a new chat in the default folder, also when it has started meanwhile', async () => {
+  let created = () => {}
+  mocks.ensureSession = () =>
+    new Promise((resolve) => {
+      created = resolve
+    })
+  const answers: (() => void)[] = []
+  mocks.activateWorkingDir.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        answers.push(() =>
+          resolve({ status: 'recovered', path: '/home/default' }),
+        )
+      }),
+  )
+  await open({ ...conversation(), draft: true, started: undefined })
+  let sent: Promise<void> | undefined
+  await act(async () => {
+    sent = mocks.composerSubmit?.({ text: 'hello', attachments: [] })
+  })
+  await open(conversation())
+  expect(answers).toHaveLength(1)
+  await act(async () => created())
+  await act(async () => {
+    for (const answer of answers) answer()
+    await sent
+  })
+  expect(mocks.stream).toHaveBeenCalledTimes(1)
+  expect(mocks.stream.mock.calls[0]?.[2]).toMatchObject({
+    workingDir: '/home/default',
+  })
+  expect(onUpdateWorkingDir).toHaveBeenCalledWith('root', '/home/default')
+  await open({ ...conversation(), workingDir: '/home/default' })
   expect(notice()).toBeNull()
 })
 
