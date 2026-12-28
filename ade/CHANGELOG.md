@@ -4,6 +4,8 @@
 
 ### Changed
 
+- **A file you send right after attaching it is stored once.** A message sent before the file had
+  arrived in the store sent it a second time. It now goes out with the copy that was on its way.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
