@@ -8,10 +8,13 @@
 
 use std::time::{Duration, Instant};
 
-/// Output between two answers. About 95 KB on the wire, so two seconds at
-/// 50 KB/s. It also limits a fast line to 64 KiB per round trip: nothing to
-/// notice nearby, 640 KiB/s when the answer takes 100 ms.
-const CONFIRM_EVERY_BYTES: usize = 64 * 1024;
+/// What may travel between two answers, two seconds at 50 KB/s. With full reads
+/// that is about 64 KiB of output. It also limits a fast line to that much per
+/// round trip: nothing to notice nearby, 640 KiB/s when the answer takes 100 ms.
+const CONFIRM_EVERY_BYTES: usize = 96 * 1024;
+/// What travels around the data of one call. It counts: a program that prints
+/// line by line sends more of this than of output.
+const ENVELOPE_BYTES: usize = 400;
 /// How long an answer may take: enough for 7 KB/s. On a slower line output
 /// piles up. A page that is gone doesn't take this long, the engine answers for
 /// it.
@@ -28,10 +31,11 @@ pub struct OutputFlow {
 }
 
 impl OutputFlow {
-    /// Counts `bytes` for the page that attached with `access_key`; a page that
-    /// comes back has a new one and starts anew. True when the call that
-    /// carries them has to wait for its answer.
-    pub fn waits(&mut self, access_key: &str, bytes: usize, now: Instant) -> bool {
+    /// Counts a call with `data` bytes, as they travel, for the page that
+    /// attached with `access_key`. A page that comes back has a new one and
+    /// starts anew, except when it only repeats the same attach. True when this
+    /// call has to wait for its answer.
+    pub fn waits(&mut self, access_key: &str, data: usize, now: Instant) -> bool {
         if self.access_key != access_key {
             *self = Self {
                 access_key: access_key.to_string(),
@@ -42,7 +46,7 @@ impl OutputFlow {
             return false;
         }
         self.left_alone_until = None;
-        self.unconfirmed += bytes;
+        self.unconfirmed += data + ENVELOPE_BYTES;
         if self.unconfirmed < CONFIRM_EVERY_BYTES {
             return false;
         }
@@ -60,13 +64,16 @@ impl OutputFlow {
 mod tests {
     use super::*;
 
-    const CHUNK: usize = 16 * 1024;
+    /// The data of a call that fills a quarter of the limit, and of one that
+    /// fills it.
+    const QUARTER: usize = CONFIRM_EVERY_BYTES / 4 - ENVELOPE_BYTES;
+    const FULL: usize = CONFIRM_EVERY_BYTES - ENVELOPE_BYTES;
 
     #[test]
-    fn every_64_kib_one_call_waits() {
+    fn a_call_waits_each_time_the_limit_is_reached() {
         let mut flow = OutputFlow::default();
         let now = Instant::now();
-        let waits: Vec<bool> = (0..9).map(|_| flow.waits("a", CHUNK, now)).collect();
+        let waits: Vec<bool> = (0..9).map(|_| flow.waits("a", QUARTER, now)).collect();
         assert_eq!(
             waits,
             [false, false, false, true, false, false, false, true, false]
@@ -74,30 +81,32 @@ mod tests {
     }
 
     #[test]
-    fn typing_rarely_waits() {
+    fn short_lines_count_with_what_travels_around_them() {
         let mut flow = OutputFlow::default();
         let now = Instant::now();
-        assert!((0..1_000).all(|_| !flow.waits("a", 8, now)));
+        let line = 80;
+        let sent = 1 + (0..).take_while(|_| !flow.waits("a", line, now)).count();
+        assert_eq!(sent, CONFIRM_EVERY_BYTES.div_ceil(line + ENVELOPE_BYTES));
     }
 
     #[test]
     fn a_page_that_does_not_answer_is_left_alone_for_a_while() {
         let mut flow = OutputFlow::default();
         let now = Instant::now();
-        assert!(flow.waits("a", CONFIRM_EVERY_BYTES, now));
+        assert!(flow.waits("a", FULL, now));
         flow.unanswered(now);
         let later = now + LEFT_ALONE - Duration::from_millis(1);
-        assert!(!flow.waits("a", CONFIRM_EVERY_BYTES, later));
-        assert!(flow.waits("a", CONFIRM_EVERY_BYTES, now + LEFT_ALONE));
+        assert!(!flow.waits("a", FULL, later));
+        assert!(flow.waits("a", FULL, now + LEFT_ALONE));
     }
 
     #[test]
     fn a_page_that_attaches_again_starts_anew() {
         let mut flow = OutputFlow::default();
         let now = Instant::now();
-        assert!(flow.waits("a", CONFIRM_EVERY_BYTES, now));
+        assert!(flow.waits("a", FULL, now));
         flow.unanswered(now);
-        assert!(!flow.waits("b", CONFIRM_EVERY_BYTES - 1, now));
+        assert!(!flow.waits("b", FULL - 1, now));
         assert!(flow.waits("b", 1, now));
         assert!(!flow.waits("a", 1, now));
     }

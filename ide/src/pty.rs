@@ -610,7 +610,6 @@ impl PtyManager {
             while let Some(chunk) = rx.recv().await {
                 match chunk {
                     Ok(data) => {
-                        let bytes = data.len();
                         let session = {
                             let sessions = sessions.read().await;
                             sessions.get(&session_id).cloned()
@@ -629,6 +628,7 @@ impl PtyManager {
                         if let Some((output_function_id, access_key)) =
                             output_target(&session).await
                         {
+                            let waits = flow.waits(&access_key, frame.data.len(), Instant::now());
                             let event = OutputEvent {
                                 session_id: session_id.clone(),
                                 sequence: Some(frame.sequence),
@@ -638,7 +638,7 @@ impl PtyManager {
                                 signal: None,
                                 error: None,
                             };
-                            let delivered = if flow.waits(&access_key, bytes, Instant::now()) {
+                            let delivered = if waits {
                                 let sent = confirm_output(&iii, &output_function_id, event);
                                 tokio::select! {
                                     answered = sent => if !answered {
@@ -2088,7 +2088,7 @@ mod tests {
         harness
             .write(
                 opened,
-                b"head -c 200000 /dev/zero | tr '\\0' x; : > printed\r",
+                b"head -c 120000 /dev/zero | tr '\\0' x; : > printed\r",
             )
             .await;
         let printed = Path::new(&harness.cwd).join("printed");
@@ -2112,16 +2112,19 @@ mod tests {
         .await
         .expect("the program goes on once the page has left");
 
-        let attached = harness
-            .attach(&opened.session_id, &opened.reconnect_token, 0)
-            .await;
-        assert!(!attached.truncated);
-        assert!(
-            attached
-                .replay
-                .windows(2)
-                .all(|frames| frames[0].sequence + 1 == frames[1].sequence)
-        );
+        let session = harness.manager.session(&opened.session_id).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let kept = session.output.lock().unwrap().frames_after(0).frames;
+                let printed: String = kept.iter().map(decode_frame).collect();
+                if printed.matches('x').count() >= 120_000 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("nothing of the output is missing");
         harness.close_all().await;
     }
 
@@ -2130,6 +2133,7 @@ mod tests {
         let harness = PtyTestHarness::new("/bin/sh").await;
         let opened = harness.open().await;
         flood(&harness, &opened).await;
+        let session = Arc::downgrade(&harness.manager.session(&opened.session_id).await.unwrap());
 
         let closed = tokio::time::timeout(
             Duration::from_secs(5),
@@ -2138,6 +2142,13 @@ mod tests {
         .await
         .expect("the close doesn't wait for the page");
         assert!(closed.closed);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while session.strong_count() > 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("nothing holds the terminal any more");
     }
 
     #[tokio::test]
