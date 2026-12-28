@@ -164,6 +164,7 @@ claude-code::harness::cancel  asks
 claude-code::harness::commands  asks
 claude-code::harness::describe  asks
 claude-code::harness::models  asks
+claude-code::harness::release  asks
 claude-code::harness::steer  asks
 claude-code::harness::turn  asks
 claude-code::inbox::get  asks
@@ -342,6 +343,7 @@ harness::folders::list  asks
 harness::folders::upsert  asks
 harness::function::call  asks
 harness::function::resolve  asks
+harness::go-back  asks
 harness::handoff::render  asks
 harness::harnesses::commands  asks
 harness::harnesses::list  asks
@@ -691,6 +693,7 @@ session::fork  asks
 session::get  asks
 session::get-attachment  asks
 session::get-message  asks
+session::go-back  asks
 session::list  asks
 session::list-attachments  asks
 session::mention::get  read
