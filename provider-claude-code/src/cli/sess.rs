@@ -752,6 +752,8 @@ impl Sess {
         next.deleted_children = std::mem::take(&mut self.deleted_children);
         next.left = std::mem::take(&mut self.left);
         next.delegated = self.delegated;
+        next.limited = self.limited;
+        next.instructions = self.instructions.take();
         next.named = std::mem::take(&mut self.named);
         next.background = std::mem::take(&mut self.background);
         next.due = std::mem::take(&mut self.due);

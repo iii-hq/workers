@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **A message sent into another agent's running turn says whether the agent has read it.**
   `harness::status` lists it in `steered[]`: not read yet, read, or never confirmed before the
   turn ended. A worker takes part with `confirms_read: true` in its answer to
