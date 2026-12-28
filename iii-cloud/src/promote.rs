@@ -50,7 +50,6 @@ async fn ends(ctx: &Ctx, request: &PromoteRequest) -> Res<Ends> {
             });
         }
     }
-    crate::generate::only_the_person("promotes in a project that isn't in use")?;
     let (from, to) = tokio::join!(asked(ctx, ids[0]), asked(ctx, ids[1]));
     let ((from, of), (to, other)) = (from?, to?);
     if of != other {
@@ -130,10 +129,6 @@ async fn gh(bin: &str, dir: &Path, args: &[&str]) -> Res<String> {
 }
 
 pub async fn promote(ctx: &Arc<Ctx>, request: PromoteRequest) -> Res<Promoted> {
-    // It pushes a branch with the person's git.
-    if request.commit.is_some() {
-        crate::generate::only_the_person("promotes up to a commit")?;
-    }
     if request.commit.as_deref().is_some_and(|c| !short_sha(c)) {
         return Err(CloudError::invalid(
             "commit is not a commit's id: 7 to 40 hexadecimal digits",

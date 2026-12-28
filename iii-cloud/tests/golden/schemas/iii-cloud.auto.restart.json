@@ -1,0 +1,197 @@
+{
+  "description": "Restart a machine group (`group`) or the engine (`engine: true`) of your hand-off's environment. A restart hides a cause: read the logs first. `why` and `expected_serving` as in `iii-cloud::auto::rollback`.",
+  "function_id": "iii-cloud::auto::restart",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::auto::restart` input: `group`, or `engine: true`.",
+    "properties": {
+      "engine": {
+        "default": null,
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "expected_serving": {
+        "default": null,
+        "description": "The deployment you saw serving (its id, or `none`). Required in production.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "group": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "handoff_id": {
+        "type": "string"
+      },
+      "why": {
+        "description": "Why, in one plain sentence. The person reads it.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "handoff_id",
+      "why"
+    ],
+    "title": "AutoRestartRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Act": {
+        "description": "What an agent can do to an environment.",
+        "enum": [
+          "deploy",
+          "rollback",
+          "retry",
+          "cancel",
+          "restart",
+          "set"
+        ],
+        "type": "string"
+      },
+      "ActOutcome": {
+        "oneOf": [
+          {
+            "enum": [
+              "done",
+              "failed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Being prepared or sent now.",
+            "enum": [
+              "sending"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "iii cloud has it, and it is on its way.",
+            "enum": [
+              "sent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Nothing was changed.",
+            "enum": [
+              "not_sent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It was sent and the answer was lost, or the worker stopped in the middle: it may have happened.",
+            "enum": [
+              "unknown"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Acted": {
+        "description": "One thing an agent did, kept with its hand-off.",
+        "properties": {
+          "action": {
+            "$ref": "#/definitions/Act"
+          },
+          "at": {
+            "type": "string"
+          },
+          "deployment_id": {
+            "description": "The deployment it made.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "merge": {
+            "description": "The commit production's branch took a deploy's as: the pull request's merge.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "description": "What happened, when the outcome alone does not say it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "$ref": "#/definitions/ActOutcome"
+          },
+          "production": {
+            "default": false,
+            "description": "The environment was production then.",
+            "type": "boolean"
+          },
+          "target": {
+            "description": "A deployment's id, the commit a deploy is of, a group, `engine`, or a variable's name.",
+            "type": "string"
+          },
+          "undo": {
+            "description": "The deployment to go back to: what served when it was done.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "description": "A variable's new value. Never a secret's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "was": {
+            "description": "A variable's value before.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "why": {
+            "description": "The agent's own sentence.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "at",
+          "id",
+          "outcome",
+          "target"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`iii-cloud::auto::restart` and `auto::set` output: what was done, as the hand-off keeps it.",
+    "properties": {
+      "act": {
+        "$ref": "#/definitions/Acted"
+      },
+      "environment": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "act",
+      "environment"
+    ],
+    "title": "AutoActed",
+    "type": "object"
+  }
+}

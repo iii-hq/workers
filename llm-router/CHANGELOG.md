@@ -4,12 +4,29 @@
 
 ### Added
 
+- **Reasoning efforts for models whose provider does not list them.** The
+  router ships a model file (`model-manifest.json`) and fills
+  `reasoning_efforts`, `supports_xhigh` and `supports_thinking_off` from it
+  where a provider's row leaves them open, so a Claude model behind a gateway
+  that sends ids and limits only has its effort choices again. What a provider
+  reports always wins, and requests that name no level go out as before. Update
+  `provider-anthropic` and this worker together: an older provider ignores a
+  chosen `max` without a warning, and with an older router the new provider
+  sends `off` as `low` on Sonnet 5, Sonnet 5.5, Opus 5 and Haiku 5.5 when they
+  are listed without `capabilities`.
 - **`router::transcribe_live` writes speech while it is said.** It resolves the
   provider as `router::transcribe` does and passes the caller's two streams on
   to `provider::<id>::transcribe_live`: the sound to read, and the text so far
   to write as `{text}` messages. The reply, once the sound ends, is
   `router::transcribe`'s. `provider-elevenlabs` serves it; a provider without
   the function answers `router/no_speech_provider`.
+- **`router::talk`: talk with a model that hears and speaks at once.** It passes
+  the caller's two streams on to `provider::<id>::talk`, the sound and the
+  events both ways, and answers with the seconds billed. The provider must be
+  named: the person agreed to one service, and no other takes its place.
+  `router::talk::options` lists those that talk with their models, prices a
+  minute and voices, and whether each can start now. `provider-openai` serves
+  both, with GPT-Live.
 - **`router::speak` always reports a duration it can measure.** When a
   provider leaves out `duration_secs`, the router reads it from the returned
   audio's container headers for PCM or float WAV, single-track Ogg Opus

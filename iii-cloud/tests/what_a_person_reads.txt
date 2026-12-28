@@ -1,0 +1,112 @@
+a request that failed, and its line
+  NotSeen 1.1 to 9.1, all of the log [Around] 1 of 64 requests failed in the 15 minutes around the change. (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270) [Around] 1 of 181 requests failed in the 30 minutes around the change.
+a line that no request came with
+  NotSeen 1.1 to 9.1, all of the log (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270)
+an ordinary line
+  NotSeen 1.1 to 9.1, all of the log (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270)
+failed requests alone
+  NotSeen 12.7 to 23.2, 0 of 90 requests failed (before: 0 of 270), all of the log [Around] 1 of 91 requests failed in the 15 minutes around the change. (next look: 60)
+  NotSeen 12.7 to 113.2, 0 of 630 requests failed (before: 0 of 270) [Around] 1 of 91 requests failed in the 15 minutes around the change.
+a queue
+  NotSeen 1.1 to 9.1, 9 went through orders::label, 0 failed, all of the log (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270), 60 went through orders::label, 0 failed
+restarts
+  NotSeen 1.1 to 8.7, all of the log (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270)
+a value
+  NotSeen 1.1 to 9.1, all of the log [Around] 1 of 64 requests failed in the 15 minutes around the change. (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270) [Around] 1 of 181 requests failed in the 30 minutes around the change.
+a busy log
+  NotSeen 1.1 to 9.1 [Around] 1 of 64 requests failed in the 15 minutes around the change. (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270) [Around] 1 of 181 requests failed in the 30 minutes around the change.
+a quiet app
+  NotSeen 1.6 to 8.6, all of the log [Rare] Before, it could go 3 minutes without showing. [LateLog] 9 minutes after the change, the log had no line of orders newer than 30 seconds after it. (next look: 60)
+  NotSeen 1.6 to 119, 0 of 0 requests failed [LateLog] 2 hours after the change, the log had no line of orders newer than 30 seconds after it.
+a log that is 4 minutes late
+  NotSeen 4.5 to 6.5, all of the log [TookLonger] It took up to 4 minutes to show. [Rare] Before, it could go 4 minutes without showing. [LateLog] 10 minutes after the change, the newest line of orders in the log was 4 minutes old. (next look: 60)
+  NotSeen 4.5 to 116, 0 of 540 requests failed (before: 0 of 270)
+a log that is 3 minutes late, and it comes back in 5
+  CameBack 3.5 to 5. The log said the same once, 5 minutes after the change.
+  CameBack 3.5 to 5. The log said the same once, 5 minutes after the change.
+it took 26 minutes, and was there once
+  NotSeen 1.1 to 34, 0 of 120 requests failed (before: 0 of 270), all of the log [Rare] It was said once in the time you pointed at. [Rare] It hadn't shown for 33 minutes before the change. (next look: 60)
+  NotSeen 1.1 to 239.5, 0 of 1350 requests failed (before: 0 of 270)
+one request in a hundred
+  NotSeen 1.1 to 9.1, all of the log [Rare] Before, it could go 20 minutes without showing. (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270)
+it comes back in 2 minutes
+  CameBack 1.1 to 2. The log said the same once, 2 minutes after the change.
+  CameBack 1.1 to 2. The log said the same once, 2 minutes after the change.
+it comes back in 40 minutes
+  NotSeen 1.1 to 9.1, all of the log [Around] 1 of 64 requests failed in the 15 minutes around the change. (next look: 60)
+  CameBack 1.1 to 59.5, 1 of 181 requests failed (before: 0 of 270). The log said the same once, 40 minutes after the change.
+requests alone, and one fails again
+  NotKnown 12.7 to 23.2, 1 of 91 requests failed (before: 0 of 270), all of the log. Requests failed after the change, and iii cloud did not say whether it was for the same reason. [StillFailing] 1 of 91 requests failed, about 12 minutes after the change. Before the version that had the problem, 0 of 270 did. [Around] 1 of 91 requests failed in the 15 minutes around the change. (next look: 60)
+  NotKnown 12.7 to 1433.2, 1 of 8551 requests failed (before: 0 of 270). Requests failed after the change, and iii cloud did not say whether it was for the same reason. [StillFailing] 1 of 8551 requests failed, about 12 minutes after the change. Before the version that had the problem, 0 of 270 did. [Around] 1 of 91 requests failed in the 15 minutes around the change.
+requests alone, and as many fail again
+  CameBack 17.7 to 18.2, 3 of 63 requests failed (before: 0 of 270). 24 minutes after the change, 3 of 63 requests had failed.
+  CameBack 17.7 to 18.2, 3 of 63 requests failed (before: 0 of 270). 24 minutes after the change, 3 of 63 requests had failed.
+other requests still fail
+  NotSeen 1.1 to 9.1, all of the log [Around] 2 of 65 requests failed in the 15 minutes around the change. (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270) [Around] 4 of 184 requests failed in the 30 minutes around the change.
+requests alone, nobody came before that version, and nearly all of them still fail
+  CameBack 17.7 to 18.2, 60 of 60 requests failed. 24 minutes after the change, 60 of 60 requests had failed.
+  CameBack 17.7 to 18.2, 60 of 60 requests failed. 24 minutes after the change, 60 of 60 requests had failed.
+the same, and half of them still fail
+  NotKnown 17.7 to 23.2, 45 of 90 requests failed, all of the log. Requests failed after the change, and iii cloud did not say whether it was for the same reason. [StillFailing] 45 of 90 requests failed, the last about 22 minutes after the change. When the problem was there, 52 of 98 did. [Around] 46 of 91 requests failed in the 15 minutes around the change. (next look: 60)
+  NotKnown 17.7 to 1433.2, 4275 of 8550 requests failed. Requests failed after the change, and iii cloud did not say whether it was for the same reason. [StillFailing] 4275 of 8550 requests failed, the last about 24 hours after the change. When the problem was there, 52 of 98 did. [Around] 46 of 91 requests failed in the 15 minutes around the change.
+requests that always failed a little, and more of them with the problem
+  NotKnown 17.7 to 23.2, 5 of 90 requests failed (before: 13 of 270), all of the log. Requests failed after the change, and iii cloud did not say whether it was for the same reason. [StillFailing] 5 of 90 requests failed, the last about 22 minutes after the change. Before the version that had the problem, 13 of 270 did. [Around] 5 of 91 requests failed in the 15 minutes around the change. (next look: 60)
+  NotKnown 17.7 to 1433.2, 428 of 8550 requests failed (before: 13 of 270). Requests failed after the change, and iii cloud did not say whether it was for the same reason. [StillFailing] 428 of 8550 requests failed, the last about 24 hours after the change. Before the version that had the problem, 13 of 270 did. [Around] 5 of 91 requests failed in the 15 minutes around the change.
+it had stopped long before the change
+  NotSeen 1.1 to 9.1, all of the log [Rare] It hadn't shown for 52 minutes before the change. (next look: 60)
+  NotSeen 1.1 to 239.5, 0 of 1260 requests failed (before: 0 of 270)
+another worker crashes over and over
+  NotSeen 1.1 to 9.1, all of the log [Restarted] mail restarted 2 times in the first 8 minutes after the change. It did before the change too. (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270) [Restarted] mail restarted 2 times in the first 8 minutes after the change. It did before the change too.
+two versions between two looks
+  NotSeen 1.1 to 9.1, all of the log (next look: 60)
+  NotSeen 1.1 to 39 [Replaced] Not seen in 37 minutes, until #59 took its place.
+the value is changed and put back between two looks
+  NotSeen 1.1 to 9.1, all of the log (next look: 60)
+  NotSeen 1.1 to 9.1 [Replaced] Not seen in 8 minutes, until POOL_SIZE was saved again.
+the worker writes nothing any more after 35 minutes
+  NotSeen 1.1 to 9.1, all of the log (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270) [LateLog] 2 hours after the change, the newest line of orders in the log was 85 minutes old.
+an error of another worker that was never there
+  NotSeen 1.1 to 9.1, all of the log [NewError] mail had a new error in the first 9 minutes after the change, said 2 times: “no letter for the parcel”. (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270) [NewError] mail had a new error in the first 9 minutes after the change, said 2 times: “no letter for the parcel”.
+something restarted by itself
+  NotSeen 1.1 to 9.1, all of the log [Restarted] orders restarted 2 minutes after the change. (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 540 requests failed (before: 0 of 270) [Restarted] orders restarted 2 minutes after the change.
+another version after 90 minutes
+  NotSeen 1.1 to 34, 0 of 120 requests failed (before: 0 of 270), all of the log [Rare] It was said once in the time you pointed at. (next look: 60)
+  NotSeen 1.1 to 89, 0 of 450 requests failed (before: 0 of 270) [Replaced] Not seen in 87 minutes, until #59 took its place.
+the value is changed again after 9 minutes
+  NotSeen 1.1 to 7, all of the log [Replaced] Not seen in 6 minutes, until POOL_SIZE was changed again. [Rare] Before, it could go 3 minutes without showing.
+  NotSeen 1.1 to 7, all of the log [Replaced] Not seen in 6 minutes, until POOL_SIZE was changed again. [Rare] Before, it could go 3 minutes without showing.
+another version after 20 seconds
+  NotKnown. Before it could be looked at, #59 took its place.
+  NotKnown. Before it could be looked at, #59 took its place.
+it is down
+  CameBack 1.1 to 12.1, all of the log. orders was not ready 11 minutes after the change.
+  CameBack 1.1 to 12.1, all of the log. orders was not ready 11 minutes after the change.
+a second change, and the first problem stays away
+  CameBack 1.1 to 12.1, all of the log. orders was not ready 11 minutes after the change.
+  NotSeen 1.1 to 11.6, all of the log [Rare] It hadn't shown for 24 minutes before the change. (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 573 requests failed (before: 0 of 270)
+a second change, and the first problem is back
+  CameBack 1.1 to 12.1, all of the log. orders was not ready 11 minutes after the change.
+  CameBack 1.1 to 4. The log said the same once, 4 minutes after the change.
+  CameBack 1.1 to 4. The log said the same once, 4 minutes after the change.
+it took 26 minutes, was back in 2, and a second change
+  CameBack 1.1 to 2. The log said the same once, 2 minutes after the change.
+  NotSeen 1.1 to 36.5, 0 of 150 requests failed (before: 0 of 270), all of the log (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 633 requests failed (before: 0 of 270)
+an error that the first change brought, and a second change
+  CameBack 1.1 to 12.1, all of the log. orders was not ready 11 minutes after the change.
+  NotSeen 1.1 to 11.6, all of the log [Rare] It hadn't shown for 24 minutes before the change. [NewError] mail had a new error in the first 12 minutes after the change, said 11 times: “no letter for the parcel”. (next look: 60)
+  NotSeen 1.1 to 119.5, 0 of 573 requests failed (before: 0 of 270) [NewError] mail had a new error in the first 12 minutes after the change, said 11 times: “no letter for the parcel”.
