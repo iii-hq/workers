@@ -298,6 +298,40 @@ async fn no_search_waits_longer_than_whoever_asked() {
     assert!(ask_once().await.unwrap().path.is_some());
 }
 
+/// As when somebody puts a link in a file's place after it was looked at.
+#[test]
+fn a_link_that_came_meanwhile_is_not_followed() {
+    let (folder, outside) = (tempdir().unwrap(), tempdir().unwrap());
+    put(&outside, "secret.png", &png(1));
+    put(&folder, "favicon.png", &png(2));
+    let is_a_file = |path: &Path| {
+        let opened = open_itself(path).and_then(|file| file.metadata());
+        opened.is_ok_and(|opened| opened.is_file())
+    };
+    let icon = folder.path().join("favicon.png");
+    assert!(is_a_file(&icon));
+    std::fs::remove_file(&icon).unwrap();
+    let secret = outside.path().join("secret.png");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&secret, &icon).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&secret, &icon).unwrap();
+    assert!(std::fs::metadata(&icon).unwrap().is_file());
+    assert!(!is_a_file(&icon));
+}
+
+#[test]
+fn a_picture_that_is_none_makes_room_for_the_next() {
+    let folder = tempdir().unwrap();
+    put(
+        &folder,
+        "favicon.png",
+        b"\xff\xd8\xff\xc0\0\x0b\x08\0\x01\0\x01\x01\x01\x11\0\xff\xda\xff\xd9",
+    );
+    put(&folder, "public/favicon.png", &png(1));
+    assert_eq!(found(&folder).unwrap(), "public/favicon.png");
+}
+
 /// The way there can change between the look and the opening.
 #[cfg(unix)]
 #[test]

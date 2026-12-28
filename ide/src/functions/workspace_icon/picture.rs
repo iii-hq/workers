@@ -82,7 +82,7 @@ fn jpeg_is_whole(bytes: &[u8]) -> bool {
         match (bytes.get(at), bytes.get(at + 1)) {
             (Some(0xff), Some(0xff)) => at += 1,
             (Some(0xff), Some(0x01 | 0xd0..=0xd8)) => at += 2,
-            (Some(0xff), Some(0xda)) => return contains(&bytes[at..], b"\xff\xd9"),
+            (Some(0xff), Some(0xda)) => return has_scan(&bytes[at + 2..]),
             (Some(0xff), Some(0xd9)) | (None, _) | (_, None) => return false,
             (Some(0xff), Some(_)) => {
                 let Some([high, low]) = bytes.get(at + 2..at + 4) else {
@@ -93,6 +93,19 @@ fn jpeg_is_whole(bytes: &[u8]) -> bool {
             _ => return false,
         }
     }
+}
+
+/// Whether this begins with the header of a scan, which says how many colours
+/// are in it, and has something before the end's mark.
+fn has_scan(bytes: &[u8]) -> bool {
+    let [high, low, colours @ 1..=4, ..] = bytes else {
+        return false;
+    };
+    let length = usize::from(u16::from_be_bytes([*high, *low]));
+    length == 6 + 2 * usize::from(*colours)
+        && bytes
+            .get(length + 1..)
+            .is_some_and(|rest| contains(rest, b"\xff\xd9"))
 }
 
 /// Whether every part is there up to the end, one with a picture among them.
@@ -287,7 +300,12 @@ mod tests {
     fn jpeg(width: u16, height: u16) -> Vec<u8> {
         let sides = [height.to_be_bytes(), width.to_be_bytes()].concat();
         let before = b"\xff\xd8\xff\xe0\0\x04ab\xff\xc4\0\x03c\xff\xff\xc2\0\x0b\x08";
-        [before, &sides[..], b"\x01abc\xff\xda\0\x02scan\xff\xd9"].concat()
+        [
+            before,
+            &sides[..],
+            b"\x01abc\xff\xda\0\x08\x01\x01\0\0\x3f\0scan\xff\xd9",
+        ]
+        .concat()
     }
 
     fn webp(kind: &[u8; 4], rest: &[u8]) -> Vec<u8> {
@@ -342,6 +360,17 @@ mod tests {
         assert_eq!((size(&empty), media_type(&empty)), (Some((1, 1)), None));
         let empty = b"\xff\xd8\xff\xc0\0\x0b\x08\0\x01\0\x01\x01abc\xff\xd9";
         assert_eq!((size(empty), media_type(empty)), (Some((1, 1)), None));
+        for scan in [
+            &b""[..],
+            b"\0\x08",
+            b"\0\x08\x01\x01\0\0\x3f\0",
+            b"\0\x09\x01\x01\0\0\x3f\0scan",
+            b"\0\x06\x00\0\x3f\0scan",
+        ] {
+            let start = &empty[..empty.len() - 2];
+            let bytes = [start, b"\xff\xda", scan, b"\xff\xd9"].concat();
+            assert_eq!(media_type(&bytes), None, "{scan:?}");
+        }
         let empty = webp(b"VP8X", b"\0\0\0\0\x3f\0\0\x1f\0\0");
         assert_eq!((size(&empty), media_type(&empty)), (Some((64, 32)), None));
         for other in [&b""[..], b"GIF89a", b"icns", b"<html></html>", b"%PDF"] {
