@@ -2514,7 +2514,7 @@ the caller's name as the engine stamps it, its container's under Compose. `kind`
 is `schedule` or `workflow` when the calling connection registered the cron or
 the workflow worker's functions in this harness's namespace, whatever its name,
 else `worker`. Any other key the worker sends there is dropped; anything but an
-object is refused (`harness/invalid_request`).
+object or `null` is refused (`harness/invalid_request`).
 
 A worker that passes on what a person wrote (a chat bridge) leaves it out, and
 the session records nothing. Nor is anything recorded for an agent's own send, an
