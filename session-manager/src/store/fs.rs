@@ -1816,7 +1816,7 @@ impl SessionStore for FsStore {
             let length = length.min(meta.size.saturating_sub(offset));
             let mut bytes = Vec::with_capacity(usize::try_from(length).unwrap_or_default());
             if length > 0 {
-                std::fs::File::open(&bin_path)
+                open_in(&bin_path)
                     .and_then(|mut file| {
                         file.seek(SeekFrom::Start(offset))?;
                         file.take(length).read_to_end(&mut bytes)
@@ -1844,7 +1844,7 @@ impl SessionStore for FsStore {
             let Some(meta) = read_attachment_meta(&from_meta)? else {
                 return Ok(false);
             };
-            std::fs::create_dir_all(&dir)
+            create_dir_all_in(&dir)
                 .map_err(|e| StoreError(format!("create {}: {e}", dir.display())))?;
             link_or_copy(&from_bin, &to_bin)?;
             let copy = AttachmentMeta {
@@ -1924,7 +1924,7 @@ impl SessionStore for FsStore {
         upload: &StagedUpload,
     ) -> Result<Option<StartedUpload>, StoreError> {
         let upload = upload.clone();
-        self.on_uploads(move |uploads| uploads.create(&upload))
+        self.on_uploads(move |uploads| uploads.stage(&upload))
             .await
             .map(Some)
     }
@@ -2053,6 +2053,10 @@ fn read_bytes_in(path: &Path) -> std::io::Result<Vec<u8>> {
     std::fs::read(path).fx::<Read<Sessions>>()
 }
 
+fn open_in(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path).fx::<Read<Sessions>>()
+}
+
 fn remove_file_in(path: &Path) -> std::io::Result<()> {
     std::fs::remove_file(path).fx::<Delete<Sessions>>()
 }
@@ -2073,7 +2077,7 @@ fn temp_path(path: &Path) -> PathBuf {
 /// a file already there is the same one (and copying onto a link to `from`
 /// would empty it).
 fn link_or_copy(from: &Path, to: &Path) -> Result<(), StoreError> {
-    match std::fs::hard_link(from, to) {
+    match std::fs::hard_link(from, to).fx::<Write<Sessions>>() {
         Ok(()) => return Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
         Err(e) => {
@@ -2086,7 +2090,9 @@ fn link_or_copy(from: &Path, to: &Path) -> Result<(), StoreError> {
 fn copy_file(from: &Path, to: &Path) -> Result<(), StoreError> {
     let tmp = temp_path(to);
     std::fs::copy(from, &tmp)
-        .and_then(|_| std::fs::rename(&tmp, to))
+        .fx::<Read<Sessions>>()
+        .fx::<Write<Sessions>>()
+        .and_then(|_| std::fs::rename(&tmp, to).fx::<Write<Sessions>>())
         .map_err(|e| StoreError(format!("copy {} -> {}: {e}", from.display(), to.display())))
 }
 

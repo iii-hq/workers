@@ -26,7 +26,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use iii_sdk::fx::{Fx, Read, Write};
+use iii_sdk::fx::{Delete, Fx, Read, Write};
 
 use crate::config::KanbanConfig;
 use crate::fx::BoardFolder;
@@ -536,6 +536,21 @@ async fn exists(file: &Path) -> bool {
 }
 
 #[rustfmt::skip]
+async fn metadata(file: &Path) -> Io<std::fs::Metadata> {
+    tokio::fs::metadata(file).await.fx::<Read<BoardFolder>>()
+}
+
+#[rustfmt::skip]
+async fn open_folder(folder: &Path) -> Io<tokio::fs::File> {
+    tokio::fs::File::open(folder).await.fx::<Read<BoardFolder>>()
+}
+
+#[rustfmt::skip]
+async fn open_to_write(file: &Path) -> Io<tokio::fs::File> {
+    tokio::fs::File::options().write(true).open(file).await.fx::<Write<BoardFolder>>()
+}
+
+#[rustfmt::skip]
 async fn copy_file(from: &Path, to: &Path) -> Io<u64> {
     tokio::fs::copy(from, to).await.fx::<Read<BoardFolder>>().fx::<Write<BoardFolder>>()
 }
@@ -553,6 +568,11 @@ async fn write_file(file: &Path, body: String) -> Io<()> {
 #[rustfmt::skip]
 async fn rename_file(from: &Path, to: &Path) -> Io<()> {
     tokio::fs::rename(from, to).await.fx::<Write<BoardFolder>>()
+}
+
+#[rustfmt::skip]
+async fn remove_file(file: &Path) -> Io<()> {
+    tokio::fs::remove_file(file).await.fx::<Delete<BoardFolder>>()
 }
 
 /// A missing file is an empty board; anything else that fails is an error
@@ -691,7 +711,7 @@ async fn swap_in(
 ) -> std::io::Result<Seen> {
     let swapped = async {
         filled.await?;
-        let content = tokio::fs::File::options().write(true).open(temp).await?;
+        let content = open_to_write(temp).await?;
         content.sync_all().await?;
         // Looked at before the rename, which keeps all of it: afterwards, the name could be another writer's file.
         let seen = Seen::of(temp).await;
@@ -701,7 +721,7 @@ async fn swap_in(
     .await;
     match &swapped {
         Ok(_) => sync_folder(file).await,
-        Err(_) => drop(tokio::fs::remove_file(temp).await),
+        Err(_) => drop(remove_file(temp).await),
     }
     swapped
 }
@@ -710,7 +730,7 @@ async fn swap_in(
 /// system says when: the file is whole all the same.
 async fn sync_folder(file: &Path) {
     let folder = file.parent().unwrap_or(file);
-    let synced = async { tokio::fs::File::open(folder).await?.sync_all().await };
+    let synced = async { open_folder(folder).await?.sync_all().await };
     if let Err(error) = synced.await {
         tracing::debug!(folder = %folder.display(), %error, "the folder can't be put on the disk at once");
     }
@@ -806,7 +826,7 @@ pub struct Seen(Option<(std::time::SystemTime, u64, u64)>);
 impl Seen {
     /// The file as it is now; a missing one is a state too.
     async fn of(file: &Path) -> Self {
-        Self(tokio::fs::metadata(file).await.ok().and_then(|found| {
+        Self(metadata(file).await.ok().and_then(|found| {
             #[cfg(unix)]
             let inode = std::os::unix::fs::MetadataExt::ino(&found);
             #[cfg(not(unix))]
@@ -923,7 +943,10 @@ impl BoardStore {
             false => Some(next_plans(&config.plans_file(), &kept.plans, &board)?),
         };
         // The board first: when it can't be brought to this version, a refused plan is in no file.
-        if kept.stored < BOARD_VERSION || !board.same_rows(&kept.board) || !kept.file.exists() {
+        if kept.stored < BOARD_VERSION
+            || !board.same_rows(&kept.board)
+            || !kept.file.exists().fx::<Read<BoardFolder>>()
+        {
             if kept.stored < BOARD_VERSION {
                 keep_old_version(&kept.file, kept.stored).await?;
             }
