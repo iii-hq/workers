@@ -34,10 +34,10 @@ import {
 import { actOn, answerCard, approve, newTicket, openTicket, sendBack, tell, ticketMenu } from '../actions'
 import { dropIndex, partial } from '../board'
 import { FOR_YOU, lane, setGroup, setLane, toggleFold, unfolded } from '../choices'
-import { forYou, rowBase, rowContext, scene } from '../derived'
+import { forYou, passing, rowBase, rowContext, scene } from '../derived'
 import { createFeeder, firstOf } from '../feed'
 import { count, projectHue, sameIds } from '../format'
-import { behind, boardLanes, grouping, type Lane, laneRows, toMilestone, toPerson } from '../lanes'
+import { behind, boardLanes, grouping, type Lane, laneRows, sameLanes, toMilestone, toPerson } from '../lanes'
 import { onlyMilestone } from '../milestones'
 import type { Milestone, ProjectRow } from '../overview'
 import { MilestoneCard, ProjectRing } from '../pieces'
@@ -81,7 +81,7 @@ const drawn = createRoot(() =>
       return all.filter((l) => !l.aside || unfolded().includes(l.id) || laneRows(l.id).length || partialLane(l.id))
     },
     [],
-    { equals: (a, b) => a.length === b.length && a.every((l, i) => l.id === b[i].id && l.label === b[i].label) },
+    { equals: sameLanes },
   ),
 )
 
@@ -249,9 +249,9 @@ const partialLane = (id: string) => {
 }
 
 /** How many a lane has: of those on screen, when a project or a filter narrows it. */
-function shownOf(id: string): string {
+function shownOf(id: string, rows = laneRows(id)): string {
   const l = laneOf(id)
-  return !l || (complete() && (narrowed() || scope() !== null)) ? count(laneRows(id).length) : count(l.total)
+  return !l || (complete() && (narrowed() || scope() !== null)) ? count(rows.length) : count(l.total)
 }
 
 /** The milestone a lane is of, as the worker tells it. */
@@ -457,10 +457,10 @@ function Columns(props: { lanes: readonly Lane[] }) {
   )
 }
 
-/** Nothing is open in any column, by their counts (a long column may not be read to its end). */
+/** Nothing is open in any column, whatever the lanes are of, by their counts (a long one may not be read to its end). */
 const allDone = () => {
   const { columns, stages } = scene()
-  return columns.every((c) => !isOpen(stages.get(c.id)) || shownOf(c.id) === '0')
+  return columns.every((c) => !isOpen(stages.get(c.id)) || shownOf(c.id, passing().get(c.id) ?? []) === '0')
 }
 
 function EmptyLane(props: { lane: Lane }) {

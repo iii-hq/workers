@@ -51,7 +51,7 @@ export function programme(change: (o: Payload) => void = () => {}): FakeKanban {
   f.releases = []
   f.milestones = structuredClone(BOARD.milestones)
   f.columns = BOARD.columns.map(({ tickets, total, ...column }: Payload) => column)
-  for (const c of BOARD.columns) for (const t of c.tickets) f.add({ ...t })
+  for (const c of BOARD.columns) for (const t of c.tickets) f.add(structuredClone(t))
   f.rules.webhooks = [
     { agent: 'backend-engineer', max: 3 },
     { agent: 'qa-engineer', max: 1 },

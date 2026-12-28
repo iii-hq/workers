@@ -295,6 +295,27 @@ describe('the strip over the board', () => {
     expect(keysOf(host, 'done')).toHaveLength(14)
   })
 
+  it('a milestone with nothing in it yet does not say that every ticket is done', async () => {
+    const { host } = await open(
+      { group: 'milestone', lane: 'ms:new' },
+      {
+        env: { windowClass: 'compact', width: 390, platform: 'ios' },
+        change: (f) => {
+          const [m] = structuredClone(f.stepsOf('webhooks').slice(-1))
+          f.milestones.push({
+            ...m,
+            id: 'new',
+            name: 'Beta',
+            n: 5,
+            counts: { todo: 0, doing: 0, review: 0, done: 0, total: 0 },
+          })
+        },
+      },
+    )
+    expect(host.find('empty-lane').props).toMatchObject({ title: 'Nothing in 5. Beta' })
+    expect(host.prop('empty-lane', 'description')).toBeUndefined()
+  })
+
   it('another project does not keep the milestone of the one before', async () => {
     const { host, answers } = await open()
     await press(host, 'ms-ga')
@@ -489,13 +510,16 @@ describe('what is done to one', () => {
     const started = await open(
       { view: 'pulse' },
       {
-        change: (f) =>
-          Object.assign(f.milestones[1], { counts: { todo: 0, doing: 0, review: 0, done: 12, total: 12 } }),
+        change: (f) => {
+          Object.assign(f.milestones[1], { counts: { todo: 0, doing: 0, review: 0, done: 12, total: 12 } })
+          for (const t of f.tickets) if (t.milestone_ids.includes('sp')) t.status = 'done'
+        },
       },
     )
-    const { host } = started
+    const { host, fake } = started
     await act(started, 'sp', ['Complete…'], [true])
     expect(callsOf(host, 'milestone::complete')).toEqual([{ milestone: 'sp' }])
+    expect(fake.milestones[1].state).toBe('completed')
     await act(started, 'rp', ['Open again'])
     expect(callsOf(host, 'milestone::reopen')).toEqual([{ milestone: 'rp' }])
   })

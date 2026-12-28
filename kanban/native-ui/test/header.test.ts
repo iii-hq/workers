@@ -24,8 +24,8 @@ const LONG = 'Webhooks v2, the deliveries, their retries and everything that sig
 
 type View = 'pulse' | 'timeline' | 'board' | 'list'
 
-/** What the bar takes on `on`, from what is in it. */
-function taken(host: TestHost, on: keyof typeof HOSTS): number {
+/** What the bar takes on `on`, from what is in it, and by how much the name and the views are over the row they share. */
+function taken(host: TestHost, on: keyof typeof HOSTS): { bar: number; squeezed: number } {
   const sizes = HOSTS[on]
   const { actions = [], leading = [] } = host.tree()?.slots ?? {}
   const within = (nodes: typeof actions, target: Payload | string) =>
@@ -34,7 +34,8 @@ function taken(host: TestHost, on: keyof typeof HOSTS): number {
   // A long name is as wide as it is given, and the views stand after it in the same row.
   const [project] = within(leading, 'project-row')
   const views = within(leading, 'views-wide').length ? 8 + sizes.views : 0
-  const names = Math.max(Number(name.props?.width), Number(project.props?.width ?? 0) + views)
+  const row = Number(name.props?.width)
+  const names = Number(project.props?.width ?? 0) + views
   const seen = (tag: string) => within(actions, tag).some((n) => n.props?.visible !== false)
   const make = within(actions, 'new-ticket-wide')[0]
   const picker = within(actions, 'group')[0] ?? within(actions, 'span')[0]
@@ -45,7 +46,8 @@ function taken(host: TestHost, on: keyof typeof HOSTS): number {
     ...['search-toggle', 'choose', 'new-ticket', 'board-menu'].filter(seen).map(() => ICON),
     ...(seen('new-ticket-wide') ? [MAKE[String(make.props?.text) as keyof typeof MAKE]] : []),
   ]
-  return sizes.sides + names + parts.reduce((all, dp) => all + dp + GAP, -GAP) + sizes.own
+  const bar = sizes.sides + row + parts.reduce((all, dp) => all + dp + GAP, -GAP) + sizes.own
+  return { bar, squeezed: Math.max(0, names - row) }
 }
 
 describe('the header', () => {
@@ -53,18 +55,22 @@ describe('the header', () => {
     const over: string[] = []
     for (const view of ['pulse', 'timeline', 'board', 'list'] as View[])
       for (const project of ['webhooks', '']) {
+        const fake = programme()
+        for (const p of fake.projects) p.name = LONG
         const { host } = await start({
-          fake: programme((o) => {
-            for (const p of o.projects) p.name = LONG
-          }),
+          fake,
           env: { windowClass, width: to, platform: windowClass === 'wide' ? 'ipados' : 'ios' },
           storage: { view, filters: { projects: project ? [project] : [] } },
         })
+        expect(host.prop('project', 'text')).toBe(project ? LONG : 'All projects')
         // What doesn't fit doesn't over the whole stretch in which only the name grows, 160 dp of it.
         for (let width = to; width >= from; width -= 5) {
           await host.env({ width })
-          for (const on of Object.keys(HOSTS) as (keyof typeof HOSTS)[])
-            if (!(taken(host, on) <= width)) over.push(`${on} ${view} ${project || 'all'} ${width}: ${taken(host, on)}`)
+          for (const on of Object.keys(HOSTS) as (keyof typeof HOSTS)[]) {
+            const { bar, squeezed } = taken(host, on)
+            if (!(bar <= width && squeezed === 0))
+              over.push(`${on} ${view} ${project || 'all'} ${width}: ${bar}, ${squeezed}`)
+          }
         }
         host.dispose()
       }

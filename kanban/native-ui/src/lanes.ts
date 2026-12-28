@@ -55,7 +55,7 @@ const held = createRoot(() =>
 )
 export const laneRows = (id: string): readonly Summary[] => (id === FOR_YOU ? forYou() : (held().get(id) ?? []))
 
-const same = (a: readonly Lane[], b: readonly Lane[]) =>
+export const sameLanes = (a: readonly Lane[], b: readonly Lane[]): boolean =>
   a.length === b.length && a.every((l, i) => l.id === b[i].id && l.label === b[i].label && l.aside === b[i].aside)
 
 /** The lanes in the board's order; what waits for the person is a phone's own (board.tsx). */
@@ -91,7 +91,7 @@ export const boardLanes = createRoot(() =>
       return scene().columns.map((c) => ({ id: c.id, label: c.label, aside: asides.includes(c.id) }))
     },
     [],
-    { equals: same },
+    { equals: sameLanes },
   ),
 )
 
