@@ -15,7 +15,8 @@ struct Case {
 
 #[test]
 fn a_glob_protects_what_the_shared_cases_say() {
-    let cases: Vec<Case> = serde_json::from_str(include_str!("fixtures/protected-paths.json")).unwrap();
+    let cases: Vec<Case> =
+        serde_json::from_str(include_str!("fixtures/protected-paths.json")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     for Case {
