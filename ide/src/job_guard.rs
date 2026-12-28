@@ -41,12 +41,12 @@ pub fn run() {
         // It was the job's process a moment ago, and leads its group.
         crate::exec::host::kill_process_group(Some(*pid));
     }
-    // Only now: nobody may read this any more, and then it can block or fail.
+    // Only now: perhaps nobody reads this any more, and then it can block or fail.
     let mut log = std::io::stderr();
     for pid in &left {
         let _ = writeln!(
             log,
-            "ide job-guard: the worker is gone, so its background job with process {pid} was ended"
+            "ide job-guard: the worker is gone, so its background job with process {pid} got SIGKILL"
         );
     }
 }
@@ -66,7 +66,7 @@ pub fn start() {
             .current_dir("/")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            // The worker's own: what the guard ended is said where its log goes.
+            // The worker's own, which Compose keeps: here it says which jobs it ended.
             .stderr(Stdio::inherit())
             // Ctrl+C and Compose signal the worker's group, and this one stays.
             .process_group(0)

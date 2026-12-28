@@ -735,9 +735,10 @@ retries or a durable event history.
 A host job that still runs when the worker ends is killed (SIGKILL) with everything
 in its process group. On Linux and macOS that also holds when the worker is killed
 itself or crashes: a second process, `ide job-guard`, waits for the worker's end and
-does nothing else. It writes a line for each job it ended to the worker's stderr. What
-a job's command left running when it ended is not a job any more, and stays. The guard
-can't help when it is killed too, for example by `killall -9 ide`.
+writes a line for each job it ended to the worker's stderr, with the process number
+that the worker's log gives beside the job's id. What a job's command left running when
+it ended is not a job any more, and stays. The guard can't help when it is killed too,
+for example by `killall -9 ide`.
 
 ### Live change feed (`shell::on-changed`)
 

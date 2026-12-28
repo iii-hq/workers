@@ -288,7 +288,7 @@ async fn a_killed_workers_jobs_end_and_nothing_else_does() {
     );
     let said = until("the job it ended is named", || {
         let said = std::fs::read_to_string(killed.file("errors")).ok()?;
-        said.ends_with('\n').then_some(said)
+        (said.contains("ide job-guard:") && said.ends_with('\n')).then_some(said)
     })
     .await;
     assert_eq!(said.matches("ide job-guard:").count(), 1, "{said}");

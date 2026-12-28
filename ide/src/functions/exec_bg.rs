@@ -181,6 +181,8 @@ pub(crate) async fn spawn_host_job(
         start = host_pid.and_then(iii_processes::start_token);
         if let Some((pid, start)) = host_pid.zip(start) {
             job_guard::name(pid, start);
+            // The guard has only the number to say which job it ended.
+            tracing::info!(job_id = ?id, pid, "background job started");
         }
         Ok(JobHandle {
             record,
