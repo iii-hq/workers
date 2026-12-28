@@ -1,5 +1,6 @@
 import { unwrapEnvelope } from '@iii-dev/console-ui/format'
 import { createContext, type RefObject, useEffect } from 'react'
+import { CHECKOUT_FLAGS, parseCheckout } from '@/lib/git-worktree'
 import type { IiiClient } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import {
@@ -899,6 +900,8 @@ export interface GitSummary {
   repo: string | null
   /** The repository's top folder: the key two folders of one repository share. */
   root: string | null
+  /** The main checkout, when the folder is in a linked worktree of it. */
+  worktreeOf: string | null
   /** Each file `git status` lists, with what happened to it. */
   files: GitFileChange[]
 }
@@ -1026,7 +1029,7 @@ export async function readGitSummary(
     git(['status', '--porcelain=v1', '--branch', '--untracked-files=all']),
     git(['diff', 'HEAD', '--numstat']),
     git(['remote', 'get-url', 'origin']),
-    git(['rev-parse', '--show-toplevel']),
+    git(['rev-parse', ...CHECKOUT_FLAGS]),
   ])
   if (status.status !== 'fulfilled' || status.value.exit_code !== 0) return null
   const lines = status.value.stdout.split('\n').filter(Boolean)
@@ -1051,10 +1054,11 @@ export async function readGitSummary(
       remote.status === 'fulfilled' && remote.value.exit_code === 0
         ? parseGithubRemote(remote.value.stdout)
         : null,
-    root:
+    ...parseCheckout(
       top.status === 'fulfilled' && top.value?.exit_code === 0
-        ? top.value.stdout.trim() || null
-        : null,
+        ? top.value.stdout
+        : '',
+    ),
     files,
   }
 }
