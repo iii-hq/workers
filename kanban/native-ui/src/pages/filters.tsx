@@ -25,6 +25,7 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
+import { personOf } from '../derived'
 import {
   activeCount,
   allLabels,
@@ -36,7 +37,7 @@ import {
   toggled,
   UPDATED_WINDOWS,
 } from '../filters'
-import { hueOf, priorityLabel } from '../format'
+import { priorityLabel, projectHue } from '../format'
 import {
   agents,
   boardRows,
@@ -45,14 +46,13 @@ import {
   loadError,
   matchContext,
   meta,
-  nameOf,
+  needWhole,
   online,
   projects,
   readAll,
   readingAll,
   releases,
   setFilters,
-  setFiltersOpen,
 } from '../state'
 
 /** Labels shown before "Show all". */
@@ -66,19 +66,26 @@ interface Option {
 
 export function FiltersPage() {
   // The counts need every card while the page is open (after Clear all, the board pages again).
-  setFiltersOpen(true)
-  onCleanup(() => setFiltersOpen(false))
+  needWhole('filters', true)
+  onCleanup(() => needWhole('filters', false))
   readAll()
   const [text, setText] = createSignal(filters().q)
   const [allLabelsShown, setAllLabelsShown] = createSignal(false)
   let timer: number | undefined
 
   const update = (patch: Partial<Filters>) => setFilters({ ...filters(), ...patch })
+  const search = () => {
+    clearTimeout(timer)
+    timer = undefined
+    update({ q: text() })
+  }
   const typed = (value: string) => {
     setText(value)
     clearTimeout(timer)
-    timer = setTimeout(() => update({ q: value }), 300)
+    timer = setTimeout(search, 300)
   }
+  // Back right after a word: it counts, now and not on a page that is gone.
+  onCleanup(() => timer !== undefined && search())
 
   const rows = () => boardRows()
   const shown = createMemo(() => {
@@ -100,8 +107,12 @@ export function FiltersPage() {
   const assigneeOptions = createMemo(() => {
     const ids = new Set([...agents().map((a) => a.id), ...rows().flatMap((r) => (r.assignee ? [r.assignee] : []))])
     return options('assignees', [
-      { value: '', label: 'Unassigned' },
-      ...[...ids].map((id) => ({ value: id, label: nameOf(id), hue: hueOf(agents().find((a) => a.id === id)?.color) })),
+      { value: '', label: 'Nobody yet' },
+      ...[...ids].map((id) => ({
+        value: id,
+        label: personOf(id).name,
+        hue: personOf(id).hue,
+      })),
     ])
   })
   const priorityOptions = createMemo(() =>
@@ -120,7 +131,7 @@ export function FiltersPage() {
   const projectOptions = createMemo(() =>
     options('projects', [
       { value: '', label: 'No project' },
-      ...projects().map((p) => ({ value: p.id, label: p.name, hue: hueOf(p.color) })),
+      ...projects().map((p) => ({ value: p.id, label: p.name, hue: projectHue(p.color) })),
     ]),
   )
   const releaseOptions = createMemo(() =>
@@ -228,13 +239,17 @@ export function FiltersPage() {
               <Text role="micro" tone="muted">
                 Updated
               </Text>
-              <Segmented
-                testTag="filter-updated"
-                compact
-                options={UPDATED_WINDOWS.map((w) => w.label)}
-                selected={UPDATED_WINDOWS.findIndex((w) => w.id === filters().updated)}
-                onSelect={(i: number) => update({ updated: UPDATED_WINDOWS[i]?.id ?? 'any' })}
-              />
+              <Row gap={6} wrap testTag="filter-updated">
+                <For each={UPDATED_WINDOWS}>
+                  {(w) => (
+                    <Chip
+                      text={w.label}
+                      selected={filters().updated === w.id}
+                      onPress={() => update({ updated: w.id })}
+                    />
+                  )}
+                </For>
+              </Row>
             </Column>
             {facet('Assignee', 'assignees', assigneeOptions)}
             {facet('Priority', 'priorities', priorityOptions)}
