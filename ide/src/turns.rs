@@ -2484,6 +2484,18 @@ impl Before {
         None
     }
 
+    /// Whether `path` is the link that it was before the turn: git holds it as the same,
+    /// or no tree has it, as an ignored one, and it is older than the turn.
+    async fn is_old_link(&self, path: &str) -> bool {
+        match self.modes.get(path) {
+            Some(mode) => *mode == LINK && self.same.contains_key(path),
+            None => {
+                let made = disk::link_made_at(Path::new(path)).await;
+                made.is_some_and(|made| made < self.started_at)
+            }
+        }
+    }
+
     /// The link above `path` that the turn made, or can have made: what is behind it is
     /// none of the turn's files.
     async fn new_link_above(&self, path: &str) -> Option<String> {
@@ -2586,18 +2598,21 @@ impl TurnLog {
                     );
                 }
             }
-            if before.modes.get(&file.path) == Some(&LINK) && before.same.contains_key(&file.path) {
-                // The link is as it was. What it leads to can be a file of the turn itself.
+            let ends_it = matches!(step, RevertStep::Remove | RevertStep::Restore { .. });
+            if ends_it && before.is_old_link(&file.path).await {
+                // It is as it was. What it leads to can be a file of the turn itself.
                 let to = tokio::fs::canonicalize(&file.path).await.ok();
                 let to = to.map(|to| to.to_string_lossy().into_owned());
-                if !to.is_some_and(|to| before.files.contains(&to)) {
-                    step =
-                        RevertStep::Unavailable("it is a link, and what it leads to was changed");
-                }
+                step = if to.is_some_and(|to| before.files.contains(&to)) {
+                    RevertStep::Skip
+                } else {
+                    RevertStep::Unavailable("it is a link, and what it leads to was changed")
+                };
             }
             let outcome = self.apply_revert(&file, &step, &before, allow).await;
-            if let (RevertStep::Restore { revision }, Ok(())) = (&step, &outcome) {
-                back.insert(revision.clone());
+            // Only what can be read there: a permission comes back without the text.
+            if let (RevertStep::Restore { .. }, Ok(())) = (&step, &outcome) {
+                back.extend(disk::revision(&file.path).await);
             }
             let action = match &step {
                 RevertStep::Remove => "removed",
@@ -2784,6 +2799,13 @@ impl TurnLog {
             .filter(|folder| folder.is_empty() || folder.ends_with('/'))
             .collect();
         let since = turn.since();
+        // It held files, and none of them is on the turn's list.
+        let is_moved_folder = |rel: &str| {
+            let inside = format!("{rel}/");
+            let held = entries.range(inside.clone()..).next();
+            held.is_some_and(|(path, _)| path.starts_with(&inside))
+                && !paths.iter().any(|path| path.starts_with(&inside))
+        };
         for (index, rel) in &rels {
             let file = &mut turn.files[*index];
             file.before = Some(match bodies.get(rel) {
@@ -2803,6 +2825,8 @@ impl TurnLog {
                 }
                 // What somebody saw at the time says more than that it isn't in the tree.
                 _ if file.before.is_some() => continue,
+                // A folder that a command moved away: a tree names only what was in it.
+                Some(Body::Missing) if file.kind == "deleted" && is_moved_folder(rel) => UNKNOWN,
                 Some(Body::Missing) if file.kind == "deleted" => MISSING,
                 // It has to be new on the disk too. "modified" can be a rename, and what
                 // a command moved here may have been replaced since.

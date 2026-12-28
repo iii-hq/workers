@@ -136,6 +136,15 @@ fn leads_to(link: &Path) -> String {
     to.to_string_lossy().into_owned()
 }
 
+/// Last written years ago, also a link itself.
+fn make_old(path: &Path) {
+    let done = std::process::Command::new("touch")
+        .args(["-h", "-t", "202001010000"])
+        .arg(path)
+        .status();
+    assert!(done.unwrap().success());
+}
+
 fn relink(to: &str, link: &Path) {
     fs::remove_file(link).unwrap();
     symlink(to, link).unwrap();
@@ -478,6 +487,76 @@ async fn a_text_the_turn_put_back_itself_stays() {
     assert_eq!(fs::read_to_string(work.at("a.txt")).unwrap(), "mine\n");
 }
 
+/// A tool wrote through a link of which no tree knows: the link stays one, and the
+/// answer says that what it leads to was changed.
+#[tokio::test]
+async fn an_edit_through_a_link_no_tree_has_is_said_not_undone() {
+    for photos in [false, true] {
+        let work = Work::new().await;
+        work.write(".gitignore", ".env\n");
+        fs::write(work.outside("secret"), "old\n").unwrap();
+        symlink(work.outside("secret"), work.at(".env")).unwrap();
+        // A link is from before when its time says so.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        match photos {
+            true => work.begin("t").await,
+            false => work.log.on_turn_started("s", "t").await.unwrap(),
+        }
+        let link = work.at(".env");
+        let edit = || fs::write(&link, "new\n").unwrap();
+        work.call("s", &work.root(), "coder::update-file", &link, edit)
+            .await;
+        work.log.on_turn_completed("s", "t").await.unwrap();
+
+        let out = work.undo(None).await;
+        assert_eq!(
+            (out.reverted, out.failed),
+            (0, 1),
+            "{photos}: {:?}",
+            out.results
+        );
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&link).unwrap(), "new\n");
+    }
+}
+
+/// The turn took a permission, and moved in an older file with the same text. The script
+/// was edited since, so that file is the only one with it.
+#[tokio::test]
+async fn a_text_counts_as_back_only_where_it_is() {
+    let work = Work::new().await;
+    work.write("run.sh", "text\n");
+    fs::write(work.outside("copy"), "text\n").unwrap();
+    make_old(&work.outside("copy"));
+    let act = || {
+        set_mode(&work.at("run.sh"), 0o755);
+        fs::rename(work.outside("copy"), work.at("copy.txt")).unwrap();
+    };
+    work.turn(act, &[("copy.txt", "created")]).await;
+    work.write("run.sh", "mine\n");
+
+    let out = work.undo(None).await;
+    assert_eq!((out.reverted, out.failed), (1, 1), "{:?}", out.results);
+    assert_eq!(fs::read_to_string(work.at("run.sh")).unwrap(), "mine\n");
+    assert_eq!(fs::read_to_string(work.at("copy.txt")).unwrap(), "text\n");
+}
+
+/// Of a folder that a command moved the watch tells only the two names. It isn't put
+/// back, and the answer says so.
+#[tokio::test]
+async fn a_folder_that_a_command_moved_is_said_not_undone() {
+    let work = Work::new().await;
+    fs::create_dir(work.at("src")).unwrap();
+    work.write("src/a.txt", "a\n");
+    let act = || fs::rename(work.at("src"), work.at("lib")).unwrap();
+    work.turn(act, &[("src", "deleted"), ("lib", "created")])
+        .await;
+
+    let out = work.undo(None).await;
+    assert_eq!((out.reverted, out.failed), (0, 2), "{:?}", out.results);
+    assert_eq!(fs::read_to_string(work.at("lib/a.txt")).unwrap(), "a\n");
+}
+
 /// A link that a command moved into the place of another one may be the only one.
 #[tokio::test]
 async fn an_older_link_that_was_moved_here_stays() {
@@ -485,11 +564,7 @@ async fn an_older_link_that_was_moved_here_stays() {
     work.write("a.txt", "a\n");
     symlink("a.txt", work.at("link")).unwrap();
     symlink("nowhere", work.outside("theirs")).unwrap();
-    let old = std::process::Command::new("touch")
-        .args(["-h", "-d", "2020-01-01"])
-        .arg(work.outside("theirs"))
-        .status();
-    assert!(old.unwrap().success());
+    make_old(&work.outside("theirs"));
     let act = || fs::rename(work.outside("theirs"), work.at("link")).unwrap();
     work.turn(act, &[("link", "modified")]).await;
 
@@ -587,6 +662,7 @@ async fn a_file_the_turn_made_and_edited_goes() {
     work.call("s", &root, "shell::exec", Path::new(""), make)
         .await;
     work.saw(&[("made.py", "created")]).await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let edit = || work.write("made.py", "2\n");
     work.call("s", &root, "coder::update-file", &file, edit)
         .await;
