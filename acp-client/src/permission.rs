@@ -35,6 +35,8 @@ pub struct Card {
     pub request: Value,
     /// `(label, optionId)`, in the card's order.
     pub labels: Vec<(String, String)>,
+    /// The option ids that allow, for once or for good.
+    yes: Vec<String>,
     /// The label that is the harness's own "always" (`limits.rs`), and what
     /// the harness keeps when the person picks it.
     here: Option<(String, Value)>,
@@ -65,6 +67,12 @@ impl Card {
         options.insert(1, option);
         self.labels.insert(1, (label.to_string(), once));
         self.here = Some((label.to_string(), keep));
+    }
+
+    /// Whether `outcome`, the answer to the agent, turns the request down.
+    pub(crate) fn declined(&self, outcome: &Value) -> bool {
+        let id = outcome.pointer("/outcome/optionId");
+        !self.yes.iter().any(|yes| id == Some(&json!(yes)))
     }
 
     /// What the harness keeps, when `answer` picks its own "always".
@@ -149,6 +157,16 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
     if question.chars().count() > MAX_QUESTION_CHARS {
         return None;
     }
+    let yes = options
+        .iter()
+        .zip(&ids)
+        .filter(|(option, _)| {
+            option["kind"]
+                .as_str()
+                .is_some_and(|k| k.starts_with("allow"))
+        })
+        .map(|(_, id)| id.to_string())
+        .collect();
     // A name cut to fit the label is shown whole under it.
     let options: Vec<Value> = labels
         .iter()
@@ -174,6 +192,7 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
     Some(Card {
         request,
         labels,
+        yes,
         here: None,
     })
 }
