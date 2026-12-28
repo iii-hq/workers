@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   composerWorkingDir: undefined as string | null | undefined,
   composerModel: undefined as string | null | undefined,
   composerHolds: undefined as [boolean?, boolean?, number?] | undefined,
+  composerRenders: [] as unknown[],
   composerSubmit: undefined as
     | undefined
     | ((payload: { text: string; attachments: [] }) => Promise<void>),
@@ -66,6 +67,7 @@ vi.mock('./Composer', () => ({
       props.holdSubmit,
       props.dropHeldSubmit,
     ]
+    mocks.composerRenders.push(mocks.composerHolds)
     mocks.composerSubmit = props.onSubmit
     return <textarea />
   },
@@ -204,8 +206,11 @@ it.each([
   })
   await open(conversation())
   expect(mocks.composerHolds).toEqual([true, true, 0])
+  mocks.composerRenders.length = 0
   await act(async () => found(result))
   expect(mocks.composerHolds).toEqual([false, false, 1])
+  // Not for one render could it have gone out first.
+  expect(mocks.composerRenders).not.toContainEqual([false, false, 0])
 })
 
 it('shows a profile plain router model as its catalog entry', async () => {

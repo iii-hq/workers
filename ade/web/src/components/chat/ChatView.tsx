@@ -1052,8 +1052,9 @@ export function ChatView({
     promise: Promise<string | null | undefined>
   } | null>(null)
   const [workingDirResolving, setWorkingDirResolving] = useState(false)
-  // How often the chat's folder was found gone.
-  const [workingDirGone, setWorkingDirGone] = useState(0)
+  // Counts what a send that waits must not outlast: the folder being gone, and
+  // a Stop.
+  const [heldSendDrops, setHeldSendDrops] = useState(0)
   const harnessBlocked = conversationsCtx
     ? isChatBlockedByHarness(conversationsCtx.harnessStatus)
     : false
@@ -2417,7 +2418,7 @@ export function ChatView({
           const gone =
             result.status === 'recovered' ||
             (result.status === 'unavailable' && result.missing)
-          if (gone) setWorkingDirGone((count) => count + 1)
+          if (gone) setHeldSendDrops((count) => count + 1)
           if (keepMissingWorkingDir && gone) return undefined
           const next = result.path
           if (result.status === 'unavailable') return next
@@ -3737,6 +3738,7 @@ export function ChatView({
     stopRequestedRef.current = true
     stopSeenRef.current = true
     stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
+    setHeldSendDrops((count) => count + 1)
     setStopping(true)
     setStopRequested(true)
     abortRef.current?.abort()
@@ -5421,7 +5423,7 @@ export function ChatView({
                 // just opened), or while the folder is looked at after each
                 // turn, waits for that instead of doing nothing.
                 holdSubmit={sessionHydrating || workingDirResolving}
-                dropHeldSubmit={workingDirGone}
+                dropHeldSubmit={heldSendDrops}
                 heldSends={heldSendsRef}
                 claimDraftSend={claimComposerSend}
                 autoFocus={

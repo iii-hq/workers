@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { insertIntoComposer } from '@/lib/composer-insert'
+import type { Attachment } from '@/types/chat'
 import { Composer } from './Composer'
 import { loadEditorText } from './LexicalShell'
 
@@ -24,11 +25,20 @@ afterEach(async () => {
 
 async function render(
   onSubmit: () => void,
-  { submitBlocked = false, holdSubmit = false, dropHeldSubmit = 0 } = {},
+  {
+    submitBlocked = false,
+    holdSubmit = false,
+    dropHeldSubmit = 0,
+    workingDir = '/work/pears' as string | null,
+    initialAttachments = undefined as Attachment[] | undefined,
+    initialText = PROMPT,
+    chat = 'a',
+  } = {},
 ) {
   await act(async () =>
     root?.render(
       <Composer
+        key={chat}
         model="anthropic::claude-sonnet-5-5"
         modelOptions={[]}
         permissionMode="manual"
@@ -37,7 +47,9 @@ async function render(
         onThinkingLevelChange={vi.fn()}
         onPermissionModeChange={vi.fn()}
         onSubmit={onSubmit}
-        initialText={PROMPT}
+        initialText={initialText}
+        initialAttachments={initialAttachments}
+        workingDir={workingDir}
         submitBlocked={submitBlocked}
         holdSubmit={holdSubmit}
         dropHeldSubmit={dropHeldSubmit}
@@ -131,13 +143,47 @@ describe('an Enter while the chat cannot send yet', () => {
     const onSubmit = vi.fn()
     await render(onSubmit, loading)
     await pressEnter()
-    // Each chat has a message box of its own (ChatPanel keys the view).
-    await act(async () => root?.unmount())
-    root = createRoot(document.body.appendChild(document.createElement('div')))
+    // ChatPanel gives each chat a view of its own, by its id.
     const other = vi.fn()
-    await render(other)
+    await render(other, { chat: 'b' })
     expect(onSubmit).not.toHaveBeenCalled()
     expect(other).not.toHaveBeenCalled()
+  })
+
+  it('stays in the box when the chat has another folder by then', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    await pressEnter()
+    await render(onSubmit, { ...loading, workingDir: '/home/default' })
+    await render(onSubmit, { workingDir: '/home/default' })
+    expect(onSubmit).not.toHaveBeenCalled()
+    await pressEnter()
+    expect(onSubmit).toHaveBeenCalledOnce()
+  })
+
+  it('goes when the folder only became known while the chat loaded', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, { ...loading, workingDir: null })
+    await pressEnter()
+    await render(onSubmit)
+    expect(onSubmit).toHaveBeenCalledOnce()
+  })
+
+  it('is held for a file without words, and for a click on Send', async () => {
+    const plan = { id: 'f', name: 'plan.txt', type: 'text/plain', size: 1 }
+    const draft = { initialText: '', initialAttachments: [plan] }
+    const onSubmit = vi.fn()
+    await render(onSubmit, { ...loading, ...draft })
+    const send = document.querySelector<HTMLButtonElement>(
+      '[aria-label="send message"]',
+    )
+    await act(async () => send?.click())
+    expect(onSubmit).not.toHaveBeenCalled()
+    await render(onSubmit, draft)
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: '',
+      attachments: [plan],
+    })
   })
 
   it('is forgotten once the text is erased', async () => {

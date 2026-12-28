@@ -377,9 +377,9 @@ interface ComposerProps {
    */
   holdSubmit?: boolean
   /**
-   * Goes up when a held send must not go by itself any more: what it was meant
-   * for is not there now (the folder is gone, the chat moved to another). The
-   * text stays, and only a new send sends it.
+   * Goes up when a held send must not go by itself any more: the chat's folder
+   * is gone, or the person pressed Stop. The text stays, and only a new send
+   * sends it. The same goes for a `workingDir` that changed since.
    */
   dropHeldSubmit?: number
   /**
@@ -707,6 +707,8 @@ export function Composer({
   // `holdSubmit`, or an insert that asked to be sent. A draft changed since
   // is the person's again, and only they send it.
   const pendingSubmitRef = useRef<string | null>(null)
+  // The folder it was sent in; none was known while the chat still loaded.
+  const pendingFolderRef = useRef<string | null>(null)
   const textRef = useRef(initialContent ? '' : (initialText ?? ''))
   /* Boolean mirror of "the editor holds text": the action button swaps on
  the empty↔non-empty transition, and state updates for an unchanged
@@ -908,7 +910,9 @@ export function Composer({
       // A chat that has just opened is still reading its transcript: the
       // send is held and goes the moment it can (the pending-send effect
       // below), its text left in the editor until then.
-      if (holdSubmit && browseId === null && textRef.current.trim()) {
+      const written = textRef.current.trim() || attachments.length > 0
+      if (holdSubmit && browseId === null && written) {
+        pendingFolderRef.current = workingDir ?? null
         // Not `textRef`: a restored draft can be spelled otherwise.
         pendingSubmitRef.current =
           lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
@@ -968,6 +972,7 @@ export function Composer({
     setBrowse,
     onTextChange,
     updateAttachments,
+    workingDir,
   ])
 
   // A draft whose send was decided before the chat opened goes the moment
@@ -1291,6 +1296,7 @@ export function Composer({
         { discrete: true },
       )
       pendingSubmitRef.current = editor.read(() => $exportComposerMarkdown())
+      pendingFolderRef.current = null
     }, composerId)
   }, [externalInput, composerId, heldSendsRef])
   // A send that arrived while the composer could not send (a chat pane just
@@ -1298,13 +1304,18 @@ export function Composer({
   // goes the moment it can.
   const droppedRef = useRef(dropHeldSubmit)
   useEffect(() => {
-    if (droppedRef.current !== dropHeldSubmit) {
+    const folder = pendingFolderRef.current
+    const moved = folder !== null && folder !== (workingDir ?? null)
+    if (moved || droppedRef.current !== dropHeldSubmit) {
       droppedRef.current = dropHeldSubmit
       pendingSubmitRef.current = null
+      pendingFolderRef.current = null
     }
     if (submitDisabled || !model) return
-    if (pendingSubmitRef.current !== null && textRef.current.trim()) {
+    const written = textRef.current.trim() || attachmentsRef.current.length > 0
+    if (pendingSubmitRef.current !== null && written) {
       pendingSubmitRef.current = null
+      pendingFolderRef.current = null
       handleSubmit()
     }
     for (const text of heldSendsRef.current.splice(0)) {
@@ -1312,6 +1323,7 @@ export function Composer({
     }
   }, [
     dropHeldSubmit,
+    workingDir,
     submitDisabled,
     model,
     onSubmit,
@@ -1445,7 +1457,8 @@ export function Composer({
               variants={actionPressVariants}
               transition={actionPressSpring}
               onClick={handleSubmit}
-              disabled={submitDisabled}
+              // A click is held as an Enter is.
+              disabled={submitDisabled && (inputDisabled || !holdSubmit)}
               aria-label={isStreaming ? 'queue message' : 'send message'}
               className={cn(
                 actionButtonClass,
