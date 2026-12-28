@@ -917,6 +917,10 @@ pub async fn send(
         keep_now(deps, record, &mut opts).await?;
         limits_begin = !had && record.limits.is_some();
     }
+    // The agent can have it, and nobody knows. It waits for the person then, in a client
+    // that shows such a message: sent again by itself, the agent could get it twice.
+    let mut unconfirmed = None;
+    let shows_held = written_at.is_some() && voice.is_none() && options.hold_on_restart;
     let steered = match last.as_ref().filter(|r| {
         was_running
             && !arrives_held
@@ -928,9 +932,21 @@ pub async fn send(
             let entry_id = keyed_entry
                 .clone()
                 .unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
-            steer_locked(deps, &target, record, &message, &entry_id, person)
-                .await?
-                .then_some(entry_id)
+            match steer_locked(deps, &target, record, &message, &entry_id, person).await {
+                Ok(Offer::Taken) => Some(entry_id),
+                Ok(Offer::Unanswered) if shows_held => {
+                    unconfirmed = Some(entry_id);
+                    None
+                }
+                Ok(Offer::Refused | Offer::Unanswered) => None,
+                // The worker took it, and the chat could not write it down.
+                Err(Offered::NotWritten(error)) if shows_held => {
+                    tracing::warn!(%session_id, %error, "the agent has a message the chat could not take: it is held");
+                    unconfirmed = Some(entry_id);
+                    None
+                }
+                Err(Offered::NotWritten(error) | Offered::NotOffered(error)) => return Err(error),
+            }
         }
         None => None,
     };
@@ -941,12 +957,12 @@ pub async fn send(
             (response, entry_id)
         }
         (Some(live_turn_id), None) => {
-            let id = keyed_entry.clone().unwrap_or_else(ids::new_queued_id);
-            let entry_id = keyed_entry
-                .clone()
-                .unwrap_or_else(|| ids::queued_entry_id(&id));
+            // As the worker got it.
+            let given = keyed_entry.clone().or(unconfirmed.clone());
+            let id = given.clone().unwrap_or_else(ids::new_queued_id);
+            let entry_id = given.unwrap_or_else(|| ids::queued_entry_id(&id));
             // Before the new one is there: it would pass them if the turn ended in between.
-            let released = match typed_at.filter(|_| !arrives_held) {
+            let released = match typed_at.filter(|_| !arrives_held && unconfirmed.is_none()) {
                 Some(at) => release_before(deps, last.as_ref(), &message, at).await?,
                 None => Vec::new(),
             };
@@ -970,7 +986,8 @@ pub async fn send(
                 answer
             };
             // Words said aloud are given back below, not held.
-            let held = arrives_held && !crate::side_chat::voice::returnable(voice.as_ref());
+            let held = unconfirmed.is_some()
+                || arrives_held && !crate::side_chat::voice::returnable(voice.as_ref());
             let row = QueuedMessage {
                 alone: None,
                 after_turn: options.after_turn && was_running,
@@ -986,7 +1003,9 @@ pub async fn send(
                 voice,
                 hold_on_restart: options.hold_on_restart,
                 held: held || at_limit,
-                held_for: if at_limit {
+                held_for: if unconfirmed.is_some() {
+                    Some(HeldFor::Unconfirmed)
+                } else if at_limit {
                     Some(HeldFor::Limit)
                 } else {
                     held.then_some(HeldFor::Stop)
@@ -1507,9 +1526,9 @@ pub(super) fn accepted(session_id: String, turn_id: String) -> SendResponse {
 /// worker's `<namespace>::harness::steer` gets the message and the entry id
 /// it will have, as a turn gets them. `true` only when the worker took it:
 /// the message is then appended now, after the worker's answer, so a refused
-/// one never shows in the transcript ahead of its turn. A refusal, an error
-/// or a timeout leaves the message to the queue. The caller holds the
-/// session lock.
+/// one never shows in the transcript ahead of its turn. A refusal leaves the message to the
+/// queue, and so does no answer, where the caller decides whether it goes on by itself. The
+/// caller holds the session lock.
 async fn steer_locked(
     deps: &Deps,
     target: &ForeignTarget,
@@ -1517,17 +1536,30 @@ async fn steer_locked(
     message: &AgentMessage,
     entry_id: &str,
     person: bool,
-) -> Result<bool, HarnessError> {
+) -> Result<Offer, Offered> {
     if !takes_messages(record) || from_own_worker(target) {
-        return Ok(false);
+        return Ok(Offer::Refused);
     }
     let timeout = deps.cfg().await.session_timeout_ms;
-    let waiting = crate::state::list_queued(&deps.iii, &record.session_id, timeout).await?;
+    let waiting = crate::state::list_queued(&deps.iii, &record.session_id, timeout)
+        .await
+        .map_err(Offered::NotOffered)?;
     let before = |row: &QueuedMessage| (!row.held && !row.after_turn) || row.alone.is_some();
     if waiting.iter().any(before) {
-        return Ok(false);
+        return Ok(Offer::Refused);
     }
-    Ok(offer(deps, record, message, entry_id, None, person).await? == Offer::Taken)
+    // `offer` fails only once the worker has it.
+    offer(deps, record, message, entry_id, None, person)
+        .await
+        .map_err(Offered::NotWritten)
+}
+
+/// Why a message is not in the running turn, when something failed.
+enum Offered {
+    /// Before the worker got it.
+    NotOffered(HarnessError),
+    /// The worker took it, and the chat could not write it down.
+    NotWritten(HarnessError),
 }
 
 /// Whether the running turn `record` can take in a message: its harness declared `steer`, it
@@ -1582,7 +1614,11 @@ pub(crate) async fn offer(
         Ok(Ok(_)) => Offer::Refused,
         Ok(Err(error)) => {
             tracing::warn!(session_id = %record.session_id, %function_id, %error, "steer failed; the message waits in the queue");
-            Offer::Unanswered
+            // Nobody was there to take it.
+            match crate::accounts::is_not_registered(&error) {
+                true => Offer::Refused,
+                false => Offer::Unanswered,
+            }
         }
         Err(_) => {
             tracing::warn!(session_id = %record.session_id, %function_id, "steer did not answer; the message waits in the queue");

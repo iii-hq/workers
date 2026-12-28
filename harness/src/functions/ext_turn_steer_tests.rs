@@ -140,6 +140,54 @@ async fn a_steer_that_does_not_answer_leaves_the_send_to_the_queue() {
     assert_eq!(queued(&stack).await.len(), 1);
 }
 
+/// A send of a client that shows held messages, as the console does.
+async fn send_from_the_console(stack: &Stack, text: &str, key: &str) -> SendResponse {
+    let send = json!({ "session_id": "s1", "message": text, "idempotency_key": key,
+        "options": { "hold_on_restart": true } });
+    handle(&stack.deps, request(send)).await.unwrap()
+}
+
+// Prevents: a message in the agent's hands twice. Its worker had it and did not say so, or
+// the chat could not write it down: it went out again after the turn, or came back to the
+// person as not sent, who sent it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_the_agent_may_have_waits_for_the_person() {
+    for how in ["error", "not written"] {
+        let stack = steering_harness().await;
+        let turn = send_from_the_console(&stack, "read the files", "k1")
+            .await
+            .turn_id;
+        match how {
+            "error" => stack.data.lock().unwrap().steer = json!("error"),
+            _ => stack.data.lock().unwrap().fail_append_of = Some("e_idem_k2"),
+        }
+
+        let second = send_from_the_console(&stack, "end with BANANA", "k2").await;
+
+        assert_eq!((second.queued, second.merged), (Some(true), None), "{how}");
+        let waits = |rows: Vec<QueuedMessage>| {
+            rows.into_iter()
+                .map(|row| (row.entry_id, row.held, row.held_for))
+                .collect::<Vec<_>>()
+        };
+        let held = [(
+            "e_idem_k2".to_string(),
+            true,
+            Some(crate::held_queue::HeldFor::Unconfirmed),
+        )];
+        assert_eq!(waits(queued(&stack).await), held, "{how}");
+
+        // Neither the turn's end nor the same send once more gives it to the agent again.
+        stack.data.lock().unwrap().fail_append_of = None;
+        reports(&stack, &turn, json!({ "kind": "completed" })).await;
+        let again = send_from_the_console(&stack, "end with BANANA", "k2").await;
+        assert_eq!(again.deduplicated, Some(true), "{how}");
+        assert_eq!(waits(queued(&stack).await), held, "{how}");
+        assert_eq!(stack.calls(STEER).len(), 1, "{how}");
+        assert_eq!(stack.calls(TURN).len(), 1, "{how}");
+    }
+}
+
 // Prevents: a send handed to a function a harness never registered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_harness_without_steer_is_never_asked() {

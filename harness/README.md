@@ -2858,8 +2858,11 @@ lock and before anything is appended; when the worker answers
 between two steps: a worker that can tell when answers `confirms_read: true` too, and names
 the message in `harness::turn::report { read }` once the agent has it. `harness::status`
 (verbose) lists such messages as `steered[] { entry_id, state }`: `waiting`, `read`,
-`unconfirmed` when the turn ended first or the worker reported it `lost`, `joined` when the worker does not tell. A refusal, an
-error or a timeout queues it as before. A turn being stopped, a message
+`unconfirmed` when the turn ended first or the worker reported it `lost`, `joined` when the worker does not tell. A refusal
+queues it as before. When the worker answers with an error or not at all, or the chat cannot
+write down what it took, the agent can have the message: a person's own then waits held
+(`held_for: "unconfirmed"`) until they send it again, if their client shows such messages
+(`options.hold_on_restart`); any other is queued, or refused, as before. A turn being stopped, a message
 queued before this one (unless that waits for the turn's end, `after_turn`), a send from the harness's own worker and a
 notification are never steered. When the queue cannot be read as a turn ends,
 the end is still announced, as `terminal: true`, and the queued messages start

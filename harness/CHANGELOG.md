@@ -21,6 +21,10 @@
   entry_id }`, internal, puts it into the running turn or starts one with it, and
   leaves the rest of the queue as it is. When the agent doesn't confirm that it took
   the message, it is held (`held_for: "unconfirmed"`) instead of being sent twice.
+- **A message the agent may already have isn't sent twice.** When another agent's worker
+  doesn't confirm a message sent into its turn, or the chat can't write it down, the message
+  is held as `unconfirmed`. Before, it went out again after the turn, or came back to the
+  person as not sent.
 - **A queued message can stay in the queue while it is edited.** `harness::hold_queued
   { session_id, entry_id, held }`, internal, holds it at its place (`held_for: "edit"`)
   until the person is done, so nothing reads it half-written and a client that goes away
