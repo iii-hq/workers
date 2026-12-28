@@ -1463,6 +1463,94 @@ async fn an_inline_compaction_at_the_budget_is_recorded_and_emitted() {
     );
 }
 
+/// The messages of the step after `compact` left its record, as they went to
+/// context-manager, and the ones of the request it compacted; then the same
+/// step over a record with no file names, as an older harness left it.
+async fn around_a_compaction(inline: bool) -> [Vec<Value>; 3] {
+    let sent = |id: &str, name: &str, text: &str| {
+        json!({ "entry_id": id, "message": { "role": "user", "timestamp": 1, "content": [
+            { "type": "text", "text": text },
+            { "type": "file", "attachment_id": format!("a_{id}"), "name": name, "mime": "image/png", "size": 1 },
+        ] } })
+    };
+    let mut store = generate_world(compacted_assembly(Some(json!(180_000))));
+    store.assemble_reply["applied"]["tail_start_index"] = json!(2);
+    store.compact_reply = ok_compact();
+    let log = store.messages.get_mut(S).unwrap();
+    log[0] = sent("u1", "image.png", "What is this?");
+    log[2] = sent(
+        "u2",
+        "image.png",
+        r#"Fix @attachment(id="a_u2") as in @attachment(id="a_u1")"#,
+    );
+    let turn = store.get("harness_turn", S);
+    let stack = Stack::new(store, projects(), global(None)).await;
+    let request = if inline {
+        stack.run(S, 0).await;
+        stack.store().sent("context::assemble").pop()
+    } else {
+        let request = json!({ "session_id": S, "model": MODEL, "provider": "claude-code" });
+        harness::functions::compact::handle(&stack.deps, serde_json::from_value(request).unwrap())
+            .await
+            .unwrap();
+        stack.store().sent("context::compact").pop()
+    };
+    let messages =
+        |request: Option<Value>| request.unwrap()["messages"].as_array().unwrap().clone();
+    let compacted = messages(request);
+    let mut next = Vec::new();
+    for old_record in [false, true] {
+        {
+            let mut store = stack.store();
+            store.put("harness_turn", S, turn.clone());
+            store.assemble_reply["applied"] = json!({ "compacted": false });
+            if old_record {
+                let log = store.messages.get_mut(S).unwrap();
+                let record = log
+                    .iter_mut()
+                    .find(|entry| entry["custom"]["custom_type"] == "compaction")
+                    .unwrap();
+                let names = record["custom"]["data"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("file_names");
+                assert_eq!(
+                    names,
+                    Some(json!([{ "attachment_id": "a_u1", "name": "image.png" }]))
+                );
+            }
+        }
+        let steps = stack.store().sent("context::assemble").len();
+        stack.run(S, 0).await;
+        let mut assembled = stack.store().sent("context::assemble");
+        assert_eq!(assembled.len(), steps + 1);
+        next.push(messages(assembled.pop()));
+    }
+    let old = next.pop().unwrap();
+    [compacted, next.pop().unwrap(), old]
+}
+
+/// The step after a compaction sends the messages it kept as the request it
+/// compacted had them: the file named before the tail keeps its name, and the
+/// id that tells the other one apart from it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_messages_a_compaction_keeps_are_sent_as_before() {
+    for inline in [true, false] {
+        let [compacted, next, old] = around_a_compaction(inline).await;
+        assert_eq!(compacted.len(), 3);
+        assert_eq!(next, compacted[2..], "inline: {inline}");
+        assert_eq!(
+            next[0]["content"][0]["text"],
+            r#"Fix image.png (a_u2) as in image.png (@attachment(id="a_u1"))"#
+        );
+        // An older harness's record: the name is lost, the id is not.
+        assert_eq!(
+            old[0]["content"][0]["text"],
+            r#"Fix image.png as in @attachment(id="a_u1")"#
+        );
+    }
+}
+
 /// A context-manager older than 1.3.0 echoes no budget: the turn runs at
 /// the model's limit, and its compaction is a `limit` one, not logged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
