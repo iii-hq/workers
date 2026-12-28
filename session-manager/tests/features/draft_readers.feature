@@ -113,6 +113,45 @@ Feature: a draft stays a draft until it is sent
       """
     Then the response field "data" is "aGVsbG8="
 
+  Scenario: an agent gets no piece of an unsent file either, also of one sent in parts
+    When I call "session::upload-start" with:
+      """
+      { "session_id": "s_001", "name": "parts.txt", "mime": "text/plain", "size": 5 }
+      """
+    And I call "session::upload-chunk" with:
+      """
+      { "session_id": "s_001", "upload_id": "u_001", "offset": 0, "data": "aGVsbG8=" }
+      """
+    And I call "session::upload-finish" with:
+      """
+      { "session_id": "s_001", "upload_id": "u_001" }
+      """
+    Then the response field "attachment.attachment_id" is "a_003"
+    When I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "draft": "half-typed thought", "attachment_ids": ["a_002", "a_003"] }
+      """
+    And an agent calls "session::get-attachment" with:
+      """
+      { "session_id": "s_001", "attachment_id": "a_002", "offset": 0, "length": 2 }
+      """
+    Then the response is null
+    When an agent calls "session::get-attachment" with:
+      """
+      { "session_id": "s_001", "attachment_id": "a_003", "offset": 3 }
+      """
+    Then the response is null
+    When an agent calls "session::read-attachment" with:
+      """
+      { "attachment_id": "a_003", "offset": 1 }
+      """
+    Then the response is null
+    When I call "session::get-attachment" with:
+      """
+      { "session_id": "s_001", "attachment_id": "a_003", "offset": 3 }
+      """
+    Then the response field "data" is "bG8="
+
   Scenario: session::read-attachment gives an agent no unsent file, by its id alone either
     When an agent calls "session::read-attachment" with:
       """
