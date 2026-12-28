@@ -314,7 +314,7 @@ impl Uploads {
     fn free_name(&self, session_id: &str, name: &str) -> Result<String, StoreError> {
         // The uploads first: one finished in between is then in both lists.
         let mut taken: Vec<String> = self
-            .list(Some(session_id))?
+            .staged(Some(session_id))?
             .into_iter()
             .filter(|upload| !upload.finished)
             .map(|upload| upload.name)
@@ -355,7 +355,7 @@ impl Uploads {
     // an append would reach it.
     pub(super) fn stage(&self, asked: &StagedUpload) -> Result<StartedUpload, StoreError> {
         let _naming = lock(&self.naming);
-        let uploads = self.list(None)?;
+        let uploads = self.staged(None)?;
         let in_session = |upload: &&StagedUpload| upload.session_id == asked.session_id;
         let known = asked.client_key.as_ref().and_then(|key| {
             let mut of_session = uploads.iter().filter(in_session);
@@ -394,7 +394,7 @@ impl Uploads {
         Ok(StartedUpload::Open { upload })
     }
 
-    pub(super) fn list(&self, session_id: Option<&str>) -> Result<Vec<StagedUpload>, StoreError> {
+    pub(super) fn staged(&self, session_id: Option<&str>) -> Result<Vec<StagedUpload>, StoreError> {
         self.with_table(|table| {
             table
                 .uploads
@@ -687,6 +687,6 @@ mod tests {
         uploads.forget_session("s_1").unwrap();
         assert!(lock(&gone.hash).is_none());
         assert!(lock(&other.hash).is_some());
-        assert_eq!(uploads.list(None).unwrap().len(), 1);
+        assert_eq!(uploads.staged(None).unwrap().len(), 1);
     }
 }

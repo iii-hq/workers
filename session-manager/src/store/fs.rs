@@ -1934,7 +1934,7 @@ impl SessionStore for FsStore {
         session_id: Option<&str>,
     ) -> Result<Vec<StagedUpload>, StoreError> {
         let session = session_id.map(str::to_string);
-        self.on_uploads(move |uploads| uploads.list(session.as_deref()))
+        self.on_uploads(move |uploads| uploads.staged(session.as_deref()))
             .await
     }
 
