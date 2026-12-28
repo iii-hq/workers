@@ -772,14 +772,16 @@ describe('unsent chats', () => {
   })
 
   it('knows the stored copies of two files picked under one name', async () => {
-    const shot = { name: 'image.png', size: 1, type: 'x' }
+    const picked = ['first', 'second'].map((id) => ({
+      ...chipOf(id),
+      name: 'image.png',
+    }))
+    files.set(
+      'console-listed',
+      new Map(picked.map((chip) => [chip.id, chip.file])),
+    )
     const id = await listed(
-      {
-        files: [
-          { id: 'first', ...shot },
-          { id: 'second', ...shot },
-        ],
-      },
+      { files: picked.map(({ file: _file, ...chip }) => chip) },
       {
         draft_attachments: [
           { attachment_id: 'at-2', name: 'image-2.png', size: 1, mime: 'x' },
