@@ -420,3 +420,25 @@ async fn reports_are_retried_while_the_harness_is_away() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_limit_an_agent_tells_of_is_the_turns_and_keeps_the_agents_words() {
+    let data = json!({"usage_limit": true, "resets_at_ms": 1_794_186_300_000_u64});
+    let error = json!({"code": -32603, "message": "Usage limit exceeded.", "data": data});
+    let script = json!({"prompts": [{"error": error}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let end = s.completed("s1", "t1").await;
+    assert_eq!(end["status"], "failed");
+    assert_eq!(
+        end["failure"],
+        json!({"code": "llm.usage_limit", "retryable": false,
+            "details": {"usage_limit": true, "resets_at_ms": 1_794_186_300_000_u64}})
+    );
+    let reason = end["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("Usage limit exceeded. It resets on"),
+        "{end}"
+    );
+    assert!(!reason.contains('{'), "{end}");
+}

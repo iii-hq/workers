@@ -1320,14 +1320,16 @@ async fn an_agent_of_iii_s_own_that_cannot_ask_runs_only_on_full() {
     on("full");
     turn(&desk, "t3").await;
     assert_eq!(completed("t3")["status"], "completed");
-    // Its adapter is told too, each time a session is opened.
+    // Its adapter is told too, and that a probe is none.
     let log = desk.agent.log();
     let opened: Vec<&Value> = (log.iter())
         .filter(|frame| frame["method"] == "session/new")
         .collect();
     assert_eq!(opened.len(), probed + 1);
-    for frame in opened {
-        assert_eq!(frame["params"]["_meta"], json!({"iii": {"mode": "full"}}));
+    let (chat, probes) = opened.split_last().unwrap();
+    assert_eq!(chat["params"]["_meta"], json!({"iii": {"mode": "full"}}));
+    for frame in probes {
+        assert_eq!(frame["params"]["_meta"], json!({"iii": {"probe": true}}));
     }
     // Put on Manual after the turn began, and before the message is out.
     let read = std::sync::atomic::AtomicBool::new(false);

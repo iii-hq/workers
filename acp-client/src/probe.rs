@@ -227,8 +227,7 @@ async fn talk(
         tracing::debug!(agent = %entry.key, %reason, "the probe goes on after auth/status");
     }
     let mut params = json!({"cwd": cwd, "mcpServers": []});
-    // It sends no message, so nothing would have to be asked.
-    Habits::opens(entry, &mut params);
+    Habits::looks(entry, &mut params);
     let session = match call(agent, "session/new", params, timings.session_new).await {
         Ok(session) => session,
         Err(failure) => {

@@ -122,7 +122,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   the worker loads it. With no Node or an older one than it needs, the page
   says so and nothing is downloaded. There is no such agent yet. The adapter
   for the first one, Cursor's `@cursor/sdk`, is in `cursor/`: it runs only
-  in chats on Full, and nobody can sign in to it yet.
+  in chats on Full, offers the models and options of the person's account,
+  takes pictures, and says when a used-up limit resets. Nobody can sign in
+  to it yet.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;

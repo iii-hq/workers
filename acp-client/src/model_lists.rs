@@ -12,6 +12,7 @@ use tokio::time::timeout;
 
 use crate::builtin::{CODEX_ACP, package_name};
 use crate::cache::{AgentCache, ProbeStatus, field, is_mode, option_at, option_choices};
+use crate::cursor::GROK_BUILD;
 use crate::options::OptionValue;
 use crate::process::AgentProcess;
 use crate::wire;
@@ -204,8 +205,9 @@ impl AgentCache {
 }
 
 /// Puts the probe's session in each model once, to learn its options; the
-/// session is deleted after. Only for Codex's adapter, which keeps a pick in
-/// the session: another agent may save it as the person's default model.
+/// session is deleted after. Only for the adapters of Codex and of Cursor's
+/// library, which keep a pick in the session: another agent may save it as the
+/// person's default model.
 pub(crate) async fn open_models(
     agent: &AgentProcess,
     cache: &mut AgentCache,
@@ -216,7 +218,8 @@ pub(crate) async fn open_models(
     let (Some(info), Some(model)) = (&cache.agent_info, cache.model()) else {
         return;
     };
-    if info.name != adapter || !cache.is_config_option(&model.id) {
+    let is_codex = info.name == adapter;
+    if !is_codex && info.name != GROK_BUILD.id || !cache.is_config_option(&model.id) {
         return;
     }
     let Some(first) = model.current.clone() else {
@@ -235,6 +238,10 @@ pub(crate) async fn open_models(
                 continue;
             };
             cache.learn_answer(&answer);
+            // Cursor's starts each model at its own values.
+            if !is_codex {
+                continue;
+            }
             // Codex takes the effort along to the next model where that has
             // it, as it does in a chat: each is entered with the first one's.
             let mut now = AgentCache::new("");

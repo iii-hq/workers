@@ -196,12 +196,20 @@ impl Habits {
         Habits::asks_by(entry).is_some_and(|by| by != AsksBy::Nothing)
     }
 
-    /// Adds to what opens a session of the agent. One that asks nobody only
-    /// gets here in a chat where nobody has to be asked, or to be probed, and
-    /// its adapter opens none without this word.
+    /// Adds to what opens a session of the agent for a chat. One that asks
+    /// nobody only gets here where nobody has to be asked, and its adapter
+    /// opens none without this word.
     pub(crate) fn opens(entry: &AgentEntry, params: &mut Value) {
         if Habits::asks_by(entry) == Some(AsksBy::Nothing) {
             params["_meta"] = json!({"iii": {"mode": "full"}});
+        }
+    }
+
+    /// The same for a session that is only to be asked what it offers: it
+    /// starts nothing of the person's and takes no message.
+    pub(crate) fn looks(entry: &AgentEntry, params: &mut Value) {
+        if Habits::asks_by(entry) == Some(AsksBy::Nothing) {
+            params["_meta"] = json!({"iii": {"probe": true}});
         }
     }
 

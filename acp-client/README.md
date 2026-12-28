@@ -146,6 +146,8 @@ The agent runs with the `node` on the agent PATH, which isn't part of what iii i
 
 - iii doesn't ship the library. The program that loads it is iii's own, comes with the worker and is written to `data/acp-agents/.adapters` before each start. It gets the library's folder in a variable, and in another one a folder for its chats, `data/acp-agents/.kept/<id>`, which stays when the library is updated or removed.
 - It has no way to ask before a step yet, so it runs only in a chat on Full, or with `"auto_allow": true`. In any other chat the message fails, says so and starts nothing.
+- When the worker looks what it offers, it is told so (`_meta.iii.probe`): it then starts none of your hooks and servers, and keeps no chat.
+- When it can't list its models, a picked one can't be set: the message fails and says so, instead of running on another.
 - The page's `command` is empty, and a note says what starts. Nobody is asked about a signature: there is no program that could have one.
 - The page asks `node` for its version, and has a `refusal` when that is older than the library needs or there is none.
 - It needs no list from the registry, and wins over an agent there with the same id. A new version of the library comes with a new version of iii: the one installed before doesn't start any more then, says so, and is installed again through its page. Nor can you go back to it.

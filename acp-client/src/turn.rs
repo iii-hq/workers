@@ -35,6 +35,7 @@ use crate::permission::{
 };
 use crate::pi;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
+use crate::quota;
 use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
@@ -1385,7 +1386,17 @@ impl Turn {
         value: Option<String>,
     ) -> Result<(), Failure> {
         let Some(option) = option(&live.values, kind) else {
-            return Ok(());
+            // Cursor couldn't list its models. It would run on its own choice,
+            // which is another one, on the person's bill.
+            let own = Habits::asks_by(&self.entry) == Some(AsksBy::Nothing);
+            let picked = value.filter(|value| own && kind == OptionKind::Model && value != "auto");
+            return match picked {
+                Some(value) => Err(Failure::Other(format!(
+                    "{} couldn't list its models just now, so “{value}” can't be set and it didn't get the message. Send it again.",
+                    self.entry.name
+                ))),
+                None => Ok(()),
+            };
         };
         let due = Habits::of(&self.entry).writes(kind) && !live.written.contains(&option.id);
         let offered = |value: &String| option.values.iter().any(|(v, _)| v == value);
@@ -2380,10 +2391,17 @@ impl Turn {
             // The next message's answer could be to the prompt still open.
             self.stop_live(slot).await;
         }
-        let answer = answer.map_err(|error| {
-            let sentence = Habits::of(&self.entry).missing_model(&error);
-            sentence.map_or_else(|| error.into(), Failure::Other)
-        })?;
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(error) => {
+                if let Some((words, failure)) = quota::told(&error) {
+                    self.failure = failure;
+                    return Err(Failure::Other(words));
+                }
+                let sentence = Habits::of(&self.entry).missing_model(&error);
+                return Err(sentence.map_or_else(|| error.into(), Failure::Other));
+            }
+        };
         // One found finished stays that, whatever the stop left behind.
         if !finished
             && let Some(watch) = &watch

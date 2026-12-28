@@ -2,6 +2,7 @@
 //! it.
 
 use crate::report::{Failure, FailureDetails};
+use crate::rpc::RpcError;
 use crate::uploads::civil_from_days;
 
 /// The harness's code for a turn that ended on a used-up limit.
@@ -24,6 +25,33 @@ pub(crate) fn used_up(agent: &str, resets_at_ms: Option<u64>) -> (String, Failur
         }),
     };
     (format!("{agent}'s usage limit is reached.{reset}"), failure)
+}
+
+/// What a turn fails with whose agent told of a limit in its error's `data`,
+/// as iii's own adapters do: `usage_limit`, false where trying again helps,
+/// and `resets_at_ms` when that is known. The words stay the agent's.
+pub(crate) fn told(error: &RpcError) -> Option<(String, Option<Failure>)> {
+    let RpcError::Remote {
+        message,
+        data: Some(data),
+        ..
+    } = error
+    else {
+        return None;
+    };
+    let usage_limit = data["usage_limit"].as_bool()?;
+    let resets_at_ms = data["resets_at_ms"].as_u64();
+    let reset = resets_at_ms.map(|at| format!(" It resets on {}.", minute(at)));
+    let failure = usage_limit.then(|| Failure {
+        code: USAGE_LIMIT_CODE.to_string(),
+        retryable: false,
+        details: Some(FailureDetails {
+            usage_limit,
+            resets_at_ms,
+        }),
+    });
+    let words = message.trim();
+    Some((format!("{words}{}", reset.unwrap_or_default()), failure))
 }
 
 /// The first full minute that isn't before `ms`: `2026-11-09 at 01:05 UTC`.
@@ -104,6 +132,34 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_limit_an_adapter_tells_of_keeps_its_words() {
+        let error = |data: serde_json::Value| RpcError::Remote {
+            code: -32603,
+            message: "Usage limit exceeded.".into(),
+            data: Some(data),
+        };
+        let used = json!({"usage_limit": true, "resets_at_ms": 1_794_186_300_000_u64});
+        let (words, failure) = told(&error(used)).unwrap();
+        assert!(
+            words.starts_with("Usage limit exceeded. It resets on 2026-11-09 at"),
+            "{words}"
+        );
+        let failure = failure.unwrap();
+        assert_eq!(
+            (failure.code.as_str(), failure.retryable),
+            (USAGE_LIMIT_CODE, false)
+        );
+        assert_eq!(
+            failure.details.unwrap().resets_at_ms,
+            Some(1_794_186_300_000)
+        );
+        // Busy for now: no used-up limit, and no JSON in the words.
+        let busy = told(&error(json!({"usage_limit": false}))).unwrap();
+        assert_eq!(busy, ("Usage limit exceeded.".to_string(), None));
+        assert_eq!(told(&error(json!({"details": "x"}))), None);
+    }
 
     #[test]
     fn a_used_up_limit_names_its_reset_only_when_it_is_known() {
