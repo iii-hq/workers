@@ -745,6 +745,30 @@ pub async fn before_first_step(deps: &Deps, record: &mut TurnRecord) -> Result<(
     Ok(())
 }
 
+/// How long a conversation is left alone at least before it is compacted for
+/// having gone cold, however soon its cache ended.
+const IDLE_MIN_PAUSE_MS: i64 = 60 * 60_000;
+
+/// The conversation is long, its provider no longer has it cached, and its
+/// last answer is an hour or more ago: the next request reads all of it
+/// again. False with `compaction.idle: "never"`, and where nobody knows how
+/// long the provider keeps it.
+pub async fn went_cold(deps: &Deps, session_id: &str) -> bool {
+    let cfg = deps.cfg().await;
+    if cfg.compaction.idle == crate::config::IdleCompaction::Never {
+        return false;
+    }
+    let last = crate::context_snapshot::get(&deps.iii, session_id, cfg.session_timeout_ms).await;
+    matches!(last, Ok(Some(last)) if is_cold(&last, AgentMessage::now_ms()))
+}
+
+fn is_cold(last: &ContextSnapshotV1, now: i64) -> bool {
+    let quiet_until = last.timestamp.saturating_add(IDLE_MIN_PAUSE_MS);
+    last.cache_expires_at_ms
+        .is_some_and(|ends| now >= ends.max(quiet_until))
+        && measure(last) >= IDLE_MIN_TOKENS
+}
+
 /// Until when the provider has what `snapshot`'s request sent cached, asked
 /// only for a context worth compacting. `None` when the provider declares no
 /// time, or used no cache.

@@ -1477,6 +1477,19 @@ pub async fn inject(
     entry_id: Option<&str>,
     origin: Option<&Value>,
 ) -> Result<StartOutcome, HarnessError> {
+    inject_from(deps, session_id, message, entry_id, origin, false).await
+}
+
+/// [`inject`]; `scheduled`: a schedule sends it, so a long conversation that
+/// went cold since compacts first. Nobody is there to be asked.
+pub async fn inject_from(
+    deps: &Deps,
+    session_id: &str,
+    message: AgentMessage,
+    entry_id: Option<&str>,
+    origin: Option<&Value>,
+    scheduled: bool,
+) -> Result<StartOutcome, HarnessError> {
     if let Some(stored) = deps.session().await.stored(session_id).await? {
         ensure_writable(&stored.metadata, session_id)?;
         if super::harnesses::wanted_harness(None, Some(session_id), Some(&stored))?
@@ -1487,7 +1500,7 @@ pub async fn inject(
     }
     let cfg = deps.cfg().await;
 
-    let options = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
+    let mut options = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
         .await?
         .map(|rec| rec.options)
         .ok_or_else(|| {
@@ -1496,6 +1509,10 @@ pub async fn inject(
                  inherit model/options from"
             ))
         })?;
+
+    if scheduled && crate::autocompact::went_cold(deps, session_id).await {
+        crate::autocompact::mark_compact_first(&mut options);
+    }
 
     deliver(
         deps,

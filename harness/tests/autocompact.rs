@@ -1987,3 +1987,79 @@ async fn a_message_runs_on_the_whole_conversation_otherwise() {
     let assemble = &store.sent("context::assemble")[0];
     assert!(assemble["options"].get("previous_summary").is_none());
 }
+
+/// A schedule that wakes a long conversation after its cache ended compacts
+/// it first: nobody is there to be asked. Any other notification, a short
+/// pause, a known cache and `never` leave it whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedule_compacts_a_conversation_that_went_cold() {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.unwrap().as_millis() as i64;
+    let hour = 60 * 60_000;
+    // (case, by a schedule, last request, end of its cache, setting, compacts)
+    use harness::config::IdleCompaction::{Never, OnReturn};
+    for (case, scheduled, asked, ends, idle, compacts) in [
+        ("cold", true, now - hour, Some(now - 1), OnReturn, true),
+        (
+            "not a schedule",
+            false,
+            now - hour,
+            Some(now - 1),
+            OnReturn,
+            false,
+        ),
+        (
+            "a short pause",
+            true,
+            now - hour / 2,
+            Some(now - 1),
+            OnReturn,
+            false,
+        ),
+        (
+            "still cached",
+            true,
+            now - hour,
+            Some(now + hour),
+            OnReturn,
+            false,
+        ),
+        ("nobody knows", true, now - hour, None, OnReturn, false),
+        ("never", true, now - hour, Some(now - 1), Never, false),
+    ] {
+        let mut world = returned_world();
+        let mut snap = snapshot(S, 216_000, 0, 916_000);
+        snap["timestamp"] = json!(asked);
+        snap["cache_expires_at_ms"] = json!(ends);
+        world.put("harness_context", S, snap);
+        let stack = Stack::new(world, projects(), global(None)).await;
+        let mut cfg = (*stack.deps.cfg().await).clone();
+        cfg.compaction.idle = idle;
+        *stack.deps.config.write().await = Arc::new(cfg);
+        harness::functions::send::inject_from(
+            &stack.deps,
+            S,
+            harness::types::message::AgentMessage::user_text("The daily report is due."),
+            Some("fire-1"),
+            Some(&json!({ "notification": true, "binding": "b-1" })),
+            scheduled,
+        )
+        .await
+        .unwrap();
+        stack.run(S, 0).await;
+        let store = stack.copy();
+        assert_eq!(
+            store.sent("context::compact").len(),
+            usize::from(compacts),
+            "{case}"
+        );
+        let assemble = &store.sent("context::assemble")[0];
+        let summary = assemble["options"].get("previous_summary");
+        assert_eq!(summary.is_some(), compacts, "{case}");
+        let last = assemble["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(
+            last["content"][0]["text"], "The daily report is due.",
+            "{case}"
+        );
+    }
+}

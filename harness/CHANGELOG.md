@@ -49,6 +49,10 @@
   cached (`cache_expires_at_ms`), so a client can offer this to a person who
   returns to a long one. `compaction.idle` in the Chat settings turns the offer
   off (`never`).
+- **A schedule compacts a long conversation that went cold.** When it wakes one
+  over 200,000 tokens an hour or more after its last request, and the provider
+  no longer has it cached, the turn compacts first. `compaction.idle: "never"`
+  turns it off.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

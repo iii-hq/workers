@@ -628,6 +628,11 @@ pub(crate) fn inject_at(payload: Value, pointer: &str, value: Value) -> Value {
 /// `send::inject` rather than an engine call to `harness::send` so it keeps the
 /// notification origin marker (clients must not render it as human-typed) and a
 /// deterministic entry id (a redelivered event appends nothing new).
+fn is_schedule(binding: &Binding) -> bool {
+    let source = binding.source.as_ref();
+    source.is_some_and(|source| source.function_id == super::observe::CRON_ON_TICK_FN)
+}
+
 async fn notify_target(deps: &Deps, binding: &Binding, event: &Value) -> Result<(), String> {
     let session_id = binding
         .target
@@ -641,12 +646,13 @@ async fn notify_target(deps: &Deps, binding: &Binding, event: &Value) -> Result<
     let entry_id = fire_entry_id(&binding.id, binding.fires);
     let child_report = crate::child_report::read_origin_report(deps, binding).await;
     // Boxed: a send is a deep future inside a delivery's.
-    Box::pin(crate::functions::send::inject(
+    Box::pin(crate::functions::send::inject_from(
         deps,
         &session_id,
         message,
         Some(&entry_id),
         Some(&notification_origin(binding, child_report)),
+        is_schedule(binding),
     ))
     .await
     .map(|_| ())
@@ -1820,6 +1826,13 @@ mod tests {
         assert_eq!(record_entry_id("sub_1", 2), "e_obsfired_sub_1_2");
         // Redelivery of the same ordinal still dedupes against itself.
         assert_eq!(record_entry_id("sub_1", 2), record_entry_id("sub_1", 2));
+    }
+
+    #[test]
+    fn only_the_clock_is_a_schedule() {
+        assert!(is_schedule(&notify_binding("cron::on-tick")));
+        assert!(!is_schedule(&notify_binding("harness::on-timer")));
+        assert!(!is_schedule(&notify_binding("state::on-changed")));
     }
 
     fn notify_binding(function_id: &str) -> Binding {
