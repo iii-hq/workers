@@ -35,6 +35,14 @@
           "effort": {
             "type": "boolean"
           },
+          "instructions": {
+            "description": "Claude Code is told a turn's `instructions` (chat-harnesses Part 9, H47).",
+            "type": "boolean"
+          },
+          "limits": {
+            "description": "The iii functions of a conversation with limits (`limited: true` in its turns) are held to them: `harness::limits::check` judges each shell command that calls one (chat-harnesses Part 9, H53).",
+            "type": "boolean"
+          },
           "model": {
             "type": "boolean"
           },
@@ -44,6 +52,14 @@
           },
           "retry": {
             "description": "`harness::retry` re-runs a failed turn.",
+            "type": "boolean"
+          },
+          "said": {
+            "description": "What was said aloud in the conversation reaches Claude Code beside the next message, as a turn's `said`.",
+            "type": "boolean"
+          },
+          "side_chats": {
+            "description": "Its conversations have side chats, iii sessions that may do what the conversation may (`claude-code::permissions::check`, chat-harnesses H34, H38).",
             "type": "boolean"
           },
           "steer": {
@@ -61,9 +77,13 @@
           "compact",
           "delegation",
           "effort",
+          "instructions",
+          "limits",
           "model",
           "permissions",
           "retry",
+          "said",
+          "side_chats",
           "steer",
           "stop"
         ],
