@@ -947,6 +947,8 @@ already. What differs from a side chat:
   for a second without speaking. What the person says while the agent works joins its turn as another message.
 - **A request that comes back** because a card opened is said to be so (`not_delivered`); it is not sent again after the
   tap.
+- **What comes after the tap is told as any other answer**, also where it is another turn: Claude Code's ends as its card
+  opens, and iii's when its agent asks something. Until then the voice only says, once, that it waits.
 - The conversation need not be there yet: the first request makes it, or the first words that are only written.
 - `pause_after_secs` of `start` (10 to 600) is how long nobody speaks before it ends, in place of the setting.
 
@@ -1024,8 +1026,8 @@ What it sends is below, and what the engine's traces keep of it is in
 - **A call's words go to the agent**, as messages of the side chat, on the model
   its conversation runs on.
 - **A talk in a conversation of its own** sends the person's voice, silence included, the `brief` that the caller
-  gave, the last 12 messages, the text of the answers and what is typed there meanwhile to the service that talks. The
-  agent gets what the person asks for, and what was said and not asked beside its next message.
+  gave, the last 12 messages and the text of the answers, those to what is typed there meanwhile too, to the service
+  that talks. The agent gets what the person asks for, and what was said and not asked beside its next message.
 - **A talk in a side chat sends more**: the person's voice, silence included, the title of the
   conversation, how it began and its last messages word for word with their
   commands (up to 18 KB), what is new in it about every 20 seconds, the side chat's
