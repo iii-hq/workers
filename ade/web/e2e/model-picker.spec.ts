@@ -368,7 +368,7 @@ for (const agent of ['', '&agent']) {
     const levels = 'Default,Low,Persistent'
     await openPage(page, `?at=bar&effort=persistent&levels=${levels}${agent}`)
     for (const width of [430, 414, 390, 375, 360, 352, 340, 320]) {
-      await page.setViewportSize({ width, height: 700 })
+      await narrowWindowTo(page, width)
       const seen = await page.locator(TRIGGER).evaluate((button) => {
         const shown = (el: Element | null | undefined) =>
           (el?.getClientRects().length ?? 0) > 0
@@ -399,13 +399,28 @@ for (const agent of ['', '&agent']) {
   })
 }
 
-/** Makes the pane that wide, and waits until the row is drawn that way. */
-const narrowTo = (page: Page, width: number) =>
-  page.evaluate(async (px) => {
-    document.body.style.setProperty('--pane', `${px}px`)
+/** Waits two frames: the first may still draw what was there before. */
+const twoFrames = (page: Page) =>
+  page.evaluate(async () => {
     for (let frame = 0; frame < 2; frame += 1)
       await new Promise(requestAnimationFrame)
-  }, width)
+  })
+
+/** Makes the window that wide, and waits until the page is drawn that way. */
+async function narrowWindowTo(page: Page, width: number) {
+  await page.setViewportSize({ width, height: 700 })
+  await page.waitForFunction((px) => window.innerWidth === px, width)
+  await twoFrames(page)
+}
+
+/** Makes the pane that wide, and waits until the row is drawn that way. */
+async function narrowTo(page: Page, width: number) {
+  await page.evaluate(
+    (px) => document.body.style.setProperty('--pane', `${px}px`),
+    width,
+  )
+  await twoFrames(page)
+}
 
 for (const [name, query] of [
   ['a level that goes', '&effort=medium'],
@@ -431,7 +446,7 @@ for (const [name, query] of [
       ],
       [700, [660, 500, 436, 405, 404, 340, 300, 268]],
     ] as const) {
-      await page.setViewportSize({ width: viewport, height: 700 })
+      await narrowWindowTo(page, viewport)
       for (const width of widths) {
         await narrowTo(page, width)
         const seen = await page.locator(TRIGGER).evaluate((trigger) => {
