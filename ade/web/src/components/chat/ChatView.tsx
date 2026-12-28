@@ -5417,8 +5417,9 @@ export function ChatView({
                   submitBlocked || modelSwitch.pending || harnessSwitch.pending
                 }
                 // An Enter while the transcript still loads (a side chat
-                // just opened) waits for it instead of doing nothing.
-                holdSubmit={sessionHydrating}
+                // just opened), or while the folder is looked at after each
+                // turn, waits for that instead of doing nothing.
+                holdSubmit={sessionHydrating || workingDirResolving}
                 heldSends={heldSendsRef}
                 claimDraftSend={claimComposerSend}
                 autoFocus={

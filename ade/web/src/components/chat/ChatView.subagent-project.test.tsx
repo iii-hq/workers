@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   activateWorkingDir: vi.fn(),
   composerWorkingDir: undefined as string | null | undefined,
   composerModel: undefined as string | null | undefined,
+  composerHolds: undefined as [boolean?, boolean?] | undefined,
   composerSubmit: undefined as
     | undefined
     | ((payload: { text: string; attachments: [] }) => Promise<void>),
@@ -53,10 +54,13 @@ vi.mock('./Composer', () => ({
   Composer: (props: {
     workingDir?: string | null
     model?: string | null
+    submitBlocked?: boolean
+    holdSubmit?: boolean
     onSubmit?: typeof mocks.composerSubmit
   }) => {
     mocks.composerWorkingDir = props.workingDir
     mocks.composerModel = props.model
+    mocks.composerHolds = [props.submitBlocked, props.holdSubmit]
     mocks.composerSubmit = props.onSubmit
     return <textarea />
   },
@@ -163,6 +167,20 @@ it('still recovers a root chat whose folder is gone', async () => {
   await open(conversation())
   expect(mocks.activateWorkingDir).toHaveBeenCalledWith(WORKTREE)
   expect(onUpdateWorkingDir).toHaveBeenCalledWith('root', '/home/default')
+})
+
+it('holds an Enter while the folder is looked at, instead of dropping it', async () => {
+  let found = (_result: { status: string; path: string }) => {}
+  mocks.activateWorkingDir.mockReturnValue(
+    new Promise((resolve) => {
+      found = resolve
+    }),
+  )
+  await open(conversation())
+  // Nothing can go out yet, and what is sent now waits (`holdSubmit`).
+  expect(mocks.composerHolds).toEqual([true, true])
+  await act(async () => found({ status: 'active', path: WORKTREE }))
+  expect(mocks.composerHolds).toEqual([false, false])
 })
 
 it('shows a profile plain router model as its catalog entry', async () => {
