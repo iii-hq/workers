@@ -716,22 +716,23 @@ function UserMessage({
                 </Markdown>
               ) : null}
             </div>
-            {message.from ? <SentFromMark from={message.from} /> : null}
-            {/* The copy affordance rides the bubble's top-right edge and
- shows on hover; the bubble's shape already says who spoke. */}
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <CopyMessageButton
-                    text={message.content}
-                    attachments={chips}
-                    sessionId={sessionId}
-                    className="chat-user-copy"
-                  />
-                }
-              />
-              <TooltipContent side="top">Copy message</TooltipContent>
-            </Tooltip>
+            {/* Under the bubble, where they cover none of its words. They show
+                on hover; the bubble's shape already says who spoke. */}
+            <div className="chat-user-actions">
+              {message.from ? <SentFromMark from={message.from} /> : null}
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <CopyMessageButton
+                      text={message.content}
+                      attachments={chips}
+                      sessionId={sessionId}
+                    />
+                  }
+                />
+                <TooltipContent side="bottom">Copy message</TooltipContent>
+              </Tooltip>
+            </div>
           </div>
         </div>
       ) : null}

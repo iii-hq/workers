@@ -6,12 +6,13 @@ import {
 } from '@/components/shadcn/tooltip'
 import { Pressable } from '@/components/ui/Pressable'
 import { type SentFrom, sentFromText } from '@/lib/sent-from'
+import { actionClassName } from './CopyMessageButton'
 
 const HAND_HELD = ['phone', 'tablet']
 
 /**
- * Which device a message was written on, beside its copy button: shown when
- * the message is pointed at or focused, never on the bubble itself.
+ * Which device a message was written on, in the row under its bubble, beside
+ * the copy: shown when the message is pointed at or focused.
  */
 export function SentFromMark({ from }: { from: SentFrom }) {
   const text = `Sent from ${sentFromText(from)}`
@@ -24,13 +25,14 @@ export function SentFromMark({ from }: { from: SentFrom }) {
         render={
           <Pressable
             aria-label={text}
-            className="chat-user-copy chat-user-from flex items-center justify-center"
+            data-message-action="sent-from"
+            className={actionClassName}
           />
         }
       >
         <Icon aria-hidden className="size-4" />
       </TooltipTrigger>
-      <TooltipContent side="top">{text}</TooltipContent>
+      <TooltipContent side="bottom">{text}</TooltipContent>
     </Tooltip>
   )
 }

@@ -15,7 +15,8 @@ import { cn } from '@/lib/utils'
 import type { AssistantMessage, Attachment } from '@/types/chat'
 import { DrawnCheck } from './ChatGlyphs'
 
-const actionClassName =
+/** What every button of a message looks like. */
+export const actionClassName =
   'chat-message-action relative flex size-12 shrink-0 cursor-pointer items-center justify-center text-ink-ghost hover:text-ink sm:size-5'
 
 // The tap-scale needs a motion element; Pressable keeps the shared focus ring.
