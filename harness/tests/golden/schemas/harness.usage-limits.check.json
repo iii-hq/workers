@@ -67,6 +67,20 @@
               "limit"
             ],
             "type": "string"
+          },
+          {
+            "description": "The provider gave no answer: it is down, busy or can't be reached.",
+            "enum": [
+              "provider_away"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It wants a new sign-in, or a key that works.",
+            "enum": [
+              "signed_out"
+            ],
+            "type": "string"
           }
         ]
       }

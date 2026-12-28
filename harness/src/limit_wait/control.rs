@@ -74,7 +74,7 @@ pub struct WaitingForProvider {
 
 /// What a chat waits for that carries on by itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum WaitsFor {
+pub enum WaitsFor {
     Limit(WaitingForLimit),
     Provider(WaitingForProvider),
 }

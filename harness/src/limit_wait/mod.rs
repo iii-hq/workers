@@ -35,11 +35,10 @@ pub(crate) use account::{GONE, TryAccount, may_start_on, try_account};
 pub use check::{CheckRequest, CheckResponse, NotReady, check};
 pub use control::{
     CarryOnRequest, DontWaitRequest, LimitsListRequest, LimitsListResponse, WaitingForLimit,
-    WaitingForProvider, carry_on, dont_wait, list,
+    WaitingForProvider, WaitsFor, carry_on, dont_wait, list,
 };
 pub(crate) use control::{
-    EndNoted, WaitsFor, end_noted, setting_changed, sign_in_changed, stopped, waiting,
-    waiting_after,
+    EndNoted, end_noted, setting_changed, sign_in_changed, stopped, waiting, waiting_after,
 };
 pub use run::run;
 pub use store::SCOPE;

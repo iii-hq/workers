@@ -229,7 +229,11 @@ fn a_provider_that_is_away_holds_only_the_chat_that_waits_for_it() {
         json!({ "state": "waiting", "by": "send", "reason": "provider_away",
         "resets_at_ms": null, "due_at_ms": NOW + 60, "step": 0, "met_at_ms": 40 }),
     );
-    let own = answer(&[away.clone()], asked(json!({ "session_id": "s1" })), NOW);
+    let own = answer(
+        std::slice::from_ref(&away),
+        asked(json!({ "session_id": "s1" })),
+        NOW,
+    );
     assert_eq!(
         (own.ready, own.reason, own.until_ms, own.provider_named),
         (false, Some(NotReady::ProviderAway), Some(NOW + 60), false)
