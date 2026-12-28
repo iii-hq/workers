@@ -20,6 +20,8 @@
 
 ### Added
 
+- **A worker can ask a chat to stay where it is.** `iii:stop-following` on the message list stops it
+  from going back to its end, for a worker that shows a place further up, as reading aloud does.
 - **The click that installs Voice again starts the dictation** also in a browser that remembers
   dictation as switched off: it waits for a microphone that can start.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
