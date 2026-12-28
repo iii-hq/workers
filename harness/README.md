@@ -991,8 +991,8 @@ comes, the message runs on the whole conversation. A harness that takes
 (the send answers `queued: true`): it waits, is taken back and is held there
 like any queued message.
 
-A schedule (`cron::on-tick`) that wakes such a conversation compacts it first by
-itself, since nobody is there to be asked: when it is over 200,000 tokens, its
+A schedule that wakes such a conversation (one the cron worker saved, or an
+observer of `cron::on-tick`) compacts it first by itself, since nobody is there to be asked: when it is over 200,000 tokens, its
 provider's cache ended and its last request is an hour or more ago. Not with
 `compaction.idle: "never"`, and only in iii's own conversations.
 

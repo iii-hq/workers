@@ -457,6 +457,15 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 11] = [
     "workflow",
 ];
 
+/// The worker that runs the saved schedules.
+const CRON_WORKER: &str = "cron";
+
+/// Whether the cron worker sends it: a saved schedule's prompt.
+fn by_a_schedule(ctx: Option<&iii_sdk::InvocationCtx>) -> bool {
+    let caller = ctx.and_then(|ctx| ctx.caller.as_ref());
+    caller.and_then(|caller| caller.worker_name.as_deref()) == Some(CRON_WORKER)
+}
+
 /// Whether a send is a person's own message to an existing session
 /// ([`written_by_a_person`]): not `/compact`.
 fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
@@ -1104,7 +1113,16 @@ async fn start_with_delivery_lock(
     if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
         turn_loop::mark_parallel_request(&mut options);
     }
-    if req.options.as_ref().and_then(|o| o.compact_first) == Some(true) && prev.is_some() {
+    let compact_first = req.options.as_ref().and_then(|o| o.compact_first);
+    if let Some(prev) = &prev
+        && match compact_first {
+            Some(asked) => asked,
+            None => {
+                by_a_schedule(iii_sdk::current_invocation().as_ref())
+                    && crate::autocompact::went_cold(deps, &prev.session_id).await
+            }
+        }
+    {
         crate::autocompact::mark_compact_first(&mut options);
     }
     if let Some(voice) = &voice {
@@ -3563,6 +3581,27 @@ mod tests {
 
     // Prevents: a send that is no person's message settling the cards of the
     // iii model (only a person's own text answers one).
+    #[test]
+    fn a_saved_schedule_is_told_by_its_worker() {
+        let by = |worker: Option<&str>| iii_sdk::InvocationCtx {
+            function_id: crate::functions::SEND_ID.into(),
+            invocation_id: "inv".into(),
+            caller: worker.map(|name| iii_sdk::protocol::Caller {
+                worker_name: Some(name.into()),
+                ..Default::default()
+            }),
+            activation: None,
+            observe_depth: 0,
+            metadata: None,
+            traceparent: None,
+            baggage: None,
+        };
+        assert!(by_a_schedule(Some(&by(Some("cron")))));
+        assert!(!by_a_schedule(Some(&by(Some("ade")))));
+        assert!(!by_a_schedule(Some(&by(None))));
+        assert!(!by_a_schedule(None));
+    }
+
     #[test]
     fn only_a_persons_text_to_an_existing_session_answers_a_card() {
         let send = |value: Value| -> SendRequest { serde_json::from_value(value).unwrap() };
