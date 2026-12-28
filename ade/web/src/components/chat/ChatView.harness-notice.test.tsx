@@ -160,6 +160,28 @@ it('keeps only the line about Full once the chat has a message', async () => {
   expect(box()).toBeNull()
 })
 
+it('says it to a chat that comes from another harness, before the first message', async () => {
+  const from = (agent: string | undefined, role = 'assistant') =>
+    ({
+      ...started,
+      messages: [
+        ...started.messages,
+        { id: 'm2', role, content: 'Hello', createdAt: 2, agent },
+      ],
+    }) as Conversation
+  for (const agent of [undefined, 'iii', 'acp-codex']) {
+    await show(from(agent))
+    expect(box()?.textContent).toContain('Made-up runs on your own account.')
+  }
+  // It has replied here, or its first message is out.
+  for (const chat of [from('acp-made-up'), from(undefined, 'user')]) {
+    await show(chat)
+    expect(box()?.textContent).not.toContain(
+      'Made-up runs on your own account.',
+    )
+  }
+})
+
 it('waits for the chat’s mode, and asks nothing without approval-gate', async () => {
   gate.loaded = false
   await show(draft)

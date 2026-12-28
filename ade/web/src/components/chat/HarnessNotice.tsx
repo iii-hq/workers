@@ -10,8 +10,23 @@ import { Button } from '@/components/shadcn/button'
 import { Tray } from '@/components/ui/TrayButton'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { HarnessEntry, HarnessNotice } from '@/lib/harnesses'
+import type { Message } from '@/types/chat'
 
 const fullOnly = (harness: HarnessEntry) => `${harness.name} runs on Full only.`
+
+/**
+ * Whether the next message is the first to `harness` in this chat: it has none
+ * yet, or another harness wrote its last reply and nothing was sent since.
+ */
+export function isFirstMessageTo(
+  harness: string,
+  messages: ReadonlyArray<{ role: Message['role']; agent?: string }>,
+): boolean {
+  const last = messages.at(-1)
+  if (!last) return true
+  if (messages.some((message) => message.agent === harness)) return false
+  return last.role !== 'user'
+}
 
 /** The words, and a link that names where it leads. */
 function NoticeText({ notice }: { notice: HarnessNotice }) {
@@ -82,7 +97,7 @@ export function ComposerHarnessNotice({
   onFull,
 }: {
   harness: HarnessEntry
-  /** The chat has no message yet. */
+  /** The next message is the first to it in this chat. */
   fresh: boolean
   /** The chat's permission mode; null where it has none, or isn't read yet. */
   mode: PermissionMode | null
