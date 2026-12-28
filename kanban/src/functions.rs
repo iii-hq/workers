@@ -18,6 +18,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::after::{self, Tied};
 use crate::agents::{self, AgentList};
 use crate::board::{
     self, ActivityFilter, BoardContext, CommentFilter, CreateCommentInput, CreateTicketInput,
@@ -189,6 +190,9 @@ pub struct TicketCreateInput {
     /// What done means: one line each, something that can be checked ("Refuses a wrong signature").
     #[serde(default)]
     pub criteria: Option<Vec<CriterionInput>>,
+    /// Tickets it comes after (uuid or key), at most 10, of any project. It only informs: nothing is held back.
+    #[serde(default)]
+    pub after: Option<Vec<String>>,
     /// Who is making the change. Defaults to `user`.
     #[serde(default)]
     pub actor: Option<String>,
@@ -350,6 +354,9 @@ pub struct TicketUpdateInput {
     /// Replaces the whole list of what done means. An entry with the same words as one there keeps whether it is met and its proof; with other words, whatever its id, it is a new one, not met.
     #[serde(default)]
     pub criteria: Option<Vec<CriterionInput>>,
+    /// Replaces the tickets it comes after (uuid or key), at most 10, of any project; `[]` empties the list. Refused when one of them already comes after this ticket. It only informs: nothing is held back.
+    #[serde(default)]
+    pub after: Option<Vec<String>>,
     #[serde(default)]
     pub actor: Option<String>,
     /// Return the compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full ticket.
@@ -970,14 +977,7 @@ pub fn views<'a>(
     ids: impl IntoIterator<Item = &'a String>,
 ) -> Vec<TicketView> {
     ids.into_iter()
-        .filter_map(|id| {
-            view_of(
-                board,
-                id,
-                &context.done_status,
-                context.canceled_status.as_deref(),
-            )
-        })
+        .filter_map(|id| view_of(board, id, context))
         .collect()
 }
 
@@ -993,14 +993,9 @@ pub fn ticket_outcome(
     after: Option<Ticket>,
     related: &[String],
 ) -> Outcome<Option<TicketView>> {
-    let view = after.as_ref().map(|ticket| {
-        ticket_view(
-            board,
-            ticket,
-            &context.done_status,
-            context.canceled_status.as_deref(),
-        )
-    });
+    let view = after
+        .as_ref()
+        .map(|ticket| ticket_view(board, ticket, context));
     // Subtasks may be written while the ticket itself stays as it was.
     let tickets = view
         .iter()
@@ -1096,7 +1091,7 @@ pub fn board_view(
                     stage: stages.of(&column.id),
                     tickets: board::page(matching, limit(input.offset), limit(input.limit))
                         .into_iter()
-                        .map(|ticket| row_at(board, ticket, input.compact, moment))
+                        .map(|ticket| row_at(board, ticket, input.compact, &stages, moment))
                         .collect(),
                     total,
                 }
@@ -1158,6 +1153,7 @@ async fn ticket_create(ctx: Arc<Ctx>, input: TicketCreateInput) -> Result<Ticket
         milestones: input.milestones,
         due_at: input.due_at,
         criteria: input.criteria,
+        after: input.after,
         actor: input.actor,
     };
     let outcome = apply(&ctx, "ticket.created", |board, context, at| {
@@ -1188,6 +1184,11 @@ pub struct TicketGetView {
     pub activity_total: u64,
     /// The agent session at work on it now; null when none is.
     pub working: Option<AtWork>,
+    /// The tickets that come after this one, by number, at most 50.
+    pub waited_by: Vec<Tied>,
+    /// How many there are, only when `waited_by` has not all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_by_total: Option<u64>,
 }
 
 /// Non-comment activity entries `kanban::ticket::get` returns (the newest).
@@ -1237,6 +1238,25 @@ pub fn bound_for_get(mut view: TicketView) -> TicketGetView {
         view,
         activity_total,
         working: None,
+        waited_by: Vec::new(),
+        waited_by_total: None,
+    }
+}
+
+/// What `kanban::ticket::get` answers: pure, so it is testable without an engine.
+pub fn ticket_get_view(
+    board: &Board,
+    ticket: &Ticket,
+    config: &KanbanConfig,
+    moment: &Moment,
+) -> TicketGetView {
+    let context = BoardContext::from(config);
+    let (waited_by, total) = after::waited_by(board, ticket, &context.stages());
+    TicketGetView {
+        working: moment.on(&ticket.id).map(AtWork::from),
+        waited_by_total: (total > waited_by.len()).then_some(total as u64),
+        waited_by,
+        ..bound_for_get(ticket_view(board, ticket, &context))
     }
 }
 
@@ -1244,17 +1264,8 @@ async fn ticket_get(ctx: Arc<Ctx>, input: TicketGetInput) -> Result<TicketGetVie
     let config = config_snapshot(&ctx.config);
     let board = read(&ctx).await?;
     let ticket = board::find_ticket(&board, &input.id).ok_or_else(|| not_found(&input.id))?;
-    let view = ticket_view(
-        &board,
-        ticket,
-        &config.done_status,
-        config.canceled_status.as_deref(),
-    );
     let moment = moment(&ctx, &board, &config, None)?;
-    Ok(TicketGetView {
-        working: moment.on(&ticket.id).map(AtWork::from),
-        ..bound_for_get(view)
-    })
+    Ok(ticket_get_view(&board, ticket, &config, &moment))
 }
 
 /// Why `kanban::ticket::lookup` refuses `input` (`invalid_request`): no keys, or more than
@@ -1427,7 +1438,7 @@ pub fn ticket_list_view(
     let total = matching.len() as u64;
     let tickets: Vec<TicketRow> = board::page(matching, limit(input.offset), limit(input.limit))
         .into_iter()
-        .map(|ticket| row_at(board, ticket, input.compact, moment))
+        .map(|ticket| row_at(board, ticket, input.compact, &stages, moment))
         .collect();
     Ok(TicketList {
         count: tickets.len() as u64,
@@ -1449,10 +1460,11 @@ async fn ticket_links(ctx: Arc<Ctx>, input: TicketLinksInput) -> Result<TicketLi
     let board = read(&ctx).await?;
     let (mentions, mentioned_by) = board::ticket_links(&board, &input.id, &config.id_prefix)
         .ok_or_else(|| not_found(&input.id))?;
+    let stages = config.stages();
     let rows = |tickets: Vec<&Ticket>| -> Vec<TicketRow> {
         tickets
             .into_iter()
-            .map(|ticket| row(&board, ticket, false))
+            .map(|ticket| row(&board, ticket, false, &stages))
             .collect()
     };
     Ok(TicketLinks {
@@ -1481,6 +1493,7 @@ async fn ticket_update(ctx: Arc<Ctx>, input: TicketUpdateInput) -> Result<Ticket
         add_subtasks: input.add_subtasks,
         due_at: input.due_at,
         criteria: input.criteria,
+        after: input.after,
     };
     let actor = input
         .actor
@@ -1596,12 +1609,7 @@ pub(crate) async fn comment_create(
     let outcome = apply(&ctx, "comment.created", |board, context, at| {
         Ok(match board::create_comment(board, &create, at)? {
             Some(result) => {
-                let view = ticket_view(
-                    board,
-                    &result.ticket,
-                    &context.done_status,
-                    context.canceled_status.as_deref(),
-                );
+                let view = ticket_view(board, &result.ticket, context);
                 Outcome {
                     result: Some(comment_created(
                         result.comment.clone(),
@@ -1809,12 +1817,13 @@ async fn release_ship(ctx: Arc<Ctx>, input: ReleaseShipInput) -> Result<ShipResu
     let outcome = apply(&ctx, "ticket.updated", |board, context, at| {
         let (release, moved) =
             plan::ship_release(board, &input.id, input.move_open_to.clone(), context, at)?;
+        let stages = context.stages();
         Ok(Outcome {
             result: ShipResult {
                 release,
                 moved: moved
                     .iter()
-                    .map(|id| row(board, &board.tickets[id], false))
+                    .map(|id| row(board, &board.tickets[id], false, &stages))
                     .collect(),
             },
             tickets: views(board, context, &moved),
@@ -1875,6 +1884,7 @@ async fn label_convert(ctx: Arc<Ctx>, input: LabelConvertInput) -> Result<Conver
         let planned = plan::plan_convert(board, &convert)?;
         let buckets = planned.buckets(board);
         let converted = plan::apply_convert(board, &planned, &convert, context, at);
+        let stages = context.stages();
         Ok(Outcome {
             tickets: views(board, context, &converted.changed),
             result: ConvertResult {
@@ -1884,7 +1894,7 @@ async fn label_convert(ctx: Arc<Ctx>, input: LabelConvertInput) -> Result<Conver
                 tickets: converted
                     .changed
                     .iter()
-                    .map(|id| row(board, &board.tickets[id], false))
+                    .map(|id| row(board, &board.tickets[id], false, &stages))
                     .collect(),
             },
             comment: None,
