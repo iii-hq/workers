@@ -2856,7 +2856,7 @@ lock and before anything is appended; when the worker answers
 `merged: true` with the running `turn_id`, like iii's steering. The agent reads it only
 between two steps: a worker that can tell when answers `confirms_read: true` too, and names
 the message in `harness::turn::report { read }` once the agent has it. `harness::status`
-(verbose) lists such messages as `steered[] { entry_id, state }`: `unread`, `read`,
+(verbose) lists such messages as `steered[] { entry_id, state }`: `waiting`, `read`,
 `unconfirmed` when the turn ended first, `joined` when the worker does not tell. A refusal, an
 error or a timeout queues it as before. A turn being stopped, a message
 queued before this one (unless that waits for the turn's end, `after_turn`), a send from the harness's own worker and a

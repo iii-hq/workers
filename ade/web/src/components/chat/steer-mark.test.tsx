@@ -55,7 +55,7 @@ const show = (shown: Partial<Shown> = {}) =>
   )
 
 it('says that a message waits to be read, and then that it was', async () => {
-  rows = [{ id: 'm1', state: 'unread' }]
+  rows = [{ id: 'm1', state: 'waiting' }]
   await show()
   expect(host.textContent).toBe('Steer · waiting to be read')
   rows = [{ id: 'm1', state: 'read' }]
@@ -64,7 +64,7 @@ it('says that a message waits to be read, and then that it was', async () => {
 })
 
 it('says when a turn ended before the agent confirmed it', async () => {
-  rows = [{ id: 'm1', state: 'unread' }]
+  rows = [{ id: 'm1', state: 'waiting' }]
   await show()
   rows = [{ id: 'm1', state: 'unconfirmed' }]
   await show({ running: false })
@@ -72,7 +72,7 @@ it('says when a turn ended before the agent confirmed it', async () => {
 })
 
 it('shows nothing under any other message, and asks nothing of iii', async () => {
-  rows = [{ id: 'm2', state: 'unread' }]
+  rows = [{ id: 'm2', state: 'waiting' }]
   await show()
   expect(host.textContent).toBe('')
   listSteered.mockClear()
@@ -86,12 +86,12 @@ it('takes no late answer of another chat', async () => {
   listSteered.mockImplementationOnce(() => new Promise((r) => (answer = r)))
   await show()
   await show({ session: 's2' })
-  await act(async () => answer([{ id: 'm1', state: 'unread' }]))
+  await act(async () => answer([{ id: 'm1', state: 'waiting' }]))
   expect(host.textContent).toBe('')
 })
 
 it('keeps what it shows when a reading fails', async () => {
-  rows = [{ id: 'm1', state: 'unread' }]
+  rows = [{ id: 'm1', state: 'waiting' }]
   await show()
   listSteered.mockRejectedValueOnce(new Error('away'))
   await act(async () => ring?.())

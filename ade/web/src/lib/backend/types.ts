@@ -294,7 +294,7 @@ export type HarnessSwitchResult =
   | { status: 'refused'; code: string | null; message: string }
 
 /** `unconfirmed`: the turn ended first. `joined`: the harness's worker does not tell. */
-export type SteeredState = 'joined' | 'unread' | 'read' | 'unconfirmed'
+export type SteeredState = 'joined' | 'waiting' | 'read' | 'unconfirmed'
 
 /**
  * Preview of a message parked in the harness's server-side queue while a step

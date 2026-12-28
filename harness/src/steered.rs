@@ -45,7 +45,7 @@ pub enum SteeredState {
     /// The turn's worker has it, and does not tell when the agent reads it.
     Joined,
     /// The agent has not read it yet.
-    Unread,
+    Waiting,
     /// The agent has read it.
     Read,
     /// The turn ended before the agent confirmed reading it: it may not have got it.
@@ -140,7 +140,7 @@ fn told(row: Row, running: Option<&str>) -> SteeredMessage {
     let state = match row.read {
         None => SteeredState::Joined,
         Some(true) => SteeredState::Read,
-        Some(false) if running == Some(row.turn_id.as_str()) => SteeredState::Unread,
+        Some(false) if running == Some(row.turn_id.as_str()) => SteeredState::Waiting,
         Some(false) => SteeredState::Unconfirmed,
     };
     SteeredMessage {

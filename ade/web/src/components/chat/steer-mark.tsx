@@ -19,7 +19,7 @@ const MARKS: Record<SteeredState, { label: string; hint: string }> = {
     label: 'Steer',
     hint: 'Sent into the running turn',
   },
-  unread: {
+  waiting: {
     label: 'Steer · waiting to be read',
     hint: 'Waiting for the agent to read this. It reads between steps, after a running command finishes.',
   },
@@ -46,7 +46,7 @@ export function useSteerMarks({
 }: {
   sessionId: string
   enabled: boolean
-  /** Read again when a turn starts or ends: an unread message then becomes an unconfirmed one. */
+  /** Read again when a turn starts or ends: what still waited is then unconfirmed. */
   running: boolean
   listSteered: ChatBackend['listSteered']
   onQueuedMessage: ChatBackend['onQueuedMessage']

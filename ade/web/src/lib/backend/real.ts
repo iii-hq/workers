@@ -616,7 +616,7 @@ async function realListQueued(
 
 const STEERED: ReadonlySet<string> = new Set<SteeredState>([
   'joined',
-  'unread',
+  'waiting',
   'read',
   'unconfirmed',
 ])

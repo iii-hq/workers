@@ -347,7 +347,7 @@ async fn a_message_sent_into_the_turn_says_whether_the_agent_has_read_it() {
         |key: &str, state: &str| json!({ "entry_id": format!("e_idem_{key}"), "state": state });
     assert_eq!(
         marks(&stack).await,
-        json!([row("k2", "unread"), row("k3", "unread")])
+        json!([row("k2", "waiting"), row("k3", "waiting")])
     );
 
     // The turn's own message and one of nobody are passed over.
@@ -355,7 +355,7 @@ async fn a_message_sent_into_the_turn_says_whether_the_agent_has_read_it() {
     assert!(reports(&stack, &turn, read).await.ok);
     assert_eq!(
         marks(&stack).await,
-        json!([row("k2", "read"), row("k3", "unread")])
+        json!([row("k2", "read"), row("k3", "waiting")])
     );
 
     let end = json!({ "kind": "completed", "status": "cancelled" });
