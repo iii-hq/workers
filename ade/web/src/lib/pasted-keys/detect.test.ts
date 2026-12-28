@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { canAskForSecrets, KEPT_KEYS_EVENT, SECRET_CARD_EVENT } from './card'
+import {
+  canAskForSecrets,
+  isSecretCardDetail,
+  KEPT_KEYS_EVENT,
+  SECRET_CARD_EVENT,
+} from './card'
 import {
   detectPastedSecret,
   detectPastedSecrets,
@@ -8,27 +13,45 @@ import {
   splitAssignment,
 } from './detect'
 
+/** What the harness worker's card is tested against too. */
+const AGREED: {
+  events: { card: string; kept: string }
+  taken: Record<string, unknown>[]
+  refused: Record<string, unknown>[]
+  keys: [string, string | null][]
+} = JSON.parse(
+  readFileSync(
+    new URL(
+      '../../../../../harness/ui/src/ask/secret/kept-keys.json',
+      import.meta.url,
+    ),
+    'utf8',
+  ),
+)
 /** Made up, in the shape of the real thing. */
 const RANDOM = 'aB3dEF5gH7jK9mN1pQ2rS4tU6vW8xY0zAbCd'
 const GITHUB = `ghp_${RANDOM}`
 const NPM = `npm_${RANDOM}`
 
+/** `{alnum:36}` and the like, made up. */
+const MADE: Record<string, string> = {
+  alnum: 'aB3dEF5gH7jK9mN1pQ2rS4tU6vW8xY0zAbCd',
+  letters: 'aBdEFgHjKmNpQrStUvWxYzAbCdGhJkLnPqRs',
+  digits: '1234567890',
+  hex: '0123456789abcdef',
+}
+const made = (text: string) =>
+  text.replace(/\{(\w+):(\d+)\}/g, (_, kind, count) =>
+    (MADE[kind] ?? '').repeat(16).slice(0, Number(count)),
+  )
+
 describe('detectPastedSecret', () => {
-  // harness/ui/src/ask/secret.test.tsx has the same table: the two pages can't
-  // import one another, so this is what keeps them alike.
-  it.each([
-    [GITHUB, 'GITHUB_TOKEN'],
-    [NPM, 'NPM_TOKEN'],
-    [`sk-or-v1-${'0123456789abcdef'.repeat(4)}`, 'OPENROUTER_API_KEY'],
-    [`gsk_${RANDOM}${RANDOM.slice(0, 16)}`, 'GROQ_API_KEY'],
-    [`export MY_KEY="${NPM}" # ci`, 'MY_KEY'],
-    [`VITE_KEY=${NPM}`, null],
-    [`see ${NPM}`, null],
-    [`ghp_${'a'.repeat(36)}`, null],
-    ['npm publish', null],
-  ])('%s', (text, name) => {
-    expect(detectPastedSecret(text)?.name ?? null).toBe(name)
-  })
+  it.each(AGREED.keys.map(([text, name]) => [made(text), name]))(
+    '%s',
+    (text, name) => {
+      expect(detectPastedSecret(text ?? '')?.name ?? null).toBe(name)
+    },
+  )
 })
 
 describe('detectPastedSecrets', () => {
@@ -64,17 +87,15 @@ it('says why a name does not work', () => {
   }
 })
 
-it('meets the card of the harness under the same names', () => {
-  const card = readFileSync(
-    new URL(
-      '../../../../../harness/ui/src/ask/secret/kept-keys.ts',
-      import.meta.url,
-    ),
-    'utf8',
+it('meets the card of the harness as agreed', () => {
+  expect(SECRET_CARD_EVENT).toBe(AGREED.events.card)
+  expect(KEPT_KEYS_EVENT).toBe(AGREED.events.kept)
+  const sent = (detail: Record<string, unknown>) =>
+    detail.fill === 'function' ? { ...detail, fill: () => {} } : detail
+  expect(AGREED.taken.map(sent).filter(isSecretCardDetail)).toHaveLength(
+    AGREED.taken.length,
   )
-  for (const name of [SECRET_CARD_EVENT, KEPT_KEYS_EVENT]) {
-    expect(card).toContain(`= '${name}'`)
-  }
+  expect(AGREED.refused.map(sent).filter(isSecretCardDetail)).toEqual([])
 })
 
 it('knows which chats can ask for a secret, and when that is not known yet', () => {

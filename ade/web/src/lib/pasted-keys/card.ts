@@ -2,7 +2,8 @@
  * How a secret card in the transcript gets a key that was kept out of the
  * chat. The card is drawn by the harness worker, so the two meet in the page:
  * the card sends an event up through its chat, and that chat's composer
- * answers it. harness/ui/src/ask/secret/kept-keys.ts is the other half.
+ * answers it. harness/ui/src/ask/secret/kept-keys.ts is the other half, and
+ * kept-keys.json beside it is what both are tested against.
  */
 
 export const SECRET_CARD_EVENT = 'iii:secret-card'
@@ -41,7 +42,7 @@ export function canAskForSecrets(chat: {
   )
 }
 
-function isDetail(value: unknown): value is SecretCardDetail {
+export function isSecretCardDetail(value: unknown): value is SecretCardDetail {
   if (typeof value !== 'object' || value === null) return false
   const detail = value as Record<string, unknown>
   return (
@@ -73,7 +74,7 @@ export function onSecretCard(
     const from = event.target
     if (!(from instanceof Element) || !from.closest(HARNESS_SCOPE)) return
     const detail: unknown = event instanceof CustomEvent ? event.detail : null
-    if (isDetail(detail)) listener(detail)
+    if (isSecretCardDetail(detail)) listener(detail)
   }
   pane.addEventListener(SECRET_CARD_EVENT, hear)
   return () => pane.removeEventListener(SECRET_CARD_EVENT, hear)
