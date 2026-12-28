@@ -201,7 +201,11 @@ async fn refresh(listed: &mut Option<(Instant, Listed)>, engine: &impl Router) -
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct KindsRequest {}
+pub struct KindsRequest {
+    /// Where a text would be written, from general to specific, as in
+    /// `writing::draft`. Only `asks` of a kind follows it.
+    pub scope: Option<Vec<String>>,
+}
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct KindsResponse {
@@ -237,6 +241,11 @@ pub struct KindRow {
     pub settings: KindSettings,
     /// What its worker says about it, `null` while that is stopped.
     pub defaults: Option<KindDefaults>,
+    /// Every model that may get a text of this kind in `scope`, as
+    /// `provider::model`, in the order they are asked: the next one only when
+    /// one before it can't write. Empty when nothing can write now, `null` when
+    /// the router doesn't say.
+    pub asks: Option<Vec<String>>,
 }
 
 /// What a kind's worker brings. The settings win over it.
@@ -251,7 +260,12 @@ pub struct KindDefaults {
 }
 
 /// The running kinds and those that only have saved settings.
-pub fn list(listed: Listed, config: &WritingConfig, models: Named) -> KindsResponse {
+pub fn list(
+    listed: Listed,
+    config: &WritingConfig,
+    scope: &[String],
+    models: Named,
+) -> KindsResponse {
     let mut running = listed.kinds;
     let scoped = config.scopes.values().flat_map(|scope| scope.kinds.keys());
     let ids: BTreeSet<String> = running
@@ -262,6 +276,8 @@ pub fn list(listed: Listed, config: &WritingConfig, models: Named) -> KindsRespo
         .collect();
     let row = |id: String| {
         let settings = config.kind(&id);
+        let chosen = config.rules(&id, scope).model;
+        let asks = models.asked(chosen.as_deref(), &config.fallback_models);
         match running.remove(&id) {
             Some(Running { kind, worker, .. }) => KindRow {
                 label: kind.label,
@@ -273,6 +289,7 @@ pub fn list(listed: Listed, config: &WritingConfig, models: Named) -> KindsRespo
                     template: kind.template,
                     max_chars: kind.max_chars.filter(|max| *max > 0),
                 }),
+                asks,
                 id,
             },
             None => KindRow {
@@ -281,6 +298,7 @@ pub fn list(listed: Listed, config: &WritingConfig, models: Named) -> KindsRespo
                 running: false,
                 settings,
                 defaults: None,
+                asks,
                 id,
             },
         }

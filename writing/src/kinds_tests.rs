@@ -147,10 +147,10 @@ fn a_stopped_kind_is_listed_with_its_settings() {
         complete,
         ..parse(&Value::Null)
     };
-    assert!(list(of(true), &config, Named::default()).complete);
+    assert!(list(of(true), &config, &[], Named::default()).complete);
     let KindsResponse {
         kinds, complete, ..
-    } = list(of(false), &config, Named::default());
+    } = list(of(false), &config, &[], Named::default());
     assert!(!complete);
     let ids: Vec<_> = kinds.iter().map(|kind| (&*kind.id, kind.running)).collect();
     assert_eq!(
@@ -165,7 +165,7 @@ fn a_stopped_kind_is_listed_with_its_settings() {
     assert_eq!(
         serde_json::to_value(&kinds[2]).unwrap(),
         json!({ "id": "email", "label": "email", "worker": null, "running": false,
-            "settings": { "max_chars": 900 }, "defaults": null })
+            "settings": { "max_chars": 900 }, "defaults": null, "asks": null })
     );
     assert_eq!(kinds[3].settings.instructions.as_deref(), Some("In Latin"));
 }
@@ -184,8 +184,9 @@ fn a_running_kind_is_listed_with_what_its_worker_says() {
         automatic: Some("a::tiny".into()),
         chosen: Some("a::own".into()),
         is_chosen: true,
+        lists: None,
     };
-    let listed = list(listed, &config, models);
+    let listed = list(listed, &config, &[], models);
     assert_eq!(listed.automatic_model.as_deref(), Some("a::tiny"));
     assert_eq!(listed.chosen_model.as_deref(), Some("a::own"));
     assert!(listed.model_chosen);
@@ -194,10 +195,42 @@ fn a_running_kind_is_listed_with_what_its_worker_says() {
         json!({ "id": "commit", "label": "Commit message", "worker": "a", "running": true,
             "settings": { "instructions": "In Latin" },
             // No limit is none, not one of zero.
-            "defaults": { "instructions": "Short", "template": "Subject\n\nBody", "max_chars": null } })
+            "defaults": { "instructions": "Short", "template": "Subject\n\nBody", "max_chars": null },
+            "asks": null })
     );
     let title = listed.kinds[2].defaults.as_ref().unwrap();
     assert_eq!(title.max_chars, Some(title_prompt::MAX_TITLE_CHARS));
+}
+
+/// Prevents: a page that tells a person where their text goes, and leaves out a
+/// model of the project or the one that gets it when the first can't write.
+#[tokio::test]
+async fn a_kind_names_every_model_that_may_get_its_text() {
+    let config = WritingConfig::from_json(&json!({
+        "fallback_models": ["gpt-6-luna", "claude-haiku-5-5"],
+        "kinds": { "email": { "model": "local::tiny" } },
+        "scopes": { "repo:o/n": { "model": "claude-haiku-5-5" } },
+    }))
+    .unwrap();
+    let mut router = Fake::new([]);
+    let asks = async |router: &Fake, config: &WritingConfig, scope: &[String]| {
+        let models = named_models(router, config).await;
+        let listed = list(parse(&Value::Null), config, scope, models);
+        let kinds = listed.kinds.into_iter().map(|kind| (kind.id, kind.asks));
+        kinds.collect::<BTreeMap<_, _>>()
+    };
+    let (codex, claude) = ("codex::codex/gpt-6-luna", "claude::claude-haiku-5-5");
+    let here = asks(&router, &config, &[]).await;
+    assert_eq!(here[TITLE], Some(vec![codex.into(), claude.into()]));
+    assert_eq!(here["email"].as_ref().unwrap()[0], "local::tiny");
+    let there = asks(&router, &config, &["repo:o/n".into()]).await;
+    assert_eq!(there[TITLE], Some(vec![claude.into(), codex.into()]));
+
+    let nobody = WritingConfig::from_json(&json!({ "fallback_models": ["none"] })).unwrap();
+    assert_eq!(asks(&router, &nobody, &[]).await[TITLE], Some(vec![]));
+    // The rest of the order can't be told, so nothing is said of the first either.
+    router.down = vec![MODELS_ID];
+    assert_eq!(asks(&router, &config, &[]).await["email"], None);
 }
 
 #[tokio::test]

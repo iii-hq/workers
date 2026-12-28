@@ -109,10 +109,28 @@ pub struct Named {
     pub chosen: Option<String>,
     /// One is chosen for all texts, also when it can't be told which.
     pub is_chosen: bool,
+    /// The router's providers and models, when it named both.
+    pub lists: Option<(Vec<Value>, Vec<Value>)>,
+}
+
+impl Named {
+    /// Every model that may get a text for which `chosen` holds, in the order
+    /// [`write`] asks them. `None` when the router doesn't say.
+    pub fn asked(&self, chosen: Option<&str>, fallback_models: &[String]) -> Option<Vec<String>> {
+        let (providers, models) = self.lists.as_ref()?;
+        let asked = candidates(chosen, fallback_models, providers, models).into_iter();
+        Some(
+            asked
+                .take(MAX_MODELS)
+                .map(|model| model.to_string())
+                .collect(),
+        )
+    }
 }
 
 pub async fn named_models(router: &impl Router, config: &WritingConfig) -> Named {
     let (providers, models) = lists(router).await;
+    let complete = providers.is_ok() && models.is_ok();
     let (providers, models) = (providers.unwrap_or_default(), models.unwrap_or_default());
     let first = |chosen: Option<&str>, order: &[String]| {
         let found = candidates(chosen, order, &providers, &models);
@@ -125,6 +143,7 @@ pub async fn named_models(router: &impl Router, config: &WritingConfig) -> Named
         automatic: first(None, &config.fallback_models),
         chosen: first(saved, &[]),
         is_chosen: saved.is_some(),
+        lists: complete.then_some((providers, models)),
     }
 }
 

@@ -30,7 +30,8 @@ writing_kind is invalid. Can take up to 105 seconds.";
 
 pub const KINDS_ID: &str = "writing::kinds";
 const KINDS_DESC: &str = "List the kinds of text writing::draft knows: those of the running \
-workers, and those that only have saved settings (running: false). Also names the model the \
+workers, and those that only have saved settings (running: false). asks names every model that \
+may get a text of a kind in scope, in order. Also names the model the \
 person chose (model_chosen: true and chosen_model: null means that it can't be told now which), \
 and the one that writes while none is chosen. refused names the writing_kind declarations that don't count, and \
 why. complete: false means that the engine didn't answer and the list may be old.";
@@ -78,7 +79,7 @@ pub fn register(iii: &Arc<IIIClient>, config: SharedConfig) {
     );
 
     let engine = iii.clone();
-    let list_kinds = RegisterFunction::new_async(move |_: KindsRequest| {
+    let list_kinds = RegisterFunction::new_async(move |request: KindsRequest| {
         let (engine, settings, known) = (engine.clone(), config.clone(), registry.clone());
         async move {
             let config = settings.read().await.clone();
@@ -86,7 +87,8 @@ pub fn register(iii: &Arc<IIIClient>, config: SharedConfig) {
                 known.shown(engine.as_ref()),
                 ask::named_models(engine.as_ref(), &config),
             );
-            Ok::<KindsResponse, Error>(kinds::list(listed, &config, models))
+            let scope = request.scope.unwrap_or_default();
+            Ok::<KindsResponse, Error>(kinds::list(listed, &config, &scope, models))
         }
     });
     iii.register_function(
