@@ -1126,7 +1126,7 @@ pub fn board_view(
         as_of: newest_write(board),
         projects: plan::project_views(board, &context, true),
         releases: plan::release_views(board, &context),
-        milestones: overview::milestone_rows(board, &context, moment),
+        milestones: overview::milestone_rows(board, config, moment),
         offsets: None,
     };
     view.offsets = moment.calendar.offsets(input.zone.as_deref(), &view);
@@ -2040,7 +2040,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         ctx,
         "kanban::overview::get",
         "See how the projects are going",
-        "Read every project at once: how many tickets are done, its pace (tickets a week), when it lands against when it is due (state: done, late, early, on_time, quiet = nothing changed for 5 days, none = nothing to compare, with why), its milestones with the same, how many agents work on it. Also what waits for the person (open questions, tickets ready to look at, their own due soon), who works on what now, what happened last, and tickets done by day. With project (id or name) it is about that one, with the tickets of each milestone. Give zone, the person's timezone, so that days are theirs.",
+        "Read every project at once: how many tickets are done, its pace (tickets done a week), when it lands with the agents it has now against when it is due (state: done, late, early, on_time, quiet = nothing changed for 5 days, none = nothing to compare, with why), its milestones with the same, how many agents work on it. Also what waits for the person (open questions, tickets ready to look at, their own due soon), who works on what now, what happened last, and tickets done by day. With project (id or name) it is about that one, with the tickets of each milestone. Give zone, the person's timezone, so that days are theirs.",
         overview::overview_get,
     );
     register(
@@ -2193,7 +2193,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         ctx,
         "kanban::project::agents",
         "Change how many agents a project has",
-        "Set how many agents may work on a project at once, by changing the dispatch rules that name it in the kanban configuration. A person decides this, never an agent. One more goes to the rule with the longest queue, one less comes from the one with the fewest running, and each keeps at least one. Returns the number before and after, and each rule's part; dry_run answers the same without changing anything.",
+        "Set how many agents may work on a project at once, by changing the dispatch rules that name it in the kanban configuration. A person decides this, never an agent. One more goes to the rule with the longest queue, one less comes from the one with the fewest running, and each keeps at least one. Returns the number before and after, and each rule's part; dry_run answers the same without changing anything. When the project would land with as many: kanban::overview::get with agents.",
         said(limits::project_agents),
     );
     register_titled(
