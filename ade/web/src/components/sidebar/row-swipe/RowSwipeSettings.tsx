@@ -44,10 +44,7 @@ export function RowSwipeSettings({
       onValueChange={(value) => changeRowSwipe(slot, value as RowSwipe)}
       items={OPTIONS}
     >
-      <SelectTrigger
-        aria-label={label}
-        className="h-9 min-w-40 border-border bg-card text-sm hover:bg-surface-hover"
-      >
+      <SelectTrigger aria-label={label} className="min-w-40">
         <SelectValue />
       </SelectTrigger>
       <SelectContent align="end">

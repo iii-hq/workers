@@ -54,8 +54,8 @@
   color: var(--color-ink-faint);
   font-family: var(--font-inter);
   /* Larger than this "Unarchive" doesn't fit. */
-  font-size: min(0.6875rem, 12px);
-  font-weight: 500;
+  font-size: min(0.6875rem, 11.5px);
+  font-weight: var(--font-weight-medium);
   line-height: 14px;
   outline: none;
   user-select: none;
