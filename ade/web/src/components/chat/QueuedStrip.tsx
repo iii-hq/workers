@@ -1,3 +1,6 @@
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+// Changed for ADE.
+
 import {
   ArrowUp,
   ChevronDown,
