@@ -11,6 +11,7 @@ use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::description::SET_DESCRIPTION_ID;
 use crate::error::HarnessError;
+use crate::types::attachment_names::{FileNames, Reader, listed};
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, FunctionResultMessage};
 
@@ -355,6 +356,7 @@ fn items(
         })
         .collect();
     let mut items = Vec::new();
+    let mut files = FileNames::default();
     for entry in entries
         .iter()
         .take_while(|entry| entry.entry_id != before_entry_id)
@@ -376,11 +378,13 @@ fn items(
             Some(AgentMessage::User(user)) => {
                 let speaker = speaker(entry);
                 let mut lines = vec![format!("[{speaker}] {id}")];
-                let body = ContentBlock::join_text(&user.content);
+                let content = listed(&user.content, &files, Reader::Agent);
+                let body = ContentBlock::join_text(&content);
                 if !body.is_empty() {
                     lines.push(cut(&body, limits.text));
                 }
-                lines.extend(user.content.iter().filter_map(attached));
+                lines.extend(content.iter().filter_map(attached));
+                files.remember(&user.content);
                 let kind = match other_origin(entry) {
                     None => Kind::Sent,
                     Some(_) => Kind::Message,
