@@ -114,6 +114,13 @@ describe('toolRows', () => {
     expect(placesLine(row)).toBe(
       'From your home folder (a/review) and your home folder (b/review)',
     )
+    // An older directory doesn't say where they come from.
+    const [old] = toolRows(
+      'skills',
+      [skill('a/review'), skill('b/review')],
+      NONE,
+    )
+    expect(placesLine(old)).toBe('From a/review and b/review')
   })
 
   it("puts the person's own before the kits' and the workers'", () => {

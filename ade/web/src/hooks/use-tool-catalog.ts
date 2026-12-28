@@ -21,7 +21,7 @@ export type ToolListState = 'reading' | 'slow' | 'ready' | 'missing' | 'failed'
 
 export interface ToolList {
   state: ToolListState
-  /** Null until the list is read. */
+  /** Null until the list is read; from the last time while it can't be. */
   rows: readonly (SkillEntry | McpServerEntry)[] | null
 }
 
@@ -69,12 +69,16 @@ type SetLists = Dispatch<SetStateAction<Record<ToolKind, ToolList>>>
 
 function read(kind: ToolKind, setLists: SetLists): () => void {
   let alive = true
-  // A list that was read stays until the next one is.
-  const set = (list: ToolList) => {
+  // A list that was read stays until the next one is. That it could not be
+  // read again shows beside it, that it is being read again doesn't.
+  const set = ({ state, rows }: ToolList) => {
     if (!alive) return
-    setLists((lists) =>
-      list.rows || !lists[kind].rows ? { ...lists, [kind]: list } : lists,
-    )
+    setLists((lists) => {
+      const kept = lists[kind].rows
+      const waits = state === 'reading' || state === 'slow'
+      if (kept && waits) return lists
+      return { ...lists, [kind]: { state, rows: rows ?? kept } }
+    })
   }
   set(READING)
   const slow = setTimeout(() => set({ state: 'slow', rows: null }), SLOW_MS)

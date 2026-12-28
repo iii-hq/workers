@@ -404,9 +404,9 @@ impl SwitchedOff {
         self.skill(id).is_some()
     }
 
-    /// Why the skill with this id is not given, when it is off.
-    pub fn skill_refusal(&self, id: &str) -> Option<String> {
-        let skill = self.skill(id)?;
+    /// Why the skill `id`, called `name`, is not given, when it is off.
+    fn skill_refusal(&self, id: &str, name: &str) -> Option<String> {
+        let skill = find(&self.off.skills, name)?;
         Some(format!(
             "The skill `{id}` is switched off {}. Go on without it, or say so if the task needs \
              it. Only the person can switch it on.",
@@ -416,10 +416,16 @@ impl SwitchedOff {
 
     /// Take what is off out of a directory function's `answer`. The refusal
     /// when the answer itself is a skill that is off: the directory also
-    /// finds one by another spelling of its id, so its answer decides.
+    /// finds one by another spelling of its id, so its answer decides, and by
+    /// its name where it says one: the catalog may not have been read yet.
     pub fn strip(&self, function_id: &str, answer: &mut Value) -> Option<String> {
         match function_id {
-            SKILLS_GET_ID => return self.skill_refusal(answer.get("id")?.as_str()?),
+            SKILLS_GET_ID => {
+                let text = |key: &str| answer.get(key).and_then(Value::as_str);
+                let id = text("id")?;
+                let name = text("name").unwrap_or_else(|| self.catalog.name_of(id));
+                return self.skill_refusal(id, name);
+            }
             "directory::skills::list" => self.strip_rows(answer),
             "directory::skills::index" => self.strip_index(answer),
             "directory::search_functions" => {
