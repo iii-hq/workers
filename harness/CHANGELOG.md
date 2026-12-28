@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **An answer can carry files.** A row of `harness::ask::answer`'s `answers`
   takes `attachments`, the `image` and `file` blocks of a user message; they
   arrive as blocks of the message the answer becomes. A harness worker says
