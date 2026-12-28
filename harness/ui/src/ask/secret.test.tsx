@@ -25,6 +25,7 @@ vi.mock('@iii-dev/console-ui', () => ({
 
 import { createAskRenderer } from '.'
 import { KEPT_KEYS_EVENT, SECRET_CARD_EVENT } from './secret/kept-keys'
+import AGREED from './secret/kept-keys.json'
 import { detectPastedSecret } from './secret/secretRequest'
 
 const NOW = Date.parse('2027-01-05T09:00:00Z')
@@ -1115,7 +1116,7 @@ describe('a key the person kept out of the message', () => {
     const heard: Payload[] = []
     card.section.addEventListener(SECRET_CARD_EVENT, (event) => {
       const { fill, ...detail } = (event as CustomEvent).detail
-      heard.push(detail)
+      heard.push(fill ? { ...detail, fill: typeof fill } : detail)
       fill?.(kept)
     })
     return heard
@@ -1134,14 +1135,15 @@ describe('a key the person kept out of the message', () => {
   it('is filled in, says so, and goes nowhere before Save', async () => {
     const at = world()
     const { card, heard } = await openLate(at, { NPM_TOKEN: MARKER })
-    expect(heard).toEqual([{ sessionId: 's1', names: ['NPM_TOKEN'], state: 'open' }])
     expect(card.field().value).toBe(MARKER)
     expect(card.field().type).toBe('password')
     expect(card.text()).toContain('Filled in with what you kept out of this chat. Only Save hands it over.')
     expect(at.sent('secrets::once::set')).toEqual([])
     await card.press('Save')
     expect(at.sent('secrets::once::set')[0].fields[0].value).toBe(MARKER)
-    expect(heard.slice(1)).toEqual([{ sessionId: 's1', names: ['NPM_TOKEN'], state: 'saved' }])
+    // The message box is tested against the same file.
+    expect(heard).toEqual(AGREED.taken)
+    expect([SECRET_CARD_EVENT, KEPT_KEYS_EVENT]).toEqual([AGREED.events.card, AGREED.events.kept])
   })
 
   it('fills hidden fields only, and nothing it was not asked for', async () => {
@@ -1218,19 +1220,15 @@ it('leaves a key pasted as text to the message box', async () => {
   expect(card.field().value).toBe(KEY)
 })
 
-// ade/web/src/lib/pasted-keys/detect.test.ts has the same table: the two pages
-// can't import one another, so this is what keeps them alike.
-const RANDOM = 'aB3dEF5gH7jK9mN1pQ2rS4tU6vW8xY0zAbCd'
-it.each([
-  [`ghp_${RANDOM}`, 'GITHUB_TOKEN'],
-  [`npm_${RANDOM}`, 'NPM_TOKEN'],
-  [`sk-or-v1-${'0123456789abcdef'.repeat(4)}`, 'OPENROUTER_API_KEY'],
-  [`gsk_${RANDOM}${RANDOM.slice(0, 16)}`, 'GROQ_API_KEY'],
-  [`export MY_KEY="npm_${RANDOM}" # ci`, 'MY_KEY'],
-  [`VITE_KEY=npm_${RANDOM}`, null],
-  [`see npm_${RANDOM}`, null],
-  [`ghp_${'a'.repeat(36)}`, null],
-  ['npm publish', null],
-])('knows a key by its shape: %s', (text, name) => {
-  expect(detectPastedSecret(text)?.name ?? null).toBe(name)
+/** `{alnum:36}` and the like, made up. */
+const MADE: Record<string, string> = {
+  alnum: 'aB3dEF5gH7jK9mN1pQ2rS4tU6vW8xY0zAbCd',
+  letters: 'aBdEFgHjKmNpQrStUvWxYzAbCdGhJkLnPqRs',
+  digits: '1234567890',
+  hex: '0123456789abcdef',
+}
+const made = (text: string) =>
+  text.replace(/\{(\w+):(\d+)\}/g, (_, kind, count) => (MADE[kind] ?? '').repeat(16).slice(0, Number(count)))
+it.each(AGREED.keys.map(([text, name]) => [made(text ?? ''), name]))('knows a key by its shape: %s', (text, name) => {
+  expect(detectPastedSecret(text ?? '')?.name ?? null).toBe(name)
 })

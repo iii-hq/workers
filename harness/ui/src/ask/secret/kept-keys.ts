@@ -5,7 +5,7 @@ import { chatOf } from './SecretRequestParts'
  * console holds them in the page, so the card asks there: an event goes up
  * through the chat, and its message box answers. A console that doesn't know
  * the event leaves the fields empty. ade/web/src/lib/pasted-keys/card.ts is
- * the other half.
+ * the other half, and kept-keys.json is what both are tested against.
  */
 export const SECRET_CARD_EVENT = 'iii:secret-card'
 /** Comes on the chat's pane when it may hold a key it didn't before. */
