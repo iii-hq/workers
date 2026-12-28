@@ -236,8 +236,17 @@ async fn a_turn_the_agent_ends_at_a_no_is_no_stopped_turn() {
     let itself = json!({"reason": "cancelled", "message": "The agent stopped the turn itself.", "tone": "warn"});
     let declined = json!({"reason": "declined",
         "message": "The agent stopped when its request was declined. Tell it what to do instead."});
+    // The declined call, told only now.
+    let late = json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run ls"});
     let no = json!({"answers": [{"header": "Permission", "choice": "Reject"}]});
     let cases = [
+        (
+            no.clone(),
+            late,
+            "completed",
+            "e_t1_stopped_early",
+            &declined,
+        ),
         (
             no.clone(),
             over,
