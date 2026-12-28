@@ -7,6 +7,8 @@
  */
 
 import type { BoardRead, Summary } from './api'
+import { type Stage, stagesOf } from './stages'
+import { heardOf, tieOf, withAfter } from './ties'
 
 export interface Lane {
   id: string
@@ -17,11 +19,12 @@ export interface Lane {
   total: number
 }
 
-/** What the app knows besides the lanes: the newest version applied per ticket, and when tickets were deleted. */
+/** What the app knows besides the lanes: the newest version applied per ticket, when tickets were deleted, and what each column stands for. */
 export interface Memo {
   versions: Map<string, number>
   tombstones: Map<string, number>
   placed: Placed
+  stages: ReadonlyMap<string, Stage>
 }
 
 /**
@@ -31,7 +34,12 @@ export interface Memo {
  */
 export type Placed = Map<string, string>
 
-export const newMemo = (): Memo => ({ versions: new Map(), tombstones: new Map(), placed: new Map() })
+export const newMemo = (): Memo => ({
+  versions: new Map(),
+  tombstones: new Map(),
+  placed: new Map(),
+  stages: new Map(),
+})
 
 export interface WriteKind {
   /** `ticket.moved`: `order` is the ticket's position in a column the worker just renumbered. */
@@ -158,8 +166,24 @@ export function applyWrite(lanes: readonly Lane[], s: Summary, memo: Memo, kind:
   memo.versions.set(s.id, at)
   if (s.deleted_at) memo.tombstones.set(s.id, Math.max(at, time(s.deleted_at)))
   else memo.tombstones.delete(s.id)
-  return upsert(lanes, s, kind, memo.placed)
+  return heard(upsert(lanes, asHeard(lanes, s, memo), kind, memo.placed), s, memo.stages)
 }
+
+/** A card that comes with what it says of the tickets before it: one of those may have changed since, and been heard first. */
+const asHeard = (lanes: readonly Lane[], s: Summary, memo: Memo): Summary =>
+  withAfter(s, (id, said) => {
+    const row = findRow(lanes, id)
+    if (row) return tieOf(row, memo.stages)
+    return (memo.tombstones.get(id) ?? 0) > time(s.updated_at) ? undefined : said
+  })
+
+/** The cards that come after `s` say what it is now; every other one, and every other lane, is the very same. */
+const heard = (lanes: Lane[], s: Summary, stages: Memo['stages']): Lane[] =>
+  lanes.map((lane) =>
+    lane.rows.some((row) => row.after_ids.includes(s.id))
+      ? { ...lane, rows: lane.rows.map((row) => heardOf(row, s, stages)) }
+      : lane,
+  )
 
 export interface Write {
   summary: Summary
@@ -168,21 +192,27 @@ export interface Write {
 
 /**
  * A board read: its lanes, without the tickets this app saw deleted after the
- * version the read holds, then the writes that arrived while it was in flight
- * replayed over it (the ones stamped after the newest write the read holds;
- * the rest it has). Its counts are the worker's: nothing is placed any more.
+ * version the read holds (nor does a card come after one of those), then the
+ * writes that arrived while it was in flight replayed over it (the ones
+ * stamped after the newest write the read holds; the rest it has). Its counts
+ * are the worker's: nothing is placed any more.
  */
 export function applyRead(read: BoardRead, journal: readonly Write[], memo: Memo): Lane[] {
   memo.placed.clear()
+  memo.stages = stagesOf({ columns: read.columns, done: read.done_status, canceled: read.canceled_status })
+  const readAt = time(read.as_of)
   let lanes: Lane[] = read.columns.map((column) => {
-    const rows = column.rows.filter((row) => {
-      const deletedAt = memo.tombstones.get(row.id)
-      return deletedAt === undefined || time(row.updated_at) > deletedAt
-    })
+    const rows = memo.tombstones.size
+      ? column.rows
+          .filter((row) => {
+            const deletedAt = memo.tombstones.get(row.id)
+            return deletedAt === undefined || time(row.updated_at) > deletedAt
+          })
+          .map((row) => withAfter(row, (id, said) => ((memo.tombstones.get(id) ?? 0) > readAt ? undefined : said)))
+      : column.rows
     return { id: column.id, label: column.label, rows, total: column.total - (column.rows.length - rows.length) }
   })
   for (const lane of lanes) for (const row of lane.rows) memo.versions.set(row.id, movedAt(row) || 0)
-  const readAt = time(read.as_of)
   for (const { summary, kind } of journal) {
     if (time(summary.updated_at) <= readAt) continue
     // The read replaced the lanes: a write this app already applied must be applied again over it.
@@ -221,7 +251,8 @@ export function appendPage(
       memo.placed.delete(row.id)
       return true
     })
-    const next = [...lane.rows, ...added]
+    // One of those before them may have changed while the page was on its way.
+    const next = [...lane.rows, ...added.map((row) => asHeard(lanes, row, memo))]
     return { ...lane, rows: next, total: Math.max(touched ? lane.total : total, next.length) }
   })
 }
