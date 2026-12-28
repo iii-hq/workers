@@ -566,7 +566,13 @@ function Stage({
       >
         <div
           data-image-viewer-bar
-          className="pointer-events-auto flex w-full max-w-[max(var(--viewer-frame-w),28rem)] flex-wrap items-center rounded-md bg-panel-raised/95 shadow-floating"
+          className={cn(
+            'pointer-events-auto flex w-full flex-wrap items-center rounded-md bg-panel-raised/95 shadow-floating',
+            // Room for the name beside the controls, and for a few more.
+            actions
+              ? 'max-w-[max(var(--viewer-frame-w),36rem)]'
+              : 'max-w-[max(var(--viewer-frame-w),28rem)]',
+          )}
         >
           <div className="min-w-0 grow basis-48 px-3 py-2">
             <div className="truncate font-sans text-body font-medium text-ink">
@@ -590,15 +596,14 @@ function Stage({
           </div>
           {/* viewport: phone chrome — the 44px touch targets below */}
           <div className="ml-auto flex shrink-0 items-center gap-0.5 p-1">
-            <IconButton
+            <ImageViewerAction
               label="Zoom out"
               tooltip="Zoom out (-)"
               disabled={!zoomable}
               onClick={() => zoomStep(-1)}
-              className="size-11 sm:size-[30px]"
             >
               <ZoomOut aria-hidden />
-            </IconButton>
+            </ImageViewerAction>
             <output
               aria-live="off"
               aria-label="Zoom"
@@ -609,50 +614,47 @@ function Stage({
             <span role="status" aria-live="polite" className="sr-only">
               {zoomable ? `Zoom ${announced}` : ''}
             </span>
-            <IconButton
+            <ImageViewerAction
               label="Zoom in"
               tooltip="Zoom in (+)"
               disabled={!zoomable}
               onClick={() => zoomStep(1)}
-              className="size-11 sm:size-[30px]"
             >
               <ZoomIn aria-hidden />
-            </IconButton>
-            <IconButton
+            </ImageViewerAction>
+            <ImageViewerAction
               label="Fit to screen"
               tooltip="Fit to screen (0)"
               disabled={!zoomable}
               aria-pressed={zoomable && atFit}
               onClick={() => zoomTo(fit, { x: 0, y: 0 }, true)}
               className={cn(
-                'size-11 sm:size-[30px]',
                 zoomable && atFit && 'bg-surface-selected text-ink',
               )}
             >
               <Maximize aria-hidden />
-            </IconButton>
-            <IconButton
+            </ImageViewerAction>
+            <ImageViewerAction
               label="Actual size"
               tooltip="Actual size (1)"
               disabled={!zoomable}
               aria-pressed={zoomable && atActual}
               onClick={() => zoomTo(1, { x: 0, y: 0 }, true)}
               className={cn(
-                'size-11 sm:size-[30px] font-mono text-meta font-semibold tracking-tight',
+                'font-mono text-meta font-semibold tracking-tight',
                 zoomable && atActual && 'bg-surface-selected text-ink',
               )}
             >
               <span aria-hidden>1:1</span>
-            </IconButton>
+            </ImageViewerAction>
             {actions}
-            <IconButton
+            <ImageViewerAction
               label="Close"
               tooltip="Close (Esc)"
               onClick={onClose}
-              className="size-11 sm:size-[30px]"
             >
               <X aria-hidden />
-            </IconButton>
+            </ImageViewerAction>
           </div>
         </div>
       </div>
@@ -742,6 +744,16 @@ function Stage({
         ) : null}
       </div>
     </div>
+  )
+}
+
+/** A control in the viewer's bar, the caller's in `actions` too. */
+export function ImageViewerAction({
+  className,
+  ...props
+}: React.ComponentProps<typeof IconButton>) {
+  return (
+    <IconButton className={cn('size-11 sm:size-[30px]', className)} {...props} />
   )
 }
 

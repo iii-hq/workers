@@ -1,8 +1,7 @@
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Download, FolderOpen } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
-import { IconButton } from '@/components/ui/IconButton'
-import { ImageViewer } from '@/components/ui/ImageViewer'
+import { ImageViewer, ImageViewerAction } from '@/components/ui/ImageViewer'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import { useFileLinkActions } from '@/lib/file-navigation'
 import { pictureType } from '@/lib/picture-type'
@@ -69,27 +68,25 @@ export function PictureOverChat({
       }
       actions={
         <>
-          <IconButton
+          <ImageViewerAction
             label="Download"
             disabled={!ready}
             onClick={() => {
               if (ready) saveBlob(ready.blob, name)
             }}
-            className="size-11 sm:size-[30px]"
           >
             <Download aria-hidden />
-          </IconButton>
+          </ImageViewerAction>
           {onShowInIde ? (
-            <IconButton
+            <ImageViewerAction
               label="Show in IDE"
               onClick={() => {
                 onClose()
                 onShowInIde()
               }}
-              className="size-11 sm:size-[30px]"
-            >
+              >
               <FolderOpen aria-hidden />
-            </IconButton>
+            </ImageViewerAction>
           ) : null}
         </>
       }

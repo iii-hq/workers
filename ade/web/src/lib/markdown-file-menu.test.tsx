@@ -127,7 +127,7 @@ describe('a link to a picture', () => {
 
   it.each([
     '[the picture](out/senders.png)',
-    '![Senders](/work/out/senders.PNG)',
+    '![Senders](/home/me/work/out/senders.PNG)',
   ])('opens over the chat at a click: %s', async (link) => {
     const bytes = new Blob(['picture'])
     let arrive: (blob: Blob) => void = () => {}
@@ -135,9 +135,9 @@ describe('a link to a picture', () => {
     const button = await reply(link)
     await act(async () => button.click())
     expect(opened).not.toHaveBeenCalled()
-    expect(readFileBlob.mock.calls[0][0].toLowerCase()).toBe(
-      '/work/out/senders.png',
-    )
+    expect(readFileBlob.mock.calls[0][0]).toMatch(
+        /\/work\/out\/senders\.png$/i,
+      )
     expect(readFileBlob.mock.calls[0][1]).toBe('image/png')
     expect(viewer()?.textContent).toContain('Loading image')
     expect(control('Download')?.disabled).toBe(true)
