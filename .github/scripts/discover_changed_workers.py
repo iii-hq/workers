@@ -153,6 +153,9 @@ SHARED_TEST_SUPPORT = {
     # workflow's orchestration tests run function nodes through fp's transforms,
     # and workflow/Cargo.lock locks fp's dependencies.
     "fp/Cargo.toml": ("workflow",),
+    # identity's end-to-end tests run a member's secrets worker and the proxy in front of a team.
+    "rbac-proxy/": ("identity",),
+    "secrets/": ("identity",),
     # Who sends and who reads messages by the form of their key. The ADE does too
     # (ADE_WEB_PREFIXES), and harness-tui, which has a workflow of its own.
     "harness/contracts/": ("provider-claude-code", "wrapped"),
@@ -184,8 +187,17 @@ BUNDLED_PACKAGES = (
 
 # The native-ui job (ci.yml) runs the @iii-dev/native-ui SDK's suite and every
 # <worker>/native-ui app's suite. It runs when the SDK, an app, the crate that
-# serves the bundles, the root pnpm workspace or this CI changes.
-NATIVE_UI_PREFIXES = ("packages/native-ui/", "crates/native-ui/")
+# serves the bundles, the root pnpm workspace or this CI changes, and when the
+# home worker does: the job holds its table of widgets against the apps, and
+# refuses a gap in a change of home only (another worker's gets a warning).
+NATIVE_UI_PREFIXES = (
+    "packages/native-ui/",
+    "crates/native-ui/",
+    "home/src/",
+    "home/tests/declared.mjs",
+    "home/tests/say.mjs",
+    "home/tests/fixtures/say.json",
+)
 NATIVE_UI_APP_DIR = "native-ui"
 NATIVE_UI_INFRA_PATHS = {
     "package.json",  # its packageManager pins the pnpm that pnpm/action-setup installs
