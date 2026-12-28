@@ -419,7 +419,7 @@ fn query(entry_id: &str, message: &AgentMessage) -> Option<Query> {
     let AgentMessage::User(user) = message else {
         return None;
     };
-    let text = ContentBlock::join_text(&user.content);
+    let text = crate::types::attachment_names::words(&user.content);
     if text.trim().is_empty() {
         return None;
     }
@@ -722,6 +722,17 @@ mod tests {
     use super::*;
     fn entry(id: &str, text: &str) -> LoadedEntry {
         serde_json::from_value(json!({"entry_id":id,"message":{"role":"user","content":[{"type":"text","text":text}],"timestamp":0},"origin":{"kind":"direct"}})).unwrap()
+    }
+    #[test]
+    fn a_query_names_the_files_and_the_stamp_keeps_their_tokens() {
+        let message: AgentMessage = serde_json::from_value(json!({ "role": "user", "timestamp": 1, "content": [
+                { "type": "text", "text": "read @attachment(id=\"a_1\") first" },
+                { "type": "file", "attachment_id": "a_1", "name": "plan.md", "mime": "text/markdown", "size": 1 }
+            ] }))
+        .unwrap();
+        assert_eq!(query("e_1", &message).unwrap().text, "read plan.md first");
+        let raw = AgentMessage::user_text("read @attachment(id=\"a_1\") first");
+        assert_eq!(full_message_stamp(&message), full_message_stamp(&raw));
     }
     #[test]
     fn acknowledged_policy_carries_memory_derived_and_omits_it_when_false() {

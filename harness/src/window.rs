@@ -20,6 +20,7 @@ use std::collections::HashSet;
 use serde_json::{Value, json};
 
 use crate::clients::session::LoadedEntry;
+use crate::types::attachment_names::{self, FileNames};
 use crate::types::content::ContentBlock;
 use crate::types::message::{
     AgentMessage, AssistantMessage, FunctionResultMessage, UserMessage, UserRoleTag,
@@ -242,7 +243,8 @@ fn move_anchor(list: &[(String, AgentMessage)]) -> Option<usize> {
 
 /// Build the window of `session_id`: every message entry (and replayed notice)
 /// in log order, `file` references rewritten as `<attachment>` blocks that
-/// name `session::read-attachment` for this session, every persisted [`MESSAGE_ORDER`] applied —
+/// name `session::read-attachment` for this session and their names in place
+/// of their tokens, every persisted [`MESSAGE_ORDER`] applied —
 /// the order the model saw them in — then cut at `tail_start` (compaction
 /// records its tail in that same order). User messages logged after
 /// `prev_watermark` (while the last reply generated) but before that reply or
@@ -269,6 +271,10 @@ pub fn build(
     let mut arrived: HashSet<&str> = HashSet::new();
     let mut past_watermark = false;
     let own_reply = own_reply.filter(|own| !dispatched(entries, own));
+    // The files named so far. Not those logged before the window: a read may
+    // leave them out (crate::context_path), and a name that comes and goes
+    // would change what the model was already sent.
+    let mut files = FileNames::new();
 
     for (index, entry) in entries.iter().enumerate() {
         let model_message = match (&entry.message, &entry.custom) {
@@ -280,11 +286,14 @@ pub fn build(
             // A reply cut while reasoning is not resent: most adapters drop it,
             // provider-llamacpp's would send an empty assistant row.
             (Some(AgentMessage::Assistant(reply)), _) if reply.cut_before_reply() => None,
-            (Some(message), _) => {
-                let mut message = message.clone();
+            (Some(logged), _) => {
+                let mut message = logged.clone();
                 // Each stored file becomes an <attachment> block that names
                 // the read call; persisted entries keep the refs.
-                message.strip_file_blocks(Some(session_id));
+                message.strip_file_blocks(Some(session_id), &files);
+                if index >= window_start {
+                    attachment_names::collect(logged.content(), &mut files);
+                }
                 if past_watermark && matches!(message, AgentMessage::User(_)) {
                     arrived.insert(entry.entry_id.as_str());
                 }
@@ -590,7 +599,7 @@ mod tests {
             AgentMessage::User(u) => assert_eq!(
                 u.content,
                 vec![
-                    ContentBlock::text("What is in @attachment(id=\"a_1\")?"),
+                    ContentBlock::text("What is in notes.md?"),
                     ContentBlock::text(
                         "<attachment id=\"a_1\" name=\"notes.md\" mime=\"text/markdown\" size=\"42\">\nRead it with session::read-attachment {\"session_id\":\"s_42\",\"attachment_id\":\"a_1\"}\n</attachment>"
                     ),
@@ -600,6 +609,49 @@ mod tests {
         }
         // The persisted entry keeps its file block.
         assert_eq!(entries[0].message.as_ref(), Some(&with_file));
+    }
+
+    /// Prevents: a message the model was sent reading otherwise on a later
+    /// step, as the log grows or when a step reads it from the window's start
+    /// alone (crate::context_path).
+    #[test]
+    fn a_file_named_earlier_in_the_window_keeps_its_name_there_on_every_step() {
+        let sent = |text: &str, id: &str, name: &str| -> AgentMessage {
+            serde_json::from_value(json!({
+                "role": "user", "timestamp": 1, "content": [
+                    { "type": "text", "text": text },
+                    { "type": "file", "attachment_id": id, "name": name, "mime": "text/markdown", "size": 1 }
+                ]
+            }))
+            .unwrap()
+        };
+        let entries = vec![
+            msg("u1", sent("one", "a_1", "one.md")),
+            msg("a1", reply("ok")),
+            msg("u2", sent("two", "a_2", "two.md")),
+            msg("a2", reply("ok")),
+            msg(
+                "u3",
+                user(
+                    "@attachment(id=\"a_1\"), @attachment(id=\"a_2\") or @attachment(id=\"a_3\")?",
+                ),
+            ),
+            msg("a3", reply("ok")),
+            msg("u4", sent("three", "a_3", "three.md")),
+        ];
+        let read = |entries: &[LoadedEntry], start: usize| {
+            let window = build("s", entries, start, None, None).candidate;
+            let (_, message) = window.into_iter().find(|(id, _)| id == "u3").unwrap();
+            ContentBlock::join_text(message.content())
+        };
+        let whole = "one.md (@attachment(id=\"a_1\")), two.md (@attachment(id=\"a_2\")) or @attachment(id=\"a_3\")?";
+        assert_eq!(read(&entries, 0), whole);
+        assert_eq!(read(&entries[..5], 0), whole);
+        // The window opens at u2: what a whole read has before it does not count.
+        let from_u2 =
+            "@attachment(id=\"a_1\"), two.md (@attachment(id=\"a_2\")) or @attachment(id=\"a_3\")?";
+        assert_eq!(read(&entries, 2), from_u2);
+        assert_eq!(read(&entries[2..], 0), from_u2);
     }
 
     #[test]
