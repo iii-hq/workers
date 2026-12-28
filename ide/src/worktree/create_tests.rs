@@ -237,6 +237,60 @@ async fn two_callers_at_once_end_with_one_whole_worktree() {
     );
 }
 
+// Prevents: a worktree handed out while its files are still being written.
+#[cfg(unix)]
+#[tokio::test]
+async fn one_that_is_being_made_is_handed_out_when_it_is_whole() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = repos();
+    let (started, go) = (
+        r.repo.with_file_name("started"),
+        r.repo.with_file_name("go"),
+    );
+    let hook = r.repo.join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let script = format!(
+        "#!/bin/sh\ntouch '{}'\nn=0\nwhile [ ! -e '{}' ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done\necho whole > whole.txt\n",
+        started.display(),
+        go.display()
+    );
+    std::fs::write(&hook, script).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let first = tokio::spawn(create(ask(&r.repo, Some("a")), cfg(), None));
+    while !started.exists() {
+        assert!(!first.is_finished());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let listed = sh(&r.repo, &["worktree", "list"]);
+    assert_eq!(listed.lines().count(), 2, "git lists it already");
+    let second = tokio::spawn(create(ask(&r.repo, Some("a")), cfg(), None));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!second.is_finished());
+    std::fs::write(&go, "").unwrap();
+    let second = second.await.unwrap().unwrap();
+    assert!(!second.created);
+    assert!(Path::new(&second.path).join("whole.txt").exists());
+    let first = first.await.unwrap().unwrap();
+    assert_eq!((first.created, first.path), (true, second.path));
+}
+
+// Prevents: the path of a worktree that was taken back while a call waited for it.
+#[tokio::test]
+async fn one_that_was_taken_back_is_made_again() {
+    let r = repos();
+    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
+    let held = super::super::git::hold(Path::new(&made.path)).await;
+    let second = tokio::spawn(create(ask(&r.repo, Some("a")), cfg(), None));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!second.is_finished());
+    sh(&r.repo, &["worktree", "remove", &made.path]);
+    drop(held);
+    let second = second.await.unwrap().unwrap();
+    assert_eq!((second.created, &second.path), (true, &made.path));
+    assert!(Path::new(&second.path).join("base.txt").exists());
+}
+
 #[tokio::test]
 async fn a_refusal_leaves_nothing_behind() {
     let r = repos();
@@ -311,6 +365,124 @@ async fn goes_on_in_the_same_subfolder_when_the_worktree_has_it() {
     assert!(next.folder.ends_with("repo.c/web/app"), "{}", next.folder);
 }
 
+fn denying(paths: &[&Path]) -> Arc<ShellConfig> {
+    let mut cfg = ShellConfig::default();
+    cfg.fs.denylist_paths = paths.iter().map(|path| path.to_path_buf()).collect();
+    Arc::new(cfg)
+}
+
+/// `path` gets no worktree `branch` under `cfg`, and nothing is there after.
+async fn denied(r: &Repos, path: &Path, branch: &str, cfg: Arc<ShellConfig>) {
+    let before = everything_beside(r);
+    let answer = create(ask(path, Some(branch)), cfg, None).await;
+    let error = answer.expect_err(&format!("{} for {branch}", path.display()));
+    // The answer for a folder that is not there: it says nothing about it.
+    assert_eq!(error.code, "S211", "{}", error.message);
+    assert_eq!(everything_beside(r), before, "{branch}");
+    assert_eq!(sh(&r.repo, &["branch", "--list", branch]), "");
+}
+
+fn everything_beside(r: &Repos) -> Vec<PathBuf> {
+    let beside = std::fs::read_dir(r.repo.parent().unwrap()).unwrap();
+    let mut all: Vec<PathBuf> = beside.map(|entry| entry.unwrap().path()).collect();
+    all.sort();
+    all
+}
+
+// Prevents: a worktree in a folder the person has closed.
+#[tokio::test]
+async fn a_denied_folder_gets_no_worktree() {
+    let r = repos();
+    let top = r.repo.parent().unwrap();
+    // The very folder, one above it, and the repository's own.
+    denied(
+        &r,
+        &r.repo,
+        "a",
+        denying(&[&r.repo.with_file_name("repo.a")]),
+    )
+    .await;
+    denied(&r, &r.repo, "a", denying(&[top])).await;
+    denied(&r, &r.repo, "a", denying(&[&r.repo])).await;
+    // A neighbour does not count, also one whose name begins the same.
+    let near = denying(&[
+        &r.repo.with_file_name("rep"),
+        &r.repo.with_file_name("other"),
+    ]);
+    assert!(create(ask(&r.repo, Some("a")), near, None).await.is_ok());
+}
+
+/// A denied folder is the same folder when it is named through a link.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_denied_folder_behind_a_link_gets_none_either() {
+    let r = repos();
+    let top = r.repo.parent().unwrap().to_path_buf();
+    let link = top.join("link");
+    std::os::unix::fs::symlink(&top, &link).unwrap();
+    let through = link.join("repo");
+    // Asked for through the link, and denied by its own name.
+    denied(&r, &through, "a", denying(&[&top])).await;
+    denied(&r, &through, "a", denying(&[&top.join("repo.a")])).await;
+    // Denied through the link, and asked for by its own name.
+    denied(&r, &r.repo, "a", denying(&[&link])).await;
+    denied(&r, &r.repo, "a", denying(&[&through])).await;
+    // The same for a folder that is not there yet.
+    denied(&r, &r.repo, "a", denying(&[&link.join("repo.a")])).await;
+}
+
+/// A worktree belongs to its repository, wherever its own folder is.
+#[tokio::test]
+async fn a_denied_repository_gets_none_from_a_worktree_elsewhere() {
+    let r = repos();
+    let made = create(ask(&r.repo, Some("out")), cfg(), None)
+        .await
+        .unwrap();
+    let out = PathBuf::from(made.path);
+    denied(&r, &out, "a", denying(&[&r.repo])).await;
+    // One that is there already is not handed out from a denied folder.
+    let error = create(ask(&r.repo, Some("out")), denying(&[&out]), None).await;
+    assert_eq!(error.unwrap_err().code, "S211");
+}
+
+/// The folder it starts from and the main checkout count, not only the new one.
+#[tokio::test]
+async fn git_does_not_work_outside_the_host_roots() {
+    let r = repos();
+    let inside = |roots: &[&Path]| {
+        let mut cfg = ShellConfig::default();
+        cfg.fs.host_roots = roots.iter().map(|root| root.to_path_buf()).collect();
+        Arc::new(cfg)
+    };
+    let out = create(ask(&r.repo, Some("out")), cfg(), None)
+        .await
+        .unwrap();
+    let out = PathBuf::from(out.path);
+    let plain = r.repo.with_file_name("plain");
+    std::fs::create_dir(&plain).unwrap();
+    // A repository that is not inside: nothing in it changes, no fetch either.
+    commit(&r.remote, "newer.txt", "newer on the remote");
+    let state = || {
+        let refs = sh(&r.repo, &["for-each-ref"]);
+        let fetched = r.repo.join(".git/FETCH_HEAD").metadata().ok();
+        let fetched = fetched.map(|file| file.modified().unwrap());
+        (refs, fetched, everything_beside(&r))
+    };
+    let before = state();
+    let error = create(ask(&r.repo, Some("a")), inside(&[&plain]), None).await;
+    assert_eq!(error.unwrap_err().code, "S215");
+    assert_eq!(state(), before);
+    // Refused for where it is, before git was asked whether it is a repository.
+    let error = create(ask(&plain, Some("a")), inside(&[&out]), None).await;
+    assert_eq!(error.unwrap_err().code, "S215");
+    // A worktree that is inside, of a repository that is not.
+    let error = create(ask(&out, Some("out")), inside(&[&out]), None).await;
+    assert_eq!(error.unwrap_err().code, "S215");
+    // Both inside: it is given back as before.
+    let given = create(ask(&out, Some("out")), inside(&[&out, &r.repo]), None).await;
+    assert!(!given.unwrap().created);
+}
+
 #[tokio::test]
 async fn a_folder_outside_the_host_roots_is_refused() {
     let r = repos();
@@ -332,11 +504,16 @@ async fn a_failing_hook_keeps_the_worktree_and_is_named() {
     let hook = r.repo.join(".git/hooks/post-checkout");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
     let says = "fatal: destination path already exists";
-    std::fs::write(&hook, format!("#!/bin/sh\necho {says} >&2\nexit 3\n")).unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
-    assert!(made.note.unwrap().contains("post-checkout hook failed"));
-    assert!(Path::new(&made.path).join("base.txt").exists());
+    // Git's own exit code too, as a hook that runs git itself can end.
+    for (branch, code) in [("a", 3), ("b", 128)] {
+        std::fs::write(&hook, format!("#!/bin/sh\necho {says} >&2\nexit {code}\n")).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let made = create(ask(&r.repo, Some(branch)), cfg(), None)
+            .await
+            .unwrap();
+        assert!(made.note.unwrap().contains("post-checkout hook failed"));
+        assert!(Path::new(&made.path).join("base.txt").exists());
+    }
 }
 
 #[cfg(unix)]
