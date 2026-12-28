@@ -36,7 +36,8 @@ const LATENCY_MS = 50
  */
 const LEAST_GAIN_MS = 2 * LATENCY_MS
 const ROUNDS =
-  Math.max(1, Number.parseInt(process.env.STRESS_REPEAT ?? '3', 10)) || 3
+  Math.max(1, Number.parseInt(process.env.STRESS_REPEAT ?? '5', 10)) || 5
+const BASELINE = process.env.STRESS_BASELINE === '1'
 const REPORT_DIR = path.resolve(
   process.env.CONSOLE_STRESS_ARTIFACTS_DIR ??
     path.join(import.meta.dirname, '../../../../target/console-stress'),
@@ -280,6 +281,7 @@ test('the saved chat list comes at least a round trip sooner', async ({
       `saved ${withCopy.median} (${withCopy.ms.join(', ')}), ` +
       `from the engine ${without.median} (${without.ms.join(', ')})`,
   )
+  if (BASELINE) return
   expect(
     without.median - withCopy.median,
     `the saved list gains less than ${LEAST_GAIN_MS} ms`,

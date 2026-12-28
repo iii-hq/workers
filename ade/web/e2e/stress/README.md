@@ -94,5 +94,6 @@ screen while the engine is out of reach, when a project shows or keeps another
 one's chats, in each of the moments in which the address can change hands, and
 when the saved list gains less than `LEAST_GAIN_MS` over the same page with it
 turned off. Both pages are reloaded in turns on the same machine, with 50 ms
-added each way, so a busy machine slows both. The times go to
-`saved-chat-list.json`.
+added each way, so a busy machine slows both. It makes five
+rounds unless `STRESS_REPEAT` says otherwise, and `STRESS_BASELINE=1` leaves out
+the check of the gain. The times go to `saved-chat-list.json`.
