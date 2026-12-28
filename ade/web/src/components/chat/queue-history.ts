@@ -37,7 +37,8 @@ function isPristine(
     currentAttachments.every((a, i) => a.id === originalAttachments[i]?.id)
   return browseId === null
     ? current === ''
-    : current === (browsed?.text ?? '') && sameChips
+    : // A file's chip brings a blank of its own.
+      current.trim() === (browsed?.text ?? '').trim() && sameChips
 }
 
 /**
