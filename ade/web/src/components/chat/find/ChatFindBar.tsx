@@ -20,6 +20,7 @@ import {
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
 import { cn } from '@/lib/utils'
 import type { useChatFind } from './use-chat-find'
 
@@ -89,6 +90,14 @@ export function ChatFindBar({
       leave()
     } else if (event.key === 'Enter' && event.target === inputRef.current) {
       event.preventDefault()
+      find.step(event.shiftKey ? -1 : 1)
+    } else if (
+      bindingMatchesEvent('Mod+G', event.nativeEvent) ||
+      bindingMatchesEvent('Mod+Shift+G', event.nativeEvent)
+    ) {
+      // Also with no hit: or the browser opens its own search over this one.
+      event.preventDefault()
+      event.stopPropagation()
       find.step(event.shiftKey ? -1 : 1)
     } else if (event.repeat && event.key.toLowerCase() === 'f') {
       // Still held from opening the bar: not yet the browser's own search.

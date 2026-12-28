@@ -35,9 +35,10 @@
 ### Added
 
 - **Find in a chat.** ⌘F (Ctrl+F) in a chat searches your messages and the replies, also those
-  that aren't loaded: how many there are, next and previous with Enter and Shift+Enter, and Escape goes back to where
-  you were. Pressed again, the key is the browser's own search. Older messages need a
-  session-manager with `session::find`; without it the bar says that they aren't searched.
+  that aren't loaded: how many there are, next and previous with Enter and Shift+Enter or, in
+  the search bar, ⌘G and ⇧⌘G (Ctrl+G), and Escape goes back to where you were. Pressed again, ⌘F is
+  the browser's own search. Older messages need a session-manager with `session::find`; without it
+  the bar says that they aren't searched.
 - **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
   (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
   wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
