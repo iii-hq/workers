@@ -53,8 +53,10 @@ pub fn parse_workers(list: &Value) -> HashMap<String, WorkerIdentity> {
         .flatten()
         .filter_map(|worker| {
             let id = worker.get("id")?.as_str()?;
-            let name = worker.get("name")?.as_str()?.trim();
-            if id.is_empty() || name.is_empty() {
+            // Preserve the registered name for exact comparisons. A padded
+            // name must never inherit another worker's access.
+            let name = worker.get("name")?.as_str()?;
+            if id.is_empty() || name.trim().is_empty() {
                 return None;
             }
             let namespace = worker
@@ -185,10 +187,15 @@ mod tests {
             {"id":"b2","name":"llm-router","namespace":"other-project"},
             {"id":"c3","name":"ade"},
             {"id":"d4"},
+            {"id":"e5","name":"llm-router "},
             {"name":"orphan"}
         ]});
         let workers = parse_workers(&list);
-        assert_eq!(workers.len(), 3);
+        assert_eq!(workers.len(), 4);
+        assert_eq!(
+            authorized_name(&workers["e5"], "default"),
+            Some("llm-router ")
+        );
         assert_eq!(
             authorized_name(&workers["a1"], "default"),
             Some("llm-router")

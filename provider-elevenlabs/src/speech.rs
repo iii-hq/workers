@@ -4,7 +4,9 @@
 //! names resolve through `GET /v1/voices` once per process and again on a
 //! miss.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use iii_sdk::IIIClient;
@@ -17,9 +19,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
+use crate::accents::country;
 use crate::answers::{MOST_LIST_BYTES, MOST_SOUND_BYTES, MOST_TRANSCRIPT_BYTES, json};
 use crate::errors::classify_bus_error;
 use crate::state;
+use crate::voices::home_of;
 
 mod synthesis;
 pub use synthesis::speak;
@@ -31,6 +35,14 @@ pub const DEFAULT_TRANSCRIBE_MODEL: &str = "scribe_v3";
 pub const DEFAULT_SPEAK_MODEL: &str = "eleven_multilingual_v2";
 /// George, one of the premade voices every account has.
 pub const DEFAULT_VOICE_ID: &str = "JBFqnCBsd6RMkjVDRZzb";
+
+/// The language of a tag, as ElevenLabs takes it: it refuses `pt-BR` with an
+/// HTTP 400 and takes `pt`.
+pub(crate) fn language_code(tag: Option<&str>) -> Option<String> {
+    tag.and_then(|tag| tag.trim().split(['-', '_']).next())
+        .map(str::to_ascii_lowercase)
+        .filter(|code| !code.is_empty())
+}
 /// Scribe accepts files up to 5 GB; the bus does not, and a transcript of
 /// this much audio takes minutes.
 const MAX_AUDIO_BYTES: usize = 100 * 1024 * 1024;
@@ -69,7 +81,8 @@ pub struct TranscribeRequest {
     /// MIME type of the audio; `audio/wav` when omitted.
     #[serde(default)]
     pub mime: Option<String>,
-    /// ISO 639-1 or 639-3 language code; detected when omitted.
+    /// ISO 639-1 or 639-3 language code, or a BCP-47 tag, of which the
+    /// language goes out (`pt-BR` as `pt`); detected when omitted.
     #[serde(default)]
     pub language: Option<String>,
     /// Accepted for the shared contract; Scribe takes no prompt.
@@ -114,8 +127,9 @@ pub struct SpeakRequest {
     /// `mp3` (default), `wav`, `pcm16`, `opus` (Ogg with the opus codec; `ogg` is an alias).
     #[serde(default)]
     pub format: Option<String>,
-    /// ISO 639-1 language to enforce; ignored by models that pick it from
-    /// the text.
+    /// ISO 639-1 language to enforce, or a BCP-47 tag, of which the language
+    /// goes out (`pt-BR` as `pt`); ignored by models that pick it from the
+    /// text. Its region asks for nothing: `voice_settings.accent` does.
     #[serde(default)]
     pub language: Option<String>,
     /// Speaking-rate multiplier, 0.7 to 1.2; 1.0 is the voice's own pace.
@@ -151,6 +165,13 @@ pub struct VoiceSettings {
     pub speed: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_speaker_boost: Option<bool>,
+    /// The country to read with, as `pt-BR`: one that
+    /// `provider::elevenlabs::accents` lists. A model that reads audio tags is
+    /// told it before the text, unless the voice is from there or `language`
+    /// is another one; ElevenLabs charges for the tag. Others leave it out. Not
+    /// one of ElevenLabs' own settings, and never sent as one.
+    #[serde(default, skip_serializing)]
+    pub accent: Option<String>,
     // Keep names only, so the handler can return provider/invalid_input
     // before resolving a credential. Never forward an unknown setting.
     #[serde(flatten, skip_serializing)]
@@ -182,7 +203,7 @@ impl VoiceSettings {
         };
         Err(Error::Handler(format!(
             "provider/invalid_input: unknown voice setting{name}. Accepted settings are \
-             stability, similarity_boost, style, speed and use_speaker_boost"
+             stability, similarity_boost, style, speed, use_speaker_boost and accent"
         )))
     }
 
@@ -248,10 +269,19 @@ struct WireVoices {
     voices: Vec<WireVoice>,
 }
 
-/// Per-process voice directory: name → id, fetched lazily.
+/// Where a voice is from, and when it was asked. A voice that is unknown or
+/// that the key may not look up is asked again after a while, not on every
+/// sentence.
+type Homes = HashMap<String, (Instant, Option<String>)>;
+const HOME_FRESH: Duration = Duration::from_secs(600);
+const MOST_HOMES: usize = 256;
+
+/// Per-process voice directory: name → id, fetched lazily, and the country of
+/// the voices that were to speak with an accent.
 #[derive(Default)]
 pub struct Voices {
     known: Mutex<Vec<(String, String)>>,
+    homes: Mutex<Homes>,
 }
 
 impl Voices {
@@ -280,6 +310,38 @@ impl Voices {
             .map(|v| (v.name.unwrap_or_default(), v.voice_id))
             .collect();
         Ok(())
+    }
+
+    /// Whether the voice `id` is itself from the country of `accent`, so that
+    /// nothing has to be asked for. Unknown is no.
+    async fn is_from(
+        &self,
+        http: &reqwest::Client,
+        api_url: &str,
+        credential: &str,
+        id: &str,
+        accent: &str,
+    ) -> bool {
+        let there = |home: &Option<String>| {
+            let home = home.as_deref().and_then(country);
+            home.is_some() && home == country(accent)
+        };
+        let known = self.homes.lock().await.get(id).cloned();
+        if let Some((_, home)) = known.filter(|(at, _)| at.elapsed() < HOME_FRESH) {
+            return there(&home);
+        }
+        let home = home_of(http, api_url, credential, id).await;
+        let home = home.unwrap_or_else(|error| {
+            tracing::info!(%error, "nobody says where the voice is from");
+            None
+        });
+        let is = there(&home);
+        let mut homes = self.homes.lock().await;
+        if homes.len() >= MOST_HOMES {
+            homes.clear();
+        }
+        homes.insert(id.to_string(), (Instant::now(), home));
+        is
     }
 
     async fn lookup(&self, name: &str) -> Option<String> {
@@ -579,7 +641,7 @@ pub async fn transcribe(
         .text("timestamps_granularity", "word")
         .text("diarize", "false")
         .text("tag_audio_events", "false");
-    if let Some(language) = req.language.filter(|l| !l.trim().is_empty()) {
+    if let Some(language) = language_code(req.language.as_deref()) {
         form = form.text("language_code", language);
     }
     let wire = write_down(http, &resolved, form).await?;

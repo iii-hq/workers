@@ -10,7 +10,7 @@
       },
       "language": {
         "default": null,
-        "description": "ISO 639-1 or 639-3 language code; detected when omitted.",
+        "description": "ISO 639-1 or 639-3 language code, or a BCP-47 tag, of which the language goes out (`pt-BR` as `pt`); detected when omitted.",
         "type": [
           "string",
           "null"

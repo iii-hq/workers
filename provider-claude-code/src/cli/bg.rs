@@ -646,11 +646,16 @@ const LISTED_BUDGET: Duration = Duration::from_secs(60);
 
 /// The session UUID of the background session `id`, which the daemon lists
 /// right away, else a moment later. A listing that fails (a timeout, say) is
-/// asked again, as one that does not show it yet. Within `budget` in all:
-/// the Chat turn already runs, and no dispatch timeout ends this wait.
+/// asked again, as one that does not show it yet. So is one that names a UUID
+/// `id` is not the start of while the session has no status: Claude Code
+/// 2.1.357 lists a session it is just starting under an id that no transcript
+/// ever gets, for a second or so. (One copied to another account keeps such
+/// an id, `owner.rs`; it has a status.) Within `budget` in all: the Chat turn
+/// already runs, and no dispatch timeout ends this wait.
 async fn listed(config: &Config, id: &str, delays: &[u64], budget: Duration) -> Result<String> {
     let started = std::time::Instant::now();
     let mut failed = None;
+    let mut other = None;
     for delay in delays {
         let Some(left) = budget
             .checked_sub(started.elapsed())
@@ -660,12 +665,13 @@ async fn listed(config: &Config, id: &str, delays: &[u64], budget: Duration) -> 
         };
         match tokio::time::timeout(left, agents(config, false)).await {
             Ok(Ok(rows)) => {
-                if let Some(session_id) = rows
-                    .into_iter()
-                    .find(|r| r.id == id)
-                    .and_then(|r| r.session_id)
+                if let Some(row) = rows.into_iter().find(|r| r.id == id)
+                    && let Some(session_id) = row.session_id
                 {
-                    return Ok(session_id);
+                    if session_id.starts_with(id) || row.status.is_some() {
+                        return Ok(session_id);
+                    }
+                    other = Some(session_id);
                 }
             }
             Ok(Err(error)) => failed = Some(error),
@@ -675,6 +681,10 @@ async fn listed(config: &Config, id: &str, delays: &[u64], budget: Duration) -> 
             break;
         }
         tokio::time::sleep(Duration::from_millis(*delay)).await;
+    }
+    if let Some(session_id) = other {
+        tracing::info!(bg = id, claude = %session_id, "the background session is listed under a session id its short id is not the start of");
+        return Ok(session_id);
     }
     Err(match failed {
         Some(error) => {
@@ -1438,6 +1448,41 @@ case "$1" in agents) cat "$OUT/rows" ;; rm) echo "removed $2" ;; esac"#,
             engine_url: None,
         };
         (dir, config)
+    }
+
+    // Prevents: an answer never shown and a turn that ran until the person
+    // stopped it: the worker followed the transcript of the id the daemon
+    // listed first, which Claude Code never wrote.
+    #[tokio::test]
+    async fn a_session_listed_under_another_id_as_it_starts_is_asked_again() {
+        let (dir, config) = fake_claude(
+            r#"echo "$@" >> "$OUT/calls"
+if [ "$(grep -c agents "$OUT/calls")" -le "$(cat "$OUT/starting")" ]
+then echo '[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"9f8e7d6c-0000","state":"working"}]'
+else cat "$OUT/started"; fi"#,
+        );
+        let started = |session: &str| {
+            format!(
+                r#"[{{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"{session}","status":"idle"}}]"#
+            )
+        };
+        for (starting, session, asked) in [
+            (2, "ab12cd34-0000", 3),
+            // A copy for another account: its own id, at once.
+            (0, "5a4b3c2d-0000", 1),
+            // Never anything else: better than no session.
+            (9, "9f8e7d6c-0000", 4),
+        ] {
+            std::fs::write(dir.path().join("starting"), starting.to_string()).unwrap();
+            std::fs::write(dir.path().join("started"), started(session)).unwrap();
+            std::fs::write(dir.path().join("calls"), "").unwrap();
+            let named = listed(&config, "ab12cd34", &[10; 4], LISTED_BUDGET)
+                .await
+                .unwrap();
+            assert_eq!(named, session);
+            let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+            assert_eq!(calls.lines().count(), asked, "{calls}");
+        }
     }
 
     #[tokio::test]

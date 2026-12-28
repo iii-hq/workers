@@ -211,6 +211,101 @@ async fn discovery_intersects_ranked_ids_and_hints_with_live_grants() {
     }
 }
 
+async fn found(bus: &FakeBus, args: Value) -> Result<Value, tools::Refusal> {
+    let query = json!({"name":"search","arguments":args});
+    legacy_run(bus, &policy(), "s", &query).await
+}
+
+#[tokio::test]
+async fn a_search_that_ranks_nothing_readable_says_so_without_saying_what_exists() {
+    let answers = |workers: Value| {
+        base().on("directory::search_functions", move |_| {
+            Ok(json!({"workers":workers,"guidance":"Not loaded yet: 7 of the engine's functions."}))
+        })
+    };
+    let query = || json!({"query":"mail"});
+    let nothing = found(&answers(json!([])), query()).await.unwrap();
+    assert_eq!(nothing["items"], json!([]));
+    let note = nothing["note"].as_str().unwrap();
+    assert!(note.starts_with("Nothing you can call was found"), "{note}");
+    assert!(!note.contains('7'), "{note}");
+    // A function outside the grant was found: word for word the same answer.
+    let outside = json!([{"functions":[{"function_id":"secrets::read"}]}]);
+    assert_eq!(found(&answers(outside), query()).await.unwrap(), nothing);
+    // One that is matched by name as well counts as found.
+    let both = json!([{"functions":[{"function_id":"books::list"}]}]);
+    let answer = found(&answers(both), json!({"query":"books"}))
+        .await
+        .unwrap();
+    assert!(answer.get("note").is_none(), "{answer}");
+}
+
+#[tokio::test]
+async fn a_failed_search_is_an_error_unless_a_name_matched() {
+    let failing = || {
+        base().on("directory::search_functions", |_| {
+            Err(BusError::new("TIMEOUT", "private words"))
+        })
+    };
+    let refused = found(&failing(), json!({"query":"mail"}))
+        .await
+        .unwrap_err();
+    assert!(refused.starts_with("The search failed"), "{refused}");
+    let answer = found(&failing(), json!({"query":"books"})).await.unwrap();
+    assert_eq!(answer["items"].as_array().unwrap().len(), 1);
+    let note = answer["note"].as_str().unwrap();
+    assert!(note.contains("Search again"), "{note}");
+    assert!(!note.contains("private"), "{note}");
+    // An answer that is none of the directory's counts as failed too.
+    let odd = base().on("directory::search_functions", |_| Ok(json!("soon")));
+    assert!(found(&odd, json!({"query":"mail"})).await.is_err());
+}
+
+#[tokio::test]
+async fn a_namespace_lists_everything_so_the_ranking_leaves_no_note_and_no_error() {
+    let nothing = base().on("directory::search_functions", |_| Ok(json!({"workers":[]})));
+    let failing = base().on("directory::search_functions", |_| {
+        Err(BusError::new("TIMEOUT", "private words"))
+    });
+    for bus in [&nothing, &failing] {
+        let listed = found(bus, json!({"query":"mail","namespace":"books"}))
+            .await
+            .unwrap();
+        assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+        assert!(listed.get("note").is_none(), "{listed}");
+        let empty = found(bus, json!({"query":"mail","namespace":"other"}))
+            .await
+            .unwrap();
+        assert_eq!(empty, json!({"items":[],"next_offset":null}));
+    }
+}
+
+#[tokio::test]
+async fn a_match_that_cannot_be_described_is_counted_and_a_whole_answer_has_no_note() {
+    let whole = base().on("directory::search_functions", |_| {
+        Ok(json!({"workers":[{"functions":[{"function_id":"books::list"}]}],"guidance":"Rules."}))
+    });
+    let answer = found(&whole, json!({"query":"library"})).await.unwrap();
+    assert!(answer.get("note").is_none(), "{answer}");
+    assert!(
+        found(&whole, json!({}))
+            .await
+            .unwrap()
+            .get("note")
+            .is_none()
+    );
+    let gone = base().on("engine::functions::info", |_| Ok(json!({"functions":[]})));
+    let answer = found(&gone, json!({"namespace":"books"})).await.unwrap();
+    assert_eq!(answer["items"], json!([]));
+    assert!(
+        answer["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("1 more matched"),
+        "{answer}"
+    );
+}
+
 fn msg(method: &str, params: Value) -> Value {
     json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})
 }

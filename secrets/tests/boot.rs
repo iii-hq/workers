@@ -340,6 +340,13 @@ async fn check(signal: Option<&str>) {
     for id in secrets::api::ids::ALL_FUNCTIONS {
         assert_eq!(registration(id)["observable"], false, "{id}");
     }
+    let references = registration("secrets::backend-references");
+    assert_eq!(references["metadata"]["internal"], true);
+    assert!(
+        references["request_format"]["properties"]
+            .get("_caller_worker_id")
+            .is_none()
+    );
     let set_schema = registration("secrets::set");
     assert!(set_schema["request_format"]["properties"]["value"].is_object());
     assert!(

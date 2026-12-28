@@ -23,7 +23,6 @@
 use std::sync::Arc;
 
 use serde_json::Value;
-use tokio::sync::RwLock;
 
 use crate::config::SkillsConfig;
 use crate::functions::registry::RegistryCache;
@@ -86,7 +85,7 @@ fn fixture_deps() -> Deps {
     };
     Deps {
         config: config.into_shared(),
-        catalog: Arc::new(RwLock::new(Arc::new(fixture_catalog()))),
+        catalog: super::search::CatalogCell::new(fixture_catalog()),
         sessions: Arc::default(),
         registry_cache: RegistryCache::new(std::time::Duration::from_millis(0)),
         semantic: super::search_semantic::SemanticSearch::default(),

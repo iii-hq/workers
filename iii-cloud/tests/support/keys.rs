@@ -28,6 +28,12 @@ pub fn ways() -> Vec<(&'static str, &'static str, String)> {
     };
     let ssh = coded(&all.replace("PRIVATE", "OPENSSH PRIVATE"));
     let rsa = coded(&all.replace("PRIVATE", "RSA PRIVATE"));
+    let after_a_break = coded(&format!("\n{all}"));
+    let after_two = coded(&format!("  {all}"));
+    let in_settings = coded(&format!(
+        "{{\"kind\":\"service\",\"private_key\":\"{}\"}}",
+        all.replace('\n', "\\n")
+    ));
     let coded = coded(&all);
     vec![
         // As the review tried them.
@@ -345,6 +351,38 @@ pub fn ways() -> Vec<(&'static str, &'static str, String)> {
                 &coded[..76],
                 &coded[76..152],
                 &coded[152..]
+            ),
+        ),
+        // What is before it in there moves its letters.
+        (
+            "in Base64, after a break",
+            "app.yaml",
+            format!("cert: {after_a_break}\n"),
+        ),
+        (
+            "in Base64, after two spaces",
+            "app.yaml",
+            format!("cert: {after_two}\n"),
+        ),
+        (
+            "in Base64, in other settings",
+            "app.yaml",
+            format!("account: {in_settings}\n"),
+        ),
+        (
+            "in Base64 for addresses",
+            "app.yaml",
+            format!(
+                "cert: {}\n",
+                after_a_break.replace('+', "-").replace('/', "_")
+            ),
+        ),
+        (
+            "\\u002d",
+            "a.json",
+            format!(
+                "{{\"k\": \"{}\\n{b}\\n{t}\\n\"}}\n",
+                begin.replace('-', "\\u002d")
             ),
         ),
     ]

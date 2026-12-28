@@ -137,11 +137,7 @@ impl Ask {
                 "sample_rate {rate} is not one of {RATES:?}"
             )));
         }
-        // They take `pt`, not `pt-BR`.
-        let language = language
-            .and_then(|tag| tag.trim().split(['-', '_']).next())
-            .map(str::to_ascii_lowercase)
-            .filter(|code| !code.is_empty());
+        let language = crate::speech::language_code(language);
         if let Some(code) = &language
             && !code.chars().all(|c| c.is_ascii_alphabetic())
         {

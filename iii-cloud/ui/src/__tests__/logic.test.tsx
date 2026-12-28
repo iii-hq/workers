@@ -700,6 +700,37 @@ describe('the hub keeps what a page that is gone cannot', () => {
     expect(applyChange(s, ev(other)).check?.run?.id).toBe('run-old')
   })
 
+  it('an event that comes without the lines of its log has them read by the status', async () => {
+    const lines = ['the bank refused copper-lantern']
+    const whole = { ...base.deploys[0], log_tail: lines, unhidden: "`.env` couldn't be read whole" }
+    const h = fakeHost(() => ({ ...base, deploys: [whole] }))
+    const hub = hubOf(h.host)
+    const off = hub.subscribe(() => undefined)
+    await act(async () => hub.refresh(false))
+    const reads = () => h.calls.filter((c) => c.id === 'iii-cloud::status').length
+    const before = reads()
+    const send = (record: Deploy) =>
+      h.handlers.get('iii::iii-cloud-ui::events::console-test')?.({
+        kind: 'deploy',
+        id: record.id,
+        terminal: true,
+        summary: '',
+        record,
+      } as ChangeEvent)
+    await act(async () => send({ ...whole, unhidden: undefined }))
+    expect(reads()).toBe(before)
+    await act(async () => send({ ...whole, log_tail: [] }))
+    await flush()
+    expect(reads()).toBe(before + 1)
+    expect(hub.get().status?.deploys[0].log_tail).toEqual(lines)
+    // Some of a line only.
+    await act(async () => send({ ...whole, unhidden: undefined, log_tail: ['the bank refused [redacted]'] }))
+    await flush()
+    expect(reads()).toBe(before + 2)
+    expect(hub.get().status?.deploys[0].log_tail).toEqual(lines)
+    off()
+  })
+
   it("a new check keeps the values lock until the worker's status says whether it is after the saved values", async () => {
     const shown = { ...base.check!, id: 'chk-1', checked_at: '2026-12-01T10:00:00.000Z' }
     const newer = { ...shown, id: 'chk-2', checked_at: '2026-12-01T10:05:00.000Z' }

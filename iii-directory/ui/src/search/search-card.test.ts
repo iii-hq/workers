@@ -73,6 +73,22 @@ describe('search call renderer', () => {
     expect(serialized).not.toContain('legacy query must stay hidden')
   })
 
+  it('leaves the reason for an answer without candidates to its guidance', () => {
+    const guidance = 'The function catalog is still loading, so nothing was searched'
+    const rendered = createSearchCallRenderer().tryRender({
+      functionId: 'directory::search_functions',
+      input: { capabilities: ['read a stored state value'] },
+      output: { guidance, workers: [], search_mode: 'lexical', latency_ms: 0.1 },
+    } as FunctionCallMessage) as {
+      type: (props: Record<string, unknown>) => unknown
+      props: Record<string, unknown>
+    }
+
+    const serialized = JSON.stringify(expand(rendered.type(rendered.props)))
+    expect(serialized).toContain(JSON.stringify({ title: 'No candidates returned', description: guidance }))
+    expect(serialized).not.toContain('matched')
+  })
+
   it('renders installed skills with their skills::get call, even without functions', () => {
     const rendered = createSearchCallRenderer().tryRender({
       functionId: 'directory::search_functions',
@@ -95,7 +111,7 @@ describe('search call renderer', () => {
     expect(serialized).toContain('Schedule any registered function.')
     // title === id: no separate title span
     expect(serialized).not.toContain('dir-ui-search-fn-desc')
-    expect(serialized).not.toContain('No functions matched')
+    expect(serialized).not.toContain('No candidates returned')
   })
 
   it('renders observers with their target functions::info call, even without functions', () => {
@@ -128,7 +144,7 @@ describe('search call renderer', () => {
     expect(serialized).toContain(JSON.stringify('engine::functions::info { "function_id": "harness::sweep-pending" }'))
     expect(serialized).toContain(JSON.stringify(JSON.stringify({ expression: '0 0 0 * * *' })))
     expect(serialized).toContain('· harness')
-    expect(serialized).not.toContain('No functions matched')
+    expect(serialized).not.toContain('No candidates returned')
   })
 
   it('omits the args and filters lines for an observer without them', () => {
