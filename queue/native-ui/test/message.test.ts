@@ -3,6 +3,7 @@ import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { BUSY, LETTERS, ODD, old, REFUSED, STOCK } from './data'
 import { app, called, has, idsOf, only, read, settle, takeAway, type World, world } from './fake'
+import { type Drawn, drawn, headOf } from './widths'
 
 let host: TestHost
 afterEach(() => {
@@ -394,6 +395,22 @@ describe('on a computer', () => {
     await host.filter('letters', 'template', 'shipped')
     expect(grid()).toHaveLength(10)
     expect(host.prop('footer-count', 'text')).toBe('10 of 41 messages')
+  })
+
+  it('has room for each column’s head beside the panel, however wide the window is', async () => {
+    for (const width of [840, 948, 1014, 1110, 1253, 1292, 1360, 1440, 1700]) {
+      await open('gave-up', { queue: 'emails' }, undefined, { env: { ...wide.env, width } })
+      const columns = host.prop('letters', 'columns') as Drawn[]
+      // The rows have a box before their first column.
+      const { widths, past } = drawn(columns, width - Number(host.prop('triage-panel', 'width')) - 1 - 44)
+      // A field's name is of any length: the arrow of the order may take its end.
+      for (const c of columns)
+        expect(widths[c.id], `the head of ${c.title}, ${width}`).toBeGreaterThanOrEqual(headOf(c, c.id.startsWith('$')))
+      // On a tablet on its side nothing is past the table's edge.
+      if (width >= 1292) expect(past, `${width}`).toBe(0)
+      host.dispose()
+    }
+    await triage()
   })
 
   it('goes by the keyboard: down, pick, and pick on the way', async () => {
