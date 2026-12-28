@@ -299,7 +299,7 @@
             "type": "null"
           }
         ],
-        "description": "For `completed`: what the turn used, for the daily usage ledger. A part the agent doesn't say is left out, and a cost left out makes `harness::metrics::usage` answer `complete: false`."
+        "description": "For `completed`: what the turn used, for the daily usage ledger. A part the agent doesn't say is left out, and a cost, input or output left out makes `harness::metrics::usage` answer `complete: false`."
       }
     },
     "required": [

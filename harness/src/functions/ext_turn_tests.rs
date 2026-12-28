@@ -1272,9 +1272,9 @@ async fn a_foreign_turns_usage_goes_into_the_daily_ledger_once() {
     );
 }
 
-// Prevents: `complete: true` over a turn whose cost nobody knows.
+// Prevents: `complete: true` over a turn whose cost and tokens nobody knows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_foreign_turn_that_reports_no_usage_counts_as_a_cost_not_reported() {
+async fn a_foreign_turn_that_reports_no_usage_counts_as_not_reported() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
@@ -1285,7 +1285,8 @@ async fn a_foreign_turn_that_reports_no_usage_counts_as_a_cost_not_reported() {
     let counters = models.as_object().unwrap().values().next().unwrap();
     assert_eq!(counters["turns"], 1);
     assert_eq!(counters["cost_unreported"], 1);
-    // From the ledger's first day on, only the cost can make it incomplete.
+    assert_eq!(counters["tokens_unreported"], 1);
+    // From the ledger's first day on, only these two can make it incomplete.
     let today = AgentMessage::now_ms().div_euclid(86_400_000) * 86_400_000;
     let window = crate::usage_daily::UsageRequestV1 {
         from_ms: Some(today),

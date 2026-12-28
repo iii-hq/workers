@@ -64,7 +64,7 @@ pub const USAGE_DESC: &str = "Internal control-plane: tokens and cost over a win
      count, cost_usd }), conversations_truncated, side_chats { count, cost_usd }, projects: [{ project_id \
      (null: no project), name, conversations, cost_usd }] }. Every counter row is { turns (root turns), \
      input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd }. `complete` is false \
-     when the window starts before the ledger's first day or a provider left a cost or tokens unreported (counted 0). \
+     when the window starts before the ledger's first day or a provider or another harness left a cost or tokens unreported (counted 0). \
      A window over 366 days is refused (invalid_request).";
 
 /// The daily ledger's state scope.
@@ -551,7 +551,8 @@ fn foreign_key(row: &DailyRow, harness: &str, model: Option<&str>) -> String {
 
 /// Add a turn another harness ran, ended now, to its root's row of today,
 /// under that harness and the model it ran on, as its messages name them. One
-/// whose worker reported no cost counts as a cost not reported. Best effort.
+/// whose worker reported no cost, or no input or output tokens, counts as not
+/// reported. Best effort.
 pub async fn record_foreign_turn(
     deps: &Deps,
     record: &ExtTurnRecord,

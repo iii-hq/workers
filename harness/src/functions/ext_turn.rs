@@ -1611,8 +1611,8 @@ pub struct TurnReportRequest {
     #[serde(default)]
     pub account: Option<RanOn>,
     /// For `completed`: what the turn used, for the daily usage ledger. A
-    /// part the agent doesn't say is left out, and a cost left out makes
-    /// `harness::metrics::usage` answer `complete: false`.
+    /// part the agent doesn't say is left out, and a cost, input or output
+    /// left out makes `harness::metrics::usage` answer `complete: false`.
     #[serde(default)]
     pub usage: Option<ReportedUsage>,
 }
