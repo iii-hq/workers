@@ -15,13 +15,14 @@
 //!   5. Build the storage + event runtime from the `adapter` config
 //!      (`build_runtime`) and wrap it in the shared, hot-swappable `AppState`.
 //!   6. Register the `session::store::*` raw protocol (mode-gated: served only
-//!      while in fs mode), the 21 `session::*` functions (which read the live
+//!      while in fs mode), the 38 `session::*` functions (which read the live
 //!      runtime per call), the `session::on-config-change` handler with its
 //!      observer of `configuration::on-updated` (which rebuilds and swaps the
 //!      runtime on an adapter change), and `session::config-status`. Then
 //!      schedule the nightly clean-up if its setting is on. The setting has an
 //!      entry of its own, which never stops the boot.
-//!   7. Sleep on Ctrl+C, then `shutdown_async` cleanly (both connections when a
+//!   7. Sweep the attachment uploads left idle, now and every 15 minutes.
+//!   8. Sleep on Ctrl+C, then `shutdown_async` cleanly (both connections when a
 //!      bridge runtime is live).
 //!
 //! Because the runtime is swappable, an `adapter` change (fs <-> bridge, a new
@@ -30,6 +31,7 @@
 //! live.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -58,6 +60,21 @@ struct Cli {
 
     #[arg(long)]
     manifest: bool,
+}
+
+/// Remove idle uploads from the live runtime's store, as long as the worker
+/// runs. The first pass finds those a stopped worker left behind.
+async fn sweep_uploads(state: AppState) {
+    let mut every = tokio::time::interval(Duration::from_secs(15 * 60));
+    loop {
+        every.tick().await;
+        let service = state.runtime.read().await.service.clone();
+        match service.sweep_uploads().await {
+            Ok(0) => {}
+            Ok(removed) => tracing::info!(removed, "removed idle attachment uploads"),
+            Err(e) => tracing::warn!(error = %e, "could not sweep idle attachment uploads"),
+        }
+    }
 }
 
 #[tokio::main]
@@ -152,10 +169,11 @@ async fn main() -> Result<()> {
     nightly::register(&iii, &state);
     configuration::register_config_observer(&iii, state.clone());
     configuration::register_config_status(&iii, state.clone());
+    tokio::spawn(sweep_uploads(state.clone()));
     state.nightly.follow_setting(&iii).await;
 
     tracing::info!(
-        "session-manager ready: 21 session::* functions + 6 session::on-* event functions (adapter hot-reloadable)"
+        "session-manager ready: 38 session::* functions + 6 session::on-* event functions (adapter hot-reloadable)"
     );
 
     tokio::signal::ctrl_c().await?;
