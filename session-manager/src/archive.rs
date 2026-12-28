@@ -68,7 +68,7 @@ pub fn is_side_chat(meta: &SessionMeta) -> bool {
 
 /// The id of `meta`'s parent: `metadata.parent_session_id`, else
 /// `metadata.side_chat_of` (non-empty strings only).
-fn parent_id(meta: &SessionMeta) -> Option<&str> {
+pub fn parent_id(meta: &SessionMeta) -> Option<&str> {
     meta_str(meta, "parent_session_id").or_else(|| meta_str(meta, "side_chat_of"))
 }
 

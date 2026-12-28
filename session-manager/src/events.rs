@@ -194,12 +194,13 @@ pub struct MetaUpdatedEvent {
     pub timestamp: i64,
 }
 
-/// `session::on-settled-changed`: a conversation was settled, or opened again.
+/// `session::on-settled-changed`: a conversation counts as settled now, or as
+/// open again.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SettledChangedEvent {
     pub session_id: String,
-    /// Whether it is settled now. One that still works counts as open until
-    /// it is through.
+    /// Whether it counts as settled now, as `session::list` says it: marked,
+    /// and nothing in it works.
     pub settled: bool,
     /// Who settled it, as the caller said; absent when it opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -427,9 +428,10 @@ pub fn register_event_functions(iii: &IIIClient) {
     register_event_function::<SettledChangedEvent>(
         iii,
         ON_SETTLED_CHANGED_FN,
-        "A conversation was settled (`settled` true) or opened again, by session::settle, \
-         session::reopen, a message, a new turn or a failed one. Observe it with filters on \
-         input.session_id, input.settled and input.session_metadata.<key>.",
+        "A conversation counts as settled now (`settled` true) or as open again, as session::list \
+         counts it: one that is settled while something in it works is told of when that is \
+         through. Observe it with filters on input.session_id, input.settled and \
+         input.session_metadata.<key>.",
     );
     register_event_function::<SessionDeletedEvent>(
         iii,

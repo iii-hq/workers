@@ -61,7 +61,7 @@
         ]
       },
       "settled": {
-        "description": "Whether it is settled now. One that still works counts as open until it is through.",
+        "description": "Whether it counts as settled now, as `session::list` says it: marked, and nothing in it works.",
         "type": "boolean"
       },
       "timestamp": {
@@ -138,7 +138,7 @@
         ]
       },
       "settled": {
-        "description": "Whether it is settled now. One that still works counts as open until it is through.",
+        "description": "Whether it counts as settled now, as `session::list` says it: marked, and nothing in it works.",
         "type": "boolean"
       },
       "timestamp": {

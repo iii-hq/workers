@@ -198,8 +198,8 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // file is touched. The mark also goes with a user message without an origin, with a status that
 // goes to "working" or "error", with snooze and with unarchive; settle ends a snooze.
 // by: "person" | "agent" (the conversation's own) | "other_agent" | "rule", as the caller says;
-// it decides nothing here. Calls session::on-meta-updated and session::on-settled-changed only
-// when changed.
+// it decides nothing here. Calls session::on-meta-updated only when changed, and
+// session::on-settled-changed when what session::list counts changes.
 { session_id, by? } -> { meta, changed: boolean }     // reopen: { session_id }
 
 // session::snooze / session::unsnooze — set or remove a ROOT conversation's
@@ -567,7 +567,7 @@ match.
 | `session::on-message-updated` | a message's content changed | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | status (or its reason) actually changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
 | `session::on-meta-updated` | title/description/metadata or harness changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
-| `session::on-settled-changed` | a conversation was settled, or opened again | `input.session_id`, `input.settled`, `input.session_metadata.<key>` | `{ session_id, settled, by?, timestamp, session_metadata? }` |
+| `session::on-settled-changed` | a conversation counts as settled (marked, and nothing in it works), or as open again | `input.session_id`, `input.settled`, `input.session_metadata.<key>` | `{ session_id, settled, by?, timestamp, session_metadata? }` |
 | `session::on-deleted` | session removed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, timestamp, session_metadata? }` |
 
 Filters (iii's filter language; every clause must hold):

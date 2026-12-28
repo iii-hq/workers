@@ -23,6 +23,7 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 mod placement;
+mod settling;
 
 use crate::archive::{self, ARCHIVED_AT_KEY, Forest};
 use crate::config::WorkerConfig;
@@ -927,13 +928,15 @@ impl SessionService {
             )));
         }
         let stored = meta.clone();
-        let mut was_settled = false;
+        let counted = archive.is_none() && self.counts_as_settled(&meta).await?;
         let metadata = meta.metadata.get_or_insert_with(Default::default);
         let changed = match archive {
             // Somebody wants it back, so it isn't done either.
             None => {
                 let archived = metadata.remove(ARCHIVED_AT_KEY).is_some();
-                was_settled = archived && metadata.remove(SETTLED_KEY).is_some();
+                if archived {
+                    metadata.remove(SETTLED_KEY);
+                }
                 archived
             }
             // Already archived: the first date stays.
@@ -951,11 +954,7 @@ impl SessionService {
         }
         self.store.put_meta(&meta).await?;
 
-        let events = if was_settled {
-            placement::settled_changed(&meta, now)
-        } else {
-            vec![placement::meta_updated(&meta, now)]
-        };
+        let events = settling::opened(&meta, counted, now);
         Ok(((meta, true), events))
     }
 
@@ -1168,6 +1167,7 @@ impl SessionService {
     }
 
     pub async fn set_status(&self, req: SetStatusRequest) -> ServiceResult<SetStatusResponse> {
+        let above = self.above(&req.session_id).await?;
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
@@ -1192,6 +1192,7 @@ impl SessionService {
             ));
         }
 
+        let counted = self.counts_as_settled(&meta).await?;
         let previous_status = meta.status;
         meta.status = req.status;
         meta.status_reason = new_reason;
@@ -1212,8 +1213,11 @@ impl SessionService {
         };
         let mut events = vec![event];
         if opened {
-            events.extend(placement::settled_changed(&meta, now));
+            events.push(placement::meta_updated(&meta, now));
         }
+        let counts = self.counts_as_settled(&meta).await?;
+        events.extend(settling::told(&meta, counted, counts, now));
+        events.extend(self.told_above(above, now).await);
         Ok((
             SetStatusResponse {
                 status: meta.status,
@@ -1224,6 +1228,7 @@ impl SessionService {
     }
 
     pub async fn delete(&self, req: DeleteRequest) -> ServiceResult<DeleteResponse> {
+        let above = self.above(&req.session_id).await?;
         let _guard = self.lock_session(&req.session_id).await;
         let _search = self.invalidate_search_doc_on_exit(&req.session_id);
 
@@ -1239,15 +1244,17 @@ impl SessionService {
         self.store.delete_attachments(&req.session_id).await?;
         self.store.delete_meta(&req.session_id).await?;
 
-        let event = EmittableEvent {
+        let now = self.clock.now_ms();
+        let mut events = vec![EmittableEvent {
             event: SessionEvent::Deleted(SessionDeletedEvent {
                 session_id: req.session_id.clone(),
-                timestamp: self.clock.now_ms(),
+                timestamp: now,
             }),
             // Filters evaluate against the metadata as-of-deletion.
             session_metadata: meta.metadata,
-        };
-        Ok((DeleteResponse { deleted: true }, vec![event]))
+        }];
+        events.extend(self.told_above(above, now).await);
+        Ok((DeleteResponse { deleted: true }, events))
     }
 
     // -----------------------------------------------------------------
@@ -1346,9 +1353,11 @@ impl SessionService {
             return Ok((response, vec![]));
         }
         let mut opened = Vec::new();
-        if settled::says_somebody(&entry) && settled::clear(&mut meta) {
+        if settled::says_somebody(&entry) && settled::settled_of(&meta).is_some() {
+            let counted = self.counts_as_settled(&meta).await?;
+            settled::clear(&mut meta);
             self.store.put_meta(&meta).await?;
-            opened = placement::settled_changed(&meta, response.timestamp);
+            opened = settling::opened(&meta, counted, response.timestamp);
         }
         if !wants_event {
             return Ok((response, opened));
@@ -1473,10 +1482,11 @@ impl SessionService {
             .await?;
         meta.message_count += entry_ids.len() as u64;
         meta.updated_at = now;
+        let counted = somebody_wrote && self.counts_as_settled(&meta).await?;
         let opened = somebody_wrote && settled::clear(&mut meta);
         self.store.put_meta(&meta).await?;
         if opened {
-            events.extend(placement::settled_changed(&meta, now));
+            events.extend(settling::opened(&meta, counted, now));
         }
 
         Ok((

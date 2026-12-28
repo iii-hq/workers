@@ -228,7 +228,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         settle::FUNCTION_ID,
-        "Settle a root conversation: it is done, and still there. Sets metadata.settled under the session's write lock without bumping updated_at; transcript and files stay as they are. It opens again by itself when somebody writes in it, a new turn begins or a turn fails, and while anything in it still works it counts as open. Ends a snooze; an archived one is refused. Settled already: changed false, no event. Calls session::on-meta-updated and session::on-settled-changed.",
+        "Settle a root conversation: it is done, and still there. Sets metadata.settled under the session's write lock without bumping updated_at; transcript and files stay as they are. It opens again by itself when somebody writes in it, a new turn begins or a turn fails, and while anything in it still works it counts as open. Ends a snooze; an archived one is refused. Settled already: changed false, no event. Calls session::on-meta-updated, and session::on-settled-changed once nothing in it works.",
         false,
         |d, r| async move { settle::handle(&d, r).await },
     );

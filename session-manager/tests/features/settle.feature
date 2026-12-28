@@ -83,15 +83,17 @@ Feature: session::settle and session::reopen
       """
       { "session_id": "<working>", "status": "working" }
       """
+    And an observer "b1" of "session::on-settled-changed" delivering to "ui::settled"
     And I call "session::settle" with:
       """
-      { "session_id": "s_001" }
+      { "session_id": "s_001", "by": "agent" }
       """
     When I call "session::list" with:
       """
       { "settled": "only" }
       """
     Then the response field "sessions" has length 0
+    And function "ui::settled" received no deliveries
     When I call "session::set-status" with:
       """
       { "session_id": "<working>", "status": "working", "reason": "waiting for a model" }
@@ -105,11 +107,62 @@ Feature: session::settle and session::reopen
       { "settled": "only" }
       """
     Then the response field "sessions" has length 2
+    And function "ui::settled" received 1 delivery
+    And delivery 0 to "ui::settled" has "session_id" = "s_001"
+    And delivery 0 to "ui::settled" has "settled" = true
+    And delivery 0 to "ui::settled" has "by" = "agent"
 
     Examples:
       | working |
       | s_001   |
       | s_002   |
+
+  # Prevents: a rule that waits for "settled" taking a conversation for done
+  # while a sub-agent of it is at work again.
+  Scenario Outline: a sub-agent that begins again opens it until it is through
+    Given I call "session::settle" with:
+      """
+      { "session_id": "s_001" }
+      """
+    And an observer "b1" of "session::on-settled-changed" delivering to "ui::settled"
+    When I call "session::set-status" with:
+      """
+      { "session_id": "s_002", "status": "working" }
+      """
+    Then function "ui::settled" received 1 delivery
+    And delivery 0 to "ui::settled" has "session_id" = "s_001"
+    And delivery 0 to "ui::settled" has "settled" = false
+    And delivery 0 to "ui::settled" has no field "by"
+    When I call "<function>" with:
+      """
+      <request>
+      """
+    Then function "ui::settled" received 2 deliveries
+    And delivery 1 to "ui::settled" has "settled" = true
+
+    Examples:
+      | function            | request                                     |
+      | session::set-status | { "session_id": "s_002", "status": "done" }  |
+      | session::set-status | { "session_id": "s_002", "status": "error" } |
+      | session::delete     | { "session_id": "s_002" }                    |
+
+  # Prevents: "opened" being told of a conversation that nobody saw as settled.
+  Scenario: one that is opened while it works tells of nothing
+    Given I call "session::set-status" with:
+      """
+      { "session_id": "s_002", "status": "working" }
+      """
+    And an observer "b1" of "session::on-settled-changed" delivering to "ui::settled"
+    When I call "session::settle" with:
+      """
+      { "session_id": "s_001" }
+      """
+    And I call "session::reopen" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response field "changed" is true
+    And function "ui::settled" received no deliveries
 
   # Prevents: a conversation that goes on, or failed, staying out of sight.
   Scenario Outline: a new turn or a failed one opens it

@@ -9,10 +9,10 @@
 
 use std::collections::HashSet;
 
-use super::{ServiceResult, SessionService};
+use super::{ServiceResult, SessionService, settling};
 use crate::archive;
 use crate::error::SessionError;
-use crate::events::{EmittableEvent, MetaUpdatedEvent, SessionEvent, SettledChangedEvent};
+use crate::events::{EmittableEvent, MetaUpdatedEvent, SessionEvent};
 use crate::functions::groups_assign::{AssignRequest, AssignResponse};
 use crate::functions::groups_delete::{DeleteGroupRequest, DeleteGroupResponse};
 use crate::functions::groups_save::{SaveGroupRequest, SaveGroupResponse};
@@ -51,7 +51,9 @@ impl SessionService {
             serde_json::json!(Settled { at: now, by }),
         );
         self.store.put_meta(&meta).await?;
-        let events = settled_changed(&meta, now);
+        let mut events = vec![meta_updated(&meta, now)];
+        let counts = self.counts_as_settled(&meta).await?;
+        events.extend(settling::told(&meta, false, counts, now));
         Ok(((meta, true), events))
     }
 
@@ -60,12 +62,13 @@ impl SessionService {
         let _guard = self.lock_session(session_id).await;
         let mut meta = self.meta_or_not_found(session_id).await?;
         refuse_child(&meta, "reopened")?;
+        let counted = self.counts_as_settled(&meta).await?;
         if !settled::clear(&mut meta) {
             return Ok(((meta, false), vec![]));
         }
         let now = self.clock.now_ms();
         self.store.put_meta(&meta).await?;
-        let events = settled_changed(&meta, now);
+        let events = settling::opened(&meta, counted, now);
         Ok(((meta, true), events))
     }
 
@@ -87,17 +90,14 @@ impl SessionService {
                 "{session_id} is archived; an archived conversation can't be snoozed"
             )));
         }
-        let was_settled = settled::clear(&mut meta);
+        let counted = self.counts_as_settled(&meta).await?;
+        settled::clear(&mut meta);
         let snooze = serde_json::json!(Snooze { at: now, until });
         meta.metadata
             .get_or_insert_with(Default::default)
             .insert(SNOOZED_KEY.to_string(), snooze);
         self.store.put_meta(&meta).await?;
-        let events = if was_settled {
-            settled_changed(&meta, now)
-        } else {
-            vec![meta_updated(&meta, now)]
-        };
+        let events = settling::opened(&meta, counted, now);
         Ok((meta, events))
     }
 
@@ -320,22 +320,6 @@ fn refuse_child(meta: &SessionMeta, what: &str) -> Result<(), SessionError> {
          its root)",
         meta.session_id
     )))
-}
-
-/// What tells of a conversation that was settled or opened, once `meta` is
-/// written.
-pub(super) fn settled_changed(meta: &SessionMeta, now: i64) -> Vec<EmittableEvent> {
-    let settled = settled_of(meta);
-    let changed = EmittableEvent {
-        event: SessionEvent::SettledChanged(SettledChangedEvent {
-            session_id: meta.session_id.clone(),
-            settled: settled.is_some(),
-            by: settled.and_then(|settled| settled.by),
-            timestamp: now,
-        }),
-        session_metadata: meta.metadata.clone(),
-    };
-    vec![meta_updated(meta, now), changed]
 }
 
 pub(super) fn meta_updated(meta: &SessionMeta, now: i64) -> EmittableEvent {
