@@ -376,6 +376,7 @@ harness::projects::delete  each time
 harness::projects::list  read
 harness::projects::update  asks
 harness::projects::upsert  asks
+harness::regenerate-title  asks
 harness::retry  each time
 harness::send  never
 harness::session-tree  asks
