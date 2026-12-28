@@ -1440,7 +1440,8 @@ async fn a_running_dictation_ends_with_its_switch_and_not_with_another() {
         settings["parts"] = json!({ off: false });
         let settings = WorkerConfig::from_json(&settings).unwrap();
         *world.state.cfg.write().await = Arc::new(settings);
-        world.state.end_what_is_off(Duration::ZERO).await;
+        let now = world.state.cfg.read().await.clone();
+        world.state.settings_changed(&now, Duration::ZERO).await;
         assert_eq!(running().await, left, "{off}");
     }
 }
@@ -1473,27 +1474,38 @@ async fn a_dictation_that_was_starting_while_it_was_switched_off_is_refused() {
 
 #[tokio::test]
 async fn an_older_switch_off_does_not_end_a_newer_dictation() {
-    let world = World::said_yes().await;
-    let end = |after: u64| {
-        let state = world.state.clone();
-        let after = Duration::from_millis(after);
-        tokio::spawn(async move { state.end_what_is_off(after).await })
-    };
-    dictation_is(&world, false).await;
-    let older = end(200);
-    // It has looked, and waits.
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    dictation_is(&world, true).await;
-    end(0).await.unwrap();
-    let start = json!({ "output_function_id": "app::words", "language": "pt-BR" });
-    let start = serde_json::from_value(start).unwrap();
-    dictation::start(&world.state, start).await.unwrap();
-    dictation_is(&world, false).await;
-    let newer = end(600);
-    older.await.unwrap();
-    assert_eq!(world.state.sessions.count().await, 1);
-    newer.await.unwrap();
-    assert_eq!(world.state.sessions.count().await, 0);
+    // What a switch-on starts can get its turn before the next switch-off, or
+    // only behind it.
+    for on_is_late in [false, true] {
+        let world = World::said_yes().await;
+        let changed = async |after: u64| {
+            let now = world.state.cfg.read().await.clone();
+            let after = Duration::from_millis(after);
+            world.state.settings_changed(&now, after)
+        };
+        dictation_is(&world, false).await;
+        let older = tokio::spawn(changed(200).await);
+        // It has looked, and waits.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        dictation_is(&world, true).await;
+        let mut on = Some(changed(600).await);
+        if !on_is_late {
+            on.take().unwrap().await;
+        }
+        let start = json!({ "output_function_id": "app::words", "language": "pt-BR" });
+        let start = serde_json::from_value(start).unwrap();
+        dictation::start(&world.state, start).await.unwrap();
+        dictation_is(&world, false).await;
+        let newer = tokio::spawn(changed(600).await);
+        let late = on.map(tokio::spawn);
+        older.await.unwrap();
+        assert_eq!(world.state.sessions.count().await, 1, "late: {on_is_late}");
+        newer.await.unwrap();
+        if let Some(late) = late {
+            late.await.unwrap();
+        }
+        assert_eq!(world.state.sessions.count().await, 0);
+    }
 }
 
 #[tokio::test]

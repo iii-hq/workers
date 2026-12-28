@@ -26,7 +26,15 @@ async function load() {
     })
     return run
   }
-  return { setup, registerVoiceMic }
+  /** What Voice has there while dictation is off, or until it knows. */
+  const registerNoMic = () =>
+    slots.registerExtComposerAction({
+      id: 'voice-dictate',
+      render: () => null,
+      scope: 'voice',
+      path: '/ui/voice/page.js',
+    })
+  return { setup, registerVoiceMic, registerNoMic }
 }
 
 beforeEach(() => {
@@ -72,6 +80,27 @@ describe('installVoice', () => {
     await retry
     expect(api.addWorkersWithProgress).toHaveBeenCalledTimes(2)
     expect(run).toHaveBeenCalledTimes(1)
+    expect(setup.readVoiceSetup()).toEqual({ phase: 'idle' })
+  })
+
+  it('waits for the real microphone behind one that cannot start yet', async () => {
+    const { setup, registerVoiceMic, registerNoMic } = await load()
+    const remove = registerNoMic()
+    const attempt = setup.installVoice()
+    await Promise.resolve()
+    remove()
+    const run = registerVoiceMic()
+    await attempt
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
+  it('ends without a dictation where dictation is switched off', async () => {
+    vi.useFakeTimers()
+    const { setup, registerNoMic } = await load()
+    registerNoMic()
+    const attempt = setup.installVoice()
+    await vi.advanceTimersByTimeAsync(5_000)
+    await attempt
     expect(setup.readVoiceSetup()).toEqual({ phase: 'idle' })
   })
 

@@ -76,18 +76,31 @@ pub struct AppState {
 pub const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl AppState {
-    /// End what runs of a part that is switched off. Nothing said is lost: a
-    /// call keeps its talk so far, a dictation closes as by its own stop.
-    pub async fn end_what_is_off(&self, last_words: std::time::Duration) {
+    /// The settings are `now`: what the answer does ends what runs of a part that
+    /// is off. That dictation is on counts here and at once, so a switch-off from
+    /// before knows of it however late the answer gets its turn.
+    pub fn settings_changed(
+        &self,
+        now: &WorkerConfig,
+        last_words: std::time::Duration,
+    ) -> impl Future<Output = ()> + Send + use<> {
+        if now.parts.dictation {
+            self.sessions.is_on();
+        }
+        let state = self.clone();
+        async move { state.end_what_is_off(last_words).await }
+    }
+
+    /// Nothing said is lost: a call keeps its talk so far, a dictation closes as
+    /// by its own stop.
+    async fn end_what_is_off(&self, last_words: std::time::Duration) {
         if !self.cfg.read().await.parts.voice_chat {
             tokio::join!(
                 self.calls.stop_all(EndReason::Stopped),
                 self.talks.stop_all(TalkOver::Stopped)
             );
         }
-        if self.cfg.read().await.parts.dictation {
-            self.sessions.is_on();
-        } else {
+        if !self.cfg.read().await.parts.dictation {
             let times_on = self.sessions.times_on();
             tokio::time::sleep(last_words).await;
             // It may be on again; and when it is off once more since, that one

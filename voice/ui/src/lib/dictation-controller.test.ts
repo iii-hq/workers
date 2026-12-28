@@ -303,18 +303,22 @@ describe('DictationController shutdown shared by Voice and chat', () => {
     await rig.controller.cancel()
   })
 
-  it('has the last words once, when the worker ends it because dictation was switched off', async () => {
+  it('delivers the last words once and at once, when the worker ends it because dictation was switched off', async () => {
     const rig = setup()
+    const deliver = vi.fn()
+    rig.controller.whenSwitchedOff(deliver)
     await rig.controller.start()
     rig.emit({ kind: 'final', text: 'Said before the switch.' })
     rig.emit({ seq: 2, kind: 'closed', text: '', reason: 'switched_off' })
-    expect(await rig.controller.lastWords()).toBe('Said before the switch.')
-    expect(await rig.controller.lastWords()).toBe('')
-    // One that ended by itself long ago is not brought up again.
-    await rig.controller.start()
-    rig.emit({ seq: 3, kind: 'final', text: 'An older one.' })
-    rig.emit({ seq: 4, kind: 'closed', text: '', reason: 'idle' })
-    expect(await rig.controller.lastWords()).toBe('')
+    // Before anybody can press the key again.
+    expect(deliver).toHaveBeenCalledExactlyOnceWith('Said before the switch.')
+    // One that ended for another reason, or without a word, brings nothing.
+    for (const [text, reason] of [['An older one.', 'idle'], ['', 'switched_off']] as const) {
+      await rig.controller.start()
+      if (text) rig.emit({ kind: 'final', text })
+      rig.emit({ seq: 2, kind: 'closed', text: '', reason })
+    }
+    expect(deliver).toHaveBeenCalledOnce()
   })
 
   it('cleans up and permits retry after a failed Stop request', async () => {

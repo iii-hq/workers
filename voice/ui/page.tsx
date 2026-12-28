@@ -38,6 +38,7 @@ export default function setup(host: Host) {
     dictates = true
     // Hold fn or right Option anywhere, chat or IDE, and the text lands where you type.
     const keys = installDictationKeys(host, controller, asSaid)
+    controller.whenSwitchedOff(keys.finish)
     const offs = [
       inComposer
         ? chat?.registerComposerAction?.(createVoiceComposerAction(host, controller, keys))
@@ -50,7 +51,7 @@ export default function setup(host: Host) {
       for (const off of offs) off?.()
       const end = async () => {
         // Switched off in the middle of a sentence: what was said still arrives where it was said for.
-        const text = leaving ? '' : await controller.lastWords()
+        const text = !leaving && controller.listening ? await controller.stop() : ''
         if (text) keys.finish(text)
         keys.dispose()
       }
