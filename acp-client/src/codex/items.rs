@@ -10,8 +10,9 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
 use super::ask::script_of;
+use super::spent::Spent;
 
-/// The items of one chat's turn.
+/// The items of one chat's turn, and what its thread used.
 #[derive(Debug, Default)]
 pub struct Items {
     /// Messages and thoughts whose text came piece by piece.
@@ -28,6 +29,7 @@ pub struct Items {
     /// Calls that were closed with their turn: a command among them that ends
     /// later is no new one.
     closed: HashSet<String>,
+    spent: Spent,
 }
 
 fn text(text: &str) -> Value {
@@ -99,7 +101,15 @@ impl Items {
                 vec![self.changed(id, &params["changes"])]
             }
             "turn/plan/updated" => vec![plan(&params["plan"])],
-            "thread/tokenUsage/updated" => usage(&params["tokenUsage"]).into_iter().collect(),
+            "turn/started" => {
+                self.spent.turn_began();
+                vec![]
+            }
+            "thread/tokenUsage/updated" => {
+                let told = &params["tokenUsage"];
+                let call = self.spent.call(told).into_iter();
+                call.chain(usage(told)).collect()
+            }
             "warning" | "guardianWarning" => notice(&params["message"], &Value::Null),
             "configWarning" => notice(&params["summary"], &params["details"]),
             _ => vec![],
@@ -139,6 +149,7 @@ impl Items {
         }
         *self = Items {
             closed: std::mem::take(&mut self.closed),
+            spent: std::mem::take(&mut self.spent),
             ..Items::default()
         };
         out
@@ -519,7 +530,7 @@ pub(super) mod tests {
         });
         // Codex warns in each turn that it doesn't know the made-up model.
         let kept = |update: &Value| {
-            !["usage_update", "notice", TAKEN_IN]
+            !["token_usage", "usage_update", "notice", TAKEN_IN]
                 .contains(&update["sessionUpdate"].as_str().unwrap())
         };
         updates.filter(kept).collect()
@@ -747,8 +758,9 @@ pub(super) mod tests {
         let mut items = Items::default();
         for line in used {
             let update = items.event("thread/tokenUsage/updated", &line["params"]);
+            let update = update.last().unwrap();
             assert_eq!(
-                (&update[0]["used"], &update[0]["size"]),
+                (&update["used"], &update["size"]),
                 (&json!(20), &json!(258_400))
             );
         }
@@ -759,6 +771,25 @@ pub(super) mod tests {
                 .event("thread/tokenUsage/updated", &unknown)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_threads_calls_are_counted_from_turn_to_turn() {
+        let of_calls = |items: &mut Items, total: u64| {
+            let count = json!({"totalTokens": total, "inputTokens": total, "outputTokens": 0});
+            let told = json!({"tokenUsage": {"total": count, "last": count}});
+            let updates = items.event("thread/tokenUsage/updated", &told);
+            // Told without a window's size too.
+            let used = |update: &Value| update["usage"]["inputTokens"].as_u64();
+            updates.first().and_then(used)
+        };
+        let mut items = Items::default();
+        assert_eq!(of_calls(&mut items, 10), None);
+        items.event("turn/started", &json!({}));
+        assert_eq!(of_calls(&mut items, 30), Some(20));
+        items.finish(false);
+        assert_eq!(of_calls(&mut items, 30), None);
+        assert_eq!(of_calls(&mut items, 60), Some(30));
     }
 
     #[test]
