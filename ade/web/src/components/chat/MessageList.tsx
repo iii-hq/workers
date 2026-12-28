@@ -100,6 +100,7 @@ import {
   nextTailScrollTop,
   type PrependScrollMetrics,
   scrollTopAfterPrepend,
+  STOP_FOLLOWING,
   TAIL_GLIDE_SETTLE_DISTANCE_PX,
   TAIL_REARM_DISTANCE_PX,
   type TailGlideWrite,
@@ -1388,6 +1389,19 @@ export function MessageList({
     cancelTailAnimation()
     transitionTailState('paused')
   }, [cancelTailAnimation, transitionTailState])
+
+  // A worker that shows something further up, as reading aloud does, asks for
+  // it (`ade/skills/injectable-ui.md`). Claimed, so that it knows it was heard.
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container) return
+    const stop = (event: Event) => {
+      event.preventDefault()
+      pauseTailFollow()
+    }
+    container.addEventListener(STOP_FOLLOWING, stop)
+    return () => container.removeEventListener(STOP_FOLLOWING, stop)
+  }, [pauseTailFollow])
 
   const handleScroll = useCallback(
     (event: UIEvent<HTMLElement>) => {

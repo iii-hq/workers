@@ -20,6 +20,8 @@
 
 ### Added
 
+- **A worker can ask a chat to stay where it is.** `iii:stop-following` on the message list stops it
+  from going back to its end, for a worker that shows a place further up, as reading aloud does.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
