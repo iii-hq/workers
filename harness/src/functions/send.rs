@@ -1018,7 +1018,7 @@ async fn queue_clear(
         // The turn ended meanwhile, and may have read the queue before.
         let _guard = delivery_guard(&deps.locks, session_id, caller_holds_session_lock).await;
         match target {
-            Some(_) => super::ext_turn::start_idle(deps, session_id).await?,
+            Some(_) => super::ext_turn::start_idle(deps, session_id, None).await?,
             None => crate::turn_loop::alone::start_waiting(deps, session_id).await?,
         }
     }
@@ -1753,6 +1753,10 @@ async fn start_with_delivery_lock(
                     .and_then(|options| options.budget_ledger.as_ref())
                     .map(|ledger| ledger.id.as_str()),
                 voice: voice.as_ref(),
+                spoken: req
+                    .options
+                    .as_ref()
+                    .is_some_and(|options| options.voice.is_some()),
             },
         )
         .await,
@@ -1872,6 +1876,7 @@ pub async fn inject(
             inherits_prompt: true,
             budget_ledger: None,
             voice: None,
+            spoken: false,
             hold_on_restart: false,
             after_turn: false,
         },
@@ -2647,12 +2652,14 @@ pub(crate) struct Delivery<'a> {
     pub budget_ledger: Option<&'a str>,
     /// The person said it aloud, in a side chat.
     pub voice: Option<&'a crate::side_chat::voice::SpokenMessage>,
+    /// The person said it aloud, wherever: `voice` can be `None` all the same.
+    pub spoken: bool,
 }
 
 impl Delivery<'_> {
     /// The person's own words, typed: what was held goes on with them.
     fn releases_held(&self) -> Option<i64> {
-        self.written_at.filter(|_| self.voice.is_none())
+        self.written_at.filter(|_| !self.spoken)
     }
 
     /// Whether a person says it, who may try a usage limit at once: an answer
@@ -2871,13 +2878,15 @@ fn append_and_seed<'a>(
     held_first: Option<i64>,
 ) -> BoxFuture<'a, Result<(StartOutcome, String), HarnessError>> {
     Box::pin(async move {
-        // Also while the held ones are written, which happens without the lock.
+        // Also while the held ones are written.
         let _arriving = deps.arriving.enter(session_id);
         // These checks read the turn under the lock its seed or merge takes, so
-        // the message never lands on a turn they did not see.
+        // the message never lands on a turn they did not see. What was held promises
+        // that turn on the record, which only the lock's holder writes.
         let names_a_folder = options.keeps_to_folder() || options.filesystem_root().is_some();
+        let checks = d.skills_explicit || d.budget_ledger.is_some() || names_a_folder;
         let clearing = deps.clearing.contains(session_id);
-        if d.skills_explicit || d.budget_ledger.is_some() || names_a_folder || clearing {
+        if checks || clearing || held_first.is_some() {
             return with_delivery_guard(
                 &deps.locks,
                 session_id,
@@ -2921,9 +2930,6 @@ fn append_and_seed<'a>(
         }
         let topology = deps.topology.lock().await;
         super::delete_session_tree::ensure_live(deps, session_id).await?;
-        if let Some(at) = held_first {
-            crate::held_queue::deliver_first(deps, session_id, at).await?;
-        }
         let appended = deps
             .session()
             .await

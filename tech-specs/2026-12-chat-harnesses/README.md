@@ -587,7 +587,8 @@ stopped reads `running`), `open_asks`, `result_error`, `stop_reason`,
 `usable = size`, `free = size - used`. `harness::stop` reads the record first,
 sets `stopping`, calls `<ns>::harness::cancel` without waiting, and arms the
 Stop deadline. What waits in the queue then is held, whoever stopped the turn:
-no message from before a stop runs by itself. The person's next message takes
+no message from before a stop runs by itself, except what the harness's own worker
+queued, work its agent already runs. The person's next message takes
 the held ones along, and so does `harness::resume_queued`.
 
 The timers:
