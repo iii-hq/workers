@@ -291,6 +291,22 @@ export function draftPatches(draft: ToolDraft): {
   return patches
 }
 
+/** `patch` without what it says of one name; undefined when nothing is left. */
+export function withoutName(
+  patch: ToolsPatch,
+  kind: ToolKind,
+  name: string,
+): ToolsPatch | undefined {
+  const { [kind]: names = {}, ...rest } = patch
+  const others = Object.entries(names).filter(
+    ([kept]) => toolKey(kept) !== toolKey(name),
+  )
+  const left: ToolsPatch = others.length
+    ? { ...rest, [kind]: Object.fromEntries(others) }
+    : rest
+  return Object.keys(left).length > 0 ? left : undefined
+}
+
 /* ── the words ── */
 
 export const TOOLS_TITLE = 'Skills and servers'
