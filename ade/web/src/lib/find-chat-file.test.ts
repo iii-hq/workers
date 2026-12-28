@@ -37,7 +37,7 @@ describe('findChatFile', () => {
     ['[id].tsx', '/repo/app/[id].tsx'],
   ])('finds the only file %s can mean', async (path, file) => {
     const call = worker([file, '/repo/packages/api/src/other.ts'])
-    expect(await findChatFile(path, '/repo', call)).toBe(file)
+    expect(await findChatFile(path, '/repo/', call)).toBe(file)
     expect(call.mock.calls[1][1]).toMatchObject({
       fs_scope: { root: '/repo' },
       search_content: false,

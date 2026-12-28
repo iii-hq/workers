@@ -5,7 +5,11 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MessageList } from '@/components/chat/MessageList'
 import type { Message } from '@/types/chat'
-import { ChatFileNavigation, openChatFile } from './file-navigation'
+import {
+  ChatFileNavigation,
+  openChatFile,
+  resolveChatFile,
+} from './file-navigation'
 import { Markdown } from './markdown'
 import { resetPanelContextForTests, subscribePanelOpen } from './panel-context'
 import { registerExtPage } from './ui-slots'
@@ -26,7 +30,9 @@ beforeEach(() => {
   opened.mockReset()
   findChatFile
     .mockReset()
-    .mockImplementation(async (path, folder) => `${folder}/${path}`)
+    .mockImplementation(async (path, folder) =>
+      resolveChatFile({ path }, folder),
+    )
   removePage = registerExtPage({
     id: 'ide',
     title: 'IDE',
