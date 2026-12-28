@@ -62,8 +62,19 @@ fn read_seed(path: &str) -> Option<serde_json::Value> {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // The SDK records what every handler gets and answers as span events. Here
+    // that is an invite, which opens the team to whoever reads it first, and on
+    // the machine that holds the team board all that its members write.
+    // SAFETY: runs first in main, before any other thread starts.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();

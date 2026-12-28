@@ -401,9 +401,10 @@ rbac:
 
 A member's machine then reaches two functions, `kanban::team::hello` and
 `kanban::team::call`, which run the board functions for it and nothing else.
-Nobody can observe them, so no member reads what another sends. Its token is
-checked when it connects and its membership on every call, so
-`kanban::member::remove who=ana` works at once.
+Nobody can observe them, so no member reads what another sends, and the traces of
+this worker say which function ran, when and how it ended, but not what it was
+given or answered. Its token is checked when it connects and its membership on
+every call, so `kanban::member::remove who=ana` works at once.
 
 Every kanban starts numbering at `KAN-1`, and a key has to say which board it is
 on. Sharing a board renames its tickets to `TEAM-…` (or `prefix=…`), and
