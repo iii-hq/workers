@@ -100,7 +100,7 @@ async function mount(shellAvailable = true, extra: object = {}) {
     setModel: vi.fn(),
     setWorkingDir,
     chooseNoProject: vi.fn(),
-    moveToProject: vi.fn(),
+    moveToProject: vi.fn(async () => {}),
     backend: { id: 'real' },
     modelOptions: [],
     catalogLoading: false,
