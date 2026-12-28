@@ -3,6 +3,7 @@ run-name: 'Test · shell_e2e · ${{ github.event_name }}'
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'ide/**'
       - '.github/workflows/ide-e2e.yml'
@@ -19,6 +20,7 @@ env:
 jobs:
   e2e:
     name: Harness (default + jailed)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
