@@ -76,6 +76,7 @@ describe('how a page stood', () => {
   })
 
   it('never breaks the page when storage is full or blocked', () => {
+    writePanelState('traces', 'a', 'older')
     const full = vi
       .spyOn(Storage.prototype, 'setItem')
       .mockImplementation(() => {
@@ -83,6 +84,7 @@ describe('how a page stood', () => {
       })
     expect(() => writePanelState('traces', 'a', 'x')).not.toThrow()
     full.mockRestore()
+    expect(read('a')).toBeUndefined()
     vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() => {
       throw new Error('SecurityError')
     })

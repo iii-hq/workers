@@ -82,7 +82,6 @@ import { useTraceFilters } from './hooks/useTraceFilters'
 import { GROUP_SAMPLE_LIMIT, useTraceGroups } from './hooks/useTraceGroups'
 import { useTraceViews } from './hooks/useTraceViews'
 import { type TracesHost, TracesProvider, useTraceSource } from './host'
-import { turnTracesFor } from './lib/followTurn'
 import {
   defaultLabelAttribute,
   FUNCTION_GROUP_BY,
@@ -110,6 +109,7 @@ import {
 } from './lib/tracesViews'
 import { traceSpanGroupKey } from './lib/traceTimelineFilters'
 import {
+  toMs,
   toWaterfallData,
   type VisualizationSpan,
   type WaterfallData,
@@ -263,6 +263,9 @@ function TracesPage({
   /** Somebody chose something here, now or when the page was open before. */
   const [touched, setTouched] = useState(restored !== undefined)
   const touch = useCallback(() => setTouched(true), [])
+  /** The filters differ from the saved view the page came back with. Says so
+   *  while that view can't be read yet, and keeps it from replacing them. */
+  const [ownFilters, setOwnFilters] = useState(restored?.modified ?? false)
 
   const [searchQuery, setSearchQuery] = useState(restored?.search ?? '')
   const [debouncedSearch, setDebouncedSearch] = useState(restored?.search ?? '')
@@ -333,15 +336,19 @@ function TracesPage({
       const same =
         JSON.stringify(filterState[key] ?? null) ===
         JSON.stringify(value ?? null)
-      if (!same && key !== 'page' && key !== 'pageSize') touch()
+      if (!same && key !== 'page' && key !== 'pageSize') {
+        touch()
+        if (restored) setOwnFilters(true)
+      }
       applyFilter(key, value)
     },
-    [applyFilter, filterState, touch],
+    [applyFilter, filterState, restored, touch],
   )
   const resetFilters = useCallback(() => {
     touch()
+    if (restored) setOwnFilters(true)
     clearFilters()
-  }, [clearFilters, touch])
+  }, [clearFilters, restored, touch])
 
   // ── Automatic session scope ──
   // The trace list FOLLOWS the host's active session: selecting one scopes
@@ -413,6 +420,7 @@ function TracesPage({
   // ── Saved views (persisted in the host's settings) ──
   const {
     views,
+    isFetching: viewsFetching,
     available: viewsAvailable,
     activeViewId,
     setActiveViewId,
@@ -420,7 +428,7 @@ function TracesPage({
     updateView,
     renameView,
     deleteView,
-  } = useTraceViews(restored?.viewId, touched)
+  } = useTraceViews(restored?.viewId, touched && onStateChange !== undefined)
 
   // ── Detail-view span filter (hidden span groups + workers) ──
   // One selection shared by the timeline AND waterfall tabs, persisted in
@@ -432,8 +440,8 @@ function TracesPage({
     () =>
       activeSavedView
         ? !viewConfigEquals(captureViewConfig(filterState), activeSavedView)
-        : false,
-    [activeSavedView, filterState],
+        : activeViewId !== null && ownFilters,
+    [activeSavedView, activeViewId, filterState, ownFilters],
   )
 
   const handleSelectView = useCallback(
@@ -442,25 +450,34 @@ function TracesPage({
       setActiveViewId(view?.id ?? null)
       if (view) replaceFilters(applyViewConfig(view))
       else resetFilters()
+      setOwnFilters(false)
     },
     [setActiveViewId, replaceFilters, resetFilters, touch],
   )
 
   // Re-apply the remembered view once its definition arrives after a page
   // load — filters are still pristine at that point, so this can't clobber
-  // anything the user already changed.
-  const appliedInitialViewRef = useRef(
-    restored !== undefined && (restored.modified || restored.viewId === null),
-  )
+  // anything the user already changed. A page that came back shows its own
+  // filters until then, so it can wait for the view as it is saved now.
+  const appliedInitialViewRef = useRef(restored?.viewId === null)
   useEffect(() => {
-    if (appliedInitialViewRef.current) return
+    if (appliedInitialViewRef.current || ownFilters) return
+    if (restored && viewsFetching) return
     if (!activeViewId || views.length === 0) return
     appliedInitialViewRef.current = true
     const view = views.find((v) => v.id === activeViewId)
     if (view) replaceFilters(applyViewConfig(view))
     // One that was deleted since: the filters it left stay.
     else if (!restored) setActiveViewId(null)
-  }, [activeViewId, views, replaceFilters, setActiveViewId, restored])
+  }, [
+    activeViewId,
+    views,
+    viewsFetching,
+    ownFilters,
+    replaceFilters,
+    setActiveViewId,
+    restored,
+  ])
 
   const hideFunction = useCallback(
     (functionId: string) => {
@@ -1017,10 +1034,12 @@ function TracesPage({
     ],
   )
   // Coming back is no change: the host has that state.
-  const unchangedRef = useRef(restored !== undefined)
+  const keptRef = useRef(restored && JSON.stringify(viewState))
   useEffect(() => {
-    if (unchangedRef.current) unchangedRef.current = false
-    else if (touched) onStateChange?.(viewState)
+    const state = JSON.stringify(viewState)
+    if (!touched || state === keptRef.current) return
+    keptRef.current = state
+    onStateChange?.(viewState)
   }, [onStateChange, touched, viewState])
 
   // ── Hold live changes while the user is reading ──
@@ -1212,17 +1231,21 @@ function TracesPage({
   const openFollowedTrace = useCallback(
     (traceId: string | null) => {
       const focusedAt = focusedAtRef.current
-      if (traceId && focusedAt !== null && activeSessionId) {
-        const start = turnTracesFor(allSpansRef.current, activeSessionId).get(
-          traceId,
+      // By the trace's first span: a turn still at work has newer ones, too.
+      if (
+        focusedAt !== null &&
+        allSpansRef.current.some(
+          (span) =>
+            span.trace_id === traceId &&
+            toMs(span.start_time_unix_nano) < focusedAt,
         )
-        if (start !== undefined && start < focusedAt) return
-      }
+      )
+        return
       flushPendingTraces()
       setPickedTrace(undefined)
       selectTrace(traceId)
     },
-    [flushPendingTraces, selectTrace, activeSessionId],
+    [flushPendingTraces, selectTrace],
   )
   useFollowLiveTurn({
     enabled: followTurns && !isPaused,

@@ -29,6 +29,8 @@ import { useStoredSettings } from './useStoredSettings'
 export interface UseTraceViewsReturn {
   views: TracesView[]
   isLoading: boolean
+  /** The views shown are a kept copy, and newer ones are being read. */
+  isFetching: boolean
   /** False when the host keeps no settings, or its store is unreachable. */
   available: boolean
   activeViewId: string | null
@@ -45,7 +47,7 @@ export function useTraceViews(
   /** Stay on the view shown now, whatever another page selects. */
   hold = false,
 ): UseTraceViewsReturn {
-  const { settings, data, isLoading } = useStoredSettings()
+  const { settings, data, isLoading, isFetching } = useStoredSettings()
 
   const available = data !== null && data !== undefined
   const views = available ? parseViews(data) : []
@@ -158,6 +160,7 @@ export function useTraceViews(
   return {
     views,
     isLoading,
+    isFetching,
     available,
     activeViewId,
     setActiveViewId,

@@ -24,12 +24,12 @@ const newest: TraceSummary = {
   span_count: 1,
   error_count: 0,
 }
-const span = (trace_id: string): StoredSpan => ({
+const span = (trace_id: string, at = T0): StoredSpan => ({
   trace_id,
-  span_id: `${trace_id}-root`,
+  span_id: `${trace_id}-${at}`,
   name: 'turn',
-  start_time_unix_nano: T0,
-  end_time_unix_nano: T0 + 1e6,
+  start_time_unix_nano: at,
+  end_time_unix_nano: at + 1e6,
   status: 'ok',
   attributes: [
     ['iii.session.id', 'a'],
@@ -52,6 +52,8 @@ const left: TracesViewState = {
 
 let root: Root
 let known: Set<string>
+/** What the activity strip reads, and with it the chat's turns. */
+let live: StoredSpan[]
 let client: QueryClient
 let source: Source
 const kept = vi.fn<(state: TracesViewState) => void>()
@@ -122,7 +124,8 @@ beforeEach(() => {
     },
   )
   kept.mockClear()
-  known = new Set(['newest', 'picked'])
+  known = new Set(['newest', 'picked', 'running', 'next'])
+  live = [span('newest')]
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   source = {
     listTraces: vi.fn(async () => ({
@@ -133,7 +136,7 @@ beforeEach(() => {
     })),
     traceSpans: vi.fn(async (options) => {
       const id = options?.trace_id
-      const spans = id ? (known.has(id) ? [span(id)] : []) : [span('newest')]
+      const spans = id ? (known.has(id) ? [span(id)] : []) : live
       return { spans, total: spans.length, offset: 0, limit: 50 }
     }),
     groupTraces: vi.fn(async () => ({ groups: [], total: 0 }) as never),
@@ -189,8 +192,80 @@ it('shows any other error, and keeps the trace', async () => {
   expect(kept).not.toHaveBeenCalled()
 })
 
+const later = () => (Date.now() + 1_000) * 1e6
+
+it('keeps the trace while a turn from before is still at work', async () => {
+  live = [span('running'), span('running', later())]
+  await show({ ...left, trace: 'picked' })
+  expect(opened()).toEqual(['picked'])
+  expect(kept).not.toHaveBeenCalled()
+})
+
+it('leaves a closed trace closed until the chat runs another turn', async () => {
+  live = [span('running'), span('running', later())]
+  await show({ ...left, trace: null })
+  expect(opened()).toEqual([])
+  await act(async () => root.unmount())
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  live = [span('next', later())]
+  await show({ ...left, trace: null })
+  expect(opened()).toEqual(['next'])
+})
+
+const view = { ...left.list, filters: {}, name: 'x' }
+const queryKey = ['settings']
+const settingsOf = (read: () => unknown) =>
+  ({
+    queryKey,
+    read: async () => read(),
+    update: read,
+    settled: async () => {},
+  }) as NonNullable<ComponentProps<typeof TracesView>['settings']>
+
+it('comes back with its saved view as that is saved now', async () => {
+  const saved = (status: string) => ({
+    traces: { views: [{ ...view, id: 'mine', filters: { status } }] },
+  })
+  // This window still has the older one, and reads the newer.
+  client.setQueryData(queryKey, saved('error'), { updatedAt: 1 })
+  await show(
+    { ...left, viewId: 'mine' },
+    settingsOf(() => saved('ok')),
+  )
+  await type('logout')
+  expect(kept.mock.lastCall?.[0]).toMatchObject({
+    viewId: 'mine',
+    list: { filters: { status: 'ok' } },
+  })
+  expect(kept.mock.lastCall?.[0]).not.toHaveProperty('modified')
+})
+
+it('writes nothing when it comes back with an unchanged saved view', async () => {
+  await show(
+    { ...left, viewId: 'mine', trace: 'picked' },
+    settingsOf(() => ({
+      traces: { views: [{ ...left.list, id: 'mine', name: 'x' }] },
+    })),
+  )
+  expect(kept).not.toHaveBeenCalled()
+})
+
+it('keeps its own filters while the saved view can’t be read', async () => {
+  await show(
+    { ...left, viewId: 'mine', modified: true },
+    settingsOf(() => {
+      throw new Error('engine is away')
+    }),
+  )
+  await type('logout')
+  expect(kept.mock.lastCall?.[0]).toMatchObject({
+    viewId: 'mine',
+    modified: true,
+    list: { filters: { status: 'error' } },
+  })
+})
+
 it('stays on its saved view while another page picks one', async () => {
-  const view = { ...left.list, filters: {}, name: 'x' }
   let stored: Record<string, unknown> = {
     traces: {
       views: [
@@ -200,13 +275,10 @@ it('stays on its saved view while another page picks one', async () => {
       activeViewId: 'mine',
     },
   }
-  const queryKey = ['settings']
-  await show(undefined, {
-    queryKey,
-    read: async () => stored,
-    update: () => stored,
-    settled: async () => {},
-  })
+  await show(
+    undefined,
+    settingsOf(() => stored),
+  )
   await type('login')
   expect(kept.mock.lastCall?.[0]).toMatchObject({ viewId: 'mine' })
   stored = {
@@ -219,11 +291,6 @@ it('stays on its saved view while another page picks one', async () => {
     search: 'logout',
   })
   expect(kept.mock.lastCall?.[0]).not.toHaveProperty('modified')
-})
-
-it('leaves a trace closed that was closed', async () => {
-  await show({ ...left, trace: null })
-  expect(opened()).toEqual([])
 })
 
 it('keeps nothing while nobody has chosen anything', async () => {
