@@ -1,16 +1,20 @@
-// A made-up Anthropic API. A message "RUN <command>" makes the model call Bash
-// with it; any other gets a line of text. `requests` keeps what it was sent.
+// A made-up Anthropic API. A message "RUN <command> THEN <command>" makes the
+// model call Bash with one after the other, whatever each comes to; any other
+// message gets a line of text. `requests` keeps what it was sent.
 import { createServer } from 'node:http'
 
-const texts = (message) => (typeof message.content === 'string' ? [message.content] : message.content.filter((b) => b.type === 'text').map((b) => b.text))
+const blocks = (message) => (typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content)
+const isResult = (message) => blocks(message).some((block) => block.type === 'tool_result')
 
 /** What the model does with `body`: `{ command }` or `{ text }`. */
-function decide(body) {
-  const last = (body.messages ?? []).findLast((m) => m.role === 'user') ?? { content: '' }
-  const said = texts(last).filter((t) => !t.includes('<system-reminder>')).at(-1)?.trim() ?? ''
+function decide({ messages = [], tools = [] }) {
+  const asked = messages.findLastIndex((message) => message.role === 'user' && !isResult(message))
+  const words = asked < 0 ? [] : blocks(messages[asked]).filter((block) => block.type === 'text' && !block.text.includes('<system-reminder>'))
+  const said = words.at(-1)?.text.trim() ?? ''
   // Claude Code also asks for titles and the like, with no tools.
-  const works = body.tools?.some((tool) => tool.name === 'Bash')
-  const command = works && said.startsWith('RUN ') ? said.slice(4) : undefined
+  const works = said.startsWith('RUN ') && tools.some((tool) => tool.name === 'Bash')
+  const done = messages.slice(asked + 1).filter(isResult).length
+  const command = works ? said.slice(4).split(' THEN ')[done] : undefined
   return command ? { command } : { text: `heard: ${said.slice(0, 60)}` }
 }
 

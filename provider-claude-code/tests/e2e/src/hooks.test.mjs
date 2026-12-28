@@ -103,13 +103,16 @@ step('a hook that names no harness is not asked', async () => {
   assert.deepEqual(others, [])
 })
 
-// The engine answers "function not found" for the harness from here on, as it
-// would for one too old to be asked.
-step('with the harness stopped, a call a hook must agree to does not run', async () => {
+// The first call loses its answer as the harness goes. For the second one the
+// engine says "function not found", as it would of a harness that is too old to
+// be asked: that one must not pass for it.
+step('with the harness stopped, no call a hook must agree to runs', async () => {
   const before = asked.length
   meanwhile = async () => stack.kill('harness')
-  await send('RUN touch while-away')
+  await send('RUN touch while-away THEN touch still-away')
   await until('the hook is asked', () => asked.length > before)
-  await until('Claude reads that nobody could be asked', () => stack.api.requests.at(-1).includes('could not be asked'), 80)
-  assert.ok(!ran('while-away'))
+  const refusals = () => Math.max(...stack.api.requests.map((request) => request.split('could not be asked').length - 1))
+  await until('Claude reads twice that nobody could be asked', () => refusals() >= 2, 90)
+  assert.ok(!ran('while-away') && !ran('still-away'))
+  assert.equal(asked.length, before + 1)
 })
