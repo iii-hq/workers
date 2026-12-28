@@ -369,13 +369,12 @@ export function MilestoneCard(props: {
       padding={props.brief ? undefined : HEAD_BUTTON}
       weight={props.weight}
       width={props.width}
-      // By its border: the fill of a selected card is the grey of the blocks still to do.
-      tone={props.selected ? 'accent' : undefined}
+      selected={props.selected}
       a11yLabel={props.brief ? `${milestoneWords(m(), when())}${picked()}` : undefined}
       onPress={props.onPress}
       onLongPress={() => void milestoneMenu(m().id, null, alone)}
     >
-      <Row gap={10}>
+      <Row gap={props.brief ? 6 : 10}>
         <Pin n={m().n} hue={props.hue} />
         <Row gap={10} weight={1}>
           <Text

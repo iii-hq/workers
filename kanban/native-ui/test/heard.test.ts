@@ -240,7 +240,7 @@ describe('what a widget leads to', () => {
     fake.release('overview::get')
     await host.settle()
     expect(host.prop('project', 'text')).toBe('Webhooks v2')
-    expect(host.prop(`ms-${made}`, 'tone')).toBe('accent')
+    expect(host.prop(`ms-${made}`, 'selected')).toBe(true)
     await host.unmount(host.deck[0].inst)
     fake.answer('kanban::milestone::delete', { milestone: made })
     await lead({ view: 'pulse', ...W, milestone: made })

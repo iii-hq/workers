@@ -193,7 +193,7 @@ describe('what a ticket of a tab belongs to', () => {
       params: { project: 'webhooks', milestone: 'sp', alone: true },
     })
     expect(host.prop('own-project', 'title')).toBe('Webhooks v2')
-    expect(host.prop('ms-sp', 'tone')).toBe('accent')
+    expect(host.prop('ms-sp', 'selected')).toBe(true)
     const ring = host.findAll({ type: 'Ring' }, { within: onTop(host, 'project-pulse') })[0].props
     expect((ring?.arcs as Payload[] | undefined)?.map((a) => a.id)).toEqual(['rp', 'sp', 'sa', 'ga'])
     // The root stays where it was, at every project.

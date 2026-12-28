@@ -620,7 +620,7 @@ describe('what all of them do', () => {
     expect(words()).toContain('Webhooks v2')
     await opened({ view: 'pulse', project: 'webhooks', milestone: 'sp' })
     expect(host.prop('views-wide', 'selected')).toBeFalsy()
-    expect(host.prop('ms-sp', 'tone')).toBe('accent')
+    expect(host.prop('ms-sp', 'selected')).toBe(true)
     expect(host.storage.get('view')).toBe('pulse')
     await host.tick(1_000)
     expect(host.storage.get('filters')).toMatchObject({ projects: ['webhooks'] })

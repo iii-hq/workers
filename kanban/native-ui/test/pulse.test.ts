@@ -197,9 +197,10 @@ describe('pulse of one project', () => {
     expect(host.prop('ring-webhooks', 'text')).toBe('55')
     await host.select('ring-webhooks', 'sp')
     expect(host.find('ring-webhooks').props).toMatchObject({ text: '7', unit: '/12', detail: 'Signed payloads' })
-    // Not `selected`: its fill is the grey of the blocks still to do, which would be lost in it.
-    expect(host.prop('ms-sp', 'selected')).toBeUndefined()
-    expect(host.prop('ms-sp', 'tone')).toBe('accent')
+    // `selected`, never a tone: an app keeps what is empty in sight on a card that is selected (U14), on no other.
+    expect(host.prop('ms-sp', 'selected')).toBe(true)
+    expect(host.prop('ms-sp', 'tone')).toBeUndefined()
+    expect(host.prop('ms-rp', 'selected')).toBeFalsy()
     expect(host.findAll({ type: 'Text' }).map((n) => n.props?.a11yLabel)).toContain('Signed payloads, picked')
     await press(host, 'ms-sp')
     expect(host.prop('ring-webhooks', 'text')).toBe('55')
