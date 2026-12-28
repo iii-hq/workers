@@ -4105,10 +4105,7 @@ export function ChatView({
       setStopRequested(false)
     }
     const notHeld = () =>
-      onAppendMessage(
-        conversation.id,
-        makeSystemNotice(QUEUE_NOT_HELD, 'warn'),
-      )
+      onAppendMessage(conversation.id, makeSystemNotice(QUEUE_NOT_HELD, 'warn'))
     // A message sent before the harness has the stop would be stopped with the rest.
     const stopServer = async () => {
       const stopped = stopAndHold
