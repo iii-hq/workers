@@ -414,17 +414,17 @@ channel its filter names too. `slack::config-status` says so in
 ### Let a chat follow a channel, a thread or a person
 
 `slack::message::watch` tells one chat when somebody writes there, until it
-ends. Choose a `watch_id` nobody else would (who knows it can stop the watch).
+ends. Choose a `watch_id` nobody can guess (who knows it can stop the watch).
 Observe `slack::message::on-event` with it, wait until that is active, then start:
 
 ```rust
-let news = Source::function("slack::message::on-event").args(json!({ "watch_id": "release-9f2c" }));
+let news = Source::function("slack::message::on-event").args(json!({ "watch_id": "release-9f2c41d7b06e" }));
 iii.observe(news.capture([Capture::Output]), "my-worker::on-slack-news");
 ```
 
 ```bash
 iii call slack::message::watch '{
-  "watch_id": "release-9f2c",
+  "watch_id": "release-9f2c41d7b06e",
   "link": "https://acme.slack.com/archives/C0123456789/p1700000001000200",
   "expires_at": "2027-01-15T12:00:00Z"
 }'

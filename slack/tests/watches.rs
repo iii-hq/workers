@@ -229,6 +229,12 @@ impl Try {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
 
+    /// Until this many events were told. They come over the engine, which can
+    /// take longer than the pause in `steps` on a busy machine.
+    async fn hears(&self, events: usize) {
+        engine::until("the chat hears of it", || self.heard().len() >= events).await;
+    }
+
     /// For each event, who wrote the messages it lists.
     fn heard(&self) -> Vec<Vec<String>> {
         let told = self.told.lock().unwrap();
@@ -314,6 +320,8 @@ async fn a_chat_hears_once_of_what_others_write_also_across_a_gap_and_a_restart(
     t.write(2, "UBOT");
     t.write(3, "U2");
     t.pass(&deps, 30).await;
+    t.hears(1).await;
+    engine::until("both arrived", || arrived.lock().unwrap().len() >= 2).await;
     assert_eq!(
         t.heard(),
         [["U1", "U2"]],
@@ -354,6 +362,7 @@ async fn a_chat_hears_once_of_what_others_write_also_across_a_gap_and_a_restart(
     assert_eq!(status["health"]["held_messages"], 2, "{status}");
     let observer = t.observe(&deps).await;
     t.pass(&deps, 1).await;
+    t.hears(2).await;
     assert_eq!(t.heard()[1..], [["U3", "U4"]], "both, in one event");
     t.pass(&deps, 30).await;
     assert_eq!(t.heard().len(), 2);
@@ -364,6 +373,7 @@ async fn a_chat_hears_once_of_what_others_write_also_across_a_gap_and_a_restart(
     let deps = t.worker().await;
     engine::until("the observer is back", || has_observer(&deps)).await;
     t.pass(&deps, 30).await;
+    t.hears(3).await;
     assert_eq!(t.heard()[2..], [["U5"]], "nothing twice, nothing lost");
 
     let stopped = t.call("slack::message::unwatch", json!({})).await.unwrap();
@@ -428,6 +438,7 @@ async fn a_running_watch_is_read_by_whom_the_last_call_says_or_goes_on_as_it_was
     let changed = t.call("slack::message::watch", as_person).await.unwrap();
     assert_eq!(changed["use_user_token"], true, "{changed}");
     t.pass(&deps, 30).await;
+    t.hears(1).await;
     assert_eq!(t.heard(), [["U1"]], "from where the bot had got to");
 
     // Back to the bot, which still is not in the channel.
@@ -439,6 +450,7 @@ async fn a_running_watch_is_read_by_whom_the_last_call_says_or_goes_on_as_it_was
     assert_eq!(status.unwrap()["use_user_token"], true, "nothing changed");
     t.write(2, "U2");
     t.pass(&deps, 30).await;
+    t.hears(2).await;
     assert_eq!(t.heard()[1..], [["U2"]], "still read as the person");
     assert!(others.lock().unwrap().is_empty(), "for this chat only");
     observer.dispose().await.expect("the observer goes");
@@ -452,6 +464,7 @@ async fn a_running_watch_is_read_by_whom_the_last_call_says_or_goes_on_as_it_was
     assert_eq!(back["use_user_token"], false, "{back}");
     t.write(3, "U3");
     t.pass(&deps, 30).await;
+    t.hears(3).await;
     assert_eq!(t.heard()[2..], [["U3"]]);
     assert_eq!(
         t.told.lock().unwrap()[2]["items"][0]["use_user_token"],
@@ -490,6 +503,7 @@ async fn an_ended_watch_names_what_it_never_told_and_starts_again_until_the_chan
     assert_eq!(again["untold"], status["untold"], "with the ids they had");
     t.write(20, "U2");
     t.pass(&deps, 30).await;
+    t.hears(1).await;
     assert_eq!(t.heard(), [["U2"]], "and no event for what was named");
 
     t.no_observer(&deps, observer).await;
