@@ -251,6 +251,86 @@ async fn a_server_that_is_off_is_denied_by_the_policy() {
     assert!(plain.switched_off().is_none() && plain.allows(id));
 }
 
+/// Prevents: a server that is off reached by a call inside another one, and a
+/// call refused that never reaches it.
+#[tokio::test]
+async fn a_call_that_names_a_server_that_is_off_is_refused() {
+    let (deps, _dir) = offline(json!({ "servers": { "linear": false } })).await;
+    let policy = policy_off(&deps, off(json!({ "servers": { "linear": false } }))).await;
+    let nothing_off = policy_off(&deps, ToolsOff::default()).await;
+    let step = |id: &str| json!({ "function": id, "payload": {} });
+    let batch = |steps: Value| json!({ "calls": steps });
+    let linear = "mcp::linear::whoami";
+    let refused = [
+        (linear, json!({})),
+        (
+            "fp::batch",
+            batch(json!([step("state::get"), step(linear)])),
+        ),
+        (
+            "fp::batch",
+            batch(json!([{ "function": linear, "namespace": "laptop" }])),
+        ),
+        (
+            "fp::pipe",
+            json!({ "through": [{ "function": "fp::batch", "payload": batch(json!([step(linear)])) }] }),
+        ),
+        // A step that can't be read hides none beside it.
+        ("fp::batch", batch(json!([{}, step(linear)]))),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": linear } }),
+        ),
+        ("engine::queue::enqueue", json!({ "function_id": linear })),
+        (
+            "shell::exec",
+            json!({ "command": "iii call mcp::linear::whoami" }),
+        ),
+    ];
+    for (id, payload) in refused {
+        let said = policy.switch_refusal("default", id, &payload);
+        let said = said.unwrap_or_else(|| panic!("{id} {payload}"));
+        assert!(
+            said.contains("`linear` is switched off in the settings"),
+            "{said}"
+        );
+        assert_eq!(
+            said.starts_with(&format!("it calls `{linear}`, and ")),
+            id != linear,
+            "{said}"
+        );
+        assert!(
+            unattended_refusal(&deps, "s", id, &payload).await.is_some(),
+            "{id}"
+        );
+        assert_eq!(
+            nothing_off.switch_refusal("default", id, &payload),
+            None,
+            "{id}"
+        );
+    }
+    let runs = [
+        ("fp::batch", batch(json!([step("mcp::github::whoami")]))),
+        ("fp::batch", batch(json!([{}]))),
+        ("fp::batch", json!({})),
+        // A server of this name on another engine is another one.
+        (
+            "bridge.invoke",
+            json!({ "function_id": linear, "data": {} }),
+        ),
+        ("laptop::fp::batch", batch(json!([step(linear)]))),
+        ("state::set", batch(json!([step(linear)]))),
+    ];
+    for (id, payload) in runs {
+        assert_eq!(policy.switch_refusal("default", id, &payload), None, "{id}");
+        assert_eq!(
+            unattended_refusal(&deps, "s", id, &payload).await,
+            None,
+            "{id}"
+        );
+    }
+}
+
 /// Prevents: a skill or server that is off reaching the agent through a list,
 /// the index, a search, or another spelling of the skill's id.
 #[tokio::test]

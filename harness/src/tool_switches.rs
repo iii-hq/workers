@@ -356,16 +356,32 @@ pub async fn policy_with(
     }
 }
 
-/// Why `function_id`, called for `session_id` outside a turn (an observer's
-/// target or condition), is refused: its MCP server is off.
+/// Why `function_id`, called with `payload` for `session_id` outside a turn (an
+/// observer's target or condition), is refused: an MCP server it reaches is off.
 pub async fn unattended_refusal(
     deps: &Deps,
     session_id: &str,
     function_id: &str,
+    payload: &Value,
 ) -> Option<String> {
-    server_of(function_id)?;
+    let namespace = crate::clients::engine::resolve_namespace(function_id, None);
+    let runs = crate::limits::functions_run(function_id, &namespace, payload);
+    if runs.iter().all(|id| server_of(id).is_none()) {
+        return None;
+    }
     let off = resolve(deps, session_id, None, None).await;
-    server_refusal(&off, function_id)
+    call_refusal(&off, function_id, runs)
+}
+
+/// Why a call to `function_id`, which runs the functions `runs`, is refused.
+fn call_refusal(off: &ToolsOff, function_id: &str, runs: Vec<String>) -> Option<String> {
+    runs.iter().find_map(|id| {
+        let refusal = server_refusal(off, id)?;
+        Some(match id == function_id {
+            true => refusal,
+            false => format!("it calls `{id}`, and {refusal}"),
+        })
+    })
 }
 
 /// The MCP server `function_id` belongs to.
@@ -393,6 +409,21 @@ impl SwitchedOff {
     /// Why `function_id` is refused, when its MCP server is off.
     pub fn server_refusal(&self, function_id: &str) -> Option<String> {
         server_refusal(&self.off, function_id)
+    }
+
+    /// Why a call is refused, when it or a call that its payload names is to an
+    /// MCP server that is off.
+    pub fn call_refusal(
+        &self,
+        namespace: &str,
+        function_id: &str,
+        payload: &Value,
+    ) -> Option<String> {
+        if self.off.servers.is_empty() {
+            return None;
+        }
+        let runs = crate::limits::functions_run(function_id, namespace, payload);
+        call_refusal(&self.off, function_id, runs)
     }
 
     /// The skill with this id, when it is off.

@@ -437,6 +437,12 @@ pub async fn invoke(
     if let Some(refusal) = crate::tool_switches::agent_refusal(function_id, arguments) {
         return call::invocation_error_result(Some("person_only".into()), refusal.into());
     }
+    // Checked before the hooks too; here as the call was left by them, or by
+    // the hold it was released from.
+    let runs_in = namespace.unwrap_or(&implicit);
+    if let Some(off) = policy.switch_refusal(runs_in, function_id, arguments) {
+        return call::denied_result_with_hint(function_id, Some(&off), false, None, &[]);
+    }
     if function_id == OBSERVE_ID {
         return intercept_observe(deps, arguments, session_id, caller, policy).await;
     }
