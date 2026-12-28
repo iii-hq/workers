@@ -23,6 +23,8 @@ vi.mock('react', () => ({
   useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
 }))
 
+vi.mock('@iii-dev/console-ui', () => ({ components: {} }))
+
 import { saveRecoverableTerminalLease } from '../terminal-leases'
 import { createTerminalOutputRouter } from '../terminal-output-router'
 import { useTerminalSession } from '../terminal-session'
