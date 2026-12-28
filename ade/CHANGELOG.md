@@ -4,8 +4,8 @@
 
 ### Changed
 
-- **A file you send right after attaching it is stored once.** A message sent before the file had
-  arrived in the store sent it a second time. It now goes out with the copy that was on its way.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -17,6 +17,8 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A file you send right after attaching it is stored once.** A message sent before the file had
+  arrived in the store sent it a second time. It now goes out with the copy that was on its way.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
