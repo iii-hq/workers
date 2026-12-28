@@ -1267,7 +1267,11 @@ async fn page_left(session: &PtySession, access_key: &str) {
         let shown = output_target(session)
             .await
             .is_some_and(|(_, current)| current == access_key);
-        if !shown || ensure_session_open(&session.lifecycle.lock().await).is_err() {
+        if !shown {
+            return;
+        }
+        let lifecycle = session.lifecycle.lock().await;
+        if ensure_session_open(&lifecycle).is_err() {
             return;
         }
     }
