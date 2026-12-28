@@ -3579,6 +3579,11 @@ fn serve_login_site() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
             let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
             let mut buf = [0u8; 8192];
             let n = stream.read(&mut buf).unwrap_or(0);
+            // No answer to those: a late request on one would get the page of a
+            // browser without cookies. Closed, it is asked again.
+            if n == 0 {
+                continue;
+            }
             let request = String::from_utf8_lossy(&buf[..n]).to_string();
             let path = request.split(' ').nth(1).unwrap_or("").to_string();
             let cookies = match path.as_str() {
