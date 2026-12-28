@@ -7,7 +7,7 @@ const SVG: &[u8] = b"<svg><path/></svg>";
 fn png(mark: u8) -> Vec<u8> {
     let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01".to_vec();
     bytes.push(mark);
-    bytes.extend(b" restsum \0\0\0\x01IDAT.sum \0\0\0\0IENDsum ");
+    bytes.extend(b"restsum \0\0\0\x01IDAT.sum \0\0\0\0IENDsum ");
     bytes
 }
 
