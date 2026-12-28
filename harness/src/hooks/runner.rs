@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use globset::{Glob, GlobSetBuilder};
+use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
 use iii_sdk::{Call, CallRequest, IIIClient, Observer};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -388,7 +389,10 @@ impl HookRegistry {
             return;
         }
         let (hooks, input) = (self.clone(), input());
-        tokio::spawn(async move { hooks.call_point(point, input).await });
+        // Still part of the turn's trace, as every other hook call is.
+        tokio::spawn(
+            async move { hooks.call_point(point, input).await }.with_context(Context::current()),
+        );
     }
 
     /// `post_turn_failed`, for a turn that failed or was stopped, with why in
