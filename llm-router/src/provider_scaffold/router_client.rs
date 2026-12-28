@@ -47,12 +47,29 @@ pub async fn resolve(
     token: Option<&str>,
     credential_env_var: Option<&str>,
 ) -> Result<ProviderResolveResponse, Error> {
+    resolve_with_relays(iii, provider_id, token, credential_env_var)
+        .await
+        .map(|(resolved, _)| resolved)
+}
+
+/// [`resolve`] with the slice's `relay_urls`, read in the same answer; none
+/// from a router older than the setting.
+pub async fn resolve_with_relays(
+    iii: &IIIClient,
+    provider_id: &str,
+    token: Option<&str>,
+    credential_env_var: Option<&str>,
+) -> Result<(ProviderResolveResponse, Vec<String>), Error> {
     let mut payload = json!({ "id": provider_id });
     if let Some(t) = token {
         payload["token"] = json!(t);
     }
     let raw = call(iii, "router::provider::resolve", payload).await?;
     let explicit_reference = names_a_secret_reference(&raw);
+    let relay_urls = raw
+        .get("relay_urls")
+        .and_then(|urls| serde_json::from_value(urls.clone()).ok())
+        .unwrap_or_default();
     let resp: ProviderResolveResponse = serde_json::from_value(raw).map_err(|e| Error::Remote {
         code: "provider/bad_resolve_response".into(),
         message: e.to_string(),
@@ -62,9 +79,12 @@ pub async fn resolve(
         // The operator chose a `secret://` or `env://` reference: when it does not
         // resolve, the router's `credential_error` stands rather than this
         // process's env key quietly taking over.
-        return Ok(resp);
+        return Ok((resp, relay_urls));
     }
-    Ok(apply_credential_env_fallback(resp, credential_env_var))
+    Ok((
+        apply_credential_env_fallback(resp, credential_env_var),
+        relay_urls,
+    ))
 }
 
 /// Whether the router resolved (or failed to resolve) a `secret://` or

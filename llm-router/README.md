@@ -183,13 +183,19 @@ provider must not hold the fallback for good.
 `router::provider::list` and `router::embed::providers` report a `locality`
 for each provider:
 
-- `local`: its effective `api_url` is a loopback address, or it has none and
-  declares `locality: "local"` (llama.cpp, which then looks for a server on
-  this machine).
-- `remote`: any other `api_url`, a server on the local network included, or a
-  provider that declares `locality: "remote"` because it always uses an account
-  service (Claude Code, Codex, Copilot, Antigravity).
+- `local`: its effective `api_url` is a loopback address that `relay_urls`
+  does not list, or it has none and declares `locality: "local"` (llama.cpp,
+  which then looks for a server on this machine).
+- `remote`: any other `api_url`, a server on the local network and a loopback
+  address listed under `relay_urls` included, or a provider that declares
+  `locality: "remote"` because it always uses an account service (Claude Code,
+  Codex, Copilot, Antigravity).
 - `unknown`: neither says. Treat it as remote.
+
+`relay_urls` in a provider's slice lists addresses that pass requests on to
+the vendor unchanged, such as a gateway on this machine. `resolve` hands the
+list to the provider, which can then send such an address what the vendor
+documents for its own. `provider-openai` does, for audio.
 
 An embed-only worker says it in the metadata of `provider::<id>::embed`
 (`"locality": "local"`), as `minilm` does. A `router::embed` call with
@@ -661,7 +667,7 @@ kind on some of its routes only, and just the provider knows which one a call
 takes, so it refuses audio on its other routes before it sends anything.
 `provider-openai` sends audio to `gpt-6.3-astra` on OpenAI's own Responses
 endpoint, as WAV, MP3, M4A, WebM or Ogg up to 50 MiB as a data URL. A custom
-`api_url` gets none.
+`api_url` gets none unless the provider's `relay_urls` lists it.
 
 No chat provider maps video or document blocks yet, and
 `router::count_tokens` takes no audio either. The router rejects such a

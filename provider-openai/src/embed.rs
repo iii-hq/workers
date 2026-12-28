@@ -7,7 +7,7 @@
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::provider_scaffold::cache::ScaffoldCache;
-use llm_router::provider_scaffold::http::require_local;
+use llm_router::provider_scaffold::http::require_local_beyond_relays;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -93,14 +93,20 @@ pub async fn handle(
     // on the hot path within the TTL; a resolve error is never cached, and
     // retrying stays the router's job.
     let token = cache.load_token(iii, state::STATE_SCOPE).await;
-    let resolved = cache
-        .resolve(
-            iii,
-            crate::PROVIDER_ID,
-            token.as_deref(),
-            Some(crate::register::CREDENTIAL_ENV_VAR),
-        )
-        .await?;
+    // A call that must stay on this machine asks for the relays as well.
+    let (resolved, relay_urls) = if req.local_only {
+        crate::router_client::resolve_with_relays(iii, token.as_deref()).await?
+    } else {
+        let resolved = cache
+            .resolve(
+                iii,
+                crate::PROVIDER_ID,
+                token.as_deref(),
+                Some(crate::register::CREDENTIAL_ENV_VAR),
+            )
+            .await?;
+        (resolved, Vec::new())
+    };
     // Reuse the chat-path credential validation; the api_url from resolve
     // targets the chat endpoint, so embeddings derive their sibling URL
     // from it (same host and version prefix).
@@ -110,7 +116,8 @@ pub async fn handle(
         ),
         other => Error::Handler(format!("provider/config: {other:?}")),
     })?;
-    require_local(req.local_only, &cfg.api_url).map_err(Error::Handler)?;
+    require_local_beyond_relays(req.local_only, &cfg.api_url, &relay_urls)
+        .map_err(Error::Handler)?;
 
     let response = http
         .post(embed_url(&cfg.api_url))

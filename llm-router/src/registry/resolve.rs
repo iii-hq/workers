@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 use crate::config::entry::{EntryWriteLock, read_entry_value, write_entry_value};
 use crate::config::state::{ConfigCell, ConfigSnapshot, apply_config, snapshot};
-use crate::provider_scaffold::http::is_loopback;
+use crate::provider_scaffold::http::{is_loopback, is_relay};
 use crate::registry::store::RegistryStore;
 use crate::secrets::{SecretCache, SecretError, parse_ref};
 
@@ -167,13 +167,21 @@ fn or_default<'a>(
 
 /// Where `declaration`'s provider runs requests under `config`. After an edit
 /// it is local only once the provider has stopped using an earlier endpoint
-/// that was not: it caches what it resolves.
+/// that was not: it caches what it resolves. A loopback address listed under
+/// `relay_urls` passes requests on to the vendor, so it is remote.
 pub fn provider_locality(
     config: &ConfigSnapshot,
     declaration: &ProviderDeclaration,
 ) -> ProviderLocality {
-    let of = |stored| locality_of(or_default(stored, declaration), declaration.locality);
-    let now = of(config.api_url(&declaration.id));
+    let of = |(stored, relay): (Option<&str>, bool)| {
+        if relay {
+            return ProviderLocality::Remote;
+        }
+        locality_of(or_default(stored, declaration), declaration.locality)
+    };
+    let stored = config.api_url(&declaration.id);
+    let relay_urls = config.relay_urls(&declaration.id);
+    let now = of((stored, stored.is_some_and(|url| is_relay(url, &relay_urls))));
     if now != ProviderLocality::Local {
         return now;
     }
@@ -187,8 +195,8 @@ pub fn provider_locality(
 /// Only a loopback host is local: a request to any other one, a machine on
 /// the same network included, leaves this machine. An unreadable or blank
 /// url is `unknown`, since the provider may fall back to its own default.
-// shortcut: a loopback proxy that forwards to a cloud API reads as local; the
-// router cannot see past the socket.
+// shortcut: a loopback proxy that forwards to a cloud API reads as local unless
+// `relay_urls` lists it; the router cannot see past the socket.
 fn locality_of(api_url: Option<&str>, declared: Option<ProviderLocality>) -> ProviderLocality {
     if declared == Some(ProviderLocality::Remote) {
         return ProviderLocality::Remote;
@@ -285,6 +293,7 @@ pub fn resolve_provider_config(
 
     ProviderResolveOutput {
         discovery_attempt: None,
+        relay_urls: config.relay_urls(&declaration.id),
         resolved: ProviderResolveResponse {
             configured: credential.is_some() || declaration.credential_optional == Some(true),
             source,
@@ -511,6 +520,59 @@ mod tests {
             ),
             ProviderLocality::Local
         );
+    }
+
+    #[test]
+    fn a_replaced_relay_is_remote_until_forgotten() {
+        use crate::config::state::{apply_config, new_config_cell, snapshot};
+        let relay = "http://127.0.0.1:8317/v1/responses";
+        let entry = |url: &str, relays: &[&str]| json!({ "providers": { "anthropic": { "api_url": url, "relay_urls": relays } } });
+        for (before, after, want) in [
+            (&[relay][..], &[][..], ProviderLocality::Remote),
+            (&[][..], &[relay][..], ProviderLocality::Remote),
+            (&[][..], &[][..], ProviderLocality::Local),
+        ] {
+            let cell = new_config_cell(entry(relay, before));
+            apply_config(&cell, entry("http://127.0.0.1:8080/v1", after));
+            assert_eq!(
+                provider_locality(&snapshot(&cell), &declaration(None)),
+                want,
+                "{before:?} {after:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_listed_relay_on_this_machine_is_remote_and_reaches_the_provider() {
+        let provider = declaration(None);
+        let relay = "http://127.0.0.1:8317/v1/responses";
+        let slice = |relays: Value| json!({ "api_url": relay, "relay_urls": relays });
+        for (relays, listed, want) in [
+            (json!([relay]), vec![relay], ProviderLocality::Remote),
+            (json!([]), vec![], ProviderLocality::Local),
+            (json!(null), vec![], ProviderLocality::Local),
+            (json!("not a list"), vec![], ProviderLocality::Local),
+            (
+                json!([7, "http://127.0.0.1:1"]),
+                vec!["http://127.0.0.1:1"],
+                ProviderLocality::Local,
+            ),
+        ] {
+            let slice = slice(relays.clone());
+            assert_eq!(
+                provider_locality(&config(slice.clone()), &provider),
+                want,
+                "{relays}"
+            );
+            let out = resolve(slice, None, &FakeSecrets::default()).await;
+            assert_eq!(out.relay_urls, listed, "{relays}");
+            let wire = serde_json::to_value(&out).unwrap();
+            assert_eq!(
+                wire.get("relay_urls").is_some(),
+                !listed.is_empty(),
+                "{wire}"
+            );
+        }
     }
 
     fn config(slice: Value) -> ConfigSnapshot {

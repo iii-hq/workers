@@ -173,6 +173,13 @@
           "null"
         ]
       },
+      "relay_urls": {
+        "description": "The slice's `relay_urls`: addresses the operator says pass requests on to the vendor unchanged. Absent when there are none.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "source": {
         "$ref": "#/definitions/CredentialSource"
       }

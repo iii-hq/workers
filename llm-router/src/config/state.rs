@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::provider_scaffold::cache::RESOLVE_TTL;
+use crate::provider_scaffold::http::is_relay;
 use crate::provider_scaffold::router_client::CALL_TIMEOUT;
 use crate::settings::{RouterSettings, parse_settings};
 
@@ -24,6 +25,8 @@ const REPLACED_URL_TTL: Duration = RESOLVE_TTL.saturating_add(CALL_TIMEOUT);
 struct ReplacedUrl {
     provider: String,
     api_url: Option<String>,
+    /// `relay_urls` lists it, before the edit or after.
+    relay: bool,
     at: Instant,
 }
 
@@ -71,12 +74,24 @@ impl ConfigSnapshot {
         self.provider_slice(provider)?.get("api_url")?.as_str()
     }
 
-    /// The stored `api_url`s `provider` may still be calling after an edit.
-    pub fn replaced_api_urls(&self, provider: &str) -> impl Iterator<Item = Option<&str>> {
+    /// The addresses `provider`'s slice lists under `relay_urls`. An entry
+    /// that is not text is left out.
+    pub fn relay_urls(&self, provider: &str) -> Vec<String> {
+        self.provider_slice(provider)
+            .and_then(|slice| slice.get("relay_urls")?.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|url| url.as_str().map(String::from))
+            .collect()
+    }
+
+    /// The stored `api_url`s `provider` may still be calling after an edit, each
+    /// with whether `relay_urls` lists it, before the edit or after.
+    pub fn replaced_api_urls(&self, provider: &str) -> impl Iterator<Item = (Option<&str>, bool)> {
         self.replaced_urls
             .iter()
             .filter(move |old| old.provider == provider && old.at.elapsed() < REPLACED_URL_TTL)
-            .map(|old| old.api_url.as_deref())
+            .map(|old| (old.api_url.as_deref(), old.relay))
     }
 
     fn provider_ids(&self) -> impl Iterator<Item = &String> {
@@ -117,6 +132,9 @@ pub fn apply_config(cell: &ConfigCell, value: Value) {
         .map(|id| ReplacedUrl {
             provider: id.clone(),
             api_url: current.api_url(id).map(String::from),
+            relay: current.api_url(id).is_some_and(|url| {
+                is_relay(url, &current.relay_urls(id)) || is_relay(url, &next.relay_urls(id))
+            }),
             at,
         });
     next.replaced_urls = current

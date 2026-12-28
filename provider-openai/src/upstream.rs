@@ -28,12 +28,16 @@ pub struct UpstreamArgs {
     /// rejects the tier itself. Unlike Anthropic, OpenAI's fast and standard
     /// traffic share one rate limit, so a 429 is not retried here.
     pub standard_fallback: Option<StandardFallback>,
+    /// The body holds a recording: an error, or a line in the log, then says
+    /// what failed in our words, since the upstream's could quote it.
+    pub holds_audio: bool,
 }
 
 pub fn spawn_upstream(
     client: reqwest::Client,
     args: UpstreamArgs,
 ) -> mpsc::Receiver<AssistantMessageEvent> {
+    let holds_audio = args.holds_audio;
     let (tx, rx) = mpsc::channel(64);
     tokio::spawn(async move {
         // Race the call against receiver-side closure: send errors alone only
@@ -45,6 +49,27 @@ pub fn spawn_upstream(
         tokio::select! {
             _ = run_upstream(client, args, tx) => {}
             _ = closed.closed() => {}
+        }
+    });
+    if holds_audio { in_our_words(rx) } else { rx }
+}
+
+/// `events` with every error reworded by [`crate::audio::in_our_words`]. The
+/// returned receiver dropping drops `events`, which aborts the upstream.
+fn in_our_words(
+    mut events: mpsc::Receiver<AssistantMessageEvent>,
+) -> mpsc::Receiver<AssistantMessageEvent> {
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        loop {
+            let event = tokio::select! {
+                event = events.recv() => event,
+                _ = tx.closed() => return,
+            };
+            let Some(event) = event else { return };
+            if tx.send(crate::audio::in_our_words(event)).await.is_err() {
+                return;
+            }
         }
     });
     rx
@@ -136,10 +161,15 @@ async fn run_upstream(
         let reason = refused_fast(status.as_u16(), &text).filter(|_| status.as_u16() != 429);
         match (args.standard_fallback.take(), reason) {
             (Some(fallback), Some(reason)) => {
+                let upstream = if args.holds_audio {
+                    reason.to_string()
+                } else {
+                    reason_text(&text)
+                };
                 tracing::warn!(
                     model = %args.model,
                     %status,
-                    upstream = %reason_text(&text),
+                    %upstream,
                     "openai refused the priority tier; retrying at standard"
                 );
                 args.warnings
@@ -300,6 +330,7 @@ mod tests {
             warnings: vec![],
             fast: None,
             standard_fallback: None,
+            holds_audio: false,
         }
     }
 
@@ -468,6 +499,68 @@ mod tests {
             "{events:?}"
         );
         assert_eq!(bodies.lock().unwrap().len(), 1);
+    }
+
+    /// Every way an upstream can name the recording it was sent, `c2VjcmV0`.
+    const QUOTED_ON_400: &str = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"message\":\"Invalid audio_url 'data:audio/wav;base64,c2VjcmV0'\",\"type\":\"invalid_request_error\",\"code\":\"audio_too_large\"}}";
+    const QUOTED_IN_STREAM: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"invalid_prompt\",\"message\":\"bad audio c2VjcmV0\"}}}\n\n";
+    const QUOTED_WITH_TIER: &str = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"message\":\"service_tier is off for c2VjcmV0\",\"type\":\"invalid_request_error\"}}";
+
+    #[derive(Clone, Default)]
+    struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// One thread, so the log of the spawned tasks is captured as well.
+    #[tokio::test]
+    async fn a_refused_recording_is_in_no_error_and_no_log() {
+        // With a second subscriber alive, tracing asks both about each line. A
+        // single one would let a parallel test switch the line off for all.
+        let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+        let log = Log::default();
+        let writer = log.clone();
+        let _capture = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+        for (holds_audio, quoted) in [(true, false), (false, true)] {
+            log.0.lock().unwrap().clear();
+            for responses in [
+                vec![QUOTED_ON_400],
+                vec![QUOTED_IN_STREAM],
+                vec![QUOTED_WITH_TIER, QUOTED_ON_400],
+            ] {
+                let (url, _) = stub_seq(responses.clone()).await;
+                let args = UpstreamArgs {
+                    holds_audio,
+                    ..fast_args(url)
+                };
+                let events = collect(spawn_upstream(reqwest::Client::new(), args)).await;
+                let said = serde_json::to_string(&events).unwrap();
+                assert!(said.contains("\"error\""), "{said}");
+                // the control: without audio the upstream's words are kept
+                assert_eq!(said.contains("c2VjcmV0"), quoted, "{said}");
+                if holds_audio {
+                    assert!(
+                        said.contains("The model didn't take the recording"),
+                        "{said}"
+                    );
+                }
+            }
+            let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+            assert!(logged.contains("refused the priority tier"), "{logged}");
+            assert_eq!(logged.contains("c2VjcmV0"), quoted, "{logged}");
+        }
     }
 
     async fn drain(mut rx: mpsc::Receiver<AssistantMessageEvent>) -> Vec<AssistantMessageEvent> {

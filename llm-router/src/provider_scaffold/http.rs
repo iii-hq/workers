@@ -21,6 +21,23 @@ pub fn is_loopback(url: &Url) -> bool {
     }
 }
 
+/// Whether `relay_urls` names `api_url`: the same address as a whole, scheme,
+/// host, port, path and query, slashes at the end aside. An address that does
+/// not parse names nothing.
+pub fn is_relay(api_url: &str, relay_urls: &[String]) -> bool {
+    let read = |url: &str| {
+        let mut url = Url::parse(url.trim()).ok()?;
+        let path = url.path().trim_end_matches('/').to_string();
+        url.set_path(&path);
+        Some(url)
+    };
+    read(api_url).is_some_and(|url| {
+        relay_urls
+            .iter()
+            .any(|relay| read(relay).as_ref() == Some(&url))
+    })
+}
+
 /// Refuses a `local_only` call whose endpoint is not on this machine. Call it
 /// with the url the request is about to go to: the router checked the one in
 /// its configuration, which an edit can have replaced since.
@@ -32,6 +49,20 @@ pub fn require_local(local_only: bool, api_url: &str) -> Result<(), String> {
         "provider/not_local: the call is local_only and this provider's endpoint is not on this machine"
             .into(),
     )
+}
+
+/// [`require_local`], and refuses a loopback address `relay_urls` lists as
+/// well: it passes the request on to the vendor. The list must come from the
+/// same resolve as `api_url`.
+pub fn require_local_beyond_relays(
+    local_only: bool,
+    api_url: &str,
+    relay_urls: &[String],
+) -> Result<(), String> {
+    if local_only && is_relay(api_url, relay_urls) {
+        return Err("provider/not_local: the call is local_only and this provider's endpoint passes requests on to the vendor".into());
+    }
+    require_local(local_only, api_url)
 }
 
 /// Refuses every `local_only` call: for a provider that always uses an account
@@ -95,6 +126,32 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn a_relay_is_the_whole_address() {
+        let listed = [
+            "not a url".to_string(),
+            " http://127.0.0.1:8317/v1/responses/ ".into(),
+        ];
+        assert!(is_relay("http://127.0.0.1:8317/v1/responses", &listed));
+        for other in [
+            "http://127.0.0.1/v1/responses",
+            "http://localhost:8317/v1/responses",
+            "http://key@127.0.0.1:8317/v1/responses",
+            "http://127.0.0.1:8317/v1/responses?a=b",
+            "http://127.0.0.1:8317/v1",
+            "not a url",
+            "",
+        ] {
+            assert!(!is_relay(other, &listed), "{other}");
+        }
+        let relay = "http://127.0.0.1:8317/v1/responses";
+        assert!(!is_relay(relay, &[]));
+        assert!(require_local_beyond_relays(true, relay, &listed).is_err());
+        assert!(require_local_beyond_relays(false, relay, &listed).is_ok());
+        assert!(require_local_beyond_relays(true, relay, &[]).is_ok());
+        assert!(require_local_beyond_relays(true, "https://api.openai.com", &[]).is_err());
+    }
 
     /// Answers one request with `reply` and returns what it received.
     async fn serve_once(reply: String) -> (String, tokio::task::JoinHandle<String>) {
