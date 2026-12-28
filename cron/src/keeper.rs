@@ -1761,6 +1761,7 @@ impl Keeper {
             // Neither a pause nor what comes after one owes a run.
             let owes_nothing = !next.enabled || !before.enabled;
             let stops = before.enabled && !next.enabled || what == "paused";
+            let resumes = !before.enabled && next.enabled;
             Entry::write(&entry.definition, next, value);
             if before.enabled && from_now {
                 self.write_off_late(&no_claim, &entry, &before).await;
@@ -1775,6 +1776,8 @@ impl Keeper {
             self.keep_waiting(&entry, true);
             if stops {
                 self.carry_no_further(&entry);
+            } else if resumes {
+                entry.no_further.store(false, Ordering::SeqCst);
             }
             for grant in [before.authority.as_ref(), sent].into_iter().flatten() {
                 self.release(grant);
@@ -1824,8 +1827,10 @@ impl Keeper {
                 Entry::write(&entry.definition, definition, record);
                 self.keep_time(entry);
                 self.keep_waiting(entry, true);
-                if before.enabled && !entry.definition().enabled {
-                    self.carry_no_further(entry);
+                match (before.enabled, entry.definition().enabled) {
+                    (true, false) => self.carry_no_further(entry),
+                    (false, true) => entry.no_further.store(false, Ordering::SeqCst),
+                    _ => {}
                 }
                 if let Some(authority) = &before.authority {
                     self.release(authority);

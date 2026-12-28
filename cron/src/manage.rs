@@ -54,8 +54,7 @@ pub const UPDATE_DESCRIPTION: &str = "Change some fields of a saved schedule: { 
      the limit away. With revision, it fails with REVISION_CONFLICT when the schedule changed \
      since it was read.";
 
-pub const PAUSE_DESCRIPTION: &str =
-    "Stop a saved schedule from firing, and keep it: { id } -> { schedule, durable }. A run in \
+pub const PAUSE_DESCRIPTION: &str = "Stop a saved schedule from firing, and keep it: { id } -> { schedule, durable }. A run in \
      progress goes on, but for one that waits for its model: that one ends.";
 
 pub const RESUME_DESCRIPTION: &str = "Have a paused schedule fire again, from its next time on: { id, revision? } -> { schedule, \
@@ -74,7 +73,8 @@ pub const DELETE_DESCRIPTION: &str = "Delete a saved schedule and its history: {
 pub const RUN_DESCRIPTION: &str = "Run a saved schedule now, whether or not it is paused: { id } -> { run }, as soon as the run \
      starts. Read how it went with cron::runs::list. ALREADY_RUNNING while a run is in progress. \
      A schedule that waits for its model starts all the same, and waits no more once that run got \
-     through. When a run in progress is what waits, it is tried again now, and is the answer.";
+     through. When a run in progress is what waits, it is tried again now, and is the answer; an agent \
+     gets ALREADY_RUNNING then too.";
 
 pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: { id, limit?, before? } -> { id, origin, owner, \
      totals?, hours?, runs, before? }. A run has status 'running' | 'ok' | 'failed' | 'blocked' | \

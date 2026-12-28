@@ -190,7 +190,7 @@ iii call cron::schedules::create --json '{
 | `ALREADY_EXISTS` | `create` with the `id` of another schedule, or of the same one changed since. Change it with `update`. |
 | `NO_FUTURE_FIRE` | `create`, a change of the times, or `resume`, of an expression that never fires again. |
 | `REVISION_CONFLICT` | It changed since `revision`. |
-| `ALREADY_RUNNING` | `run`, while a run is in progress that does not [wait for its model](#a-model-that-cannot-work). |
+| `ALREADY_RUNNING` | `run`, while a run is in progress that does not [wait for its model](#a-model-that-cannot-work); for an agent, during any. |
 | `INVALID_SKIP` | `scheduled_at` is not the next fire, another one is skipped already, or the schedule is paused. |
 | `TOO_LATE` | The time to skip, or to run after all, has come. |
 | `INVALID_TARGET` | No function or prompt, or one of `cron::schedules::create`, `update`, `resume` and `run`, which a schedule may not call. |
@@ -436,7 +436,7 @@ when it is sent, and not said. A run that waited for
 A run that starts an agent starts only when its model can answer. Before each one
 cron asks the harness whether it would meet a usage limit, or whether its chat
 waits for a provider that is away or for somebody to sign in
-(`harness::usage-limits::check`). Then nothing is sent and no chat is made:
+(`harness::usage-limits::check`). If so, nothing is sent and no chat is made:
 the schedule waits, says so in its `waiting`, and makes **one** run once the model
 can work, for the latest of the times that passed. The history has one `skipped`
 entry with the reason in `waited_for` for the others. To its agent that run is an
@@ -492,7 +492,7 @@ says in `harness::status` what the chat waits for (`waiting_for_limit`,
 time does not count for its `timeout_ms`. Fires meanwhile are `skipped` as during
 any run; with `overlap: "queue"` they do not pile up behind it but wait together,
 and one run is made for them. `cron::schedules::run` has the harness try again
-now and answers with that run; `pause` and `delete` end the wait, and the run
+now and answers with that run, but an agent gets `ALREADY_RUNNING`; `pause` and `delete` end the wait, and the run
 fails. A turn that had written something is not run again by itself: its failure
 is the run's.
 

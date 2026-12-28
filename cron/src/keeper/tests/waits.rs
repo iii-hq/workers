@@ -683,6 +683,30 @@ async fn a_pause_and_a_deletion_end_the_wait_of_the_run_on_its_way() {
     }
 }
 
+/// Paused and resumed while its agent works, the schedule is one that waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resume_has_the_run_in_progress_carried_on_again() {
+    let world = with_limits(no_limit());
+    let working = json!({ "status": "running", "turn_id": "t-1" });
+    world.serves(STATUS, Duration::ZERO, Ok(working));
+    let keeper = start(&world).await;
+    let (_, expression) = seconds(1).await;
+    let id = create(&keeper, waking(&expression)).await;
+    until("it is sent", || sent(&world) == 1).await;
+    keeper.pause(&id).await.ok().unwrap();
+    keeper.resume(&id, None).await.ok().unwrap();
+    let away = json!({
+        "status": "failed", "turn_id": "t-1", "result_error": "no answer",
+        "waiting_for_provider": { "reason": "provider_away", "until_ms": in_an_hour() },
+    });
+    world.serves(STATUS, Duration::ZERO, Ok(away));
+    until("it waits", || carried(&keeper, &id).is_some()).await;
+    a_while().await;
+    let ended = world.calls_of("harness::usage-limits::dont-wait");
+    assert!(ended.is_empty(), "{ended:?}");
+    keeper.shutdown();
+}
+
 /// The provider goes away only after the pause, or this worker started anew
 /// while the run waited: the harness hears of it all the same.
 #[tokio::test(flavor = "multi_thread")]
