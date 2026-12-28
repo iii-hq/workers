@@ -89,6 +89,40 @@ pub fn workspaces(filters: &Value, cfg: &WorkerConfig) -> (Vec<String>, Vec<Stri
     (named, unknown)
 }
 
+/// The configured workspaces to read for a filter: those it names, else the
+/// default one, unless the filter rules that out.
+fn asked(filters: &Value, cfg: &WorkerConfig) -> Vec<String> {
+    let (mut asked, unknown) = workspaces(filters, cfg);
+    let default = cfg.default_ws().name;
+    if asked.is_empty() && !rules_out(filters, "input.workspace", default) {
+        asked.push(default.to_string());
+    }
+    asked.retain(|name| !unknown.contains(name));
+    asked
+}
+
+/// Whether nothing with this value passes the filter, as far as `$and`, `$or`
+/// and the comparisons with it tell.
+fn rules_out(filters: &Value, path: &str, value: &str) -> bool {
+    let each = |key: &str| filters[key].as_array().filter(|all| !all.is_empty());
+    let rule = &filters[path];
+    let lists = |key: &str| {
+        let listed = rule[key].as_array();
+        listed.map(|listed| listed.iter().any(|one| one == value))
+    };
+    each("$and").is_some_and(|all| all.iter().any(|one| rules_out(one, path, value)))
+        || each("$or").is_some_and(|all| all.iter().all(|one| rules_out(one, path, value)))
+        || rule.get("$eq").is_some_and(|one| one != value)
+        || rule.get("$ne").is_some_and(|one| one == value)
+        || lists("$in") == Some(false)
+        || lists("$nin") == Some(true)
+}
+
+/// Slack's events come for the default workspace only.
+fn has_events(ws: &Workspace<'_>, cfg: &WorkerConfig) -> bool {
+    ws.is_default && cfg.bridge_enabled()
+}
+
 /// Whether an observer asks for a search although nobody let observers read as
 /// the person, who has a token.
 fn not_allowed(ws: &Workspace<'_>) -> bool {
@@ -96,27 +130,42 @@ fn not_allowed(ws: &Workspace<'_>) -> bool {
 }
 
 /// What observers do not hear because of that, in words for a person.
-fn searches_not_allowed(deps: &Deps, cfg: &WorkerConfig) -> BTreeSet<String> {
-    let observers = deps.iii.observers(ON_MESSAGE_FN).into_iter();
-    let searches = observers.flat_map(|observer| named_places(observer.filters(), cfg));
-    searches
-        .filter_map(|place| {
-            let ws = cfg.workspace(Some(place.workspace())).ok()?;
-            let field = match place {
+fn searches_not_allowed(observers: &[(String, Value)], cfg: &WorkerConfig) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for (_, filters) in observers {
+        let named = named_places(filters, cfg);
+        for place in &named {
+            let mut with = match place {
                 Place::ForMe { .. } => "input.for_me",
                 Place::Person { .. } => "input.user",
-                Place::Channel { .. } | Place::Thread { .. } => return None,
+                Place::Channel { .. } | Place::Thread { .. } => continue,
+            }
+            .to_string();
+            let Ok(ws) = cfg.workspace(Some(place.workspace())) else {
+                continue;
             };
-            not_allowed(&ws).then(|| {
-                format!(
-                    "Whoever observes slack::on-message with {field} hears only of what the bot can read in workspace {}. Turn on {} to have it searched with {}.",
-                    ws.name,
-                    ws.field("observe_as_person"),
-                    ws.field("user_token"),
-                )
-            })
-        })
-        .collect()
+            if !not_allowed(&ws) {
+                continue;
+            }
+            let mut there = named.iter().filter(|p| p.workspace() == place.workspace());
+            let has_channel = there.any(|p| p.channel().is_some());
+            if has_channel {
+                with += " and input.channel";
+            }
+            let hears = if has_channel || has_events(&ws, cfg) {
+                "only of what the bot can read"
+            } else {
+                "nothing of its own"
+            };
+            found.insert(format!(
+                "Whoever observes slack::on-message with {with} hears {hears} in workspace {}. Turn on {} to have it searched with {}.",
+                ws.name,
+                ws.field("observe_as_person"),
+                ws.field("user_token"),
+            ));
+        }
+    }
+    found
 }
 
 /// In words for a person, as [`no_user_token`].
@@ -139,26 +188,38 @@ fn not_configured(deps: &Deps, cfg: &WorkerConfig) -> Vec<String> {
 fn unheard(observers: &[(String, Value)], cfg: &WorkerConfig) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     for (id, filters) in observers {
-        let (mut workspaces, unknown) = workspaces(filters, cfg);
-        if workspaces.is_empty() {
-            workspaces.push(cfg.default_ws().name.to_string());
+        let asked = asked(filters, cfg);
+        if asked.is_empty() && workspaces(filters, cfg).1.is_empty() {
+            found.insert(format!(
+                "Observer {id} of slack::on-message hears nothing of its own: its filter rules out the default workspace and names no other. Name input.workspace with $eq or $in, at the top of the filter, not inside $or."
+            ));
         }
         let named = named_places(filters, cfg);
-        for name in workspaces.iter().filter(|name| !unknown.contains(name)) {
+        for name in &asked {
             let Ok(ws) = cfg.workspace(Some(name)) else {
                 continue;
             };
-            let has_events = ws.is_default && cfg.bridge_enabled();
-            if has_events || named.iter().any(|place| place.workspace() == name) {
+            if has_events(&ws, cfg) || named.iter().any(|place| place.workspace() == name) {
                 continue;
             }
-            let bridge = if ws.is_default {
-                ", or turn on the bridge for Slack's events"
-            } else {
-                ". Slack's events come for the default workspace only"
+            let mut needs = Vec::new();
+            if !ws.has_user() {
+                needs.push(ws.field("user_token"));
+            }
+            if !ws.observers_read_as_person() {
+                needs.push(ws.field("observe_as_person"));
+            }
+            let needs = match needs.is_empty() {
+                true => String::new(),
+                false => format!("; the last two also need {}", needs.join(" and ")),
+            };
+            let bridge = match (ws.is_default, ws.has_bot()) {
+                (true, true) => "Or turn on the bridge for Slack's events.",
+                (true, false) => "Or turn on the bridge for Slack's events, with a bot token.",
+                (false, _) => "Slack's events come for the default workspace only.",
             };
             found.insert(format!(
-                "Observer {id} of slack::on-message hears nothing of its own from workspace {name}: its filter names nothing to read there. Name input.channel, input.user or input.for_me with $eq or $in{bridge}."
+                "Observer {id} of slack::on-message hears nothing of its own from workspace {name}: its filter names nothing to read there. At the top of the filter, not inside $or, name input.channel with $eq or $in, input.user the same way, or input.for_me with $eq true{needs}. {bridge}"
             ));
         }
     }
@@ -178,15 +239,10 @@ fn places(filters: &Value, cfg: &WorkerConfig) -> Vec<Place> {
 fn named_places(filters: &Value, cfg: &WorkerConfig) -> Vec<Place> {
     let named = |path: &str| strings(filters, path);
     let for_me = values(filters, "input.for_me") == [json!(true)];
-    let (mut workspaces, unknown) = workspaces(filters, cfg);
-    if workspaces.is_empty() {
-        workspaces.push(cfg.default_ws().name.to_string());
-    }
-    workspaces.retain(|name| !unknown.contains(name));
     let threads = named("input.thread_ts");
     let channels = named("input.channel");
     let mut places = Vec::new();
-    for workspace in &workspaces {
+    for workspace in &asked(filters, cfg) {
         let ws = cfg.workspace(Some(workspace));
         let bot_only = ws.is_ok_and(|ws| not_allowed(&ws));
         if for_me {
@@ -256,11 +312,11 @@ pub async fn step_for(
 ) -> Vec<MessageArrived> {
     let cfg = deps.cfg().await;
     let mut problems = not_configured(deps, &cfg);
-    problems.extend(searches_not_allowed(deps, &cfg));
     let observers = deps.iii.observers(ON_MESSAGE_FN).into_iter();
     let filters: Vec<_> = observers
         .map(|observer| (observer.id().to_string(), observer.filters().clone()))
         .collect();
+    problems.extend(searches_not_allowed(&filters, &cfg));
     problems.extend(unheard(&filters, &cfg));
     wanted.retain(|place, _| {
         let missing = no_user_token(place, &cfg);
@@ -341,6 +397,10 @@ fn no_user_token(place: &Place, cfg: &WorkerConfig) -> Option<String> {
         _ if ws.has_user() => None,
         Place::ForMe { .. } => Some(format!(
             "{field} is not configured, so messages for you cannot be told apart: whoever observes slack::on-message with input.for_me hears nothing from workspace {}. Add your user token with the scope search:read.",
+            ws.name
+        )),
+        Place::Person { user, .. } if !has_events(&ws, cfg) => Some(format!(
+            "{field} is not configured, so nothing finds what {user} writes in workspace {}. Add a user token with the scope search:read.",
             ws.name
         )),
         Place::Person { user, .. } => Some(format!(
@@ -706,6 +766,64 @@ mod tests {
     }
 
     #[test]
+    fn an_observer_whose_search_is_off_is_told_what_it_still_hears() {
+        let user = json!({ "$and": [{ "input.user": { "$eq": "U1" } }] });
+        let for_me = json!({ "$and": [{ "input.for_me": { "$eq": true } }] });
+        let with_channel = json!({ "$and": [{ "input.for_me": { "$eq": true } }, { "input.channel": { "$eq": "C1" } }] });
+        let mut cfg = WorkerConfig {
+            user_token: Some("xoxp-1".into()),
+            ..cfg()
+        };
+        let said = |filters: &Value, cfg: &WorkerConfig| -> String {
+            let all = searches_not_allowed(&[("sub_1".into(), filters.clone())], cfg);
+            all.into_iter().collect()
+        };
+        for filters in [&user, &for_me] {
+            let said = said(filters, &cfg);
+            assert!(said.contains("hears nothing of its own"), "{said}");
+        }
+        let both = said(&with_channel, &cfg);
+        assert!(
+            both.contains("input.for_me and input.channel hears only of what the bot can read"),
+            "{both}"
+        );
+        cfg.signing_secret = Some("s".into());
+        cfg.public_base_url = Some("https://engine.example".into());
+        let bridged = said(&user, &cfg);
+        assert!(
+            bridged.contains("hears only of what the bot can read"),
+            "{bridged}"
+        );
+        cfg.observe_as_person = true;
+        assert!(said(&user, &cfg).is_empty());
+    }
+
+    #[test]
+    fn a_person_is_heard_of_through_slacks_events_only_where_they_come() {
+        let mut cfg = cfg();
+        let person = |workspace: &str| Place::Person {
+            workspace: workspace.into(),
+            user: "U1".into(),
+        };
+        let nobody = no_user_token(&person("default"), &cfg).unwrap();
+        assert!(nobody.contains("nothing finds what U1 writes"), "{nobody}");
+        cfg.signing_secret = Some("s".into());
+        cfg.public_base_url = Some("https://engine.example".into());
+        let acme = crate::workspaces::WorkspaceConfig {
+            bot_token: Some("xoxb-2".into()),
+            ..Default::default()
+        };
+        cfg.workspaces.insert("acme".into(), acme);
+        let events = no_user_token(&person("default"), &cfg).unwrap();
+        assert!(
+            events.contains("only heard of through Slack's events"),
+            "{events}"
+        );
+        let elsewhere = no_user_token(&person("acme"), &cfg).unwrap();
+        assert!(elsewhere.contains("nothing finds"), "{elsewhere}");
+    }
+
+    #[test]
     fn an_observer_that_can_hear_nothing_is_a_problem_with_what_to_do() {
         let of = |filters: Value, cfg: &WorkerConfig| -> Vec<String> {
             let all = unheard(&[("sub_1".into(), filters)], cfg);
@@ -722,6 +840,8 @@ mod tests {
             assert_eq!(said.len(), 1, "{filters}");
             assert!(said[0].starts_with("Observer sub_1 "), "{said:?}");
             assert!(said[0].contains("turn on the bridge"), "{said:?}");
+            let needs = "the last two also need user_token and observe_as_person.";
+            assert!(said[0].contains(needs), "{said:?}");
         }
         for path in ["input.channel", "input.user"] {
             let named = json!({ "$and": [{ path: { "$eq": "X1" } }] });
@@ -743,6 +863,22 @@ mod tests {
         let said = of(both, &bridged);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].contains("workspace acme"), "{said:?}");
+        // Without the default workspace and with no other named, nothing is left.
+        let without_default = [
+            json!({ "$and": [{ "input.workspace": { "$ne": "default" } }, { "input.channel": { "$eq": "C1" } }] }),
+            json!({ "$and": [{ "input.workspace": { "$nin": ["default"] } }] }),
+            json!({ "$and": [{ "$or": [{ "input.workspace": { "$eq": "acme" } }, { "input.workspace": { "$in": ["b"] } }] }] }),
+        ];
+        for filters in &without_default {
+            assert!(places(filters, &bridged).is_empty(), "{filters}");
+            let said = of(filters.clone(), &bridged);
+            assert_eq!(said.len(), 1, "{filters}");
+            assert!(said[0].contains("Name input.workspace"), "{said:?}");
+        }
+        for rule in [json!({ "$ne": "acme" }), json!({ "$nin": ["acme"] })] {
+            let filters = json!({ "$and": [{ "input.workspace": rule }] });
+            assert!(of(filters.clone(), &bridged).is_empty(), "{filters}");
+        }
         // An unknown workspace has a problem of its own.
         let nope = json!({ "$and": [{ "input.workspace": { "$eq": "nope" } }] });
         assert!(of(nope, &bridged).is_empty());
