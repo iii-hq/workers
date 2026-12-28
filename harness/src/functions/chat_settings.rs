@@ -1,7 +1,7 @@
 //! `harness::chat-settings::get|set|on-changed` (chat-projects §1.2.5): the
 //! Chat settings devices show, kept in the harness's configuration entries:
 //! `descriptions` and `autocompact` in its own (`configuration::get|set {id:
-//! "harness"}`), `default_model` and `claude_code` in its chat entry (`{id:
+//! "harness"}`), `default_model`, `claude_code` and `repositories` in its chat entry (`{id:
 //! "harness-chat"}`, [`crate::config::ChatEntry`]), where a harness older
 //! than 1.15 never reads them. `set` reads the stored entries, merges the
 //! patch and writes what changed on the server, so a device never sends the
@@ -18,27 +18,31 @@ use crate::config::{
 };
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::repositories::RepositoriesConfig;
 
 pub const GET_ID: &str = "harness::chat-settings::get";
 pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descriptions: { agent_writes }, \
      autocompact: { mode: \"off\" | \"tokens\", tokens?, instructions? }, default_model: { model: \
-     \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions } \
-     }. `default_model` is the model new conversations start with on this engine (the harness does not \
+     \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions }, \
+     repositories: { merge_method: \"merge\" | \"squash\" | \"rebase\" | null } }. `default_model` is the model new conversations start with on this engine (the harness does not \
      apply it to sends); the key is always there, null when unset. `titles` is always \"harness\": the \
      harness names a new conversation after its first turn (`title_by: \"harness\"`) unless the person \
      or the agent named it, and may replace a client's provisional title (`title_by: \"client\"`). \
      `claude_code.skip_permissions` (false by default) runs the claude-code harness's Claude Code with \
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
-     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it.";
+     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. `repositories.merge_method` is what a merge \
+     in the console starts with, null for the one last chosen on the device; a project's own overrides it.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
      { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
-     | null, claude_code: { skip_permissions: true | false | null } } }, merged into the harness \
+     | null, claude_code: { skip_permissions: true | false | null }, repositories: { merge_method: \"merge\" | \
+     \"squash\" | \"rebase\" | null } } }, merged into the harness \
      configuration on the server (an autocompact field set to null is removed; default_model is replaced \
      whole, null clears it; skip_permissions null resets it to false). Refused with `bad_setting` (an \
      unknown mode, `tokens` mode without tokens, a default_model whose model is not \"<provider>::<id>\" \
      of up to 200 characters or whose thinking_level is empty or over 32 characters, or a claude_code \
-     that is not an object, holds another key or a skip_permissions that is not a boolean; \
+     that is not an object, holds another key or a skip_permissions that is not a boolean, or a repositories \
+     with another key or value; \
      `details.field` names it), `bad_tokens` (outside 20,000-2,000,000) or `bad_instructions` (over 1,000 \
      characters). Answers { settings }.";
 pub const ON_CHANGED_FN: &str = "harness::chat-settings::on-changed";
@@ -68,6 +72,11 @@ pub struct ChatSettings {
     /// (D8), which reads here as the default.
     #[serde(default)]
     pub claude_code: ClaudeCodeConfig,
+    /// What a merge from the console starts with (`crate::repositories`), for
+    /// every project that says nothing else. Always in the answer: clients
+    /// hide its controls on a harness without it.
+    #[serde(default)]
+    pub repositories: RepositoriesConfig,
 }
 
 /// [`ChatSettings::titles`].
@@ -96,6 +105,7 @@ impl ChatSettings {
             default_model: cfg.default_model.clone(),
             titles: Titles::Harness,
             claude_code: cfg.claude_code.clone(),
+            repositories: cfg.repositories.clone(),
         }
     }
 
@@ -174,7 +184,7 @@ pub async fn get(
 pub struct StoredSettings {
     /// The harness entry: `descriptions`, `autocompact`.
     pub harness: Value,
-    /// The chat entry: `default_model`, `claude_code`.
+    /// The chat entry: `default_model`, `claude_code`, `repositories`.
     pub chat: Value,
 }
 
@@ -328,10 +338,17 @@ pub fn merge_patch(stored: &StoredSettings, patch: &Value) -> Result<StoredSetti
                 chat.insert("default_model".into(), stored);
             }
             "claude_code" => merge_claude_code(&mut chat, value)?,
+            "repositories" => {
+                let stored = chat.get("repositories").unwrap_or(&Value::Null);
+                match crate::repositories::merged(stored, value)? {
+                    Value::Null => chat.remove("repositories"),
+                    settings => chat.insert("repositories".into(), settings),
+                };
+            }
             other => {
                 return Err(HarnessError::InvalidRequest(format!(
                     "unknown chat setting `{other}`; this harness has: descriptions, autocompact, \
-                     default_model, claude_code"
+                     default_model, claude_code, repositories"
                 )));
             }
         }
@@ -384,7 +401,11 @@ pub async fn set(
         Some(Value::Null) | None => None,
         Some(value) => Some(validate_default_model(value)?),
     };
-    let claude_code = crate::config::ChatEntry::from_stored(&merged.chat).claude_code;
+    let crate::config::ChatEntry {
+        claude_code,
+        repositories,
+        ..
+    } = crate::config::ChatEntry::from_stored(&merged.chat);
     if merged.harness != stored.harness {
         crate::configuration::write_stored(&deps.iii, merged.harness)
             .await
@@ -404,6 +425,7 @@ pub async fn set(
             default_model,
             titles: Titles::Harness,
             claude_code,
+            repositories,
         },
     })
 }
@@ -452,7 +474,7 @@ mod tests {
             serde_json::to_value(settings).unwrap(),
             json!({ "descriptions": { "agent_writes": true }, "autocompact": { "mode": "off" },
                     "default_model": null, "titles": "harness",
-                    "claude_code": { "skip_permissions": false } })
+                    "claude_code": { "skip_permissions": false }, "repositories": { "merge_method": null } })
         );
         let stored: WorkerConfig = serde_json::from_value(json!({})).unwrap();
         assert!(stored.descriptions.agent_writes);
@@ -987,5 +1009,21 @@ mod tests {
             ..after.clone()
         };
         assert_eq!(ChatSettings::changed(&after, &other), None);
+    }
+
+    #[test]
+    fn the_merge_method_round_trips_in_the_chat_entry() {
+        let squash = json!({ "repositories": { "merge_method": "squash" } });
+        let set = merge_chat(&Value::Null, &squash).unwrap();
+        assert_eq!(set, squash);
+        let settings = ChatSettings::of(&with_chat(&set));
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap()["repositories"],
+            squash["repositories"]
+        );
+        assert!(ChatSettings::changed(&WorkerConfig::default(), &with_chat(&set)).is_some());
+        let clear = json!({ "repositories": { "merge_method": null } });
+        assert_eq!(merge_chat(&set, &clear).unwrap(), json!({}));
+        assert!(merge_chat(&set, &json!({ "repositories": null })).is_err());
     }
 }

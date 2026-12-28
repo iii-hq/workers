@@ -21,6 +21,7 @@ import {
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
+import type { RepositorySettings } from '@/lib/repository-settings'
 import {
   type ClaudeCodeSettings,
   parseClaudeCodeSettings,
@@ -178,6 +179,8 @@ export interface ChatSettingsApi {
    * that key restored (the latest change only).
    */
   setSkipPermissions: (on: boolean) => Promise<void>
+  /** Changes the fields named of `repositories`, for every project. */
+  setRepositories: (patch: Partial<RepositorySettings>) => Promise<void>
 }
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
@@ -223,6 +226,8 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       },
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
+      setRepositories: async (repositories) =>
+        set(await setChatSettings({ repositories })),
     }),
     [available, current],
   )

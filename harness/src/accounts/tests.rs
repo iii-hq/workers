@@ -828,6 +828,7 @@ impl Fake {
                     account: Some(account),
                     autocompact: None,
                     skip_permissions: None,
+                    repositories: None,
                 },
                 None,
             )

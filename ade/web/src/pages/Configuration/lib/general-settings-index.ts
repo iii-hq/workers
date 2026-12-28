@@ -11,6 +11,8 @@ export const GENERAL_ANCHOR = {
   theme: 'settings-general-theme',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
+  repositories: 'settings-general-repositories',
+  mergeMethod: 'settings-general-merge-method',
   diffs: 'settings-general-diffs',
   diffLayout: 'settings-general-diff-layout',
   diffColors: 'settings-general-diff-colors',
@@ -153,6 +155,24 @@ const BASE_FIELDS: SettingsSearchField[] = [
       'composer',
     ],
     anchor: A.sendKey,
+  },
+]
+
+/** Repositories, on a harness that keeps them. */
+const REPOSITORY_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'repositories',
+    label: 'Repositories',
+    trail: [],
+    anchor: A.repositories,
+  },
+  {
+    key: 'merge-method',
+    label: 'Default merge method',
+    trail: ['Repositories'],
+    description: 'What a pull request is merged with.',
+    keywords: ['squash', 'rebase', 'pr'],
+    anchor: A.mergeMethod,
   },
 ]
 
@@ -381,11 +401,13 @@ export function generalSearchFields(
     skipPermissions?: boolean
     autocompact?: boolean
     harnesses?: boolean
+    repositories?: boolean
   } = {},
 ): SettingsSearchField[] {
   return [
     ...BASE_FIELDS,
     ...(chat.harnesses ? HARNESS_FIELDS : []),
+    ...(chat.repositories ? REPOSITORY_FIELDS : []),
     ...(chat.projects ? PROJECT_FIELDS : []),
     ...(chat.descriptions ? DESCRIPTION_FIELDS : []),
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),
