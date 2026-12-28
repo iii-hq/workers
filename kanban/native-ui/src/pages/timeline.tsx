@@ -441,7 +441,7 @@ const Finished = (props: { tickets: readonly Piece[]; tall?: boolean }) => (
             tone="secondary"
             weight={1}
             maxLines={1}
-            padding={[props.tall ? 8 : 4.5, 0]}
+            padding={[props.tall ? 12 : 4.5, 0]}
             onPress={() => void openTicket(t.key)}
           >
             {t.title}
@@ -450,6 +450,15 @@ const Finished = (props: { tickets: readonly Piece[]; tall?: boolean }) => (
       )}
     </For>
   </Column>
+)
+
+/** Tickets there was no room for: the board has them all. */
+const MoreOfIt = (props: { n: number; onPress: () => void }) => (
+  <Show when={props.n > 0}>
+    <Text testTag="more-of-it" role="small" tone="muted" padding={[8, 0]} onPress={props.onPress}>
+      {`and ${props.n} more`}
+    </Text>
+  </Show>
 )
 
 /** The tickets of the milestone picked, by state. */
@@ -463,13 +472,7 @@ function Picked(props: { project: ProjectRow; milestone: Milestones }) {
   }
   const of = (part: Part) => (m().tickets ?? []).filter((t) => t.stage === part)
   const toBoard = () => showOnBoard(props.project.id, m().id)
-  const more = (n: number) => (
-    <Show when={n > 0}>
-      <Text testTag="more-of-it" role="small" tone="muted" padding={[8, 0]} onPress={toBoard}>
-        {`and ${n} more`}
-      </Text>
-    </Show>
-  )
+  const more = (n: number) => <MoreOfIt n={n} onPress={toBoard} />
   const column = (part: Part) => (
     <Column testTag={`part-${part}`} gap={9}>
       <Row gap={7}>
@@ -686,6 +689,10 @@ function Over(props: {
   onPick: (next: Next) => void
 }) {
   const one = () => (props.over.length === 1 ? `: ${props.over[0].milestone.name}` : '')
+  const toBoard = (n: Next) => showOnBoard(n.project.id, n.milestone.id)
+  /** Its tickets with room for them: what is open again, then what was done. */
+  const open = (m: Milestones) => (m.tickets ?? []).filter((t) => t.stage !== 'done').slice(0, MOST.card)
+  const done = (m: Milestones) => (m.tickets ?? []).filter((t) => t.stage === 'done').slice(0, MOST.done)
   return (
     <Card testTag="spine-over" gap={10} onPress={props.onOpen}>
       <Row>
@@ -717,20 +724,14 @@ function Over(props: {
               </Row>
               <Show when={props.picked === n.milestone.id}>
                 <Column testTag="over-picked" gap={6}>
-                  <For each={(n.milestone.tickets ?? []).filter((t) => t.stage !== 'done').slice(0, MOST.card)}>
-                    {(t) => <PieceCard piece={t} />}
-                  </For>
-                  <Finished
-                    tickets={(n.milestone.tickets ?? []).filter((t) => t.stage === 'done').slice(0, MOST.done)}
-                    tall
+                  <For each={open(n.milestone)}>{(t) => <PieceCard piece={t} />}</For>
+                  <Finished tickets={done(n.milestone)} tall />
+                  <MoreOfIt
+                    n={n.milestone.counts.total - open(n.milestone).length - done(n.milestone).length}
+                    onPress={() => toBoard(n)}
                   />
                   <Row>
-                    <Button
-                      testTag="open-board"
-                      small
-                      kind="soft"
-                      onPress={() => showOnBoard(n.project.id, n.milestone.id)}
-                    >
+                    <Button testTag="open-board" small kind="soft" onPress={() => toBoard(n)}>
                       Open on the board
                     </Button>
                   </Row>

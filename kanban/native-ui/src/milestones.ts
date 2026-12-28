@@ -3,11 +3,22 @@
 import { iii, type JsonObject, type NodeRef } from '@iii-dev/native-ui'
 import { tell } from './actions'
 import { kanban } from './api'
-import { setView, view } from './choices'
+import { setView, showLane, view } from './choices'
 import { cut, numbered, plural } from './format'
 import type { Milestone } from './overview'
 import { readAgain } from './pulse'
-import { filters, load, milestoneOf, milestones, OFFLINE, online, openMilestones, setFilters, toast } from './state'
+import {
+  filters,
+  load,
+  meta,
+  milestoneOf,
+  milestones,
+  OFFLINE,
+  online,
+  openMilestones,
+  setFilters,
+  toast,
+} from './state'
 
 type What = Parameters<typeof kanban.milestone>[0]
 
@@ -31,6 +42,10 @@ export const onlyMilestone = (id: string): void =>
 export const showOnBoard = (project: string, id: string): void => {
   setFilters({ ...filters(), projects: [project], milestones: [id] })
   setView('board')
+  // Nothing of it is open: a phone shows one column at a time, so the one that has its tickets.
+  const m = milestoneOf(id)
+  const done = meta()?.done
+  if (done && m?.counts.total && m.counts.done === m.counts.total) showLane(done)
   // From the page of a ticket, the board is under it.
   iii.nav.popToRoot()
 }

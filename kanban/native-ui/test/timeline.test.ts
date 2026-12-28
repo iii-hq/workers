@@ -306,12 +306,18 @@ describe('down the page, on a phone', () => {
     expect(host.findAll('over-picked')).toHaveLength(0)
     await host.press('over-rp')
     expect(host.findAll('over-picked')).toHaveLength(1)
+    expect(host.prop('more-of-it', 'text')).toBe('and 6 more')
     await host.press('over-rp')
     expect(host.findAll('over-picked')).toHaveLength(0)
     await host.press('over-rp')
     await host.press('open-board')
     await host.tick(1_000)
     expect(host.storage.get('filters')).toMatchObject({ milestones: ['rp'] })
+    // All of it is done: the board opens at the column that has it, and not at an empty one.
+    const { titles, selected } = host.lanes('lanes')
+    expect(titles[selected]).toBe('Done')
+    // Nobody chose that column, so it isn't where the board opens the next time.
+    expect(host.storage.get('lane')).toBeUndefined()
   })
 
   it('from the line of every project, one that is over is there with its tickets', async () => {
