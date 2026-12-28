@@ -129,6 +129,7 @@ import {
   type TicketRow,
   ticketRows,
   withCounts,
+  withEngineChecks,
 } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { copyTextToClipboard } from '@/lib/clipboard'
@@ -209,6 +210,7 @@ import {
   observerTrigger,
 } from './ObserverDetailDialog'
 import { ReorderHandle, type ReorderTarget } from './ReorderHandle'
+import { WorktreeOf } from './WorktreeOf'
 
 /**
  * Coloured trailing text is a plain span: the tree recipe's `__meta` class
@@ -635,6 +637,7 @@ export function ChatContextPanel({
   const mentionedKey = mentioned.map((pr) => `${pr.repo}#${pr.number}`).join()
   const repo = summary?.repo ?? null
   const branch = summary?.branch ?? null
+  const worktreeOf = summary?.worktreeOf ?? null
   // `gh` for reads and actions: the github worker when it is there,
   // otherwise `gh` in the folder.
   const ghVia = githubAvailable
@@ -713,7 +716,8 @@ export function ChatContextPanel({
   )
   // The engine's own reading of each PR (its state and checks come from the
   // github worker, cached 120 s): listed where this tab's gh read has no row
-  // for it (no gh, or gh in the folder failed or is signed out).
+  // for it (no gh, or gh in the folder failed or is signed out), and its
+  // checks where that read got the row but no answer for them.
   const engineRows = useMemo<PullRequestRow[]>(
     () =>
       !items
@@ -778,7 +782,7 @@ export function ChatContextPanel({
     linked.filter((item) => item.state).map((item) => item.id),
   )
   const listedPrs = [
-    ...pullRequests,
+    ...withEngineChecks(pullRequests, engineRows),
     ...engineRows.filter(
       (pr) =>
         !readKeys.has(pullRequestKey(pr)) &&
@@ -1101,7 +1105,9 @@ export function ChatContextPanel({
   )
   const ticketsWorked = tickets.filter((row) => row.action || row.by).length
   const failingPrs = listedPrs.filter((pr) => pr.checks === 'fail').length
-  const runningPrs = listedPrs.filter((pr) => pr.checks === 'pending')
+  const runningPrs = listedPrs.filter(
+    (pr) => pr.checks === 'pending' && !pr.checksOld,
+  )
 
   const tracking = useContextTracking({
     sessionId: conversation.id,
@@ -1235,7 +1241,10 @@ export function ChatContextPanel({
                   suffix={parentDir(workingDir)}
                   suffixIsPath
                   title={workingDir}
-                  ariaLabel={`Folder ${workingDir}`}
+                  description={
+                    worktreeOf ? <WorktreeOf checkout={worktreeOf} /> : null
+                  }
+                  ariaLabel={`Folder ${workingDir}${worktreeOf ? `, worktree of ${worktreeOf}` : ''}`}
                   meta={<ChevronDown aria-hidden className="size-4" />}
                 />
               </DropdownMenuTrigger>
@@ -2395,13 +2404,15 @@ function ticketTouchText(row: TicketRow): string {
 }
 
 /** The counts, or one word where only the state is known. */
-function checksText({ counts, checks }: PullRequestRow): string {
-  if (counts) return checksLabel(counts)
-  return checks === 'fail'
-    ? 'checks failing'
-    : checks === 'pending'
-      ? 'checks running'
-      : 'checks passed'
+function checksText({ counts, checks, checksOld }: PullRequestRow): string {
+  const text = counts
+    ? checksLabel(counts)
+    : checks === 'fail'
+      ? 'checks failing'
+      : checks === 'pending'
+        ? 'checks running'
+        : 'checks passed'
+  return checksOld ? `last known: ${text}` : text
 }
 
 function PullRequestFacts({
@@ -2418,13 +2429,18 @@ function PullRequestFacts({
         <>
           <StatusDot
             tone={
-              pr.checks === 'fail'
-                ? 'alert'
-                : pr.checks === 'pending'
-                  ? 'accent'
-                  : 'ok'
+              pr.checksOld
+                ? 'ghost'
+                : pr.checks === 'fail'
+                  ? 'alert'
+                  : pr.checks === 'pending'
+                    ? 'accent'
+                    : 'ok'
             }
-            pulse={pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0}
+            pulse={
+              !pr.checksOld &&
+              (pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0)
+            }
           />
           <span className="text-ink tabular-nums">{checksText(pr)}</span>
         </>
@@ -2864,7 +2880,7 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
       </span>
       {description ? (
         <span className="flex min-w-0 flex-1 flex-col">
-          {labelNode}
+          {pathLabelNode ?? labelNode}
           <span className="flex min-w-0 items-center gap-1.5 truncate text-meta font-normal text-ink-faint">
             {description}
           </span>

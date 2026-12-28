@@ -14,6 +14,9 @@
  * took (it drained into the running turn first) stays where it went.
  */
 
+import { shiftOffsets } from '@/lib/attachments/placement'
+import type { Attachment } from '@/types/chat'
+
 /** One of the person's queued messages, by its transcript entry id. */
 export interface QueuedRow {
   id: string
@@ -60,6 +63,64 @@ export function draftWithPulledBack(
   const current = typed?.trim()
   if (current) parts.push(current)
   return parts.join('\n\n')
+}
+
+/**
+ * The files of that same draft. Each keeps its place in its own message,
+ * counted from where the message now starts; the files already in the
+ * composer stay with the words being typed, which come last.
+ */
+export function filesWithPulledBack(
+  attached: readonly Attachment[] | undefined,
+  pulled: readonly (QueuedRow & { attachments?: readonly Attachment[] })[],
+): Attachment[] {
+  let start = 0
+  const files = pulled.flatMap((row) => {
+    const at = start
+    const length = row.text.trim().length
+    if (length > 0) start += length + 2
+    const own = row.attachments ?? []
+    if (at === 0) return [...own]
+    return shiftOffsets(
+      own.map((a) => ({ ...a, offset: a.offset ?? 0 })),
+      at,
+    )
+  })
+  return [...files, ...(attached ?? []).map((a) => ({ ...a, offset: start }))]
+}
+
+/**
+ * What the composer lacks by now of `copy`, a message put back earlier: its
+ * words, unless they still stand there with anything written around them,
+ * and the files that were taken out. `null` when it is all there.
+ */
+export function missingFromComposer<
+  Row extends QueuedRow & { attachments: Attachment[] },
+>(
+  copy: Row,
+  typed: string,
+  attached: readonly Pick<Attachment, 'id'>[],
+): Row | null {
+  const text = copy.text.trim()
+  const around = typed.split(text)
+  const there =
+    text === '' ||
+    around
+      .slice(1)
+      .some(
+        (after, i) =>
+          !/[\p{L}\p{N}]$/u.test(around[i]) && !/^[\p{L}\p{N}]/u.test(after),
+      )
+  const files = copy.attachments.filter(
+    (a) => !attached.some((b) => b.id === a.id),
+  )
+  if (there && files.length === 0) return null
+  return {
+    ...copy,
+    text: there ? '' : copy.text,
+    // A place in words that stand elsewhere now says nothing.
+    attachments: there ? files.map((a) => ({ ...a, offset: 0 })) : files,
+  }
 }
 
 /** The notice that says where the pulled-back messages went. */
