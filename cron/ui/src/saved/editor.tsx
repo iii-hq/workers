@@ -87,8 +87,8 @@ export function ScheduleEditor({
   const [untouched, setUntouched] = useState(draft)
   // Of this opening: pressed twice, or again after a lost answer, it makes one schedule.
   const [createId] = useState(newId)
-  /** What was first sent to make it: only what differs from it was typed since. */
-  const tried = useRef<Draft>(undefined)
+  /** What was sent to make it, the first one first: any of them may have got through. */
+  const tried = useRef<Draft[]>([])
   const [saving, setSaving] = useState(false)
   const [discarding, setDiscarding] = useState(false)
   const [problem, setProblem] = useState<string>()
@@ -153,18 +153,20 @@ export function ScheduleEditor({
   /** Saves the draft, or answers what has to be decided first. */
   const send = async (next: Draft): Promise<string | undefined> => {
     if (!before) {
-      const first = tried.current ?? next
-      tried.current = first
+      tried.current.push(next)
       try {
         await host.iii.call('cron::schedules::create', createRequest(next, createId))
       } catch (error) {
         if (errorCode(error) !== 'ALREADY_EXISTS') throw error
-        // A save whose answer was lost made it. Only what was typed since is
-        // new: the rest may have been changed by somebody else.
+        // A save whose answer was lost made it. Only what was typed since the
+        // one that got through is new. Is it like none of them, somebody else
+        // changed it.
         const now = await readBefore(host, createId)
-        const mine = rebased(next, first, now.draft)
-        const left = leftBehind(next, first, now.draft)
-        if (left || (updateRequest(first, now) && updateRequest(mine, now))) return settle(now, mine, left)
+        const saved = [...tried.current].reverse().find((sent) => !updateRequest(sent, now))
+        const since = saved ?? tried.current[0] ?? next
+        const mine = rebased(next, since, now.draft)
+        const left = leftBehind(next, since, now.draft)
+        if (!saved || left) return settle(now, mine, left)
         await update(mine, now)
       }
       return undefined

@@ -143,7 +143,12 @@ describe('what is asked of the worker', () => {
     expect(createRequest(filled({ mode: 'once' }), 'i')).toMatchObject({ missed: 'run_once', overlap: 'queue' })
     expect(createRequest(filled(), 'i')).not.toHaveProperty('missed')
     const written = (expression: string) => createRequest(filled({ mode: 'expression', expression }), 'i')
-    for (const once of ['0 0 9 30 12 * 2026', '0  0 9 1 Jan ? 2027'])
+    for (const once of [
+      '0 0 9 30 12 * 2026',
+      '0  0 9 1 Jan ? 2027',
+      '0 0 9 30 December * 2026',
+      '0 0 9 30 12 Wed 2026',
+    ])
       expect(written(once)).toMatchObject({ missed: 'run_once', overlap: 'queue' })
     for (const many of ['0 0 9 30 12 *', '0 0 9 30 12 * *', '0 0 9,10 30 12 * 2026', '0 */5 9 30 12 * 2026'])
       expect(written(many)).not.toHaveProperty('missed')
@@ -311,6 +316,15 @@ describe('what is asked of the worker', () => {
     // A time means nothing without its days and its clock.
     const moved = rebased({ ...before, time: '10:00' }, before, now)
     expect(moved).toMatchObject({ prompt: 'Theirs', enabled: false, time: '10:00', timezone: ZONE, days: before.days })
+  })
+
+  it('keeps what it runs as when it is taken out of a chat', () => {
+    const before = filled({ chat: 'main', runsAs: 'model:m' })
+    const now = { ...before, runsAs: '' }
+    expect(rebased({ ...before, chat: '' }, before, now)).toEqual({ ...now, chat: '', runsAs: 'model:m' })
+    // How a chat of its own is made is lost no more than its model.
+    const quiet = { ...before, chat: '', quiet: true, newChat: true }
+    expect(rebased(quiet, { ...quiet, chat: 'main' }, now)).toEqual({ ...quiet, runsAs: 'model:m' })
   })
 
   it('never touches the target of one that calls a function', () => {
