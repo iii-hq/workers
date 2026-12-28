@@ -273,6 +273,7 @@ mod tests {
                 allow: vec!["*".into()],
                 deny: vec![],
                 expose: Default::default(),
+                ..Default::default()
             }));
 
         let result = crate::functions::observe::invoke(

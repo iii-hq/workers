@@ -4,6 +4,7 @@ import { Button, createSignal, Page, Row, Segmented, Show, TextField } from '@ii
 import type { Memory } from '../model/api'
 import { memories, ready, ruleCount } from '../store'
 import { isWide, Notice, Waiting } from '../ui'
+import { unsaved } from '../writing'
 import { BookPage, Nothing, newMemory, totals } from './book'
 import { LearntWide } from './learnt'
 import { query, SHORTCUTS, Sweep, setQuery, shortcut, useSweep } from './sweep'
@@ -23,7 +24,8 @@ export function RootPage() {
 
 function Wide() {
   const sweep = useSweep()
-  const some = () => ready() && memories().length + ruleCount() > 0
+  // Words begun for the only one there was are still there to be read.
+  const some = () => ready() && memories().length + ruleCount() + unsaved().size > 0
   const knows = () => view() === 0
   const all = (m: Memory) => {
     sweep.reveal(m)
