@@ -312,6 +312,7 @@ it('shows a chat at its limit as waiting before its time is known', async () => 
     expect(at('c')?.carriesOn).toBeUndefined()
     // Where chats don't carry on, it is "Limited" at once.
     seedChatSettingsForTests(settings(false))
+    await render([chat('a'), chat('d')], 'a')
     await render([chat('a'), limited('d')], 'a')
     expect(at('d')?.carriesOn).toBeUndefined()
   } finally {

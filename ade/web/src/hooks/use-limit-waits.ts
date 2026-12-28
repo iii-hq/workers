@@ -31,7 +31,8 @@ let lists = 0
 let again: ReturnType<typeof setTimeout> | undefined
 const listeners = new Set<() => void>()
 
-/** When a chat carries on by itself. In the past, something holds it still. */
+/** When a chat carries on by itself. In the past, something holds it still, or
+ *  it is trying: that is no failure either, until the harness says so. */
 export interface CarriesOn {
   untilMs: number
 }
@@ -43,8 +44,8 @@ function thoseThatCarryOn(
 ): ReadonlyMap<string, CarriesOn> {
   const next = new Map<string, CarriesOn>()
   let same = true
-  for (const { sessionId, state, trying, dueAtMs } of all.values()) {
-    if (state !== 'waiting' || trying || dueAtMs === null) continue
+  for (const { sessionId, state, dueAtMs } of all.values()) {
+    if (state !== 'waiting' || dueAtMs === null) continue
     const was = before.get(sessionId)
     const kept = was?.untilMs === dueAtMs ? was : undefined
     if (!kept) same = false
@@ -140,7 +141,10 @@ function start(): void {
       // Says the state at once, so this is the first list too.
       off.push(
         client.addConnectionStateListener((state) => {
-          if (state === 'connected') void list(client)
+          if (state !== 'connected') return
+          // What changed while it was away is in no list that was read before.
+          set(waits, false)
+          void list(client)
         }),
       )
     } catch {

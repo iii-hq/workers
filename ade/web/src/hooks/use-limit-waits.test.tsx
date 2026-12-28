@@ -180,6 +180,10 @@ describe('useLimitWaits', () => {
     await act(async () =>
       event({ session_id: 'a', wait: { ...past, trying: 'harness' } }),
     )
+    expect(maps).toHaveLength(draws)
+    await act(async () =>
+      event({ session_id: 'a', wait: { ...past, state: 'off' } }),
+    )
     expect([...(maps.at(-1)?.keys() ?? [])]).toEqual(['b'])
     expect(maps.at(-1)?.get('b')).toBe(listed?.get('b'))
   })
@@ -228,17 +232,51 @@ describe('useConversationsWithLimitWaits', () => {
     },
   )
 
-  it('a try that meets the limit again shows no failure before the harness says so', async () => {
+  it('a try shows no failure, neither as it starts nor as it meets the limit again', async () => {
     const wait = raw('again', 1)
-    const trying = { ...wait, trying: 'harness' }
     answer = async () => ({ waits: [wait] })
     await draw(chat('again', 'error'))
-    await act(async () => event({ session_id: 'again', wait: trying }))
-    await draw(chat('again', 'working'))
     drawnAs.length = 0
+    // The record is ahead of the chat's status.
+    await act(async () =>
+      event({ session_id: 'again', wait: { ...wait, trying: 'harness' } }),
+    )
     await draw(chat('again', 'error'))
-    expect(drawnAs.at(-1)).toBe('waiting')
+    await draw(chat('again', 'working'))
+    await draw(chat('again', 'error'))
     await act(async () => event({ session_id: 'again', wait: raw('again', 9) }))
+    expect(new Set(drawnAs)).toEqual(new Set(['waiting']))
+  })
+
+  it("a person's try is undecided until its record says how it ended", async () => {
+    const off = { ...raw('own', 1), state: 'off', due_at_ms: null }
+    answer = async () => ({ waits: [off] })
+    await draw(chat('own', 'error'))
+    await act(async () =>
+      event({ session_id: 'own', wait: { ...off, trying: 'person' } }),
+    )
+    await draw(chat('own', 'working'))
+    await draw(chat('own', 'error'))
+    expect(drawnAs.at(-1)).toBe('waiting')
+    await act(async () => event({ session_id: 'own', wait: off }))
+    expect(drawnAs.at(-1)).toBe('error')
+  })
+
+  it('after a lost connection a chat waits for the new list, not the old one', async () => {
+    answer = async () => ({ waits: [] })
+    await draw(chat('here', 'idle'))
+    await act(async () => connection('disconnected'))
+    let arrive = (_: unknown) => {}
+    answer = () =>
+      new Promise((resolve) => {
+        arrive = resolve
+      })
+    await act(async () => connection('connected'))
+    // Another device started it meanwhile.
+    drawnAs.length = 0
+    await draw(chat('away', 'error'))
+    await act(async () => arrive({ waits: [raw('away', 9)] }))
+    expect(new Set(drawnAs.slice(1))).toEqual(new Set(['waiting']))
     expect(drawnAs.at(-1)).toBe('waiting')
   })
 })
