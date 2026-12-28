@@ -44,6 +44,12 @@
   takes it back. A phrase out of a skill's own file is only offered, with a dotted line, until you
   press Tab or choose "Use it" in its card. Pasted text, quotes, code and a message that starts with
   `/` never light up. Settings › Chat has the switch. Needs an iii-directory that answers `phrases`.
+- **The word that makes a model think harder shows what it does.** With a model that knows one
+  (Claude's `ultrathink`), typing it frames the message box in color and shows the level in the
+  model button, for this message only. The rich text composer lights the word up as well. The level
+  is also a row at the end of the picker's effort column: choosing it writes the word in front of
+  your draft, choosing another level takes it away. In quotes and code it's an ordinary word, and so
+  it is for every other model.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

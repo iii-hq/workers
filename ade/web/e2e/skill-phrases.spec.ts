@@ -191,6 +191,60 @@ test('a word an input method still writes counts once it is lit', async ({
   await expect(lit(page)).toHaveText(['babysit'])
 })
 
+// Prevents: the frame moves the box, a colour nobody can see, a caret that
+// vanishes in the word, and a picker that closes on the row it was opened for.
+test('a word that sets the effort colours itself and the box', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 640 })
+  for (const theme of ['/', '/dark']) {
+    await open(page, theme)
+    const box = page.locator('.composer-card')
+    await page.keyboard.type('fix the build')
+    const before = await box.boundingBox()
+    await page.keyboard.type(', ultrathink')
+    const word = page.locator('.composer-prompt-word')
+    await expect(word).toHaveText('ultrathink')
+    expect(await box.boundingBox()).toEqual(before)
+    const look = await word.evaluate((element) => {
+      const { backgroundClip, color, webkitTextFillColor } =
+        getComputedStyle(element)
+      return { backgroundClip, color, webkitTextFillColor }
+    })
+    expect(look.backgroundClip).toContain('text')
+    expect(look.webkitTextFillColor).toBe('rgba(0, 0, 0, 0)')
+    // What the caret takes.
+    expect(look.color).not.toBe('rgba(0, 0, 0, 0)')
+    const frame = await box.evaluate((element) => {
+      const { padding, animationName, pointerEvents } = getComputedStyle(
+        element,
+        '::before',
+      )
+      return { padding, animationName, pointerEvents }
+    })
+    expect(frame).toEqual({
+      padding: '2px',
+      animationName: 'none',
+      pointerEvents: 'none',
+    })
+    await shot(page, `5-word-${theme === '/' ? 'light' : 'dark'}`)
+  }
+
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('fix the build')
+  const button = page.locator('[data-model-picker-trigger]')
+  await expect(button).toContainText('High')
+  await button.click()
+  const level = (name: string) => page.locator(`[data-effort-level="${name}"]`)
+  await level('Ultrathink').click()
+  await expect(editor(page)).toHaveText('Ultrathink:fix the build')
+  await expect(button).toContainText('Ultrathink')
+  await expect(level('Ultrathink')).toHaveAttribute('aria-checked', 'true')
+  await shot(page, '6-row')
+  await level('Max').click()
+  await expect(editor(page)).toHaveText('fix the build')
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 390, height: 700 }, hasTouch: true })
 

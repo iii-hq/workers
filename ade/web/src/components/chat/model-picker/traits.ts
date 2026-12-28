@@ -5,6 +5,8 @@
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
+import type { DraftPrompt } from '@/lib/prompt-words'
+import { choiceLabel } from './lib/iii-models'
 import {
   buildProviderOptionSelectionsFromDescriptors,
   getProviderOptionCurrentLabel,
@@ -12,25 +14,19 @@ import {
 } from './lib/model-options'
 import {
   getDescriptorStringValue,
-  getTraitSelectChange,
   primarySelect,
   replaceDescriptorCurrentValue,
 } from './lib/model-traits'
 import type {
   ModelSelection,
   ProviderInstanceId,
+  ProviderOptionChoice,
   ProviderOptionDescriptor,
   ProviderOptionSelection,
 } from './lib/types'
 import type { ModelEsque } from './providerIconUtils'
 
 type ProviderOptions = ReadonlyArray<ProviderOptionSelection>
-
-/**
- * All the picker reads from the prompt while rendering. Passing this instead of
- * the prompt keeps the picker from re-rendering on every keystroke.
- */
-export type PromptUltrathink = 'none' | 'prefix' | 'body'
 
 const SAVED_OPTION_LABELS: Readonly<Record<string, string>> = {
   agent: 'Agent',
@@ -69,12 +65,24 @@ function buildUnavailableModelOptionDescriptors(
   )
 }
 
+/** The levels that are a word in the prompt. */
+function promptLevelsOf(
+  descriptor: Extract<ProviderOptionDescriptor, { type: 'select' }> | null,
+): ProviderOptionChoice[] {
+  return (descriptor?.promptInjectedValues ?? []).map(
+    (word) =>
+      descriptor?.options.find(({ id }) => id === word) ?? {
+        id: word,
+        label: choiceLabel(word),
+      },
+  )
+}
+
 function getSelectedTraits(
   models: ReadonlyArray<ModelEsque>,
   model: string | null | undefined,
-  promptUltrathink: PromptUltrathink,
+  prompt: DraftPrompt | undefined,
   modelOptions: ProviderOptions | null | undefined,
-  allowPromptInjectedEffort: boolean,
 ) {
   const row = models.find((candidate) => candidate.slug === model)
   const caps = row?.capabilities ?? {}
@@ -112,16 +120,15 @@ function getSelectedTraits(
     booleanDescriptors.find((descriptor) => descriptor.id === 'thinking') ??
     null
 
-  const ultrathinkPromptControlled =
-    allowPromptInjectedEffort &&
-    (primarySelectDescriptor?.promptInjectedValues?.length ?? 0) > 0 &&
-    promptUltrathink !== 'none'
-  const ultrathinkInBodyText =
-    ultrathinkPromptControlled && promptUltrathink === 'body'
+  const wordLevels = prompt ? promptLevelsOf(primarySelectDescriptor) : []
+  const promptLevel = wordLevels.find(({ id }) => id === prompt?.word) ?? null
+  // In front of a `/command` there is no place for a word.
+  const promptLevels = wordLevels.filter(
+    (level) => level === promptLevel || !prompt?.isCommand,
+  )
+  const promptInBodyText = promptLevel !== null && prompt?.at === 'body'
   const effort =
-    (ultrathinkPromptControlled
-      ? 'ultrathink'
-      : getDescriptorStringValue(primarySelectDescriptor)) ?? null
+    promptLevel?.id ?? getDescriptorStringValue(primarySelectDescriptor)
   const thinkingEnabled =
     typeof thinkingDescriptor?.currentValue === 'boolean'
       ? thinkingDescriptor.currentValue
@@ -145,8 +152,9 @@ function getSelectedTraits(
     effort,
     thinkingEnabled,
     contextWindow,
-    ultrathinkPromptControlled,
-    ultrathinkInBodyText,
+    promptLevels,
+    promptLevel,
+    promptInBodyText,
     selectedAgent,
     selectedAgentLabel,
     modelIsUnavailable,
@@ -156,16 +164,14 @@ function getSelectedTraits(
 export function getTraitsSectionVisibility(input: {
   models: ReadonlyArray<ModelEsque>
   model: string | null | undefined
-  promptUltrathink?: PromptUltrathink | undefined
+  prompt?: DraftPrompt | undefined
   modelOptions?: ProviderOptions | null | undefined
-  allowPromptInjectedEffort?: boolean
 }) {
   const selected = getSelectedTraits(
     input.models,
     input.model,
-    input.promptUltrathink ?? 'none',
+    input.prompt,
     input.modelOptions,
-    input.allowPromptInjectedEffort ?? true,
   )
 
   const showEffort = selected.primarySelectDescriptor !== null
@@ -190,12 +196,10 @@ export interface TraitsMenuContentProps {
   instanceId?: ProviderInstanceId
   models: ReadonlyArray<ModelEsque>
   model: string | null | undefined
-  promptUltrathink?: PromptUltrathink | undefined
-  /** Receives an edit of the live prompt; the picker never holds the prompt text itself. */
-  onPromptEdit?: (edit: (prompt: string) => string) => void
+  /** The draft the options are for; absent where there is none. */
+  prompt?: DraftPrompt | undefined
   modelOptions?: ProviderOptions | null | undefined
   reportedModelSelection?: ModelSelection | null | undefined
-  allowPromptInjectedEffort?: boolean
   /** Gets all options as they are after a click, and which one was clicked. */
   onModelOptionsChange: (
     nextOptions: ProviderOptions | undefined,
@@ -210,11 +214,9 @@ export function traitsSelection({
   instanceId,
   models,
   model,
-  promptUltrathink,
-  onPromptEdit,
+  prompt,
   modelOptions,
   reportedModelSelection,
-  allowPromptInjectedEffort = true,
   onModelOptionsChange: updateModelOptions,
 }: TraitsSelectionInput) {
   const modelSelection =
@@ -224,19 +226,18 @@ export function traitsSelection({
   const selected = getTraitsSectionVisibility({
     models,
     model,
-    promptUltrathink,
+    prompt,
     modelOptions,
-    allowPromptInjectedEffort,
   })
   return {
     ...selected,
-    /** The option a select shows, where an Ultrathink prompt owns the primary select. */
+    /** The option a select shows, where a word in the prompt owns the primary select. */
     selectValue: (
       descriptor: Extract<ProviderOptionDescriptor, { type: 'select' }>,
     ) =>
-      selected.ultrathinkPromptControlled &&
+      selected.promptLevel &&
       descriptor.id === selected.primarySelectDescriptor?.id
-        ? 'ultrathink'
+        ? selected.promptLevel.id
         : (getDescriptorStringValue(
             descriptor,
             modelSelection,
@@ -252,15 +253,24 @@ export function traitsSelection({
       descriptor: Extract<ProviderOptionDescriptor, { type: 'select' }>,
       value: string,
     ) => {
-      // Whether a pick applies, and the options it writes, do not depend on the prompt text.
-      const change = getTraitSelectChange(selected, descriptor, '', value)
-      if (!change) return
-      onPromptEdit?.(
-        (prompt) =>
-          getTraitSelectChange(selected, descriptor, prompt, value)?.prompt ??
-          prompt,
+      const isPrimary = descriptor.id === selected.primarySelectDescriptor?.id
+      if (!value || (isPrimary && selected.promptInBodyText)) return
+      if (descriptor.promptInjectedValues?.includes(value)) {
+        if (isPrimary && value !== selected.promptLevel?.id)
+          if (!prompt?.isCommand) prompt?.setPrefix(value)
+        return
+      }
+      if (isPrimary && selected.promptLevel) prompt?.setPrefix(null)
+      updateModelOptions(
+        buildProviderOptionSelectionsFromDescriptors(
+          replaceDescriptorCurrentValue(
+            selected.descriptors,
+            descriptor.id,
+            value,
+          ),
+        ),
+        descriptor.id,
       )
-      updateModelOptions(change.modelOptions, descriptor.id)
     },
     changeBoolean: (descriptorId: string, value: boolean) => {
       updateModelOptions(
@@ -279,5 +289,5 @@ export function traitsSelection({
 
 export type TraitsSelection = ReturnType<typeof traitsSelection>
 
-export const ULTRATHINK_IN_BODY_NOTE =
-  'Your prompt contains "ultrathink" in the text. Remove it to change this option.'
+export const promptInBodyNote = (word: string) =>
+  `Your prompt contains "${word}" in the text. Remove it to change this option.`

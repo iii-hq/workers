@@ -46,7 +46,7 @@ export function describeComposerEffort(
   const display = buildTraitsTriggerDisplay({
     descriptors: visibility.descriptors,
     primarySelectDescriptorId: primary?.id ?? null,
-    ultrathinkPromptControlled: visibility.ultrathinkPromptControlled,
+    promptLabel: visibility.promptLevel?.label ?? null,
     modelSelection,
     reportedModelSelection: traits.reportedModelSelection,
   })
@@ -54,10 +54,9 @@ export function describeComposerEffort(
   const reasoning =
     columnControls(visibility.selectDescriptors, visibility.booleanDescriptors)
       .effort?.descriptor ?? null
-  const ultrathink =
-    visibility.ultrathinkPromptControlled && reasoning === primary
+  const promptLevel = reasoning === primary ? visibility.promptLevel : null
   const level =
-    reasoning?.type === 'select'
+    reasoning?.type === 'select' && !promptLevel
       ? getDescriptorStringValue(
           reasoning,
           modelSelection,
@@ -65,20 +64,18 @@ export function describeComposerEffort(
         )
       : null
   const glyph =
-    reasoning?.type === 'select'
-      ? resolveEffortGlyph(reasoning, ultrathink ? 'ultrathink' : level)
-      : null
+    reasoning?.type === 'select' ? resolveEffortGlyph(reasoning, level) : null
   // Workflow levels such as Ultracode always show their name; the setting names every level.
-  const word = glyph
-    ? (glyph.special ?? (effortDisplay === 'label' ? glyph.label : null))
-    : !reasoning
-      ? null
-      : reasoning.type === 'boolean'
-        ? reasoning.currentValue === true
-          ? `${reasoning.label} On`
-          : `${reasoning.label} Off`
-        : ultrathink
-          ? 'Ultrathink'
+  const word = promptLevel
+    ? promptLevel.label
+    : glyph
+      ? (glyph.special ?? (effortDisplay === 'label' ? glyph.label : null))
+      : !reasoning
+        ? null
+        : reasoning.type === 'boolean'
+          ? reasoning.currentValue === true
+            ? `${reasoning.label} On`
+            : `${reasoning.label} Off`
           : (getProviderOptionCurrentLabel(
               reasoning,
               modelSelection,

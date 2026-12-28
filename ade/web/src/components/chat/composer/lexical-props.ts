@@ -59,6 +59,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     modelOptionChoices: models.modelOptions,
     onModelOptionsChange: models.onModelOptionsChange,
     modelOptionsError: models.optionsError,
+    promptWords: models.promptWords,
     harnessChoice: models.harnesses,
     modelLockedReason: models.lockedReason,
     modelSwitching: models.switching,

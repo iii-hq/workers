@@ -179,6 +179,7 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
+import { promptWordsOf } from '@/lib/prompt-words'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
@@ -1234,6 +1235,19 @@ export function ChatView({
         : modelOptions,
     [agentKeepsOptions, modelOptions, effectiveModel, pickerAgent],
   )
+
+  const promptWords = useMemo(() => {
+    const model = effectiveModel ?? side?.locked?.model
+    const option = pickerOptions.find(({ id }) => id === model)
+    return option && harnessControls.effort
+      ? promptWordsOf(optionDescriptorsOf(option))
+      : undefined
+  }, [
+    pickerOptions,
+    effectiveModel,
+    side?.locked?.model,
+    harnessControls.effort,
+  ])
 
   // Stop requested but not yet finalized server-side. Disables the stop button
   // until status-changed flips the indicator off. The ref is the dedupe guard:
@@ -5055,6 +5069,7 @@ export function ChatView({
             ? (next) => conversationsCtx.setModelOptions(conversation.id, next)
             : undefined,
       optionsError: pickerAgent?.error ?? null,
+      promptWords,
       harnesses: harnessChoice,
       lockedReason: profileLock,
       switching: modelSwitch.checking,

@@ -6,10 +6,8 @@
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
 import {
-  buildProviderOptionSelectionsFromDescriptors,
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
-  isClaudeUltrathinkPrompt,
 } from './model-options'
 import type {
   ModelSelection,
@@ -88,48 +86,6 @@ export function getDescriptorStringValue(
   return typeof value === 'string' ? value : null
 }
 
-export function getPromptControlledTraits(
-  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
-  prompt: string,
-  allowPromptInjectedEffort = true,
-) {
-  const primarySelectDescriptor = primarySelect(descriptors)
-  const ultrathinkPromptControlled =
-    allowPromptInjectedEffort &&
-    (primarySelectDescriptor?.promptInjectedValues?.length ?? 0) > 0 &&
-    isClaudeUltrathinkPrompt(prompt)
-  const ultrathinkInBodyText =
-    ultrathinkPromptControlled &&
-    isClaudeUltrathinkPrompt(prompt.replace(/^Ultrathink:\s*/i, ''))
-  return {
-    primarySelectDescriptor,
-    ultrathinkPromptControlled,
-    ultrathinkInBodyText,
-  }
-}
-
-export function getTraitSelectChange(
-  selected: ReturnType<typeof getPromptControlledTraits> & {
-    descriptors: ReadonlyArray<ProviderOptionDescriptor>
-  },
-  descriptor: Extract<ProviderOptionDescriptor, { type: 'select' }>,
-  prompt: string,
-  value: string,
-) {
-  if (!value || descriptor.promptInjectedValues?.includes(value)) return null
-  const isPrimary = descriptor.id === selected.primarySelectDescriptor?.id
-  if (isPrimary && selected.ultrathinkInBodyText) return null
-  return {
-    prompt:
-      isPrimary && selected.ultrathinkPromptControlled
-        ? prompt.replace(/^Ultrathink:\s*/i, '')
-        : prompt,
-    modelOptions: buildProviderOptionSelectionsFromDescriptors(
-      replaceDescriptorCurrentValue(selected.descriptors, descriptor.id, value),
-    ),
-  }
-}
-
 /** Custom model presets store translated labels. Providers can also give a named tier their own id. */
 export function serviceTierSpeed(
   option: ProviderOptionChoice | undefined,
@@ -147,7 +103,8 @@ export function serviceTierSpeed(
 export function buildTraitsTriggerDisplay(input: {
   descriptors: ReadonlyArray<ProviderOptionDescriptor>
   primarySelectDescriptorId: string | null
-  ultrathinkPromptControlled: boolean
+  /** The level a word in the prompt sets, which then stands for the primary select. */
+  promptLabel: string | null
   modelSelection?: ModelSelection | null
   reportedModelSelection?: ModelSelection | null | undefined
 }): {
@@ -193,9 +150,8 @@ export function buildTraitsTriggerDisplay(input: {
       }
     }
     const label =
-      input.ultrathinkPromptControlled &&
-      descriptor.id === input.primarySelectDescriptorId
-        ? 'Ultrathink'
+      input.promptLabel && descriptor.id === input.primarySelectDescriptorId
+        ? input.promptLabel
         : descriptor.type === 'boolean'
           ? descriptor.currentValue === true
             ? `${descriptor.label} On`

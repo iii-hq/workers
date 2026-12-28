@@ -21,10 +21,10 @@ import { selectableProviderOptionChoices } from './lib/model-options'
 import { RowTooltip } from './RowTooltip'
 import {
   getTraitsSectionVisibility,
+  promptInBodyNote,
   type TraitsSelection,
   type TraitsSelectionInput,
   traitsSelection,
-  ULTRATHINK_IN_BODY_NOTE,
 } from './traits'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
@@ -178,10 +178,10 @@ function EffortLevels(props: { traits: TraitsSelectionInput }) {
     )
   }
   if (!effort && others.length === 0) return <NoEffortRow />
-  // Ultrathink in the prompt locks the levels; the first option then holds the tab stop.
+  // A word in the prompt's text locks the levels; the first option then holds the tab stop.
   const locked =
     effort?.descriptor.id === traits.primarySelectDescriptor?.id &&
-    traits.ultrathinkInBodyText
+    traits.promptInBodyText
   return (
     <>
       {effort ? (
@@ -245,8 +245,12 @@ function EffortRows(props: {
   }
   const { locked } = props
   const value = traits.selectValue(control.descriptor)
-  const choices = selectableProviderOptionChoices(control.descriptor)
-  // An "Ultrathink:" prefix selects a level the column does not offer.
+  const choices = [
+    ...selectableProviderOptionChoices(control.descriptor),
+    ...(descriptor.id === traits.primarySelectDescriptor?.id
+      ? traits.promptLevels
+      : []),
+  ]
   const shown = choices.some((option) => option.id === value)
   return (
     <div
@@ -256,7 +260,7 @@ function EffortRows(props: {
     >
       {locked ? (
         <div className="px-2 pb-1.5 text-muted-foreground/80 text-xs">
-          {ULTRATHINK_IN_BODY_NOTE}
+          {promptInBodyNote(value)}
         </div>
       ) : null}
       {choices.map((option, index) => (

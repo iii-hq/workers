@@ -48,8 +48,8 @@ function resolveDescriptorChoiceValue(
   )
 }
 
-// Prompt-injected levels such as Ultrathink still work when typed, but pickers and agents' option
-// lists do not offer them.
+// Prompt-injected levels are words in the prompt, not values to send: the picker has rows of
+// their own for them, and agents' option lists do not offer them.
 export function selectableProviderOptionChoices(
   descriptor: Extract<ProviderOptionDescriptor, { type: 'select' }>,
 ) {
@@ -269,12 +269,6 @@ export function buildExplicitProviderOptionSelectionsFromDescriptors(
     descriptors,
   )?.filter((selection) => explicitIds.has(selection.id))
   return normalized && normalized.length > 0 ? normalized : undefined
-}
-
-export function isClaudeUltrathinkPrompt(
-  text: string | null | undefined,
-): boolean {
-  return typeof text === 'string' && /\bultrathink\b/i.test(text)
 }
 
 function trimOrNull<T extends string>(value: T | null | undefined): T | null {

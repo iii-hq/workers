@@ -139,6 +139,11 @@ export interface ComposerModelsHost {
   modelOptions?: ProviderOptionSelection[]
   /** Absent hides those options. */
   onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
+  /**
+   * Words in the draft that set this model's effort for one message, from its
+   * own data (`lib/prompt-words`). Absent or empty: it knows none.
+   */
+  promptWords?: readonly string[]
   /** Why the agent did not take an option that was clicked. */
   optionsError?: string | null
   /** Every harness, to pick from; absent without a harness catalogue. */

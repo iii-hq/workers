@@ -5,6 +5,7 @@ import { TooltipProvider } from '../src/components/shadcn/tooltip'
 import '../src/index.css'
 import type { SkillEntry } from '../src/lib/backend/directory-prompts'
 import { seedSkillPhrasesForTests } from '../src/lib/skill-phrase-source'
+import type { ModelOption } from '../src/types/chat'
 
 const skill = (
   id: string,
@@ -43,6 +44,23 @@ seedSkillPhrasesForTests([
   ),
 ])
 
+const MODEL: ModelOption = {
+  id: 'acme::model-1',
+  label: 'Acme model 1',
+  optionDescriptors: [
+    {
+      id: 'effort',
+      label: 'Reasoning',
+      type: 'select',
+      options: [
+        { id: 'high', label: 'High', isDefault: true },
+        { id: 'max', label: 'Max' },
+      ],
+      promptInjectedValues: ['ultrathink'],
+    },
+  ],
+}
+
 const nothing = () => {}
 
 function Page() {
@@ -55,7 +73,8 @@ function Page() {
         </output>
         <RichComposerFromProps
           model="acme::model-1"
-          modelOptions={[{ id: 'acme::model-1', label: 'Acme model 1' }]}
+          modelOptions={[MODEL]}
+          promptWords={['ultrathink']}
           permissionMode="manual"
           thinkingLevel="default"
           autoFocus

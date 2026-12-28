@@ -1,11 +1,14 @@
 import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import type { HarnessCapabilities } from '@/lib/harnesses'
+import type { DraftPrompt } from '@/lib/prompt-words'
 import type { ComposerModelsHost } from './composer/host'
 import { ModelPicker } from './ModelPicker'
 
 interface ComposerModelPickerProps extends ComposerModelsHost {
   /** The conversation's harness; absent while there is no harness catalogue. */
   harness?: string
+  /** The draft the model is picked for. */
+  prompt: DraftPrompt
   /** What the conversation's harness takes. */
   capabilities: HarnessCapabilities
   disabled?: boolean
@@ -33,6 +36,7 @@ export function ComposerModelPicker({
   onSpeedChange,
   modelOptions,
   onModelOptionsChange,
+  prompt,
   optionsError,
   harnesses,
   lockedReason,
@@ -79,6 +83,7 @@ export function ComposerModelPicker({
       onSpeedChange={onSpeedChange}
       modelOptions={modelOptions}
       onModelOptionsChange={onModelOptionsChange}
+      prompt={prompt}
       optionsError={optionsError}
       disabled={disabled || locked}
       loading={loading}

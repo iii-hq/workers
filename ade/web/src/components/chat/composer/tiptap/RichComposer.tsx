@@ -35,10 +35,12 @@ import { useModelChords } from '../../use-model-chords'
 import type { ComposerHost } from '../host'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
+import { usePromptWords } from './prompt-words'
 import { SendButton } from './SendButton'
 import { SkillPhraseCard } from './SkillPhraseCard'
 import { useDraftState } from './use-draft-state'
 import '../../conversation-design.css'
+import '../prompt-words.css'
 
 /** A control that folds to its icon in a narrow pane (`.composer-fold`). */
 function Fold({ name, children }: { name: string; children: ReactNode }) {
@@ -84,6 +86,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       return animateComposerHeight(slotRef.current, editor.view.dom)
     }
   }, [editor])
+  const prompt = usePromptWords(editor, models.promptWords)
 
   const submit = () =>
     state.submit(() => {
@@ -104,7 +107,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       models.fixed ||
       models.lockedReason
     ),
-    effort: capabilities.model && capabilities.effort,
+    effort: capabilities.model && capabilities.effort && prompt.at === 'none',
   })
   const dragging = useFileDrop({
     anchorRef: shellRef,
@@ -179,6 +182,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const modelPicker = (
     <ComposerModelPicker
       {...models}
+      prompt={prompt}
       harness={chat.harness}
       capabilities={capabilities}
       disabled={locked}
@@ -233,6 +237,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           className={cn(
             'composer-card relative',
             composerCardClass,
+            prompt.at !== 'none' && 'composer-prompt-frame',
             dragging && 'ring-3 ring-ring/50',
           )}
         >
@@ -374,6 +379,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           modelOptionChoices={models.modelOptions}
           onModelOptionsChange={models.onModelOptionsChange}
           modelOptionsError={models.optionsError}
+          prompt={prompt}
           catalogLoading={models.loading}
           permissionMode={options.permissions.mode}
           permissionModeLoading={options.permissions.loading}

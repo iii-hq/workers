@@ -92,6 +92,7 @@ import { ComposerModelPicker } from './ComposerModelPicker'
 import type { ComposerSubmitPayload } from './composer/host'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
+import './composer/prompt-words.css'
 import {
   Tooltip,
   TooltipContent,
@@ -127,6 +128,7 @@ import {
   nextHistoryTarget,
   queuedTargetFor,
 } from './queue-history'
+import { useDraftPrompt } from './use-draft-prompt'
 import { useFileDrop } from './use-file-drop'
 import { useModelChords } from './use-model-chords'
 
@@ -249,6 +251,8 @@ interface ComposerProps {
   modelOptionChoices?: ProviderOptionSelection[]
   onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
   modelOptionsError?: string | null
+  /** See `ComposerModelsHost.promptWords`. */
+  promptWords?: readonly string[]
   /** Show the per-session working-directory picker (real backend only). */
   showWorkingDir?: boolean
   /** The working-directory picker's worker is still being probed: hold the
@@ -546,6 +550,7 @@ export function Composer({
   modelOptionChoices,
   onModelOptionsChange,
   modelOptionsError,
+  promptWords,
   showWorkingDir,
   workingDirPending = false,
   workingDirNoProject,
@@ -642,6 +647,20 @@ export function Composer({
   const [hasText, setHasText] = useState(
     () => textRef.current.trim().length > 0,
   )
+  const { prompt, readPromptWords } = useDraftPrompt(
+    lexicalEditorRef,
+    textRef,
+    promptWords,
+  )
+  /** What the editor holds from now on. */
+  const holdText = useCallback(
+    (text: string) => {
+      textRef.current = text
+      setHasText(text.trim().length > 0)
+      readPromptWords()
+    },
+    [readPromptWords],
+  )
 
   // One-shot mount initializer: seed the editor with the restored draft text.
   // Runs inside Lexical's initial-state update, so $-functions apply directly.
@@ -700,12 +719,11 @@ export function Composer({
   // The browsed message already went to the agent: the copy here would only
   // be sent a second time, so the editor goes back to a blank draft.
   const dropBrowsed = useCallback(() => {
-    textRef.current = ''
-    setHasText(false)
+    holdText('')
     setAttachments([])
     setBrowse(null)
     setClearToken((t) => t + 1)
-  }, [setAttachments, setBrowse])
+  }, [holdText, setAttachments, setBrowse])
 
   // The message being browsed left the queue without this composer sending
   // it: it drained into the chat. The host keeps a browsed message's row
@@ -745,8 +763,7 @@ export function Composer({
       setBrowse(target)
       const browseToken = browseTokenRef.current
       setAttachments(next.attachments)
-      textRef.current = next.text
-      setHasText(next.text.trim().length > 0)
+      holdText(next.text)
       // The shell loads the text when this returns; the chips go in after
       // it, at the head of the loaded message.
       const chips = next.attachments
@@ -772,6 +789,7 @@ export function Composer({
       onReserveQueued,
       onReleaseQueued,
       dropBrowsed,
+      holdText,
     ],
   )
 
@@ -882,8 +900,7 @@ export function Composer({
       )
       onSubmit({ text, attachments: placed })
     }
-    textRef.current = ''
-    setHasText(false)
+    holdText('')
     // The submitted text is no longer a draft; report the clear even if the
     // editor-clear update below is tag-filtered by the change plugin.
     onTextChange?.('')
@@ -900,6 +917,7 @@ export function Composer({
     browseId,
     onEditQueued,
     setBrowse,
+    holdText,
     onTextChange,
     updateAttachments,
   ])
@@ -1280,7 +1298,8 @@ export function Composer({
     },
     {
       enabled: !(optionsDisabled || modelFixed),
-      effort: harnessControls.model && harnessControls.effort,
+      effort:
+        harnessControls.model && harnessControls.effort && prompt.at === 'none',
     },
   )
 
@@ -1369,6 +1388,7 @@ export function Composer({
       onSpeedChange={onSpeedChange}
       modelOptions={modelOptionChoices}
       onModelOptionsChange={onModelOptionsChange}
+      prompt={prompt}
       optionsError={modelOptionsError}
     />
   )
@@ -1379,8 +1399,7 @@ export function Composer({
         lexicalEditorRef={lexicalEditorRef}
         ariaLabel={inputLabel}
         onChange={(text) => {
-          textRef.current = text
-          setHasText(text.trim().length > 0)
+          holdText(text)
           if (browseIdRef.current === null) onTextChange?.(text)
           if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
         }}
@@ -1463,6 +1482,7 @@ export function Composer({
         className={cn(
           'composer-card relative',
           composerCardClass,
+          prompt.at !== 'none' && 'composer-prompt-frame',
           dragging && 'ring-3 ring-ring/50',
         )}
       >
@@ -1715,6 +1735,7 @@ export function Composer({
         modelOptionChoices={modelOptionChoices}
         onModelOptionsChange={onModelOptionsChange}
         modelOptionsError={modelOptionsError}
+        prompt={prompt}
         showWorkingDir={showWorkingDir}
         workingDir={workingDir}
         showMemoryBank={showMemoryBank}

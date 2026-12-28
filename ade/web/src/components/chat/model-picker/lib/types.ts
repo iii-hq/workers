@@ -31,7 +31,7 @@ export interface SelectProviderOptionDescriptor
   type: 'select'
   options: ReadonlyArray<ProviderOptionChoice>
   currentValue?: string
-  /** Choices a word in the prompt sets: shown when it does, never offered. */
+  /** Choices that are a word in the prompt; see `lib/prompt-words`. */
   promptInjectedValues?: ReadonlyArray<string>
   /**
    * `reasoning` marks the reasoning control when its id is an agent's own, such

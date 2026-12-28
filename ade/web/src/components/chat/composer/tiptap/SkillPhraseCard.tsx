@@ -1,11 +1,5 @@
 import type { Editor } from '@tiptap/core'
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Popover, PopoverContent } from '@/components/shadcn/popover'
 import type { SkillEntry } from '@/lib/backend/directory-prompts'
@@ -17,6 +11,7 @@ import {
   skillsTakenBack,
   takeBack,
 } from './skill-phrases'
+import { useEditorState } from './use-editor-state'
 
 /** A pointer on its way across the words opens nothing. */
 const OPEN_MS = 250
@@ -25,28 +20,6 @@ const CLOSE_MS = 200
 
 const NONE: LitPhrase[] = []
 const NO_SKILLS: ReadonlySet<string> = new Set()
-
-/** What the editor's plugin knows, again after each change. */
-function useEditorState<T>(
-  editor: Editor | null,
-  read: (state: Editor['state']) => T,
-  empty: T,
-): T {
-  const subscribe = useCallback(
-    (changed: () => void) => {
-      editor?.on('transaction', changed)
-      return () => {
-        editor?.off('transaction', changed)
-      }
-    },
-    [editor],
-  )
-  return useSyncExternalStore(
-    subscribe,
-    () => (editor && !editor.isDestroyed ? read(editor.state) : empty),
-    () => empty,
-  )
-}
 
 function originOf({ source, phrases_by }: SkillEntry): string {
   const from =

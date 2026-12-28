@@ -12,7 +12,6 @@ import { describeComposerEffort } from './describeComposerEffort'
 import { resolveEffortGlyph } from './EffortGlyph'
 import { nextEffort } from './lib/iii-models'
 import { providerInstanceEntry } from './lib/instances'
-import { getPromptControlledTraits } from './lib/model-traits'
 import { adjacentModelPickerProvider } from './lib/picker-rows'
 import type { ProviderOptionDescriptor } from './lib/types'
 import { lockBackgroundScroll } from './lockBackgroundScroll'
@@ -192,15 +191,23 @@ describe('what a model lists', () => {
       promptInjectedValues: ['ultrathink'],
     } as ProviderOptionDescriptor
     const list = [CONTEXT, ultra]
-    const traits = traitsOf(list, { promptUltrathink: 'prefix' })
-    const { primarySelectDescriptor, ultrathinkPromptControlled } =
-      getTraitsSectionVisibility(traits as never)
+    const traits = traitsOf(list, {
+      prompt: {
+        at: 'prefix',
+        word: 'ultrathink',
+        isCommand: false,
+        setPrefix: vi.fn(),
+      },
+    })
+    const { primarySelectDescriptor, promptLevel } = getTraitsSectionVisibility(
+      traits as never,
+    )
     expect(primarySelectDescriptor?.id).toBe('effort')
-    expect(ultrathinkPromptControlled).toBe(true)
-    expect(
-      getPromptControlledTraits(list, 'Ultrathink: go').primarySelectDescriptor
-        ?.id,
-    ).toBe('effort')
+    // Not among the options: its name is the word's.
+    expect(promptLevel).toEqual({ id: 'ultrathink', label: 'Ultrathink' })
+    expect(describeComposerEffort(traits, 'label', 'sm').detail).toContain(
+      'Ultrathink',
+    )
   })
 
   it('shows on the button also when it is only a switch', () => {

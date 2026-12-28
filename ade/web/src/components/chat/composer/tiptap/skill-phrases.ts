@@ -23,6 +23,7 @@ import {
   type PhraseMatch,
 } from '@/lib/skill-phrases'
 import { SKILL_PREFIX } from '@/lib/slash-commands'
+import { ATOM, codeIn, type Line, linesOf } from './draft-lines'
 
 /**
  * Lights up the phrases of skills in what the person writes. Nothing in the
@@ -67,8 +68,6 @@ interface PhraseState extends Kept {
 }
 
 const Key = new PluginKey<PhraseState>('composer-skill-phrases')
-/** Stands for a chip or token: no letter, and nothing to look for. */
-const ATOM = '\uFFFC'
 /** A draft that starts with `/` can be a command, whose words are no message. A
  *  skill picked from the menu is a chip, and a chip before the `/` is no text. */
 const COMMAND = /^[\s\uFFFC]*\//
@@ -79,42 +78,6 @@ const NOTHING: Kept = {
 }
 
 /* ── the draft's words ───────────────────────────────────────────── */
-
-interface Line {
-  node: ProseMirrorNode
-  /** Where its content begins in the document. */
-  pos: number
-  /** Where it begins in the draft's text. */
-  start: number
-  text: string
-  /** Code, or a quoted line. */
-  silent: boolean
-}
-
-function linesOf(doc: ProseMirrorNode): { lines: Line[]; text: string } {
-  const lines: Line[] = []
-  let start = 0
-  const walk = (parent: ProseMirrorNode, at: number, silent: boolean) => {
-    parent.forEach((node, offset) => {
-      const pos = at + offset + 1
-      const quiet =
-        silent ||
-        node.type.name === 'blockquote' ||
-        Boolean(node.type.spec.code)
-      if (!node.isTextblock) {
-        walk(node, pos, quiet)
-        return
-      }
-      const text = node.textBetween(0, node.content.size, undefined, (leaf) =>
-        leaf.type.name === 'hardBreak' ? '\n' : ATOM,
-      )
-      lines.push({ node, pos, start, text, silent: quiet })
-      start += text.length + 1
-    })
-  }
-  walk(doc, 0, false)
-  return { lines, text: lines.map((line) => line.text).join('\n') }
-}
 
 /** The skills the draft has as `/skill:…` already. */
 function skillsNamed(doc: ProseMirrorNode): Set<string> {
@@ -127,16 +90,6 @@ function skillsNamed(doc: ProseMirrorNode): Set<string> {
     }
   })
   return named
-}
-
-function codeIn({ node }: Line): TextRange[] {
-  const ranges: TextRange[] = []
-  node.forEach((child, start) => {
-    if (child.marks.some((mark) => mark.type.spec.code)) {
-      ranges.push({ start, end: start + child.nodeSize })
-    }
-  })
-  return ranges
 }
 
 // Nodes never change, so typing looks only at the line it changed. `asked`:

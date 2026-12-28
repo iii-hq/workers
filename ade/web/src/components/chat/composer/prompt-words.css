@@ -1,0 +1,46 @@
+/* The look of a draft whose words set the model's effort. The gradient and the
+   frame are T3 Code's (https://github.com/pingdotgg/t3code, commit
+   72387102edd): Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE. */
+
+.composer-prompt-frame {
+  --composer-prompt-spectrum: linear-gradient(
+    120deg,
+    #ff6b6b 0%,
+    #f59e0b 18%,
+    #22c55e 36%,
+    #14b8a6 54%,
+    #3b82f6 72%,
+    #ec4899 90%,
+    #ff6b6b 100%
+  );
+  /* The bright ones can't be read as text on white. */
+  --composer-prompt-shade: rgb(0 0 0 / 0.35);
+}
+
+[data-theme="dark"] .composer-prompt-frame {
+  --composer-prompt-shade: transparent;
+}
+
+/* Drawn over the card's edge: nothing moves, and no border or shadow of the
+   card's own is taken. */
+.composer-prompt-frame::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  padding: 2px;
+  border-radius: inherit;
+  background-image: var(--composer-prompt-spectrum);
+  background-size: 220% 220%;
+  background-position: 0% 50%;
+  pointer-events: none;
+  filter: saturate(0.82) brightness(0.92);
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}

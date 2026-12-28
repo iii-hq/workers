@@ -36,6 +36,7 @@ import {
   taskInputRule,
 } from './input-rules'
 import { ComposerAttachmentNode, ComposerTokenNode } from './nodes'
+import { ComposerPromptWords } from './prompt-words'
 import { ComposerSkillPhrases } from './skill-phrases'
 
 /** Decides the undo group before the history plugin applies the transaction. */
@@ -101,6 +102,7 @@ export const COMPOSER_EXTENSIONS: Extensions = [
   ComposerCodeBlockExtension,
   ComposerCodeHighlight,
   ComposerSkillPhrases,
+  ComposerPromptWords,
   ...ComposerBlockExtensions.map((extension) => {
     const rule =
       BLOCK_INPUT_RULES[extension.name as keyof typeof BLOCK_INPUT_RULES]

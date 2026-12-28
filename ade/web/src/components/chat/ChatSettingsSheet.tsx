@@ -20,6 +20,7 @@ import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import type { ProviderListEntry } from '@/lib/models-catalog'
+import type { DraftPrompt } from '@/lib/prompt-words'
 import { accountOf } from '@/lib/provider-accounts'
 import { cn } from '@/lib/utils'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
@@ -92,6 +93,8 @@ interface ChatSettingsSheetProps {
   modelOptionChoices?: ProviderOptionSelection[]
   onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
   modelOptionsError?: string | null
+  /** The draft the model is picked for. */
+  prompt?: DraftPrompt
   showWorkingDir?: boolean
   workingDir?: string | null
   showMemoryBank?: boolean
@@ -183,6 +186,7 @@ export function ChatSettingsSheet({
   modelOptionChoices,
   onModelOptionsChange,
   modelOptionsError,
+  prompt,
   showWorkingDir,
   workingDir,
   showMemoryBank,
@@ -390,6 +394,7 @@ export function ChatSettingsSheet({
               onSpeedChange={onSpeedChange}
               modelOptions={modelOptionChoices}
               onModelOptionsChange={onModelOptionsChange}
+              prompt={prompt}
               optionsError={modelOptionsError}
               takesEffort={showReasoningEffort}
               showProviderConfiguration={modelProviders === undefined}

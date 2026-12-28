@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { DraftPrompt } from '@/lib/prompt-words'
 import type { ProviderOptionDescriptor } from './lib/types'
 import { getTraitsSectionVisibility, traitsSelection } from './traits'
 
@@ -77,15 +78,47 @@ describe('what is chosen for a model', () => {
     })
   })
 
-  it('shows Ultrathink from the prompt, and locks the levels only when it stands in the text', () => {
-    const prefix = open({ promptUltrathink: 'prefix' })
-    expect(prefix.traits.selectValue(select('effort'))).toBe('ultrathink')
+  it('has the word in the prompt for a level, and locks the others when it stands in the text', () => {
+    const setPrefix = vi.fn()
+    const from = (prompt: Partial<DraftPrompt>) =>
+      open({
+        prompt: {
+          at: 'none',
+          word: null,
+          isCommand: false,
+          setPrefix,
+          ...prompt,
+        },
+      })
+    const word = 'ultrathink'
+    const none = from({})
+    expect(none.traits.promptLevels.map(({ id }) => id)).toEqual([word])
+    none.traits.changeSelect(select('effort'), word)
+    expect(setPrefix).toHaveBeenLastCalledWith(word)
+    // It is written into the prompt, never sent as an option.
+    expect(none.onModelOptionsChange).not.toHaveBeenCalled()
+
+    setPrefix.mockClear()
+    const prefix = from({ at: 'prefix', word })
+    expect(prefix.traits.selectValue(select('effort'))).toBe(word)
+    prefix.traits.changeSelect(select('effort'), word)
+    prefix.traits.changeSelect(select('contextWindow'), '1m')
+    expect(setPrefix).not.toHaveBeenCalled()
     prefix.traits.changeSelect(select('effort'), 'xhigh')
-    expect(prefix.onModelOptionsChange).toHaveBeenCalled()
-    const body = open({ promptUltrathink: 'body' })
+    expect(setPrefix).toHaveBeenLastCalledWith(null)
+    expect(prefix.onModelOptionsChange).toHaveBeenCalledTimes(2)
+
+    setPrefix.mockClear()
+    const body = from({ at: 'body', word })
     body.traits.changeSelect(select('effort'), 'xhigh')
-    // The change is refused where the prompt is edited; the note says why.
-    expect(body.traits.ultrathinkInBodyText).toBe(true)
+    expect(body.traits.promptInBodyText).toBe(true)
+    expect(body.onModelOptionsChange).not.toHaveBeenCalled()
+    const command = from({ isCommand: true })
+    command.traits.changeSelect(select('effort'), word)
+    expect(command.traits.promptLevels).toEqual([])
+    expect(setPrefix).not.toHaveBeenCalled()
+    // A field without a draft has no place for the word.
+    expect(open().traits.promptLevels).toEqual([])
   })
 
   it('still says what was chosen for a model that is away', () => {

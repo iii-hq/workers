@@ -48,6 +48,7 @@ export function RichComposerFromProps(props: Props) {
       modelOptions: props.modelOptionChoices,
       onModelOptionsChange: props.onModelOptionsChange,
       optionsError: props.modelOptionsError,
+      promptWords: props.promptWords,
       harnesses: props.harnessChoice,
       lockedReason: props.modelLockedReason,
       switching: props.modelSwitching,

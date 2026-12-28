@@ -22,6 +22,7 @@ import {
   toggleStar,
   usePinnedModels,
 } from '@/lib/pinned-models'
+import type { DraftPrompt } from '@/lib/prompt-words'
 import { playUiSound } from '@/lib/ui-sounds'
 import { GENERAL_ANCHOR } from '@/pages/Configuration/lib/general-settings-index'
 import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general-row'
@@ -83,6 +84,8 @@ export interface PickerBridgeInput {
   modelOptions?: ReadonlyArray<ProviderOptionSelection>
   /** Absent hides those options. */
   onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
+  /** The draft the model is picked for; absent for a field that has none. */
+  prompt?: DraftPrompt
   /** Why the agent did not take an option that was clicked. */
   optionsError?: string | null
   /** False for a field that stores only a model: no options at all. */
@@ -262,6 +265,7 @@ export function usePickerBridge(
         ? { ...one, capabilities: { optionDescriptors: descriptors } }
         : one,
     ),
+    prompt: input.prompt,
     // A model that is away stays to be read, with what was chosen for it.
     modelOptions: chosenModel
       ? chosenOptions(chosenModel, {

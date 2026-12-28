@@ -53,7 +53,7 @@ describe('buildTraitsTriggerDisplay', () => {
         buildTraitsTriggerDisplay({
           descriptors: [descriptor],
           primarySelectDescriptorId: descriptor.id,
-          ultrathinkPromptControlled: false,
+          promptLabel: null,
         }).label,
       ).toBe(input.label)
       expect(getDescriptorStringValue(descriptor)).toBe(input.value)
@@ -75,7 +75,7 @@ describe('buildTraitsTriggerDisplay', () => {
         },
       ],
       primarySelectDescriptorId: null,
-      ultrathinkPromptControlled: false,
+      promptLabel: null,
     })
 
     expect(display).toMatchObject({ label: 'Rápido', speedIcon: 'fast' })
