@@ -272,20 +272,31 @@
 
 ### Fixed
 
-- **"Undo this turn" brings back links and permissions.** A link that a turn pointed somewhere else
-  came back as a text file holding its old target. A script that lost its run permission wasn't in
-  the turn's list, so it never got it back, and undoing an edit took it away. With the snapshot
-  from before the turn both come back now. The turn lists a file whose permission alone changed,
-  and a link to a folder that leads somewhere else now, once it has run to its end, unless
-  another chat's calls ran in the same folder meanwhile. A change made outside the chats, as in a
-  terminal, can't be told from the turn's.
+- **"Undo this turn" brings back links and permissions.** A link that a turn led elsewhere was left as
+  it was. A script that lost its run permission wasn't in the turn's list, so it never got it back,
+  and undoing an edit took it away. With the snapshot from before the turn both come back now. The
+  turn lists a file whose permission alone changed, and a link to a folder that leads somewhere else
+  now, once it has run to its end, unless another chat's calls ran in the same folder meanwhile. A
+  change made outside the chats, as in a terminal, can't be told from the turn's.
   Undoing a permission leaves the text alone, so what was written there since stays.
-- **An undo no longer writes through a link or deletes a file with a twin.** It doesn't write through a link that the turn put
-  in the place of a folder, or through a link that it led elsewhere or took away: it leaves the file
-  alone and names the link. Of two files with the same
-  content it deleted one, and so it did with a changed file in a repository inside the folder; that
-  one is reported as not undone now. An edit through a link is reported too, where the snapshot
-  holds only the link.
+- **An undo no longer writes through a link.** What is behind a link that the turn made, led
+  elsewhere or took away stays, and the answer names the link. An edit through a link is reported,
+  unless the file it leads to is on the list too.
+- **Undoing a turn no longer deletes a file that was there before.** What the
+  snapshot from before a turn lacked, `shell::turns::revert` took for new and
+  removed. But a snapshot has nothing of files in a repository inside the folder
+  (also a submodule or a worktree), of ignored ones and of those over the size cap,
+  a file a command moved is there under its old name only, and with less than 2 GiB
+  free there is no snapshot. Undo now removes a file only when a file function saw
+  that there was none, or when it was seen to be created, wasn't in the snapshot,
+  nothing had left it out there, and it is no older than the turn. It puts back the
+  text a file function had kept, and leaves the rest as it is and names it. A file
+  that a command only renamed goes back to its old name, and what it moved here from
+  elsewhere stays. So can a file the turn did make, for example one that a command
+  wrote under another name first, or any that only a command made where the system
+  doesn't tell when a file was made (the musl builds).
+- **A turn's snapshot holds what is in a file**, not what a git filter makes of it.
+  With Git LFS set up, undoing a turn could write a pointer into the file.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine

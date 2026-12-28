@@ -460,19 +460,42 @@ async fn a_moved_folder_goes_back_with_what_was_edited_in_it() {
     assert!(!work.at("between").exists() && !work.at("new").exists());
 }
 
-/// Git holds both kinds of line endings as the same: the undo doesn't say that they came
-/// back, and leaves them.
+/// The turn did nothing to the text, as git sees it: what is there now is somebody's.
 #[tokio::test]
-async fn line_endings_that_did_not_come_back_are_said() {
+async fn a_text_the_turn_put_back_itself_stays() {
     let work = Work::new().await;
-    work.write(".gitattributes", "* text=auto\n");
     work.write("a.txt", "a\n");
-    let act = || work.write("a.txt", "a\r\n");
+    let act = || {
+        work.write("a.txt", "b\n");
+        work.write("a.txt", "a\n");
+    };
     work.turn(act, &[("a.txt", "modified")]).await;
+    assert_eq!(work.undo(None).await.failed, 0);
+
+    work.write("a.txt", "mine\n");
+    let out = work.undo(None).await;
+    assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
+    assert_eq!(fs::read_to_string(work.at("a.txt")).unwrap(), "mine\n");
+}
+
+/// A link that a command moved into the place of another one may be the only one.
+#[tokio::test]
+async fn an_older_link_that_was_moved_here_stays() {
+    let work = Work::new().await;
+    work.write("a.txt", "a\n");
+    symlink("a.txt", work.at("link")).unwrap();
+    symlink("nowhere", work.outside("theirs")).unwrap();
+    let old = std::process::Command::new("touch")
+        .args(["-h", "-d", "2020-01-01"])
+        .arg(work.outside("theirs"))
+        .status();
+    assert!(old.unwrap().success());
+    let act = || fs::rename(work.outside("theirs"), work.at("link")).unwrap();
+    work.turn(act, &[("link", "modified")]).await;
 
     let out = work.undo(None).await;
     assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
-    assert_eq!(fs::read_to_string(work.at("a.txt")).unwrap(), "a\r\n");
+    assert_eq!(leads_to(&work.at("link")), "nowhere");
 }
 
 /// A link keeps its age when its folder moves: what was a plain file isn't behind it.
@@ -563,6 +586,7 @@ async fn a_file_the_turn_made_and_edited_goes() {
     let make = || work.write("made.py", "1\n");
     work.call("s", &root, "shell::exec", Path::new(""), make)
         .await;
+    work.saw(&[("made.py", "created")]).await;
     let edit = || work.write("made.py", "2\n");
     work.call("s", &root, "coder::update-file", &file, edit)
         .await;

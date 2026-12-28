@@ -1,0 +1,627 @@
+//! What "undo this turn" does to files a snapshot has nothing of. Whatever may have
+//! been there before the turn is there afterwards.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::json;
+
+use super::*;
+
+const CAP: u64 = 64;
+
+struct Turn {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    log: Arc<TurnLog>,
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "protocol.file.allow=always",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .envs([("GIT_AUTHOR_NAME", "iii"), ("GIT_AUTHOR_EMAIL", "iii@test")])
+        .envs([
+            ("GIT_COMMITTER_NAME", "iii"),
+            ("GIT_COMMITTER_EMAIL", "iii@test"),
+        ])
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "git {args:?}: {done:?}");
+}
+
+/// A repository at `dir` with `notes.md` committed.
+fn repository(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("notes.md"), "old\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "one"]);
+}
+
+impl Turn {
+    /// A turn in the folder that `prepare` makes, with `min_free` bytes needed on the
+    /// disk for a snapshot.
+    async fn starts(min_free: u64, prepare: impl FnOnce(&Path)) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("work");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        prepare(&root);
+        let store = TurnStore::new(dir.path().join("turns"), 1024 * 1024)
+            .with_snapshot_min_free_bytes(min_free)
+            .with_snapshot_max_file_bytes(CAP);
+        let log = Arc::new(TurnLog::new(store));
+        log.on_turn_started("s", "t").await.unwrap();
+        let turn = Self {
+            _dir: dir,
+            root,
+            log,
+        };
+        turn.log.on_pre_turn(turn.hook(None)).await;
+        turn
+    }
+
+    fn hook(&self, call: Option<HookCall>) -> HookInput {
+        HookInput {
+            metadata: Some(json!({ "fs_scope": { "root": self.root } })),
+            call,
+            session_id: Some("s".into()),
+            turn_id: Some("t".into()),
+            result: None,
+        }
+    }
+
+    fn path(&self, rel: &str) -> String {
+        self.root.join(rel).to_string_lossy().into_owned()
+    }
+
+    fn read(&self, rel: &str) -> Option<String> {
+        std::fs::read_to_string(self.root.join(rel)).ok()
+    }
+
+    /// A command writes `rel`; the watch calls that `kind`.
+    async fn command(&self, rel: &str, kind: &'static str, text: &str) {
+        std::fs::write(self.root.join(rel), text).unwrap();
+        let root = self.root.to_string_lossy();
+        let seen = vec![(self.path(rel), kind)];
+        self.log.fold_observed("s", "t", &root, seen).await;
+    }
+
+    /// This worker's own tool writes `rel`, so it has read it before.
+    async fn tool(&self, rel: &str, text: &str) {
+        self.tool_named("coder::update-file", rel, text).await;
+    }
+
+    async fn tool_named(&self, function_id: &str, rel: &str, text: &str) {
+        let call = || {
+            self.hook(Some(HookCall {
+                id: "c".into(),
+                function_id: function_id.into(),
+                arguments: json!({ "files": [{ "path": self.path(rel) }] }),
+            }))
+        };
+        self.log.on_pre_call(call()).await;
+        self.replace(rel, text);
+        self.log.on_post_call(call()).await;
+    }
+
+    /// A new file in the place of `rel`, as the tools and `sed -i` write one.
+    fn replace(&self, rel: &str, text: &str) {
+        let new = self.root.join("new.partial");
+        std::fs::write(&new, text).unwrap();
+        std::fs::rename(new, self.root.join(rel)).unwrap();
+    }
+
+    /// The watch saw `rel` change by itself.
+    async fn seen(&self, rel: &str, kind: &'static str) {
+        let root = self.root.to_string_lossy();
+        let seen = vec![(self.path(rel), kind)];
+        self.log.fold_observed("s", "t", &root, seen).await;
+        // The next step of an agent comes later.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    /// Ends the turn and undoes it: what was done about `rel`.
+    async fn undo(&self, rel: &str) -> String {
+        self.log.on_post_turn(self.hook(None)).await;
+        self.log.on_turn_completed("s", "t").await.unwrap();
+        let out = self.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+        let path = self.path(rel);
+        let result = out.results.iter().find(|result| result.path == path);
+        let result = result.unwrap_or_else(|| panic!("nothing about {rel}: {:?}", out.results));
+        result.action.to_string()
+    }
+}
+
+/// Written an hour ago, like most files somebody would miss.
+fn an_hour_old(file: &Path) {
+    let hour = std::time::Duration::from_secs(3600);
+    let file = std::fs::File::options().write(true).open(file).unwrap();
+    let then = std::time::SystemTime::now() - hour;
+    file.set_modified(then).unwrap();
+}
+
+/// `rel` holds `old\n` before a turn in the folder that `prepare` makes. Changed by a
+/// command it stays as it is, changed by a tool it gets its old text back.
+async fn stays(rel: &str, prepare: impl Fn(&Path)) {
+    for kind in ["modified", "created"] {
+        let turn = Turn::starts(0, &prepare).await;
+        let before = turn.log.load("s").await.unwrap().turns[0].snapshot.clone();
+        assert!(before.unwrap().before.is_some(), "there is a snapshot");
+        turn.command(rel, kind, "new\n").await;
+        let action = turn.undo(rel).await;
+        assert_eq!(turn.read(rel).as_deref(), Some("new\n"), "{rel}, {kind}");
+        assert_eq!(action, "unavailable", "{rel}, {kind}");
+    }
+    let turn = Turn::starts(0, &prepare).await;
+    turn.tool(rel, "new\n").await;
+    let action = turn.undo(rel).await;
+    assert_eq!(turn.read(rel).as_deref(), Some("old\n"), "{rel}, by a tool");
+    assert_eq!(action, "restored", "{rel}, by a tool");
+}
+
+#[tokio::test]
+async fn a_file_in_an_inner_repository_stays() {
+    stays("inner/notes.md", |root| repository(&root.join("inner"))).await;
+}
+
+/// The project is a repository too, and the inner file was never committed.
+#[tokio::test]
+async fn a_file_nobody_committed_in_an_inner_repository_stays() {
+    stays("deep/inner/own.md", |root| {
+        repository(root);
+        repository(&root.join("deep/inner"));
+        std::fs::write(root.join("deep/inner/own.md"), "old\n").unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_file_in_a_submodule_stays() {
+    stays("sub/notes.md", |root| {
+        let from = root.parent().unwrap().join("from");
+        if !from.exists() {
+            repository(&from);
+        }
+        repository(root);
+        let from = from.to_string_lossy().into_owned();
+        git(root, &["submodule", "--quiet", "add", &from, "sub"]);
+        git(root, &["commit", "-q", "-m", "two"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_file_in_a_worktree_stays() {
+    stays("trees/one/notes.md", |root| {
+        repository(root);
+        git(root, &["worktree", "add", "-q", "-b", "one", "trees/one"]);
+    })
+    .await;
+}
+
+/// The rules of today say nothing about what was left out then.
+#[tokio::test]
+async fn a_file_that_was_ignored_before_the_turn_stays() {
+    for ignore in [".gitignore", "app/.gitignore"] {
+        let prepare = |root: &Path| {
+            std::fs::create_dir_all(root.join("app")).unwrap();
+            std::fs::write(root.join(ignore), ".env\n").unwrap();
+            std::fs::write(root.join("app/.env"), "old\n").unwrap();
+        };
+        for by_tool in [false, true] {
+            let turn = Turn::starts(0, prepare).await;
+            turn.command(ignore, "modified", "other\n").await;
+            match by_tool {
+                true => turn.tool("app/.env", "new\n").await,
+                false => turn.command("app/.env", "modified", "new\n").await,
+            }
+            // Files go back one by one: the rules may be the old ones again by then.
+            let action = turn.undo("app/.env").await;
+            let (text, done) = match by_tool {
+                true => ("old\n", "restored"),
+                false => ("new\n", "unavailable"),
+            };
+            assert_eq!(turn.read("app/.env").as_deref(), Some(text), "{ignore}");
+            assert_eq!(action, done, "{ignore}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_was_too_large_before_the_turn_stays() {
+    let old = "old\n".repeat(CAP as usize);
+    let prepare = |root: &Path| std::fs::write(root.join("big.log"), &old).unwrap();
+    for kind in ["modified", "created"] {
+        let turn = Turn::starts(0, prepare).await;
+        turn.command("big.log", kind, "new\n").await;
+        assert_eq!(turn.undo("big.log").await, "unavailable", "{kind}");
+        assert_eq!(turn.read("big.log").as_deref(), Some("new\n"), "{kind}");
+    }
+    let turn = Turn::starts(0, prepare).await;
+    turn.tool("big.log", "new\n").await;
+    turn.undo("big.log").await;
+    assert_eq!(turn.read("big.log"), Some(old.clone()), "by a tool");
+}
+
+/// Too little space on the disk for one.
+#[tokio::test]
+async fn without_a_snapshot_what_may_have_been_there_stays() {
+    for kind in ["modified", "created"] {
+        let turn = Turn::starts(u64::MAX, repository).await;
+        let record = turn.log.load("s").await.unwrap();
+        assert!(record.turns[0].snapshot.is_none(), "there is no snapshot");
+        // `git checkout` deletes a file it changes and writes it again: "created".
+        turn.command("notes.md", kind, "new\n").await;
+        assert_eq!(turn.undo("notes.md").await, "unavailable", "{kind}");
+        assert_eq!(turn.read("notes.md").as_deref(), Some("new\n"), "{kind}");
+    }
+    let turn = Turn::starts(u64::MAX, repository).await;
+    turn.tool("notes.md", "new\n").await;
+    assert_eq!(turn.undo("notes.md").await, "restored");
+    assert_eq!(turn.read("notes.md").as_deref(), Some("old\n"));
+}
+
+/// Somebody else made the file during the turn, and the agent changed it with a tool:
+/// the tool's look before counts, not the snapshot.
+#[tokio::test]
+async fn a_file_made_by_somebody_else_during_the_turn_stays() {
+    let turn = Turn::starts(0, repository).await;
+    std::fs::write(turn.root.join("theirs.md"), "old\n").unwrap();
+    turn.tool("theirs.md", "new\n").await;
+    assert_eq!(turn.undo("theirs.md").await, "restored");
+    assert_eq!(turn.read("theirs.md").as_deref(), Some("old\n"));
+
+    // `coder::create-file` with `overwrite` calls each file created.
+    let turn = Turn::starts(0, repository).await;
+    std::fs::write(turn.root.join("theirs.md"), "old\n").unwrap();
+    turn.tool_named("coder::create-file", "theirs.md", "new\n")
+        .await;
+    assert_eq!(turn.undo("theirs.md").await, "restored");
+    assert_eq!(turn.read("theirs.md").as_deref(), Some("old\n"));
+}
+
+/// A turn from before the worker noted what a snapshot lacks: undo can't tell, so it
+/// removes nothing and says so.
+#[tokio::test]
+async fn in_a_turn_from_an_older_version_what_cant_be_told_stays() {
+    let turn = Turn::starts(0, repository).await;
+    turn.command("new.md", "created", "new\n").await;
+    let file = turn.log.store.session_path("s");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let snapshot = record["turns"][0]["snapshot"].as_object_mut().unwrap();
+    assert!(snapshot.remove("before_left_out").is_some());
+    std::fs::write(&file, record.to_string()).unwrap();
+    let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+    assert_eq!(turn.read("new.md").as_deref(), Some("new\n"));
+    let why = out.results[0].error.as_deref().unwrap();
+    assert!(why.contains("isn't known"), "{why}");
+}
+
+/// Moved here by a command, from an ignored place or from outside: often the only copy.
+#[tokio::test]
+async fn a_file_that_was_only_moved_stays() {
+    for kind in ["modified", "created"] {
+        let turn = Turn::starts(0, |root| {
+            repository(root);
+            std::fs::write(root.join(".gitignore"), ".env\n").unwrap();
+            for file in [".env", "../spec.md"] {
+                std::fs::write(root.join(file), "old\n").unwrap();
+                an_hour_old(&root.join(file));
+            }
+        })
+        .await;
+        for (from, to) in [(".env", "env.txt"), ("../spec.md", "spec.md")] {
+            std::fs::rename(turn.root.join(from), turn.root.join(to)).unwrap();
+            let seen = vec![(turn.path(to), kind)];
+            let root = turn.root.to_string_lossy();
+            turn.log.fold_observed("s", "t", &root, seen).await;
+        }
+        assert_eq!(turn.undo("env.txt").await, "unavailable", "{kind}");
+        for to in ["env.txt", "spec.md"] {
+            assert_eq!(turn.read(to).as_deref(), Some("old\n"), "{to}, {kind}");
+        }
+    }
+}
+
+/// Moved here and then changed: that it is older than the turn could only be seen in
+/// between.
+#[tokio::test]
+async fn a_file_that_was_moved_and_then_changed_stays() {
+    let moved = async || {
+        let turn = Turn::starts(0, |root| {
+            std::fs::write(root.join("../spec.md"), "old\n").unwrap();
+            an_hour_old(&root.join("../spec.md"));
+        })
+        .await;
+        std::fs::rename(turn.root.join("../spec.md"), turn.root.join("spec.md")).unwrap();
+        turn
+    };
+    // By two commands.
+    let turn = moved().await;
+    turn.seen("spec.md", "created").await;
+    turn.replace("spec.md", "new\n");
+    turn.seen("spec.md", "modified").await;
+    assert_eq!(turn.undo("spec.md").await, "unavailable");
+    assert_eq!(turn.read("spec.md").as_deref(), Some("new\n"));
+    // By one: nothing was seen in between, and a rename is no proof of a new file.
+    let turn = moved().await;
+    turn.replace("spec.md", "new\n");
+    turn.seen("spec.md", "modified").await;
+    assert_eq!(turn.undo("spec.md").await, "unavailable");
+    assert_eq!(turn.read("spec.md").as_deref(), Some("new\n"));
+    // By a tool, which had looked at the old text.
+    let turn = moved().await;
+    turn.seen("spec.md", "modified").await;
+    turn.tool("spec.md", "new\n").await;
+    assert_eq!(turn.undo("spec.md").await, "restored");
+    assert_eq!(turn.read("spec.md").as_deref(), Some("old\n"));
+}
+
+/// A file of the project that was only moved goes back to its old name, and there is
+/// one of it.
+#[tokio::test]
+async fn a_moved_file_goes_back_and_leaves_no_copy() {
+    let turn = Turn::starts(0, |root| {
+        repository(root);
+        an_hour_old(&root.join("notes.md"));
+    })
+    .await;
+    std::fs::rename(turn.root.join("notes.md"), turn.root.join("renamed.md")).unwrap();
+    turn.seen("notes.md", "deleted").await;
+    turn.seen("renamed.md", "modified").await;
+    let new_only = vec![turn.path("renamed.md")];
+    let out = turn
+        .log
+        .revert("s", "t", Some(&new_only), &|_| Ok(()))
+        .await;
+    assert_eq!(
+        out.unwrap().results[0].action,
+        "unavailable",
+        "the only one"
+    );
+    assert_eq!(turn.read("renamed.md").as_deref(), Some("old\n"));
+    assert_eq!(turn.undo("renamed.md").await, "removed");
+    assert_eq!(turn.read("notes.md").as_deref(), Some("old\n"));
+    assert_eq!(turn.read("renamed.md"), None);
+}
+
+/// Edited, then moved by a tool of this worker: it goes back first, and then gets its
+/// old text.
+#[tokio::test]
+async fn a_file_that_a_tool_moved_after_an_edit_gets_its_old_text_back() {
+    let turn = Turn::starts(0, |root| {
+        repository(root);
+        an_hour_old(&root.join("notes.md"));
+    })
+    .await;
+    turn.tool("notes.md", "new\n").await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let call = || {
+        turn.hook(Some(HookCall {
+            id: "m".into(),
+            function_id: "shell::fs::mv".into(),
+            arguments: json!({ "src": turn.path("notes.md"), "dst": turn.path("moved.md") }),
+        }))
+    };
+    turn.log.on_pre_call(call()).await;
+    std::fs::rename(turn.root.join("notes.md"), turn.root.join("moved.md")).unwrap();
+    turn.log.on_post_call(call()).await;
+    assert_eq!(turn.undo("notes.md").await, "restored");
+    assert_eq!(turn.read("notes.md").as_deref(), Some("old\n"));
+    assert_eq!(turn.read("moved.md"), None);
+}
+
+/// Moved over a file of the project, or over one the turn had made: what is there now
+/// is the only copy of another file.
+#[tokio::test]
+async fn a_file_that_was_moved_over_another_one_stays() {
+    for made_before in [false, true] {
+        let turn = Turn::starts(0, |root| {
+            repository(root);
+            std::fs::write(root.join("../theirs.md"), "theirs\n").unwrap();
+            an_hour_old(&root.join("../theirs.md"));
+        })
+        .await;
+        let rel = if made_before { "report.md" } else { "notes.md" };
+        if made_before {
+            turn.tool(rel, "new\n").await;
+        }
+        std::fs::rename(turn.root.join("../theirs.md"), turn.root.join(rel)).unwrap();
+        turn.seen(rel, "modified").await;
+        assert_eq!(turn.undo(rel).await, "unavailable", "{rel}");
+        assert_eq!(turn.read(rel).as_deref(), Some("theirs\n"), "{rel}");
+    }
+    // Both of the project: each comes back.
+    let turn = Turn::starts(0, |root| {
+        repository(root);
+        std::fs::write(root.join("other.md"), "other\n").unwrap();
+        an_hour_old(&root.join("notes.md"));
+        an_hour_old(&root.join("other.md"));
+    })
+    .await;
+    std::fs::rename(turn.root.join("other.md"), turn.root.join("notes.md")).unwrap();
+    turn.seen("other.md", "deleted").await;
+    turn.seen("notes.md", "modified").await;
+    assert_eq!(turn.undo("notes.md").await, "restored");
+    assert_eq!(turn.read("notes.md").as_deref(), Some("old\n"));
+    assert_eq!(turn.read("other.md").as_deref(), Some("other\n"));
+}
+
+/// `src//notes.md` is `src/notes.md`, also where a tool was told the first.
+#[tokio::test]
+async fn a_path_that_is_written_another_way_is_the_same_file() {
+    for rel in ["src//notes.md", "src/./notes.md", "src/../src/notes.md"] {
+        let turn = Turn::starts(0, |root| repository(&root.join("src"))).await;
+        turn.tool(rel, "new\n").await;
+        assert_eq!(turn.undo(rel).await, "restored", "{rel}");
+        assert_eq!(turn.read(rel).as_deref(), Some("old\n"), "{rel}");
+    }
+    let turn = Turn::starts(0, |root| {
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/notes.md"), "old\n").unwrap();
+    })
+    .await;
+    turn.tool("src//notes.md", "new\n").await;
+    assert_eq!(turn.undo("src//notes.md").await, "restored");
+    assert_eq!(turn.read("src/notes.md").as_deref(), Some("old\n"));
+}
+
+/// A command took the file away before a tool looked: that there was none then says
+/// nothing about before the turn.
+#[tokio::test]
+async fn a_tools_look_after_a_command_is_not_from_before_the_turn() {
+    let turn = Turn::starts(u64::MAX, repository).await;
+    std::fs::remove_file(turn.root.join("notes.md")).unwrap();
+    let root = turn.root.to_string_lossy();
+    let seen = vec![(turn.path("notes.md"), "deleted")];
+    turn.log.fold_observed("s", "t", &root, seen).await;
+    // The look comes later than the change, as between two calls of an agent.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    turn.tool("notes.md", "new\n").await;
+    assert_eq!(turn.undo("notes.md").await, "unavailable");
+    assert_eq!(turn.read("notes.md").as_deref(), Some("new\n"));
+}
+
+/// Nor does the second tool's look after it, which finds what the first one wrote.
+#[tokio::test]
+async fn a_later_look_is_not_taken_for_the_text_of_before() {
+    let prepare = |root: &Path| repository(&root.join("inner"));
+    let turn = Turn::starts(0, prepare).await;
+    turn.command("inner/notes.md", "modified", "between\n")
+        .await;
+    turn.seen("inner/notes.md", "modified").await;
+    turn.tool("inner/notes.md", "newer\n").await;
+    turn.tool("inner/notes.md", "new\n").await;
+    assert_eq!(turn.undo("inner/notes.md").await, "unavailable");
+    assert_eq!(turn.read("inner/notes.md").as_deref(), Some("new\n"));
+}
+
+/// A tree has where a link leads, which is no text for a file.
+#[cfg(unix)]
+#[tokio::test]
+async fn where_a_link_leads_is_not_written_into_a_file() {
+    let turn = Turn::starts(0, |root| {
+        std::fs::write(root.join("AGENTS.md"), "old\n").unwrap();
+        std::os::unix::fs::symlink("AGENTS.md", root.join("CLAUDE.md")).unwrap();
+    })
+    .await;
+    turn.command("CLAUDE.md", "modified", "new\n").await;
+    assert_eq!(turn.undo("CLAUDE.md").await, "unavailable");
+    assert_eq!(turn.read("CLAUDE.md").as_deref(), Some("new\n"));
+}
+
+/// With Git LFS a filter makes a pointer of a file. The snapshot has the file.
+#[tokio::test]
+async fn a_snapshot_holds_what_is_in_a_file_and_not_what_a_filter_makes_of_it() {
+    let turn = Turn::starts(0, |root| {
+        std::fs::write(root.join(".gitattributes"), "* text eol=lf ident\n").unwrap();
+        std::fs::write(root.join("notes.md"), "old $Id: 1$\r\n").unwrap();
+    })
+    .await;
+    turn.command("notes.md", "modified", "new\n").await;
+    assert_eq!(turn.undo("notes.md").await, "restored");
+    assert_eq!(turn.read("notes.md").as_deref(), Some("old $Id: 1$\r\n"));
+}
+
+/// Only a folder that is itself of the turn had nothing in it before.
+#[tokio::test]
+async fn in_a_folder_that_was_there_an_adopted_project_stays() {
+    for made_in_the_turn in [false, true] {
+        let turn = Turn::starts(0, |_| {}).await;
+        let app = turn.root.parent().unwrap().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        if !made_in_the_turn {
+            // The turn began long after the folder was made.
+            let update = turn.log.update("s", |record| {
+                record.turns[0].started_at += 60_000;
+            });
+            update.await.unwrap();
+        }
+        let config = app.join("config.yml");
+        std::fs::write(&config, "new\n").unwrap();
+        if !made_in_the_turn {
+            let file = std::fs::File::options().write(true).open(&config).unwrap();
+            let later = std::time::SystemTime::now() + std::time::Duration::from_secs(61);
+            file.set_modified(later).unwrap();
+        }
+        let app = app.to_string_lossy().into_owned();
+        turn.log.adopt_root("s", "t", &app).await.unwrap();
+        let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+        assert_eq!(out.results.len(), 1, "{:?}", out.results);
+        assert_eq!(config.exists(), !made_in_the_turn, "{:?}", out.results);
+    }
+}
+
+/// A new project brings its own ignore file. Everything goes, and what the rules of
+/// before the turn left out stays.
+#[tokio::test]
+async fn new_ignore_rules_keep_nothing_the_turn_made() {
+    let turn = Turn::starts(0, |root| {
+        repository(root);
+        std::fs::write(root.join(".gitignore"), "secret.txt\n").unwrap();
+        std::fs::write(root.join("secret.txt"), "old\n").unwrap();
+    })
+    .await;
+    std::fs::create_dir_all(turn.root.join("site")).unwrap();
+    turn.command(".gitignore", "modified", "dist/\n").await;
+    turn.command("site/.gitignore", "created", "*.log\n").await;
+    turn.command("site/index.html", "created", "new\n").await;
+    turn.command("secret.txt", "created", "new\n").await;
+    turn.log.on_turn_completed("s", "t").await.unwrap();
+    let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+    assert_eq!(turn.read(".gitignore").as_deref(), Some("secret.txt\n"));
+    assert_eq!(turn.read("site/index.html"), None, "{:?}", out.results);
+    assert_eq!(turn.read("site/.gitignore"), None, "{:?}", out.results);
+    assert_eq!(turn.read("secret.txt").as_deref(), Some("new\n"));
+}
+
+/// What the turn made goes, with inner repositories and a file over the cap beside it.
+#[tokio::test]
+async fn what_the_turn_made_goes() {
+    let prepare = |root: &Path| {
+        repository(root);
+        repository(&root.join("inner"));
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/.gitignore"), "*.tmp\n").unwrap();
+        std::fs::write(root.join("big.log"), "old\n".repeat(CAP as usize)).unwrap();
+    };
+    for rel in ["app/new.md", "new.md"] {
+        let turn = Turn::starts(0, prepare).await;
+        turn.command(rel, "created", "new\n").await;
+        assert_eq!(turn.undo(rel).await, "removed", "{rel}");
+        assert_eq!(turn.read(rel), None, "{rel}");
+    }
+    // A tool looks before it writes, so it knows without a snapshot.
+    for (rel, min_free) in [("new.md", 0), ("new.md", u64::MAX), ("inner/new.md", 0)] {
+        let turn = Turn::starts(min_free, prepare).await;
+        turn.tool(rel, "new\n").await;
+        assert_eq!(turn.undo(rel).await, "removed", "{rel}");
+        assert_eq!(turn.read(rel), None, "{rel}");
+    }
+}
+
+/// The watch's word alone removes nothing.
+#[test]
+fn only_a_file_that_is_known_to_be_new_is_removed() {
+    let mut record = SessionRecord::default();
+    let turn = turn_mut(&mut record, "t", 1);
+    record_observed(turn, "/w/a.rs".into(), "/w", "created", 2, None);
+    assert!(matches!(
+        revert_step(&turn.files[0]),
+        RevertStep::Unavailable(_)
+    ));
+    let missing: PreImage = serde_json::from_value(json!({ "missing": true })).unwrap();
+    turn.files[0].before = Some(missing);
+    assert_eq!(revert_step(&turn.files[0]), RevertStep::Remove);
+}

@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+use crate::code::functions::create_file::content_revision;
+
 const LINK: u32 = 0o120000;
 
 /// `body` at `path`, in the place of what is there: a link there is replaced, never
@@ -68,6 +70,28 @@ pub async fn link_made_at(path: &Path) -> Option<u64> {
         made.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64
     };
     Some(ms.max(0) as u64)
+}
+
+/// The revision of what is at `path` itself: of a link, where it leads.
+pub async fn revision(path: &str) -> Option<String> {
+    let body = match tokio::fs::read_link(path).await {
+        Ok(to) => link_body(&to),
+        Err(_) => tokio::fs::read(path).await.ok()?,
+    };
+    Some(content_revision(&body))
+}
+
+/// Where a link leads, as git keeps it.
+fn link_body(to: &Path) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        to.as_os_str().as_bytes().to_vec()
+    }
+    #[cfg(not(unix))]
+    {
+        to.to_string_lossy().into_owned().into_bytes()
+    }
 }
 
 /// The file at `path` runs again, or doesn't any more, and is else as it is.
