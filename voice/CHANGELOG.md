@@ -4,6 +4,10 @@
 
 ### Added
 
+- **The agent can know what somebody speaks on.** `voice::call::start` and
+  `voice::talk::start` take `from` (`{ device: { name, form }, system, app }`) and send
+  it with each message of the person, so that "open it here" means their device. It
+  needs a harness that takes `options.from`.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what

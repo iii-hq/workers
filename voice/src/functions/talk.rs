@@ -15,6 +15,7 @@ use crate::config::TalkConfig;
 use crate::language_choice;
 use crate::problem::{Problem, Service, WayOut};
 use crate::screens;
+use crate::sent_from::SentFrom;
 use crate::session::{MAX_PUSH_BYTES, validate_output_function_id};
 use crate::talk::driver::BEFORE;
 use crate::talk::driver::{Over, Refused, Start};
@@ -563,6 +564,10 @@ pub struct StartRequest {
     #[serde(default)]
     #[schemars(range(min = 10, max = 600))]
     pub pause_after_secs: Option<u64>,
+    /// The device and app the person speaks on: it goes along with each message
+    /// of theirs, so that "here" means that device.
+    #[serde(default)]
+    pub from: Option<SentFrom>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -687,6 +692,7 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
         limit_secs: cfg.limit_minutes as f64 * 60.0,
         continues: req.continues,
         own,
+        from: req.from,
     };
     let talk = state.talks.start(state, start).await?;
     Ok(StartResponse {

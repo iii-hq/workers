@@ -28,6 +28,7 @@ use crate::functions::speak;
 use crate::functions::{AppState, schema_of};
 use crate::line::Line;
 use crate::problem::{Problem, Side};
+use crate::sent_from::{self, SentFrom};
 use crate::session::{self, Output, Session, Sessions, TakenBack, now_ms};
 use crate::speech_text::TextFormat;
 
@@ -450,6 +451,8 @@ pub struct Start {
     pub tap: Option<&'static str>,
     /// The sessions a worker holds at a time.
     pub most: usize,
+    /// What the person speaks on.
+    pub from: Option<SentFrom>,
 }
 
 impl Calls {
@@ -545,6 +548,7 @@ impl Calls {
             voice: start.voice,
             reads: Mutex::new(start.cfg),
             agreed: start.agreed.reading,
+            from: start.from,
         });
         tracing::info!(call_id = %id, "call started");
         let calls = Arc::downgrade(self);
@@ -1105,6 +1109,7 @@ struct Chat {
     /// The settings that read the sentence before.
     reads: Mutex<Arc<WorkerConfig>>,
     agreed: Agreed,
+    from: Option<SentFrom>,
 }
 
 impl Chat {
@@ -1138,12 +1143,14 @@ impl World for Chat {
         if let Some(heard) = heard {
             voice["heard"] = json!(heard);
         }
+        // A call never brings a deleted side chat back.
+        let mut options = json!({ "require_existing_session": true, "voice": voice });
+        sent_from::put(self.from.as_ref(), &mut options);
         let payload = json!({
             "session_id": self.session_id,
             "message": text,
             "idempotency_key": key,
-            // A call never brings a deleted side chat back.
-            "options": { "require_existing_session": true, "voice": voice },
+            "options": options,
         });
         let answer = ask(&self.iii, "harness::send", payload, SEND_TIMEOUT_MS)
             .await
@@ -2431,6 +2438,7 @@ mod tests {
             agreed: BySide::default(),
             tap: None,
             most: 2,
+            from: None,
         };
         let open: Vec<_> = ["c_1", "c_2"].map(|id| kept(id, None)).into();
         for kept in &open {
