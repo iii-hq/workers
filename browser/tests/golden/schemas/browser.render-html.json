@@ -148,7 +148,8 @@
             "type": "object",
             "additionalProperties": true
           }
-        }
+        },
+        "additionalProperties": false
       },
       "ClipInput": {
         "description": "A piece of the page, in CSS pixels from its top left.",

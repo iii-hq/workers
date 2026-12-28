@@ -139,6 +139,7 @@ pub struct RenderHtmlInput {
 /// The call an MCP App shows. The app gets this and nothing else: it can call
 /// no tool, open no link and send no message.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AppCallInput {
     /// The tool's arguments. Without them the app is told `{}`.
     #[serde(default)]
@@ -513,6 +514,12 @@ mod tests {
         assert_eq!(told["result"], json!({ "content": [] }));
         assert_eq!(told["context"]["theme"], "dark");
         assert_eq!(told["context"]["containerDimensions"]["width"], 390);
+
+        // A misspelled field is told, or the picture would hide that it's gone.
+        let mut misspelled = json!({ "html": "<p>Hi", "width": 390, "height": 844 });
+        misspelled["app"] = json!({ "result": {}, "argument": { "bed": 3 } });
+        let error = serde_json::from_value::<RenderHtmlInput>(misspelled).unwrap_err();
+        assert!(error.to_string().contains("`argument`"), "{error}");
 
         let without = json!({ "app": { "result": {} } });
         let told = Job::check(input(without)).unwrap().app.unwrap();
