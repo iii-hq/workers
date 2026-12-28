@@ -1003,17 +1003,31 @@ impl Turn {
         // (D470).
         let own = !self.placed.added();
         let begun = self.begun.is_some();
+        let habits = Habits::of(&self.entry);
+        let begins_alone = !begun
+            && habits.start_variable().is_some()
+            && values.mode_id().is_some()
+            && !takes_it_in_a_session(habits, &values);
         self.manager
             .record_outcome(&key, self.sign_ins, |c| {
                 if let Some(session) = &new {
                     let saved = c.mode().and_then(|mode| mode.current);
                     c.absorb_session(session);
                     // The mode is this process's alone.
-                    if let Some(saved) = saved.filter(|_| begun) {
-                        c.set_current(OptionKind::Mode, &saved);
+                    match saved.filter(|_| begun) {
+                        Some(saved) => c.set_current(OptionKind::Mode, &saved),
+                        None if begun => {
+                            let id = c.mode_id().unwrap_or_default();
+                            c.forget_option(&id);
+                        }
+                        None => {}
                     }
                 } else if let Some(commands) = &values.available_commands {
                     c.available_commands = Some(commands.clone());
+                }
+                // Reopened with no mode given, it is in the one it starts in.
+                if new.is_none() && begins_alone {
+                    c.renew_mode(&values);
                 }
                 // A session opened, so the agent works now, whatever the
                 // last probe found.
@@ -1682,6 +1696,23 @@ impl Turn {
                 // Kept before the session's mode is set.
                 self.row.mode_by_chat = true;
                 self.save().await;
+            }
+            // Set in a session, it would be saved for the person's terminal too.
+            if is_ruled
+                && option.current.as_ref() != Some(&value)
+                && habits.start_variable().is_some()
+                && !takes_it_in_a_session(habits, &live.values)
+            {
+                let known = matches!(&value, OptionValue::Text(mode) if habits.mode_at_start(mode).is_some());
+                let value = json!(value);
+                return Err(Failure::Other(match known {
+                    true => format!(
+                        "{name} isn't in the mode {value}, which was picked while it started, so it didn't get the message. Send it again."
+                    ),
+                    false => format!(
+                        "iii can't give {name} the mode {value} for this chat alone, so it didn't get the message. Pick another one in the composer."
+                    ),
+                }));
             }
             if option.current.as_ref() != Some(&value) || due {
                 let text = match &value {
@@ -2821,7 +2852,7 @@ impl Turn {
             _ => self.entry.mode.clone(),
         };
         if let Some(mode) = picked {
-            // One iii doesn't know is set in the session, as for any agent.
+            // One iii doesn't know is refused before the message (`apply_options`).
             return Some(Begun {
                 variable: habits.start_variable()?,
                 mode: habits.mode_at_start(&mode)?,

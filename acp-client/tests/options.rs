@@ -2283,6 +2283,71 @@ async fn a_mode_a_later_fx_leaves_by_itself_is_put_right_by_a_new_process() {
     }
 }
 
+/// Set in the session, fx would save it for the person's terminal too.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_mode_picked_while_a_later_fx_starts_is_never_set_in_its_session() {
+    let (_dir, s) = later("auto", "manual").await;
+    let mut script = later_script("auto");
+    script["wait_for"] = json!({"session/new": s.folder.path().join("go").to_str().unwrap()});
+    s.agent.rewrite(script);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("fx starts", || async { begun(&s) == ["ask"] }).await;
+    set(&s, "s1", "mode", json!("full-access")).await.unwrap();
+    std::fs::write(s.folder.path().join("go"), "").unwrap();
+    let end = s.completed("s1", "t1").await;
+    assert_eq!(end["status"], "failed", "{end}");
+    assert!(
+        end["reason"].to_string().contains("Send it again."),
+        "{end}"
+    );
+    assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
+    assert_eq!(begun(&s), ["ask", "full-access"]);
+    assert_eq!(given(&s), Vec::<String>::new());
+}
+
+/// A mode of a version iii doesn't know yet.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_mode_iii_cannot_start_fx_in_is_refused_and_never_saved() {
+    let lists = |now: &str| {
+        json!([select(
+            "mode",
+            now,
+            &["auto", "ask", "full-access", "newer"]
+        )])
+    };
+    let mut script = later_script("auto");
+    script["answers"]["session/new"]["result"]["configOptions"] = lists("auto");
+    let (_dir, entry) = as_program("fx");
+    let s = following(script, entry, "full").await;
+    set(&s, "s1", "mode", json!("newer")).await.unwrap();
+    let end = run(&s, "s1", "t1").await;
+    assert_eq!(end["status"], "failed");
+    assert!(
+        end["reason"].to_string().contains("for this chat alone"),
+        "{end}"
+    );
+    assert_eq!(given(&s), Vec::<String>::new());
+}
+
+/// On Full nothing is refused, so the list is learned without that.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_mode_saved_in_the_terminal_meanwhile_starts_no_fx_with_every_message() {
+    let (_dir, s) = later("auto", "full").await;
+    let mut script = later_script("auto");
+    script["prompts"][0]["exit_after_end"] = json!(0);
+    s.agent.rewrite(script);
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    s.agent.rewrite(later_script("full-access"));
+    for turn in ["t2", "t3", "t4"] {
+        assert_eq!(run(&s, "s1", turn).await["status"], "completed", "{turn}");
+    }
+    assert_eq!(begun(&s), ["-", "-"]);
+    assert_eq!(value(&get(&s, "s2").await, "mode"), "full-access");
+}
+
 /// The person saved another mode in their terminal since the last look.
 #[cfg(unix)]
 #[tokio::test]
