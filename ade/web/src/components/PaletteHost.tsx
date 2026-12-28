@@ -299,7 +299,19 @@ export function PaletteHost({
         )
         return { entries: entries.slice(0, ARCHIVED_ROWS), unread }
       }
-      return { ...found, more: inArchive() }
+      return {
+        ...found,
+        more: inArchive().catch((err) => {
+          // Nobody waits for the answer to a query that was typed past.
+          if (!signal.aborted)
+            console.warn('[palette] could not search the archive', err)
+          return {
+            entries: [],
+            unread: 0,
+            missed: 'Couldn’t search the archive.',
+          }
+        }),
+      }
     },
     [live, openChat, openConversationInPanel],
   )

@@ -143,6 +143,8 @@ export type PaletteLiveSearch = (input: {
 export interface PaletteLiveAnswer {
   entries: PaletteEntry[]
   unread: number
+  /** A sentence about what could not be searched. */
+  missed?: string
 }
 
 export interface EngineSnapshot {

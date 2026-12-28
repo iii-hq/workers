@@ -278,6 +278,14 @@ describe('CommandPalette row tags', () => {
             liveSearch={async ({ text }) => ({
               entries: [],
               unread: text === 'one' ? 1 : 2,
+              more:
+                text === 'stormy'
+                  ? Promise.resolve({
+                      entries: [],
+                      unread: 0,
+                      missed: 'Couldn’t search the archive.',
+                    })
+                  : undefined,
             })}
             initialQuery={initialQuery}
           />,
@@ -290,6 +298,9 @@ describe('CommandPalette row tags', () => {
     }
     const heard = () => document.querySelector('[role=status]')?.textContent
     expect(await show('@one')).toBe('Couldn’t load a matching chat.')
+    expect(await show('stormy')).toBe(
+      'Couldn’t load 2 matching chats. Couldn’t search the archive.',
+    )
     expect(await show('other')).toBe('Couldn’t load 2 matching chats.')
     // A screen reader hears it once nobody types any more.
     expect(heard()).toBe('')

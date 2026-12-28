@@ -184,6 +184,25 @@ it('finds archived chats too, says so, and opens one in its own panel', async ()
   expect(mocks.select).not.toHaveBeenCalled()
 })
 
+// "No results" for a chat in the archive, with nothing that says why.
+it('says that the archive could not be searched, and logs it unless it was typed past', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  render([chat('new')])
+  mocks.call.mockImplementation(async (_: string, input) => {
+    if (input.archived === 'only') throw new Error('offline')
+    return { results: [] }
+  })
+  const missed = 'Couldn’t search the archive.'
+  expect(await (await search('older')).more).toMatchObject({ missed })
+  expect(warn).toHaveBeenCalledTimes(1)
+  const typedPast = new AbortController()
+  const { more } = await search('older', typedPast.signal)
+  typedPast.abort()
+  await more
+  expect(warn).toHaveBeenCalledTimes(1)
+  warn.mockRestore()
+})
+
 it('does not start the search over while a chat streams', () => {
   render([chat('new')])
   const before = mocks.live
