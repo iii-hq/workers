@@ -88,9 +88,11 @@ async fn main() -> Result<()> {
         store: BoardStore::new(config.clone()),
         config: config.clone(),
         dispatch: Default::default(),
+        working: Default::default(),
     });
     functions::register_functions(&ctx);
     iii_kanban::dispatch::register(&ctx);
+    iii_kanban::working::register(&ctx);
 
     configuration::register(&iii, seed)
         .await
@@ -105,6 +107,8 @@ async fn main() -> Result<()> {
     // Finish claims a restart interrupted, park cards whose session ended
     // meanwhile, start what the rules call for, and keep checking.
     iii_kanban::dispatch::spawn_sweep(ctx.clone());
+    // Who works on what: read now, then followed.
+    iii_kanban::working::spawn_reads(ctx.clone());
 
     ui::register(&iii);
     // Native app for the iii app (kanban::native-ui); the handle lives as long as the worker.
