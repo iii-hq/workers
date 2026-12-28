@@ -1,0 +1,123 @@
+use std::sync::Mutex;
+
+use super::*;
+
+struct Writing {
+    answer: Result<Value, Error>,
+    seen: Mutex<Vec<Value>>,
+}
+
+impl Writing {
+    fn new(answer: Result<Value, Error>) -> Self {
+        let seen = Mutex::new(Vec::new());
+        Self { answer, seen }
+    }
+
+    fn says(text: &str) -> Self {
+        Self::new(Ok(json!({ "text": text, "model": "small::one" })))
+    }
+}
+
+#[async_trait]
+impl Writer for Writing {
+    async fn draft(&self, payload: Value) -> Result<Value, Error> {
+        self.seen.lock().unwrap().push(payload);
+        self.answer.clone()
+    }
+}
+
+fn kind(id: &str) -> &'static Kind {
+    KINDS.iter().find(|kind| kind.id == id).unwrap()
+}
+
+fn input(value: Value) -> TextInput {
+    serde_json::from_value(value).unwrap()
+}
+
+fn code(error: Error) -> (String, String) {
+    match error {
+        Error::Remote { code, message, .. } => (code, message),
+        other => panic!("expected a coded error, got {other:?}"),
+    }
+}
+
+#[test]
+fn every_kind_has_a_function_of_its_own_and_stays_internal() {
+    for kind in &KINDS {
+        // The permission rules and `fp` know them by this name.
+        assert_eq!(kind.function, format!("ade::texts::{}", kind.id));
+        let metadata = kind.metadata();
+        assert_eq!(metadata["internal"], true);
+        // `writing` refuses a declaration with any other field.
+        let described = metadata["writing_kind"].as_object().unwrap();
+        let mut fields: Vec<_> = described.keys().collect();
+        fields.sort();
+        assert_eq!(fields, ["id", "instructions", "label", "max_input_chars"]);
+    }
+}
+
+#[tokio::test]
+async fn the_material_its_place_and_the_change_are_passed_on() {
+    let writing = Writing::says(" Thanks, fixed. \n");
+    // The engine adds who calls.
+    let asked = input(json!({
+        "text": "TALK",
+        "scope": ["project:prj_1", "repo:o/n"],
+        "previous": "Fixed",
+        "change": "again",
+        "_caller_worker_id": "w-1",
+    }));
+    let out = kind("comment").write(&writing, asked).await.unwrap();
+    let expected = TextOutput {
+        text: "Thanks, fixed.".into(),
+        model: "small::one".into(),
+    };
+    assert_eq!(out, expected);
+    // `writing` refuses a change without a previous text.
+    let asked = input(json!({ "text": "TALK", "scope": [], "previous": " ", "change": "shorter" }));
+    kind("review").write(&writing, asked).await.unwrap();
+    assert_eq!(
+        *writing.seen.lock().unwrap(),
+        [
+            json!({
+                "kind": "comment",
+                "text": "TALK",
+                "scope": ["project:prj_1", "repo:o/n"],
+                "previous": "Fixed",
+                "change": "again",
+            }),
+            json!({ "kind": "review", "text": "TALK" }),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn nothing_to_write_about_asks_no_model() {
+    let writing = Writing::says("text");
+    let asked = input(json!({ "text": " \n" }));
+    let error = kind("issue").write(&writing, asked).await.unwrap_err();
+    assert_eq!(code(error).0, "EMPTY_TEXT");
+    assert!(writing.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn failures_say_what_to_do_and_never_the_material() {
+    for (theirs, ours) in [
+        ("function_not_found", "NO_WRITER"),
+        ("writing/no_model", "NO_MODEL"),
+        ("writing/bad_answer", "NO_TEXT"),
+        ("writing/unknown_kind", "WRITER_FAILED"),
+    ] {
+        let writing = Writing::new(Err(fail(theirs, "SECRET TALK")));
+        let asked = input(json!({ "text": "TALK" }));
+        let (code, message) = code(kind("issue").write(&writing, asked).await.unwrap_err());
+        assert_eq!(code, ours);
+        assert!(!message.contains("SECRET"), "{message}");
+    }
+    for answer in [Ok(json!({ "text": " " })), Ok(json!({}))] {
+        let writing = Writing::new(answer);
+        let asked = input(json!({ "text": "TALK" }));
+        let error = kind("issue").write(&writing, asked).await.unwrap_err();
+        assert_eq!(code(error).0, "NO_TEXT");
+    }
+}
