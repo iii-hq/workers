@@ -88,11 +88,11 @@ pub async fn handle(
     // A call is a pipeline: fail-closed globs, then the pre_call chain,
     // then the target, then the post_call chain (harness.md §
     // `harness::function::call`).
-    if !policy.offers(&req.call.function_id) {
+    let off = policy.switch_refusal(&namespace, &req.call.function_id, &req.call.arguments);
+    if off.is_some() || !policy.offers(&req.call.function_id) {
         let held = record
             .as_ref()
             .is_some_and(|rec| rec.options.keeps_to_folder());
-        let off = policy.server_refusal(&req.call.function_id);
         let id = &req.call.function_id;
         let data = call::denied_result_with_hint(id, off.as_deref(), held, None, &[]);
         return Ok(result_response(
