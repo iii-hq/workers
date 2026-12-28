@@ -23,7 +23,8 @@ dependency, which keeps a member's token.
 ## Quickstart
 
 On the machine the team is on, say what the others call you and where they
-reach this engine, then invite somebody:
+reach this engine (`wss://`, or `ws://` inside a private network), then invite
+somebody:
 
 ```bash
 iii call identity::team::setup name=clara url=wss://team.example.com

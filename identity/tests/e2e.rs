@@ -540,6 +540,21 @@ async fn a_member_gets_in_with_an_invite_and_reaches_only_the_teams_doors() {
         }
         ana.get("identity::team::get", on_the_team.clone()).await;
         ana.token(host).await.expect("a worker the agent called");
+        // Nor with that token, at the team's own door.
+        for (function, expected) in [
+            ("identity::member::invite", Some("PERSON_ONLY")),
+            ("identity::member::remove", Some("PERSON_ONLY")),
+            ("leave", Some("PERSON_ONLY")),
+            ("whoami", None),
+        ] {
+            let payload = json!({ "name": "ana", "who": "ana" });
+            let asked = json!({ "token": token, "function_id": function, "payload": payload });
+            let answer = call(&kanban, "identity::team::call", asked).await;
+            match expected {
+                Some(refused) => assert_eq!(code(answer), refused, "{function}"),
+                None => assert_eq!(answer.unwrap()["person"]["name"], "ana"),
+            }
+        }
     })
     .await;
 

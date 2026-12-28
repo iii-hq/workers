@@ -4,6 +4,7 @@
 //! (a board, a chat) make their own connection, with [`token`].
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::time::Duration;
 
 use iii_helpers::observability::OtelConfig;
@@ -46,7 +47,41 @@ pub fn host_of(url: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// Why this address can never connect, or nothing.
+/// Whether a host is on a network of one's own, as far as its name says.
+fn is_private(host: &str) -> bool {
+    let name = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    match name.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
+        Ok(IpAddr::V4(ip)) => {
+            let [a, b, ..] = ip.octets();
+            // The last is what tailscale and carriers give.
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || (a == 100 && b & 0xc0 == 64)
+        }
+        Ok(IpAddr::V6(ip)) => {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        }
+        Err(_) => {
+            !name.contains('.')
+                || [
+                    ".localhost",
+                    ".local",
+                    ".internal",
+                    ".lan",
+                    ".home.arpa",
+                    ".ts.net",
+                ]
+                .iter()
+                .any(|end| name.ends_with(end))
+        }
+    }
+}
+
+/// Why this address can never connect, or must not, or nothing.
 pub fn check_url(url: &str) -> Result<(), String> {
     let rest = ["wss://", "ws://"]
         .iter()
@@ -56,6 +91,12 @@ pub fn check_url(url: &str) -> Result<(), String> {
     // The SDK logs the address it dials.
     if rest.contains(['?', '#']) || rest.split('/').next().is_some_and(|a| a.contains('@')) {
         return Err("the address carries more than a host and a path".into());
+    }
+    let host = host_of(url);
+    if url.starts_with("ws://") && !is_private(&host) {
+        return Err(format!(
+            "ws://{host} sends invites and tokens for anybody on the way to read; use wss:// there. ws:// is for a private network: its addresses, a name without a dot, or one that ends in .local, .internal, .lan, .home.arpa or .ts.net"
+        ));
     }
     Ok(())
 }
@@ -362,8 +403,27 @@ mod tests {
 
     #[test]
     fn an_address_that_can_never_connect_says_why() {
-        for url in ["wss://team.example.com/", "ws://127.0.0.1:49200"] {
-            assert_eq!(check_url(url), Ok(()));
+        for url in [
+            "wss://team.example.com/",
+            "ws://127.0.0.1:49200",
+            "ws://192.168.0.7:49134/x",
+            "ws://100.101.2.3:49134",
+            "ws://[::1]:49134",
+            "ws://[fd7a:115c::1]:49134",
+            "ws://box:49134",
+            "ws://Box.local",
+            "ws://box.tail1234.ts.net:49134",
+        ] {
+            assert_eq!(check_url(url), Ok(()), "{url}");
+        }
+        for url in [
+            "ws://team.example.com",
+            "ws://8.8.8.8:49134",
+            "ws://100.128.0.1",
+            "ws://[2606:4700::1]:80",
+            "ws://notlocal.example",
+        ] {
+            assert!(check_url(url).unwrap_err().contains("wss://"), "{url}");
         }
         for url in [
             "https://h",

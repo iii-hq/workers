@@ -227,17 +227,24 @@ async fn whose(ctx: &Ctx, token: &str) -> Result<Person, Error> {
     account
         .check(&team::now())
         .map_err(|why| coded(UNAVAILABLE, format!("identity-{provider} answered {why}")))?;
-    let Ok((person, new)) = ctx
+    let (person, new) = ctx
         .team
         .update(|team| {
             let known = team
                 .members
                 .iter()
                 .any(|member| member.machines.iter().any(|m| m.id == account.machine));
-            Ok::<_, Infallible>((team.admit(&provider, &account, &team::now()), !known))
+            // The settings may name another team's file since the provider was asked.
+            if team.url.as_deref() != Some(url) {
+                return Err(coded(
+                    UNAVAILABLE,
+                    "the team of this engine just changed; try again",
+                ));
+            }
+            Ok((team.admit(&provider, &account, &team::now()), !known))
         })
         .await
-        .map_err(not_kept)?;
+        .map_err(not_kept)??;
     let person = person.ok_or_else(|| {
         coded(
             REFUSED,
@@ -546,6 +553,10 @@ fn take<T: DeserializeOwned>(mut payload: Value) -> Result<T, Error> {
 
 /// What a member's machine asks about the team, as the person its token says.
 pub async fn door(ctx: Arc<Ctx>, input: DoorInput) -> Result<DoorAnswer, Error> {
+    // A worker that holds a token may ask here in an agent's turn. To read, that is.
+    if ![WHOAMI, TEAM_FN].contains(&input.function_id.as_str()) {
+        persons_only()?;
+    }
     let person = whose(&ctx, &input.token).await?;
     match input.function_id.as_str() {
         WHOAMI => {
@@ -764,7 +775,8 @@ pub struct ServerInput {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct LeftServer {
     pub server: String,
-    /// The server heard it, and this machine's token works no more. False: it was away, and still counts a token that
+    /// The server heard it and does not count this machine any more. A token of an invite is worth nothing now; an
+    /// account can come back, until its person is removed there. False: it was away, and still counts a token that
     /// this machine does not have any more. An admin can end that by removing the person, all their machines at once.
     pub told: bool,
 }
@@ -781,9 +793,7 @@ pub async fn leave(ctx: Arc<Ctx>, input: ServerInput) -> Result<LeftServer, Erro
     let Ok(()) = ctx
         .servers
         .update(|servers| {
-            servers
-                .servers
-                .retain(|other| other.server != server.server);
+            servers.servers.retain(|other| *other != server);
             Ok::<_, Infallible>(())
         })
         .await
@@ -873,6 +883,16 @@ fn by_agent(call: &InvocationCtx) -> bool {
     in_a_turn || mark.is_some_and(|chat| !chat.is_null())
 }
 
+fn persons_only() -> Result<(), Error> {
+    if iii_sdk::current_invocation().is_some_and(|call| by_agent(&call)) {
+        return Err(coded(
+            PERSON_ONLY,
+            "who comes into a team and who goes is for a person to say: ask them to do it",
+        ));
+    }
+    Ok(())
+}
+
 fn register<I, O, F, Fut>(
     ctx: &Arc<Ctx>,
     id: &'static str,
@@ -889,17 +909,14 @@ fn register<I, O, F, Fut>(
     ctx.iii.register_function(
         id,
         RegisterFunction::new_async(move |input: I| {
-            let agents = PERSONS.contains(&id)
-                && iii_sdk::current_invocation().is_some_and(|call| by_agent(&call));
-            let answer = (!agents).then(|| handler(captured.clone(), input));
+            let allowed = match PERSONS.contains(&id) {
+                true => persons_only(),
+                false => Ok(()),
+            };
+            let answer = handler(captured.clone(), input);
             async move {
-                match answer {
-                    Some(answer) => answer.await,
-                    None => Err(coded(
-                        PERSON_ONLY,
-                        "who comes into a team and who goes is for a person to say: ask them to do it",
-                    )),
-                }
+                allowed?;
+                answer.await
             }
         })
         .description(description)
