@@ -80,6 +80,15 @@ impl Env {
             after: Some(owned(after)),
             ..UpdatePatch::default()
         };
+        self.write(key, patch)
+    }
+
+    /// Take some away and add some; whether that changed anything.
+    fn edit(&mut self, key: &str, remove: &[&str], add: &[&str]) -> Result<bool, String> {
+        self.write(key, edited(remove, add))
+    }
+
+    fn write(&mut self, key: &str, patch: UpdatePatch) -> Result<bool, String> {
         let at = self.at();
         let written = update_ticket(&mut self.board, key, &patch, "user", &context(), &at)?;
         Ok(!written.unwrap().changes.is_empty())
@@ -139,6 +148,14 @@ impl Env {
         let change = changes.iter().find(|change| change.field == "after");
         let change = change.unwrap();
         (change.from.clone(), change.to.clone())
+    }
+}
+
+fn edited(remove: &[&str], add: &[&str]) -> UpdatePatch {
+    UpdatePatch {
+        remove_after: Some(owned(remove)),
+        add_after: Some(owned(add)),
+        ..UpdatePatch::default()
     }
 }
 
@@ -248,6 +265,106 @@ fn a_blank_entry_is_refused_and_takes_nothing_away() {
     );
 }
 
+#[test]
+fn some_are_added_last_and_some_taken_away_and_the_others_keep_their_places() {
+    let mut env = Env::new(8);
+    assert!(
+        env.edit("KAN-8", &[], &["KAN-3", "kan-1", "KAN-3"])
+            .unwrap()
+    );
+    assert!(env.edit("KAN-8", &[], &["KAN-1", "KAN-2"]).unwrap());
+    assert_eq!(env.after("KAN-8"), ["KAN-3", "KAN-1", "KAN-2"]);
+    let (from, to) = env.told("KAN-8");
+    assert_eq!(from, json!(["KAN-3", "KAN-1"]));
+    assert_eq!(to, json!(["KAN-3", "KAN-1", "KAN-2"]));
+
+    // Both at once, one of them by its id.
+    let by_id = env.id("KAN-1");
+    assert!(env.edit("KAN-8", &[&by_id], &["KAN-4"]).unwrap());
+    assert_eq!(env.after("KAN-8"), ["KAN-3", "KAN-2", "KAN-4"]);
+
+    // With the whole list: that first, then away, then added.
+    let all = UpdatePatch {
+        after: Some(owned(&["KAN-5", "KAN-6"])),
+        ..edited(&["KAN-5"], &["KAN-7", "KAN-6"])
+    };
+    assert!(env.write("KAN-8", all).unwrap());
+    assert_eq!(env.after("KAN-8"), ["KAN-6", "KAN-7"]);
+
+    // What is so already leaves no line and no trace.
+    let before = json!(env.board);
+    assert!(!env.edit("KAN-8", &[], &["KAN-7", "KAN-6"]).unwrap());
+    assert!(!env.edit("KAN-8", &["KAN-1"], &["KAN-6"]).unwrap());
+    assert!(!env.edit("KAN-8", &[], &[]).unwrap());
+    assert_eq!(json!(env.board), before);
+}
+
+#[test]
+fn adding_one_is_refused_as_the_whole_list_is() {
+    let mut env = Env::new(20);
+    env.set("KAN-1", &["KAN-9"]).unwrap();
+    env.set("KAN-2", &["KAN-1"]).unwrap();
+    env.set("KAN-3", &["KAN-2"]).unwrap();
+    env.delete("KAN-5");
+    let ten: Vec<String> = (10..=19).map(|n| format!("KAN-{n}")).collect();
+    let ten: Vec<&str> = ten.iter().map(String::as_str).collect();
+    let before = json!(env.board);
+    for (add, why) in [
+        (&["KAN-1"][..], "KAN-1 can't come after itself"),
+        (&["KAN-5"], "KAN-1 can't come after KAN-5: it is deleted"),
+        (
+            &["KAN-99"],
+            "KAN-1 can't come after KAN-99: there is no such ticket",
+        ),
+        (
+            &["KAN-6", " "],
+            "KAN-1 can't come after a ticket without a key",
+        ),
+        (
+            &["KAN-3"],
+            "KAN-1 can't come after KAN-3: KAN-3 already comes after KAN-1, through KAN-2",
+        ),
+        (&ten, "KAN-1 can't come after more than 10 tickets"),
+    ] {
+        assert_eq!(env.edit("KAN-1", &[], add).unwrap_err(), why);
+    }
+    assert_eq!(json!(env.board), before);
+
+    // Ten once one of them gives its place; one deleted since takes none.
+    env.edit("KAN-1", &["KAN-9"], &ten).unwrap();
+    assert!(env.edit("KAN-1", &[], &["KAN-20"]).is_err());
+    assert!(!env.edit("KAN-1", &[], &["KAN-10"]).unwrap());
+    env.delete("KAN-10");
+    env.edit("KAN-1", &[], &["KAN-20"]).unwrap();
+    assert_eq!(env.after("KAN-1").len(), MAX_AFTER);
+}
+
+/// Whoever takes one away may have read the list before it was deleted, or
+/// before another write took it out.
+#[test]
+fn taking_one_away_refuses_nothing() {
+    let mut env = Env::new(5);
+    env.set("KAN-5", &["KAN-1", "KAN-2", "KAN-3"]).unwrap();
+    env.delete("KAN-1");
+    env.delete("KAN-2");
+    assert!(env.edit("KAN-5", &["KAN-1"], &[]).unwrap());
+    assert_eq!(env.told("KAN-5").1, json!(["KAN-2", "KAN-3"]));
+    env.restore("KAN-1");
+    env.restore("KAN-2");
+    assert_eq!(env.after("KAN-5"), ["KAN-2", "KAN-3"], "out of the record");
+
+    let gone = "00000000-0000-0000-0000-000000000000";
+    let before = json!(env.board);
+    let none = ["KAN-1", "KAN-4", "KAN-5", "KAN-99", gone, "", " "];
+    assert!(!env.edit("KAN-5", &none, &[]).unwrap());
+    assert_eq!(json!(env.board), before);
+
+    // What a hand wrote goes the same way.
+    env.by_hand("KAN-5", &[gone, "KAN-5", "KAN-2", "KAN-2"]);
+    assert!(env.edit("KAN-5", &[gone, "kan-5", "KAN-2"], &[]).unwrap());
+    assert!(env.card("KAN-5").after_ids.is_empty());
+}
+
 /// A list as long as a caller likes costs no more than the first of it that is refused.
 #[test]
 fn a_huge_list_is_refused_at_once() {
@@ -263,6 +380,9 @@ fn a_huge_list_is_refused_at_once() {
             .unwrap_err()
             .ends_with("than 10 tickets")
     );
+    assert!(!env.edit("KAN-1", &unknown[1..], &same).unwrap());
+    assert!(env.edit("KAN-1", &[], &unknown).is_err());
+    assert_eq!(env.after("KAN-1"), ["KAN-2"]);
     assert!(started.elapsed().as_secs() < 5);
 }
 
@@ -749,6 +869,41 @@ async fn two_writers_at_once_close_no_circle() {
         let restarted = store(dir.path()).read().await.unwrap();
         let lists = restarted.tickets.values().map(|t| t.after_ids.len());
         assert_eq!(lists.sum::<usize>(), 1);
+    }
+}
+
+/// A person takes one away while an agent adds another: both stand, whichever
+/// comes first, and neither write knew of the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_who_adds_and_one_who_takes_away_undo_nothing_of_each_other() {
+    for _ in 0..20 {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = store(dir.path());
+        let made = shared.update(|board, _| {
+            let mut env = Env::new(4);
+            env.set("KAN-4", &["KAN-1", "KAN-2"]).unwrap();
+            *board = env.board;
+            Ok(())
+        });
+        made.await.unwrap();
+        let write = |remove: &'static [&'static str], add: &'static [&'static str]| {
+            let shared = shared.clone();
+            tokio::spawn(async move {
+                let patch = edited(remove, add);
+                let write = |board: &mut Board, _: &KanbanConfig| {
+                    update_ticket(board, "KAN-4", &patch, "user", &context(), AT).map(|_| ())
+                };
+                shared.update(write).await
+            })
+        };
+        let (one, two) = tokio::join!(write(&["KAN-1"], &[]), write(&[], &["KAN-3"]));
+        one.unwrap().unwrap();
+        two.unwrap().unwrap();
+
+        let board = Env {
+            board: store(dir.path()).read().await.unwrap(),
+        };
+        assert_eq!(board.after("KAN-4"), ["KAN-2", "KAN-3"]);
     }
 }
 

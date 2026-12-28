@@ -166,22 +166,65 @@ fn check(board: &Board, who: &str, id: Option<&str>, before: &str) -> Result<(),
     }
 }
 
-/// The ids of the tickets that `wanted` (keys or ids, the whole list) puts
-/// before a ticket, without touching the board. `who` is the ticket as a
-/// refusal names it, `current` the ids it has.
+/// What a write asks of the list, by key or id: the whole of it, then the ones
+/// to take away, then the ones to add, as with the milestones.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Asked<'a> {
+    pub set: Option<&'a [String]>,
+    pub remove: &'a [String],
+    pub add: &'a [String],
+}
+
+/// The ids of the tickets that `asked` puts before a ticket, without touching
+/// the board. `who` is the ticket as a refusal names it, `current` the ids it
+/// has. What stays keeps its place, and what is added goes last.
 ///
-/// One it has already is not checked again: what a hand wrote, or what was
-/// deleted since, stands in nobody's way. A deleted one that isn't named stays,
-/// as nobody saw it to leave it out; only an empty list takes them all away.
+/// Taking away refuses nothing: whoever asks may have read the list before
+/// another write took the same one out of it.
 pub fn set(
     board: &Board,
     who: &str,
     id: Option<&str>,
     current: &[String],
-    wanted: &[String],
+    asked: &Asked<'_>,
 ) -> Result<Vec<String>, String> {
+    let mut ids = current.to_vec();
+    if let Some(wanted) = asked.set {
+        ids.clear();
+        enter(board, who, id, current, &mut ids, wanted)?;
+        ids = with_unseen(board, current, ids);
+    }
+    if !asked.remove.is_empty() {
+        let gone = asked
+            .remove
+            .iter()
+            .map(|wanted| wanted.trim().to_lowercase());
+        let gone: HashSet<String> = gone.collect();
+        ids.retain(|id| {
+            let key = board
+                .tickets
+                .get(id)
+                .map(|ticket| ticket.key.to_lowercase());
+            !gone.contains(&id.to_lowercase()) && key.is_none_or(|key| !gone.contains(&key))
+        });
+    }
+    enter(board, who, id, current, &mut ids, asked.add)?;
+    Ok(ids)
+}
+
+/// Put the tickets `wanted` names at the end of `ids`, those not there yet.
+///
+/// One that the ticket has already (`current`) is not checked again: what a
+/// hand wrote, or what was deleted since, stands in nobody's way.
+fn enter(
+    board: &Board,
+    who: &str,
+    id: Option<&str>,
+    current: &[String],
+    ids: &mut Vec<String>,
+    wanted: &[String],
+) -> Result<(), String> {
     let mut asked = HashSet::new();
-    let mut ids: Vec<String> = Vec::new();
     let mut added = false;
     for reference in wanted {
         // Left out, a blank one alone would read as `[]` and empty the list.
@@ -208,23 +251,33 @@ pub fn set(
             added = true;
         }
         ids.push(found);
-        if added && ids.len() > MAX_AFTER {
+        // The ones a person sees: a deleted one takes no place.
+        let seen = |ids: &[String]| ids.iter().filter(|id| is_seen(board, id)).count();
+        if added && seen(ids) > MAX_AFTER {
             return Err(format!(
                 "{who} can't come after more than {MAX_AFTER} tickets"
             ));
         }
     }
-    let unseen = |id: &&String| {
-        let live = board.tickets.get(*id).filter(is_live);
-        live.is_none() && !ids.contains(id)
-    };
-    if ids.is_empty() || !current.iter().any(|id| unseen(&id)) {
-        return Ok(ids);
+    Ok(())
+}
+
+fn is_seen(board: &Board, id: &str) -> bool {
+    board.tickets.get(id).filter(is_live).is_some()
+}
+
+/// A whole list, `named`, with the deleted ones of `current` that it doesn't
+/// name: nobody saw them to leave them out. Only an empty list takes them away.
+fn with_unseen(board: &Board, current: &[String], named: Vec<String>) -> Vec<String> {
+    let unseen = |id: &&String| !is_seen(board, id) && !named.contains(id);
+    if named.is_empty() || !current.iter().any(|id| unseen(&id)) {
+        return named;
     }
-    if current.iter().filter(|id| !unseen(id)).eq(&ids) {
-        return Ok(current.to_vec());
+    if current.iter().filter(|id| !unseen(id)).eq(&named) {
+        return current.to_vec();
     }
-    Ok(current.iter().filter(unseen).chain(&ids).cloned().collect())
+    let unseen = current.iter().filter(unseen);
+    unseen.chain(&named).cloned().collect()
 }
 
 /// The line of the activity for a ticket that came after `from` and comes after

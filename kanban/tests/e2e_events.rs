@@ -408,6 +408,16 @@ async fn a_ticket_that_waits_is_told_by_the_one_it_waits_for() {
         ),
         ("delete", json!({ "id": first }), json!([])),
         ("restore", json!({ "id": first }), json!([false])),
+        (
+            "update",
+            json!({ "id": second, "remove_after": [first] }),
+            json!([]),
+        ),
+        (
+            "update",
+            json!({ "id": second, "add_after": [first] }),
+            json!([false]),
+        ),
         ("update", json!({ "id": second, "after": [] }), json!([])),
     ];
     let mut told = Vec::new();

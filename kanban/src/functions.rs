@@ -354,9 +354,15 @@ pub struct TicketUpdateInput {
     /// Replaces the whole list of what done means. An entry with the same words as one there keeps whether it is met and its proof; with other words, whatever its id, it is a new one, not met.
     #[serde(default)]
     pub criteria: Option<Vec<CriterionInput>>,
-    /// Replaces the tickets it comes after (uuid or key), at most 10, of any project; `[]` empties the list. Refused when one of them already comes after this ticket. It only informs: nothing is held back.
+    /// Replaces the tickets it comes after (uuid or key), at most 10, of any project; `[]` empties the list. Prefer add_after / remove_after: they edit the ones it has when the write runs. Refused when one of them already comes after this ticket. It only informs: nothing is held back.
     #[serde(default)]
     pub after: Option<Vec<String>>,
+    /// Tickets (uuid or key) to put at the end of the ones it comes after, refused as `after` refuses them; one already there is skipped. Applied after `after` and `remove_after`.
+    #[serde(default)]
+    pub add_after: Option<Vec<String>>,
+    /// Tickets (uuid or key) it comes after no more; one that isn't there is skipped. Applied after `after`, before `add_after`.
+    #[serde(default)]
+    pub remove_after: Option<Vec<String>>,
     #[serde(default)]
     pub actor: Option<String>,
     /// Return the compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full ticket.
@@ -1494,6 +1500,8 @@ async fn ticket_update(ctx: Arc<Ctx>, input: TicketUpdateInput) -> Result<Ticket
         due_at: input.due_at,
         criteria: input.criteria,
         after: input.after,
+        add_after: input.add_after,
+        remove_after: input.remove_after,
     };
     let actor = input
         .actor
@@ -2089,7 +2097,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::ticket::update",
-        "Update a ticket field (title, description, status, priority, assignee, labels, parent, project, release, milestones, after, due_at, criteria) and return the ticket (compact returns only its compact row). To change labels pass add_labels / remove_labels (they edit the current labels, so concurrent edits do not overwrite each other); labels replaces the whole set. parent makes the ticket a subtask (one level: the parent must be live and not a subtask, a ticket with subtasks cannot become one) and null detaches it; the activity is recorded on both tickets. project and release take an id or a name; null clears. add_milestones / remove_milestones put the ticket in milestones of its project; a ticket that changes project leaves the old one's, and left_milestones in the answer lists them. after sets the whole list of tickets this one comes after, and [] empties it; one that already comes after this ticket is refused, and nothing is held back by it. criteria sets the whole list of what done means, and kanban::ticket::criterion marks one as met. A patch that changes nothing records and fires nothing.",
+        "Update a ticket field (title, description, status, priority, assignee, labels, parent, project, release, milestones, after, due_at, criteria) and return the ticket (compact returns only its compact row). To change labels pass add_labels / remove_labels (they edit the current labels, so concurrent edits do not overwrite each other); labels replaces the whole set. parent makes the ticket a subtask (one level: the parent must be live and not a subtask, a ticket with subtasks cannot become one) and null detaches it; the activity is recorded on both tickets. project and release take an id or a name; null clears. add_milestones / remove_milestones put the ticket in milestones of its project; a ticket that changes project leaves the old one's, and left_milestones in the answer lists them. after sets the whole list of tickets this one comes after, and [] empties it; one that already comes after this ticket is refused, and nothing is held back by it; add_after / remove_after edit the ones it has, so concurrent edits do not overwrite each other. criteria sets the whole list of what done means, and kanban::ticket::criterion marks one as met. A patch that changes nothing records and fires nothing.",
         said(ticket_update),
     );
     register(

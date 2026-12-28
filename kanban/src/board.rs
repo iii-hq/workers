@@ -1210,8 +1210,11 @@ pub fn create_ticket(
         None => None,
     };
     let criteria = criteria::set(&[], input.criteria.as_deref().unwrap_or_default())?;
-    let wanted = input.after.as_deref().unwrap_or_default();
-    let after_ids = after::set(board, "the new ticket", None, &[], wanted)?;
+    let asked = after::Asked {
+        set: input.after.as_deref(),
+        ..after::Asked::default()
+    };
+    let after_ids = after::set(board, "the new ticket", None, &[], &asked)?;
     let priority = trimmed(input.priority.as_deref())
         .or_else(|| context.priorities.first().cloned())
         .unwrap_or_else(|| "medium".to_string());
@@ -1302,8 +1305,11 @@ pub struct UpdatePatch {
     pub due_at: Option<Option<String>>,
     /// The whole list; an entry already there keeps whether it is met.
     pub criteria: Option<Vec<CriterionInput>>,
-    /// Tickets (uuid or key) it comes after: the whole list.
+    /// Tickets (uuid or key) it comes after: the whole list. Then `remove_after`
+    /// and `add_after` edit it, in that order, as the labels are.
     pub after: Option<Vec<String>>,
+    pub add_after: Option<Vec<String>>,
+    pub remove_after: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -1364,14 +1370,13 @@ pub fn update_ticket(
         .as_deref()
         .map(|wanted| criteria::set(&current.criteria, wanted))
         .transpose()?;
-    let after = match &patch.after {
-        Some(wanted) => {
-            let had = &current.after_ids;
-            let ids = after::set(board, &current.key, Some(&id), had, wanted)?;
-            Some((after::told(board, had, &ids), ids))
-        }
-        None => None,
+    let asked = after::Asked {
+        set: patch.after.as_deref(),
+        remove: patch.remove_after.as_deref().unwrap_or_default(),
+        add: patch.add_after.as_deref().unwrap_or_default(),
     };
+    let after_ids = after::set(board, &current.key, Some(&id), &current.after_ids, &asked)?;
+    let after = after::told(board, &current.after_ids, &after_ids);
     let mut changes: Vec<Change> = Vec::new();
     let mut related: Vec<String> = Vec::new();
     {
@@ -1431,10 +1436,8 @@ pub fn update_ticket(
             }
             ticket.criteria = criteria;
         }
-        if let Some((told, ids)) = after {
-            apply(&told.field, told.from, told.to);
-            ticket.after_ids = ids;
-        }
+        apply(&after.field, after.from, after.to);
+        ticket.after_ids = after_ids;
         if patch.labels.is_some() || patch.add_labels.is_some() || patch.remove_labels.is_some() {
             let mut labels = match &patch.labels {
                 Some(labels) => clean_labels(labels),

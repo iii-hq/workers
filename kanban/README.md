@@ -359,18 +359,21 @@ subtask from the parent, and you can change them.
 
 **What comes after what.** A ticket can say that it comes after others.
 `after` on `kanban::ticket::create` and `kanban::ticket::update` is the whole
-list, by key or uuid, at most 10, of any project; `[]` empties it. **It only
-informs**: a card says what it waits for, and nothing is held back. Dispatch,
-the agents, the pace, the day a project lands and every order are the same with
-it and without it.
+list, by key or uuid, at most 10, of any project; `[]` empties it. On an update,
+`remove_after` and `add_after` change some of it, so that two writers at once
+undo nothing of each other's; what is added goes last. **It only informs**: a
+card says what it waits for, and nothing is held back. Dispatch, the agents, the
+pace, the day a project lands and every order are the same with it and without
+it.
 
 ```bash
-iii call kanban::ticket::update --json '{"id":"KAN-67","after":["KAN-58"]}'
+iii call kanban::ticket::update --json '{"id":"KAN-67","add_after":["KAN-58"]}'
 ```
 
 - Refused, saying why: a ticket that isn't there or is deleted, the ticket
   itself, one that already comes after it (through others too), a blank entry,
-  and more than 10.
+  and more than 10. `remove_after` refuses nothing: one that isn't in the list
+  is skipped.
 - A whole ticket lists them in `after`, each `{ id, key, title, done, status,
   stage }`; a card and a milestone's ticket in `kanban::overview::get` have
   `{ id, key, title, done }`, and leave an empty list out. `done` means that
