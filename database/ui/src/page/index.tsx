@@ -128,6 +128,13 @@ interface Hop {
 /** The newest open request each pane has answered. The console hands it in
  * again when the page comes back, and it must not win twice. */
 const answered = new Map<string, number>()
+/** The newest any pane has. One that comes back to its own place later, in
+ * another workspace tab, is not who it was meant for. */
+let newestAnswered = 0
+function answer(paneKey: string, id: number) {
+  answered.set(paneKey, id)
+  newestAnswered = Math.max(newestAnswered, id)
+}
 
 export function DatabasePage({
   host,
@@ -141,6 +148,7 @@ export function DatabasePage({
   const paneKey = paneId || tabId
   const [kept, keep] = usePaneState<unknown>(`database:${paneKey}:view`, null)
   const [left] = useState(() => parsePageView(kept))
+  const [meantForOthers] = useState(left.table === null ? 0 : newestAnswered)
   const [keptLook, keepLook] = usePaneState<unknown>(`database:${paneKey}:table`, null)
   const [selectedDb, setSelectedDb] = useState(left.db)
   const [selectedTable, setSelectedTable] = useState(left.table)
@@ -333,10 +341,10 @@ export function DatabasePage({
   // db/table pair only becomes valid once both requests settle.
   const shellRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (!panelContext || panelContext.id === answered.get(paneKey)) return
+    if (!panelContext || panelContext.id === answered.get(paneKey) || panelContext.id <= meantForOthers) return
     const context = parseDatabasePanelContext(panelContext.context)
     if (!context) {
-      answered.set(paneKey, panelContext.id)
+      answer(paneKey, panelContext.id)
       return
     }
     const targetDb = context.db ?? activeDb?.name
@@ -350,17 +358,17 @@ export function DatabasePage({
     }
     // A connection without a table (a mention, say): showing it is all.
     if (!context.table) {
-      answered.set(paneKey, panelContext.id)
+      answer(paneKey, panelContext.id)
       return
     }
     const table = context.table
     if (!tables.some((t) => t.name === table)) return
-    answered.set(paneKey, panelContext.id)
+    answer(paneKey, panelContext.id)
     setTrail([])
     setSelectedTable(table)
     setMode('data')
     if (narrow) setDrilled(true)
-  }, [panelContext, paneKey, activeDb, dbs, tables, narrow])
+  }, [panelContext, paneKey, meantForOthers, activeDb, dbs, tables, narrow])
 
   // The page's verbs, for the palette and for the keyboard while this pane
   // has the focus. The keys stay clear of the console's own.

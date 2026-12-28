@@ -192,6 +192,18 @@ it('comes back to its database when another one comes first', async () => {
   expect(mounted).toEqual([{ db: 'shop', table: 'orders', filters: [] }])
 })
 
+it('leaves a pane alone that comes back after another one answered the request', async () => {
+  await open({ paneId: 'two' })
+  await pick('orders')
+  await close()
+  const panelContext = { id: 5, context: { table: 'customers' } } as never
+  await open({ panelContext })
+  expect(mounted.at(-1)?.table).toBe('customers')
+  await close()
+  await open({ paneId: 'two', panelContext })
+  expect(mounted.map(({ table }) => table)).toEqual(['orders'])
+})
+
 it('answers a request to open a table once, not again when it comes back', async () => {
   const panelContext = { id: 7, context: { table: 'customers' } } as never
   await open({ panelContext })
