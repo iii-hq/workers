@@ -133,7 +133,7 @@ async fn run(
 ) -> (ProbeStatus, Option<String>) {
     let checked = match Checked::of(entry, host).await {
         Ok(checked) => checked,
-        Err(e) => return (ProbeStatus::Failed, Some(e)),
+        Err(unstarted) => return (unstarted.status, Some(unstarted.why)),
     };
     let spec = SpawnSpec {
         command: &entry.command,

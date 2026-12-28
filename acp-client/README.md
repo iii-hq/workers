@@ -43,7 +43,7 @@ iii call acp-client::agents::probe --json '{"agent":"opencode"}'
 {"agent": "opencode", "harness": "acp-opencode", "name": "OpenCode", "state": "ready", "agent_name": "OpenCode", "agent_version": "…", …}
 ```
 
-`acp-client::agents::list` shows every agent the same way, and the entries that were skipped and why. Its rows carry `builtin: true` for the agents the worker found on the agent PATH (see [Built-in agents](#built-in-agents)), `command`: the command the agent starts with, for a built-in with its arguments, `can_sign_in`: the agent is signed out and its last `initialize` listed a sign-in method (a terminal command only when the sign-in can run it, so never on Windows), and `can_sign_out`: the agent is ready and can sign out over ACP (`agentCapabilities.auth.logout` on version 1, any sign-in method on version 2).
+`acp-client::agents::list` shows every agent the same way, and the entries that were skipped and why. Its rows carry `builtin: true` for the agents the worker found on the agent PATH (see [Built-in agents](#built-in-agents)), `command`: the command the agent starts with, for a built-in with its arguments, `can_sign_in`: the agent is signed out and its last `initialize` listed a sign-in method (a terminal command only when the sign-in can run it, so never on Windows), and `can_sign_out`: the agent is ready and can sign out over ACP (`agentCapabilities.auth.logout` on version 1, any sign-in method on version 2), or its key is one that iii keeps. Such an agent's row has `kept_key: true` too, and, while it needs a sign-in, `why`: what its maker said, or that the key can't be read.
 
 ## Signing in and out from the app
 
@@ -145,7 +145,7 @@ The agent runs with the `node` on the agent PATH, which isn't part of what iii i
 **An agent of iii's own** is for a maker who has a library for Node instead of a program. It is listed with the others and installed the same way: its page names the library, its one version and all packages that come along, and after the yes npm brings exactly those. What differs:
 
 - iii doesn't ship the library. The program that loads it is iii's own, comes with the worker and is written to `data/acp-agents/.adapters` before each start. It gets the library's folder in a variable, and in another one a folder for its chats, `data/acp-agents/.kept/<id>`, which stays when the library is updated or removed.
-- It has no way to ask before a step yet, so it runs only in a chat on Full, or with `"auto_allow": true`. In any other chat the message fails, says so and starts nothing.
+- It has no way to ask before a step yet, so it runs only in a chat on Full, or with `"auto_allow": true`. In any other chat, and in every one with `"auto_allow"` `false` or `"edits"`, the message fails, says why and starts nothing.
 - When the worker looks what it offers, it is told so (`_meta.iii.probe`): it then starts none of your hooks and servers, and keeps no chat.
 - When it can't list its models, a picked one can't be set: the message fails and says so, instead of running on another.
 - Where it needs a key, iii keeps that one: it is in the `secrets` worker, encrypted, and only acp-client may read it (`secrets::compare-and-set`, `secrets::resolve` and `secrets::delete`, under a name such as `ACP_CLIENT_CURSOR_KEY`). Each process of the agent gets it on its standard input right after `initialize`, so it is in no other file, and in no argument, environment variable or log. On Full the agent's commands run as you, on your computer. Such a command could read the key as any program of yours can.

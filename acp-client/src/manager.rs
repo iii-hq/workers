@@ -66,6 +66,9 @@ pub struct AgentRow {
     /// Its sign-in is a key that iii keeps for it, and nothing outside iii has.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub kept_key: bool,
+    /// Why such an agent needs a sign-in, without how to do it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     /// Only in the answer to a sign-out: what the person should know after it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -797,8 +800,9 @@ impl Manager {
             said["capabilities"]["mode_follows"] = Value::Bool(true);
         }
         let mut before = Before::of(self.options.builtins, &entry);
-        // With every request allowed it runs in any chat.
-        before.full_only &= self.auto_allow() != AutoAllow::All;
+        // With every request allowed it runs in any chat, and where they are
+        // asked for whatever the chat says, Full doesn't help.
+        before.full_only &= self.auto_allow() == AutoAllow::Chat;
         before.tell(&mut said);
         Ok(said)
     }
@@ -1065,14 +1069,23 @@ fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> 
     };
     let info = cache.and_then(|c| c.agent_info.as_ref());
     // Only a terminal method is checked as the sign-in would: the stored methods come from a process not told that links can be shown, so the sign-in may offer more.
+    // One whose key iii keeps always can: it may not have started once.
+    let kept_key = entry.kept_key().is_some();
     let can_sign_in = state == "sign_in"
-        && cache.is_some_and(|c| {
-            c.auth_methods.iter().any(|m| {
-                m["type"] != "terminal"
-                    || !crate::sign_in::usable(std::slice::from_ref(m), &[]).is_empty()
-            })
-        });
-    let signs_out = entry.kept_key().is_some() || cache.is_some_and(crate::sign_in::signs_out);
+        && (kept_key
+            || cache.is_some_and(|c| {
+                c.auth_methods.iter().any(|m| {
+                    m["type"] != "terminal"
+                        || !crate::sign_in::usable(std::slice::from_ref(m), &[]).is_empty()
+                })
+            }));
+    let why = detail.as_deref().filter(|_| kept_key && state == "sign_in");
+    let why = why.map(|detail| {
+        let how = cache.map(|c| c.sign_in_detail(&entry.command, &entry.args));
+        let said = how.and_then(|how| detail.strip_suffix(&how));
+        said.unwrap_or(detail).trim().to_string()
+    });
+    let signs_out = kept_key || cache.is_some_and(crate::sign_in::signs_out);
     let can_sign_out = state == "ready" && signs_out;
     AgentRow {
         agent: entry.key.clone(),
@@ -1087,7 +1100,8 @@ fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> 
         builtin: entry.builtin,
         can_sign_in,
         can_sign_out,
-        kept_key: entry.kept_key().is_some(),
+        kept_key,
+        why: why.filter(|why| !why.is_empty()),
         note: None,
     }
 }

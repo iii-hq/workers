@@ -122,7 +122,7 @@ impl Manager {
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(&entry));
         let checked = match Checked::of(&entry, self.host().as_ref()).await {
             Ok(checked) => checked,
-            Err(e) => return Ok(failed(e)),
+            Err(unstarted) => return Ok(failed(unstarted.why)),
         };
         let spec = SpawnSpec {
             command: &entry.command,

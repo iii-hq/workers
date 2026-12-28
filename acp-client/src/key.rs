@@ -3,7 +3,10 @@
 //! is read for each process of the agent, handed over on that process's
 //! standard input, and never written anywhere else.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
+use tokio::time::{Instant, sleep};
 
 use crate::config::AgentEntry;
 use crate::describe::WORKER;
@@ -13,6 +16,9 @@ use crate::host::Host;
 /// answer to a sign-in in a browser has the new key in the same place.
 const METHOD: &str = "api-key";
 const TIMEOUT_MS: u64 = 10_000;
+/// How long the key is waited for when the `secrets` worker isn't there: it
+/// can start after this one.
+const STARTS_WITHIN: Duration = Duration::from_secs(5);
 
 /// Where an agent's key is, and who made it.
 #[derive(Debug, PartialEq)]
@@ -91,13 +97,23 @@ async fn ask(host: &dyn Host, function: &str, payload: Value) -> Result<Value, R
 }
 
 impl Kept {
-    /// The key; none before a sign-in, and without a `secrets` worker. The
-    /// error is for the person.
+    /// The key; none before a sign-in. The error is for the person.
     pub(crate) async fn read(&self, host: &dyn Host) -> Result<Option<Key>, String> {
         let reference = format!("secret://{}", self.secret);
-        let said = match ask(host, "secrets::resolve", json!({"ref": reference})).await {
+        let until = Instant::now() + STARTS_WITHIN;
+        let said = loop {
+            let said = ask(host, "secrets::resolve", json!({"ref": reference})).await;
+            if said != Err(Refusal::NoWorker) || Instant::now() >= until {
+                break said;
+            }
+            sleep(Duration::from_millis(500)).await;
+        };
+        let said = match said {
             Ok(answer) => answer["value"].as_str().map(|key| Key(key.to_string())),
-            Err(Refusal::NoWorker | Refusal::NoSecret) => return Ok(None),
+            Err(Refusal::NoSecret) => return Ok(None),
+            Err(Refusal::NoWorker) => {
+                return Err("iii's secrets worker, which has its key, isn't running.".into());
+            }
             Err(why) => {
                 return Err(format!("iii's secrets worker didn't give its key ({why})."));
             }
@@ -157,12 +173,16 @@ impl Kept {
                 "value": key.0,
                 "consumers": [WORKER],
             });
-            let answer = ask(host, "secrets::compare-and-set", payload).await;
-            let answer =
-                answer.map_err(|why| format!("iii's secrets worker didn't take it ({why})."))?;
-            if answer["swapped"] == true {
-                return Ok(());
-            }
+            let why = match ask(host, "secrets::compare-and-set", payload).await {
+                Ok(answer) if answer["swapped"] == true => return Ok(()),
+                Ok(_) => continue,
+                Err(why) => why,
+            };
+            // It may have taken it, and only its answer got lost.
+            return match self.read(host).await {
+                Ok(Some(there)) if there == *key => Ok(()),
+                _ => Err(format!("iii's secrets worker didn't take it ({why}).")),
+            };
         }
         Err("The key changed in iii's secrets at the same time.".into())
     }

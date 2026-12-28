@@ -32,6 +32,7 @@ const HARNESS: &str = "acp-reg-grok-build-cursor";
 const SECRET: &str = "ACP_CLIENT_CURSOR_KEY";
 const KEY: &str = "crsr_made_up_key_0123456789";
 const NEWER: &str = "crsr_made_up_newer_9876543210";
+const VALID: &str = "The key stays valid at Cursor until it runs out, or until you delete it on https://grok.com/dashboard/api-keys.";
 const HOW: &str = "Sign in from this harness's settings (Sign in to Cursor in your browser)";
 
 /// What the stand-in does: `good` has the keys Cursor takes, `go` ends a
@@ -547,8 +548,15 @@ async fn without_a_place_for_the_key_no_sign_in_starts() {
     }
     ends_with("Grok Build (Cursor) keeps its sign-in in iii's secrets worker, and that isn't running. Add the worker `secrets`, then sign in.").await;
     assert!(desk.asked("login").is_empty());
-    // Nor does its row break: it asks for a sign-in.
-    assert_eq!(desk.worker.probe(AGENT).await.unwrap().state, "sign_in");
+    // Nor does its row break: it says why, and has its button.
+    let row = desk.worker.probe(AGENT).await.unwrap();
+    assert_eq!((row.state.as_str(), row.can_sign_in), ("sign_in", true));
+    assert_eq!(
+        row.why.as_deref(),
+        Some(
+            "Grok Build (Cursor) wasn't started. iii's secrets worker, which has its key, isn't running."
+        )
+    );
 }
 
 #[tokio::test]
@@ -561,14 +569,14 @@ async fn a_key_that_could_not_be_kept_is_no_sign_in() {
     desk.host.answer_with("secrets::compare-and-set", refuses);
     assert_eq!(
         why(&desk.sign_in(KEY).await),
-        format!("{failed} iii's secrets worker didn't take it (VAULT_ERROR).")
+        format!("{failed} iii's secrets worker didn't take it (VAULT_ERROR). {VALID}")
     );
     desk.host.answer_with("secrets::compare-and-set", |_| {
         Ok(json!({"swapped": false}))
     });
     assert_eq!(
         why(&desk.sign_in(KEY).await),
-        format!("{failed} The key changed in iii's secrets at the same time.")
+        format!("{failed} The key changed in iii's secrets at the same time. {VALID}")
     );
     assert_eq!(desk.kept(), None);
     assert_eq!(desk.worker.probe(AGENT).await.unwrap().state, "sign_in");
@@ -592,6 +600,17 @@ async fn it_says_whose_account_pays_and_where_it_runs() {
     assert_eq!(said["full_only"], true);
     assert!(desk.row().await.kept_key);
 
+    // Where requests are asked for whatever the chat says, Full doesn't help.
+    let never = RawConfig::from_value(&json!({"auto_allow": false}));
+    desk.worker.apply_config(never).await;
+    let said = desk.worker.describe(AGENT).await.unwrap();
+    assert_eq!(said.get("full_only"), None);
+    desk.send("t1", "hi").await;
+    let end = desk.end("t1").await;
+    let reason = end["reason"].as_str().unwrap();
+    assert!(reason.contains("“Permission requests”"), "{reason}");
+    assert!(reason.ends_with("Nothing was started."), "{reason}");
+
     // With every request allowed it runs in any chat.
     let all = RawConfig::from_value(&json!({"auto_allow": true}));
     desk.worker.apply_config(all).await;
@@ -610,12 +629,7 @@ async fn a_sign_out_deletes_the_key_and_says_that_it_stays_valid() {
 
     let row = desk.worker.sign_out(AGENT).await.unwrap();
     assert_eq!(row.state, "sign_in");
-    assert_eq!(
-        row.note.as_deref(),
-        Some(
-            "The key stays valid at Cursor until it runs out, or until you delete it on https://grok.com/dashboard/api-keys."
-        )
-    );
+    assert_eq!(row.note.as_deref(), Some(VALID));
     assert_eq!(desk.kept(), None);
     // The chat's process still has the key, and gets no message any more.
     desk.send("t2", "hi").await;
@@ -684,6 +698,7 @@ async fn a_key_cursor_no_longer_takes_asks_for_a_new_sign_in() {
     desk.takes(&[]);
     let row = desk.worker.probe(AGENT).await.unwrap();
     assert_eq!((row.state.as_str(), row.detail), ("sign_in", Some(says)));
+    assert_eq!(row.why.as_deref(), Some("Invalid API key."));
 }
 
 #[tokio::test]
@@ -692,10 +707,53 @@ async fn a_key_that_cannot_be_read_is_not_a_missing_one() {
     desk.host
         .answer_with("secrets::resolve", |_| Err(refusal("KEY_MISMATCH")));
     let row = desk.worker.probe(AGENT).await.unwrap();
-    assert_eq!(row.state, "soon");
-    let detail = row.detail.unwrap();
-    assert!(
-        detail.contains("Grok Build (Cursor) wasn't started. iii's secrets worker didn't give its key (KEY_MISMATCH)."),
-        "{detail}"
+    // A new sign-in says what to do about it, so its button is there.
+    assert_eq!((row.state.as_str(), row.can_sign_in), ("sign_in", true));
+    assert_eq!(
+        row.why.as_deref(),
+        Some(
+            "Grok Build (Cursor) wasn't started. iii's secrets worker didn't give its key (KEY_MISMATCH)."
+        )
     );
+}
+
+/// `secrets` can start after this worker: a key that is there isn't taken for
+/// a sign-out.
+#[tokio::test]
+async fn a_secrets_worker_that_starts_later_is_waited_for() {
+    let desk = Desk::new().await;
+    desk.takes(&[KEY]);
+    desk.sign_in(KEY).await;
+    let asked = Mutex::new(0);
+    desk.host.answer_with("secrets::resolve", move |_| {
+        let mut asked = asked.lock().unwrap();
+        *asked += 1;
+        match *asked {
+            1 | 2 => Err(refusal("function_not_found")),
+            _ => Ok(json!({"name": SECRET, "value": KEY})),
+        }
+    });
+    desk.send("t1", "hi").await;
+    assert_eq!(desk.end("t1").await["status"], "completed");
+}
+
+/// The write came through, and only its answer was lost.
+#[tokio::test]
+async fn a_key_that_is_there_after_a_failed_write_is_kept() {
+    let desk = Desk::new().await;
+    desk.takes(&[KEY]);
+    desk.host.answer_with("secrets::compare-and-set", |_| {
+        Err("invocation timed out".into())
+    });
+    let asked = Mutex::new(0);
+    desk.host.answer_with("secrets::resolve", move |_| {
+        let mut asked = asked.lock().unwrap();
+        *asked += 1;
+        match *asked {
+            // Before the write.
+            1 => Err(refusal("SECRET_NOT_FOUND")),
+            _ => Ok(json!({"name": SECRET, "value": KEY})),
+        }
+    });
+    assert_eq!(desk.sign_in(KEY).await.state, Phase::Done);
 }

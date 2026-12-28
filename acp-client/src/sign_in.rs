@@ -789,7 +789,8 @@ async fn keep_key(
     // A failed write leaves `unanswered`: it may have come through.
     let done = kept.keep(manager.host().as_ref(), &key).await;
     done.map_err(|why| {
-        format!("{maker} signed you in, but iii couldn't keep the key, so you aren't signed in here. {why}")
+        let valid = kept.still_valid();
+        format!("{maker} signed you in, but iii couldn't keep the key, so you aren't signed in here. {why} {valid}")
     })
 }
 
@@ -1067,7 +1068,10 @@ async fn start(
     // The process that gets a new key has no use for the one before.
     let checked = match links {
         true => Checked::without_key(entry).await?,
-        false => Checked::of(entry, manager.host().as_ref()).await?,
+        false => {
+            let checked = Checked::of(entry, manager.host().as_ref()).await;
+            checked.map_err(|unstarted| unstarted.why)?
+        }
     };
     let spec = SpawnSpec {
         command: &entry.command,

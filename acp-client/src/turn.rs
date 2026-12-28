@@ -16,7 +16,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 use crate::allow::{self, ChatFolder, Named};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
-use crate::checked::Checked;
+use crate::checked::{Checked, Unstarted};
 use crate::config::{AgentEntry, AutoAllow, Origin};
 use crate::descriptors::EFFORT;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
@@ -702,12 +702,12 @@ impl Turn {
         // Once: a second try with another version starts the same files.
         let checked = match Checked::of(&self.entry, self.manager.host().as_ref()).await {
             Ok(checked) => checked,
-            Err(why) => {
+            Err(Unstarted { why, status }) => {
                 // Settings say so too, as after a probe.
                 let detail = why.clone();
                 self.manager
                     .record_outcome(&self.origin(), move |c| {
-                        c.status = ProbeStatus::Failed;
+                        c.status = status;
                         c.detail = Some(detail);
                     })
                     .await;
@@ -750,8 +750,15 @@ impl Turn {
                 pi_asks = Some(asks.map_err(|error| self.asks_nobody(&error.to_string()))?);
             }
             Some(AsksBy::Nothing) => {
+                let why = match self.manager.auto_allow() {
+                    // Then a chat on Full asks for each request too.
+                    AutoAllow::Off | AutoAllow::Edits => {
+                        "and the setting “Permission requests” of ACP agents asks for them in every chat. Let it follow the chat's permission mode, and put this chat on Full"
+                    }
+                    _ => "so it runs only in chats on Full",
+                };
                 return Err(Failure::Other(format!(
-                    "{} can't ask before each step yet, so it runs only in chats on Full. Nothing was started.",
+                    "{} can't ask before each step yet, {why}. Nothing was started.",
                     self.entry.name
                 )));
             }

@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::cache::ProbeStatus;
 use crate::config::AgentEntry;
 use crate::host::Host;
 use crate::key::Key;
@@ -26,17 +27,31 @@ pub struct Checked {
     pub(crate) key: Option<Key>,
 }
 
+/// Why an agent wasn't started, for the person, and what its row says then.
+#[derive(Debug)]
+pub(crate) struct Unstarted {
+    pub(crate) why: String,
+    /// `SignIn` where its key can't be read: a new sign-in, or a look into
+    /// iii's secrets, puts that right.
+    pub(crate) status: ProbeStatus,
+}
+
 impl Checked {
     /// [`Checked::without_key`], with the key of an agent that needs one. One
     /// nobody signed in to starts without, and says so itself.
-    pub(crate) async fn of(entry: &AgentEntry, host: &dyn Host) -> Result<Checked, String> {
-        let checked = Checked::without_key(entry).await?;
+    pub(crate) async fn of(entry: &AgentEntry, host: &dyn Host) -> Result<Checked, Unstarted> {
+        let unstarted = |why, status| Unstarted { why, status };
+        let checked = Checked::without_key(entry).await;
+        let checked = checked.map_err(|why| unstarted(why, ProbeStatus::Failed))?;
         let Some(kept) = entry.kept_key() else {
             return Ok(checked);
         };
         match kept.read(host).await {
             Ok(key) => Ok(Checked { key }),
-            Err(why) => Err(format!("{} wasn't started. {why}", entry.name)),
+            Err(why) => {
+                let why = format!("{} wasn't started. {why}", entry.name);
+                Err(unstarted(why, ProbeStatus::SignIn))
+            }
         }
     }
 
