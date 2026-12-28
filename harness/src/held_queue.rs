@@ -437,7 +437,13 @@ pub(crate) fn answer_without<'a>(
     rows: &'a [QueuedMessage],
 ) -> BoxFuture<'a, ()> {
     Box::pin(async move {
-        if !any_written(deps, session_id, rows).await {
+        // What [`deliver_first`] promised is owed a turn whatever it wrote: that can be one
+        // another Resume had released.
+        let is_promise = |last: &TurnRecord| {
+            last.status.is_terminal() && last.continues && last.written_at == Some(at)
+        };
+        let promised = matches!(last_turn(deps, session_id).await, Ok(last) if is_promise(&last));
+        if !promised && !any_written(deps, session_id, rows).await {
             return;
         }
         let answered = async {
@@ -445,8 +451,7 @@ pub(crate) fn answer_without<'a>(
             let mut last = last_turn(deps, session_id).await?;
             // One that goes on reads the transcript. What [`deliver_first`] promised is
             // this one.
-            let promised = last.status.is_terminal() && last.written_at == Some(at);
-            if goes_on(&last) && !promised {
+            if goes_on(&last) && !is_promise(&last) {
                 return Ok(());
             }
             let cfg = deps.cfg().await;

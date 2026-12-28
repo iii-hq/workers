@@ -225,6 +225,28 @@ describe('useQueuedEdits', () => {
     expect(hook.result.current.edits.held.has('q1')).toBe(true)
   })
 
+  it('a message that could not be taken out can be edited once it is paused', async () => {
+    let paused = false
+    const { hook } = setup({
+      removeQueued: async () => {
+        throw new Error('connection lost')
+      },
+      listQueued: async () => [{ id: 'q1' }],
+      isPaused: () => paused,
+    })
+    let browsed: boolean | undefined
+    const browse = () =>
+      act(async () => {
+        browsed = await hook.result.current.edits.reserve('q1')
+      })
+    await browse()
+    expect(browsed).toBe(false)
+    paused = true
+    await browse()
+    expect(browsed).toBe(true)
+    expect(hook.result.current.edits.held.has('q1')).toBe(true)
+  })
+
   it('browsing back in before the reservation answers keeps the message', async () => {
     // ↑, ↓, ↑ faster than the harness answers: one request, nothing sent,
     // and the message is still the composer's to edit.
