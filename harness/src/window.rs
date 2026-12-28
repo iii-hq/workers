@@ -15,11 +15,12 @@
 //!   that reply, and the move is persisted as a [`MESSAGE_ORDER`] entry so
 //!   every later window keeps it there.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
 use crate::clients::session::LoadedEntry;
+use crate::types::attachment_names::FileNames;
 use crate::types::content::ContentBlock;
 use crate::types::message::{
     AgentMessage, AssistantMessage, FunctionResultMessage, UserMessage, UserRoleTag,
@@ -242,7 +243,9 @@ fn move_anchor(list: &[(String, AgentMessage)]) -> Option<usize> {
 
 /// Build the window of `session_id`: every message entry (and replayed notice)
 /// in log order, `file` references rewritten as `<attachment>` blocks that
-/// name `session::read-attachment` for this session, every persisted [`MESSAGE_ORDER`] applied —
+/// name `session::read-attachment` for this session and their names in place
+/// of their tokens (`known`: those named before the window, from its
+/// compaction record), every persisted [`MESSAGE_ORDER`] applied —
 /// the order the model saw them in — then cut at `tail_start` (compaction
 /// records its tail in that same order). User messages logged after
 /// `prev_watermark` (while the last reply generated) but before that reply or
@@ -258,13 +261,14 @@ pub fn build(
     session_id: &str,
     entries: &[LoadedEntry],
     window_start: usize,
+    known: &FileNames,
     prev_watermark: Option<&str>,
     own_reply: Option<&str>,
 ) -> Window {
     let mut orders: Vec<MessageOrder> = Vec::new();
     let mut list: Vec<(String, AgentMessage)> = Vec::new();
     // Log position of every model-facing entry, for the window cut.
-    let mut logged_at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut logged_at: HashMap<String, usize> = HashMap::new();
     // Real user messages logged after the previous step's watermark.
     let mut arrived: HashSet<&str> = HashSet::new();
     let mut past_watermark = false;
@@ -281,14 +285,10 @@ pub fn build(
             // provider-llamacpp's would send an empty assistant row.
             (Some(AgentMessage::Assistant(reply)), _) if reply.cut_before_reply() => None,
             (Some(message), _) => {
-                let mut message = message.clone();
-                // Each stored file becomes an <attachment> block that names
-                // the read call; persisted entries keep the refs.
-                message.strip_file_blocks(Some(session_id));
                 if past_watermark && matches!(message, AgentMessage::User(_)) {
                     arrived.insert(entry.entry_id.as_str());
                 }
-                Some(message)
+                Some(message.clone())
             }
             (None, Some(custom)) if custom.custom_type == MODEL_NOTICE => {
                 notice_message(&custom.data)
@@ -351,10 +351,75 @@ pub fn build(
     if let Some(order) = &new_order {
         apply_order(&mut list, order);
     }
+    // In the order the model sees them, so that a message reads the same in
+    // every window it is in ([`files_before`]).
+    let mut files = known.clone();
+    for (id, message) in &mut list {
+        match &entries[logged_at[id]].message {
+            // Each stored file becomes an <attachment> block that names the
+            // read call; persisted entries keep the refs.
+            Some(logged) => {
+                message.strip_file_blocks(Some(session_id), &files);
+                files.remember(logged.content());
+            }
+            // A notice goes as it was first sent. Its files have names too.
+            None => files.remember(message.content()),
+        }
+    }
     Window {
         candidate: list,
         new_order,
     }
+}
+
+/// The files named before `tail` in the window `candidate` of `entries`, which
+/// opened with `known`; all of them when `tail` is not in it. A compaction
+/// that keeps the window from `tail` on records them for the next one, where
+/// the messages it keeps have to read as the model was sent them.
+pub fn files_before(
+    tail: Option<&str>,
+    entries: &[LoadedEntry],
+    candidate: &[(String, AgentMessage)],
+    known: &FileNames,
+) -> FileNames {
+    let logged: HashMap<&str, &AgentMessage> = entries
+        .iter()
+        .filter_map(|entry| Some((entry.entry_id.as_str(), entry.message.as_ref()?)))
+        .collect();
+    let mut files = known.clone();
+    candidate
+        .iter()
+        .take_while(|(id, _)| Some(id.as_str()) != tail)
+        // A notice is in the window as it is in the log.
+        .map(|(id, message)| logged.get(id.as_str()).copied().unwrap_or(message))
+        .for_each(|message| files.remember(message.content()));
+    files
+}
+
+/// The marks in the origin of a user message that a turn wrote to itself: a
+/// skills update, a rejected result's nudge, a cut reply's.
+const OWN_MESSAGE_MARKS: [&str; 3] = ["skill_update", "validation", "resume"];
+
+/// Where `candidate` has user messages that nobody sent: notices, and what a
+/// turn wrote to itself. Each goes on with the exchange it is in, so no
+/// compaction takes one for the start of the last exchange. A sub-agent's
+/// report or an observer's notification does begin one: it was sent to the
+/// agent, and wakes it.
+pub fn notice_indices(entries: &[LoadedEntry], candidate: &[(String, AgentMessage)]) -> Vec<usize> {
+    let nobodys: HashSet<&str> = entries
+        .iter()
+        .filter(|entry| {
+            let origin = entry.origin.as_ref();
+            entry.message.is_none()
+                || OWN_MESSAGE_MARKS
+                    .iter()
+                    .any(|mark| origin.is_some_and(|origin| origin[*mark] == true))
+        })
+        .map(|entry| entry.entry_id.as_str())
+        .collect();
+    (0..candidate.len())
+        .filter(|&index| nobodys.contains(candidate[index].0.as_str()))
+        .collect()
 }
 
 /// Whether a call in entry `id`'s assistant message has a result logged after
@@ -451,6 +516,25 @@ mod tests {
     use crate::clients::session::LoadedCustom;
     use crate::types::event::StopReason;
     use crate::types::message::empty_assistant;
+
+    /// A window with no compaction before it.
+    fn build(
+        session_id: &str,
+        entries: &[LoadedEntry],
+        start: usize,
+        prev_watermark: Option<&str>,
+        own_reply: Option<&str>,
+    ) -> Window {
+        let known = FileNames::default();
+        super::build(
+            session_id,
+            entries,
+            start,
+            &known,
+            prev_watermark,
+            own_reply,
+        )
+    }
 
     fn msg(id: &str, message: AgentMessage) -> LoadedEntry {
         LoadedEntry {
@@ -590,7 +674,7 @@ mod tests {
             AgentMessage::User(u) => assert_eq!(
                 u.content,
                 vec![
-                    ContentBlock::text("What is in @attachment(id=\"a_1\")?"),
+                    ContentBlock::text("What is in notes.md?"),
                     ContentBlock::text(
                         "<attachment id=\"a_1\" name=\"notes.md\" mime=\"text/markdown\" size=\"42\">\nRead it with session::read-attachment {\"session_id\":\"s_42\",\"attachment_id\":\"a_1\"}\n</attachment>"
                     ),
@@ -600,6 +684,178 @@ mod tests {
         }
         // The persisted entry keeps its file block.
         assert_eq!(entries[0].message.as_ref(), Some(&with_file));
+    }
+
+    /// Prevents: a compaction changing the messages it keeps, which costs the
+    /// cached prefix after the summary and the reasoning bound to it.
+    #[test]
+    fn the_messages_a_compaction_keeps_read_as_they_were_sent() {
+        let sent = |text: &str, files: &[(&str, &str)]| -> AgentMessage {
+            let mut content = vec![json!({ "type": "text", "text": text })];
+            content.extend(files.iter().map(|(id, name)| {
+                json!({ "type": "file", "attachment_id": id, "name": name, "mime": "image/png", "size": 1 })
+            }));
+            serde_json::from_value(json!({ "role": "user", "timestamp": 1, "content": content }))
+                .unwrap()
+        };
+        let both = r#"fix @attachment(id="a_2") as in @attachment(id="a_1")"#;
+        let result: AgentMessage = serde_json::from_value(json!({
+            "role": "function_result", "function_call_id": "c1", "function_id": "f",
+            "content": [{ "type": "file", "attachment_id": "a_4", "name": "plan.md", "mime": "text/markdown", "size": 1 }],
+            "details": null, "is_error": false, "timestamp": 1
+        }))
+        .unwrap();
+        let notice = sent(both, &[("a_6", "rules.md")]);
+        let order = MessageOrder {
+            after: "r1".into(),
+            moved: vec!["u3".into(), "u4".into()],
+        };
+        let long = "n".repeat(9_000);
+        let entries = vec![
+            msg("u1", sent("one", &[("a_1", "image.png")])),
+            msg("a1", reply("ok")),
+            msg("u2", sent(both, &[("a_2", "image.png")])),
+            custom("n1", MODEL_NOTICE, notice_data("hook", &json!(notice))),
+            // Both arrived while a2 generated: the model has them after its result.
+            msg(
+                "u3",
+                sent(
+                    r#"@attachment(id="a_3") @attachment(id="a_4")"#,
+                    &[("a_3", "plan.md")],
+                ),
+            ),
+            msg(
+                "u4",
+                sent(r#"by @attachment(id="a_6")"#, &[("a_5", "Rules.md")]),
+            ),
+            msg("a2", call("c1")),
+            msg("r1", result),
+            custom("o1", MESSAGE_ORDER, order.to_data()),
+            msg("a3", reply("ok")),
+            // Past what is remembered: the first names go.
+            msg("u5", sent("long", &[("b_1", &long), ("b_2", &long)])),
+            msg("a4", reply("ok")),
+            msg("u6", sent(both, &[])),
+        ];
+        let known = FileNames::default();
+        let whole = build("s", &entries, 0, None, None).candidate;
+        assert_eq!(
+            whole.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            [
+                "u1", "a1", "u2", "n1", "a2", "r1", "u3", "u4", "a3", "u5", "a4", "u6"
+            ]
+        );
+        let words = |at: usize| ContentBlock::join_text(&whole[at].1.content()[..1]);
+        assert_eq!(
+            words(2),
+            r#"fix image.png (a_2) as in image.png (@attachment(id="a_1"))"#
+        );
+        assert_eq!(whole[3].1, notice, "a notice stays as it was sent");
+        assert_eq!(words(6), r#"plan.md (a_3) plan.md (@attachment(id="a_4"))"#);
+        assert_eq!(words(7), r#"by rules.md (@attachment(id="a_6"))"#);
+        assert_eq!(words(11), both, "forgotten");
+
+        // The window that opens at message `tail`, after a compaction of the
+        // one that opened at `from` with `files`.
+        let compact = |from: usize, files: &FileNames, tail: usize| {
+            let id = whole[tail].0.as_str();
+            let mut data = json!({ "summary": "s", "tail_start_entry_id": id });
+            let before = files_before(Some(id), &entries, &whole[from..], files);
+            crate::compaction::record_files(&mut data, &before);
+            let mut log = entries.clone();
+            log.push(custom("k", "compaction", data));
+            let anchor = crate::turn_loop::compaction_anchor("s", &log);
+            let window =
+                super::build("s", &log, anchor.window_start, &anchor.files, None, None).candidate;
+            assert_eq!(window, whole[tail..], "from {id}, after one from {from}");
+            anchor.files
+        };
+        let mut files = known.clone();
+        for tail in 1..whole.len() {
+            compact(0, &known, tail);
+            files = compact(tail - 1, &files, tail);
+        }
+        // All summarised: the next message still finds a file by its name.
+        let all = files_before(None, &entries, &whole[whole.len() - 1..], &files);
+        assert_eq!(all, files_before(None, &entries, &whole, &known));
+    }
+
+    /// Prevents: a compaction that takes what the harness tells the model for
+    /// the start of the last exchange, and summarises the question.
+    #[test]
+    fn only_what_someone_sent_opens_an_exchange() {
+        let from = |id: &str, origin: Value| {
+            let mut entry = msg(id, user("said"));
+            entry.origin = Some(origin);
+            entry
+        };
+        let notice = json!(user("[harness] registry changed"));
+        let entries = [
+            msg("person", user("go")),
+            custom(
+                "notice",
+                MODEL_NOTICE,
+                notice_data("registry-changed", &notice),
+            ),
+            msg("reply", reply("ok")),
+            from("skills", json!({ "skill_update": true })),
+            from("rejected", json!({ "turn_id": "t", "validation": true })),
+            from("cut", json!({ "turn_id": "t", "resume": true })),
+            from("report", json!({ "notification": true, "binding": "b" })),
+            from("task", json!({ "spawn": true })),
+            // Typed in the terminal of an agent that the conversation had.
+            from("typed", json!({ "turn_id": "t" })),
+        ];
+        let window = build("s", &entries, 0, None, None);
+        let nobodys: Vec<&str> = notice_indices(&entries, &window.candidate)
+            .into_iter()
+            .map(|index| window.candidate[index].0.as_str())
+            .collect();
+        assert_eq!(nobodys, ["notice", "skills", "rejected", "cut"]);
+        // The indices are the slice's.
+        assert_eq!(notice_indices(&entries, &window.candidate[3..5]), [0, 1]);
+    }
+
+    /// Prevents: a name that is known or not with how much of the log a step
+    /// read (crate::context_path), or with what came after the message.
+    #[test]
+    fn a_name_comes_only_from_the_window_and_the_messages_before() {
+        let sent = |text: &str, id: &str, name: &str| -> AgentMessage {
+            serde_json::from_value(json!({
+                "role": "user", "timestamp": 1, "content": [
+                    { "type": "text", "text": text },
+                    { "type": "file", "attachment_id": id, "name": name, "mime": "text/markdown", "size": 1 }
+                ]
+            }))
+            .unwrap()
+        };
+        let entries = vec![
+            msg("u1", sent("one", "a_1", "one.md")),
+            msg("a1", reply("ok")),
+            msg("u2", sent("two", "a_2", "two.md")),
+            msg("a2", reply("ok")),
+            msg(
+                "u3",
+                user(
+                    "@attachment(id=\"a_1\"), @attachment(id=\"a_2\") or @attachment(id=\"a_3\")?",
+                ),
+            ),
+            msg("a3", reply("ok")),
+            msg("u4", sent("three", "a_3", "three.md")),
+        ];
+        let read = |entries: &[LoadedEntry], start: usize| {
+            let window = build("s", entries, start, None, None).candidate;
+            let (_, message) = window.into_iter().find(|(id, _)| id == "u3").unwrap();
+            ContentBlock::join_text(message.content())
+        };
+        let whole = "one.md (@attachment(id=\"a_1\")), two.md (@attachment(id=\"a_2\")) or @attachment(id=\"a_3\")?";
+        assert_eq!(read(&entries, 0), whole);
+        assert_eq!(read(&entries[..5], 0), whole);
+        // From u2, after a record that keeps no names.
+        let from_u2 =
+            "@attachment(id=\"a_1\"), two.md (@attachment(id=\"a_2\")) or @attachment(id=\"a_3\")?";
+        assert_eq!(read(&entries, 2), from_u2);
+        assert_eq!(read(&entries[2..], 0), from_u2);
     }
 
     #[test]
