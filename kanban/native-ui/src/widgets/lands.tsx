@@ -2,6 +2,7 @@
 
 import type { Part as RingPart } from '@iii-dev/native-ui'
 import { Column, createMemo, defineWidget, For, Pin, Row, Show, Spine, Text, Timeline } from '@iii-dev/native-ui'
+import { zoneOfDays } from '../api'
 import { dateOf } from '../days'
 import { plural } from '../format'
 import type { ProjectRow } from '../overview'
@@ -109,7 +110,7 @@ function LandsView() {
               dense={small()}
               labelWidth={small() ? 168 : undefined}
               {...(drawn() ? axisOfProject(drawn()?.milestones ?? [], when()) : axisOf('quarter', when()))}
-              zone={undefined}
+              zone={zoneOfDays()}
               now
               nowLabel="Today"
               tracks={tracks()}

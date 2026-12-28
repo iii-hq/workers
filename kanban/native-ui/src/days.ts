@@ -34,7 +34,13 @@ export function calendar(offsets: Offsets): Calendar {
     return minutes * MINUTE
   }
   const day = (at: number) => Math.floor((at + east(at)) / DAY)
-  const starts = (d: Day) => d * DAY - east(d * DAY - east(d * DAY))
+  const starts = (d: Day) => {
+    const at = d * DAY - east(d * DAY - east(d * DAY))
+    if (day(at) >= d) return at
+    // Its midnight is one that the clocks skip: it begins when they are put forward.
+    const skips = offsets.find(([from]) => day(from) === d && day(from - 1) < d)
+    return skips ? skips[0] : at
+  }
   const two = (n: number) => String(n).padStart(2, '0')
   const time = (at: number) => {
     const minutes = Math.floor((at + east(at)) / MINUTE) % (24 * 60)

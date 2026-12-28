@@ -137,6 +137,37 @@ describe('drag and drop', () => {
     expect(host.toasts.at(-1)?.text).toBe("It isn't known whether KAN-2 moved. The engine is not connected")
   })
 
+  it('one in its own column went only if it is where it was put: a comment meanwhile says nothing of that', async () => {
+    const { host, fake } = await start({ fake: board(), live: false })
+    fake.overrides['ticket::move'] = () => {
+      fake.comment('KAN-5', 'Any news?', 'tech-lead')
+      throw unanswered()
+    }
+    await host.drop('lane:todo', 't5', 0)
+    await host.settle()
+    expect(host.toasts.at(-1)?.text).toBe("KAN-5 is in To do now. The engine didn't answer in time")
+    expect(keysOf(host, 'todo')).toEqual(['KAN-1', 'KAN-2', 'KAN-3', 'KAN-4', 'KAN-5'])
+    fake.overrides['ticket::move'] = (p) => {
+      delete fake.overrides['ticket::move']
+      fake.answer('kanban::ticket::move', p)
+      throw unanswered()
+    }
+    await host.drop('lane:todo', 't5', 0)
+    await host.settle()
+    expect(host.toasts).toHaveLength(1)
+    expect(keysOf(host, 'todo')).toEqual(['KAN-5', 'KAN-1', 'KAN-2', 'KAN-3', 'KAN-4'])
+  })
+
+  it('dropped on a folded lane of more cards than are here, it goes after the last one the worker has', async () => {
+    const fake = board()
+    for (let i = 0; i < 80; i++) fake.add({ title: `Later ${i}`, status: 'backlog' })
+    const { host } = await start({ fake, live: false, env: { windowClass: 'wide', width: 1320 } })
+    await host.drop('lane:backlog', 't1', 0, 'lane:todo')
+    await host.settle()
+    expect(fake.column('backlog').at(-1)?.key).toBe('KAN-1')
+    expect(countOf(host, 'backlog')).toBe('81')
+  })
+
   it('two drops of one card go to the worker one after the other', async () => {
     const { host, fake } = await start({ fake: board(), live: false })
     fake.hold('ticket::move')

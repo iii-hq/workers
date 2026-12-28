@@ -43,7 +43,7 @@ import { names, shownRows } from '../derived'
 import { followDoor, forgetLost, goThere, lost } from '../door'
 import { activeCount, isEmpty, withoutScope } from '../filters'
 import { mark, projectHue } from '../format'
-import { asRoot, heard, keep } from '../ground'
+import { asRoot, keep } from '../ground'
 import { header, VIEWS_ROOM } from '../header'
 import { grouping, groupings } from '../lanes'
 import { milestoneWords, otherWords, whoWords } from '../look'
@@ -55,6 +55,7 @@ import {
   clearFilters,
   filtering,
   filters,
+  heard,
   load,
   loadError,
   meta,
@@ -465,13 +466,14 @@ function ProjectButton() {
   )
 }
 
+/** Where the person was before the words took them to the tickets that have them, in whichever field they were typed. */
+let from: View | null = null
+
 /** A word of the title, or the number of a ticket: Enter opens the one it names. */
 function Search(props: { testTag: string; width?: number; padding?: [number, number]; autofocus?: boolean }) {
   const [text, setText] = createSignal(filters().q)
   let timer: number | undefined
   onCleanup(() => clearTimeout(timer))
-  /** Where the person was before the words took them to the tickets that have them. */
-  let from: View | null = null
   const say = (q: string) => {
     clearTimeout(timer)
     if (q === filters().q) return

@@ -141,6 +141,8 @@ export function needWhole(why: Why, on: boolean): void {
 /** How far a lane was paged (the first page, then each Load more): a quiet read keeps that many rows. */
 let pagedTo = FIRST_PAGE
 const [now, setNow] = createSignal(Date.now())
+/** How many times what changes began to be heard since somebody keeps it: what else is read is read then. 0: not yet. */
+export const [heard, setHeard] = createSignal(0)
 
 export { agents, lanes, loadError, loaded, meta, milestones, now, paging, projects, readingAll, releases, setNow }
 
@@ -175,6 +177,11 @@ export function summaryOf(t: Ticket): Summary {
   const { description, created_by, comments, activity, parent, children, progress, activity_total, ...rest } = t
   const { criteria, steps, ...card } = rest
   return card
+}
+
+/** One this app just made: it has a name before the board is read again, and if it can't be. */
+export const madeProject = (made: Project): void => {
+  if (!projectOf(made.id)) setProjects((all) => [...all, made])
 }
 
 function applyMeta(read: BoardRead): void {
@@ -416,10 +423,11 @@ export function moveTicket(id: string, status: string, index?: number, from?: st
       if (optimistic.get(id) === pending) optimistic.delete(id)
       const key = row?.key ?? 'the ticket'
       const now = await asItIs(id, err)
-      // In the same column, only its time says that it was put in another place.
+      // In the same column its place says so: somebody else's comment gives it another time as well.
+      const put = () => (index === undefined ? now?.order !== row?.order : now?.order === index + 1)
       if (
         now?.status === status &&
-        (left !== status || (row && Date.parse(now.updated_at) > Date.parse(row.updated_at)))
+        (left !== status || (row && Date.parse(now.updated_at) > Date.parse(row.updated_at) && put()))
       ) {
         noteOwn(now)
         write(summaryOf(now), { moved: true, from: left })
@@ -462,7 +470,8 @@ function queued<T>(id: string, save: () => Promise<T>): Promise<T> {
 
 /**
  * Changes a card where it was dropped: on screen at once as `drawn` says, then the worker with `patch`; a failure says
- * why and puts the card back as it was (unless something newer of it came). Resolves with whether it was saved.
+ * why and puts the card back as it was, then as the worker has it: what it was may be a change that was refused too.
+ * Something newer of it stays. Resolves with whether it was saved.
  */
 export function changeTicket(row: Summary, drawn: Partial<Summary>, patch: JsonObject): Promise<boolean> {
   if (!online()) {
@@ -488,7 +497,13 @@ export function changeTicket(row: Summary, drawn: Partial<Summary>, patch: JsonO
       }
       const { key } = row
       toast(failure(err, now, `change ${key}`, `${key} doesn't have the change yet`, `${key} changed`), 'error')
-      if (findRow(lanes(), row.id) === next) put(row)
+      if (findRow(lanes(), row.id) !== next) return false
+      put(row)
+      const sure = card ?? (await kanban.ticket(row.id).then(summaryOf, () => null))
+      if (sure && findRow(lanes(), row.id) === row) {
+        put(sure)
+        write(sure)
+      }
       return false
     }
   })

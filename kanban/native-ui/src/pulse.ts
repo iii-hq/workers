@@ -9,10 +9,12 @@ import {
   type Accessor,
   batch,
   createContext,
+  createEffect,
   createMemo,
   createRoot,
   createSignal,
   IiiError,
+  on,
   onCleanup,
   untrack,
   useContext,
@@ -23,7 +25,7 @@ import { last, plural } from './format'
 import { type Need, type Overview, type ProjectRow, partOf } from './overview'
 import { type When, whenOf } from './progress'
 import { alike, shared } from './read'
-import { filters, OFFLINE, onChange, online, readable, toast, unsure } from './state'
+import { filters, heard, OFFLINE, onChange, online, readable, toast, unsure } from './state'
 
 /** The last answer for each project looked at, and for all of them (`''`): one that comes back is there at once. */
 const [answers, setAnswers] = createSignal<ReadonlyMap<string, Overview>>(new Map())
@@ -32,8 +34,13 @@ const [notRead, setNotRead] = createSignal<{ key: string; why: string } | null>(
 /** The worker answers the board, but doesn't know this function. */
 const [older, setOlder] = createSignal(false)
 
-/** The answer that came last for what is on screen: read since, not kept from before. */
-const [arrived, setArrived] = createSignal<{ key: string; read: Overview } | null>(null)
+/** How many reads were begun: of two for the same thing the one begun later is right, whoever asked. */
+let begun = 0
+export const readsBegun = () => begun
+/** Which read an answer that is kept came with. */
+const readOf = new Map<string, number>()
+/** The answer that came last for what is on screen, and which read it was. */
+const [arrived, setArrived] = createSignal<{ key: string; read: Overview; turn: number } | null>(null)
 
 export { arrived, older }
 
@@ -107,8 +114,17 @@ export function daysOf(of: () => Pick<Overview, 'offsets' | 'now'> | undefined):
   )
   return () => days().it
 }
-/** With no answer for the root, as under a tab, any other says the days as well. */
-export const when = createRoot(() => daysOf(() => overview() ?? last([...answers().values()])))
+/**
+ * The root's days; with no answer for it, as under a tab, any other says them as well. What day it is now the newest
+ * one says: the root's isn't read while a tab is all there is.
+ */
+export const when = createRoot(() =>
+  daysOf(() => {
+    const all = [...answers().values()]
+    const o = overview() ?? last(all)
+    return o && { offsets: o.offsets, now: Math.max(...all.map((a) => a.now)) }
+  }),
+)
 /** A project of the answer on screen. */
 export const projectRow = (id: string | null | undefined): ProjectRow | undefined =>
   id ? overview()?.projects.find((p) => p.id === id) : undefined
@@ -140,13 +156,16 @@ const keep = (key: string, value: Overview) => {
 /** Pulse or the Timeline is on screen: pages that are this answer. The board and the list only take from it. */
 export const watching = () => view() === 'pulse' || view() === 'timeline'
 
+/** What each reader does with an answer for its key: also with one that another of them asked for. */
+const readers = new Set<(key: string, read: Overview, turn: number) => void>()
+
 /**
  * Keeps the answer for `keyOf()` (a project, `''` for all of them, null for nothing to read): one read for a burst of
  * events, never two at once, and the newest one is the one that counts. `wait`: how long after the first event.
  */
 export function reader(
   keyOf: () => string | null,
-  came: (key: string, read: Overview) => void,
+  came: (key: string, read: Overview, turn: number) => void,
   not: (err: unknown, key: string) => void,
   wait: () => number = () => (watching() ? 400 : 1200),
 ) {
@@ -156,10 +175,15 @@ export function reader(
   const busy = () => untrack(reading) !== null
   let again = false
   let timer: number | undefined
+  const heardOf = (key: string, answer: Overview, its: number) => {
+    if (untrack(keyOf) === key) came(key, answer, its)
+  }
+  readers.add(heardOf)
   const read = async (): Promise<void> => {
     const key = keyOf()
     if (key === null) return
-    const mine = ++turn
+    const mine = ++begun
+    turn = mine
     setReading(key)
     again = false
     try {
@@ -168,14 +192,17 @@ export function reader(
       const answer = await kanban.overview(key || null, undefined, before)
       // Of many projects, what the screens make of them is a step of its own.
       if (answer.projects.length > MANY) await pause()
-      if (mine === turn)
+      // A widget and a page read the same thing: what was asked for later is already here.
+      if (mine === turn && mine > (readOf.get(key) ?? 0))
         batch(() => {
+          readOf.set(key, mine)
           keep(key, answer)
           setOlder(false)
-          came(key, answer)
+          came(key, answer, mine)
+          for (const hears of readers) if (hears !== heardOf) hears(key, answer, mine)
         })
     } catch (err) {
-      if (mine === turn) not(err, key)
+      if (mine === turn && mine > (readOf.get(key) ?? 0)) not(err, key)
     } finally {
       if (mine === turn) {
         setReading(null)
@@ -192,7 +219,9 @@ export function reader(
       void read()
     }, wait())
   }
-  return { read, soon, reading }
+  /** Something may have been missed: read at once, or after the read that is on its way. */
+  const anew = () => (busy() ? soon() : void read())
+  return { read, soon, anew, reading, end: () => readers.delete(heardOf) }
 }
 
 /** What is being tried out was worked out from what there was before. */
@@ -204,10 +233,10 @@ const tryAgain = (key: string, read: Overview) => {
 
 const onScreen = reader(
   subject,
-  (key, read) => {
+  (key, read, turn) => {
     setNotRead(null)
     setGone(null)
-    setArrived({ key, read })
+    setArrived({ key, read, turn })
     tryAgain(key, read)
   },
   (err, key) =>
@@ -225,10 +254,12 @@ export const readPulse = onScreen.read
 const followers = new Set<() => Promise<void>>()
 const follows = (read: () => Promise<void>, soon: () => void): (() => void) => {
   const off = onChange(soon)
-  followers.add(read)
+  // One for each who follows: a root that takes the place of another is there before that one goes.
+  const mine = () => read()
+  followers.add(mine)
   return () => {
     off()
-    followers.delete(read)
+    followers.delete(mine)
   }
 }
 /** Everything that is followed, after a write. */
@@ -241,7 +272,7 @@ export const followPulse = (): (() => void) => follows(onScreen.read, onScreen.s
 export function followProject(id: string) {
   let live = true
   const [failed, setFailed] = createSignal<string | null>(null)
-  const { read, soon, reading } = reader(
+  const { read, soon, anew, reading, end } = reader(
     () => (live ? id : null),
     (key, answer) => {
       setFailed(null)
@@ -252,9 +283,12 @@ export function followProject(id: string) {
   )
   void read()
   const off = follows(read, soon)
+  // Seen again, or online again: what changed meanwhile nobody said.
+  createEffect(on(heard, (times) => times && anew(), { defer: true }))
   onCleanup(() => {
     live = false
     off()
+    end()
   })
   return { read, failed, reading: () => reading() !== null }
 }

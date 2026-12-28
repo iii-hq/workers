@@ -437,6 +437,30 @@ describe('comments', () => {
     expect(host.toasts.at(-1)?.text).toContain("It isn't known whether your comment arrived")
   })
 
+  it('it is known for its own when the worker’s clock is an hour ahead, however late it is looked for', async () => {
+    const now = Date.now()
+    const fake = sample()
+    fake.overview = () => ({ now: now + 3_600_000 })
+    const { host } = await start({ fake, now })
+    await openCard(host, 'in_review', 't4')
+    fake.deaf = true
+    fake.overrides['comment::create'] = () => {
+      throw unanswered()
+    }
+    await host.type('composer', 'Merged, thanks!')
+    await host.press('send')
+    await host.settle()
+    delete fake.overrides['comment::create']
+    const there = new Date(now + 3_600_000 + 1_000).toISOString()
+    fake.stamp = () => there
+    fake.comment('KAN-4', 'Merged, thanks!', 'user')
+    await host.tick(11 * 60_000)
+    await host.press('send')
+    await host.settle()
+    expect(callsOf(host, 'comment::create')).toHaveLength(1)
+    expect(host.prop('composer', 'value')).toBe('')
+  })
+
   it('one that never landed is sent by the second touch', async () => {
     const { host } = await doubted('Merged, thanks!')
     await host.press('send')

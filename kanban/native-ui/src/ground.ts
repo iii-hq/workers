@@ -14,7 +14,7 @@ import {
   onCleanup,
 } from '@iii-dev/native-ui'
 import { turnDay } from './pulse'
-import { goLive, load, loadAgents, setNow } from './state'
+import { goLive, load, loadAgents, setHeard, setNow } from './state'
 
 const [roots, setRoots] = createSignal(0)
 /** The app's own screen is there, seen or not. */
@@ -31,11 +31,6 @@ export const isAlone = (params: JsonObject): boolean => params.alone === true ||
 export const onward = (alone: boolean): JsonObject => (alone ? { alone: true } : {})
 
 const [keepers, setKeepers] = createSignal(0)
-/** How many times what changes began to be heard since somebody keeps it: what else is read is read then. 0: not yet. */
-const [heard, setHeard] = createSignal(0)
-
-export { heard }
-
 /** Keeps the board, the agents' names and the clock while the app is seen, until the cleanup. */
 export function keep(): () => void {
   setKeepers((n) => n + 1)

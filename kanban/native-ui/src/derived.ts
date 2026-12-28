@@ -13,7 +13,7 @@ import { faceHue, isShown, type Names, ordered, type Scene } from './look'
 import type { Need } from './overview'
 import { known, overview, when } from './pulse'
 import type { RowContext } from './rows'
-import { isOpen, type Stage, stagesOf } from './stages'
+import { type Stage, stagesOf } from './stages'
 import {
   agents,
   complete,
@@ -91,8 +91,10 @@ const told = createRoot(() =>
 )
 
 /** Whether a thing that waited when the worker looked still does: the card is newer than what it said. */
-const still = (need: Need, t: Pick<Summary, 'id'> & { assignee?: string | null }, stage: Stage | undefined) =>
-  need.kind === 'ready' ? stage === 'review' : need.kind === 'yours' && t.assignee === 'user' && isOpen(stage)
+const still = (need: Need, t: Pick<Summary, 'met'> & { assignee?: string | null }, stage: Stage | undefined) =>
+  need.kind === 'ready'
+    ? stage === 'review' && t.met.total > 0 && t.met.met === t.met.total
+    : need.kind === 'yours' && t.assignee === 'user' && (stage === 'todo' || stage === 'doing')
 
 /** What waits besides a question: a ticket to look at, and the person's own that are due. */
 const needs = createRoot(() =>
@@ -110,7 +112,7 @@ const needs = createRoot(() =>
 )
 
 /** What a page of its own says of its ticket, by its project's answer: whatever project the root shows, if there is one. */
-export const toldOf = (t: Pick<Summary, 'id' | 'project_id' | 'status'>) => {
+export const toldOf = (t: Pick<Summary, 'id' | 'project_id' | 'status' | 'met'>) => {
   const o = known(t.project_id ?? '')
   const need = o?.for_you.find((n) => n.ticket.id === t.id && n.kind === 'ready')
   return {

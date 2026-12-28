@@ -71,6 +71,11 @@ function MilestoneView() {
     const f = found()
     return own.answer()?.projects[0]?.milestones.find((x) => x.id === f?.m.id) ?? f?.m
   })
+  /** What is told of it is its own answer's, which may be the older of the two. */
+  const seen = {
+    ...all,
+    since: () => all.since() ?? (own.answer() && !own.answer()?.partial ? own.since() : null),
+  }
   const words = createMemo(() => {
     const it = m()
     return it && milestoneSaid(it, all.when())
@@ -79,7 +84,7 @@ function MilestoneView() {
   return (
     <Frame
       tag="milestone"
-      seen={all}
+      seen={seen}
       title={m()?.name}
       subtitle={S() ? undefined : words()?.count}
       badge={S() ? undefined : words()?.health.text}

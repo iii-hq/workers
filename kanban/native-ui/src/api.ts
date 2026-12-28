@@ -569,15 +569,15 @@ const PART = 1000
  * between two of them they are asked for once more, and then the whole of it at once. `live`: whether it still counts.
  */
 async function wholeBoard(live: () => boolean, tries = 2): Promise<unknown> {
-  const first = tries ? obj(await call('board::get', { limit: FIRST_PART })) : null
-  if (!first || !str(first.as_of)) return call('board::get')
+  const first = tries ? obj(await inZone('board::get', { limit: FIRST_PART })) : null
+  if (!first || !str(first.as_of)) return inZone('board::get', {})
   const columns = objs(first.columns)
   const cards = new Map(columns.map((c) => [c.id, arr(c.tickets)]))
   for (let have = FIRST_PART; live(); ) {
     const long = columns.filter((c) => num(c.total) > have).map((c) => str(c.id))
     if (!long.length) break
     const limit = Math.ceil(PART / long.length)
-    const part = obj(await call('board::get', { statuses: long, offset: have, limit }))
+    const part = obj(await inZone('board::get', { statuses: long, offset: have, limit }))
     if (part?.as_of !== first.as_of) return wholeBoard(live, tries - 1)
     for (const c of objs(part?.columns)) cards.get(c.id)?.push(...arr(c.tickets))
     have += limit
@@ -695,14 +695,21 @@ export const zoneOfDays = (): string => (iii.env.timeZone === refusedZone ? 'Etc
 
 /** An answer whose days are the person's. */
 async function inZone(fn: string, payload: JsonObject): Promise<unknown> {
+  const theirs = zoned()
   try {
-    return await call(fn, { ...payload, ...zoned() })
+    return await call(fn, { ...payload, ...theirs })
   } catch (err) {
-    if (refusedZone === iii.env.timeZone || !(err instanceof Error) || !/\bzone must be\b/.test(err.message)) throw err
-    refusedZone = iii.env.timeZone
+    // Of several that went at once each is told no: all of them ask again.
+    if (!theirs.zone || !(err instanceof Error) || !/\bzone must be\b/.test(err.message)) throw err
+    refusedZone = str(theirs.zone)
     return call(fn, payload)
   }
 }
+
+/** How far the worker's clock is ahead of this device's, by the last answer that says what time it is there. */
+let ahead = 0
+/** Now, by the worker's clock: what is compared with a time it wrote. */
+export const workerNow = (): number => Date.now() + ahead
 
 /** How many agents a project may have at once, by the rules that start them. */
 export interface AgentsChange {
@@ -720,6 +727,7 @@ export const kanban = {
       before,
     )
     if (!read) throw new Error("The kanban worker's answer can't be read")
+    ahead = read.now - Date.now()
     return read
   },
   /** Changes how many agents work on a project at once, or (`dry`) says what that would change. */
@@ -754,7 +762,7 @@ export const kanban = {
   config: () => call('config::info').then(configOf),
   /** The board, `limit` rows per column (none = every row, for as long as it is `live`). */
   board: (limit?: number, live = () => true) =>
-    (limit ? call('board::get', { limit }) : wholeBoard(live)).then(readBoard),
+    (limit ? inZone('board::get', { limit }) : wholeBoard(live)).then(readBoard),
   page: (status: string, offset: number, limit = NEXT_PAGE) =>
     call('ticket::list', { status, offset, limit }).then((v) => {
       const raw = obj(v) ?? {}

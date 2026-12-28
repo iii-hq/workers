@@ -4,7 +4,18 @@
  */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { callsOf, itemOf, onTop, type Payload, type Started, sentenceOf, shown, start, topCard } from './fake'
+import {
+  boardReads,
+  callsOf,
+  itemOf,
+  onTop,
+  type Payload,
+  type Started,
+  sentenceOf,
+  shown,
+  start,
+  topCard,
+} from './fake'
 import { NOW, programme } from './world'
 
 const TAB = { width: 464, height: 860 }
@@ -56,7 +67,7 @@ describe('a ticket that stands alone', () => {
     expect(host.prop('ticket', 'subtitle') ?? null).toBeNull()
     // One project's answer, one part of the board, and nothing of the questions of the others.
     expect(reads()).toEqual(['webhooks'])
-    expect(callsOf(host, 'board::get')).toEqual([{ limit: 50 }])
+    expect(boardReads(host)).toEqual([{ limit: 50 }])
     // Its milestones are of that answer.
     expect((host.items('conversation') as Payload[]).filter((i) => i.isMilestone).map((i) => i.heading)).toEqual([
       'Signed payloads',
@@ -216,6 +227,17 @@ describe('what a ticket of a tab belongs to', () => {
     await host.press('ms-menu-sp')
     await host.settle()
     expect(menu()).not.toContain('Show on the board')
+  })
+
+  it('beside the ticket of a wide tab it opens, and has its menu, as in the conversation', async () => {
+    await tab('KAN-58', { env: WIDE })
+    const card = host.findAll('part-of', { within: onTop(host, 'about') })[0].id
+    await host.emit(card, 'longPress', [])
+    await host.settle()
+    expect((host.menus.at(-1) as Payload).title).toBe('2. Signed payloads')
+    await host.press(card)
+    await host.settle()
+    expect(topCard(host)?.params).toEqual({ project: 'webhooks', milestone: 'sp', alone: true })
   })
 
   it('from a ticket over the root, "Show on the board" goes to the board', async () => {

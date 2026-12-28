@@ -2,6 +2,7 @@
 import { HostError } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
 import {
+  boardReads,
   callsOf,
   cards,
   countOf,
@@ -296,7 +297,7 @@ describe('the board', () => {
       ...['comment.created', 'config.updated', 'plan.updated', 'working.updated'],
     ]
     expect(subs).toEqual([{ fn: 'kanban::on-change', args: { ticket: 'summary', events }, filters: {} }])
-    expect(callsOf(host, 'board::get')).toEqual([{ limit: 50 }])
+    expect(boardReads(host)).toEqual([{ limit: 50 }])
     expect(callsOf(host, 'question::list')).toEqual([{ state: 'open', limit: 200 }])
     // A phone: a lane per page, the work first, the backlog and what was canceled last.
     expect(host.lanes('lanes').titles).toEqual(['To do', 'In progress', 'In review', 'Done', 'Backlog', 'Canceled'])

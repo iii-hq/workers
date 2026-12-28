@@ -1,6 +1,18 @@
 /** The filters (design §8.2, §8.5, §8.6): a whole read when they start, the facets, storage, and the releases and projects pages. */
 import { describe, expect, it } from 'vitest'
-import { callsOf, countOf, FakeKanban, fromMenu, keysOf, onTop, type Started, sample, start, topCard } from './fake'
+import {
+  boardReads,
+  callsOf,
+  countOf,
+  FakeKanban,
+  fromMenu,
+  keysOf,
+  onTop,
+  type Started,
+  sample,
+  start,
+  topCard,
+} from './fake'
 
 const openFilters = (started: Pick<Started, 'host' | 'answers'>) => fromMenu(started, 'Filters')
 
@@ -21,7 +33,7 @@ describe('filters', () => {
     for (let i = 0; i < 60; i++) fake.add({ title: `Done ${i}`, status: 'done', assignee: 'tech-lead' })
     const { host, answers } = await start({ fake })
     await openFilters({ host, answers })
-    expect(callsOf(host, 'board::get').at(-1)).toEqual({ limit: 100 })
+    expect(boardReads(host).at(-1)).toEqual({ limit: 100 })
     expect(host.prop(onTop(host, 'filters-page'), 'subtitle')).toBe('65 of 65 tickets')
     const chip = (text: string) =>
       host.findAll({ type: 'Chip', text }, { within: host.roots.get(topCard(host)?.inst ?? -1) })
@@ -78,7 +90,7 @@ describe('filters', () => {
     expect(host.findAll({ type: 'EmptyState', title: 'None like that in To do' })).toHaveLength(1)
     // The next session opens filtered, and reads the whole board for it.
     const again = await start({ storage: { filters: { q: 'index' } } })
-    expect(callsOf(again.host, 'board::get')).toEqual([{ limit: 100 }])
+    expect(boardReads(again.host)).toEqual([{ limit: 100 }])
     expect(keysOf(again.host, 'todo')).toEqual([])
   })
 
@@ -137,7 +149,7 @@ describe('filters', () => {
     const fake = new FakeKanban()
     for (let i = 0; i < 60; i++) fake.add({ title: `B${i}`, status: 'backlog', labels: ['x'] })
     const { host, answers } = await start({ fake, storage: { filters: { labels: ['x'] } } })
-    expect(callsOf(host, 'board::get')).toEqual([{ limit: 100 }])
+    expect(boardReads(host)).toEqual([{ limit: 100 }])
     await openFilters({ host, answers })
     await host.press(onTop(host, 'clear-filters'))
     await host.back()
@@ -145,7 +157,7 @@ describe('filters', () => {
     const before = callsOf(host, 'board::get').length
     await host.emit('lane:backlog', 'refresh')
     await host.settle()
-    expect(callsOf(host, 'board::get').slice(before)).toEqual([{ limit: 50 }])
+    expect(boardReads(host).slice(before)).toEqual([{ limit: 50 }])
   })
 
   it('filters too big to keep are kept shorter, and the person is told', async () => {

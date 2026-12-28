@@ -1031,6 +1031,9 @@ export function callsOf(host: TestHost, fn: string): Payload[] {
     .map((r) => (r.args.payload ?? {}) as Payload)
 }
 
+/** How the board was read, in order: which part of it. Whose days its milestones are in goes with every one of them. */
+export const boardReads = (host: TestHost): Payload[] => callsOf(host, 'board::get').map(({ zone, ...part }) => part)
+
 /** The cards of a lane as the host holds them. */
 export function cards(host: TestHost, lane: string): Payload[] {
   return host.items(`lane:${lane}`) as Payload[]

@@ -16,6 +16,8 @@ const CALM = 5_000
 const BURST = 1_000
 /** With no news it is read again after this: the dates go by, and an event may have been lost. */
 const OLD = 5 * 60_000
+/** What failed is asked again after this. */
+const MINUTE = 60_000
 
 interface Keeper {
   read(): Promise<void>
@@ -49,14 +51,18 @@ function keeperOf(key: string): Keeper {
 /** The archived projects by id, once a widget is about one project or one milestone: an answer for all leaves them out. */
 const [archived, setArchived] = createSignal<ReadonlyMap<string, string> | null>(null)
 let shelf = 0
+/** When they were asked for last; 0: not yet, or nobody answered. */
+let shelfAt = 0
 let wanted = false
 const readArchived = async (): Promise<void> => {
   const mine = ++shelf
+  shelfAt = Date.now()
   try {
     const all = await kanban.projects()
     if (mine === shelf) setArchived(new Map(all.filter((p) => p.archived).map((p) => [p.id, p.name])))
   } catch {
     // Nothing is said of it: it is asked again within the minute.
+    if (mine === shelf) shelfAt = 0
   }
 }
 /** The name of a project that is archived; null: it isn't, or nobody knows yet. */
@@ -65,7 +71,8 @@ export function useArchived(idOf: () => string | null): Accessor<string | null> 
   createEffect(() => {
     if (!id() || !iii.env.visible || !online()) return
     wanted = true
-    if (!untrack(archived)) void readArchived()
+    // Seen again, or online again: one may have been brought back meanwhile.
+    if (Date.now() - shelfAt >= CALM) void readArchived()
   })
   return () => archived()?.get(id() ?? '') ?? null
 }
@@ -78,16 +85,26 @@ export function useProjectOf(milestoneOf: () => string | null) {
     const id = milestone()
     setSaid(undefined)
     if (id === null || !iii.env.visible || !online()) return
-    const say = (it: { project: string | null; why?: string }) => {
-      if (id === untrack(milestone)) setSaid(it)
-    }
-    kanban.projectOfMilestone(id).then(
-      (project) => say({ project }),
-      (err: unknown) => {
+    // What is asked here is over once it is another milestone's turn, or the same one's again.
+    let live = true
+    let again: number | undefined
+    const ask = async (): Promise<void> => {
+      try {
+        const project = await kanban.projectOfMilestone(id)
+        if (live) setSaid({ project })
+      } catch (err) {
+        if (!live) return
         const why = readable(err)
-        say(/^milestone not found\b/.test(why) ? { project: null } : { project: null, why })
-      },
-    )
+        if (/^milestone not found\b/.test(why)) return void setSaid({ project: null })
+        setSaid({ project: null, why })
+        again = setTimeout(() => void ask(), MINUTE)
+      }
+    }
+    void ask()
+    onCleanup(() => {
+      live = false
+      clearTimeout(again)
+    })
   })
   return said
 }
@@ -95,8 +112,8 @@ export function useProjectOf(milestoneOf: () => string | null) {
 let stop: (() => void) | undefined
 /** From the first widget that is seen to the last. */
 function hear(): () => void {
-  // Without them the widgets say the agents' ids.
-  if (!agents().length) void loadAgents()
+  // Without them the widgets say the agents' ids. Not followed: what is heard doesn't begin again as they come.
+  if (!untrack(agents).length) void loadAgents()
   const news = (event?: ChangeEvent) => {
     if (event?.event === PLAN_EVENT && wanted) void readArchived()
     for (const key of seen.keys()) keepers.get(key)?.soon()
@@ -104,12 +121,12 @@ function hear(): () => void {
   const off = listen(news, () => news())
   const tick = setInterval(() => {
     setNow(Date.now())
-    if (wanted && !archived()) void readArchived()
+    if (wanted && Date.now() - shelfAt >= OLD) void readArchived()
     for (const key of seen.keys()) {
       const k = keepers.get(key)
       if (k && (k.failed() || Date.now() - k.at >= OLD)) void k.read()
     }
-  }, 60_000)
+  }, MINUTE)
   return () => {
     off()
     clearInterval(tick)

@@ -31,7 +31,8 @@ export const done = defineWidget({
     return (
       <Frame
         tag="done"
-        seen={home.seen}
+        // What the answer for every project says of the days is of all of them.
+        seen={{ ...home.seen, answer: () => (home.seen.answer()?.partial ? undefined : home.seen.answer()) }}
         subtitle={home.project()?.name}
         badge={home.project() && home.w() < 360 ? undefined : `${weeks()} weeks`}
         to={at(home.id())}
