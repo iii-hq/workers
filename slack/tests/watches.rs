@@ -124,6 +124,13 @@ impl Try {
                 Ok::<_, Error>(json!(null))
             }),
         );
+        // Another connection than the slack worker's, so it may still be
+        // registering when that one asks.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while let Err(error) = engine.call(&chat, "state::list", json!({})).await {
+            assert!(Instant::now() < deadline, "no state worker: {error}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         Some(Self {
             config: WorkerConfig {
                 bot_token: "xoxb-bot".into(),
