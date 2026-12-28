@@ -39,12 +39,13 @@ function light(name: 'block' | 'word' | 'hover', priority: number): Highlight {
 
 /**
  * A chat at its end is kept there: whatever makes it a little shorter or longer
- * pulls the page back, away from the word. A turn of the wheel is how a reader
- * says that they are somewhere else, and the console offers them the way back.
+ * pulls the page back, away from the word. Asked not to, it offers the way back.
  */
 function letGoOfTheEnd(scroller: HTMLElement) {
   if (scroller.dataset.tailScroll === 'paused') return
-  scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true }))
+  const isHeard = !scroller.dispatchEvent(new CustomEvent('iii:stop-following', { cancelable: true }))
+  // A console from before that only knows it from a turn of the wheel.
+  if (!isHeard) scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true }))
 }
 
 export class Lights {
