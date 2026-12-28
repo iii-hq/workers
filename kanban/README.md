@@ -900,7 +900,9 @@ or a computer:
 - **The board**: one column at a time under tabs with their counts on a phone,
   the columns side by side on a wide screen, where the backlog and what was
   canceled stand aside until they are asked for. A card shows its title, who
-  has it, its key, and its priority only when it is high or urgent. Drag a card
+  has it, its key, and its priority only when it is high or urgent; where
+  nothing else is said of it, what it comes after ("After KAN-58"), as its row in
+  the list, on the Timeline and on Home does. Drag a card
   to another column or place, or long-press it for Move to, Assign, Priority,
   Copy key and Share. Long columns load a page at a time (`offset`, `total`).
   With one project on screen its milestones stand over the columns (a touch on
@@ -920,7 +922,9 @@ or a computer:
   checklist of the description, `- [ ]` and `- [x]`, when nothing else says
   it), a ring with both, the plan of the agent on it, the milestones it is in
   and the day it is due, subtasks, tied tickets, and the conversation, with the
-  changes between two comments on one line. A ticket whose lines are all met is
+  changes between two comments on one line. Among the tied tickets are the ones
+  it comes after, each with a check once it is done, and the ones that wait for
+  it; "+ After" chooses them, several at once, and × takes one away. A ticket whose lines are all met is
   approved, or sent back with a word, right under its title. Write a comment or a reply as `user`, edit
   the title and the description, delete and restore behind a confirmation. On a
   wide screen the other tickets stand on one side and what this one belongs to
