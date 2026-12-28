@@ -234,13 +234,14 @@ export function useQueuedEdits({
   // same message waits for this, or it could be let go right after it.
   const lettingGoRef = useRef(new Map<string, Promise<void>>())
   const letGo = useCallback(
-    (id: string) => {
+    (id: string, said = false) => {
       const done = (
         holdQueued?.(conversationId, id, false) ?? Promise.resolve()
       )
         .then(
           () => {},
           () =>
+            !said &&
             warn(
               conversationId,
               'could not send the queued message on — it may stay paused in the queue',
@@ -270,11 +271,12 @@ export function useQueuedEdits({
       try {
         return await holdQueued(conversationId, id, true)
       } catch {
-        void holdQueued(conversationId, id, false).catch(() => {})
+        // Whoever asked is told once, for both.
+        letGo(id, true)
         return null
       }
     },
-    [holdQueued, conversationId],
+    [holdQueued, conversationId, letGo],
   )
 
   const reserve = useCallback(
@@ -324,7 +326,13 @@ export function useQueuedEdits({
       // composer does not hold it. An unclear answer stays with the
       // composer, which never resends it unasked.
       return reservation.then((outcome) => {
-        if (outcome === 'queued') unhold(id, claim)
+        if (outcome === 'queued') {
+          unhold(id, claim)
+          // The next Edit asks again.
+          if (reservationsRef.current.get(id) === reservation) {
+            reservationsRef.current.delete(id)
+          }
+        }
         return outcome !== 'queued'
       })
     },

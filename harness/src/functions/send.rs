@@ -2061,8 +2061,9 @@ pub async fn edit_queued(
         }
     }
     let timeout = deps.cfg().await.session_timeout_ms;
+    // Tried again when it only moved: `false` says that it left the queue.
     let Some((mut row, guard)) =
-        claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
+        super::send_queued::claim(deps, &req.session_id, &req.entry_id, false).await?
     else {
         return Ok(EditQueuedResponse { updated: false });
     };

@@ -43,7 +43,13 @@ pub(super) async fn after_turn(
         }
         // What came during the last try is paused with the rest, not started
         // ahead of it.
-        state if waited || state == Some(WaitState::Waiting) => hold(deps, session_id).await,
+        state if waited || state == Some(WaitState::Waiting) => {
+            let waits = hold(deps, session_id).await;
+            if !waits {
+                give_up(deps, session_id).await;
+            }
+            waits
+        }
         _ => {
             pause(deps, session_id).await;
             false
@@ -78,8 +84,8 @@ pub(crate) fn pause<'a>(deps: &'a Deps, session_id: &'a str) -> BoxFuture<'a, ()
     })
 }
 
-/// The person or the setting ended the wait: [`pause`], and what they have open to edit
-/// stays paused as well once they are done.
+/// The wait is over for good, by the person, the setting or a last try that failed:
+/// [`pause`], and what the person has open to edit stays paused as well once they are done.
 pub(super) async fn give_up(deps: &Deps, session_id: &str) {
     let paused = held_queue::keep_after_wait(deps, session_id).await;
     warn(session_id, paused);

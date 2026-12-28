@@ -412,12 +412,17 @@ async fn a_chat_that_gives_up_leaves_its_queue_paused() {
             let turn = carries_on(&stack).await;
             if stack.calls(TURN).len() == 4 {
                 says(&stack, "second").await;
+                says(&stack, "third").await;
+                assert!(editing(&stack, BOTH[1], true).await);
             }
             end(&stack, "s1", &turn, how.clone()).await;
             assert!(stack.calls(TURN).len() <= 4);
         }
         assert_eq!(state(&stack).await, left);
-        assert_eq!(rows(&stack).await, held(&BOTH[..1], HeldFor::Stop));
+        assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Stop));
+        // What was open to edit does not go out either once the person is done.
+        assert!(editing(&stack, BOTH[1], false).await);
+        assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Stop));
         assert_eq!(stack.calls(TURN).len(), 4);
     }
 }

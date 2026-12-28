@@ -618,6 +618,32 @@ describe('with a harness that holds a message while it is edited', () => {
     expect(t.hook.result.current.drafts).toEqual([queued])
   })
 
+  it('asks again at the next Edit after a hold that nobody answered', async () => {
+    const holdQueued = vi
+      .fn<(cid: string, id: string, held: boolean) => Promise<boolean>>()
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValue(true)
+    const t = held({ holdQueued })
+    const answers: boolean[] = []
+    for (const answer of [false, true]) {
+      act(
+        () =>
+          void t
+            .edits()
+            .reserve('q1')
+            .then((yes) => answers.push(yes)),
+      )
+      await flush()
+      expect(answers.at(-1)).toBe(answer)
+    }
+    // The hold that may have arrived is let go before the new one goes out.
+    expect(holdQueued.mock.calls.map(([, , held]) => held)).toEqual([
+      true,
+      false,
+      true,
+    ])
+  })
+
   it('never lets go of one that was paused before', async () => {
     const t = held({ isPaused: () => true })
     act(() => void t.edits().reserve('q1'))
