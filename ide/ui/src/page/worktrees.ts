@@ -13,6 +13,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { parseRecentBranches, readRecentReflog, readRemoteBranches, readTags } from './branch-actions'
 import { coderReadFiles, joinPath, workspaceValidate } from './coder'
+import { READ_ONLY } from './git'
 import { git, run } from './git-actions'
 import { basename } from './paths'
 
@@ -419,11 +420,11 @@ export async function createWorktree(host: Host, list: WorktreeList, branch: str
     are none. Packages (`node_modules`) and folders tagged as a cache
     (`CACHEDIR.TAG`, as Cargo's `target`) don't count. */
 async function ignoredFiles(host: Host, wt: string): Promise<string | null> {
-  const list = ['--literal-pathspecs', 'ls-files', '--others', '--ignored', '--exclude-standard', '-z']
+  const list = [READ_ONLY, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z'] as const
   // A folder that is ignored as a whole is one entry, with a slash at its end.
   const all = await run(host, wt, [...list, '--directory', '--no-empty-directory'], 'git ls-files')
   const entries = all.stdout.split('\0').filter((entry) => entry !== '' && basename(entry) !== 'node_modules')
-  const tags = entries.filter((entry) => entry.endsWith('/')).map((folder) => `${folder}CACHEDIR.TAG`)
+  const tags = entries.filter((entry) => entry.endsWith('/')).map((folder) => `:(literal)${folder}CACHEDIR.TAG`)
   const tagged = new Set<string>()
   // As many as fit on any system's command line.
   for (let at = 0; at < tags.length; at += 100) {
