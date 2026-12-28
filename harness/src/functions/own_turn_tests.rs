@@ -207,7 +207,14 @@ async fn it_waits_on_while_a_question_is_open() {
         .await
         .unwrap();
     soon(&stack, "a").await;
-    assert!(queue(&stack).await.is_empty());
+    // Its row goes right after it is written.
+    for _ in 0..200 {
+        if queue(&stack).await.is_empty() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("it still waits: {:?}", queue(&stack).await);
 }
 
 // Prevents: a question closed as answered by words that are only for later.
