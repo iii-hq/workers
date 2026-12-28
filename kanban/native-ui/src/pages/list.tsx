@@ -5,6 +5,7 @@
  */
 
 import {
+  Blocks,
   type Bound,
   Button,
   Checkbox,
@@ -14,7 +15,8 @@ import {
   createMemo,
   createRoot,
   createSignal,
-  EmptyState,
+  For,
+  type Hue,
   Icon,
   IconButton,
   iii,
@@ -23,6 +25,7 @@ import {
   Meter,
   type NodeRef,
   on,
+  Pin,
   Row,
   Sentence,
   Show,
@@ -37,6 +40,7 @@ import {
   openTicket,
   removeMany,
   type Still,
+  setMilestone,
   setPriority,
   tell,
   ticketMenu,
@@ -45,11 +49,13 @@ import type { Summary } from '../api'
 import { look, opened, setLook, view } from '../choices'
 import { names, personOf, rowBase, rowContext, scene, shownRows } from '../derived'
 import { createFeeder } from '../feed'
-import { type Filters, matches, type UpdatedWindow } from '../filters'
+import { type Filters, matcher, type UpdatedWindow } from '../filters'
 import { mark, plural, projectHue } from '../format'
 import {
+  byMilestone,
   inColumn,
   isShown,
+  milestoneParts,
   movedParts,
   nowParts,
   ORDERS,
@@ -61,14 +67,21 @@ import {
   showWords,
   whoParts,
 } from '../look'
-import { createRowCache, sectionRow, type TicketRow } from '../rows'
+import { milestoneMenu, onlyMilestone } from '../milestones'
+import type { Milestone } from '../overview'
+import { Loading } from '../pieces'
+import { hueOfProject } from '../progress'
+import { projectRow, when } from '../pulse'
+import { createRowCache, milestoneRow, sectionRow, type TicketRow } from '../rows'
 import {
   agents,
   boardRows,
   complete,
   filters,
   load,
+  loadError,
   matchContext,
+  milestones,
   now,
   online,
   projectOf,
@@ -76,7 +89,7 @@ import {
   scope,
   setFilters,
 } from '../state'
-import { Ago, EDGE, Face, isWide, Priority, room, SectionTitle, Swatch, usePull } from '../ui'
+import { Ago, Blank, EDGE, Face, isWide, Pins, PlanLine, Priority, room, SectionTitle, Swatch, usePull } from '../ui'
 
 // ── What is on screen ───────────────────────────────────────────────────────
 
@@ -89,6 +102,12 @@ const [focus, setFocus] = createSignal<string | null>(null)
 
 const show = () => showOf(look(), scene().columns)
 
+/** The milestones of the one project on screen. */
+const places = createRoot(() => createMemo(() => milestones().filter((m) => m.project_id === scope())))
+const placed = () => places().length > 0
+/** The order asked for; by milestone only where there are some. */
+const by = () => (look().by === 'milestone' && !placed() ? 'needs' : look().by)
+
 const NONE: Summary[] = []
 
 const listed = createRoot(() =>
@@ -97,11 +116,12 @@ const listed = createRoot(() =>
     if (view() !== 'list') return NONE
     const s = scene()
     const what = show()
-    return ordered(
+    const rows = ordered(
       shownRows().filter((t) => isShown(t, what, s)),
-      look().by,
+      by(),
       s,
     )
+    return by() === 'milestone' ? byMilestone(rows, places()).flatMap((m) => m.rows) : rows
   }),
 )
 
@@ -144,6 +164,20 @@ export const listKeys = {
 
 let sentence: NodeRef | null = null
 
+async function chooseMilestone(): Promise<void> {
+  const list = [null, ...places().map((m) => m.id), '']
+  const { milestones: now } = filters()
+  const choice = await iii.ui.actionMenu(sentence, {
+    title: 'In',
+    actions: list.map((id) => ({
+      label: id === null ? 'Any milestone' : id ? names.milestone(id) : 'No milestone',
+      ...mark(id === null ? !now.length : now.includes(id)),
+    })),
+  })
+  const id = list[choice]
+  if (id !== undefined) setFilters({ ...filters(), milestones: id === null ? [] : [id] })
+}
+
 const setWho = (assignees: string[]) => setFilters({ ...filters(), assignees })
 
 async function chooseShow(): Promise<void> {
@@ -183,14 +217,15 @@ async function chooseWho(): Promise<void> {
 }
 
 async function chooseOrder(): Promise<void> {
+  const orders = ORDERS.filter((o) => o.id !== 'milestone' || placed())
   const choice = await iii.ui.actionMenu(sentence, {
     title: 'In the order of',
-    actions: ORDERS.map((o) => ({
+    actions: orders.map((o) => ({
       label: o.label.charAt(0).toUpperCase() + o.label.slice(1),
-      ...mark(o.id === look().by),
+      ...mark(o.id === by()),
     })),
   })
-  if (ORDERS[choice]) setLook({ by: ORDERS[choice].id })
+  if (orders[choice]) setLook({ by: orders[choice].id })
 }
 
 const slot = (id: string) =>
@@ -198,6 +233,7 @@ const slot = (id: string) =>
     if (id === 'show') return chooseShow()
     if (id === 'who') return chooseWho()
     if (id === 'by') return chooseOrder()
+    if (id === 'milestone' && placed()) return chooseMilestone()
     return iii.nav.push('filters')
   })
 
@@ -210,7 +246,7 @@ const Says = (props: { role: 'title' | 'heading'; weight?: number; padding?: [nu
     role={props.role}
     weight={props.weight}
     padding={props.padding}
-    parts={sentenceOf(look(), filters(), scene().columns, names, !isWide())}
+    parts={sentenceOf({ ...look(), by: by() }, filters(), scene().columns, names, !isWide(), placed())}
     onSelect={(id: string) => void slot(id)}
   />
 )
@@ -229,6 +265,17 @@ export function ListView() {
     if (had?.heading === title && had.count === count) return had
     const row = sectionRow(...said)
     titles.set(id, row)
+    return row
+  }
+
+  /** A milestone's line: the same row while the worker says the same of it. */
+  const heads = new Map<string, { of: unknown[]; row: TicketRow }>()
+  const headOf = (m: Milestone, hue: Hue): TicketRow => {
+    const of = [m, hue, when()]
+    const had = heads.get(m.id)
+    if (had?.of.every((x, i) => x === of[i])) return had.row
+    const row = milestoneRow(m, hue, when())
+    heads.set(m.id, { of, row })
     return row
   }
 
@@ -252,9 +299,18 @@ export function ListView() {
     const base = rowBase()
     const rows = listed()
     const at = rows.find((t) => t.id === focus())
-    const titled = !isWide() && look().by === 'needs'
+    const titled = !isWide() && by() === 'needs'
     const ctx = { ...rowContext(chosen()), selected: at?.key ?? null, picking: picking(), titled }
-    const items: (Summary | TicketRow)[] = titled ? [] : rows
+    const parted = by() === 'milestone'
+    const items: (Summary | TicketRow)[] = titled || parted ? [] : rows
+    if (parted) {
+      const told = projectRow(scope())
+      for (const s of byMilestone(rows, places())) {
+        const m = told?.milestones.find((x) => x.id === s.id) ?? places().find((x) => x.id === s.id)
+        items.push(m ? headOf(m, hueOfProject(told)) : titleOf('none', s.title, String(s.rows.length), false))
+        for (const t of s.rows) items.push(t)
+      }
+    }
     if (titled)
       for (const s of sectionsOf(rows, scene())) {
         items.push(titleOf(s.id, s.title, String(s.rows.length), s.waits))
@@ -281,21 +337,29 @@ export function ListView() {
     })
 
   const empty = (
-    <Show when={complete() && !readingAll()} fallback={<Spinner testTag="list-loading" padding={32} />}>
-      <EmptyState
-        testTag="list-empty"
+    <Show
+      when={complete() && !readingAll()}
+      fallback={
+        // Why it isn't all here is said over it.
+        <Show when={readingAll() || !loadError()}>
+          <Loading tag="list-loading" />
+        </Show>
+      }
+    >
+      <Blank
+        tag="list-empty"
         icon={show() === 'waits' ? 'hand' : 'circle-check'}
         title={show() === 'open' ? 'Everything is done' : show() === 'waits' ? 'Nothing waits for you' : 'Nothing here'}
-        description={
+        words={
           show() === 'all'
             ? undefined
             : `${plural(shownRows().length, 'ticket')} ${shownRows().length === 1 ? 'is' : 'are'} not in this list.`
         }
-        actions={
-          <Button testTag="show-all" small onPress={() => setLook({ show: show() === 'waits' ? 'open' : 'all' })}>
-            {show() === 'waits' ? 'Show what is open' : 'Show every ticket'}
-          </Button>
-        }
+        act={{
+          tag: 'show-all',
+          label: show() === 'waits' ? 'Show what is open' : 'Show every ticket',
+          run: () => setLook({ show: show() === 'waits' ? 'open' : 'all' }),
+        }}
       />
     </Show>
   )
@@ -317,6 +381,7 @@ export function ListView() {
             (row) => <NarrowRow row={row} onPress={press} onMenu={menu} />,
             (row) => <NarrowRow row={row} onPress={press} onMenu={menu} />,
             (row) => <SectionTitle row={row} />,
+            (row) => <NarrowMilestone row={row} />,
           ]}
           empty={empty}
         />
@@ -335,6 +400,7 @@ export function ListView() {
           (row) => <WideRow row={row} onPress={press} onMenu={menu} />,
           (row) => <WideRow row={row} onPress={press} onMenu={menu} />,
           (row) => <SectionTitle row={row} />,
+          (row) => <WideMilestone row={row} />,
         ]}
         empty={empty}
       />
@@ -383,6 +449,29 @@ function NarrowRow(props: RowProps) {
   )
 }
 
+const pick = (item: TicketRow) => onlyMilestone(item.ticketKey)
+const change = (item: TicketRow) => void milestoneMenu(item.ticketKey)
+
+/** A milestone over its tickets: a touch keeps only them. */
+const NarrowMilestone = (props: { row: Bound<TicketRow> }) => (
+  <ListRow
+    title={props.row.heading}
+    subtitle={props.row.under}
+    padding={[12, EDGE, 6, EDGE]}
+    onPress={pick}
+    onLongPress={change}
+    leading={<Pin n={props.row.n0 as never} hue={props.row.pinHue as never} />}
+    trailing={<HowIs row={props.row} />}
+  />
+)
+
+const HowIs = (props: { row: Bound<TicketRow> }) => (
+  <Row gap={6}>
+    <Icon name={props.row.lineIcon} size={14} tone={props.row.lineTone as never} />
+    <Text role="small" tone={props.row.lineTone as never} maxLines={1} text={props.row.line} />
+  </Row>
+)
+
 // ── Wide ────────────────────────────────────────────────────────────────────
 
 /** Between the parts of a row, and of the header over them. */
@@ -394,10 +483,13 @@ const KEY = 66
 const widths = () => {
   const w = room()
   return {
-    now: Math.round(Math.min(320, Math.max(200, w * 0.24))),
+    now: Math.round(Math.min(320, Math.max(150, w * 0.24))),
     who: w >= 1000 ? 168 : 40,
     names: w >= 1000,
     project: scope() === null && w >= 1200 ? 150 : 0,
+    /** The numbers, and the name where there is room for it. */
+    milestone: !placed() ? 0 : w >= 1200 ? 168 : w >= 1000 ? 72 : 0,
+    named: w >= 1200,
     moved: 56,
   }
 }
@@ -432,8 +524,10 @@ function WideRow(props: RowProps) {
             <Priority row={r} />
           </Row>
           <Row gap={6} width={widths().now}>
-            <Icon name="hand" size={14} tone="attention" visible={r.waits} />
+            <Icon name={r.nowIcon} size={14} tone={r.nowTone} visible={r.hasNowIcon} />
+            <Spinner size={13} visible={r.busy} />
             <Text role="small" tone={r.nowTone} maxLines={1} weight={1} text={r.now} />
+            <PlanLine row={r} height={5} width={64} />
           </Row>
           <Row gap={8} width={widths().who}>
             <Face row={r} size={22} />
@@ -442,6 +536,10 @@ function WideRow(props: RowProps) {
           <Row gap={6} width={widths().project} visible={widths().project > 0}>
             <Swatch block={r.square} label="" size={8} visible={r.hasProject} />
             <Text role="small" tone="muted" maxLines={1} weight={1} text={r.project} />
+          </Row>
+          <Row gap={7} width={widths().milestone} visible={widths().milestone > 0}>
+            <Pins row={r} />
+            <Text role="small" tone="muted" maxLines={1} weight={1} visible={widths().named} text={r.milestone} />
           </Row>
           <Row width={widths().moved}>
             <Ago at={r.at} />
@@ -452,23 +550,68 @@ function WideRow(props: RowProps) {
   )
 }
 
+/** The same over the columns: its tickets stand under what happens now, and how it goes under who. */
+function WideMilestone(props: { row: Bound<TicketRow> }) {
+  const r = props.row
+  const end = () => {
+    const w = widths()
+    return w.who + w.milestone + w.moved + GAP * (w.milestone ? 2 : 1)
+  }
+  return (
+    <ListRow
+      title={r.heading}
+      padding={[14, EDGE, 0, EDGE]}
+      onPress={pick}
+      onLongPress={change}
+      leading={
+        <Row padding={[0, 0, 0, BOX + 12]}>
+          <Pin n={r.n0 as never} hue={r.pinHue as never} />
+        </Row>
+      }
+      trailing={
+        <Row gap={GAP}>
+          <Text role="small" tone="muted" text={r.count} />
+          <Row width={widths().now}>
+            <Blocks
+              size="line"
+              weight={1}
+              hue={r.pinHue as never}
+              items={r.plan}
+              label={r.planWords}
+              visible={r.hasPlan}
+            />
+          </Row>
+          <Row gap={10} width={end()}>
+            <HowIs row={r} />
+            <Text role="small" tone="muted" maxLines={1} text={r.project} visible={widths().names} />
+          </Row>
+        </Row>
+      }
+    />
+  )
+}
+
 /** The rows a mark counts: the ones the list would show without that mark's own filter. */
-const rowsBut = (part: 'who' | 'updated'): Summary[] => {
-  if (part === 'who' ? !filters().assignees.length : filters().updated === 'any') return listed()
+const rowsBut = (part: 'assignees' | 'updated' | 'milestones'): Summary[] => {
+  if (part === 'updated' ? filters().updated === 'any' : !filters()[part].length) return listed()
   const s = scene()
   const what = show()
-  const f: Filters = part === 'who' ? { ...filters(), assignees: [] } : { ...filters(), updated: 'any' }
-  const ctx = matchContext()
-  return boardRows().filter((t) => isShown(t, what, s) && matches(t, f, ctx))
+  const f: Filters = { ...filters(), ...(part === 'updated' ? { updated: 'any' } : { [part]: [] }) }
+  const passes = matcher(f, matchContext())
+  return boardRows().filter((t) => isShown(t, what, s) && passes(t))
 }
 
 function WideHeader() {
   const hue = () => projectHue(projectOf(scope())?.color)
   const nows = createMemo(() => nowParts(shownRows(), show(), scene(), hue()))
-  const whos = createMemo(() => whoParts(rowsBut('who'), personOf))
+  const whos = createMemo(() => whoParts(rowsBut('assignees'), personOf))
+  const stones = createMemo(() => milestoneParts(placed() ? rowsBut('milestones') : [], places(), hue()))
   const moves = createMemo(() => movedParts(rowsBut('updated'), now()))
-  const waiting = () => listed().filter((t) => scene().waits.has(t.id)).length
-  const all = () => listed().length > 0 && listed().every((t) => chosen().has(t.id))
+  const waiting = createMemo(() => {
+    const { waits } = scene()
+    return waits.size ? listed().filter((t) => waits.has(t.id)).length : 0
+  })
+  const all = () => listed().length > 0 && chosenRows().length === listed().length
   const computer = () => iii.env.platform !== 'android' && iii.env.platform !== 'ios' && iii.env.platform !== 'ipados'
   return (
     <Column gap={14} padding={[14, 0, 8, 0]}>
@@ -492,7 +635,7 @@ function WideHeader() {
             text=""
             a11yLabel="Choose every ticket of the list"
             checked={all()}
-            indeterminate={!all() && listed().some((t) => chosen().has(t.id))}
+            indeterminate={!all() && chosenRows().length > 0}
             onChange={(on: boolean) => setChosen(on ? new Set(listed().map((t) => t.id)) : new Set())}
           />
         </Row>
@@ -526,6 +669,16 @@ function WideHeader() {
             <Text role="small" tone="secondary" width={widths().project} alignSelf="start">
               Project
             </Text>
+          </Show>
+          <Show when={widths().milestone > 0}>
+            <Mark
+              testTag="mark-milestone"
+              title="Milestone"
+              width={widths().milestone}
+              parts={stones()}
+              on={filters().milestones.length === 1 ? filters().milestones[0] : null}
+              onPick={(id) => setFilters({ ...filters(), milestones: id === null ? [] : [id] })}
+            />
           </Show>
           <Mark
             testTag="mark-moved"
@@ -567,6 +720,7 @@ function Mark(props: {
           labels={props.parts.map((p) => p.label)}
           hues={props.parts.map((p) => p.hue) as never}
           tones={props.parts.map((p) => p.tone) as never}
+          states={props.parts.map((p) => p.state ?? null)}
           selected={at()}
           onSelect={(i: number) => {
             const part = props.parts[i]
@@ -602,6 +756,23 @@ export function ListBar() {
     })
   const free = () => online() && !doing() && chosenRows().length > 0
   const wide = isWide
+  /** Placed where its tickets are all of one project. */
+  const rest: [label: string, icon: string, run: () => void, on?: () => boolean][] = [
+    ['Milestone', 'milestone', run('Changing', setMilestone), placed],
+    ['Label', 'tag', run('Labelling', addLabel)],
+    ['Delete', 'trash-2', run('Deleting', removeMany)],
+  ]
+  let dots: NodeRef | undefined
+  /** On a phone there is room for the three used most. */
+  const others = () =>
+    tell(async () => {
+      const there = rest.filter(([, , , on]) => !on || on())
+      const choice = await iii.ui.actionMenu(dots ?? null, {
+        title: `${chosenRows().length} chosen`,
+        actions: there.map(([label, icon]) => ({ label: `${label}…`, icon, destructive: label === 'Delete' })),
+      })
+      there[choice]?.[2]()
+    })
   const Act = (props: { tag: string; icon: string; label: string; onPress: () => void }) => (
     <Show
       when={wide()}
@@ -622,7 +793,7 @@ export function ListBar() {
   )
   return (
     <Show when={chosen().size > 0 || picking() || doing()}>
-      <Row testTag="list-bar" gap={8} padding={[8, EDGE]}>
+      <Row testTag="list-bar" gap={wide() ? 8 : 4} padding={[8, EDGE]}>
         <Show when={doing()}>
           <Spinner size={14} />
         </Show>
@@ -632,8 +803,29 @@ export function ListBar() {
         <Act tag="bar-move" icon="columns-2" label="Move" onPress={run('Moving', moveMany)} />
         <Act tag="bar-assign" icon="user-plus" label="Assign" onPress={run('Assigning', assign)} />
         <Act tag="bar-priority" icon="signal-high" label="Priority" onPress={run('Changing', setPriority)} />
-        <Act tag="bar-label" icon="tag" label="Label" onPress={run('Labelling', addLabel)} />
-        <Act tag="bar-delete" icon="trash-2" label="Delete" onPress={run('Deleting', removeMany)} />
+        <Show
+          when={wide()}
+          fallback={
+            <IconButton
+              testTag="bar-more"
+              ref={(node) => {
+                dots = node
+              }}
+              icon="ellipsis"
+              label="More to do with them"
+              enabled={free()}
+              onPress={() => void others()}
+            />
+          }
+        >
+          <For each={rest}>
+            {([label, icon, act, on]) => (
+              <Show when={!on || on()}>
+                <Act tag={`bar-${label.toLowerCase()}`} icon={icon} label={label} onPress={act} />
+              </Show>
+            )}
+          </For>
+        </Show>
         <IconButton testTag="bar-clear" icon="x" label="Choose none" onPress={clearChosen} />
       </Row>
     </Show>
