@@ -1161,6 +1161,11 @@ export function ChatView({
     setStopRequested(false)
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
+  // Until the turn has really ended, a stopped one too: it works in the folder
+  // it began in. The ref is for what waits for an answer meanwhile.
+  const turnRunning = isStreaming || serverWorking
+  const turnRunningRef = useRef(turnRunning)
+  turnRunningRef.current = turnRunning
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
@@ -2400,6 +2405,9 @@ export function ChatView({
   const keepMissingWorkingDir = !conversation.draft
   const [missingDir, setMissingDir] = useState<string | null>(null)
   const missingDirRef = useRef<string | null>(null)
+  /** Counts the folders somebody chose: an older check says nothing then, also
+   * about the same folder, made again. */
+  const folderChoiceRef = useRef(0)
   const folderMissing =
     missingDir !== null && missingDir === conversation.workingDir
   const reconcileWorkingDir = useCallback(
@@ -2411,19 +2419,24 @@ export function ChatView({
         return active.promise
 
       const token = Symbol(dir)
+      const choice = folderChoiceRef.current
       setWorkingDirResolving(true)
       const promise = activateWorkingDir(dir)
         .then((result) => {
-          if (workingDirRef.current !== dir) return workingDirRef.current
-
-          // Confirmed gone, whether or not a fallback resolved: a send
-          // stops here. A check without an answer changes nothing, so a
-          // folder known to be gone stays gone.
           if (
-            keepMissingWorkingDir &&
-            (result.status === 'recovered' ||
-              (result.status === 'unavailable' &&
-                (result.missing || missingDirRef.current === dir)))
+            workingDirRef.current !== dir ||
+            folderChoiceRef.current !== choice
+          )
+            return workingDirRef.current
+
+          // Confirmed gone: a send stops here, a new chat's only without a
+          // default folder to start in. A check without an answer changes
+          // nothing, so a folder known to be gone stays gone.
+          if (
+            result.status === 'recovered'
+              ? keepMissingWorkingDir
+              : result.status === 'unavailable' &&
+                (result.missing || missingDirRef.current === dir)
           ) {
             missingDirRef.current = dir
             setMissingDir(dir)
@@ -4239,6 +4252,9 @@ export function ChatView({
       // A folder picked for a new chat is the default for the next one.
       if (conversation.draft) saveNewChatNoProject(false)
       // Also when it is the same one, made again in the picker.
+      folderChoiceRef.current += 1
+      workingDirActivationRef.current = null
+      setWorkingDirResolving(false)
       missingDirRef.current = null
       setMissingDir(null)
       workingDirRef.current = next
@@ -4276,24 +4292,34 @@ export function ChatView({
       announcer.announce("The folder still isn't there.")
     else requestComposerFocus(composerId)
   }, [missingDir, reconcileWorkingDir, announcer, composerId])
-  const goOnInFolder = useCallback(
-    (path: string) => {
-      handleWorkingDirChange(path)
-      requestComposerFocus(composerId)
-    },
-    [handleWorkingDirChange, composerId],
-  )
-  const goOnWithoutProject = useCallback(async () => {
-    const gone = conversation.workingDir
-    const stays = (why: string) =>
+  const folderStays = useCallback(
+    (why: string) =>
       onAppendMessage(
         conversation.id,
         makeSystemNotice(`${why} The chat stays where it is.`, 'warn'),
-      )
+      ),
+    [conversation.id, onAppendMessage],
+  )
+  const goOnInFolder = useCallback(
+    (path: string) => {
+      // The list was open already when the turn began.
+      if (turnRunningRef.current) {
+        folderStays('a turn is running in this folder.')
+        return
+      }
+      handleWorkingDirChange(path)
+      requestComposerFocus(composerId)
+    },
+    [folderStays, handleWorkingDirChange, composerId],
+  )
+  const [leavingProject, setLeavingProject] = useState(false)
+  const leavingProjectRef = useRef(false)
+  const leaveProject = useCallback(async () => {
+    const gone = conversation.workingDir
     const next = await fetchDefaultWorkingDir()
     // With no folder at all, the harness would go on in the missing one.
     if (!next) {
-      stays('there is no default folder to go on in; choose one.')
+      folderStays('there is no default folder to go on in; choose one.')
       return
     }
     // Another folder was picked meanwhile.
@@ -4304,14 +4330,30 @@ export function ChatView({
       !conversation.parentId &&
       conversation.projectId !== NO_PROJECT
     ) {
+      setLeavingProject(true)
       try {
         await conversationsCtx?.moveToProject(conversation.id, NO_PROJECT)
       } catch (err) {
-        stays(`the chat could not leave its project: ${errText(err)}.`)
+        folderStays(`the chat could not leave its project: ${errText(err)}.`)
+        return
+      } finally {
+        setLeavingProject(false)
+      }
+      const other = workingDirRef.current !== gone
+      if (other || turnRunningRef.current) {
+        onAppendMessage(
+          conversation.id,
+          makeSystemNotice(
+            other
+              ? 'the chat has left its project, and works in the folder that was chosen meanwhile.'
+              : 'the chat has left its project, but keeps its folder: a turn is running there.',
+            'warn',
+          ),
+        )
         return
       }
     }
-    if (workingDirRef.current === gone) goOnInFolder(next)
+    goOnInFolder(next)
   }, [
     chatCaps.projects,
     conversation.id,
@@ -4319,15 +4361,28 @@ export function ChatView({
     conversation.projectId,
     conversation.workingDir,
     conversationsCtx,
+    folderStays,
     goOnInFolder,
     onAppendMessage,
   ])
+  const goOnWithoutProject = useCallback(async () => {
+    // Pressed twice, the second one would find the project gone already.
+    if (leavingProjectRef.current) return
+    leavingProjectRef.current = true
+    try {
+      await leaveProject()
+    } finally {
+      leavingProjectRef.current = false
+    }
+  }, [leaveProject])
   const retryFailedTurn = useCallback(async () => {
     if (
       conversation.workingDir &&
       (await folderForSend(conversation.workingDir)) === undefined
     )
-      throw new Error("this chat's folder isn't there any more")
+      throw new Error(
+        "the turn did not start: this chat's folder isn't there any more",
+      )
     await retryTurn(conversation.id)
   }, [conversation.id, conversation.workingDir, folderForSend])
 
@@ -5364,7 +5419,8 @@ export function ChatView({
                       ? undefined
                       : {
                           // The running turn stays in the folder it began in.
-                          locked: streamingIndicator || harnessBlocked,
+                          locked:
+                            turnRunning || harnessBlocked || leavingProject,
                           onChoose: () => setChoosingFolder(true),
                           onWithoutProject: () => void goOnWithoutProject(),
                         }
