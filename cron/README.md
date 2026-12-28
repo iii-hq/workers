@@ -175,10 +175,10 @@ iii call cron::schedules::create --json '{
 |---|---|
 | `cron::schedules::create { … }` | `{ schedule, durable }` |
 | `cron::schedules::update { id, revision?, … }` | `{ schedule, durable }`. Changes the fields it is given; `max_fires: null` and `expires_at: null` take the limit away. With `revision`, refused if the schedule changed since it was read. |
-| `cron::schedules::pause { id }`, `resume { id }` | `{ schedule, durable }`. What passes while it is paused is not missed. |
+| `cron::schedules::pause { id }`, `resume { id }` | `{ schedule, durable }`. What passes while it is paused is not missed. A run in progress goes on, but for one that waits for its model: that one ends. |
 | `cron::schedules::skip { id, scheduled_at, undo? }` | `{ schedule, durable }`. The next fire, the one at `scheduled_at`, [does not run](#saved-schedules); with `undo`, it does after all. |
-| `cron::schedules::delete { id }` | `{ deleted, id }`. Its history goes too; a run in progress goes on. |
-| `cron::schedules::run { id }` | `{ run }`, as soon as the run starts. Paused or not, and also while it [waits for its model](#a-model-at-its-usage-limit). |
+| `cron::schedules::delete { id }` | `{ deleted, id }`. Its history goes too; a run in progress goes on, but for one that waits for its model: that one ends. |
+| `cron::schedules::run { id }` | `{ run }`, as soon as the run starts. Paused or not, and also while it [waits for its model](#a-model-that-cannot-work). |
 | `cron::schedules::get { id }` | `{ schedule, durable? }`, with the target's `input`, which `list` leaves out. |
 | `cron::runs::list { id, limit?, before? }` | `{ id, origin, owner, totals?, hours?, runs, before? }`, the newest first. |
 
@@ -190,7 +190,7 @@ iii call cron::schedules::create --json '{
 | `ALREADY_EXISTS` | `create` with the `id` of another schedule, or of the same one changed since. Change it with `update`. |
 | `NO_FUTURE_FIRE` | `create`, a change of the times, or `resume`, of an expression that never fires again. |
 | `REVISION_CONFLICT` | It changed since `revision`. |
-| `ALREADY_RUNNING` | `run`, while a run is in progress. |
+| `ALREADY_RUNNING` | `run`, while a run is in progress that does not [wait for its model](#a-model-that-cannot-work). |
 | `INVALID_SKIP` | `scheduled_at` is not the next fire, another one is skipped already, or the schedule is paused. |
 | `TOO_LATE` | The time to skip, or to run after all, has come. |
 | `INVALID_TARGET` | No function or prompt, or one of `cron::schedules::create`, `update`, `resume` and `run`, which a schedule may not call. |
@@ -210,7 +210,7 @@ Every code but `OUTCOME_UNKNOWN` means nothing was changed: the request is check
 | `failed` | The target answered with an error, was not there, or took longer than `timeout_ms`. `error` says which, in up to 300 characters. |
 | `blocked` | An agent made the schedule and may not make that call any more. Nothing was called. |
 | `interrupted` | This worker, the engine, the target's worker or the harness stopped before the answer. The target may have done its work or not. `error` says which. |
-| `skipped` | The fire came while the run before it was in progress; or somebody asked for it not to run, `skipped_by: { name?, session_id? }`; or its [model was at its usage limit](#a-model-at-its-usage-limit), `waited_for: "limit"`, one entry for `count` fires until `until`. |
+| `skipped` | The fire came while the run before it was in progress; or somebody asked for it not to run, `skipped_by: { name?, session_id? }`; or its [model could not work](#a-model-that-cannot-work), `waited_for`, one entry for `count` fires until `until`. |
 | `missed` | Nothing could run it. One entry stands for `count` fires, from `scheduled_at` until `until`. |
 
 **Records.** What State has is checked as a new schedule is, each time it is
@@ -281,8 +281,8 @@ could say so is taken for a durable one when it accepts a durable write.
 
 | Event | When | What it carries |
 |---|---|---|
-| `cron::on-run` | A run starts or ends, or a fire is skipped or missed. | `{ schedule_id, run: { id, status, scheduled_at?, started_at?, took_ms?, quiet?, late?, count?, until?, on_request?, waited_for? } }`. One without `scheduled_at` was asked for by hand; a `skipped` one with `on_request` was skipped by [`skip`](#saved-schedules), one with `waited_for` because [its model could not work](#a-model-at-its-usage-limit). |
-| `cron::on-schedule-changed` | A schedule is made, changed or deleted, its next fire is `skipped` or `unskipped`, it [`waits`](#a-model-at-its-usage-limit) (it begins or stops to, or waits otherwise than before), an observer of `cron::on-tick` comes or goes, or the saved ones were read (`ready`). | `{ change, id?, revision?, enabled?, next_at?, skipped_at? }` |
+| `cron::on-run` | A run starts or ends, or a fire is skipped or missed. | `{ schedule_id, run: { id, status, scheduled_at?, started_at?, took_ms?, quiet?, late?, count?, until?, on_request?, waited_for? } }`. One without `scheduled_at` was asked for by hand; a `skipped` one with `on_request` was skipped by [`skip`](#saved-schedules), one with `waited_for` because [its model could not work](#a-model-that-cannot-work). |
+| `cron::on-schedule-changed` | A schedule is made, changed or deleted, its next fire is `skipped` or `unskipped`, it [`waits`](#a-model-that-cannot-work) (it begins or stops to, or waits otherwise than before), an observer of `cron::on-tick` comes or goes, or the saved ones were read (`ready`). | `{ change, id?, revision?, enabled?, next_at?, skipped_at? }` |
 
 Anybody may observe them, an agent too ("tell me when the backup fails"), so
 they carry ids, times and states only. Details are read, not pushed: the name
@@ -429,25 +429,27 @@ it is late: the agent of "remind me at 16:00" then knows that 16:00 was two days
 ago. A prompt that starts with `/` is sent as it is: words after a command are
 part of it. How long a prompt then waits in the queue of a busy chat is not known
 when it is sent, and not said. A run that waited for
-[its model](#a-model-at-its-usage-limit) says what time it is and nothing else.
+[its model](#a-model-that-cannot-work) says what time it is and nothing else.
 
-### A model at its usage limit
+### A model that cannot work
 
 A run that starts an agent starts only when its model can answer. Before each one
-cron asks the harness whether it would meet a usage limit
-(`harness::usage-limits::check`). Would it, nothing is sent and no chat is made:
-the schedule waits, says so in its `waiting`, and makes **one** run once the limit
-is back, for the latest of the times that passed. The history has one `skipped`
-entry with `waited_for: "limit"` for the others. To its agent that run is an
+cron asks the harness whether it would meet a usage limit, or whether its chat
+waits for a provider that is away or for somebody to sign in
+(`harness::usage-limits::check`). Then nothing is sent and no chat is made:
+the schedule waits, says so in its `waiting`, and makes **one** run once the model
+can work, for the latest of the times that passed. The history has one `skipped`
+entry with the reason in `waited_for` for the others. To its agent that run is an
 ordinary one: it hears nothing of the wait.
 
 | `waiting` | Description |
 |---|---|
-| `reason` | `limit`: the usage limit. |
-| `since` | The first time that did not run. |
+| `reason` | `limit`: the usage limit. `provider_away`: the provider does not answer. `signed_out`: nobody is signed in there any more, and a person has to. |
+| `since` | The first time that did not run; with a `run_id`, when that run began to wait. |
 | `until` | When it goes on, or tries again. |
 | `provider_named` | Whether the provider said that the limit is back at `until`. |
 | `passed` | How many times have passed. |
+| `run_id`, `tries` | Of a [run that waits on its way](#a-model-that-cannot-work): which one, and how often it was tried again in vain. |
 
 **Which limit counts** is the harness's to say. Cron tells it the chat (with
 `each_run: "new_chat"`, that of the latest run since the schedule was changed),
@@ -482,11 +484,17 @@ somebody tries: `cron::schedules::run` does.
 | Any change, with `each_run: "new_chat"` | It looks again without the chat of its last run, so the run it owes may start at once and meet the limit. |
 | A restart | It waits until the same time, and still owes one run, whatever `missed` says. With `run_once` that one also makes up for what passed while nothing ran. |
 
-**A run that meets the limit** on its way goes on as the same run when the
-harness carries its chat on (`waiting_for_limit` in `harness::status`), and that
+**A run that meets it on its way**, a limit, a provider that is away or a sign-in
+that ran out, goes on as the same run. Each is sent with `options.carry_on`, so
+the harness runs the failed answer again by itself, without a second prompt, and
+says in `harness::status` what the chat waits for (`waiting_for_limit`,
+`waiting_for_provider`). The schedule's `waiting` then has the `run_id`, and the
 time does not count for its `timeout_ms`. Fires meanwhile are `skipped` as during
 any run; with `overlap: "queue"` they do not pile up behind it but wait together,
-and one run is made for them.
+and one run is made for them. `cron::schedules::run` has the harness try again
+now and answers with that run; `pause` and `delete` end the wait, and the run
+fails. A turn that had written something is not run again by itself: its failure
+is the run's.
 
 **An older cron worker** does not read the runs of a schedule that waits. It lists
 that one as `broken` and does not run it; a newer one goes on from there. What
@@ -551,8 +559,8 @@ A saved one also has `last?` (its latest run), `last_failed?` (the latest that
 went wrong, however many went well since), `fired`, `running` (how many are in
 progress) and their `running_ids?`, `skipped_at?` (the time `skip` keeps from
 running: `next_at` is the one after it), `skipped_by?` (who asked, `{ name, session_id? }`, an agent's with its chat), `waiting?` (`{ reason,
-since, until?, provider_named, passed }`, while its
-[model is at its limit](#a-model-at-its-usage-limit)), `revision`,
+since, until?, provider_named, passed?, run_id?, tries? }`, while its
+[model cannot work](#a-model-that-cannot-work)), `revision`,
 `missed`, `overlap`, `timeout_ms`, `max_fires?`, `expires_at?`, `authority?`,
 `created_by`, `created_at` and `updated_at`.
 

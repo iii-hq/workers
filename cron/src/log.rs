@@ -7,6 +7,7 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Runs kept, the newest first.
 pub const KEPT_RUNS: usize = 200;
@@ -86,6 +87,17 @@ pub struct Skip {
 pub enum Reason {
     /// Its model is at its usage limit.
     Limit,
+    /// Its provider does not answer.
+    ProviderAway,
+    /// Nobody is signed in there any more: a person has to.
+    SignedOut,
+}
+
+impl Reason {
+    /// As the harness names it. `None` for one this worker does not know.
+    pub fn named(name: &Value) -> Option<Self> {
+        Self::deserialize(name).ok()
+    }
 }
 
 /// A schedule that waits until its model can work, and then runs once,

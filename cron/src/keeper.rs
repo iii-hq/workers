@@ -36,11 +36,12 @@ use tokio::task::JoinHandle;
 use crate::bus::{Bus, Outgoing};
 use crate::cadence::Cadence;
 use crate::definition::{self, Authority, Definition, Missed, Overlap, Refusal, Wanted};
-use crate::fire::{Firing, HARNESS_RELEASE_FN, Outcome, chat_of, target_is_there};
+use crate::fire::{Carried, Firing, HARNESS_RELEASE_FN, Outcome, chat_of, target_is_there};
 use crate::log::{Asker, Gap, Log, MAX_PER_DAY_ONE_BY_ONE, Run, RunNews, RunStatus, Skip, Waiting};
 use crate::records::{Records, SCHEDULES, Unavailable, runs_of};
 use crate::schedules::Store;
 
+mod carried;
 mod waits;
 
 pub const ON_RUN_FN: &str = "cron::on-run";
@@ -182,6 +183,8 @@ impl Default for Patience {
 pub struct Kept {
     pub definition: Arc<Definition>,
     pub log: Arc<Log>,
+    /// The id of the run in progress, while its model cannot work.
+    pub carried: Option<Arc<(String, Carried)>>,
 }
 
 impl Kept {
@@ -294,6 +297,11 @@ struct Entry {
     looking: tokio::sync::Mutex<()>,
     /// Runs this process started and has not written the end of.
     alive: Mutex<HashSet<String>>,
+    /// The one of them whose chat the harness carries on.
+    carried: Mutex<Option<Arc<(String, Carried)>>>,
+    /// The schedule was paused or deleted while a run was in progress: that one
+    /// is not to be carried on.
+    no_further: AtomicBool,
     /// Held by a run from its claim to its target's answer: one at a time.
     turn: tokio::sync::Mutex<()>,
     /// Scheduled times on their way to be claimed: not missed yet.
@@ -332,6 +340,8 @@ impl Entry {
             waits: Mutex::default(),
             looking: tokio::sync::Mutex::default(),
             alive: Mutex::default(),
+            carried: Mutex::default(),
+            no_further: AtomicBool::new(false),
             turn: tokio::sync::Mutex::default(),
             due: Mutex::default(),
             claiming: Mutex::default(),
@@ -369,7 +379,12 @@ impl Entry {
         // the schedule before, and are told as such.
         let log = self.log();
         let definition = self.definition();
-        Kept { definition, log }.put_right()
+        Kept {
+            definition,
+            log,
+            carried: lock(&self.carried).clone(),
+        }
+        .put_right()
     }
 
     /// Takes the log State has. After a crash it may have come back to one of
@@ -1491,6 +1506,7 @@ impl Keeper {
             definition,
         } = started;
         self.ran(entry, &run);
+        entry.no_further.store(false, Ordering::SeqCst);
         let started = tokio::time::Instant::now();
         let outcome = {
             let authority = match &cause {
@@ -1503,10 +1519,14 @@ impl Keeper {
                 run_id: &run.id,
                 scheduled_at: run.scheduled_at.or(run.started_at).unwrap_or_default(),
                 waited: matches!(cause, Cause::Owed),
+                on_carried: &|carried| {
+                    self.note_carried(entry, carried.map(|carried| (run.id.clone(), carried)));
+                },
             }
             .run(self.bus.as_ref())
             .await
         };
+        self.note_carried(entry, None);
         run.took_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
         run.quiet = outcome == Outcome::Quiet;
         (run.status, run.error) = match outcome {
@@ -1740,6 +1760,7 @@ impl Keeper {
             let from_now = !next.enabled || next.armed_at != before.armed_at;
             // Neither a pause nor what comes after one owes a run.
             let owes_nothing = !next.enabled || !before.enabled;
+            let stops = before.enabled && !next.enabled || what == "paused";
             Entry::write(&entry.definition, next, value);
             if before.enabled && from_now {
                 self.write_off_late(&no_claim, &entry, &before).await;
@@ -1752,6 +1773,9 @@ impl Keeper {
             }
             self.keep_time(&entry);
             self.keep_waiting(&entry, true);
+            if stops {
+                self.carry_no_further(&entry);
+            }
             for grant in [before.authority.as_ref(), sent].into_iter().flatten() {
                 self.release(grant);
             }
@@ -1800,6 +1824,9 @@ impl Keeper {
                 Entry::write(&entry.definition, definition, record);
                 self.keep_time(entry);
                 self.keep_waiting(entry, true);
+                if before.enabled && !entry.definition().enabled {
+                    self.carry_no_further(entry);
+                }
                 if let Some(authority) = &before.authority {
                     self.release(authority);
                 }
@@ -2021,6 +2048,7 @@ impl Keeper {
         if let Some(authority) = &definition.authority {
             self.release(authority);
         }
+        self.carry_no_further(entry);
         self.changed("deleted", entry);
         let keeper = self.clone();
         let entry = entry.clone();
@@ -2034,7 +2062,8 @@ impl Keeper {
     }
 
     /// Runs it now, whether or not it is enabled. Answers as soon as the run
-    /// is written down, with the schedule it was written down for.
+    /// is written down, with the schedule it was written down for. A run in
+    /// progress whose model could not work is tried again now, and is the answer.
     pub async fn run_now(
         self: &Arc<Self>,
         id: &str,
@@ -2050,11 +2079,7 @@ impl Keeper {
         // On its own: the call that asked for it may end first.
         tokio::spawn(async move {
             let Ok(_turn) = entry.turn.try_lock() else {
-                let name = &entry.definition().name;
-                let _ = told.send(refuse(
-                    codes::ALREADY_RUNNING,
-                    format!("'{name}' is already running"),
-                ));
+                let _ = told.send(keeper.try_again(&entry, &cause).await);
                 return;
             };
             match keeper.claim(&entry, &cause, Utc::now()).await {
