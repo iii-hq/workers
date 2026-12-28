@@ -16,6 +16,8 @@ const LIST_FN: &str = "session::list";
 pub const MAX_LIMIT: u64 = 50;
 /// How long a page's lookups of parents may take together.
 const LOOKUPS: Duration = Duration::from_secs(10);
+/// Pages of `session-manager` read for one of ours.
+const MAX_ROUNDS: usize = 10;
 
 pub async fn projects<B: Bus>(bus: &B) -> Result<Value, String> {
     // Without a version the harness answers its old list of saved folders.
@@ -63,12 +65,12 @@ pub struct ListArgs {
 
 pub async fn chats<B: Bus, M: May>(env: &Env<'_, B, M>, args: ListArgs) -> Result<Value, String> {
     let bus = env.bus;
+    let limit = within("limit", args.limit, 20, 1, MAX_LIMIT)? as usize;
     let mut query = json!({
         "kinds": ["user"],
         "side_chats": false,
         "roots": !args.include_sub_agents,
         "archived": if args.include_archived { "any" } else { "exclude" },
-        "limit": within("limit", args.limit, 20, 1, MAX_LIMIT)?,
     });
     if let Some(project_id) = args.project_id {
         query["metadata"] = json!({ "project_id": project_id });
@@ -81,33 +83,58 @@ pub async fn chats<B: Bus, M: May>(env: &Env<'_, B, M>, args: ListArgs) -> Resul
             Status::Error => "error",
         });
     }
-    if let Some(cursor) = args.cursor {
-        query["cursor"] = json!(cursor);
-    }
-    let answer = ask(bus, "session-manager", LIST_FN, query).await?;
+    let mut place = match args.cursor {
+        Some(word) => Some(
+            env.pages
+                .place(&word)
+                .ok_or("this cursor is not known any more: list again from the start")?,
+        ),
+        None => None,
+    };
     let mut records = Records::new(bus);
     let mut chats = Vec::new();
-    let mut unknown = 0;
+    let mut complete = true;
     let mut until = Instant::now() + LOOKUPS;
-    for session in answer["sessions"].as_array().into_iter().flatten() {
-        match tokio::time::timeout_at(until, shown(env.may, &mut records, session)).await {
-            Ok(Ok(Some(row))) => chats.push(row),
-            // Not said: a count would tell that there is something.
-            Ok(Ok(None)) => {}
-            Ok(Err(_)) | Err(_) => {
-                unknown += 1;
-                // One that fails is most likely not the last: the rows that
-                // need no lookup are still shown, the others not asked for.
-                until = Instant::now();
+    // Goes on until the page is full: how much of it is missing would tell how
+    // much is not shown.
+    for _ in 0..MAX_ROUNDS {
+        query["limit"] = json!(limit - chats.len());
+        if let Some(place) = &place {
+            query["cursor"] = json!(place);
+        }
+        let answer = match ask(bus, "session-manager", LIST_FN, query.clone()).await {
+            Ok(answer) => answer,
+            Err(e) if chats.is_empty() => return Err(e),
+            Err(_) => {
+                complete = false;
+                break;
             }
+        };
+        for session in answer["sessions"].as_array().into_iter().flatten() {
+            match tokio::time::timeout_at(until, shown(env.may, &mut records, session)).await {
+                Ok(Ok(Some(row))) => chats.push(row),
+                Ok(Ok(None)) => {}
+                Ok(Err(_)) | Err(_) => {
+                    complete = false;
+                    // One that fails is most likely not the last: the rows
+                    // that need no lookup are still shown, the others not
+                    // asked for.
+                    until = Instant::now();
+                }
+            }
+        }
+        place = answer["next_cursor"].as_str().map(str::to_string);
+        if place.is_none() || chats.len() >= limit || !complete || Instant::now() >= until {
+            break;
         }
     }
     let mut out = json!({ "chats": chats });
-    if unknown > 0 {
-        out["note"] = json!(format!("{unknown} more could not be looked up"));
+    if !complete {
+        // Not how many: some may be ones the caller is not to know of.
+        out["note"] = json!("this list may be incomplete: list again");
     }
-    if let Some(cursor) = answer["next_cursor"].as_str() {
-        out["next_cursor"] = json!(cursor);
+    if let Some(place) = place {
+        out["next_cursor"] = json!(env.pages.keep(&place));
     }
     Ok(out)
 }

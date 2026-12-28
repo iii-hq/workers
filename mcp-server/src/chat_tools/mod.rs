@@ -9,6 +9,7 @@
 mod chat;
 mod list;
 mod may;
+mod pages;
 mod read;
 mod wait;
 mod watch;
@@ -19,6 +20,7 @@ use serde_json::{Value, json};
 use crate::bus::{Bus, BusError};
 use crate::sessions::Observe;
 pub use may::{Access, Answer, Everything, May};
+pub use pages::Pages;
 pub use wait::MAX_WAIT_MS;
 pub use watch::Waits;
 
@@ -36,6 +38,7 @@ pub const INSTRUCTIONS: &str = " For the chats people have in iii use iii_projec
 pub struct Env<'a, B, M> {
     pub bus: &'a B,
     pub waits: &'a Waits,
+    pub pages: &'a Pages,
     /// The function the wait's observers target.
     pub sink: &'a str,
     pub may: &'a M,

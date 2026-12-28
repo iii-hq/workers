@@ -14,6 +14,7 @@ async fn run(engine: &Engine, waits: &Waits, name: &str, args: Value) -> Result<
     let env = Env {
         bus: engine,
         waits,
+        pages: &Pages::default(),
         sink: SINK,
         may: &Everything,
         max_wait_ms: MAX_WAIT_MS,
@@ -63,23 +64,32 @@ async fn projects_show_folder_names_without_their_paths() {
     );
 }
 
+/// One list of three pages: `s_1`, `s_2` with `s_3`, `s_4`.
+fn three_pages() -> FakeBus {
+    FakeBus::new().on("session::list", |p| {
+        let (ids, next): (&[&str], _) = match p["cursor"].as_str() {
+            None => (&["s_1"], json!("after-s_1")),
+            Some("after-s_1") => (&["s_2", "s_3"], json!("after-s_3")),
+            Some("after-s_3") => (&["s_4"], Value::Null),
+            other => panic!("{other:?}"),
+        };
+        let row = |id: &&str| {
+            json!({ "session_id": id, "kind": "user", "draft": "not sent yet",
+            "metadata": { "project_id": "prj_1", "fs_scope": { "root": "/home/ana" } } })
+        };
+        let rows: Vec<Value> = ids.iter().map(row).collect();
+        Ok(json!({ "sessions": rows, "next_cursor": next }))
+    })
+}
+
 #[tokio::test]
 async fn a_list_asks_for_chats_of_people_only_and_shows_no_draft() {
-    let bus = FakeBus::new().on("session::list", |_| {
-        Ok(json!({ "sessions": [{
-            "session_id": "s_1", "title": "Watering plan", "status": "working", "harness": "iii",
-            "draft": "not sent yet", "updated_at": 2, "created_at": 1,
-            "metadata": { "project_id": "prj_1", "fs_scope": { "root": "/home/ana" } }
-        }], "next_cursor": "c2" }))
-    });
-    let args = json!({ "project_id": "prj_1", "status": "working", "limit": 5 });
-    let (answer, engine) = once(bus, "iii_chat_list", args).await;
+    let args = json!({ "project_id": "prj_1", "status": "working", "limit": 1 });
+    let (answer, engine) = once(three_pages(), "iii_chat_list", args).await;
+    let answer = answer.unwrap();
     assert_eq!(
-        answer.unwrap(),
-        json!({ "chats": [{
-            "chat_id": "s_1", "title": "Watering plan", "status": "working", "harness": "iii",
-            "project_id": "prj_1", "created_at": 1, "updated_at": 2
-        }], "next_cursor": "c2" })
+        answer["chats"],
+        json!([{ "chat_id": "s_1", "project_id": "prj_1" }])
     );
     assert_eq!(
         engine.bus.calls(),
@@ -87,10 +97,46 @@ async fn a_list_asks_for_chats_of_people_only_and_shows_no_draft() {
             "session::list".to_string(),
             json!({
                 "kinds": ["user"], "side_chats": false, "roots": true, "archived": "exclude",
-                "limit": 5, "metadata": { "project_id": "prj_1" }, "status": "working"
+                "limit": 1, "metadata": { "project_id": "prj_1" }, "status": "working"
             })
         )]
     );
+}
+
+#[tokio::test]
+async fn a_page_is_full_and_its_cursor_names_no_chat() {
+    let (engine, waits, pages) = (
+        Engine::new(three_pages()),
+        Waits::default(),
+        Pages::default(),
+    );
+    // `s_3` ends the second page of the three and is not to be seen.
+    let rule = Rule::new(vec![("s_3", Access::List, Answer::Hidden)]);
+    let env = Env {
+        bus: &engine,
+        waits: &waits,
+        pages: &pages,
+        sink: SINK,
+        may: &rule,
+        max_wait_ms: MAX_WAIT_MS,
+    };
+    let list = async |args: Value| call(&env, "iii_chat_list", &args).await.unwrap();
+    let first = list(json!({ "limit": 2 })).await.unwrap();
+    let ids = |page: &Value| -> Vec<String> {
+        let chats = page["chats"].as_array().unwrap().iter();
+        chats
+            .map(|c| c["chat_id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(ids(&first), ["s_1", "s_2"]);
+    assert!(!first.to_string().contains("s_3"), "{first}");
+    let next = list(json!({ "limit": 2, "cursor": first["next_cursor"] }))
+        .await
+        .unwrap();
+    assert_eq!(ids(&next), ["s_4"]);
+    assert!(next.get("next_cursor").is_none());
+    // `session-manager`'s own is no cursor here.
+    assert!(list(json!({ "cursor": "after-s_1" })).await.is_err());
 }
 
 #[tokio::test]
@@ -465,6 +511,7 @@ async fn a_wait_that_could_not_watch_says_so() {
     let env = Env {
         bus: &engine,
         waits: &waits,
+        pages: &Pages::default(),
         sink: SINK,
         may: &Everything,
         max_wait_ms: MAX_WAIT_MS,
@@ -831,7 +878,8 @@ async fn a_list_asks_no_further_after_a_failed_lookup() {
     let (answer, engine) = once(bus, "iii_chat_list", json!({ "include_sub_agents": true })).await;
     let answer = answer.unwrap();
     assert_eq!(answer["chats"], json!([{ "chat_id": "s_3" }]));
-    assert_eq!(answer["note"], "2 more could not be looked up");
+    let note = answer["note"].as_str().unwrap();
+    assert!(note.contains("incomplete") && !note.contains(char::is_numeric));
     assert!(engine.bus.calls().len() <= 3);
 }
 
@@ -883,6 +931,7 @@ async fn under<M: May>(may: &M, bus: FakeBus, name: &str, args: Value) -> Result
     let env = Env {
         bus: &engine,
         waits: &waits,
+        pages: &Pages::default(),
         sink: SINK,
         may,
         max_wait_ms: 45_000,
@@ -990,5 +1039,5 @@ impl May for Silent {
 async fn no_answer_is_a_no() {
     let args = json!({ "chat_id": "s_1" });
     let got = under(&Silent, with_chat(json!({})), "iii_chat_read", args).await;
-    assert!(got.unwrap_err().starts_with("not allowed"));
+    assert_eq!(got.unwrap_err(), "no chat has the id `s_1`");
 }

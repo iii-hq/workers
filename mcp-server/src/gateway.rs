@@ -559,6 +559,7 @@ pub async fn call_tool<B: Bus + Observe>(
             let env = chat_tools::Env {
                 bus: ctx.bus,
                 waits: ctx.sessions.waits(),
+                pages: ctx.sessions.pages(),
                 sink: ctx.sink,
                 // The operator's rules decide what this connection reaches.
                 may: &chat_tools::Everything,

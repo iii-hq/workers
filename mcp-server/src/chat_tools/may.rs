@@ -7,7 +7,8 @@
 use std::future::Future;
 use std::time::Duration;
 
-/// Longest an answer may take; none in time is a no.
+/// Longest an answer may take. None in time is a no, in the words for a chat
+/// that does not exist: only an answer may say that there is one.
 const PATIENCE: Duration = Duration::from_secs(4);
 
 /// What the caller wants to do with a chat.
@@ -49,5 +50,5 @@ impl May for Everything {
 pub async fn asked<M: May>(may: &M, chat_id: &str, access: Access) -> Answer {
     tokio::time::timeout(PATIENCE, may.may(chat_id, access))
         .await
-        .unwrap_or_else(|_| Answer::No("could not find out whether this is allowed".into()))
+        .unwrap_or(Answer::Hidden)
 }

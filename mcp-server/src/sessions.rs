@@ -31,7 +31,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 pub use crate::bus::BusError;
-use crate::chat_tools::Waits;
+use crate::chat_tools::{Pages, Waits};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -259,6 +259,7 @@ pub struct Sessions {
     inner: Mutex<Inner>,
     /// Waits for chats share the sink with the sessions' observers.
     waits: Waits,
+    pages: Pages,
 }
 
 impl Sessions {
@@ -267,11 +268,16 @@ impl Sessions {
             limits,
             inner: Mutex::new(Inner::default()),
             waits: Waits::default(),
+            pages: Pages::default(),
         }
     }
 
     pub fn waits(&self) -> &Waits {
         &self.waits
+    }
+
+    pub fn pages(&self) -> &Pages {
+        &self.pages
     }
 
     /// Open a session, unless `max_sessions` are already open.
