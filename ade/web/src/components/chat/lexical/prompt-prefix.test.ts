@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 import {
+  $createLineBreakNode,
+  $createParagraphNode,
+  $createTextNode,
   $getRoot,
   $getSelection,
   $isRangeSelection,
@@ -7,6 +10,7 @@ import {
   type LexicalEditor,
 } from 'lexical'
 import { beforeEach, expect, it } from 'vitest'
+import { $createAttachmentNode, AttachmentNode } from './AttachmentNode'
 import {
   $exportComposerMarkdown,
   $fillComposerMarkdown,
@@ -18,7 +22,7 @@ const WORDS = ['ultrathink']
 let editor: LexicalEditor
 beforeEach(() => {
   editor = createEditor({
-    nodes: COMPOSER_MARKDOWN_NODES,
+    nodes: [...COMPOSER_MARKDOWN_NODES, AttachmentNode],
     onError: (error) => {
       throw error
     },
@@ -70,4 +74,39 @@ it.each([
 ])('takes it out of %j', (draft, rest) => {
   run(() => $fillComposerMarkdown(draft))
   expect(written(null)).toBe(rest)
+})
+
+// Prevents: the first letter behind a line break goes with the prefix, and a file
+// behind it with the blanks around it.
+it('takes no more than the prefix where breaks and files stand behind it', () => {
+  const plan = { id: 'plan', name: 'plan.txt', type: 'text/plain', size: 1 }
+  const line = (...parts: (string | null)[]) =>
+    run(() => {
+      const paragraph = $createParagraphNode()
+      for (const part of parts)
+        paragraph.append(
+          part === null
+            ? $createAttachmentNode(plan)
+            : part === '\n'
+              ? $createLineBreakNode()
+              : $createTextNode(part),
+        )
+      $getRoot().clear().append(paragraph)
+    })
+  const kinds = () =>
+    run(() =>
+      $getRoot()
+        .getFirstChildOrThrow<ReturnType<typeof $createParagraphNode>>()
+        .getChildren()
+        .map((node) => node.getTextContent() || node.getType()),
+    )
+  line('Ultrathink:', '\n', 'fix it')
+  expect(written(null)).toBe('fix it')
+  const file = run(() => $createAttachmentNode(plan).getType())
+  line('Ultrathink: ', null, ' what is this')
+  written(null)
+  expect(kinds()).toEqual([file, ' what is this'])
+  line(null, 'Ultrathink: what is this')
+  written(null)
+  expect(kinds()).toEqual([file, 'what is this'])
 })

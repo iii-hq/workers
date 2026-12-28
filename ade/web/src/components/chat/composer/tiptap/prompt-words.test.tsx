@@ -198,6 +198,27 @@ it('shares a word with a phrase of a skill', async () => {
   expect(lit()).toEqual(['ultrathink'])
 })
 
+// Prevents: a click on a level deletes the file that stands behind the prefix.
+it('takes the prefix away and leaves the file behind it', async () => {
+  const plan = { id: 'plan', name: 'plan.txt', type: 'text/plain', size: 1 }
+  const onAttachmentsChange = vi.fn()
+  await open('what is this', {
+    initialAttachments: [plan],
+    onAttachmentsChange,
+  })
+  await act(async () => {
+    editor().view.dispatch(editor().state.tr.insertText('ultrathink: ', 1))
+  })
+  const { firstChild } = editor().state.doc
+  expect(firstChild?.textContent).toMatch(/^ultrathink: \s*what is this$/)
+  expect(lit()).toEqual(['ultrathink'])
+  await pick('High')
+  expect(isFramed()).toBe(false)
+  expect(text.trim()).toBe('what is this')
+  expect(field().textContent).toContain('plan.txt')
+  expect(onAttachmentsChange).not.toHaveBeenCalled()
+})
+
 // Prevents: a pick moves the caret, joins the typing before it as one undo
 // step, or writes the rest of the draft anew.
 it('writes the prefix around the caret, as one step', async () => {

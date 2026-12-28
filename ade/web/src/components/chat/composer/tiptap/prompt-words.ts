@@ -115,7 +115,10 @@ function setPrefix(
   const old =
     isParagraph(state.doc.firstChild) && prefixIn(plainText(first), words)
   if (old) {
-    tr.delete(first.pos + old.start, first.pos + old.end)
+    // A file's chip is a blank there, and no part of the prefix.
+    const chip = first.text.indexOf(ATOM, old.start)
+    const end = chip < 0 ? old.end : Math.min(old.end, chip)
+    tr.delete(first.pos + old.start, first.pos + end)
     for (
       let line = tr.doc.firstChild;
       isParagraph(line) && line?.content.size === 0 && tr.doc.childCount > 1;
