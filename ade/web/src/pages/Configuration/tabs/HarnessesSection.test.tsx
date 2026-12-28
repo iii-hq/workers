@@ -88,6 +88,7 @@ const HARNESSES = [
     worker: 'harness',
     state: 'ready',
     capabilities: { model: true },
+    hooks: { pre_call: { can: ['deny'] } },
   },
   {
     id: 'acp-codex',
@@ -200,6 +201,15 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
     expect(row('acp-codex')?.textContent).toContain(
       'Run codex login on this computer',
     )
+  })
+
+  it('says of a ready harness whether hooks reach it', async () => {
+    await render({ agentSignIn: true })
+    const line = 'Your iii hooks don’t reach it.'
+    expect(row('acp-opencode')?.textContent).toContain(line)
+    // Signed out, the row is about signing in; iii's own needs no word.
+    expect(row('acp-codex')?.textContent).not.toContain('hooks')
+    expect(row('iii')?.textContent).not.toContain('hooks')
   })
 
   it('gives each row the buttons its flags allow', async () => {

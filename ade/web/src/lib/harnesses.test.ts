@@ -7,6 +7,7 @@ import {
   conversationHarnessId,
   getHarnessCatalog,
   harnessEntry,
+  harnessHooksLine,
   harnessPickable,
   harnessStateLabel,
   harnessSwitchBlock,
@@ -375,5 +376,37 @@ describe('switching a started chat', () => {
         ),
       ).not.toBeNull()
     }
+  })
+})
+
+describe('what a hook set in iii can do in a harness', () => {
+  const line = (hooks: unknown, ownHooks: unknown = OWN) => {
+    const { harnesses } = parseHarnessCatalog({
+      harnesses: [
+        { id: 'iii', state: 'ready', hooks: ownHooks },
+        { id: 'claude-code', state: 'ready', hooks },
+      ],
+    })
+    expect(harnessHooksLine(harnesses[0])).toBeUndefined()
+    return harnessHooksLine(harnesses[1])
+  }
+  const OWN = { pre_call: { can: ['deny', 'hold', 'mutate'] } }
+  const refuses = { pre_call: { can: ['deny'] } }
+  const tells = { pre_prompt: { can: ['mutate'] } }
+
+  it('says what reaches it', () => {
+    expect(line(refuses)).toBe('Your iii hooks can refuse its calls.')
+    expect(line({ ...refuses, ...tells })).toContain('add to what it reads')
+    expect(line(tells)).toContain('but not refuse its calls')
+  })
+
+  // Prevents: a person trusting a rule that no hook of theirs enforces there.
+  it('says when nothing does', () => {
+    for (const none of [undefined, null, {}, { pre_call: { can: [] } }, 'x'])
+      expect(line(none)).toBe('Your iii hooks don’t reach it.')
+  })
+
+  it('says nothing for an engine that does not tell', () => {
+    expect(line(undefined, undefined)).toBeUndefined()
   })
 })
