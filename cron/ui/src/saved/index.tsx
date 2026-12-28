@@ -26,7 +26,16 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat, useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { EllipsisVertical, Pencil, Play, Trash2 } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
-import { type RunStatus, readSaved, type Schedule, scheduleLine, viewerTimezone, wentWrong } from '../lib/schedules'
+import {
+  type RunStatus,
+  readSaved,
+  runLabel,
+  type Schedule,
+  scheduleLine,
+  viewerTimezone,
+  wentWrong,
+  works,
+} from '../lib/schedules'
 import { type Draft, TEMPLATES } from './draft'
 import { ScheduleEditor } from './editor'
 
@@ -203,16 +212,20 @@ function SavedRow({
       onChanged()
     }
   }
-  const { broken, last, running } = schedule
+  const { broken, last } = schedule
   // Its own chat is there from its first run on.
   // With a new one for each run it is the latest run's, which is named after it.
   const current = schedule.functionId ? undefined : schedule.runningIds.at(-1)
   const latest = current ? `cron-${schedule.id}-${current}` : last?.chat
   const chat = schedule.chatChosen || schedule.fires > 0 ? (schedule.chat ?? latest) : undefined
   // While it waits, what went wrong before is no news: it goes on by itself.
-  const waits = schedule.waiting !== undefined && running === 0
-  const status: RunStatus | undefined =
-    running > 0 ? 'running' : waits && wentWrong(last?.status) ? undefined : last?.status
+  const working = works(schedule)
+  const waits = schedule.waiting !== undefined && !working
+  const status: RunStatus | undefined = working
+    ? 'running'
+    : waits && wentWrong(last?.status)
+      ? undefined
+      : last?.status
   const open = host.chat?.openConversation ?? host.chat?.selectConversation
   return (
     <li className="cron-saved-row" data-paused={schedule.enabled ? undefined : ''}>
@@ -264,9 +277,9 @@ function SavedRow({
                 <Pencil aria-hidden />
                 Edit
               </ShadcnDropdownMenuItem>
-              <ShadcnDropdownMenuItem disabled={running > 0} onClick={() => void ask('cron::schedules::run')}>
+              <ShadcnDropdownMenuItem disabled={working} onClick={() => void ask('cron::schedules::run')}>
                 <Play aria-hidden />
-                {schedule.waiting ? 'Run now anyway' : 'Run now'}
+                {runLabel(schedule)}
               </ShadcnDropdownMenuItem>
               <ShadcnDropdownMenuSeparator />
             </>
@@ -281,7 +294,7 @@ function SavedRow({
         open={deleting}
         onOpenChange={setDeleting}
         title={`Delete ${schedule.name}?`}
-        description="Its history goes too, and this cannot be undone. A run in progress goes on, and its chats stay."
+        description="Its history goes too, and this cannot be undone. A run at work goes on, one that waits ends, and its chats stay."
         confirmLabel="Delete"
         tone="danger"
         onConfirm={async () => {

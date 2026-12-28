@@ -268,6 +268,15 @@ describe('the Schedules section', () => {
     expect(call).toHaveBeenCalledWith('cron::schedules::run', { id: 'a' })
   })
 
+  it('has a run that waits on its way tried again', async () => {
+    const waiting = { reason: 'provider_away', until: Date.now() + 119.5 * 60_000, provider_named: false, run_id: 'r1' }
+    schedules = [row('a', 'main', { running: 1, waiting })]
+    await render()
+    expect(view.querySelector('[data-dot]')?.getAttribute('data-dot')).toBe('warn')
+    await click('Try Schedule a again now')
+    expect(call).toHaveBeenCalledWith('cron::schedules::run', { id: 'a' })
+  })
+
   it('leads to the page and to the editor of one of them', async () => {
     schedules = [row('a', 'main')]
     await render()

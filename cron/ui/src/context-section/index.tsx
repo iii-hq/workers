@@ -13,7 +13,17 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { CalendarClock, Pencil, Play, Settings2 } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
-import { nextOf, runWords, type Schedule, scheduleLine, untilRun, viewerTimezone, wentWrong } from '../lib/schedules'
+import {
+  nextOf,
+  runLabel,
+  runWords,
+  type Schedule,
+  scheduleLine,
+  untilRun,
+  viewerTimezone,
+  wentWrong,
+  works,
+} from '../lib/schedules'
 import { useChatSchedules } from './use-chat-schedules'
 
 /** Adds the section where the console has the slot; `undefined` on an older console. */
@@ -36,7 +46,7 @@ export function registerSchedulesSection(host: Host): (() => void) | undefined {
 type DotTone = 'accent' | 'ok' | 'alert' | 'warn' | 'ghost'
 
 function dotTone(schedule: Schedule): DotTone {
-  if (schedule.running > 0) return 'accent'
+  if (works(schedule)) return 'accent'
   const status = schedule.last?.status
   if (schedule.waiting) return 'warn'
   if (wentWrong(status)) return 'alert'
@@ -61,7 +71,7 @@ export function SchedulesSection({
   useDateTimeFormat()
 
   const count = schedules.length
-  const running = schedules.filter((schedule) => schedule.running > 0).length
+  const running = schedules.filter(works).length
   const failed = schedules.filter((schedule) => dotTone(schedule) === 'alert').length
   const next = Math.min(...schedules.map((schedule) => nextOf(schedule) ?? Infinity))
   const brief = [failed > 0 ? `${failed} failed` : '', Number.isFinite(next) ? `next ${untilRun(next, now)}` : '']
@@ -141,7 +151,7 @@ function ScheduleRow({
       <div className={`${uiClasses.treeItem} cron-ctx-row`}>
         <span className="cron-ctx-icon">
           <CalendarClock aria-hidden />
-          <StatusDot tone={dotTone(schedule)} pulse={schedule.running > 0} className="cron-ctx-dot" aria-hidden />
+          <StatusDot tone={dotTone(schedule)} pulse={works(schedule)} className="cron-ctx-dot" aria-hidden />
         </span>
         <span className="cron-ctx-text" title={`${schedule.name}\n${line}\n${state}`}>
           <span className="cron-ctx-name">{schedule.name}</span>
@@ -171,19 +181,17 @@ function ScheduleRow({
               <button
                 type="button"
                 className={`${uiClasses.treeItemAction} cron-ctx-run`}
-                aria-label={`Run ${schedule.name} now${schedule.waiting ? ' anyway' : ''}`}
-                aria-disabled={busy || schedule.running > 0 || undefined}
+                aria-label={runLabel(schedule, schedule.name)}
+                aria-disabled={busy || works(schedule) || undefined}
                 onClick={() => {
-                  if (schedule.running === 0) void ask('cron::schedules::run')
+                  if (!works(schedule)) void ask('cron::schedules::run')
                 }}
               >
                 <Play aria-hidden />
               </button>
             }
           />
-          <TooltipContent side="bottom">
-            {schedule.running > 0 ? 'Running now' : schedule.waiting ? 'Run now anyway' : 'Run now'}
-          </TooltipContent>
+          <TooltipContent side="bottom">{works(schedule) ? 'Running now' : runLabel(schedule)}</TooltipContent>
         </Tooltip>
         <Switch
           checked={schedule.enabled}

@@ -28,14 +28,16 @@ export type RunStatus = 'running' | 'ok' | 'failed' | 'blocked' | 'interrupted' 
 
 /** Its model cannot work now: nothing runs until it can, and then one run is made. */
 export interface Waiting {
-  /** `limit`: the usage limit. A newer worker may name others. */
+  /** `limit`: the usage limit. `provider_away`, `signed_out`. A newer worker may name others. */
   reason: string
-  /** When it goes on, epoch ms. Only while `named`; else the worker's own guess, which it moves on. */
+  /** When it goes on, epoch ms. Only while `named` or `started`; else the worker's own guess, which it moves on. */
   until?: number
   /** The provider said that it can work again then. */
   named: boolean
   /** How many times have passed. */
   passed: number
+  /** The run in progress is what waits: it goes on by itself, and nothing is sent again. */
+  started: boolean
 }
 
 /** A saved schedule. */
@@ -118,6 +120,7 @@ function readWaiting(value: unknown): Waiting | undefined {
     until: asNumber(raw.until),
     named: raw.provider_named === true,
     passed: asNumber(raw.passed) ?? 0,
+    started: asText(raw.run_id) !== undefined,
   }
 }
 
@@ -243,15 +246,34 @@ function momentLabel(at: number, now: number): string {
 }
 
 /** When a wait is over, epoch ms, where somebody knows. */
-const backAt = ({ until, named }: Waiting): number | undefined => (named ? until : undefined)
+const backAt = ({ until, named, started }: Waiting): number | undefined => (named || started ? until : undefined)
+
+const WAITS_FOR: Record<string, string> = {
+  limit: 'Waits for the limit',
+  provider_away: 'Waits for its provider',
+  signed_out: 'Waits until somebody signs in',
+}
 
 /** `Waits for the limit, goes on at 15:00`. */
 export function waitLabel(waiting: Waiting, now: number, endsAt = Number.POSITIVE_INFINITY): string {
-  const what = waiting.reason === 'limit' ? 'Waits for the limit' : 'Waits for its model'
+  const what = WAITS_FOR[waiting.reason] ?? 'Waits for its model'
+  // Another try is no help there, and a time would only promise one.
+  if (waiting.reason === 'signed_out') return what
+  const goesOn = waiting.named ? 'goes on' : 'tries again'
   const at = backAt(waiting)
   if (at === undefined) return `${what}, tries again by itself`
-  if (at >= endsAt) return `${what}, and ends before it is back`
-  return at <= now ? `${what}, goes on in a moment` : `${what}, goes on at ${momentLabel(at, now)}`
+  if (at >= endsAt && !waiting.started) return `${what}, and ends before it is back`
+  return at <= now ? `${what}, ${goesOn} in a moment` : `${what}, ${goesOn} at ${momentLabel(at, now)}`
+}
+
+/** Whether a run is at work, and not waiting for its model. */
+export const works = ({ running, waiting }: Schedule): boolean => running > 0 && !waiting?.started
+
+/** What the button that starts a run says; with a `name`, to who cannot see the row. */
+export function runLabel({ waiting }: Schedule, name?: string): string {
+  const what = name ? ` ${name}` : ''
+  if (waiting?.started) return `Try${what} again now`
+  return `Run${what} now${waiting ? ' anyway' : ''}`
 }
 
 /** When it runs next, epoch ms: a time that passes while it waits starts nothing. */
@@ -260,7 +282,8 @@ export const nextOf = (schedule: Schedule): number | undefined => {
   if (!schedule.waiting) return schedule.nextAt
   const at = backAt(schedule.waiting)
   // One that ends before that runs no more.
-  return at !== undefined && at < (schedule.endsAt ?? Number.POSITIVE_INFINITY) ? at : undefined
+  const endsAt = schedule.waiting.started ? undefined : schedule.endsAt
+  return at !== undefined && at < (endsAt ?? Number.POSITIVE_INFINITY) ? at : undefined
 }
 
 /** A schedule's second line: when it runs, and what comes next. */
@@ -291,9 +314,14 @@ const RUN_WORDS: Record<RunStatus, string> = {
 
 /** How it is doing, in words: what the dot on its icon shows. */
 export function runWords(schedule: Schedule): string {
-  if (schedule.running > 0) return RUN_WORDS.running
+  if (works(schedule)) return RUN_WORDS.running
   if (schedule.waiting) {
-    const { passed } = schedule.waiting
+    const { passed, reason, started } = schedule.waiting
+    if (started) {
+      return reason === 'signed_out'
+        ? 'Sign in to its provider, and its run goes on by itself'
+        : 'Its run goes on by itself when its model can work again'
+    }
     return `${passed === 1 ? 'One time has' : `${passed} times have`} passed; it runs once when its model can work again`
   }
   if (!schedule.last) return 'Has not run yet'

@@ -3,10 +3,12 @@ import {
   cadenceLabel,
   nextOf,
   readSchedules,
+  runLabel,
   runWords,
   type Schedule,
   scheduleLine,
   untilRun,
+  works,
   zoneLabel,
 } from './schedules'
 
@@ -130,9 +132,27 @@ describe('the second line', () => {
     expect(waits({ ...limit, until: NOW + 3 * 1440 * MINUTE })).toMatch(/at .*30/)
     expect(waits({ ...limit, until: NOW - 1 })).toContain('goes on in a moment')
     // From a newer worker.
-    expect(waits({ ...limit, reason: 'signed_out' })).toContain('Waits for its model, ')
+    expect(waits({ ...limit, reason: 'asleep' })).toContain('Waits for its model, ')
     // Paused, it waits for nothing.
     expect(line({ waiting: limit, enabled: false })).toBe('Every 30 min · paused')
+  })
+
+  it('says of a run on its way when it is tried again, but not where only a person can help', () => {
+    const at = NOW + 3 * 60 * MINUTE
+    const away = { reason: 'provider_away', since: NOW - MINUTE, until: at, provider_named: false, run_id: 'r1' }
+    const waits = (waiting: Record<string, unknown>) => line({ running: 1, waiting, expires_at: NOW + MINUTE })
+    // The end of the schedule is none of a run that has started.
+    expect(waits(away)).toMatch(/^Waits for its provider, tries again at .*:00.* · Every 30 min$/)
+    expect(waits({ ...away, reason: 'limit', provider_named: true })).toMatch(/^Waits for the limit, goes on at /)
+    expect(waits({ ...away, reason: 'signed_out' })).toBe('Waits until somebody signs in · Every 30 min')
+    const row = one({ running: 1, waiting: away })
+    expect([works(row), nextOf(row), runLabel(row)]).toEqual([false, at, 'Try again now'])
+    expect(runWords(row)).toBe('Its run goes on by itself when its model can work again')
+    expect(runWords(one({ running: 1, waiting: { ...away, reason: 'signed_out' } }))).toMatch(
+      /^Sign in to its provider/,
+    )
+    // Others wait behind a run at work.
+    expect(works(one({ running: 1, waiting: { reason: 'limit', passed: 2 } }))).toBe(true)
   })
 
   it('counts the time it waits until as its next one, not the ones that pass meanwhile', () => {
