@@ -7,7 +7,7 @@
 //! markup nor a line of its own, and nothing an agent acts on. Claude Code,
 //! for one, opens the file that follows an `@` anywhere in a prompt.
 
-use mention_contract::parse_prose_mention_spans;
+use mention_contract::{parse_mentions, parse_prose_mention_spans};
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
@@ -21,10 +21,34 @@ pub fn mentioned(text: &str) -> impl Iterator<Item = String> {
     tokens.filter_map(|(_, token)| (token.name == MENTION).then_some(token.id))
 }
 
+/// The attachments that `command`, which a shell runs, mentions: a backtick
+/// begins no code of the apps' there.
+pub fn mentioned_in_shell(command: &str) -> impl Iterator<Item = String> {
+    let tokens = parse_mentions(command).into_iter();
+    tokens.filter_map(|token| (token.name == MENTION).then_some(token.id))
+}
+
+/// `command`, which a shell runs, with what `with` has for each attachment it
+/// mentions, and nothing of any token left.
+pub fn replace_in_shell(command: &str, with: impl Fn(&str) -> String) -> String {
+    let mut out = String::with_capacity(command.len());
+    let mut rest = command;
+    for token in parse_mentions(command) {
+        if token.name == MENTION
+            && let Some((before, after)) = rest.split_once(&token.token)
+        {
+            out.push_str(before);
+            out.push_str(&with(&token.id));
+            rest = after;
+        }
+    }
+    out + rest
+}
+
 /// `text` with what `with` has for the attachment of each token, given
 /// whether it stands apart from the words around it. A token it has nothing
 /// for stays as written.
-pub fn replace(text: &str, with: impl Fn(&str, bool) -> Option<String>) -> String {
+fn replace(text: &str, with: impl Fn(&str, bool) -> Option<String>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for (range, token) in parse_prose_mention_spans(text) {
@@ -277,5 +301,20 @@ mod tests {
         for name in ["Q3 report (final).pdf", "logo@2x.png"] {
             assert_eq!(for_path(name), name);
         }
+    }
+
+    // Prevents: a token left for a shell to run, as where the apps show code.
+    #[test]
+    fn a_shell_command_has_no_token_left() {
+        let odd = r#"@attachment(id="`touch x`; \"$(b)\"")"#;
+        let command = format!(
+            r#"x=`wc -l @attachment(id="a1")`; curl -d @@attachment(id="a2") {odd} @kanban(id="1")"#
+        );
+        let ids: Vec<String> = mentioned_in_shell(&command).collect();
+        assert_eq!(ids, ["a1", "a2", "`touch x`; \"$(b)\""]);
+        assert_eq!(
+            replace_in_shell(&command, |id| format!("/{}", id.len())),
+            r#"x=`wc -l /2`; curl -d @/2 /17 @kanban(id="1")"#
+        );
     }
 }

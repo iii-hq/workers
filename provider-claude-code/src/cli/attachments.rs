@@ -102,32 +102,51 @@ fn not_delivered_notice(missing: &[String]) -> String {
     )
 }
 
+/// Whether Claude Code runs a message with these words in the shell: every
+/// line of it, what follows the words too.
+fn runs_in_shell(words: &[String]) -> bool {
+    words.first().is_some_and(|first| first.starts_with('!'))
+}
+
 /// The text to paste: the words, the saved attachments as listed, and the
 /// attachments that could not be saved, so Claude Code does not answer as if
-/// it had read them.
-fn prompt_text(words: &[String], files: &[String], missing: &[String]) -> String {
+/// it had read them. What goes to the `shell` has only their number, in a
+/// comment: a name is whatever the file was called.
+fn prompt_text(words: &[String], files: &[String], missing: &[String], shell: bool) -> String {
     let mut text = words.join("\n");
-    let mut section = |title: &str, items: Vec<String>| {
-        if items.is_empty() {
-            return;
-        }
+    let mut section = |title: &str, items: &[String]| {
         if !text.is_empty() {
             text.push_str("\n\n");
         }
         text.push_str(title);
         for item in items {
             text.push_str("\n- ");
-            text.push_str(&item);
+            text.push_str(item);
         }
     };
-    section(
-        "Attachments sent from the Chat (open them with Read):",
-        files.to_vec(),
-    );
-    section(
-        "Attachments sent from the Chat that could not be delivered (the person was told to send them again):",
-        missing.to_vec(),
-    );
+    if !files.is_empty() {
+        section(
+            "Attachments sent from the Chat (open them with Read):",
+            files,
+        );
+    }
+    match missing.len() {
+        0 => {}
+        count if shell => {
+            let (files, them) = match count {
+                1 => ("file", "it"),
+                _ => ("files", "them"),
+            };
+            let title = format!(
+                "# {count} {files} sent from the Chat could not be delivered (the person was told to send {them} again)."
+            );
+            section(&title, &[]);
+        }
+        _ => section(
+            "Attachments sent from the Chat that could not be delivered (the person was told to send them again):",
+            missing,
+        ),
+    }
     text
 }
 
@@ -151,15 +170,33 @@ fn blocks(message: &Value) -> Vec<Value> {
     }
 }
 
+/// The text blocks of `content`.
+fn words_of(content: &[Value]) -> Vec<String> {
+    let texts = content.iter().filter(|b| b["type"] == "text");
+    texts
+        .filter_map(|b| b["text"].as_str().filter(|t| !t.is_empty()))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The attachments a message's words hold.
+fn mentioned(words: &[String]) -> Vec<String> {
+    let shell = runs_in_shell(words);
+    let mut ids = Vec::new();
+    for text in words {
+        match shell {
+            true => ids.extend(names::mentioned_in_shell(text)),
+            false => ids.extend(names::mentioned(text)),
+        }
+    }
+    ids
+}
+
 /// Whether a Chat message has files to save.
 pub(crate) fn attaches(message: &Value) -> bool {
-    blocks(message).iter().any(|b| match b["type"].as_str() {
-        Some("text") => {
-            let mut tokens = b["text"].as_str().into_iter().flat_map(names::mentioned);
-            tokens.next().is_some()
-        }
-        kind => matches!(kind, Some("image" | "file")),
-    })
+    let content = blocks(message);
+    let file = |b: &Value| b["type"] == "image" || b["type"] == "file";
+    content.iter().any(file) || !mentioned(&words_of(&content)).is_empty()
 }
 
 struct Attachment<'a> {
@@ -285,12 +322,7 @@ impl Worker {
     /// about the ones that could not be).
     pub async fn message_text(self: &Arc<Self>, id: &str, message: &Value) -> MessageText {
         let content = blocks(message);
-        let words: Vec<String> = content
-            .iter()
-            .filter(|b| b["type"] == "text")
-            .filter_map(|b| b["text"].as_str().filter(|t| !t.is_empty()))
-            .map(str::to_string)
-            .collect();
+        let words = words_of(&content);
         if let Some(text) = self.named_text(id, &content, &words).await {
             return text;
         }
@@ -356,10 +388,11 @@ impl Worker {
             );
             self.notice(id, &not_delivered_notice(missing)).await;
         }
+        let shell = runs_in_shell(words);
         MessageText {
             words: words.join("\n"),
-            attached: prompt_text(&[], listed, missing),
-            prompt: prompt_text(words, listed, missing),
+            attached: prompt_text(&[], listed, missing, shell),
+            prompt: prompt_text(words, listed, missing, shell),
         }
     }
 }
@@ -447,7 +480,7 @@ mod tests {
         let words = vec!["Look at these".to_string()];
         let files = vec!["/tmp/a.png".to_string()];
         assert_eq!(
-            prompt_text(&words, &files, &[]),
+            prompt_text(&words, &files, &[], false),
             "Look at these\n\nAttachments sent from the Chat (open them with Read):\n- /tmp/a.png"
         );
         let missing = vec![
@@ -456,14 +489,14 @@ mod tests {
         ];
         assert_eq!(missing, ["Blood test.pdf", "an image"]);
         assert_eq!(
-            prompt_text(&words, &files, &missing),
+            prompt_text(&words, &files, &missing, false),
             "Look at these\n\nAttachments sent from the Chat (open them with Read):\n- /tmp/a.png\n\nAttachments sent from the Chat that could not be delivered (the person was told to send them again):\n- Blood test.pdf\n- an image"
         );
         assert_eq!(
-            prompt_text(&[], &[], &missing[..1]),
+            prompt_text(&[], &[], &missing[..1], false),
             "Attachments sent from the Chat that could not be delivered (the person was told to send them again):\n- Blood test.pdf"
         );
-        assert_eq!(prompt_text(&words, &[], &[]), "Look at these");
+        assert_eq!(prompt_text(&words, &[], &[], false), "Look at these");
         assert_eq!(
             not_delivered_notice(&missing),
             "Claude Code could not get these attachments: Blood test.pdf, an image. Send them again."

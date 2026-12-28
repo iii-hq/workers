@@ -153,6 +153,11 @@
 
 ### Fixed
 
+- **A `!` command with a file that could not be delivered.** The shell runs every
+  line of such a message, and the list of missing files was one of its lines: the
+  command ended with an error that was not its own, and the shell read the names
+  of the files. The message now only says how many files are missing, in a
+  comment. The notice in the Chat still names them.
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the

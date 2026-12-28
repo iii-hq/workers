@@ -312,6 +312,10 @@ What the Chat gets:
   the file's path is there instead. A token inside code, or of a file the
   conversation doesn't have, stays as written. A message without tokens has the
   list of paths alone.
+- **A file that could not be saved, in a `!` message.** The shell runs every line
+  of such a message, so it has no name of a file: a comment at its end says how
+  many are missing, a token of one becomes `@attachment(id="not-delivered")`, and
+  the notice in the Chat has the names.
 - **Old copies of attachments** are removed when a message with attachments
   comes: those of more than 7 days, then the oldest past 1 GiB in all, never one
   of the last 24 hours. A copy goes only as it was saved, by the worker's own
