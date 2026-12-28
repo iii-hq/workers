@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { type ReactNode, useRef } from 'react'
 import { Button } from '@/components/ui/Button'
 import { CommandCard } from '@/components/ui/CommandCard'
 import { Pressable } from '@/components/ui/Pressable'
@@ -74,6 +74,8 @@ export interface EmptyStateProps {
    * one that failed to load): it says so, and asks nothing.
    */
   welcome?: boolean
+  /** Around the `ready` hero, to put another one there. */
+  wrapHero?: (hero: ReactNode) => ReactNode
 }
 
 type HeadlineProps = Pick<
@@ -169,6 +171,7 @@ export function EmptyState({
   workingDirNoProject,
   workingDirPending,
   welcome = true,
+  wrapHero = (hero) => hero,
 }: EmptyStateProps) {
   const emptyPad =
     density === 'dock' ? 'px-3 @2xl:px-4' : 'px-3 @2xl:px-6 @5xl:px-9'
@@ -196,15 +199,17 @@ export function EmptyState({
       >
         {variant === 'ready' ? (
           welcome ? (
-            <WelcomeHeadline
-              workingDir={workingDir}
-              workingDirPending={workingDirPending}
-              onWorkingDirChange={onWorkingDirChange}
-              workingDirError={workingDirError}
-              defaultWorkingDir={defaultWorkingDir}
-              worktreePicker={worktreePicker}
-              workingDirNoProject={workingDirNoProject}
-            />
+            wrapHero(
+              <WelcomeHeadline
+                workingDir={workingDir}
+                workingDirPending={workingDirPending}
+                onWorkingDirChange={onWorkingDirChange}
+                workingDirError={workingDirError}
+                defaultWorkingDir={defaultWorkingDir}
+                worktreePicker={worktreePicker}
+                workingDirNoProject={workingDirNoProject}
+              />,
+            )
           ) : (
             <p className={cn(BODY_CLASS, 'mx-auto')}>No messages yet.</p>
           )

@@ -4,6 +4,9 @@
 
 ### Changed
 
+- **The chat list starts with one row:** Search, the view options and New chat. The first chat
+  stands right below it, where three rows and a heading were. "New project" (or "Add folder") and
+  "Import chats" are the last rows of the view options.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -24,6 +27,35 @@
 
 ### Added
 
+- **A new chat in the project of the open one, or without a project, with one key.** ⌃⌘O (Alt+Shift+O
+  on Windows and Linux) or Shift+click on New chat starts one beside the chat that is open, without
+  asking; with none open, New chat asks as before. ⌃⇧N (Alt+Shift+N) starts one without a project.
+  Both are in the command palette too.
+- **⌘K finds projects.** Type a project's name or folder; Enter starts a chat in it, in the folder
+  used last there. The filter "Projects" shows them alone.
+- **"Add project" is a page of the command palette.** It makes a project from a name, a folder on
+  the engine's computer, a Git address, or a repository of yours at a connected service. The
+  sidebar, ⌘O, the palette, a new chat's list of projects, Settings and the page without projects
+  all lead there. The form "New project" is gone; "Edit project" still sets the colour, more
+  folders and accounts. While a repository is being cloned, a banner above its chat's composer
+  shows the progress, also after a reload. What you write there stays, and you can send it once the
+  clone is done. "Cancel" stops it; after that, or when it failed, "Retry" clones again and "Remove
+  project" takes the project out of the list. "Local folder" works with every harness that has
+  projects. The other rows need newer workers: a new project `harness::projects::create-new` and
+  the `ide` worker's `shell::repository::create`, cloning `harness::projects::clone` and the `ide`
+  worker's `shell::repository::clone`, and a service's row the `github` or `gitlab` worker too.
+- **A new chat asks which project it is for.** With several projects, New chat opens a list with the
+  one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
+  folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
+  A new chat you already gave a project keeps it: that one is marked, and Escape changes nothing.
+  "No project" is always in the list and no longer decides the chats after it. With one project or
+  none nothing is asked, nor from the "+" on a project. Without a project the page offers "Add
+  project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
+  every browser. New chat in the command palette now opens what the New chat button does. The quick
+  dialog keeps what you wrote when New chat is pressed again or the list of models changes.
+  The list is a page of the command palette, "New chat in…": Backspace on the empty field, or the
+  arrow, goes back to the whole palette. The first nine places have a number (Ctrl+1 to 9 on a Mac,
+  Alt+1 to 9 elsewhere). "Add project" is its last row and leads back to the list.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -74,6 +106,9 @@
 
 ### Fixed
 
+- **The message field takes the cursor when something asks for it, also on a phone.** In a chat nobody
+  had written in yet it stayed out with touch. New chat itself leaves a phone's keyboard down, as
+  opening a chat does.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

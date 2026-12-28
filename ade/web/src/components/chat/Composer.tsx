@@ -15,6 +15,7 @@ import {
   type LexicalNode,
   mergeRegister,
   PASTE_COMMAND,
+  SKIP_DOM_SELECTION_TAG,
 } from 'lexical'
 import { motion, useReducedMotion } from 'motion/react'
 import {
@@ -989,9 +990,15 @@ export function Composer({
       })
       // The chips go into the draft where the caret is (the toolbar's
       // pointerdown is cancelled, so it is still there), or at its end.
-      lexicalEditorRef.current?.update(() => {
-        $insertAttachmentNodes(next, placement)
-      })
+      // A file that arrives under a window over the chat leaves the caret there.
+      const inWindow =
+        document.activeElement?.closest('[role="dialog"]') != null
+      lexicalEditorRef.current?.update(
+        () => {
+          $insertAttachmentNodes(next, placement)
+        },
+        inWindow ? { tag: SKIP_DOM_SELECTION_TAG } : undefined,
+      )
     },
     [updateAttachments],
   )

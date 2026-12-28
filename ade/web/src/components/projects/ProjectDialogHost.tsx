@@ -29,19 +29,15 @@ export function ProjectDialogHost({
       }),
     [],
   )
-  const project =
-    request?.mode === 'edit'
-      ? (projects.find((p) => p.id === request.projectId) ?? null)
-      : null
+  const project = projects.find((p) => p.id === request?.projectId) ?? null
   return (
     <ProjectDialog
-      open={open && (request?.mode === 'new' || project !== null)}
+      open={open}
       onOpenChange={setOpen}
       project={project}
       projects={projects}
       conversations={conversations}
-      initialFolders={request?.mode === 'new' ? request.folders : undefined}
-      initialSection={request?.mode === 'edit' ? request.section : undefined}
+      initialSection={request?.section}
     />
   )
 }
