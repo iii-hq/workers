@@ -81,6 +81,10 @@ rules:
   - '!secrets::import'
   - '!secrets::on-config-change'
   - '!secrets::on-changed'
+  # onepassword keeps the secrets worker's values and answers it alone.
+  # onepassword::status names no item and no value and stays at the default.
+  - '!onepassword::secrets::*'
+  - '!onepassword::on-config-change'
   # mcp-client. The approval gate never reads these lines at runtime. The MCP client
   # page writes its own allow rules, one per read function by exact id, into
   # the approval gate's entry (mcp-client/README.md, Agent access). These lines

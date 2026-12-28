@@ -1,0 +1,23 @@
+iii: v1
+name: onepassword
+language: javascript
+deploy: bundle
+iii_engine_version: ">=0.26.0"
+manifest: package.json
+license: Apache-2.0
+tags: [secrets, 1password, credentials, vault, security]
+description: Keeps the values of the secrets worker in a 1Password vault. Set it as the secrets worker's backend and every new secret://NAME is one 1Password item, read and written with a service account that reaches that vault alone; the secrets worker keeps the names, who may read each value, and the references.
+
+runtime:
+  kind: javascript
+
+scripts:
+  install: if [ -f src/index.ts ]; then pnpm install --frozen-lockfile && pnpm run build:bundle; fi
+  start: node ./dist/bundle/index.mjs
+
+config:
+  # The vault new items go to, by name or id.
+  vault: ""
+
+dependencies:
+  configuration: "latest"

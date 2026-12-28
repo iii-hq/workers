@@ -1,0 +1,7 @@
+# Config only: this folder installs on its own.
+minimumReleaseAgeExclude:
+  - iii-sdk@0.27.0
+  - '@iii-dev/helpers@0.27.0'
+
+allowBuilds:
+  esbuild: true

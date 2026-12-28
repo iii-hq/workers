@@ -1,0 +1,8 @@
+version: 1
+
+# What an agent may call. The three functions that carry a value answer the
+# secrets worker alone; these lines keep an agent from trying.
+rules:
+  - '!onepassword::secrets::*'
+  - '!onepassword::on-config-change'
+  - onepassword::status

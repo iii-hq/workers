@@ -151,7 +151,7 @@ def test_release_toolchains_and_bundle_locks_are_explicit():
         else:
             assert artifact["runtime"] == {"name": "python", "version": "3.12.3"}
             assert artifact["package_manager"] == {"name": "uv", "version": "0.12.5"}
-    assert bundles == 14
+    assert bundles == 15
 
 
 def test_claude_code_release_builds_its_ui_from_the_root_workspace():
@@ -205,6 +205,7 @@ def test_worker_bundle_start_commands_target_packaged_entrypoints():
         "openwiki",
         "pi",
         "control-plane",
+        "onepassword",
         "vscode",
     ):
         worker = document["workers"][worker_id]
