@@ -405,7 +405,8 @@ still one event with one `event_id`, and each observer gets it once.
 **It needs a `user_token` with the scope `search:read`, and `observe_as_person:
 true`.** Without the token the worker cannot know who you are, and Slack's search
 takes no bot token: an observer of `input.for_me` then hears nothing. Without the
-setting it hears only of what the bot can read. `slack::config-status` says so in
+setting it hears only of what the bot can read: through Slack's events, or in a
+channel its filter names too. `slack::config-status` says so in
 `on_message_problems`, and so does the log.
 
 ### How soon a message shows up
@@ -420,8 +421,9 @@ There are two sources, and a message that both find is one event with one
 - **Reading**, for every engine Slack cannot reach. The worker reads only what a
   filter names: a channel, a thread, a person, or what is for you (the last two
   through Slack's search, which needs a `user_token` and `observe_as_person`). An
-  observer that names none of them hears only of what Slack's events bring, and
-  where none come `on_message_problems` in `slack::config-status` says so.
+  observer that names none of them hears only of what Slack's events bring and of
+  what is read for others. Where the bridge brings no events, because it is off or
+  serves another workspace, `on_message_problems` in `slack::config-status` says so.
 
 How often it may read is Slack's decision, per method, workspace and app
 ([rate limits](https://docs.slack.dev/apis/web-api/rate-limits/), as of December
