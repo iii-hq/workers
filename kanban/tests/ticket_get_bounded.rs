@@ -20,6 +20,7 @@ fn context() -> BoardContext {
             .map(|(id, label)| Column {
                 id: id.into(),
                 label: label.into(),
+                stage: None,
             })
             .collect(),
         priorities: ["low", "medium", "high", "urgent"]
@@ -53,7 +54,7 @@ fn board_with_ticket() -> Board {
 
 fn get(board: &Board) -> Value {
     let ticket = find_ticket(board, "KAN-1").unwrap();
-    serde_json::to_value(bound_for_get(ticket_view(board, ticket, "done", None))).unwrap()
+    serde_json::to_value(bound_for_get(ticket_view(board, ticket, &context()))).unwrap()
 }
 
 #[test]
@@ -135,8 +136,11 @@ fn a_short_ticket_is_returned_unchanged() {
     let mut board = board_with_ticket();
     edit(&mut board, 1, "short".into());
     let ticket = find_ticket(&board, "KAN-1").unwrap();
-    let view = ticket_view(&board, ticket, "done", None);
+    let view = ticket_view(&board, ticket, &context());
     let mut expected = serde_json::to_value(&view).unwrap();
     expected["activity_total"] = (ticket.activity.len() as u64).into();
+    expected["waited_by"] = serde_json::json!([]);
+    // Who works on it is put in by the handler, which knows.
+    expected["working"] = serde_json::Value::Null;
     assert_eq!(get(&board), expected);
 }

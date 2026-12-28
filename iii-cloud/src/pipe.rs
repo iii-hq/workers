@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::ctx::Ctx;
+
 /// How long it has to give all of it.
 const GIVES: Duration = Duration::from_secs(2);
 /// How long nothing is asked of one that gave nothing. The person may be saying yes to it meanwhile.
@@ -41,6 +43,17 @@ pub fn call<T>(of: impl Future<Output = T>) -> impl Future<Output = T> {
 /// What this worker does without being asked: it opens no pipe that nobody asked to open before.
 pub fn unasked<T>(of: impl Future<Output = T>) -> impl Future<Output = T> {
     began(true, of)
+}
+
+/// What a page of the person's reads by itself (`unasked`): it opens no pipe either. For whoever else says so nothing
+/// changes, for what is hidden from an agent is what a pipe holds now, and not what it held an hour ago.
+pub(crate) async fn for_page<T>(
+    ctx: &Ctx,
+    unasked: Option<bool>,
+    of: impl Future<Output = T>,
+) -> T {
+    let alone = unasked == Some(true) && Box::pin(crate::settings::are_open(ctx)).await;
+    began(alone || is_alone(), of).await
 }
 
 fn began<T>(alone: bool, of: impl Future<Output = T>) -> impl Future<Output = T> {
