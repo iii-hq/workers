@@ -643,7 +643,12 @@ export function CronSchedulesPage({
     [observers, query],
   )
 
-  const loading = view === 'tasks' ? tasksLoading : observersLoading
+  const loading =
+    view === 'saved'
+      ? saved.loading
+      : view === 'tasks'
+        ? tasksLoading
+        : observersLoading
   const error = view === 'tasks' ? tasksError : observersError
   const showDetail = inspector !== null
   const detailOnly = narrow && showDetail
@@ -930,7 +935,9 @@ export function CronSchedulesPage({
                     <IconButton
                       label="Refresh schedules"
                       onClick={() => void refreshAll()}
-                      disabled={tasksLoading || observersLoading}
+                      disabled={
+                        saved.loading || tasksLoading || observersLoading
+                      }
                     >
                       <RefreshCw
                         className={
