@@ -723,7 +723,10 @@ jobs:
       - name: Run clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
+      # This disk can clone files, so the fast checkout's tests must not skip.
       - name: Run tests
+        env:
+          III_TEST_MUST_CLONE: "1"
         run: cargo test --locked --all-features
 
   sandbox-libkrun-vm-linux:
