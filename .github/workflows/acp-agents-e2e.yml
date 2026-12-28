@@ -12,7 +12,10 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
+      - acp-client/src/asked.rs
+      - acp-client/src/habits.rs
       - acp-client/src/opencode.rs
+      - acp-client/src/permission.rs
       - acp-client/src/pi.rs
       - acp-client/src/pi/**
       - acp-client/tests/real_agents.rs

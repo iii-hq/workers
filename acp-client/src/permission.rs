@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::elicitation::{MAX_DESCRIPTION_CHARS, MAX_WHY_CHARS};
+use crate::rpc::Inbound;
 use crate::wire;
 
 pub const ASK_OPEN_FN: &str = "harness::ask::open";
@@ -17,6 +18,9 @@ pub const ASK_OPEN_TIMEOUT_MS: u64 = 10_000;
 pub(crate) const MIN_OPTIONS: usize = 2;
 pub(crate) const MAX_OPTIONS: usize = 4;
 const MAX_LABEL_CHARS: usize = 80;
+/// An option's name fits its label and the line under it, with a `…` at the
+/// end of the one and the start of the other.
+const MAX_NAME_CHARS: usize = REPEATED_LABEL_CHARS + MAX_DESCRIPTION_CHARS - 2;
 /// Leaves room for ` (<n>)` within `MAX_LABEL_CHARS`.
 const REPEATED_LABEL_CHARS: usize = 74;
 /// What a card asks about is there whole, or there is no card: a person can't
@@ -25,6 +29,9 @@ const MAX_QUESTION_CHARS: usize = 20_000;
 /// Of what a line in the transcript names, its start and its end each.
 const BRIEF_CHARS: usize = 300;
 
+/// The agent's session and the id of the tool call it asked about.
+pub(crate) type Asker = [Value; 2];
+
 /// The card for one request, and the ACP option each label stands for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
@@ -32,6 +39,10 @@ pub struct Card {
     pub request: Value,
     /// `(label, optionId)`, in the card's order.
     pub labels: Vec<(String, String)>,
+    /// The option ids that allow, for once or for good.
+    yes: Vec<String>,
+    /// What the request is about.
+    of: Asker,
     /// The label that is the harness's own "always" (`limits.rs`), and what
     /// the harness keeps when the person picks it.
     here: Option<(String, Value)>,
@@ -51,6 +62,10 @@ impl Card {
         let Some(options) = options.filter(|options| options.len() < MAX_OPTIONS) else {
             return;
         };
+        // Nobody should say yes for good to what they can't read.
+        if plain.is_some_and(|plain| plain.chars().count() > MAX_DESCRIPTION_CHARS) {
+            return;
+        }
         let mut option = json!({"label": label});
         if let Some(plain) = plain {
             option["description"] = json!(single_line(plain, MAX_DESCRIPTION_CHARS));
@@ -58,6 +73,13 @@ impl Card {
         options.insert(1, option);
         self.labels.insert(1, (label.to_string(), once));
         self.here = Some((label.to_string(), keep));
+    }
+
+    /// What `outcome`, the answer to the agent, says no to, if it is a no.
+    pub(crate) fn declined(&self, outcome: &Value) -> Option<Asker> {
+        let id = outcome.pointer("/outcome/optionId");
+        let yes = self.yes.iter().any(|yes| id == Some(&json!(yes)));
+        (!yes).then(|| self.of.clone())
     }
 
     /// What the harness keeps, when `answer` picks its own "always".
@@ -103,7 +125,12 @@ pub struct AnswerResponse {
 /// `name` is the agent's, for a tool call with no title.
 pub fn card(params: &Value, name: &str) -> Option<Card> {
     let all = params["options"].as_array().into_iter().flatten();
-    let mut options: Vec<&Value> = all.collect();
+    // One that holds for good is left out when the card can't show all of it.
+    let whole = |option: &&Value| {
+        let name = option["name"].as_str().unwrap_or_default();
+        option["kind"] != "allow_always" || name.chars().count() <= MAX_NAME_CHARS
+    };
+    let mut options: Vec<&Value> = all.filter(whole).collect();
     if options.len() > MAX_OPTIONS {
         let mut kinds = Vec::new();
         options.retain(|o| {
@@ -137,6 +164,16 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
     if question.chars().count() > MAX_QUESTION_CHARS {
         return None;
     }
+    let yes = options
+        .iter()
+        .zip(&ids)
+        .filter(|(option, _)| {
+            option["kind"]
+                .as_str()
+                .is_some_and(|k| k.starts_with("allow"))
+        })
+        .map(|(_, id)| id.to_string())
+        .collect();
     // A name cut to fit the label is shown whole under it.
     let options: Vec<Value> = labels
         .iter()
@@ -155,15 +192,39 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
     });
     let why = params[wire::V2_DESCRIPTION]
         .as_str()
-        .map(|d| single_line(d, MAX_WHY_CHARS));
+        .map(|d| cut_line(d, MAX_WHY_CHARS));
     if let Some(why) = why.filter(|w| !w.is_empty()) {
         request["about"]["why"] = json!(why);
     }
     Some(Card {
         request,
         labels,
+        yes,
+        of: asker(params),
         here: None,
     })
+}
+
+/// Whose request `params` is, and about which call.
+fn asker(params: &Value) -> Asker {
+    ["/sessionId", "/toolCall/toolCallId"].map(|at| params.pointer(at).cloned().unwrap_or_default())
+}
+
+/// Whether `message` begins something new after the no to `no`: a tool call or
+/// a request of the same session or of the conversation's own, `own`. A
+/// sub-agent that works on beside it, and the declined call itself, don't.
+pub(crate) fn goes_on(message: &Inbound, own: &str, no: &Asker) -> bool {
+    let now = match message {
+        Inbound::Request { params, .. } => asker(params),
+        Inbound::Notification { params, .. }
+            if params.pointer("/update/sessionUpdate") == Some(&json!("tool_call")) =>
+        {
+            ["/sessionId", "/update/toolCallId"]
+                .map(|at| params.pointer(at).cloned().unwrap_or_default())
+        }
+        _ => return false,
+    };
+    (now[0] == no[0] || now[0] == own) && now != *no
 }
 
 /// The title of the tool call the agent asks about, when it has one.
@@ -277,7 +338,6 @@ pub(crate) fn unique_labels<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec
     labels
 }
 
-/// `single_line`, ending in `…` within `max` when it cuts.
 /// What `label` dropped of `name`, as a line that goes on from it
 /// (`…<the rest>`), when the label does not hold the whole name.
 pub(crate) fn dropped(label: &str, name: &str) -> Option<String> {
@@ -297,6 +357,7 @@ pub(crate) fn dropped(label: &str, name: &str) -> Option<String> {
     ))
 }
 
+/// `single_line`, ending in `…` within `max` when it cuts.
 fn cut_line(text: &str, max: usize) -> String {
     let line = single_line(text, usize::MAX);
     match line.chars().count() > max {
@@ -348,6 +409,61 @@ mod tests {
             "answers": [item], "dismissed": dismissed,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_yes_for_good_nobody_can_read_whole_is_not_offered() {
+        let options = |chars: usize| {
+            let request = json!({"toolCall": {"title": "ls"}, "options": [
+                {"optionId": "once", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "always", "name": "a".repeat(chars), "kind": "allow_always"},
+                {"optionId": "no", "name": "n".repeat(chars), "kind": "reject_once"},
+            ]});
+            let card = super::card(&request, "Fake").unwrap();
+            card.request["questions"][0]["options"].clone()
+        };
+        let fits = options(MAX_NAME_CHARS);
+        assert_eq!(fits.as_array().unwrap().len(), 3);
+        let rest = fits[1]["description"].as_str().unwrap();
+        assert!(!rest.ends_with('…'), "all of it is there: {rest}");
+        let over = options(MAX_NAME_CHARS + 1);
+        let labels: Vec<&str> = over
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| &o["label"].as_str().unwrap()[..1])
+            .collect();
+        assert_eq!(labels, ["A", "n"]);
+
+        let mut card = super::card(
+            &json!({"options": [
+                {"optionId": "once", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "no", "name": "Deny", "kind": "reject_once"},
+            ]}),
+            "Fake",
+        )
+        .unwrap();
+        card.offer_here(
+            "Always here",
+            Some(&"p".repeat(201)),
+            "once".into(),
+            json!({}),
+        );
+        assert_eq!(
+            card.request["questions"][0]["options"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        card.offer_here("Always here", Some("Runs ls."), "once".into(), json!({}));
+        assert_eq!(
+            card.request["questions"][0]["options"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
     }
 
     #[test]
@@ -608,5 +724,38 @@ mod tests {
         let other = answered(json!({"header": "Permission", "other": "maybe"}), false);
         assert_eq!(outcome_for(&card, reject, &other), selected("reject"));
         assert_eq!(outcome_for(&card, None, &other), cancelled());
+    }
+
+    #[test]
+    fn only_something_new_of_the_same_or_the_own_session_goes_on_after_a_no() {
+        let call = |session: &str, kind: &str, id: &str| Inbound::Notification {
+            method: "session/update".into(),
+            params: json!({"sessionId": session, "update": {"sessionUpdate": kind, "toolCallId": id}}),
+        };
+        let asks = |session: &str, id: &str| Inbound::Request {
+            id: json!(1),
+            method: "session/request_permission".into(),
+            params: json!({"sessionId": session, "toolCall": {"toolCallId": id}}),
+        };
+        let no = |session: &str| [json!(session), json!("t1")];
+        let cases = [
+            ("own", call("own", "tool_call", "t2"), true),
+            ("own", asks("own", "t2"), true),
+            ("child", call("child", "tool_call", "t2"), true),
+            ("child", call("own", "tool_call", "t1"), true),
+            // The declined call itself, and one that works on beside it.
+            ("own", call("own", "tool_call", "t1"), false),
+            ("own", call("own", "tool_call_update", "t2"), false),
+            ("own", call("child", "tool_call", "t2"), false),
+            ("own", asks("child", "t2"), false),
+            ("own", Inbound::Fence(1), false),
+        ];
+        for (declined, message, goes) in cases {
+            assert_eq!(
+                goes_on(&message, "own", &no(declined)),
+                goes,
+                "{declined} {message:?}"
+            );
+        }
     }
 }

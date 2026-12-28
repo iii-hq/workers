@@ -31,7 +31,12 @@ export III_URL=ws://127.0.0.1:9 III_ENGINE_WS_URL=ws://127.0.0.1:9
 work=$(mktemp -d)
 node tests/fixtures/told-model.mjs &
 model=$!
-trap 'kill "$model"; rm -rf "$work"' EXIT
+trap 'kill "$model" 2>/dev/null || true; rm -rf "$work"' EXIT
+for _ in $(seq 50); do
+  curl -fs "http://127.0.0.1:$TOLD_MODEL_PORT/v1/models" > /dev/null && break
+  sleep 0.1
+done
+kill -0 "$model" || { echo "the made-up model didn't start: is port $TOLD_MODEL_PORT taken?" >&2; exit 1; }
 
 cargo test --locked --all-features --test real_agents --no-run
 
@@ -48,7 +53,10 @@ for row in "${agents[@]}"; do
 {"providers":{"told":{"baseUrl":"http://127.0.0.1:$TOLD_MODEL_PORT/v1","api":"openai-completions","apiKey":"x","models":[{"id":"m","name":"m"}]}}}
 JSON
   echo '{"defaultProvider":"told","defaultModel":"m","quietStartup":true}' > "$home/.pi/agent/settings.json"
-  HOME="$home" TMPDIR="$home/tmp" PATH="$home/npm/node_modules/.bin:$PATH" \
+  # acp-client hands these on to an agent.
+  XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" \
+    XDG_STATE_HOME="$home/.local/state" XDG_CACHE_HOME="$home/.cache" \
+    HOME="$home" TMPDIR="$home/tmp" PATH="$home/npm/node_modules/.bin:$PATH" \
     REAL_AGENT="$agent" REAL_GENERATION="$generation" ACP_TEST_PATIENCE_S=90 \
     cargo test --locked --all-features --test real_agents -- --ignored --nocapture --test-threads 1 || failed+=("$name")
   echo "::endgroup::"
