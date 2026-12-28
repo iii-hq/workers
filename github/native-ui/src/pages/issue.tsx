@@ -339,7 +339,7 @@ export function LabelChecks(props: { choices: Choices; on: readonly string[]; fl
   )
 }
 
-const flipIn = (all: readonly string[], one: string) =>
+export const flipIn = (all: readonly string[], one: string) =>
   all.includes(one) ? all.filter((x) => x !== one) : [...all, one]
 
 function PickLabels(props: { item: Item; onDone: () => void }) {
