@@ -85,6 +85,7 @@ Keep an ended watch for a while (a week is a good number), so that
 | Field | Meaning |
 |---|---|
 | `watch_id`, and what names the thing | What was asked for |
+| `title` | What a person calls the thing, such as `acme/shop#12` or `a thread in #orders`. A page shows it as it is and guesses no name from other fields. Leave out what is private, such as an address or a subject |
 | `status` | `preparing`, `active`, `completed` (the thing is done), `expired` or `stopped`. A worker may add states of its own, such as a cleanup that is still running |
 | `stopped_because` | Once it has ended: `done`, `expired`, `unwatched`, `no_observer`, `unreadable` or `no_progress` |
 | `snapshot` | The thing's state at the last look |

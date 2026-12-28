@@ -10,7 +10,6 @@ import {
 import type * as React from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { ProviderIcon } from '@/components/chat/ProviderIcon'
-import { judgeMark } from '@/lib/judge-marks'
 import {
   JUDGE_OPTIONS,
   JUDGE_USES,
@@ -474,7 +473,6 @@ function JudgeRow({
         >
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <ProviderIcon
-              iconSvg={judgeMark(option.id)}
               providerId={`judge-${option.id}`}
               label={option.title}
             />
