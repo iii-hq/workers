@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **The copy button of your own message stands under the bubble.** It lay over the upper edge of
   the bubble, and on a message of one line it covered the last words. It still shows on hover.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
@@ -28,6 +30,11 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **Copy a link to a chat or to one message.** "Copy link" is in a chat's menu in the sidebar, in
+  the palette ("Copy link to this chat"), beside the copy button of a message you sent (with a
+  mouse; a phone shows no buttons there; both now stand under the message and cover no words) and in the menu under a reply. A link to a message opens
+  the chat there and marks it for a moment, also when the message is far up and not loaded yet.
+  The link opens on the engine the new tab is on, and gives nobody access.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -38,25 +45,16 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
-- **A link to a chat shows the chat.** In a reply or a message, an address of this console for a
-  chat or one of its messages is drawn like an `@session` mention: the chat's name, its state as
-  the colour, a preview on hover, and one click goes there. A link with words of its own keeps
-  them, and opens here instead of in a new tab.
-- **Copy a link to a chat or to one message.** "Copy link" is in a chat's menu in the sidebar, in
-  the palette ("Copy link to this chat"), beside the copy button of a message you sent (with a
-  mouse; a phone shows no buttons there; both now stand under the message and cover no words) and in the menu under a reply. A link to a message opens
-  the chat there and marks it for a moment, also when the message is far up and not loaded yet.
-  The link opens on the engine the new tab is on, and gives nobody access.
+- **A file that is not in the saved draft says so.** When a file could not be stored, or the session
+  has lost its copy and the page no longer has the bytes, its chip in the composer reads "not saved"
+  or "attach it again", with the reason on hover. A page that is about to change waits until such a
+  file is removed. Before, the draft went on without it and the chip looked as if it were there.
 - **A chat has an address of its own.** `#/chat/<session id>` opens the ADE around that one chat:
   no chat list and no workspace tabs, the chat's name as the page's title. It survives a reload and
   works as a bookmark. Files, terminals and side chats open beside the chat there and never touch
   the shared workspace layout. A link to another chat goes to that chat's address, and Back returns.
   "Return to main window" is in the chat's header menu. The page changes only once a message on its
   way out, a file and the draft have arrived, and says so when they don't.
-- **A file that is not in the saved draft says so.** When a file could not be stored, or the session
-  has lost its copy and the page no longer has the bytes, its chip in the composer reads "not saved"
-  or "attach it again", with the reason on hover. A page that is about to change waits until such a
-  file is removed. Before, the draft went on without it and the chip looked as if it were there.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -75,6 +73,10 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **A link to a chat shows the chat.** In a reply or a message, an address of this console for a
+  chat or one of its messages is drawn like an `@session` mention: the chat's name, its state as
+  the colour, a preview on hover, and one click goes there. A link with words of its own keeps
+  them, and opens here instead of in a new tab.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
@@ -91,10 +93,6 @@
 
 ### Fixed
 
-- **A jump to a message ends at the message.** Going to one far up, from a trace or a link, could end
-  several messages beside it: the rows around it get their real height only once they are drawn, and
-  an older page may land above. The list now holds the message in the middle until that is done, or
-  until you scroll.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -104,6 +102,9 @@
   A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
   browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
   storage link is one too.
+- **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
+  after a save whose answer got lost, a message stayed in the session as an unsent draft and was
+  back in the composer after a reload.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
@@ -112,9 +113,6 @@
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
-- **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
-  after a save whose answer got lost, a message stayed in the session as an unsent draft and was
-  back in the composer after a reload.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
   pane the group of controls on the left shrank under its own buttons, and the harness picker
   and the model sat on top of them. That group now keeps the width of its buttons, the harness
@@ -142,6 +140,10 @@
   again in a moment.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
+- **A jump to a message ends at the message.** Going to one far up, from a trace or a link, could end
+  several messages beside it: the rows around it get their real height only once they are drawn, and
+  an older page may land above. The list now holds the message in the middle until that is done, or
+  until you scroll.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
   `Host` is not an IP address, `localhost`, a name under `localhost`, or the host of an origin in
   the new `allowed_origins` setting (seed file or stored `console.allowed_origins`, which applies

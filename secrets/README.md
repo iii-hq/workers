@@ -507,6 +507,8 @@ same namespace can call `secrets::backend-references` with `{}`. It returns
 `{"references": [...]}` with just the current references to that worker's
 items. This internal function refuses observers. If `vault.json` is missing
 when the call reads it, or the index cannot be verified, the call fails.
+The error says what to fix without naming a path or a secret; when the file
+cannot be loaded or a record is incomplete, the `secrets` log has that detail.
 Treat any error as an unknown result.
 
 At startup, `secrets` can create an empty vault if `vault.json` is missing.
