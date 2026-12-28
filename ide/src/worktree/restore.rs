@@ -11,6 +11,7 @@ use super::aside::{Back, Filling, bring_back};
 use super::base::{self, Start};
 use super::beside::repositories_beside;
 use super::create::{CHECKOUT_LIMIT, CreateResponse, add, allowed, folder_for, post_checkout};
+use super::elsewhere;
 use super::fast_checkout::CheckoutCache;
 use super::git::{At, QUICK, git, hold, hooks_of};
 use super::kept;
@@ -115,6 +116,8 @@ pub async fn restore(
         dir: &main,
         cfg: &cfg,
     };
+    // As for a new one: without them no remote is asked later.
+    let remotes = elsewhere::digests(repo).await.unwrap_or_default();
     let (start, note) = match from {
         Source::Entry(admin) => (None, refill(repo, &folder, &admin).await?),
         Source::Branch => {
@@ -124,7 +127,7 @@ pub async fn restore(
                     dir: &folder,
                     cfg: &cfg,
                 },
-                &Mark::new(branch.clone(), None),
+                &Mark::new(branch.clone(), None, remotes),
             )
             .await;
             (None, note)
@@ -138,7 +141,7 @@ pub async fn restore(
             };
             let note = add(repo, &folder, &branch, Some(&start), cache.as_deref()).await?;
             // The branch is this worker's again, so it may go with the worktree.
-            let made = Mark::new(branch.clone(), Some(commit.clone()));
+            let made = Mark::new(branch.clone(), Some(commit.clone()), remotes);
             mark::write(
                 At {
                     dir: &folder,
