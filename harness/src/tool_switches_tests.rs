@@ -315,6 +315,15 @@ async fn directory_answers_leave_out_what_is_off() {
             "{refusal}"
         );
     }
+    // Its name in the answer counts, also when the catalog doesn't have it.
+    let get = |id: &str, name: &str| {
+        off.strip(
+            SKILLS_GET_ID,
+            &mut json!({ "id": id, "name": name, "body": "text" }),
+        )
+    };
+    assert!(get("kits/one", "Review").is_some());
+    assert_eq!(get("kits/review", "other"), None);
     let mut other = json!({ "id": "release", "body": "text" });
     assert_eq!(off.strip(SKILLS_GET_ID, &mut other), None);
 }

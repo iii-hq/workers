@@ -6568,7 +6568,8 @@ async fn a_turn_neither_loads_nor_follows_a_skill_that_is_off() {
             json!({}),
             loaded.clone(),
             Some(call_reply("directory::skills::get")),
-            json!({"directory::skills::get": {"id": id, "body": "Review it this way."}}),
+            json!({"directory::skills::get": {"id": id, "body": "Review it this way."},
+                "context::count-tokens": {"tokens": 12}}),
             |deps| async move {
                 let on = !off;
                 first_step_with(deps, json!({"skills": {"Review": on}})).await
