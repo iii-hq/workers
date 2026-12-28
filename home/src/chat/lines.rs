@@ -171,10 +171,13 @@ const READ: &[&str] = &[
     "github::setup::webhooks-status",
     "kanban::config::info",
     "kanban::board::get",
+    "kanban::overview::get",
     "kanban::ticket::list",
     "kanban::ticket::get",
     "kanban::ticket::links",
     "kanban::project::list",
+    "kanban::milestone::list",
+    "kanban::milestone::get",
     "kanban::release::list",
     "kanban::comment::list",
     "kanban::activity::list",
@@ -207,6 +210,7 @@ const READ: &[&str] = &[
     "tailscale::dns::status",
     "tailscale::serve::list",
     "tailscale::exit-node::list",
+    "tailscale::egress::status",
     "tailscale::accounts::list",
     // Values in, values out.
     "fp::get",
@@ -330,10 +334,15 @@ const EACH_TIME: &[&str] = &[
     "iii-cloud::values::save",
     "github::run::rerun",
     // A card moved to To do starts the agent it is for, whoever the call says
-    // moved it; a comment wakes who works on it.
+    // moved it; a comment wakes who works on it. What a card says of its work,
+    // and a milestone, are seen by whoever has the board open.
     "kanban::ticket::create",
     "kanban::ticket::update",
     "kanban::ticket::move",
+    "kanban::ticket::plan",
+    "kanban::ticket::criterion",
+    "kanban::milestone::create",
+    "kanban::milestone::update",
     "kanban::ticket::restore",
     "kanban::comment::create",
     "kanban::question::answer",
@@ -409,6 +418,8 @@ const EACH_TIME: &[&str] = &[
     "tailscale::devices::rename",
     "tailscale::disconnect",
     "tailscale::drive::share",
+    "tailscale::egress::routes::set",
+    "tailscale::egress::use",
     "tailscale::exit-node::set",
     "tailscale::file::send",
     "tailscale::log*",
@@ -520,7 +531,8 @@ const EACH_TIME: &[&str] = &[
 ];
 
 /// Never, whatever the lines say: what would change the lines, the chat or who
-/// is asked, and what the iii app itself keeps from a chat.
+/// is asked, what the iii app itself keeps from a chat, and what a worker
+/// refuses to every agent, so that a yes would do nothing.
 const DENIED: &[&str] = &[
     "home::chat::*",
     "home::state::*",
@@ -544,6 +556,11 @@ const DENIED: &[&str] = &[
     // The microphone, and the person's account by the minute.
     "voice::talk::*",
     "shell::workspace::*",
+    // The person's own on the board, where they do it.
+    "kanban::project::agents",
+    "kanban::milestone::complete",
+    "kanban::milestone::reopen",
+    "kanban::milestone::delete",
 ];
 
 /// The policy for the harness (`options.functions`). It says `ask` even when
@@ -708,7 +725,13 @@ mod tests {
             ("github::commit::create", "ask each time"),
             ("github::issue::create", "ask each time"),
             ("github::run::rerun", "ask each time"),
+            ("kanban::overview::get", "self"),
+            ("kanban::milestone::list", "self"),
+            ("kanban::milestone::get", "self"),
             ("kanban::ticket::move", "ask each time"),
+            ("kanban::ticket::plan", "ask each time"),
+            ("kanban::ticket::criterion", "ask each time"),
+            ("kanban::milestone::update", "ask each time"),
             ("kanban::comment::create", "ask each time"),
             ("bridge.invoke_async", "ask each time"),
             ("tmux::terminal::open", "ask each time"),
@@ -827,6 +850,12 @@ mod tests {
                 "session::append-many",
                 "session::store::get-entries",
                 "voice::talk::start",
+                // kanban refuses these to a call made in an agent's turn: a
+                // card for one asks for a yes that does nothing.
+                "kanban::project::agents",
+                "kanban::milestone::complete",
+                "kanban::milestone::reopen",
+                "kanban::milestone::delete",
             ] {
                 assert_eq!(verdict(&may, id), "never", "{id}");
             }
