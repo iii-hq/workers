@@ -350,6 +350,7 @@ harness::hook::on-post-call  asks
 harness::hook::on-post-generate  asks
 harness::hook::on-post-turn  asks
 harness::hook::on-pre-call  asks
+harness::hook::on-pre-compact  asks
 harness::hook::on-pre-generate  asks
 harness::hook::on-pre-task-complete  asks
 harness::hook::on-pre-task-create  asks
