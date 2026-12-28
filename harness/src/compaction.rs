@@ -47,6 +47,7 @@ use crate::clients::session::LoadedEntry;
 use crate::context_snapshot::{self, SnapshotMessagesV1};
 use crate::deps::Deps;
 use crate::ids;
+use crate::types::attachment_names::FileNames;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 
@@ -334,6 +335,8 @@ struct Summary {
     previous: Option<String>,
     /// The last entry the window was read up to.
     read_up_to: Option<String>,
+    /// The files named before the tail.
+    files: FileNames,
 }
 
 /// What the summarisation step produced.
@@ -616,8 +619,15 @@ async fn summarise_entries(
     chat_request: Option<Value>,
 ) -> Summarised {
     let anchor = crate::turn_loop::compaction_anchor(&req.session_id, entries);
-    let candidate =
-        crate::window::build(&req.session_id, entries, anchor.window_start, None, None).candidate;
+    let candidate = crate::window::build(
+        &req.session_id,
+        entries,
+        anchor.window_start,
+        &anchor.files,
+        None,
+        None,
+    )
+    .candidate;
     let settled = settled_prefix(&candidate, live_turn);
     if settled == 0 || (req.force && last_exchange_start(&candidate[..settled]).is_none()) {
         return Summarised::Empty;
@@ -657,9 +667,16 @@ async fn summarise_entries(
                 // Never true: the model doesn't keep to it, and each summary costs two requests.
                 tracing::info!(session_id = %req.session_id, used_chat_request, "the summary was asked for in the conversation's request");
             }
+            let tail = tail_entry(&candidate, settled, tail_start_index);
             Summarised::Done(Summary {
                 text: summary,
-                tail_start_entry_id: tail_entry(&candidate, settled, tail_start_index),
+                files: crate::window::files_before(
+                    tail.as_deref(),
+                    entries,
+                    &candidate,
+                    &anchor.files,
+                ),
+                tail_start_entry_id: tail,
                 tokens_before,
                 tokens_after,
                 previous: anchor.summary,
@@ -843,6 +860,7 @@ async fn persist(
     if let Some(after) = context_after {
         data["context_after"] = json!(after);
     }
+    record_files(&mut data, &summary.files);
     if let Err(error) = session
         .append_custom(
             &req.session_id,
@@ -880,6 +898,23 @@ async fn persist(
     }
 }
 
+/// Where a record keeps the files named before the tail it leaves: `[{
+/// attachment_id, name }]`, the last one sent last. Absent when there are none.
+const FILE_NAMES: &str = "file_names";
+
+/// Writes the files named before the kept tail in the data of a record.
+pub(crate) fn record_files(data: &mut Value, files: &FileNames) {
+    if !files.is_empty() {
+        data[FILE_NAMES] = json!(files);
+    }
+}
+
+/// The files the `data` of a record keeps. None in one from before they were
+/// kept, or whose list can't be read.
+pub(crate) fn recorded_files(data: &Value) -> FileNames {
+    FileNames::deserialize(&data[FILE_NAMES]).unwrap_or_default()
+}
+
 /// The session's context snapshot for the compacted window, on top of the
 /// last generate step's: its categories with the new summary and the
 /// verbatim tail from `tail_start_entry_id` (none: everything was
@@ -909,7 +944,14 @@ async fn refreshed_snapshot(
             .unwrap_or(entries.len()),
         None => entries.len(),
     };
-    let mut window = crate::window::build(session_id, entries, window_start, None, None);
+    let mut window = crate::window::build(
+        session_id,
+        entries,
+        window_start,
+        &summary.files,
+        None,
+        None,
+    );
     // Count what the next step sends: it strips thinking logged before the
     // record, and every entry read here was logged before it.
     if crate::window::strips_thinking_at_compaction(&last.model) {
