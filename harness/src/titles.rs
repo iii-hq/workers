@@ -28,6 +28,7 @@ use crate::clients::session::{
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::text::one_line;
+use crate::types::attachment_names::words;
 use crate::types::content::ContentBlock;
 use crate::types::event::Usage;
 use crate::types::message::AgentMessage;
@@ -123,15 +124,21 @@ fn has(summary: &SessionSummary, key: &str) -> bool {
 /// The first message with text a person wrote. One another session sent
 /// (held-messages §2) never names a conversation, nor does `/compact`, which
 /// another harness gets as a message.
-pub fn first_message(entries: &[LoadedEntry]) -> Option<String> {
+fn first_content(entries: &[LoadedEntry]) -> Option<&[ContentBlock]> {
     entries.iter().find_map(|entry| {
         let Some(AgentMessage::User(user)) = &entry.message else {
             return None;
         };
-        let text = ContentBlock::join_text(&user.content).trim().to_string();
-        let says_something = !text.is_empty() && crate::compaction::parse(&text).is_none();
-        (from_person(entry) && says_something).then_some(text)
+        let text = ContentBlock::join_text(&user.content);
+        let text = text.trim();
+        let says_something = !text.is_empty() && crate::compaction::parse(text).is_none();
+        (from_person(entry) && says_something).then_some(&*user.content)
     })
+}
+
+/// What that message says, with the names of its files where it mentions them.
+pub fn first_message(entries: &[LoadedEntry]) -> Option<String> {
+    Some(words(first_content(entries)?).trim().to_string())
 }
 
 /// A user message no other session sent.
@@ -161,7 +168,12 @@ async fn note_provisional(
         && entries.len() < FIRST_MESSAGES;
     let provisional = first_send
         || summary.title == UNTITLED
-        || first_message(entries).is_some_and(|first| opens(&summary.title, &first));
+        || first_content(entries).is_some_and(|first| {
+            // A client shows a mentioned file by its name, or the mention.
+            [words(first), ContentBlock::join_text(first)]
+                .iter()
+                .any(|text| opens(&summary.title, text))
+        });
     let noted = if provisional {
         summary.title.as_str()
     } else {
