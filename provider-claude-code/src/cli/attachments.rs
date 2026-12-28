@@ -12,6 +12,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::cli::pane;
 use crate::cli::util::{now_ms, random_hex};
 use crate::cli::worker::{Worker, slug_for};
 
@@ -103,52 +104,92 @@ fn not_delivered_notice(missing: &[String]) -> String {
     )
 }
 
-/// Whether Claude Code runs a message with these words in the shell: every
-/// line of it, what follows the words too.
-fn runs_in_shell(words: &[String]) -> bool {
-    words.first().is_some_and(|first| first.starts_with('!'))
+/// What Claude Code does with a message that it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Runs {
+    /// `!…`: the shell has every line of it, what follows the words too.
+    Shell,
+    /// `/name …`: all that follows the name is its arguments, which a command
+    /// may count (`$1`), or put in a line for the shell.
+    Command,
+}
+
+/// What Claude Code runs of a message with these words, if it does.
+fn runs(words: &[String]) -> Option<Runs> {
+    if words.first()?.starts_with('!') {
+        return Some(Runs::Shell);
+    }
+    let text = pane::seen(&words.join("\n"));
+    pane::arguments_at(&text).map(|_| Runs::Command)
 }
 
 /// The text to paste: the words, the saved attachments as listed, and the
 /// attachments that could not be saved, so Claude Code does not answer as if
-/// it had read them. What goes to the `shell` has only their number, in a
-/// comment: a name is whatever the file was called.
-fn prompt_text(words: &[String], files: &[String], missing: &[String], shell: bool) -> String {
-    let mut text = words.join("\n");
-    let mut section = |title: &str, items: &[String]| {
-        if !text.is_empty() {
-            text.push_str("\n\n");
-        }
-        text.push_str(title);
-        for item in items {
-            text.push_str("\n- ");
-            text.push_str(item);
-        }
+/// it had read them.
+///
+/// A message that Claude Code `runs` has nothing there that would run, or
+/// count as more than a file: only paths and, as a name is whatever the file
+/// was called, how many files are missing. The shell has them in comments, a
+/// command as its last arguments.
+fn prompt_text(
+    words: &[String],
+    files: &[String],
+    missing: &[String],
+    runs: Option<Runs>,
+) -> String {
+    let text = words.join("\n");
+    let (count, them) = match missing.len() {
+        1 => ("1 file".to_string(), "it"),
+        many => (format!("{many} files"), "them"),
     };
-    if !files.is_empty() {
-        section(
-            "Attachments sent from the Chat (open them with Read):",
-            files,
-        );
-    }
-    match missing.len() {
-        0 => {}
-        count if shell => {
-            let (files, them) = match count {
-                1 => ("file", "it"),
-                _ => ("files", "them"),
+    let lost = format!("{count} sent from the Chat could not be delivered");
+    let mut parts = Vec::new();
+    match runs {
+        None => {
+            let mut section = |title: &str, items: &[String]| {
+                if !items.is_empty() {
+                    parts.push(format!("{title}\n- {}", items.join("\n- ")));
+                }
             };
-            let title = format!(
-                "# {count} {files} sent from the Chat could not be delivered (the person was told to send {them} again)."
+            section(
+                "Attachments sent from the Chat (open them with Read):",
+                files,
             );
-            section(&title, &[]);
+            section(
+                "Attachments sent from the Chat that could not be delivered (the person was told to send them again):",
+                missing,
+            );
         }
-        _ => section(
-            "Attachments sent from the Chat that could not be delivered (the person was told to send them again):",
-            missing,
-        ),
+        Some(Runs::Shell) => {
+            if !files.is_empty() {
+                let files = files.join(", ");
+                parts.push(format!("# {files} (sent from the Chat: open with Read)"));
+            }
+            if !missing.is_empty() {
+                parts.push(format!(
+                    "# {lost} (the person was told to send {them} again)."
+                ));
+            }
+        }
+        Some(Runs::Command) => {
+            parts.extend(files.iter().cloned());
+            if !missing.is_empty() {
+                parts.push(format!("— {lost}"));
+            }
+        }
     }
-    text
+    let (between, before) = match runs {
+        None => ("\n\n", "\n\n"),
+        Some(Runs::Shell) => ("\n", "\n\n"),
+        Some(Runs::Command) if text.ends_with(char::is_whitespace) => (" ", ""),
+        Some(Runs::Command) if text.contains('\n') => (" ", "\n"),
+        Some(Runs::Command) => (" ", " "),
+    };
+    let attached = parts.join(between);
+    match text.is_empty() || attached.is_empty() {
+        true => text + &attached,
+        false => format!("{text}{before}{attached}"),
+    }
 }
 
 /// A Chat message as text.
@@ -182,7 +223,7 @@ fn words_of(content: &[Value]) -> Vec<String> {
 
 /// The attachments a message's words hold.
 fn mentioned(words: &[String]) -> Vec<String> {
-    let shell = runs_in_shell(words);
+    let shell = runs(words) == Some(Runs::Shell);
     let mut ids = Vec::new();
     for text in words {
         match shell {
@@ -389,11 +430,11 @@ impl Worker {
             );
             self.notice(id, &not_delivered_notice(missing)).await;
         }
-        let shell = runs_in_shell(words);
+        let runs = runs(words);
         MessageText {
             words: words.join("\n"),
-            attached: prompt_text(&[], listed, missing, shell),
-            prompt: prompt_text(words, listed, missing, shell),
+            attached: prompt_text(&[], listed, missing, runs),
+            prompt: prompt_text(words, listed, missing, runs),
         }
     }
 }
@@ -481,7 +522,7 @@ mod tests {
         let words = vec!["Look at these".to_string()];
         let files = vec!["/tmp/a.png".to_string()];
         assert_eq!(
-            prompt_text(&words, &files, &[], false),
+            prompt_text(&words, &files, &[], None),
             "Look at these\n\nAttachments sent from the Chat (open them with Read):\n- /tmp/a.png"
         );
         let missing = vec![
@@ -490,14 +531,14 @@ mod tests {
         ];
         assert_eq!(missing, ["Blood test.pdf", "an image"]);
         assert_eq!(
-            prompt_text(&words, &files, &missing, false),
+            prompt_text(&words, &files, &missing, None),
             "Look at these\n\nAttachments sent from the Chat (open them with Read):\n- /tmp/a.png\n\nAttachments sent from the Chat that could not be delivered (the person was told to send them again):\n- Blood test.pdf\n- an image"
         );
         assert_eq!(
-            prompt_text(&[], &[], &missing[..1], false),
+            prompt_text(&[], &[], &missing[..1], None),
             "Attachments sent from the Chat that could not be delivered (the person was told to send them again):\n- Blood test.pdf"
         );
-        assert_eq!(prompt_text(&words, &[], &[], false), "Look at these");
+        assert_eq!(prompt_text(&words, &[], &[], None), "Look at these");
         assert_eq!(
             not_delivered_notice(&missing),
             "Claude Code could not get these attachments: Blood test.pdf, an image. Send them again."

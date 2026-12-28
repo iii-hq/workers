@@ -157,14 +157,38 @@ impl Pane {
     /// pressed.
     pub async fn paste_and_enter(&self, text: &str, stopped: impl Fn() -> bool) -> Result<bool> {
         let text = typed_text(text);
+        self.enter([&text], stopped).await
+    }
+
+    /// [`Self::paste_and_enter`] of a `/name` with its arguments in a paste of
+    /// their own, or it may not run: Claude Code takes one paste of four lines
+    /// or more, or of some 800 characters, for words, a `/name` in it too
+    /// (2.1.339 to 2.1.358).
+    pub async fn paste_command_and_enter(
+        &self,
+        text: &str,
+        stopped: impl Fn() -> bool,
+    ) -> Result<bool> {
+        let text = typed_text(text);
+        let (name, arguments) = text.split_at(arguments_at(&text).unwrap_or(0));
+        self.enter([name, arguments], stopped).await
+    }
+
+    async fn enter<const N: usize>(
+        &self,
+        pastes: [&str; N],
+        stopped: impl Fn() -> bool,
+    ) -> Result<bool> {
+        let text = pastes.concat();
         if !self.held_message_gone(&stopped).await? {
             return Ok(false);
         }
         self.erase_left()?;
-        let mut bytes = b"\x1b[200~".to_vec();
-        bytes.extend_from_slice(text.as_bytes());
-        bytes.extend_from_slice(b"\x1b[201~");
-        self.write(&bytes)?;
+        let pastes = pastes.iter().filter(|paste| !paste.is_empty());
+        let pastes: String = pastes
+            .map(|paste| format!("\x1b[200~{paste}\x1b[201~"))
+            .collect();
+        self.write(pastes.as_bytes())?;
         let settle = 200 + (text.len() as u64 / 20).min(1500);
         tokio::time::sleep(Duration::from_millis(settle)).await;
         if !self.held_message_gone(&stopped).await? {
@@ -285,6 +309,20 @@ pub fn typed_text(text: &str) -> String {
         typed.push(end);
     }
     typed
+}
+
+/// Where the arguments of `text`, a `/name …`, begin: after the name and the
+/// one space or new line behind it. None for a text that is no command, such
+/// as one that begins with a path (`/var/log/x.log is full`).
+pub(crate) fn arguments_at(text: &str) -> Option<usize> {
+    let command = text.trim_start().strip_prefix('/')?;
+    let name = command.split(char::is_whitespace).next()?;
+    if !name.starts_with(|c: char| c.is_ascii_alphabetic()) || name.contains('/') {
+        return None;
+    }
+    let mut arguments = command[name.len()..].chars();
+    arguments.next();
+    Some(text.len() - arguments.as_str().len())
 }
 
 /// What has to follow `typed` for the Enter to send it as it is, if anything:
@@ -1426,6 +1464,29 @@ pub fn screen_of(capture: &str) -> Option<String> {
 pub(crate) mod tests {
     use super::*;
     use serde_json::json;
+
+    // Prevents: a path taken for a command, or a command for text.
+    #[test]
+    fn the_arguments_of_a_command_begin_behind_its_name() {
+        for (text, arguments) in [
+            ("/run", Some("")),
+            ("/run one two", Some("one two")),
+            ("  /plugin:run\n\none", Some("\none")),
+            ("/run\u{3000}é", Some("é")),
+            ("/", None),
+            ("/1 a", None),
+            ("//run a", None),
+            ("/var/log/x.log is full", None),
+            ("see /run", None),
+            ("!/run", None),
+        ] {
+            assert_eq!(
+                arguments_at(text).map(|at| &text[at..]),
+                arguments,
+                "{text:?}"
+            );
+        }
+    }
 
     // Prevents: a text carried where nobody looks (a selector after a kanji,
     // a joiner between two Latin letters, a flag of no country) shown as

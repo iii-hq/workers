@@ -153,11 +153,14 @@
 
 ### Fixed
 
-- **A `!` command with a file that could not be delivered.** The shell runs every
-  line of such a message, and the list of missing files was one of its lines: the
-  command ended with an error that was not its own, and the shell read the names
-  of the files. The message now only says how many files are missing, in a
-  comment. The notice in the Chat still names them.
+- **A `!` command sent with a file.** The shell runs every line of such a message,
+  and the list of its files was among them: the command ended with an error that
+  was not its own, and the shell read the names of the files that could not be
+  delivered. The message now has the paths of its files, and how many are missing,
+  in a comment. The notice in the Chat still names those.
+- **A `/command` sent with a file runs.** The list of its files made the message
+  one that Claude Code reads as text, so the command did not run. The files are
+  now the command's last arguments, as paths (`/review src /tmp/…/a.png`).
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the

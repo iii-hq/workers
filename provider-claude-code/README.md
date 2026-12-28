@@ -308,14 +308,21 @@ What the Chat gets:
   two blocks is listed once. A name that is more than letters, digits, `.`, `_`
   and `-` is in quotes, written as JSON writes it, with an escape for what Claude
   Code would act on (`<`, `` ` ``, `@`, `/`) or nobody would see. Two files with
-  one name have their ids behind it. In a message that runs in the shell (`!`)
-  the file's path is there instead. A token inside code, or of a file the
+  one name have their ids behind it. A token inside code, or of a file the
   conversation doesn't have, stays as written. A message without tokens has the
   list of paths alone.
-- **A file that could not be saved, in a `!` message.** The shell runs every line
-  of such a message, so it has no name of a file: a comment at its end says how
-  many are missing, a token of one becomes `@attachment(id="not-delivered")`, and
-  the notice in the Chat has the names.
+- **Files in a message that Claude Code runs** (`!…`, `/name …`) are paths, never
+  names, and there is no list: the shell would run its lines, and a command would
+  take its words for arguments. A file the text mentions has its path in that
+  place. The others come behind it: in a comment line after a `!`
+  (`# /tmp/…/1798…-a.png (sent from the Chat: open with Read)`), and as the last
+  arguments of a command (`/review src /tmp/…/1798…-a.png`), so `$ARGUMENTS` has
+  them and `$1`, `$2` count each as one. Of a file that could not be saved, the
+  message says only that one is missing, a token of it becomes
+  `@attachment(id="not-delivered")`, and the notice in the Chat has the name. A
+  command with files is typed in two pastes, its name and its arguments: Claude
+  Code takes one paste of four lines or more, or of more than some 800
+  characters, for text, a `/name` in it too.
 - **Old copies of attachments** are removed when a message with attachments
   comes: those of more than 7 days, then the oldest past 1 GiB in all, never one
   of the last 24 hours. A copy goes only as it was saved, by the worker's own

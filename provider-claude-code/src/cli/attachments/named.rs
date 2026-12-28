@@ -9,11 +9,11 @@ use iii_attachment_download::{GET_ATTACHMENT, Limit, NotSaved, TIMEOUT_MS};
 use iii_attachment_names::{self as names, Names, Reader};
 use serde_json::{Value, json};
 
-use crate::cli::attachments::{Attachment, MessageText, mentioned, missing_name, runs_in_shell};
+use crate::cli::attachments::{Attachment, MessageText, Runs, mentioned, missing_name, runs};
 use crate::cli::worker::Worker;
 
-/// What the shell gets for a file that is not there: no part of its token,
-/// and no word that a command would take for a file.
+/// What a message that Claude Code runs has for a file that is not there: no
+/// part of its token, and no word that a command would take for a file.
 const NOT_DELIVERED: &str = r#"@attachment(id="not-delivered")"#;
 
 /// A file of a message, however many blocks and tokens the message has of it.
@@ -66,7 +66,7 @@ fn files_of<'a>(content: &'a [Value], tokens: &'a [String]) -> Vec<File<'a>> {
 
 impl Worker {
     /// The message whose text blocks are `words`, its files saved, when they
-    /// hold any.
+    /// hold any, or are what Claude Code runs.
     pub(super) async fn named_text(
         self: &Arc<Self>,
         id: &str,
@@ -74,19 +74,19 @@ impl Worker {
         words: &[String],
     ) -> Option<MessageText> {
         let tokens = mentioned(words);
-        if tokens.is_empty() {
+        // The shell, or a command, would read more than a name in some, and
+        // looks for a file: the path is there instead, of letters, digits,
+        // `.`, `_` and `-`, and not given once more.
+        let runs = runs(words);
+        if tokens.is_empty() && runs.is_none() {
             return None;
         }
-        // Claude Code runs what follows a first `!` in the shell, which would
-        // read more than a name in some: the path is there instead, of
-        // letters, digits, `.`, `_` and `-`, and not listed once more.
-        let shell = runs_in_shell(words);
         let mut limit = Limit::new();
         let mut names = Names::new(Reader::Agent);
         let mut sent = Vec::new();
         for file in files_of(content, &tokens) {
             let saved = self.save_file(id, &file, &mut limit).await;
-            if file.earlier && !shell && matches!(saved, Err(NotSaved::Unknown)) {
+            if file.earlier && runs.is_none() && matches!(saved, Err(NotSaved::Unknown)) {
                 // No file of this conversation: its token stays as written.
                 continue;
             }
@@ -104,8 +104,8 @@ impl Worker {
                     files.push(path.clone());
                     let path = path.display();
                     match name {
-                        Some(name) if !shell => listed.push(format!("{name}: {path}")),
-                        _ if shell && tokens.iter().any(|t| file.id == Some(t)) => {}
+                        Some(name) if runs.is_none() => listed.push(format!("{name}: {path}")),
+                        _ if runs.is_some() && tokens.iter().any(|t| file.id == Some(t)) => {}
                         _ => listed.push(path.to_string()),
                     }
                 }
@@ -120,9 +120,12 @@ impl Worker {
             let path = file.and_then(|(_, _, saved)| saved.as_ref().ok());
             path.map_or(NOT_DELIVERED.to_string(), |path| path.display().to_string())
         };
-        let words = words.iter().map(|text| match shell {
-            true => names::replace_in_shell(text, path_of),
-            false => names.in_text(text),
+        let words = words.iter().map(|text| match runs {
+            None => names.in_text(text),
+            Some(Runs::Shell) => names::replace_in_shell(text, path_of),
+            Some(Runs::Command) => {
+                names::replace(text, Reader::Agent, |token, _| Some(path_of(&token.id)))
+            }
         });
         let words = words.collect::<Vec<_>>();
         Some(self.delivered(id, &words, files, &listed, &missing).await)
@@ -431,12 +434,12 @@ mod tests {
         assert!(crate::cli::attachments::attaches(&code));
     }
 
-    const ONE_LOST: &str = "# 1 file sent from the Chat could not be delivered (the person was told to send it again).";
+    const LOST: &str = "1 file sent from the Chat could not be delivered";
 
     // Prevents: a file that could not be saved, whose name, id or type runs
     // in the shell, or what went wrong with it.
     #[tokio::test]
-    async fn the_shell_gets_nothing_of_a_file_that_could_not_be_saved() {
+    async fn what_runs_has_nothing_of_a_file_that_could_not_be_saved() {
         tokio::time::pause();
         for odd in [
             "$(touch x).txt",
@@ -451,26 +454,32 @@ mod tests {
             let why = json!({ "__error": odd });
             tests_support::reply(&w, "session::get-attachment", move |_| why.clone());
             let lost = json!({ "type": "file", "attachment_id": odd, "name": odd, "mime": odd });
-            let image = json!({ "type": "image", "attachment_id": odd, "name": odd, "mime": odd });
+            let other = json!({ "type": "file", "attachment_id": "a2", "name": odd });
             let token = format!("@attachment(id={})", Value::from(odd));
-            let both = "# 2 files sent from the Chat could not be delivered (the person was told to send them again).";
+            let one = format!("# {LOST} (the person was told to send it again).");
+            let two = "# 2 files sent from the Chat could not be delivered (the person was told to send them again).";
             for (words, files, pasted) in [
-                ("!ls".to_string(), vec![&lost], format!("!ls\n\n{ONE_LOST}")),
+                ("!ls".to_string(), vec![&lost], format!("!ls\n\n{one}")),
                 (
                     "!ls".to_string(),
-                    vec![&lost, &image],
-                    format!("!ls\n\n{both}"),
+                    vec![&lost, &other],
+                    format!("!ls\n\n{two}"),
                 ),
                 (
                     format!("!cat {token} | wc"),
                     vec![&lost],
-                    format!("!cat {NOT_DELIVERED} | wc\n\n{ONE_LOST}"),
+                    format!("!cat {NOT_DELIVERED} | wc\n\n{one}"),
                 ),
                 // Of an earlier message.
                 (
                     format!("!cat {token}"),
                     vec![],
-                    format!("!cat {NOT_DELIVERED}\n\n{ONE_LOST}"),
+                    format!("!cat {NOT_DELIVERED}\n\n{one}"),
+                ),
+                (
+                    "/run src".to_string(),
+                    vec![&lost],
+                    format!("/run src — {LOST}"),
                 ),
             ] {
                 let mut content = vec![text(&words)];
@@ -483,32 +492,39 @@ mod tests {
             }
             // The person reads which one it was.
             let told = tests_support::notices(&w);
-            let line = odd.split_whitespace().collect::<Vec<_>>().join(" ");
-            assert!(told[0].contains(&line), "{told:?}");
+            let name = names::written(odd, true, Reader::Agent);
+            assert!(told[0].contains(&name), "{told:?}");
         }
     }
 
-    // The list of what was saved is as it was.
+    // Prevents: a line of the list that the shell runs.
     #[tokio::test]
-    async fn a_shell_command_with_a_saved_file_and_a_lost_one() {
+    async fn a_shell_command_has_its_other_files_in_a_comment() {
         let dir = tempfile::tempdir().unwrap();
-        let w = worker(dir.path(), &[("a1", "plan.md", Some("plan"))]);
-        let mut content = vec![text("!ls"), file("a1", "plan.md")];
-        let saved = format!("!ls\n\n{LISTED}\n- <plan>");
-        assert_eq!(prompt(&w, &content).await, (saved.clone(), 1));
-        content.push(file("gone", "$(touch x).txt"));
-        let (both, _) = prompt(&w, &content[..]).await;
-        assert!(both.ends_with(&format!("\n\n{ONE_LOST}")) && !both.contains('$'));
+        let w = worker(
+            dir.path(),
+            &[("a1", "a b.png", Some("one")), ("a2", "b.md", Some("two"))],
+        );
+        let mut content = vec![text("!ls"), file("a1", "a b.png"), picture("a1")];
+        let saved = "!ls\n\n# <one> (sent from the Chat: open with Read)";
+        assert_eq!(prompt(&w, &content).await, (saved.to_string(), 1));
+        content.extend([file("a2", "b.md"), file("gone", "$(touch x).txt")]);
+        let expected = format!(
+            "!ls\n\n# <one>, <two> (sent from the Chat: open with Read)\n\
+             # {LOST} (the person was told to send it again)."
+        );
+        assert_eq!(prompt(&w, &content).await.0, expected);
         // No file of this conversation: the command has nothing to read.
         let content = [text(&format!("!cat {}", token("gone")))];
-        let expected = format!("!cat {NOT_DELIVERED}\n\n{ONE_LOST}");
+        let expected =
+            format!("!cat {NOT_DELIVERED}\n\n# {LOST} (the person was told to send it again).");
         assert_eq!(prompt(&w, &content).await.0, expected);
     }
 
-    // Claude Code runs only a message that begins with the `!`: any other is
-    // read, and says which files it lacks.
+    // Claude Code runs only a message that begins with the `!`, or with a
+    // command: any other is read, and says which files it lacks.
     #[tokio::test]
-    async fn a_message_that_only_holds_an_exclamation_mark_has_the_names() {
+    async fn a_message_that_is_only_read_has_the_names() {
         let dir = tempfile::tempdir().unwrap();
         let w = worker(dir.path(), &[]);
         for words in [
@@ -517,7 +533,9 @@ mod tests {
             "\u{200b}!ls",
             "see\n!ls",
             "# !ls",
-            "/run !ls",
+            "see /run",
+            "/var/log/x.log is full",
+            "/ run",
         ] {
             let content = json!({ "content": [text(words), file("gone", "a\n!b.txt")] });
             let typed = typed_text(&w.prompt_for("s1", &content).await);
@@ -529,16 +547,136 @@ mod tests {
         }
     }
 
+    // Prevents: a command that gets a list's words for its arguments.
     #[tokio::test]
-    async fn a_slash_command_is_still_one() {
+    async fn a_slash_command_has_the_paths_as_arguments() {
         let dir = tempfile::tempdir().unwrap();
-        let w = worker(dir.path(), &[("a1", "plan.md", Some("plan"))]);
-        let content = [
-            text(&format!("/review {}", token("a1"))),
-            file("a1", "plan.md"),
-        ];
-        let expected = format!("/review plan.md\n\n{LISTED}\n- plan.md: <plan>");
-        assert_eq!(prompt(&w, &content).await, (expected, 1));
+        let w = worker(
+            dir.path(),
+            &[
+                ("a1", "$(x) y.png", Some("one")),
+                ("a2", "b.md", Some("two")),
+            ],
+        );
+        let (a1, a2, gone) = (token("a1"), token("a2"), token("gone"));
+        let picture = [file("a1", "$(x) y.png"), picture("a1")];
+        let both = [&picture[..], &[file("a2", "b.md")]].concat();
+        for (words, files, expected) in [
+            ("/run".to_string(), &picture[..], "/run <one>".to_string()),
+            (
+                "/run src ".to_string(),
+                &both,
+                "/run src <one> <two>".to_string(),
+            ),
+            (
+                "\u{200b} /run src".to_string(),
+                &both,
+                "\u{200b} /run src <one> <two>".to_string(),
+            ),
+            (
+                "/run a\nb".to_string(),
+                &both,
+                "/run a\nb\n<one> <two>".to_string(),
+            ),
+            (
+                format!("/run {a1} not {a2}, {a1}"),
+                &both,
+                "/run <one> not <two>, <one>".to_string(),
+            ),
+            (
+                format!("/run {a2}"),
+                &picture,
+                "/run <two> <one>".to_string(),
+            ),
+            (
+                format!("/run `{a2}` {a2}"),
+                &[],
+                format!("/run `{a2}` <two>"),
+            ),
+            (
+                format!("/run {gone} now"),
+                &[],
+                format!("/run {NOT_DELIVERED} now — {LOST}"),
+            ),
+            (
+                "/run".to_string(),
+                &[file("a2", "b.md"), file("gone", "c.md")],
+                format!("/run <two> — {LOST}"),
+            ),
+        ] {
+            let dir = w.attachments_dir("s1").unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+            let content = [&[text(&words)], files].concat();
+            assert_eq!(prompt(&w, &content).await.0, expected);
+        }
+    }
+
+    // Prevents: a command with files that Claude Code takes for words, as it
+    // does one paste of many lines or characters.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_with_files_is_typed_apart_from_its_arguments() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let typed = root.join("typed");
+        let script = format!(
+            r#"#!/bin/sh
+PATH=/usr/bin:/bin
+case "$1" in
+--bg) echo 'backgrounded · ab12cd34' ;;
+agents) echo '[{{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle"}}]' ;;
+attach) stty raw -echo; printf '\033[?2004h\342\235\257 \r\n? for shortcuts\r\n'; exec cat >> '{}' ;;
+esac
+"#,
+            typed.display()
+        );
+        let w = crate::cli::owner::tests::fake_worker_with(&root, &script);
+        w.with("c1", |s| s.cwd = root.display().to_string());
+        tests_support::reply(
+            &w,
+            "session::get-attachment",
+            |_| json!({ "attachment": { "name": "a.md" }, "data": "YQ==" }),
+        );
+        for (n, (words, files)) in [
+            ("/run one\ntwo\nthree\nfour\nfive", true),
+            ("/run one", false),
+            ("see one", true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let _ = std::fs::write(&typed, "");
+            let mut content = vec![text(words)];
+            content.extend(files.then(|| file("a1", "a.md")));
+            let turn = json!({
+                "session_id": "c1", "turn_id": format!("t{n}"), "harness": "claude-code",
+                "cwd": root, "message": { "role": "user", "content": content },
+                "user_entry_id": format!("e{n}"),
+            });
+            assert_eq!(w.on_turn(turn).await["accepted"], true);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            let text = loop {
+                let text = std::fs::read_to_string(&typed).unwrap_or_default();
+                if text.ends_with('\r') {
+                    break text;
+                }
+                assert!(std::time::Instant::now() < deadline, "typed {n}: {text:?}");
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            };
+            let folder = w.attachments_dir("c1").unwrap();
+            let folder = folder.to_str().unwrap();
+            match n {
+                0 => {
+                    let start = format!(
+                        "\u{1b}[200~/run \u{1b}[201~\u{1b}[200~one\ntwo\nthree\nfour\nfive\n{folder}/"
+                    );
+                    assert!(text.starts_with(&start), "{text:?}");
+                    assert!(text.ends_with("-a.md\u{1b}[201~\r"), "{text:?}");
+                }
+                1 => assert_eq!(text, "\u{1b}[200~/run one\u{1b}[201~\r"),
+                _ => assert_eq!(text.matches("\u{1b}[200~").count(), 1),
+            }
+            w.end_turn("c1", "completed", json!({}), false).await;
+        }
     }
 
     #[tokio::test]
