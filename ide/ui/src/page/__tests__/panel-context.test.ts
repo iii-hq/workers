@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseShellPanelContext } from '../panel-context'
+import { contextFilePath, parseShellPanelContext } from '../panel-context'
 
 describe('parseShellPanelContext', () => {
   it('accepts file and exact-diff events', () => {
@@ -41,6 +41,14 @@ describe('parseShellPanelContext', () => {
     for (const homePath of ['/etc/a.md', '~ada/a.md', '~', 7]) {
       expect(parseShellPanelContext({ ...file, homePath })).toEqual({ type: 'file', path: '/repo/~/a.md' })
     }
+  })
+
+  it('opens the file in the home folder, or none when that is not known', () => {
+    const file = { type: 'file', path: '/repo/~/a.md', homePath: '~/a.md' } as const
+    expect(contextFilePath(file, '/home/ada')).toBe('/home/ada/a.md')
+    // Not `path`: that is another file, for an IDE that reads only `path`.
+    expect(contextFilePath(file, null)).toBeNull()
+    expect(contextFilePath({ type: 'file', path: '/repo/a.md' }, null)).toBe('/repo/a.md')
   })
 
   it('rejects malformed or worker-foreign context', () => {
