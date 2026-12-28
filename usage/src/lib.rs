@@ -6,6 +6,7 @@ pub mod engine;
 pub mod functions;
 pub mod keeper;
 pub mod ledger;
+pub mod models;
 pub mod names;
 pub mod records;
 pub mod report;

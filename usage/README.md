@@ -43,8 +43,8 @@ iii call usage::report from=2026-12-01 to=2026-12-28
 
 (shortened)
 
-Without `from` and `to` it answers the last 30 days. An agent may call it too: "what did I use most this week?" is one
-call.
+Without `from` and `to` it answers the last 30 days, and with `by_day=true` `models` also has `days`, the same numbers
+for each day. An agent may call it too: "what did I use most this week?" is one call.
 
 ## What the numbers say
 

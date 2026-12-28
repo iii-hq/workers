@@ -133,6 +133,7 @@ impl Usage {
         let asked = ReportRequest {
             from: from.map(str::to_string),
             to: to.map(str::to_string),
+            by_day: false,
         };
         report(&Wire(self.world.clone()), &self.keeper, &asked, now).await
     }
@@ -392,4 +393,38 @@ async fn a_window_that_makes_no_sense_is_refused() {
         let asked = usage.ask(Some(from), Some(to), NOON).await;
         assert_eq!(code(asked), "USAGE_BAD_REQUEST", "{from} to {to}");
     }
+}
+
+#[tokio::test]
+async fn the_models_by_day_come_when_asked_for() {
+    let usage = Usage::new();
+    let used = json!({ "turns": 1, "input_tokens": 2, "output_tokens": 3, "cache_read_tokens": 4,
+        "cache_write_tokens": 5, "cost_usd": 1.0 });
+    let mut model = used.clone();
+    model["model"] = json!("a::/home/Ana/x.gguf");
+    let mut answer = json!({ "complete": true, "totals": used, "providers": [] });
+    let asked = ReportRequest {
+        by_day: true,
+        ..ReportRequest::default()
+    };
+    let ask = async || {
+        let said = report(&Wire(usage.world.clone()), &usage.keeper, &asked, NOON).await;
+        json!(said.unwrap().models)
+    };
+    // A harness that is too old for it.
+    usage.world(|world| world.harness = Some(answer.clone()));
+    assert!(ask().await.get("days").is_none());
+
+    answer["days"] = json!([
+        { "day": "2026-12-27", "complete": true, "models": [] },
+        { "day": "2026-12-28", "complete": false, "models": [model] },
+    ]);
+    usage.world(|world| world.harness = Some(answer));
+    let days = &ask().await["days"];
+    assert_eq!(
+        days[0],
+        json!({ "day": "2026-12-27", "complete": true, "by_model": [] })
+    );
+    assert_eq!(days[1]["complete"], false);
+    assert_eq!(days[1]["by_model"][0]["model"], "a::x.gguf");
 }

@@ -5,16 +5,14 @@ use std::collections::BTreeMap;
 use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
-use crate::days::{DAY_MS, day_of, label, parse};
+use crate::days::{day_of, label, parse};
 use crate::engine::Engine;
 use crate::keeper::Keeper;
 use crate::ledger::Counts;
-use crate::names;
+use crate::models::{Models, models};
 
 pub const BAD_REQUEST: &str = "USAGE_BAD_REQUEST";
-const HARNESS_FN: &str = "harness::metrics::usage";
 /// Days in a report that names none, today included.
 const DEFAULT_DAYS: i64 = 30;
 /// The most the harness takes.
@@ -27,6 +25,9 @@ pub struct ReportRequest {
     pub from: Option<String>,
     /// The last day. Left out: today.
     pub to: Option<String>,
+    /// Also answer `models.days`, for a chart.
+    #[serde(default)]
+    pub by_day: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -80,59 +81,6 @@ pub struct FunctionCalls {
     pub calls: u64,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct Models {
-    /// False: read the numbers as "at least". Something was not reported, or is
-    /// from before the harness counted.
-    pub complete: bool,
-    #[serde(flatten)]
-    pub total: Used,
-    /// The highest cost first.
-    pub by_model: Vec<ModelUsed>,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct ModelUsed {
-    /// `<provider>::<model>`; of a model named by a path, only its last part.
-    pub model: String,
-    #[serde(flatten)]
-    pub used: Used,
-}
-
-/// As the harness counts it.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Used {
-    /// Turns of chats; a sub-agent's are its chat's.
-    pub turns: u64,
-    /// Without what was read from or written to a cache.
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub cache_write_tokens: u64,
-    /// At the price of the provider's API. With a subscription nobody paid it.
-    pub cost_usd: f64,
-}
-
-/// What is read of the harness's answer. It names chats too: those stay there.
-#[derive(Deserialize)]
-struct HarnessUsage {
-    complete: bool,
-    totals: Used,
-    providers: Vec<HarnessProvider>,
-}
-
-#[derive(Deserialize)]
-struct HarnessProvider {
-    models: Vec<HarnessModel>,
-}
-
-#[derive(Deserialize)]
-struct HarnessModel {
-    model: String,
-    #[serde(flatten)]
-    used: Used,
-}
-
 pub fn bad_request(message: impl Into<String>) -> Error {
     Error::Remote {
         code: BAD_REQUEST.into(),
@@ -173,7 +121,10 @@ pub async fn report(
 ) -> Result<Report, Error> {
     let today = day_of(now);
     let (from, to) = window(asked, today)?;
-    let (rows, models) = tokio::join!(keeper.rows(from, to, now), models(engine, from, to, now));
+    let (rows, models) = tokio::join!(
+        keeper.rows(from, to, now),
+        models(engine, from, to, now, asked.by_day)
+    );
     let rows = rows?;
 
     let mut functions = Counts::new();
@@ -231,36 +182,4 @@ fn most<K: Ord>(counts: BTreeMap<K, u64>) -> Vec<(K, u64)> {
     let mut counts: Vec<_> = counts.into_iter().collect();
     counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
     counts
-}
-
-/// What the harness counted, or why there is nothing.
-async fn models(engine: &dyn Engine, from: i64, to: i64, now: i64) -> Result<Models, String> {
-    let window = json!({ "from_ms": from * DAY_MS, "to_ms": ((to + 1) * DAY_MS - 1).min(now) });
-    let answer = engine.call(HARNESS_FN, window).await.map_err(|error| {
-        tracing::debug!(%error, "no usage from the harness");
-        let missing = matches!(&error, Error::Remote { code, .. } if code == "function_not_found");
-        match missing {
-            true => "The harness worker isn't on this engine, or is too old to count.".to_string(),
-            false => "The harness worker didn't answer.".to_string(),
-        }
-    })?;
-    let usage: HarnessUsage = serde_json::from_value(answer).map_err(|why| {
-        tracing::warn!(%why, "the harness's usage cannot be read");
-        "The harness worker's answer can't be read by this version.".to_string()
-    })?;
-    let models = usage
-        .providers
-        .into_iter()
-        .flat_map(|provider| provider.models);
-    let models = models.map(|HarnessModel { model, used }| ModelUsed {
-        model: names::model(&model),
-        used,
-    });
-    let mut by_model: Vec<_> = models.collect();
-    by_model.sort_by(|a, b| b.used.cost_usd.total_cmp(&a.used.cost_usd));
-    Ok(Models {
-        complete: usage.complete,
-        total: usage.totals,
-        by_model,
-    })
 }
