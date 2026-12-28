@@ -4,10 +4,23 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **What goes wrong around the model is one quiet line, not a card per failure.** A provider that
   doesn't answer, a usage limit and iii's own tries stand as one line among the calls: what it was,
   how often and since when. A click shows each one in the provider's words. Once an answer gets
   through, the line stays small. The card shows only while you have to do something, such as sign in.
+- **One set of logos.** A harness, the service behind it and its models show the same logo in the
+  same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
+  blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
+  registry's for other agents; they ship with the console, which never loads one from the internet.
+  In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
+  In a reply's header the model's logo now stands beside the model's name. The console serves
+  their notices at `/NOTICE.txt`.
+- **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
+  worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
+  `secrets` worker from before the token gets the calls unchanged. Update the ADE before
+  `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
 - **The way to an answer is one line.** Once a turn is over, its thoughts, calls and words in
   between stand behind "Worked for 9s" above the answer; a click shows them. What needs you stays in
   sight: an approval, a question, a failed call, a card such as a sub-agent's or a picture, and a
@@ -16,36 +29,19 @@
 - **What the agent did reads as quiet lines.** One call is one line without a card around it; several
   are a line that opens to their list. A long list stays about ten lines high and scrolls by itself.
   What waits for your approval keeps its card, so it stands out.
-- **One set of logos.** A harness, the service behind it and its models show the same logo in the
-  same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
-  blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
-  registry's for other agents; they ship with the console, which never loads one from the internet.
-  In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
-  In a reply's header the model's logo now stands beside the model's name. The console serves
-  their notices at `/NOTICE.txt`.
+- **A call the turn left without a result no longer wears a green tick.** It says "No result: the
+  turn ended first". One that ended while the chat was closed or offline is known to be over and
+  loads its result when opened. A refusal by a rule or the chat's policy reads as declined.
 - **A row in the chat says what happened in the worker's words, and links to the thing.** A
   renderer's `rowSummary` title now leads over the agent's description, which moves to the line under
   it, and may name a chat, a file, a worker's page or a web address to click (`link`). A failed call
   whose summary has no line of its own keeps its reason. `@iii-dev/console-ui/row-words` gives a
   worker the state of a call (declined and stopped included) and the sentence for it.
-- **A call the turn left without a result no longer wears a green tick.** It says "No result: the
-  turn ended first". One that ended while the chat was closed or offline is known to be over and
-  loads its result when opened. A refusal by a rule or the chat's policy reads as declined.
-- **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
-  worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
-  `secrets` worker from before the token gets the calls unchanged. Update the ADE before
-  `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
 ### Added
 
-- **Earlier updates fold in a chat that waits.** In a chat that watches something in the background,
-  a short reply to a background event ("Still waiting for CI") folds behind one line, "4 earlier
-  updates", once a newer reply to the same observer or kind of event replaces it. Answers to you,
-  questions, replies of 120 characters or more, pictures, files changed with the edit tools, failed
-  calls, failed turns and an observer that stopped or loses events stay. Off by default: Settings ›
-  General › Chat › Fold earlier updates, per browser.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -62,6 +58,12 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **Earlier updates fold in a chat that waits.** In a chat that watches something in the background,
+  a short reply to a background event ("Still waiting for CI") folds behind one line, "4 earlier
+  updates", once a newer reply to the same observer or kind of event replaces it. Answers to you,
+  questions, replies of 120 characters or more, pictures, files changed with the edit tools, failed
+  calls, failed turns and an observer that stopped or loses events stay. Off by default: Settings ›
+  General › Chat › Fold earlier updates, per browser.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
