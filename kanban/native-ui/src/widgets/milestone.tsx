@@ -186,8 +186,9 @@ function Told(props: {
 }
 
 /**
- * The tickets still open, what waits first, since when somebody works on one, and what one comes after. `why`: they couldn't be read;
- * `reads`: they are still on their way. The answer for its project leaves them out where they are too many for it.
+ * The tickets still open, what waits first, since when somebody works on one, and what one comes after. `why`: they
+ * couldn't be read; `reads`: they are still on their way. The answer for its project leaves them out where they are too
+ * many for it.
  */
 function Pieces(props: {
   milestone: Milestone

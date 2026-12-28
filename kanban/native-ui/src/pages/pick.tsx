@@ -42,6 +42,7 @@ import {
   columns,
   loadAgents,
   OFFLINE,
+  onChange,
   online,
   projectOf,
   projects,
@@ -164,6 +165,13 @@ export function PickPage(props: { params: JsonObject }) {
   })
 
   onCleanup(() => clearTimeout(timer))
+  // Nothing is written on a ticket that was deleted while the person chose.
+  let deleted = false
+  onCleanup(
+    onChange(({ ticket: t }, late) => {
+      if (t && t.id === params.self && !late) deleted = !!t.deleted_at
+    }),
+  )
   const typed = (value: string) => {
     setText(value)
     clearTimeout(timer)
@@ -343,6 +351,7 @@ export function PickPage(props: { params: JsonObject }) {
   const save = async () => {
     if (saving()) return
     if (!online()) return void setRefused(OFFLINE)
+    if (deleted) return void setRefused(`${params.key} was deleted`)
     setSaving(true)
     setRefused('')
     try {

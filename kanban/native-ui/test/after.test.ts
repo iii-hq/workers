@@ -531,6 +531,19 @@ describe('the picker', () => {
     expect(fake.get('KAN-67')?.after_ids).toEqual(['ticket-58', 'ticket-71'])
   })
 
+  it('a ticket deleted while the person chooses is not written on, and is once it is back', async () => {
+    const fake = await pick('KAN-67')
+    await touch(71)
+    await fake.elsewhere('ticket::delete', { id: 'KAN-67' })
+    await save()
+    expect(text('pick-refused')).toBe('KAN-67 was deleted')
+    expect(updates()).toEqual([])
+    await fake.elsewhere('ticket::restore', { id: 'KAN-67' })
+    await save()
+    expect(updates()).toEqual([{ id: 'ticket-67', add_after: ['ticket-71'] }])
+    expect(topCard(host)?.name).toBe('ticket')
+  })
+
   it('one that is deleted is not seen, and what the person saves leaves it where it was', async () => {
     const fake = programme()
     fake.answer('kanban::ticket::delete', { id: 'KAN-70' })
@@ -621,5 +634,8 @@ describe('where a milestone’s tickets are listed', () => {
     await host.settle()
     const said = Object.fromEntries((host.items('pieces') as Payload[]).map((r) => [r.key, r.after]))
     expect(said).toMatchObject({ 'KAN-73': 'After KAN-70 and KAN-72', 'KAN-58': '', 'KAN-62': '', 'KAN-72': '' })
+    // Those words are cut before the title, and take no room where there are none.
+    const room = Object.fromEntries((host.items('pieces') as Payload[]).map((r) => [r.key, [r.share, r.follows]]))
+    expect(room).toMatchObject({ 'KAN-73': [0, true], 'KAN-58': [1, false], 'KAN-62': [1, false] })
   })
 })
