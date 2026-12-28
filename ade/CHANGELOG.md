@@ -4,13 +4,8 @@
 
 ### Changed
 
-- **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
-  where you put it, by its name. One tap on a picture's opens it. Before, all chips moved to a row
-  above the words. The same after a reload and in a fork.
-- **Pictures reach the model where your sentence names them.** Each picture now goes right where its
-  chip stands, and two files of one name are told apart: the second `image.png` is `image-2.png`.
-  Before, the pictures went after the text in the order you added them: paste one, put another in
-  front of it, and the model took each for the other.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -22,6 +17,13 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
+  where you put it, by its name. One tap on a picture's opens it. Before, all chips moved to a row
+  above the words. The same after a reload and in a fork.
+- **Pictures reach the model where your sentence names them.** Each picture now goes right where its
+  chip stands, and two files of one name are told apart: the second `image.png` is `image-2.png`.
+  Before, the pictures went after the text in the order you added them: paste one, put another in
+  front of it, and the model took each for the other.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 

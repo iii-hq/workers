@@ -20,6 +20,8 @@ use crate::types::{Model, ModelLimits, ThinkingLevel};
 pub enum ModelResolved {
     Inline,
     Router,
+    /// The limits the router gave before, while it has none for the model.
+    Remembered,
     Fallback,
 }
 
@@ -28,6 +30,7 @@ impl ModelResolved {
         match self {
             ModelResolved::Inline => "inline",
             ModelResolved::Router => "router",
+            ModelResolved::Remembered => "remembered",
             ModelResolved::Fallback => "fallback",
         }
     }
