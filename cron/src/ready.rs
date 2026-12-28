@@ -125,7 +125,7 @@ fn asked(definition: &Definition, agent: &AgentWork, log: &Log) -> Value {
     let (provider, model) = agent.model.as_deref().map_or((None, None), named);
     say("provider", provider);
     say("model", model);
-    if let Some(at) = through(definition, log) {
+    if let Some(at) = through(log) {
         asked["answered_at_ms"] = json!(at);
     }
     asked
@@ -149,19 +149,17 @@ fn of_another_model(agent: &AgentWork, answer: &Value) -> bool {
     differ(met.0, wanted.0) || differ(met.1, wanted.1)
 }
 
-/// When the last run that got an answer started: it says better how the limit
-/// stands than what was met before it. One from before the schedule was changed
-/// may have run on something else, and says nothing.
-fn through(definition: &Definition, log: &Log) -> Option<i64> {
+/// When the last run whose agent got an answer started: it says better how the
+/// limit stands than what was met before it. One that called a function, before
+/// the schedule was given an agent, says nothing.
+fn through(log: &Log) -> Option<i64> {
     let ended = log.latest.iter().chain(&log.runs);
     let runs = ended
-        .filter(|run| run.status == RunStatus::Ok)
+        .filter(|run| run.status == RunStatus::Ok && run.session_id.is_some())
         .filter_map(|run| run.started_at);
-    // Where good runs are only counted, one started after its hour began.
-    let hours = log.hours.iter().filter(|hour| hour.ok > 0);
-    runs.chain(hours.map(|hour| hour.from))
-        .filter(|at| *at >= definition.updated_at)
-        .max()
+    // Of a schedule that fires often the good runs are only counted.
+    let counted = log.hours.iter().filter_map(|hour| hour.answered_at);
+    runs.chain(counted).max()
 }
 
 /// What the harness's `answer` means for a run that would start `now`.
@@ -199,7 +197,6 @@ fn understood(agent: &AgentWork, answer: &Value, now: i64) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::definition::Wanted;
     use crate::log::Run;
 
     const NOW: i64 = 1_000_000_000;
@@ -291,26 +288,27 @@ mod tests {
             runs: vec![failed, run(RunStatus::Ok, 7), run(RunStatus::Ok, 5)],
             ..Log::default()
         };
-        let changed = |at: i64| Definition {
-            updated_at: at,
-            ..schedule(json!({}))
+        assert_eq!(through(&log), Some(7));
+        assert_eq!(through(&Log::default()), None);
+        // One that called a function had no model.
+        let mut called = run(RunStatus::Ok, 8);
+        called.session_id = None;
+        let called = Log {
+            latest: Some(called),
+            ..log.clone()
         };
-        assert_eq!(through(&changed(1), &log), Some(7));
-        assert_eq!(through(&changed(1), &Log::default()), None);
-        // What ran before a change may have been something else.
-        assert_eq!(through(&changed(8), &log), None);
-        // One that fires often only counts its good runs, by the hour.
-        let hour = |from: i64, ok: u64| crate::log::Hour {
-            from,
-            ok,
-            failed: 1,
+        assert_eq!(through(&called), Some(7));
+        // One that fires often only counts its good runs.
+        let hour = |answered_at: Option<i64>| crate::log::Hour {
+            ok: 1,
+            answered_at,
             ..Default::default()
         };
         let often = Log {
-            hours: vec![hour(30, 0), hour(20, 4), hour(10, 1)],
+            hours: vec![hour(None), hour(Some(20)), hour(Some(10))],
             ..log
         };
-        assert_eq!(through(&changed(1), &often), Some(20));
+        assert_eq!(through(&often), Some(20));
     }
 
     #[test]
