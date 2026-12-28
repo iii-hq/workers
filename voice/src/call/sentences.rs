@@ -215,7 +215,7 @@ fn only_refs(inner: &str) -> Option<Vec<CodeRef>> {
 }
 
 /// `path.ext:12`, `path.ext:12-18`, `path.ext:L12` or `path.ext:12:5`.
-fn reference(token: &str) -> Option<CodeRef> {
+pub(crate) fn reference(token: &str) -> Option<CodeRef> {
     if token.contains("://") {
         return None;
     }
