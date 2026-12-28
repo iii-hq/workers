@@ -117,7 +117,7 @@ export function AppPicture({
           role="status"
           className="flex items-center gap-2 px-3 py-2 text-meta text-ink-faint"
         >
-          <Loader2 aria-hidden className="size-3.5 animate-spin" />
+          <Loader2 aria-hidden className="size-4 animate-spin" />
           Drawing the app
         </p>
       ) : state.phase === 'done' ? (
