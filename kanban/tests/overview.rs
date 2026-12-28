@@ -611,7 +611,9 @@ fn what_a_trial_says_is_what_there_is_after_the_yes() {
         let mut world = World::new();
         let before = world.landings(None, zone);
         let trial = world.landings(Some(agents), zone);
-        assert_ne!(trial, before, "{zone}, {agents}");
+        for part in 0..5 {
+            assert_ne!(trial.0[part], before.0[part], "{part}: {zone}, {agents}");
+        }
         world.let_work("Webhooks v2", agents);
         assert_eq!(world.landings(None, zone), trial, "{zone}, {agents}");
         // As many as there are is no trial.
@@ -745,16 +747,26 @@ fn a_number_changed_by_hand_counts_and_a_rule_that_comes_or_goes_does_not() {
 #[test]
 fn a_young_project_and_one_with_no_pace_change_their_agents_too() {
     // Everything done lately was done today: a pace over seven days.
-    let mut world = World::new();
-    let at = now().to_rfc3339();
-    for ticket in world.board.tickets.values_mut() {
-        ticket.done_at = ticket.done_at.is_some().then(|| at.clone());
-        ticket.activity.clear();
-    }
+    let young = || {
+        let mut world = World::new();
+        for ticket in world.board.tickets.values_mut() {
+            ticket.done_at = ticket.done_at.is_some().then(|| now().to_rfc3339());
+            ticket.activity.clear();
+        }
+        world
+    };
+    let mut world = young();
     let trial = world.landings(Some(6), "UTC");
     assert_ne!(trial, world.landings(None, "UTC"));
     world.let_work("Webhooks v2", 6);
     assert_eq!(world.landings(None, "UTC"), trial);
+    // From 4 to 6 three days ago: of the six days before today, 2.4 with 6.
+    let mut world = young();
+    world.now -= chrono::Duration::days(3);
+    world.let_work("Webhooks v2", 6);
+    world.now = now();
+    let six = world.overview(json!({ "project": "Webhooks v2", "agents": 6 }));
+    assert_eq!(six["projects"][0]["pace"]["per_week"], 30.0, "24 x 6 / 4.8");
 
     let mut world = World::new();
     world
