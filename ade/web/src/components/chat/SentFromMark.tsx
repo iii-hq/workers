@@ -25,7 +25,7 @@ export function SentFromMark({ from }: { from: SentFrom }) {
           <Pressable
             aria-label={text}
             data-message-action="sent-from"
-            className="chat-message-action relative flex size-12 shrink-0 cursor-default items-center justify-center text-ink-ghost hover:text-ink sm:size-5"
+            className="chat-message-action relative flex size-5 shrink-0 cursor-default items-center justify-center text-ink-ghost hover:text-ink"
           />
         }
       >
