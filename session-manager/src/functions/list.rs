@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use super::Deps;
 use crate::error::SessionError;
 use crate::types::{
-    ArchivedFilter, JsonMap, SessionKind, SessionMeta, SessionSize, SessionStatus, SnoozedFilter,
+    ArchivedFilter, JsonMap, SessionKind, SessionMeta, SessionSize, SessionStatus, SettledFilter,
+    SnoozedFilter,
 };
 
 /// Sort order for `session::list`. `archived_desc`: the session's own
@@ -14,8 +15,10 @@ use crate::types::{
 /// id; sessions without it last. `size_desc`: the size of the session's tree
 /// (`size.bytes`), largest first, then id; computed even when `include_size`
 /// is false. `snoozed_asc`: the session's own `metadata.snoozed`, the first to
-/// wake first, then those without a time, then sessions without it. Ties break
-/// by id, descending in every order but `created_asc` and `snoozed_asc`. A cursor holds its last row's keys as they were: in
+/// wake first, then those without a time, then sessions without it.
+/// `settled_desc`: the session's own `metadata.settled`, the last settled
+/// first, then as in `archived_desc`. Ties break by id, descending in every
+/// order but `created_asc` and `snoozed_asc`. A cursor holds its last row's keys as they were: in
 /// `size_desc` and `archived_desc`, pages can skip or repeat a session whose
 /// size or archive date changed between calls; dedupe by id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -28,6 +31,7 @@ pub enum ListOrder {
     ArchivedDesc,
     SizeDesc,
     SnoozedAsc,
+    SettledDesc,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -65,6 +69,8 @@ pub struct ListRequest {
     pub archived: Option<ArchivedFilter>,
     /// Keep sessions by whether they are asleep now. Default `any`.
     pub snoozed: Option<SnoozedFilter>,
+    /// Keep sessions by whether they are settled. Default `any`.
+    pub settled: Option<SettledFilter>,
     /// When true, only sessions in a chat group (`metadata.chat_group`).
     /// Omit or set false for every session.
     pub grouped: Option<bool>,

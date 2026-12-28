@@ -68,12 +68,13 @@ use crate::names;
 use crate::pagination::{self, BlockKind};
 use crate::reserved;
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
+use crate::settled::{self, SETTLED_KEY};
 use crate::snooze::{self, SNOOZED_KEY};
 use crate::store::{EntrySummary, SessionStore};
 use crate::types::{
     AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, RawJson,
-    SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, SnoozedFilter,
-    metadata_matches, validate_harness_id,
+    SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, SettledFilter,
+    SnoozedFilter, metadata_matches, validate_harness_id,
 };
 
 mod uploads;
@@ -733,6 +734,7 @@ impl SessionService {
             req.snoozed.unwrap_or_default(),
             self.clock.now_ms(),
         );
+        retain_settled(&mut metas, &forest, req.settled.unwrap_or_default());
         if req.grouped == Some(true) {
             metas.retain(|m| groups::group_of(m).is_some());
         }
@@ -810,7 +812,8 @@ impl SessionService {
                 encode_cursor(&SessionsCursor {
                     o: order_tag(order).to_string(),
                     k: key.k,
-                    u: (order == ListOrder::ArchivedDesc).then_some(key.u),
+                    u: matches!(order, ListOrder::ArchivedDesc | ListOrder::SettledDesc)
+                        .then_some(key.u),
                     id: key.id.to_string(),
                 })
             })
@@ -924,9 +927,15 @@ impl SessionService {
             )));
         }
         let stored = meta.clone();
+        let mut was_settled = false;
         let metadata = meta.metadata.get_or_insert_with(Default::default);
         let changed = match archive {
-            None => metadata.remove(ARCHIVED_AT_KEY).is_some(),
+            // Somebody wants it back, so it isn't done either.
+            None => {
+                let archived = metadata.remove(ARCHIVED_AT_KEY).is_some();
+                was_settled = archived && metadata.remove(SETTLED_KEY).is_some();
+                archived
+            }
             // Already archived: the first date stays.
             Some(_) if archive::archived_at_in(metadata).is_some() => false,
             Some(at) => {
@@ -942,18 +951,12 @@ impl SessionService {
         }
         self.store.put_meta(&meta).await?;
 
-        let event = EmittableEvent {
-            event: SessionEvent::MetaUpdated(MetaUpdatedEvent {
-                session_id: meta.session_id.clone(),
-                title: meta.title.clone(),
-                description: meta.description.clone(),
-                metadata: meta.metadata.clone(),
-                harness: meta.harness.clone(),
-                timestamp: now,
-            }),
-            session_metadata: meta.metadata.clone(),
+        let events = if was_settled {
+            placement::settled_changed(&meta, now)
+        } else {
+            vec![placement::meta_updated(&meta, now)]
         };
-        Ok(((meta, true), vec![event]))
+        Ok(((meta, true), events))
     }
 
     pub async fn set_meta(&self, req: SetMetaRequest) -> ServiceResult<SetMetaResponse> {
@@ -1192,6 +1195,7 @@ impl SessionService {
         let previous_status = meta.status;
         meta.status = req.status;
         meta.status_reason = new_reason;
+        let opened = settled::opens(previous_status, meta.status) && settled::clear(&mut meta);
         let now = self.clock.now_ms();
         meta.updated_at = now;
         self.store.put_meta(&meta).await?;
@@ -1206,12 +1210,16 @@ impl SessionService {
             }),
             session_metadata: meta.metadata.clone(),
         };
+        let mut events = vec![event];
+        if opened {
+            events.extend(placement::settled_changed(&meta, now));
+        }
         Ok((
             SetStatusResponse {
                 status: meta.status,
                 previous_status,
             },
-            vec![event],
+            events,
         ))
     }
 
@@ -1327,15 +1335,23 @@ impl SessionService {
             .store
             .commit_append(&req.session_id, &entry, parent_explicit)
             .await?;
-        let meta = committed.meta;
+        let mut meta = committed.meta;
         let entry = committed.entry;
         let response = AppendResponse {
             entry_id: entry.id().to_string(),
             parent_id: entry.parent_id().map(str::to_string),
             timestamp: entry.timestamp(),
         };
-        if !committed.committed || !wants_event {
+        if !committed.committed {
             return Ok((response, vec![]));
+        }
+        let mut opened = Vec::new();
+        if settled::says_somebody(&entry) && settled::clear(&mut meta) {
+            self.store.put_meta(&meta).await?;
+            opened = placement::settled_changed(&meta, response.timestamp);
+        }
+        if !wants_event {
+            return Ok((response, opened));
         }
         // The stored entry and the metadata move into the event.
         let (event_message, event_custom, origin) = match entry {
@@ -1362,7 +1378,8 @@ impl SessionService {
             }),
             session_metadata: meta.metadata,
         };
-        Ok((response, vec![event]))
+        opened.insert(0, event);
+        Ok((response, opened))
     }
 
     /// Append several messages in order. `wants_event` as for
@@ -1401,6 +1418,7 @@ impl SessionService {
         };
 
         let now = self.clock.now_ms();
+        let mut somebody_wrote = false;
         let mut entry_ids = Vec::with_capacity(req.messages.len());
         let mut events = Vec::with_capacity(if wants_event { req.messages.len() } else { 0 });
 
@@ -1415,6 +1433,7 @@ impl SessionService {
                 message: Box::new(message),
             };
             self.store.put_entry(&req.session_id, &entry).await?;
+            somebody_wrote |= settled::says_somebody(&entry);
             parent_id = Some(entry_id.clone());
             entry_ids.push(entry_id);
 
@@ -1454,7 +1473,11 @@ impl SessionService {
             .await?;
         meta.message_count += entry_ids.len() as u64;
         meta.updated_at = now;
+        let opened = somebody_wrote && settled::clear(&mut meta);
         self.store.put_meta(&meta).await?;
+        if opened {
+            events.extend(placement::settled_changed(&meta, now));
+        }
 
         Ok((
             AppendManyResponse {
@@ -2392,9 +2415,11 @@ impl SessionService {
             // A fork continues the same transcript, so the same harness runs it.
             harness: source.harness.clone(),
             // Tenancy propagates: the fork belongs to the same owner. A fork
-            // is a new conversation, so it never starts archived or asleep.
+            // is a new conversation, so it never starts archived, settled or
+            // asleep.
             metadata: source.metadata.clone().map(|mut metadata| {
                 metadata.remove(ARCHIVED_AT_KEY);
+                metadata.remove(SETTLED_KEY);
                 metadata.remove(SNOOZED_KEY);
                 metadata.remove(GROUP_KEY);
                 metadata
@@ -2812,6 +2837,7 @@ fn order_tag(order: ListOrder) -> &'static str {
         ListOrder::ArchivedDesc => "archived_desc",
         ListOrder::SizeDesc => "size_desc",
         ListOrder::SnoozedAsc => "snoozed_asc",
+        ListOrder::SettledDesc => "settled_desc",
     }
 }
 
@@ -2832,6 +2858,10 @@ fn sort_key(meta: &SessionMeta, order: ListOrder, tree_bytes: u64) -> SortKey<'_
         // Newest first puts the unarchived (no date) last.
         ListOrder::ArchivedDesc => (
             archive::archived_at(meta).unwrap_or(i64::MIN),
+            meta.updated_at,
+        ),
+        ListOrder::SettledDesc => (
+            settled::settled_of(meta).map_or(i64::MIN, |settled| settled.at),
             meta.updated_at,
         ),
         ListOrder::SizeDesc => (i64::try_from(tree_bytes).unwrap_or(i64::MAX), 0),
@@ -2860,6 +2890,7 @@ fn cmp_in_order(a: &SortKey<'_>, b: &SortKey<'_>, order: ListOrder) -> std::cmp:
         ListOrder::CreatedDesc
         | ListOrder::UpdatedDesc
         | ListOrder::ArchivedDesc
+        | ListOrder::SettledDesc
         | ListOrder::SizeDesc => natural.reverse(),
     }
 }
@@ -2872,6 +2903,16 @@ fn retain_archived(metas: &mut Vec<&SessionMeta>, forest: &Forest<'_>, filter: A
     let archived = forest.archived_ids();
     let want = filter == ArchivedFilter::Only;
     metas.retain(|m| archived.contains(m.session_id.as_str()) == want);
+}
+
+/// Keep `metas` by whether they count as settled; `any` reads nothing.
+fn retain_settled(metas: &mut Vec<&SessionMeta>, forest: &Forest<'_>, filter: SettledFilter) {
+    if filter == SettledFilter::Any {
+        return;
+    }
+    let settled = settled::settled_ids(forest);
+    let want = filter == SettledFilter::Only;
+    metas.retain(|m| settled.contains(m.session_id.as_str()) == want);
 }
 
 /// Keep `metas` by whether they are asleep at `now`; `any` reads nothing.

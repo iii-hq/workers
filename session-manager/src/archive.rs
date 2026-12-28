@@ -113,6 +113,15 @@ impl<'a> Forest<'a> {
         self.ids_marked(|session| archived_at(session).is_some())
     }
 
+    /// The ids of every session that `has` it, and of all their ancestors.
+    pub fn ids_with(&self, has: impl Fn(&SessionMeta) -> bool) -> HashSet<&'a str> {
+        self.metas
+            .iter()
+            .filter(|session| has(session))
+            .flat_map(|session| self.lineage(session))
+            .collect()
+    }
+
     /// The ids of every session that is marked itself or below a marked one.
     /// Each session is walked once: a walk stops at a session already decided
     /// and hands its answer down the path it took.

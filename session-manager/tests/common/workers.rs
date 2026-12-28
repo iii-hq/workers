@@ -2,7 +2,7 @@
 //! against the shared SDK handle.
 //!
 //! Re-uses the production entry points in the binary's fs-mode boot
-//! order — the six event functions, the internal store-events feed, the
+//! order — the seven event functions, the internal store-events feed, the
 //! `session::store::*` protocol, and the `session::*` handlers — backed
 //! by a real `FsStore` over a per-binary tempdir, so @engine scenarios
 //! exercise identical code paths end to end and can read the JSONL

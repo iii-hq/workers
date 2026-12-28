@@ -214,6 +214,20 @@ pub enum SnoozedFilter {
     Any,
 }
 
+/// Which sessions `session::list` keeps by the settled mark: `exclude` leaves
+/// out every settled session, `only` keeps only those, `any` (the default)
+/// keeps every session. A session is settled when it or an ancestor (followed
+/// as for [`ArchivedFilter`]) has `metadata.settled` and nothing in that
+/// conversation has the status `working`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SettledFilter {
+    Exclude,
+    Only,
+    #[default]
+    Any,
+}
+
 /// The disk space a conversation takes: its session and every session that
 /// has it as an ancestor (sub-agents, side chats), which is what deleting
 /// the conversation's tree frees.
