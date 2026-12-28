@@ -1664,15 +1664,15 @@ async fn end_unstarted(
     let _guard = deps.locks.guard(session_id).await;
     let stored = get_record(deps, session_id).await?;
     if let Some(stored) = stored.filter(|stored| stored.turn_id == turn_id) {
+        // The Stop's deadline ends it, and says what becomes of the queue.
+        if stored.stopping || holds_queue(&stored) {
+            return Ok(true);
+        }
         // An earlier look ended it, and only the answer was lost: the queue still waits.
         if stored.status == TurnStatus::Failed {
             let timeout = deps.cfg().await.session_timeout_ms;
             let queued = waiting(deps, session_id, timeout).await?;
             start_or_hold(deps, &stored, queued).await?;
-            return Ok(true);
-        }
-        // The Stop's deadline ends it.
-        if stored.stopping {
             return Ok(true);
         }
     }

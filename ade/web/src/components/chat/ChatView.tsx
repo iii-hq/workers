@@ -1534,7 +1534,10 @@ export function ChatView({
   // settles, and it is not shown as sent. A draft whose `queueMessage` has
   // not answered yet waits too: a rejected enqueue removes it, an accepted
   // one flushes here once the answer lands. So does one being removed, and
-  // one the harness holds stays (`useHeldQueue`).
+  // one the harness holds stays (`useHeldQueue`). One that was held and is gone may
+  // have been taken out on another device: it leaves without a row, and the
+  // transcript brings it if it did go out.
+  const wasHeld = heldQueue.wasHeld
   useEffect(() => {
     if (!heldQueue.settled) return
     const leaving = queuedDrafts.filter(
@@ -1547,7 +1550,9 @@ export function ChatView({
     if (leaving.length === 0) return
     const flushed = new Set(leaving.map((d) => d.id))
     setQueuedDrafts((drafts) => drafts.filter((d) => !flushed.has(d.id)))
-    for (const draft of leaving) onAppendMessage(conversation.id, draft)
+    for (const draft of leaving) {
+      if (!wasHeld(draft.id)) onAppendMessage(conversation.id, draft)
+    }
   }, [
     heldQueue.settled,
     serverQueued,
@@ -1555,6 +1560,7 @@ export function ChatView({
     heldQueued,
     pendingQueueIds,
     removingQueued,
+    wasHeld,
     conversation.id,
     onAppendMessage,
   ])
