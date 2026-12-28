@@ -424,6 +424,56 @@ fn a_new_call_with_the_id_of_a_resolved_one_is_shown() {
     assert_eq!(ids(&index), [id]);
 }
 
+// Prevents: a card left over or missing when the four events of two calls with one id
+// arrive mixed up: after every event, what is known of the newer call decides.
+#[test]
+fn two_calls_with_one_id_in_any_order_of_their_events() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Event {
+        Created(i64),
+        Resolved(i64),
+    }
+    use Event::{Created, Resolved};
+    let id = approval_item_id("s", "call_0");
+    let all = [Created(10), Resolved(20), Created(30), Resolved(40)];
+    let mut orders = 0;
+    for code in 0..256_usize {
+        let order = [0, 2, 4, 6].map(|shift| all[(code >> shift) & 3]);
+        if all.iter().any(|event| !order.contains(event)) {
+            continue;
+        }
+        orders += 1;
+        let index = NeedsYou::starting_at(0);
+        for (at, event) in order.iter().enumerate() {
+            match *event {
+                Created(since_ms) => {
+                    let item = Item {
+                        since_ms,
+                        ..held("call_0")
+                    };
+                    index.approval_created(item, 100);
+                }
+                Resolved(resolved_at) => {
+                    index.approval_resolved(&id, resolved_at, 100);
+                }
+            }
+            let seen = &order[..=at];
+            let resolved = seen.iter().filter_map(|event| match event {
+                Resolved(at) => Some(*at),
+                Created(_) => None,
+            });
+            let resolved = resolved.max().unwrap_or(0);
+            let held = seen.iter().filter_map(|event| match event {
+                Created(at) if *at > resolved => Some(*at),
+                _ => None,
+            });
+            let shown = index.index().items.get(&id).map(|item| item.since_ms);
+            assert_eq!(shown, held.max(), "{seen:?}");
+        }
+    }
+    assert_eq!(orders, 24);
+}
+
 // Prevents: a resolved call back in the list because the gate's clock is behind: how long
 // it is remembered is the harness's own time.
 #[test]

@@ -782,10 +782,15 @@ impl NeedsYou {
 
     /// A live `on-pending-created`: set the item unless its resolved event
     /// came first (within [`RESOLVED_MEMORY_MS`]). One held after that is another
-    /// call: a model can use an id again.
+    /// call: a model can use an id again. An event of an earlier call than the one
+    /// shown changes nothing.
     pub(crate) fn approval_created(&self, item: Item, now_ms: i64) -> Vec<NeedsYouEvent> {
         let mut index = self.index();
         index.forget_resolved(now_ms);
+        let current = index.items.get(&item.id);
+        if current.is_some_and(|current| current.since_ms > item.since_ms) {
+            return Vec::new();
+        }
         if index.resolved_after(&item) {
             index.trees.remove(&item.id);
             return Vec::new();
@@ -809,8 +814,10 @@ impl NeedsYou {
         index.generation += 1;
         let generation = index.generation;
         index.forget_resolved(now_ms);
+        // An earlier call's event can come last: the latest time counts.
+        let known = index.resolved.get(id).map(|known| known.resolved_at);
         let resolved = Resolved {
-            resolved_at,
+            resolved_at: known.map_or(resolved_at, |known| known.max(resolved_at)),
             heard_at: now_ms,
         };
         index.resolved.insert(id.to_owned(), resolved);
