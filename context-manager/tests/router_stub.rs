@@ -366,6 +366,7 @@ async fn limits_outlive_the_router(
     });
     let known = ask().await;
     assert_eq!(known["model_resolved"], "router", "{known}");
+    assert!(known.get("limits_remembered").is_none(), "{known}");
     assert!(known["token_count"].as_u64().unwrap() > 8_192);
 
     let kept = |out: Value, router: &str| {

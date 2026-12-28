@@ -53,7 +53,7 @@ async fn main() -> anyhow::Result<()> {
     }).await?;
 
     // -> { system_prompt, messages, token_count, usable, compaction_budget,
-    //      compaction?, model_resolved,
+    //      compaction?, model_resolved, limits_remembered?,
     //      applied: { pruned, pruned_tokens, capped_parts, capped_tokens,
     //                 compacted, summary?, tail_start_index? } }
     println!("{result:#?}");
