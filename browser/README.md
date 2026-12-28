@@ -771,7 +771,7 @@ Chromium to start (again where it has to start without its sandbox, or where a
 | `no_memory:` | less than 768 MiB are free |
 | `no_sandbox:` | `sandboxed` or `app` was asked for, and no Chromium on the machine runs in a sandbox, or the system isn't Linux, where the worker can check it |
 | `crashed:` | Chromium, or the page's process, went |
-| `left:` | the page went to another one (`blob:`, `about:`), which isn't drawn in its place |
+| `left:` | the page went to another one (`blob:`, `about:`, `javascript:`), which isn't drawn in its place |
 | `measure_failed:` | `measure` threw, and what |
 | `busy:` | no turn in 90 s |
 | `stopping:` | the worker is stopping |

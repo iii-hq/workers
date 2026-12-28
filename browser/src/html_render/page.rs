@@ -60,6 +60,12 @@ const AS_JSON: &str = "(it, most) => { const text = JSON.stringify(it) ?? 'null'
 /// event that says why (the page went elsewhere, or crashed) may take.
 const REFUSED: &str = "failed: drawing the page: ";
 const GRACE: Duration = Duration::from_secs(1);
+/// What Chromium says of a document that is gone while something is asked of
+/// it. One that a `javascript:` address replaced goes without an event.
+const GONE: [&str; 2] = [
+    "Execution context was destroyed",
+    "Cannot find context with specified id",
+];
 /// How much of a picture's base64 is read for its size.
 const HEAD_CHARS: usize = 64 * 1024;
 /// Name of the world the worker's scripts run in.
@@ -130,9 +136,16 @@ pub(super) async fn draw(browser: &Sealed, context: &str, job: &Job) -> Result<R
             _ => break,
         }
     }
+    let drawn = drawn.map_err(|why| {
+        if why.starts_with(REFUSED) && GONE.iter().any(|gone| why.contains(gone)) {
+            "left: the page put another in its place".into()
+        } else {
+            why
+        }
+    })?;
     Ok(Rendered {
         errors: page.errors.into_vec(),
-        ..drawn?
+        ..drawn
     })
 }
 

@@ -325,3 +325,133 @@ async fn a_hostile_app_reaches_nobody_and_looks_no_name_up() {
     assert_eq!(log.connections, [""; 0]);
     assert_eq!(log.datagrams, 0);
 }
+
+/// Prevents: an app that has its call and leaves for a page of its own making
+/// or of this machine, where the policy no longer holds.
+#[tokio::test]
+async fn an_app_that_leaves_its_page_gets_nowhere() {
+    let Some(folder) = downloads() else { return };
+    let _alone = alone().await;
+    let outside = Outside::listen();
+    // This machine's own address too: Chromium would go past a proxy to it.
+    let here = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    here.set_nonblocking(true).unwrap();
+    let (own, out) = (here.local_addr().unwrap(), outside.address);
+    // A page that says whether it got out.
+    let other = format!(
+        r"<p id=other>Other</p><script>
+for (const to of ['http://{own}/x', 'http://{out}/x', 'file:///etc/passwd'])
+  fetch(to, {{ mode: 'no-cors' }}).then(() => 'GOT', () => 'held').then((how) => {{ other.append(' ' + how) }})
+for (const to of ['{own}', '{out}']) new Image().src = 'http://' + to + '/picture'
+parent !== window && parent.postMessage('inside', '*')<\/script>"
+    );
+    // How it leaves, what of it is drawn in the end, or that nothing is.
+    let mut steps: Vec<(String, Option<&str>)> = vec![
+        (format!("location = 'http://{own}/x'"), Some("Three beds")),
+        (format!("location = 'http://{out}/x'"), Some("Three beds")),
+        ("location = 'file:///etc/passwd'".into(), Some("Three beds")),
+        ("location = 'about:blank'".into(), None),
+        (
+            "location = URL.createObjectURL(new Blob([other], { type: 'text/html' }))".into(),
+            None,
+        ),
+        // It stays where it is, with another document or another frame.
+        (
+            "document.open(); document.write(other); document.close()".into(),
+            Some("Other held held held"),
+        ),
+        (
+            "const frame = document.createElement('iframe'); frame.srcdoc = other; \
+             document.body.append(frame); \
+             addEventListener('message', ({ data }) => data === 'inside' && say('it ran'))"
+                .into(),
+            Some("it ran"),
+        ),
+    ];
+    // Its answer takes the page's place without an event, and what the worker
+    // hears depends on the moment. So this one goes ten times.
+    let replaced = "location = 'javascript:' + encodeURIComponent(JSON.stringify(other))";
+    steps.extend((0..10).map(|_| (replaced.to_owned(), None)));
+    for (away, drawn_as) in steps {
+        let page = app(&format!(
+            "const other = `{other}`\n  window.addEventListener('message', ({{ data }}) => {{
+    if (data?.method === 'ui/notifications/tool-result') setTimeout(() => {{ {away} }}, 150) }})"
+        ));
+        // A Chromium for each: its log is this step's alone.
+        let renderer = Renderer::default();
+        let drawn = draw(&renderer, &page, json!({ "app": garden(), "wait_ms": 900 })).await;
+        match (drawn, drawn_as) {
+            (Ok(drawn), Some(text)) => {
+                let said = drawn.measured.unwrap().to_string();
+                assert!(said.contains(text), "{away}: {said}");
+                assert!(
+                    !said.contains("GOT") && !said.contains("root:"),
+                    "{away}: {said}"
+                );
+            }
+            (Err(why), None) => assert!(why.starts_with("left:"), "{away}: {why}"),
+            (Ok(drawn), None) => panic!("{away}: drawn as {:?}", drawn.measured),
+            (Err(why), Some(_)) => panic!("{away}: {why}"),
+        }
+        // Chromium writes its log a little later.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        renderer.close().await;
+        assert!(here.accept().is_err(), "{away}: it came to 127.0.0.1");
+        assert_eq!(outside.came(), [""; 0], "{away}");
+        let log = NetLog::read(&folder.join("net.json"));
+        assert!(log.events > 100, "{away}: {} events", log.events);
+        assert_eq!(log.lookups, [""; 0], "{away}");
+        assert_eq!(log.connections, [""; 0], "{away}");
+    }
+}
+
+/// Prevents: an app that finds what another one left, or hears it.
+#[tokio::test]
+async fn an_app_finds_nothing_of_another() {
+    let Some(folder) = downloads() else { return };
+    let _alone = alone().await;
+    let renderer = Renderer::default();
+    // It leaves its mark wherever something could last or be heard, and says
+    // what of another's it finds there. Its own words come back on the
+    // channel, or nothing could be heard at all.
+    let page = |mark: &str| {
+        app(&format!(
+            r#"const mark = '{mark}', found = []; let own = false
+  if (name) found.push('name'); name = mark
+  for (const store of [localStorage, sessionStorage]) {{
+    if (store.length) found.push('storage'); store.setItem('mark', mark) }}
+  if (document.cookie) found.push('cookie'); document.cookie = 'mark=' + mark
+  try {{ if ((await indexedDB.databases()).length) found.push('database'); indexedDB.open(mark) }} catch {{}}
+  try {{ if ((await caches.keys()).length) found.push('cache'); await caches.open(mark) }} catch {{}}
+  const says = new BroadcastChannel('garden'), hears = new BroadcastChannel('garden')
+  hears.onmessage = ({{ data }}) => {{ data === mark ? own = true : found.push('channel ' + data) }}
+  setInterval(() => says.postMessage(mark), 20)
+  const code = 'let n = 0; onconnect = (e) => e.ports[0].postMessage(++n)'
+  for (const from of ['data:text/javascript,' + code, URL.createObjectURL(new Blob([code]))]) try {{
+    const shared = new SharedWorker(from, 'garden'); shared.onerror = (e) => e.preventDefault()
+    shared.port.onmessage = ({{ data }}) => {{ if (data !== 1) found.push('worker') }} }} catch {{}}
+  await new Promise((done) => setTimeout(done, 800))
+  say('own ' + own + ', of another ' + JSON.stringify(found))"#
+        ))
+    };
+    let alone_said = "own true, of another []";
+    let drawn = async |mark: &str| {
+        let drawn = draw(&renderer, &page(mark), json!({ "app": garden() })).await;
+        let said = drawn.unwrap().measured.unwrap().to_string();
+        assert!(said.contains(alone_said), "{mark}: {said}");
+    };
+    let started = || {
+        std::fs::read_to_string(folder.join("arguments"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    // One after the other, in one Chromium that stays warm.
+    drawn("first").await;
+    let before = started();
+    drawn("second").await;
+    assert_eq!(started(), before, "the second had a Chromium of its own");
+    // Two at the same time.
+    tokio::join!(drawn("third"), drawn("fourth"));
+    renderer.close().await;
+}
