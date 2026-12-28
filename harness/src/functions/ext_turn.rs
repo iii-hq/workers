@@ -1013,7 +1013,7 @@ pub async fn send(
             } else if arrives_held || stopped {
                 crate::held_queue::hold_again(deps, together).await;
             } else if behind_held {
-                if let Err(error) = start_idle(deps, &session_id).await {
+                if let Err(error) = start_idle(deps, &session_id, written_at).await {
                     tracing::warn!(%session_id, %error, "could not go on with the held messages");
                     crate::held_queue::hold_again(deps, together).await;
                 }
@@ -1705,8 +1705,9 @@ async fn launch(
             // It may have landed, and only its answer was lost.
             && !in_transcript(deps, session_id, &row.entry_id).await.unwrap_or(false)
         {
-            // Nobody heard of this turn yet.
+            // Nobody but the wait for a limit heard of this turn yet.
             swap_record(deps, Some(&record), previous.as_ref()).await?;
+            Box::pin(crate::limit_wait::never_started(deps, session_id)).await;
             return Err(error);
         }
         let timeout = deps.cfg().await.session_timeout_ms;
@@ -2328,8 +2329,13 @@ async fn say_over(deps: &Deps, done: &ExtTurnRecord) {
     crate::child_report::on_foreign_completed(deps, done, true);
 }
 
-/// The queue of an idle session goes on. The caller holds the session lock.
-pub(crate) async fn start_idle(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+/// The queue of an idle session goes on, for what the person wrote at `asked_at`: not past
+/// a Stop since. The caller holds the session lock.
+pub(crate) async fn start_idle(
+    deps: &Deps,
+    session_id: &str,
+    asked_at: Option<i64>,
+) -> Result<(), HarnessError> {
     let Some(last) = get_record(deps, session_id).await? else {
         return Ok(());
     };
@@ -2338,7 +2344,7 @@ pub(crate) async fn start_idle(deps: &Deps, session_id: &str) -> Result<(), Harn
     }
     let timeout = deps.cfg().await.session_timeout_ms;
     let queued = waiting(deps, session_id, timeout).await?;
-    start_queued(deps, &last, queued, false, None)
+    start_queued(deps, &last, queued, false, asked_at)
         .await
         .map(|_| ())
 }

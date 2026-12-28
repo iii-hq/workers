@@ -1001,7 +1001,7 @@ async fn queue_clear(
         // The turn ended meanwhile, and may have read the queue before.
         let _guard = delivery_guard(&deps.locks, session_id, caller_holds_session_lock).await;
         match target {
-            Some(_) => super::ext_turn::start_idle(deps, session_id).await?,
+            Some(_) => super::ext_turn::start_idle(deps, session_id, None).await?,
             None => crate::turn_loop::alone::start_waiting(deps, session_id).await?,
         }
     }
@@ -2838,7 +2838,7 @@ fn append_and_seed<'a>(
     held_first: Option<i64>,
 ) -> BoxFuture<'a, Result<(StartOutcome, String), HarnessError>> {
     Box::pin(async move {
-        // Also while the held ones are written, which happens without the lock.
+        // Also while the held ones are written.
         let _arriving = deps.arriving.enter(session_id);
         // These checks read the turn under the lock its seed or merge takes, so
         // the message never lands on a turn they did not see. What was held promises

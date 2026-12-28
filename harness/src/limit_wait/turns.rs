@@ -64,6 +64,23 @@ pub(crate) async fn starting(deps: &Deps, session_id: &str, by: Trier) -> Result
     }
 }
 
+/// The turn a person's try began ([`starting`]) was taken back before anybody heard of it.
+pub(crate) async fn never_started(deps: &Deps, session_id: &str) {
+    if !deps.limit_waits.has(session_id) {
+        return;
+    }
+    let undone = store::update(deps, session_id, |wait| {
+        Ok(wait.cloned().map(|mut wait| {
+            wait.shown.trying = None;
+            wait
+        }))
+    })
+    .await;
+    if let Err(error) = undone {
+        tracing::warn!(session_id, %error, "a usage limit still says that somebody tries it");
+    }
+}
+
 /// A turn of iii's own loop ends as `record` says. Before its queue is read,
 /// which waits along or goes on, and before its cancel signal is cleared: a
 /// stop the record does not carry yet counts. Says whether the chat waits now.

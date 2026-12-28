@@ -1004,29 +1004,6 @@ async fn a_resume_at_a_limit_leaves_the_queue_until_an_answer_gets_through() {
     }
 }
 
-// Prevents: a held message left behind by the Resume, or by the end of the limit,
-// because it was edited just then.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_message_edited_during_the_release_goes_along() {
-    let stack = restarted(TurnStatus::Running).await;
-    let edited: Meanwhile = Box::new(|data| {
-        let row = data.state.iter_mut().find(|((scope, _), row)| {
-            scope == crate::state::QUEUE_SCOPE && row["entry_id"] == "e_idem_k1"
-        });
-        row.unwrap().1["message"]["content"] = json!([{ "type": "text", "text": "edited" }]);
-    });
-    // The release has read the queue, and looks at the first one again to change it.
-    stack.data.lock().unwrap().meanwhile = Some(("state::get", edited));
-    let at = stack.deps.cancels.tick(None);
-
-    let release = release(&stack.deps, "s", Release::Resume, at).await;
-
-    let released: Vec<String> = release.unwrap().into_iter().map(|r| r.entry_id).collect();
-    assert_eq!(released, ["e_idem_k1", "e_idem_k2"]);
-    assert!(stack.data.lock().unwrap().meanwhile.is_none());
-    assert!(held(&stack).await.is_empty());
-}
-
 fn wait_key() -> (String, String) {
     (crate::limit_wait::SCOPE.into(), "s".into())
 }

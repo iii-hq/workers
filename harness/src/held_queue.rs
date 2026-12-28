@@ -568,7 +568,13 @@ pub(crate) fn hold_again<'a>(deps: &'a Deps, released: Vec<QueuedMessage>) -> Bo
                 continue;
             }
             // Fresh ones are held late, for a Stop that came meanwhile.
-            let reason = row.held_for.unwrap_or(HeldFor::Stop);
+            let mut reason = row.held_for.unwrap_or(HeldFor::Stop);
+            // Nothing releases what is held for a limit that is over.
+            if reason == HeldFor::Limit
+                && !crate::limit_wait::queue::still_waits(deps, &row.session_id).await
+            {
+                reason = HeldFor::Stop;
+            }
             match hold(deps, vec![row], reason).await {
                 Ok(rows) => announce(deps, &rows).await,
                 Err(error) => tracing::warn!(%error, "could not hold a released message again"),
