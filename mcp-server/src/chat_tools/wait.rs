@@ -24,6 +24,9 @@ const MAX_SUMMARY_CHARS: usize = 300;
 /// How long after the wait's end the answer may take.
 const LAST_LOOK: Duration = Duration::from_millis(3_500);
 const SECOND_LOOK: Duration = Duration::from_millis(700);
+/// What opening a chat may take where waits are shorter.
+const MIN_OPENING_MS: u64 = 10_000;
+const TOO_SLOW: &str = "the chat could not be looked up in time: ask again";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,8 +42,15 @@ pub async fn wait<B: Bus + Observe, M: May>(
     let ms = within("wait_ms", args.wait_ms, 20_000, 0, env.max_wait_ms)?;
     let deadline = Instant::now() + Duration::from_millis(ms);
     let mut records = Records::new(env.bus);
-    let chat = records.open(env.may, &args.chat_id, Access::Wait).await?;
-    let mut now = look_twice(env, &mut records, &chat).await?;
+    // However many chats are above it and however slowly they are found.
+    let opening = Instant::now() + Duration::from_millis(env.max_wait_ms.max(MIN_OPENING_MS));
+    let first = async {
+        let chat = records.open(env.may, &args.chat_id, Access::Wait).await?;
+        let now = look_twice(env, &mut records, &chat).await?;
+        Ok::<_, String>((chat, now))
+    };
+    let first = tokio::time::timeout_at(opening, first).await;
+    let (chat, mut now) = first.map_err(|_| TOO_SLOW)??;
     let waited = !is_over(&now) && Instant::now() < deadline;
     if waited {
         let sources = [
@@ -71,7 +81,10 @@ pub async fn wait<B: Bus + Observe, M: May>(
     }
     if waited {
         // What was allowed when it began may be over by now.
-        records.open(env.may, &chat.id, Access::Wait).await?;
+        let still = records.open(env.may, &chat.id, Access::Wait);
+        let until = (deadline + LAST_LOOK).max(Instant::now() + SECOND_LOOK);
+        let still = tokio::time::timeout_at(until, still).await;
+        still.map_err(|_| TOO_SLOW)??;
     }
     if now["state"] == "done" && now["reply"].is_null() {
         // Only iii's own loop reports a result; the others write a message.
@@ -91,18 +104,18 @@ fn is_over(now: &Value) -> bool {
 
 /// Where the chat stands. Between two turns of a chat another harness runs,
 /// the first one's end shows for a moment with nothing in line, so an end has
-/// to be there twice.
+/// to be there twice. So does one nobody could say of whether a card for the
+/// person is still open.
 async fn look_twice<B: Bus, M: May>(
     env: &Env<'_, B, M>,
     records: &mut Records<'_, B>,
     chat: &Chat,
 ) -> Result<Value, String> {
     let now = look(env, records, chat).await?;
-    if chat.foreign
-        && ["done", "stopped", "failed"]
-            .iter()
-            .any(|end| now["state"] == *end)
-    {
+    let ended = ["done", "stopped", "failed"]
+        .iter()
+        .any(|end| now["state"] == *end);
+    if chat.foreign && ended || !now["note"].is_null() && is_over(&now) {
         tokio::time::sleep(SECOND_LOOK).await;
         return look(env, records, chat).await;
     }

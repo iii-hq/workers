@@ -128,6 +128,12 @@ pub async fn chats<B: Bus, M: May>(env: &Env<'_, B, M>, args: ListArgs) -> Resul
             break;
         }
     }
+    if complete
+        && let Some(after) = place.clone()
+        && ends(env, &mut records, query, after, until).await
+    {
+        place = None;
+    }
     let mut out = json!({ "chats": chats });
     if !complete {
         // Not how many: some may be ones the caller is not to know of.
@@ -137,6 +143,41 @@ pub async fn chats<B: Bus, M: May>(env: &Env<'_, B, M>, args: ListArgs) -> Resul
         out["next_cursor"] = json!(env.pages.keep(&place));
     }
     Ok(out)
+}
+
+/// Whether nothing the caller may see comes after a page: a cursor that leads
+/// nowhere would tell that something is there. Not when it can't be said.
+async fn ends<B: Bus, M: May>(
+    env: &Env<'_, B, M>,
+    records: &mut Records<'_, B>,
+    mut query: Value,
+    mut place: String,
+    until: Instant,
+) -> bool {
+    // Mostly the next one is shown.
+    let limits = std::iter::once(1).chain(std::iter::repeat(MAX_LIMIT));
+    for limit in limits.take(MAX_ROUNDS) {
+        query["limit"] = json!(limit);
+        query["cursor"] = json!(place);
+        let Ok(answer) = ask(env.bus, "session-manager", LIST_FN, query.clone()).await else {
+            return false;
+        };
+        for session in answer["sessions"].as_array().into_iter().flatten() {
+            let row = shown(env.may, records, session);
+            match tokio::time::timeout_at(until, row).await {
+                Ok(Ok(None)) => {}
+                _ => return false,
+            }
+        }
+        match answer["next_cursor"].as_str() {
+            Some(next) => place = next.to_string(),
+            None => return true,
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+    }
+    false
 }
 
 /// A session's row, `None` for one that is not to be seen.

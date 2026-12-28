@@ -61,6 +61,7 @@ pub async fn read<B: Bus, M: May>(env: &Env<'_, B, M>, args: ReadArgs) -> Result
     let chat = Records::new(bus)
         .open(env.may, &args.chat_id, Access::Read)
         .await?;
+    let (from, end) = place(args.before.as_deref());
     let (function_id, query) = match &args.entry_id {
         Some(entry_id) => (
             RANGE_FN,
@@ -73,8 +74,11 @@ pub async fn read<B: Bus, M: May>(env: &Env<'_, B, M>, args: ReadArgs) -> Result
                 "include_custom": false,
                 "include_image_data": false,
             });
-            if let Some(before) = &args.before {
-                query["before_entry_id"] = json!(before);
+            if let Some(from) = from {
+                query["until_entry_id"] = json!(from);
+            }
+            if let Some(end) = end {
+                query["before_entry_id"] = json!(end);
             }
             (TAIL_FN, query)
         }
@@ -82,6 +86,10 @@ pub async fn read<B: Bus, M: May>(env: &Env<'_, B, M>, args: ReadArgs) -> Result
     let page = ask(bus, "session-manager", function_id, query).await?;
     let items = page["messages"].as_array().cloned().unwrap_or_default();
     let mut rows = rows(&items);
+    if let Some(from) = from {
+        let shown = rows.iter().position(|row| row.entry_id == from);
+        rows.truncate(shown.ok_or("this chat has changed: read it again from its end")?);
+    }
     let left_out = rows.len().saturating_sub(MAX_ROWS);
     rows.drain(..left_out);
     if args.entry_id.is_some() && rows.is_empty() {
@@ -96,7 +104,8 @@ pub async fn read<B: Bus, M: May>(env: &Env<'_, B, M>, args: ReadArgs) -> Result
     });
     if left_out > 0 {
         out["left_out"] = json!(left_out);
-        out["older"] = out["messages"][0]["entry_id"].clone();
+        let first = out["messages"][0]["entry_id"].as_str().unwrap_or_default();
+        out["older"] = json!(format!("{first}|{}", end.unwrap_or_default()));
     } else if page["has_more"] == true
         && let Some(oldest) = page["oldest_entry_id"].as_str()
     {
@@ -105,7 +114,20 @@ pub async fn read<B: Bus, M: May>(env: &Env<'_, B, M>, args: ReadArgs) -> Result
     Ok(out)
 }
 
-/// The last thing the agent wrote after the person's last message.
+/// Where the page before one goes on: `session-manager` pages by whole steps,
+/// and one that was shown in part goes on inside. `older` is then the first
+/// message shown and the end of the page it was on, as `entry|end`. No entry's
+/// id has a `|`.
+fn place(before: Option<&str>) -> (Option<&str>, Option<&str>) {
+    match before.map(|before| before.split_once('|').ok_or(before)) {
+        None => (None, None),
+        Some(Err(end)) => (None, Some(end)),
+        Some(Ok((from, end))) => (Some(from), Some(end).filter(|end| !end.is_empty())),
+    }
+}
+
+/// The last thing the agent wrote after the last message to it, also when that
+/// one has no text.
 pub async fn last_reply<B: Bus>(bus: &B, chat_id: &str) -> Option<String> {
     let query = json!({
         "session_id": chat_id,
@@ -114,10 +136,13 @@ pub async fn last_reply<B: Bus>(bus: &B, chat_id: &str) -> Option<String> {
         "include_image_data": false,
     });
     let page = ask(bus, "session-manager", TAIL_FN, query).await.ok()?;
-    rows(page["messages"].as_array()?)
+    let items = page["messages"].as_array()?;
+    let to_it = items
+        .iter()
+        .rposition(|item| item["message"]["role"] == "user");
+    rows(&items[to_it.map_or(0, |at| at + 1)..])
         .into_iter()
         .rev()
-        .take_while(|row| row.role == "assistant")
         .map(|row| row.text)
         .find(|text| !text.is_empty())
 }
