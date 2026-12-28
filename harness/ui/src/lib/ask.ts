@@ -403,7 +403,8 @@ export function spawnTask(input: unknown): string | null {
  * Look for the card of a running spawn now, on `read`, and whenever the
  * harness asks something. `onFound` gets the card, or `failed` when it could
  * not be looked up; the newest look wins, and the first card ends it. Then
- * `settled` once that card has its answer: the spawn goes on.
+ * `settled` once that card has its answer: the spawn goes on. An answer that
+ * overtakes the look for its card counts too.
  */
 export function watchHeldSpawn(
   iii: Pick<Host['iii'], 'call'> & AskSessionIii,
@@ -414,6 +415,7 @@ export function watchHeldSpawn(
   let latest = 0
   let card: AskView | null = null
   let done = false
+  const answered = new Set<string>()
   const read = () => {
     if (done) return
     const request = ++latest
@@ -422,6 +424,7 @@ export function watchHeldSpawn(
       if (next !== null && next !== 'failed') {
         done = true
         card = next
+        if (answered.has(`${next.sessionId}/${next.questionId}`)) return onFound('settled')
       }
       onFound(next)
     }
@@ -429,8 +432,9 @@ export function watchHeldSpawn(
   }
   const handler = `iii::harness-ui::held-spawn::${scope}`
   const settled = (event: unknown) => {
-    if (!isRecord(event) || !card) return
-    if (event.question_id === card.questionId && event.session_id === card.sessionId) onFound('settled')
+    if (!isRecord(event)) return
+    if (!card) answered.add(`${event.session_id}/${event.question_id}`)
+    else if (event.question_id === card.questionId && event.session_id === card.sessionId) onFound('settled')
   }
   const offs = [
     iii.on(handler, read),

@@ -805,6 +805,33 @@ describe('durable asks', () => {
     watch.stop()
   })
 
+  // Prevents: an answered card that stays, when the answer from another tab
+  // comes between the harness reading its list and the reply.
+  it('shows no card that was answered while it was looked up', async () => {
+    const card = (callId: string) => ({
+      session_id: 's1',
+      question_id: `sp_t1_${callId}`,
+      turn_id: 't1',
+      deliver_to: 'harness::spawn',
+      permission: { tool_use_id: callId },
+      questions: [{ header: 'Sub-agents', question: 'Start more?', options: [{ label: 'Only this one' }] }],
+    })
+    for (const [settled, shown] of [
+      ['sp_t1_c1', 'settled'],
+      ['sp_t1_c2', expect.objectContaining({ questionId: 'sp_t1_c1' })],
+    ]) {
+      const { iii, fire } = fakeIii()
+      let reply = (_: unknown) => {}
+      const call = vi.fn(() => new Promise((resolve) => (reply = resolve)))
+      const onFound = vi.fn()
+      const watch = watchHeldSpawn({ ...iii, call }, { callId: 'c1', sessionId: 's1' }, 'x', onFound)
+      fire('harness::on-ask-settled', { session_id: 's1', question_id: settled })
+      reply({ entries: [card('c1')] })
+      await vi.waitFor(() => expect(onFound.mock.calls).toEqual([[shown]]))
+      watch.stop()
+    }
+  })
+
   it("reads a spawn's task as text", () => {
     expect(spawnTask({ task: 'Fix the test' })).toBe('Fix the test')
     const blocks = [{ type: 'text', text: 'Fix' }, { type: 'image' }, { type: 'text', text: 'this' }]
