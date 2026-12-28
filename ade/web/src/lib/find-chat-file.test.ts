@@ -45,7 +45,10 @@ describe('findChatFile', () => {
   })
 
   it('takes a path from the repository’s root in a folder of it', async () => {
-    const call = worker(['/repo/ade/web/src/a.ts', '/repo/ade/web/old/src/a.ts'])
+    const call = worker([
+      '/repo/ade/web/src/a.ts',
+      '/repo/ade/web/old/src/a.ts',
+    ])
     expect(await findChatFile('ade/web/src/a.ts', '/repo/ade/web', call)).toBe(
       '/repo/ade/web/src/a.ts',
     )
