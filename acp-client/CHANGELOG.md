@@ -50,6 +50,14 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **A hook set in iii can refuse what an agent asks permission for.** An
+  `on-pre-call` observer whose `harnesses` names the agent is asked before the
+  request is allowed or shown as a card, and may refuse it; the Chat says why.
+  No hook approves a request. While the harness cannot be asked, a request is
+  refused. What an agent runs without asking, as Codex does in full access,
+  in Auto or inside its sandbox, no hook sees, and the description says so
+  (`only_when_asked`). A card has no "always" of the agent's own where a hook
+  covers the chat. Needs a harness with `harness::hook::report`.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;

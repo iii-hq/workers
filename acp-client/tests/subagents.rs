@@ -861,6 +861,32 @@ async fn with_auto_allow_on_a_request_between_turns_is_allowed() {
     assert_eq!(answer_to(&s, "bg-1").await, allowed);
 }
 
+// Prevents: a background sub-agent's request going past a hook, with nobody
+// there to see it.
+#[tokio::test]
+async fn between_turns_a_hook_refuses_what_auto_allow_would_allow() {
+    let script = json!({"prompts": [{
+        "updates": [announce("child-1", "Explore")],
+        "later_delay_ms": 100,
+        "later": [raw_permission("bg-1")],
+    }]});
+    let top = json!({"auto_allow": true});
+    let s = boot_with(script, json!({}), top, fast_run(), None).await;
+    let no =
+        json!({"observed": true, "must_answer": true, "decision": "deny", "reason": "Not now."});
+    s.host.answer("harness::hook::report", no);
+    sessions_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let answer = answer_to(&s, "bg-1").await;
+    assert_ne!(answer["outcome"]["optionId"], "allow", "{answer}");
+    let told = || async {
+        let chat = serde_json::to_string(&s.host.transcript("s1")).unwrap();
+        chat.contains("may not here. Not now.")
+    };
+    eventually("the chat says why", told).await;
+}
+
 #[tokio::test]
 async fn between_turns_the_default_follows_the_chats_permission_mode() {
     for (mode, outcome) in [

@@ -555,7 +555,40 @@ async fn a_request_while_a_card_is_open_gets_its_own_card_next() {
     let req = json!({"question_id": second});
     assert_eq!(answer(&s, req).await, json!({"delivered": true}));
     assert_eq!(answer_to(&s, "perm-2").await, selected("allow"));
+    // iii's hooks are asked once about each, also about the one that waited.
+    assert_eq!(calls_to(&s, "harness::hook::report").len(), 2);
     cancel_turn(&s).await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+}
+
+// Prevents: the person's answer lost, and their card closed as not delivered,
+// because a hook thinks about the agent's next request.
+#[tokio::test]
+async fn a_slow_hook_does_not_hold_the_answer_to_an_open_card() {
+    let s = boot(asks_both(json!({})), json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    s.host.answer_with("harness::hook::report", move |_| {
+        match asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => Ok(json!({"observed": true, "must_answer": true})),
+            _ => Err(support::HANG.into()),
+        }
+    });
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let first = opened(&s, 1).await;
+    eventually("the second hook thinks", || async {
+        calls_to(&s, "harness::hook::report").len() == 2
+    })
+    .await;
+    let reject = json!([{"header": "Permission", "choice": "Reject"}]);
+    let req = json!({"question_id": first, "answers": reject});
+    assert_eq!(answer(&s, req).await, json!({"delivered": true}));
+    assert_eq!(answer_to(&s, "perm-1").await, selected("reject"));
+    cancel_turn(&s).await;
+    assert_eq!(
+        answer_to(&s, "perm-2").await,
+        json!({"outcome": {"outcome": "cancelled"}})
+    );
     assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
 }
 

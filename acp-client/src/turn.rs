@@ -20,6 +20,7 @@ use crate::codex;
 use crate::config::{AgentEntry, AutoAllow};
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
+use crate::iii_hooks;
 use crate::launch::TurnEnd;
 use crate::limits::{self, Said};
 use crate::manager::Manager;
@@ -213,6 +214,7 @@ struct Turn {
     /// Permission requests that needed a card while one was open, in order:
     /// each is judged again and shown once no card is open.
     waiting: VecDeque<Waiting>,
+    judging: VecDeque<Judging>,
     /// What gave the agent its mode, where the chat's permission mode may.
     mode_rule: Option<ModeRule>,
     /// The turn was stopped, or its agent exited: a permission request is
@@ -252,6 +254,22 @@ struct OpenQuestion {
     question_id: String,
     asked: Asked,
     rpc: RpcClient,
+}
+
+/// A permission request iii's hooks are asked about, beside the turn: the
+/// person's answer to an open card must not wait for a hook.
+struct Judging {
+    id: Value,
+    params: Value,
+    rpc: RpcClient,
+    said: tokio::task::JoinHandle<iii_hooks::Said>,
+}
+
+impl Judging {
+    fn cancel(self) {
+        self.said.abort();
+        let _ = self.rpc.respond(self.id, Ok(permission::cancelled()));
+    }
 }
 
 /// A permission request that waits behind an open card, not answered yet.
@@ -297,6 +315,7 @@ pub(crate) async fn run(
         unshown_questions: 0,
         question: None,
         waiting: VecDeque::new(),
+        judging: VecDeque::new(),
         mode_rule: None,
         cancelling: false,
         held_notice: None,
@@ -792,6 +811,7 @@ impl Turn {
                     subagents,
                     between,
                     named: Named::default(),
+                    calls: iii_hooks::Calls::default(),
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -1513,6 +1533,8 @@ impl Turn {
 
     /// `read_queued`, no further than the answer with this `fence`.
     async fn read_until(&self, live: &mut Live, own: bool, fence: Option<u64>) {
+        // One time for all of them: the turn waits, and its Stop.
+        let hooks_until = Instant::now() + iii_hooks::BETWEEN_TURNS;
         for _ in 0..live.inbound.len() {
             let Ok(message) = live.inbound.try_recv() else {
                 break;
@@ -1520,7 +1542,15 @@ impl Turn {
             if matches!(message, Inbound::Fence(id) if Some(id) == fence) {
                 break;
             }
-            between::handle(&self.manager, &self.entry.key, live, message, !own).await;
+            between::handle(
+                &self.manager,
+                &self.entry.key,
+                live,
+                message,
+                !own,
+                hooks_until,
+            )
+            .await;
         }
     }
 
@@ -1743,6 +1773,13 @@ impl Turn {
                     self.writer.tick().await;
                     live.tick().await;
                 }
+                said = async {
+                    (&mut self.judging.front_mut().expect("polled only while some are").said).await
+                }, if !self.judging.is_empty() => {
+                    // Nor is a hook's thinking.
+                    last_inbound = Instant::now();
+                    self.judged(live, said.unwrap_or_else(|_| iii_hooks::Said::unasked())).await;
+                }
                 answer = &mut answer => break Ended::Answer(answer),
                 Some(event) = events.recv() => match event {
                     TurnEvent::Remove(why) => break Ended::Removed(why),
@@ -1816,7 +1853,7 @@ impl Turn {
                 () = kill, if kill_at.is_some() => break Ended::Killed,
                 // A pending cancel has its own deadline; a card waits for
                 // the person, not the agent.
-                () = quiet, if kill_at.is_none() && self.question.is_none() && preparing.is_none() => break Ended::Quiet,
+                () = quiet, if kill_at.is_none() && self.question.is_none() && self.judging.is_empty() && preparing.is_none() => break Ended::Quiet,
                 // v1 ends on its prompt's answer, failed at EOF; v2 once the queue is read (ready till then).
                 () = rpc.closed(), if v2 && preparing.is_none() => {
                     if live.inbound.is_empty() {
@@ -2041,11 +2078,7 @@ impl Turn {
             Inbound::Request { id, method, params } => {
                 match method == elicitation::METHOD {
                     true => self.question(&live.process.rpc, id, params).await,
-                    false => {
-                        let (rpc, folder) = (&live.process.rpc, live.folder.as_ref());
-                        self.permission(rpc, folder, &mut live.named, id, params)
-                            .await
-                    }
+                    false => self.ask_hooks(live, id, params),
                 }
                 return None;
             }
@@ -2059,6 +2092,8 @@ impl Turn {
                 } else if let Some(at) = self.waiting.iter().position(|w| Some(&w.id) == id) {
                     let taken = self.waiting.remove(at).expect("just found");
                     let _ = taken.rpc.respond(taken.id, Ok(permission::cancelled()));
+                } else if let Some(at) = self.judging.iter().position(|j| Some(&j.id) == id) {
+                    self.judging.remove(at).expect("just found").cancel();
                 }
                 return None;
             }
@@ -2068,6 +2103,7 @@ impl Turn {
             | Inbound::ReplayComplete { .. } => return None,
         };
         live.named.note(session.as_deref(), &update);
+        live.calls.note(session.as_deref(), &update);
         let turn = Some(self.req.turn_id.as_str());
         if session.as_deref() != Some(live.acp_session_id.as_str()) {
             live.subagents
@@ -2181,7 +2217,74 @@ impl Turn {
         self.writer.apply(writes).await;
     }
 
-    /// The agent asks before a tool call. A request the chat's `auto_allow`
+    /// The agent asks before a tool call: iii's hooks come first, whatever
+    /// would allow it.
+    fn ask_hooks(&mut self, live: &mut Live, id: Value, params: Value) {
+        let rpc = live.process.rpc.clone();
+        // ACP: once the client cancelled, its answer is `cancelled`.
+        if self.cancelling {
+            let _ = rpc.respond(id, Ok(permission::cancelled()));
+            return;
+        }
+        let report = (live.calls).report(&self.req.session_id, &live.acp_session_id, &params);
+        let host = self.manager.host().clone();
+        let restart = self.timings().hooks_restart;
+        let said = tokio::spawn(async move {
+            iii_hooks::judge(host.as_ref(), report, iii_hooks::IN_A_TURN, restart).await
+        });
+        self.judging.push_back(Judging {
+            id,
+            params,
+            rpc,
+            said,
+        });
+    }
+
+    /// The hooks have answered about the first request of `judging`.
+    async fn judged(&mut self, live: &mut Live, said: iii_hooks::Said) {
+        let Some(Judging {
+            id,
+            mut params,
+            rpc,
+            ..
+        }) = self.judging.pop_front()
+        else {
+            return;
+        };
+        let why = match said {
+            iii_hooks::Said::Refused(why) => why,
+            iii_hooks::Said::GoesOn { watched } => {
+                let only_always = match watched {
+                    true => iii_hooks::without_always(&mut params),
+                    false => None,
+                };
+                let Some(why) = only_always else {
+                    let folder = live.folder.as_ref();
+                    return self
+                        .permission(&rpc, folder, &mut live.named, id, params)
+                        .await;
+                };
+                why
+            }
+        };
+        (live.named).note(params["sessionId"].as_str(), &params["toolCall"]);
+        self.requests += 1;
+        self.refuse(&rpc, id, self.requests, &params, &why).await;
+    }
+
+    /// Answers the request `params` with the agent's "no", and says why in the
+    /// chat: ACP has no word for the agent itself.
+    async fn refuse(&mut self, rpc: &RpcClient, id: Value, n: u32, params: &Value, why: &str) {
+        let refusal = permission::reject_option(params).map(|no| permission::selected(&no));
+        let _ = rpc.respond(id, Ok(refusal.unwrap_or_else(permission::cancelled)));
+        let what = permission::title(params).unwrap_or("a command");
+        let message = format!("{} may not run “{what}” here. {why}", self.entry.name);
+        let data = json!({"reason": "not_allowed_here", "message": message, "tone": "warn"});
+        let writes = self.mapper.notice(&format!("refused_{n}"), data);
+        self.writer.apply(writes).await;
+    }
+
+    /// What no hook refused. A request the chat's `auto_allow`
     /// level allows (`"edits"`: a read, or a file change in the chat's
     /// folder) is answered with its allow option at once, with no card.
     /// Otherwise the person answers on a card; one that comes while a card is
@@ -2246,17 +2349,7 @@ impl Turn {
             return;
         }
         let card = match &said {
-            Some(Said::Deny(why)) => {
-                let refusal = reject.as_deref().map(permission::selected);
-                let _ = rpc.respond(id, Ok(refusal.unwrap_or_else(permission::cancelled)));
-                let what = permission::title(&params).unwrap_or("a command");
-                let message = format!("{name} may not run “{what}” here. {why}");
-                let data =
-                    json!({"reason": "not_allowed_here", "message": message, "tone": "warn"});
-                let writes = self.mapper.notice(&format!("refused_{n}"), data);
-                self.writer.apply(writes).await;
-                return;
-            }
+            Some(Said::Deny(why)) => return self.refuse(rpc, id, n, &params, why).await,
             Some(Said::Ask(said)) => limits::card(&params, name, said),
             // It offers no "once" to allow with.
             Some(Said::Allow) => limits::card(&params, name, &Value::Null),
@@ -2485,6 +2578,9 @@ impl Turn {
     async fn withdraw_all(&mut self) {
         for Waiting { id, rpc, .. } in std::mem::take(&mut self.waiting) {
             let _ = rpc.respond(id, Ok(permission::cancelled()));
+        }
+        for judging in std::mem::take(&mut self.judging) {
+            judging.cancel();
         }
         self.withdraw().await;
     }

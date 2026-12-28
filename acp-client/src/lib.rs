@@ -13,6 +13,7 @@ pub mod functions;
 pub mod handoff;
 pub mod history;
 pub mod host;
+mod iii_hooks;
 pub mod launch;
 mod limits;
 pub mod manager;

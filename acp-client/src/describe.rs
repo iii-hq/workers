@@ -63,6 +63,8 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             "steer": entry.protocol == 2 && !cache.is_some_and(|c| c.v2_refused),
             "said": true,
         },
+        // Before a call it asks permission for ([`crate::iii_hooks`]).
+        "hooks": {"pre_call": {"can": ["deny"], "only_when_asked": true}},
     });
     if let Some(detail) = detail {
         answer["detail"] = Value::String(detail);

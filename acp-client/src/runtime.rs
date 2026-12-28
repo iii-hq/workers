@@ -53,6 +53,7 @@ pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// harness::handoff::render.
 pub const RENDER_TIMEOUT: Duration = Duration::from_secs(15);
+const HOOKS_RESTART: Duration = Duration::from_secs(15);
 /// What the agent says between turns closes as one message after this long
 /// without a word: a burst of output with no message id of its own.
 pub const QUIET: Duration = Duration::from_secs(2);
@@ -156,6 +157,9 @@ pub struct RunTimings {
     pub quiet: Duration,
     pub shutdown: Duration,
     pub render_timeout: Duration,
+    /// How long a harness that is away may take to come back before a request
+    /// its hooks have to see is refused.
+    pub hooks_restart: Duration,
 }
 
 impl Default for RunTimings {
@@ -173,6 +177,7 @@ impl Default for RunTimings {
             quiet: QUIET,
             shutdown: SHUTDOWN,
             render_timeout: RENDER_TIMEOUT,
+            hooks_restart: HOOKS_RESTART,
         }
     }
 }
@@ -492,6 +497,8 @@ pub(crate) struct Live {
     /// What its running tool calls named, which a permission request may
     /// leave out.
     pub(crate) named: Named,
+    /// What the agent said of its running calls, for iii's hooks.
+    pub(crate) calls: crate::iii_hooks::Calls,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
