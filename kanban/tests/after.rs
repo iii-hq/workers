@@ -290,6 +290,12 @@ fn one_deleted_is_as_if_it_were_not_there_until_it_is_restored() {
     env.restore("KAN-1");
     assert_eq!(env.after("KAN-4"), ["KAN-1", "KAN-2", "KAN-3"]);
 
+    // Wherever it is in the list: what is seen is as it was, so nothing changes.
+    env.delete("KAN-2");
+    assert!(!env.set("KAN-4", &["KAN-1", "KAN-3"]).unwrap());
+    env.restore("KAN-2");
+    assert_eq!(env.after("KAN-4"), ["KAN-1", "KAN-2", "KAN-3"]);
+
     // An empty list takes away what isn't seen too.
     env.delete("KAN-1");
     env.set("KAN-4", &[]).unwrap();
