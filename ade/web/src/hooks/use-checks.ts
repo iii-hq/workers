@@ -31,7 +31,9 @@ export function useChecks(addresses: readonly string[]): KnownChecks | null {
   const joined = addresses.join('\n')
   const prs = useMemo(
     () =>
-      joined.split('\n').flatMap((address) => parsePullRequestUrl(address) ?? []),
+      joined
+        .split('\n')
+        .flatMap((address) => parsePullRequestUrl(address) ?? []),
     [joined],
   )
   // As text: the same numbers read again draw nothing again.

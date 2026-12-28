@@ -4,7 +4,11 @@
  * reply, the chat's row): one of them reads, all of them say the same.
  */
 import type { PullRequestRef } from './chat-aside'
-import { type CheckBucket, type CheckCounts, countChecks } from './pull-request-checks'
+import {
+  type CheckBucket,
+  type CheckCounts,
+  countChecks,
+} from './pull-request-checks'
 
 /** Nobody claims "9 of 22 running" of a reading older than this. More than the
     two minutes in which ended checks are read again, so they don't blink. */

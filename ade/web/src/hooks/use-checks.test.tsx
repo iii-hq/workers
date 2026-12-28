@@ -45,9 +45,7 @@ function Chat({ open, hidden }: { open: PullRequestRef[]; hidden?: boolean }) {
     since: '',
     shown: () => ref.current,
   })
-  return (
-    <div ref={ref} style={{ visibility: hidden ? 'hidden' : 'visible' }} />
-  )
+  return <div ref={ref} style={{ visibility: hidden ? 'hidden' : 'visible' }} />
 }
 
 let root: Root
