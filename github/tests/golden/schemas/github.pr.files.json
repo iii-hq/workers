@@ -142,7 +142,7 @@
         "description": "Something GitHub kept from an answer that still came.",
         "properties": {
           "code": {
-            "description": "`missing_scope`, `saml` (the organization wants the token authorized) or `forbidden`.",
+            "description": "`missing_scope`, `saml` (the organization wants the token authorized), `forbidden`, or `not_answered` for a part GitHub failed to give this time.",
             "type": "string"
           },
           "message": {
