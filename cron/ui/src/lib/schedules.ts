@@ -256,7 +256,8 @@ export function waitLabel(waiting: Waiting, now: number, endsAt = Number.POSITIV
 
 /** When it runs next, epoch ms: a time that passes while it waits starts nothing. */
 export const nextOf = (schedule: Schedule): number | undefined => {
-  if (!schedule.enabled) return undefined
+  // Without the state worker nothing runs, and its row says so.
+  if (!schedule.enabled || schedule.stopped) return undefined
   if (!schedule.waiting) return schedule.nextAt
   const at = backAt(schedule.waiting)
   // One that ends before that runs no more.
