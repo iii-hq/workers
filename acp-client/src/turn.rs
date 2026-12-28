@@ -234,8 +234,8 @@ struct Turn {
     /// Why the agent ended the turn early, from its stop reason: written
     /// after the turn's output.
     early_stop: Option<Value>,
-    /// The person's last answer to a permission card was a no, and the agent
-    /// began nothing new since.
+    /// The person's last word was a no on a permission card, and the agent
+    /// began nothing new since (`begins`).
     declined: bool,
     /// `Mapper::said` as the prompt went out: what came before it was not
     /// an answer to it.
@@ -343,8 +343,11 @@ pub(crate) async fn run(
     // Nothing reads them from here: a steer or a card answer is turned down
     // at once, not once the report is out.
     tokio::spawn(async move { while events.recv().await.is_some() {} });
+    let at_no = turn.ended_at_no();
     if let Some(live) = live.as_mut() {
         let end = match &result {
+            // What it still had open goes no further.
+            Ok(_) if at_no => TurnEnd::Stopped,
             Ok(StopReason::Aborted) => TurnEnd::Stopped,
             Ok(StopReason::Error) | Err(_) => TurnEnd::Failed,
             Ok(_) => TurnEnd::Finished,
@@ -360,7 +363,8 @@ pub(crate) async fn run(
     let report = turn.end(result).await;
     // Written before the report: once the harness has it, the next turn may
     // abort this one.
-    turn.manager.settle_task(&report, turn.mapper.reply()).await;
+    let reply = turn.mapper.reply();
+    turn.manager.settle_task(&report, reply, at_no).await;
     // Back before the report goes out, so the next turn finds it.
     if live.is_some() {
         between::park(&turn.manager, &conv, &mut live, &mut turn.mapper).await;
@@ -2123,6 +2127,7 @@ impl Turn {
                         };
                         // Answered first (the harness waits under its lock); the row before the agent has it, so no reply lands above it.
                         if reply.send(refusal.map_or(Ok(()), Err)).is_ok() && refusal.is_none() {
+                            self.declined = false;
                             self.write(vec![row]).await;
                             let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
                             let (id, answer) = rpc.send_fenced("session/prompt", params);
@@ -2326,6 +2331,12 @@ impl Turn {
         Ok(stop_reason(acp))
     }
 
+    /// The agent ended the turn because its request was declined.
+    fn ended_at_no(&self) -> bool {
+        let early = self.early_stop.as_ref();
+        early.is_some_and(|data| data["reason"] == "declined")
+    }
+
     /// A stop before the prompt went out: the agent never gets it. The
     /// entry's removal stops the process and fails the turn; any other stop
     /// ends it aborted.
@@ -2394,6 +2405,7 @@ impl Turn {
     /// of the turn's own that carries pictures is handed back, for them to
     /// be parked first (`Pictures::prepare`).
     async fn dispatch(&mut self, live: &mut Live, message: Inbound) -> Option<Value> {
+        self.declined &= !begins(&message);
         let (session, update) = match message {
             // Not `params["update"]`: that panics on an array or a scalar.
             Inbound::Notification { method, mut params } if method == "session/update" => (
@@ -2527,7 +2539,6 @@ impl Turn {
 
     /// Writes an update `Pictures::prepare` resolved.
     async fn write_prepared(&mut self, update: &Value) {
-        self.goes_on(update);
         let writes = self.mapper.update_prepared(update);
         self.write(writes).await;
     }
@@ -2543,14 +2554,8 @@ impl Turn {
 
     /// Writes an update as the agent sent it: each picture is its line.
     async fn write_unprepared(&mut self, update: &Value) {
-        self.goes_on(update);
         let writes = self.mapper.update(update);
         self.write(writes).await;
-    }
-
-    /// A new tool call after a no: the no isn't what ends the turn.
-    fn goes_on(&mut self, update: &Value) {
-        self.declined &= update["sessionUpdate"] != "tool_call";
     }
 
     /// Writes to the transcript, and keeps the reply the boot sweep closes.
@@ -2876,6 +2881,7 @@ impl Turn {
         let Some(q) = self.question.take_if(|q| q.question_id == req.question_id) else {
             return false;
         };
+        self.declined = false;
         let outcome = match &q.asked {
             Asked::Permission { card, reject } => {
                 // Before the agent has its answer, so its next command finds it.
@@ -3140,6 +3146,18 @@ fn v2_end(end: wire::End, answer: Option<Result<Value, RpcError>>) -> Result<Val
         wire::End::Idle(state) => Ok(state),
         // Only an answer ends a turn this way.
         wire::End::PromptError => answer.unwrap_or(Err(RpcError::Closed)),
+    }
+}
+
+/// Whether the agent, or a sub-agent of its, begins something new with
+/// `message`: a tool call, or a request.
+fn begins(message: &Inbound) -> bool {
+    match message {
+        Inbound::Request { .. } => true,
+        Inbound::Notification { params, .. } => {
+            params.pointer("/update/sessionUpdate") == Some(&json!("tool_call"))
+        }
+        _ => false,
     }
 }
 
