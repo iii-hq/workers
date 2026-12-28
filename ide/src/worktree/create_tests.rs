@@ -438,11 +438,14 @@ async fn a_failing_hook_keeps_the_worktree_and_is_named() {
     let hook = r.repo.join(".git/hooks/post-checkout");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
     let says = "fatal: destination path already exists";
-    std::fs::write(&hook, format!("#!/bin/sh\necho {says} >&2\nexit 3\n")).unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let made = create(ask(&r.repo, Some("a")), cfg()).await.unwrap();
-    assert!(made.note.unwrap().contains("post-checkout hook failed"));
-    assert!(Path::new(&made.path).join("base.txt").exists());
+    // Git's own exit code too, as a hook that runs git itself can end.
+    for (branch, code) in [("a", 3), ("b", 128)] {
+        std::fs::write(&hook, format!("#!/bin/sh\necho {says} >&2\nexit {code}\n")).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let made = create(ask(&r.repo, Some(branch)), cfg()).await.unwrap();
+        assert!(made.note.unwrap().contains("post-checkout hook failed"));
+        assert!(Path::new(&made.path).join("base.txt").exists());
+    }
 }
 
 #[cfg(unix)]

@@ -272,21 +272,23 @@ async fn add(
         return Ok(None);
     }
     // Somebody else made the branch or the folder in this very moment: theirs
-    // stays. A hook can print anything, but git hands on its exit code and
-    // ends with one of these when it refuses by itself.
+    // stays. A hook can print anything, and end with git's own exit code: only
+    // these very names are git's word.
     let by_git = matches!(out.code, Some(128 | 255));
-    let refused = |what: &str| {
-        let git_said = |l: &&str| l.starts_with("fatal:") && l.contains("already exists");
-        out.stderr
-            .lines()
-            .filter(git_said)
-            .any(|l| by_git && l.contains(what))
+    let taken = |what: &str| {
+        let said = format!("fatal: {what} already exists");
+        by_git && out.stderr.lines().any(|line| line == said)
     };
+    let branch_taken = taken(&format!("a branch named '{branch}'"));
+    let folder_taken = taken(&format!("'{path}'"));
     if out.code.is_none() {
         // Stopped half-way, so git could not take its own folder back.
         let args = ["worktree", "remove", "--force", "--force", "--", &path];
         let _ = git(repo, &args, CHECKOUT_LIMIT).await;
-    } else if !refused("") && holder(repo, branch).await?.as_deref() == Some(folder) {
+    } else if !branch_taken
+        && !folder_taken
+        && holder(repo, branch).await?.as_deref() == Some(folder)
+    {
         // Git takes a worktree back itself when its checkout fails. One it
         // still lists is whole: only the hook after the checkout failed.
         return Ok(Some("The repository's post-checkout hook failed.".into()));
@@ -294,7 +296,7 @@ async fn add(
     // `-b` makes the branch before the folder. It goes only while nothing
     // has it checked out and it still is where it was made.
     if let Some(start) = start
-        && !refused("a branch named")
+        && !branch_taken
         && holder(repo, branch).await?.is_none()
     {
         let full = format!("refs/heads/{branch}");
