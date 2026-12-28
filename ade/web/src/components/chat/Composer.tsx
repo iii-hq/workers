@@ -40,6 +40,7 @@ import {
 } from '@/lib/attachments/draft-attachments'
 import {
   attachmentsFromFiles,
+  foldersNotice,
   formatMegabytes,
   MAX_ATTACHMENT_BYTES,
   splitOversized,
@@ -1145,9 +1146,14 @@ export function Composer({
   }, [])
 
   const attachFiles = useCallback(
-    async (files: File[]) => {
-      if (files.length === 0) return
-      handleAttach(await attachmentsFromFiles(files))
+    async (files: File[], folders: readonly string[] = []) => {
+      if (files.length > 0) handleAttach(await attachmentsFromFiles(files))
+      const left = foldersNotice(folders)
+      if (left === null) return
+      // Behind what the attach above says about files that are too big.
+      setAttachNotice((said) =>
+        files.length > 0 && said !== null ? `${said} ${left}` : left,
+      )
     },
     [handleAttach],
   )
@@ -1234,7 +1240,7 @@ export function Composer({
   const dragging = useFileDrop({
     anchorRef: shell,
     disabled: Boolean(inputDisabled),
-    onFiles: (files) => void attachFiles(files),
+    onFiles: (files, folders) => void attachFiles(files, folders),
   })
 
   const attachmentsContext = useMemo(
