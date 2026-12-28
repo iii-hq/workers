@@ -31,7 +31,8 @@ use session_manager::functions::{
     Deps, append, append_many, archive, attachment_mention, create, delete, delete_attachment,
     ensure, fork, get, get_attachment, get_message, list, list_attachments, mention, messages,
     messages_range, messages_tail, patch_meta, put_attachment, search, set_active_leaf, set_draft,
-    set_harness, set_meta, set_status, sizes, unarchive, update_message,
+    set_harness, set_meta, set_status, sizes, unarchive, update_message, upload_abort,
+    upload_chunk, upload_finish, upload_start, upload_status,
 };
 use session_manager::service::SessionService;
 use session_manager::store::FsStore;
@@ -309,6 +310,11 @@ pub async fn dispatch(deps: &Deps, function: &str, payload: Value) -> Result<Val
         "session::fork" => out(fork::handle(deps, parse(payload)?).await),
         "session::set-active-leaf" => out(set_active_leaf::handle(deps, parse(payload)?).await),
         "session::put-attachment" => out(put_attachment::handle(deps, parse(payload)?).await),
+        "session::upload-start" => out(upload_start::handle(deps, parse(payload)?).await),
+        "session::upload-chunk" => out(upload_chunk::handle(deps, parse(payload)?).await),
+        "session::upload-status" => out(upload_status::handle(deps, parse(payload)?).await),
+        "session::upload-finish" => out(upload_finish::handle(deps, parse(payload)?).await),
+        "session::upload-abort" => out(upload_abort::handle(deps, parse(payload)?).await),
         "session::get-attachment" => out(get_attachment::handle(deps, parse(payload)?).await),
         "session::list-attachments" => out(list_attachments::handle(deps, parse(payload)?).await),
         "session::delete-attachment" => out(delete_attachment::handle(deps, parse(payload)?).await),

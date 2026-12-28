@@ -134,16 +134,20 @@ pub fn last_permission_mode(transcript: &Path) -> std::io::Result<Option<String>
         if reader.read_until(b'\n', &mut line)? == 0 {
             return Ok(last);
         }
-        // Lines are JSON: a cheap look first, a parse only for the few.
-        if !line.windows(16).any(|w| w == b"\"permissionMode\"") {
-            continue;
-        }
-        if let Ok(entry) = serde_json::from_slice::<Value>(&line)
-            && let Some(mode) = entry["permissionMode"].as_str()
-        {
-            last = Some(mode.to_string());
+        if let Some(mode) = permission_mode_in(&line) {
+            last = Some(mode);
         }
     }
+}
+
+/// The permission mode a line of a transcript names.
+pub fn permission_mode_in(line: &[u8]) -> Option<String> {
+    // Lines are JSON: a cheap look first, a parse only for the few.
+    if !line.windows(16).any(|w| w == b"\"permissionMode\"") {
+        return None;
+    }
+    let entry: Value = serde_json::from_slice(line).ok()?;
+    entry["permissionMode"].as_str().map(str::to_string)
 }
 
 impl crate::cli::worker::Worker {
@@ -387,7 +391,7 @@ pub fn bypass_warning(screen: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn strings(list: &[&str]) -> Vec<String> {
@@ -407,6 +411,7 @@ mod tests {
             mode_reset: false,
             waits_ms: None,
             own_settings: true,
+            limited: false,
         }
     }
 
@@ -843,7 +848,7 @@ mod tests {
         );
     }
 
-    const UUID: &str = "0b1c2d3e-0000-4000-8000-000000000000";
+    pub(crate) const UUID: &str = "0b1c2d3e-0000-4000-8000-000000000000";
 
     /// A worker whose `claude` is a fake of 2.1.347's background commands:
     /// `--bg` starts (or resumes) the session `0b1c2d3e` (its arguments kept
@@ -855,9 +860,19 @@ mod tests {
     /// Bypass Permissions warning with `out/warn` (until "Yes, I accept" is
     /// chosen: `out/accepted`; with `out/stuck` the warning comes back),
     /// or, with `out/die`, prints Claude Code's refusal as root and exits.
-    fn fake_worker(
+    /// `out/version` is what it says its version is.
+    pub(crate) fn fake_worker(
         root: &Path,
         claude_args: &[&str],
+    ) -> std::sync::Arc<crate::cli::worker::Worker> {
+        fake_worker_on(root, claude_args, None)
+    }
+
+    /// [`fake_worker`], whose sessions get `engine_url`.
+    pub(crate) fn fake_worker_on(
+        root: &Path,
+        claude_args: &[&str],
+        engine_url: Option<&str>,
     ) -> std::sync::Arc<crate::cli::worker::Worker> {
         use std::os::unix::fs::PermissionsExt;
         let out = root.join("out");
@@ -868,6 +883,7 @@ OUT='@OUT@'
 JOBS='@JOBS@'
 echo "$*" >> "$OUT/calls"
 case "$1" in
+  --version) cat "$OUT/version" 2>/dev/null || echo '2.1.358 (Claude Code)' ;;
   --bg)
     if [ -e "$OUT/refuse" ] && [[ " $* " == *" --dangerously-skip-permissions "* ]]; then
       echo '--bg with bypassPermissions requires accepting the disclaimer first. Run `claude --dangerously-skip-permissions` once interactively.'
@@ -951,7 +967,7 @@ esac
             compact: false,
             debug: false,
             others_content: Vec::new(),
-            engine_url: None,
+            engine_url: engine_url.map(str::to_string),
         };
         let w =
             crate::cli::worker::Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
@@ -959,7 +975,7 @@ esac
         w
     }
 
-    fn turn(turn_id: &str, cwd: &Path, text: &str, skip: Option<bool>) -> Value {
+    pub(crate) fn turn(turn_id: &str, cwd: &Path, text: &str, skip: Option<bool>) -> Value {
         let mut payload = json!({
             "session_id": "c1", "turn_id": turn_id, "harness": "claude-code",
             "cwd": cwd.to_string_lossy(),
@@ -979,17 +995,17 @@ esac
         payload
     }
 
-    fn file(path: &Path) -> String {
+    pub(crate) fn file(path: &Path) -> String {
         std::fs::read(path)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default()
     }
 
-    fn lines(path: &Path) -> Vec<String> {
+    pub(crate) fn lines(path: &Path) -> Vec<String> {
         file(path).lines().map(str::to_string).collect()
     }
 
-    async fn eventually(what: &str, done: impl Fn() -> bool) {
+    pub(crate) async fn eventually(what: &str, done: impl Fn() -> bool) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         while !done() {
             assert!(std::time::Instant::now() < deadline, "timed out: {what}");
@@ -998,7 +1014,7 @@ esac
     }
 
     /// The `failed` report of `turn_id`, once sent.
-    fn failed(w: &crate::cli::worker::Worker, turn_id: &str) -> Option<Value> {
+    pub(crate) fn failed(w: &crate::cli::worker::Worker, turn_id: &str) -> Option<Value> {
         crate::cli::worker::tests_support::calls(w)
             .into_iter()
             .find(|(f, p)| {
@@ -1008,7 +1024,7 @@ esac
     }
 
     /// A folder for the conversation, links resolved.
-    fn work(root: &Path) -> PathBuf {
+    pub(crate) fn work(root: &Path) -> PathBuf {
         let cwd = root.join("acme-web");
         std::fs::create_dir_all(&cwd).unwrap();
         cwd
