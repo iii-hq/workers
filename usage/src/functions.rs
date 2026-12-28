@@ -1,0 +1,82 @@
+//! `usage::*`, as they are called.
+
+use std::sync::Arc;
+
+use iii_sdk::errors::Error;
+use iii_sdk::runtime::FunctionRef;
+use iii_sdk::{IIIClient, RegisterFunction};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::engine::Engine;
+use crate::keeper::{Keeper, now_ms};
+use crate::report::{self, ReportRequest, bad_request, day};
+
+pub const REPORT_FN: &str = "usage::report";
+pub const FORGET_FN: &str = "usage::forget";
+
+const REPORT_DESCRIPTION: &str = "What was used on this engine from day `from` to day `to` (UTC, the last 30 days when \
+     left out): `calls`, how often functions were called, by day, function and group; `models`, the turns, tokens and \
+     cost of chats by model. Only sums: no chat, no message and not who called. Where `complete` is false, say \"at \
+     least\". `cost_usd` is the price of the provider's API, which nobody paid on a subscription.";
+const FORGET_DESCRIPTION: &str = "Throws away the calls counted from day `from` to day `to`, or all of them with `all: \
+     true`. It can't be undone. The tokens and the cost of chats are the harness's and stay.";
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ForgetRequest {
+    /// The first day, `yyyy-mm-dd`, in UTC.
+    pub from: Option<String>,
+    /// The last day.
+    pub to: Option<String>,
+    /// Every day there is.
+    #[serde(default)]
+    pub all: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Forgotten {
+    /// The number of days thrown away.
+    pub days: usize,
+}
+
+pub async fn forget(keeper: &Keeper, asked: &ForgetRequest, now: i64) -> Result<Forgotten, Error> {
+    let (from, to) = match (&asked.from, &asked.to, asked.all) {
+        (Some(from), Some(to), false) => (day("from", from)?, day("to", to)?),
+        (None, None, true) => (0, i64::MAX),
+        _ => return Err(bad_request("say `from` and `to`, or `all: true`")),
+    };
+    let days = keeper.throw_away(from, to, now).await?;
+    Ok(Forgotten { days })
+}
+
+pub fn register(
+    iii: &IIIClient,
+    engine: &Arc<dyn Engine>,
+    keeper: &Arc<Keeper>,
+) -> Vec<FunctionRef> {
+    let (asks, reads) = (engine.clone(), keeper.clone());
+    let report = RegisterFunction::new_async(move |asked: ReportRequest| {
+        let (engine, keeper) = (asks.clone(), reads.clone());
+        async move { report::report(engine.as_ref(), &keeper, &asked, now_ms()).await }
+    });
+    let keeper = keeper.clone();
+    let forget = RegisterFunction::new_async(move |asked: ForgetRequest| {
+        let keeper = keeper.clone();
+        async move { forget(&keeper, &asked, now_ms()).await }
+    });
+    vec![
+        iii.register_function(
+            REPORT_FN,
+            report
+                .description(REPORT_DESCRIPTION)
+                .metadata(json!({ "title": "See what was used" })),
+        ),
+        iii.register_function(
+            FORGET_FN,
+            forget
+                .description(FORGET_DESCRIPTION)
+                .metadata(json!({ "title": "Throw away counted calls" })),
+        ),
+    ]
+}

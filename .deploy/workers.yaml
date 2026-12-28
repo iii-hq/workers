@@ -2600,6 +2600,18 @@ workers:
       binary: home
       targets: *id001
     publish: true
+  usage:
+    source:
+      path: usage
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: usage
+      targets: *id001
+    publish: true
   control-plane:
     source:
       path: control-plane

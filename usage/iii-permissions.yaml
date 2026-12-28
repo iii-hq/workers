@@ -1,0 +1,10 @@
+# Agent permissions for the usage worker.
+version: 1
+
+rules:
+  # What was counted is the person's to throw away, and the rows as the state
+  # worker keeps them are this worker's own.
+  - '!usage::forget'
+  - '!usage::state::*'
+  # Sums only: no chat, no message and not who called.
+  - usage::report

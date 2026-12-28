@@ -1,0 +1,381 @@
+//! The worker over an engine and a State in memory, each step of which can be
+//! cut.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use iii_sdk::errors::Error;
+use iii_usage::days::DAY_MS;
+use iii_usage::engine::{Answer, Engine};
+use iii_usage::functions::{ForgetRequest, Forgotten, forget};
+use iii_usage::keeper::{KEPT_DAYS, Keeper};
+use iii_usage::report::{Report, ReportRequest, report};
+use serde_json::{Value, json};
+
+const MIN: i64 = 60_000;
+/// 2026-12-28, noon.
+const NOON: i64 = 20_815 * DAY_MS + DAY_MS / 2;
+/// The midnight after it.
+const NIGHT: i64 = NOON + DAY_MS / 2;
+
+#[derive(Default)]
+struct World {
+    calls: BTreeMap<String, u64>,
+    /// When the engine did, ms since epoch.
+    started: i64,
+    /// The scopes that are the worker's.
+    claimed: BTreeSet<String>,
+    rows: BTreeMap<(String, String), Value>,
+    /// The harness's answer.
+    harness: Option<Value>,
+    /// The writes until one is done and its answer lost.
+    lost_write: Option<usize>,
+    no_metrics: bool,
+}
+
+fn refused(code: &str) -> Error {
+    Error::Remote {
+        code: code.into(),
+        message: "no".into(),
+        stacktrace: None,
+    }
+}
+
+impl World {
+    fn answer(&mut self, function_id: &str, payload: &Value) -> Result<Value, Error> {
+        let text = |key: &str| payload[key].as_str().unwrap_or_default().to_string();
+        let at = (text("scope"), text("key"));
+        if function_id.starts_with("usage::state::") && !self.claimed.contains(&at.0) {
+            return Err(refused("function_not_found"));
+        }
+        match function_id {
+            "engine::metrics::list" if self.no_metrics => Err(refused("TIMEOUT")),
+            "engine::metrics::list" => Ok(json!({ "engine_metrics": { "invocations": {
+                "total": 1, "by_function": self.calls,
+            } }, "sdk_metrics": [] })),
+            "engine::workers::list" => Ok(json!({ "workers": [
+                { "name": "state", "runtime": "rust", "connected_at_ms": 1 },
+                { "name": "b", "runtime": "engine", "connected_at_ms": self.started + 5 },
+                { "name": "a", "runtime": "engine", "connected_at_ms": self.started },
+            ] })),
+            "state::claim-namespace" => {
+                assert_eq!(payload["functions_prefix"], "usage");
+                let scopes = payload["scopes"].as_array().unwrap().iter();
+                self.claimed = scopes.map(|scope| scope.as_str().unwrap().into()).collect();
+                Ok(json!({ "claimed": true }))
+            }
+            "usage::state::get" => Ok(self.rows.get(&at).cloned().unwrap_or_default()),
+            "usage::state::compare-and-set" => {
+                assert_eq!(payload["durable"], true);
+                let stored = self.rows.get(&at).cloned().unwrap_or_default();
+                if stored != payload["expected"] {
+                    return Ok(json!({ "swapped": false, "current": stored }));
+                }
+                match &payload["value"] {
+                    Value::Null => self.rows.remove(&at),
+                    value => self.rows.insert(at, value.clone()),
+                };
+                self.lost_write = self.lost_write.and_then(|left| left.checked_sub(1));
+                match self.lost_write {
+                    Some(0) => Err(refused("TIMEOUT")),
+                    _ => Ok(json!({ "swapped": true, "durable": true })),
+                }
+            }
+            "harness::metrics::usage" => {
+                let answer = self.harness.clone();
+                answer.ok_or_else(|| refused("function_not_found"))
+            }
+            other => panic!("nobody has {other}"),
+        }
+    }
+}
+
+/// The worker's way to the world.
+struct Wire(Arc<Mutex<World>>);
+
+impl Engine for Wire {
+    fn call(&self, function_id: &str, payload: Value) -> Answer<'_> {
+        let answer = self.0.lock().unwrap().answer(function_id, &payload);
+        Box::pin(async move { answer })
+    }
+}
+
+/// A worker, and the world it is in.
+struct Usage {
+    world: Arc<Mutex<World>>,
+    keeper: Arc<Keeper>,
+}
+
+impl Usage {
+    fn new() -> Self {
+        let world = Arc::default();
+        let keeper = Keeper::new(Arc::new(Wire(Arc::clone(&world))));
+        Self { world, keeper }
+    }
+
+    fn start_again(&mut self) {
+        self.keeper = Keeper::new(Arc::new(Wire(self.world.clone())));
+    }
+
+    fn world(&self, change: impl FnOnce(&mut World)) {
+        change(&mut self.world.lock().unwrap());
+    }
+
+    fn called(&self, function: &str, times: u64) {
+        self.world(|world| *world.calls.entry(function.into()).or_default() += times);
+    }
+
+    async fn read(&self, now: i64) {
+        self.keeper.read(now).await.unwrap();
+    }
+
+    async fn ask(&self, from: Option<&str>, to: Option<&str>, now: i64) -> Result<Report, Error> {
+        let asked = ReportRequest {
+            from: from.map(str::to_string),
+            to: to.map(str::to_string),
+        };
+        report(&Wire(self.world.clone()), &self.keeper, &asked, now).await
+    }
+
+    async fn report(&self, now: i64) -> Report {
+        self.ask(None, None, now).await.unwrap()
+    }
+
+    /// The days of a report, each as its calls, with a `+` for "at least".
+    async fn days(&self, now: i64) -> Vec<String> {
+        let days = self.report(now).await.calls.days;
+        let days = days.iter().map(|day| {
+            let more = if day.complete { "" } else { "+" };
+            format!("{} {}{more}", &day.day[5..], day.calls)
+        });
+        days.collect()
+    }
+
+    async fn forget(&self, from: &str, to: &str, now: i64) -> Result<Forgotten, Error> {
+        let given = |text: &str| (!text.is_empty()).then(|| text.to_string());
+        let asked = ForgetRequest {
+            from: given(from),
+            to: given(to),
+            all: from.is_empty() && to.is_empty(),
+        };
+        forget(&self.keeper, &asked, now).await
+    }
+}
+
+fn code<T>(answer: Result<T, Error>) -> String {
+    match answer {
+        Err(Error::Remote { code, .. }) => code,
+        _ => panic!("not refused"),
+    }
+}
+
+#[tokio::test]
+async fn calls_are_counted_by_day_function_and_group() {
+    let usage = Usage::new();
+    usage.called("home::look", 9);
+    usage.read(NOON).await;
+    usage.called("home::look", 2);
+    usage.called("home::apply", 1);
+    usage.read(NIGHT - 4 * MIN).await;
+    usage.read(NIGHT + 1).await;
+    usage.called("queue::publish", 5);
+    usage.read(NIGHT + 5 * MIN).await;
+    usage.called("queue::publish", 1);
+
+    // A report reads what came since.
+    let now = NIGHT + 6 * MIN;
+    assert_eq!(usage.days(now).await, ["12-28 3+", "12-29 6"]);
+    let said = usage.report(now).await;
+    assert_eq!((&*said.from, &*said.to), ("2026-11-30", "2026-12-29"));
+    assert_eq!(said.calls.total, 9);
+    assert!(!said.calls.complete, "most of the days were not counted");
+    assert_eq!(
+        json!(said.calls.groups),
+        json!([{ "group": "queue", "calls": 6 }, { "group": "home", "calls": 3 }])
+    );
+    let looked = json!({ "function": "home::look", "calls": 2 });
+    assert_eq!(json!(said.calls.functions)[1], looked);
+
+    let days_to_come = usage.ask(Some("2026-12-29"), Some("2027-05-01"), now);
+    let today = days_to_come.await.unwrap();
+    assert!(today.calls.complete);
+    assert_eq!(today.to, "2026-12-29", "the days to come are left out");
+}
+
+/// Prevents: a call counted twice or a wrong `complete`, whichever write's
+/// answer is lost, whether the worker goes on or starts again.
+#[tokio::test]
+async fn a_lost_answer_changes_nothing() {
+    // The day ends as it should, or is not read around its end.
+    for (last, first) in [(-1, 1), (-30, 10)] {
+        let mut without = None;
+        for cut in 0..=7 {
+            for again in [false, true] {
+                let mut usage = Usage::new();
+                usage.read(NOON - DAY_MS).await;
+                for (at, calls) in [
+                    (NOON - DAY_MS / 2 - MIN, 1),
+                    (NOON - DAY_MS / 2 + MIN, 10),
+                    (NIGHT + last * MIN, 100),
+                    (NIGHT + first * MIN, 1_000),
+                    (NIGHT + (first + 1) * MIN, 10_000),
+                ] {
+                    if at == NIGHT + last * MIN {
+                        usage.world(|world| world.lost_write = (cut > 0).then_some(cut));
+                    }
+                    usage.called("a::b", calls);
+                    // As the worker does after a failure: once more.
+                    while usage.keeper.read(at).await.is_err() {
+                        if again {
+                            usage.start_again();
+                        }
+                    }
+                }
+                let days = usage.days(NIGHT + (first + 2) * MIN).await;
+                let without = without.get_or_insert_with(|| days.clone());
+                assert_eq!(&days, without, "cut {cut}, started again: {again}");
+            }
+        }
+        let days = without.unwrap();
+        let known = ["12-27 1+", "12-28 110", "12-29 11000"];
+        let unknown = ["12-27 1+", "12-28 110+", "12-29 10000+"];
+        assert_eq!(days, if first == 1 { known } else { unknown });
+    }
+}
+
+#[tokio::test]
+async fn a_restart_of_the_engine_is_said() {
+    let usage = Usage::new();
+    usage.called("a::b", 1);
+    usage.read(NOON - DAY_MS).await;
+    usage.read(NOON - DAY_MS / 2 - MIN).await;
+    usage.read(NOON - DAY_MS / 2 + 2 * MIN).await;
+    usage.called("a::b", 4);
+    assert_eq!(usage.days(NOON).await, ["12-27 0+", "12-28 4"]);
+    // It is past the 5 calls of before when it is read again.
+    usage.world(|world| {
+        world.started = NOON + MIN;
+        world.calls = BTreeMap::from([("a::b".into(), 7)]);
+    });
+    assert_eq!(usage.days(NOON + 2 * MIN).await, ["12-27 0+", "12-28 6+"]);
+}
+
+#[tokio::test]
+async fn a_day_that_is_not_read_says_at_least() {
+    let usage = Usage::new();
+    usage.read(NIGHT - MIN).await;
+    usage.read(NIGHT + MIN).await;
+    usage.world(|world| world.no_metrics = true);
+    assert_eq!(usage.days(NIGHT + 5 * MIN).await, ["12-28 0+", "12-29 0"]);
+    assert_eq!(usage.days(NIGHT + 30 * MIN).await, ["12-28 0+", "12-29 0+"]);
+    let tomorrow = NIGHT + DAY_MS + MIN;
+    assert_eq!(usage.days(tomorrow).await, ["12-28 0+", "12-29 0+"]);
+}
+
+#[tokio::test]
+async fn what_is_of_one_tab_is_not_kept() {
+    let usage = Usage::new();
+    usage.read(NOON).await;
+    usage.called("ui::on::console-3f2a9c1e-77b0-4c55-9a51-0f6a2b1c9d10", 1);
+    usage.called("ui::on::console-77b03f2a-9c1e-4c55-9a51-0f6a2b1c9d10", 2);
+    let said = usage.report(NOON + MIN).await;
+    let both = json!([{ "function": "ui::on::*", "calls": 3 }]);
+    assert_eq!(json!(said.calls.functions), both);
+    let rows = format!("{:?}", usage.world.lock().unwrap().rows);
+    assert!(!rows.contains("console"), "{rows}");
+}
+
+#[tokio::test]
+async fn what_is_thrown_away_stays_away_and_counting_goes_on() {
+    let mut usage = Usage::new();
+    for day in [2, 1, 0] {
+        usage.called("a::b", 5);
+        usage.read(NOON - day * DAY_MS).await;
+    }
+    for (from, to) in [("2026-12-01", ""), ("yesterday", "2026-12-28")] {
+        assert_eq!(
+            code(usage.forget(from, to, NOON).await),
+            "USAGE_BAD_REQUEST"
+        );
+    }
+    let one = usage.forget("2026-12-27", "2026-12-27", NOON).await;
+    assert_eq!(one.unwrap().days, 1);
+    assert_eq!(usage.days(NOON).await.len(), 2);
+    // Also what was called since the last reading.
+    usage.called("a::secret", 5);
+    assert_eq!(usage.forget("", "", NOON + MIN).await.unwrap().days, 2);
+    assert_eq!(usage.days(NOON + MIN).await, ["12-28 0+"]);
+    usage.called("a::b", 2);
+    usage.start_again();
+    assert_eq!(usage.days(NOON + 2 * MIN).await, ["12-28 2+"]);
+    assert_eq!(usage.world.lock().unwrap().rows.len(), 1);
+}
+
+/// Prevents: a clock that is wrong once taking away what was kept.
+#[tokio::test]
+async fn the_oldest_days_go_and_a_wrong_clock_takes_no_more() {
+    let usage = Usage::new();
+    let days = KEPT_DAYS as i64;
+    for day in 0..=days {
+        usage.read(NOON + day * DAY_MS).await;
+    }
+    let kept = || usage.world.lock().unwrap().rows.len();
+    assert_eq!(kept(), KEPT_DAYS + 1);
+    usage.read(NOON + 9 * days * DAY_MS).await;
+    usage.read(NOON + (days + 1) * DAY_MS).await;
+    assert_eq!(kept(), KEPT_DAYS + 1);
+    let said = usage.report(NOON + (days + 1) * DAY_MS).await;
+    assert_eq!(said.calls.days.len(), 30);
+}
+
+#[tokio::test]
+async fn the_models_come_from_the_harness_without_its_chats() {
+    let usage = Usage::new();
+    let said = usage.report(NOON).await;
+    assert!(said.models.is_none());
+    assert!(
+        said.models_missing
+            .unwrap()
+            .contains("isn't on this engine")
+    );
+
+    let used = |cost: f64| {
+        json!({ "turns": 1, "input_tokens": 2, "output_tokens": 3, "cache_read_tokens": 4,
+            "cache_write_tokens": 5, "cost_usd": cost })
+    };
+    let model = |name: &str, cost: f64| {
+        let mut row = used(cost);
+        row["model"] = json!(name);
+        row
+    };
+    usage.world(|world| {
+        world.harness = Some(json!({
+            "from_ms": 0, "to_ms": 1, "complete": false, "totals": used(3.0),
+            "providers": [
+                { "provider": "a", "models": [model("a::x", 1.0)] },
+                { "provider": "b", "models": [model("b::y", 2.0)] },
+            ],
+            "conversations": [{ "session_id": "s_1", "title": "Ana's plans" }],
+        }))
+    });
+    let said = json!(usage.report(NOON).await);
+    assert_eq!(said["models"]["cost_usd"], 3.0);
+    assert_eq!(said["models"]["complete"], false);
+    assert_eq!(said["models"]["by_model"][0], model("b::y", 2.0));
+    assert!(!said.to_string().contains("Ana"));
+    assert!(!said.to_string().contains("s_1"));
+}
+
+#[tokio::test]
+async fn a_window_that_makes_no_sense_is_refused() {
+    let usage = Usage::new();
+    for (from, to) in [
+        ("2026-12-28", "2026-12-01"),
+        ("2027-01-01", "2027-01-02"),
+        ("2025-12-01", "2026-12-28"),
+        ("28.12.2026", "2026-12-28"),
+    ] {
+        let asked = usage.ask(Some(from), Some(to), NOON).await;
+        assert_eq!(code(asked), "USAGE_BAD_REQUEST", "{from} to {to}");
+    }
+}

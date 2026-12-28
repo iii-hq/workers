@@ -797,6 +797,11 @@ rules:
   - home::apply
   - home::undo
   - home::show
+  # usage: agents read the sums, and only a person throws them away. A report
+  # names no chat and not who called. The rows as State keeps them are its own.
+  - '!usage::forget'
+  - '!usage::state::*'
+  - usage::report
   # canvas: agents draw and answer; a person deletes, sends the notes and
   # chooses who draws.
   # A person decides these: what is deleted for good, the engine's settings,

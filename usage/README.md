@@ -1,0 +1,77 @@
+# usage
+
+Counts how often each function on your engine is called, day by day, and answers with one call what was used: the calls,
+and the turns, tokens and cost of your chats by model. Everything stays in the engine's own State: this worker sends
+nothing anywhere, and it is a different thing from the anonymous telemetry that iii itself collects.
+
+## Install
+
+```bash
+iii call compose::add worker=usage
+```
+
+It needs the [`state`](https://github.com/iii-hq/workers/tree/main/state) worker, which comes with it. Tokens and cost
+come from the [`harness`](https://github.com/iii-hq/workers/tree/main/harness); without it a report has the calls alone.
+
+## Quickstart
+
+```bash
+iii call usage::report from=2026-12-01 to=2026-12-28
+```
+
+```json
+{
+  "from": "2026-12-01",
+  "to": "2026-12-28",
+  "calls": {
+    "complete": false,
+    "total": 48210,
+    "days": [{ "day": "2026-12-27", "calls": 21904, "complete": false }, { "day": "2026-12-28", "calls": 26306, "complete": true }],
+    "groups": [{ "group": "state", "calls": 19055 }, { "group": "harness", "calls": 8120 }],
+    "groups_left_out": 0,
+    "functions": [{ "function": "state::get", "calls": 11873 }],
+    "functions_left_out": 212
+  },
+  "models": {
+    "complete": true,
+    "turns": 64, "input_tokens": 912004, "output_tokens": 88120, "cache_read_tokens": 7120400, "cache_write_tokens": 310220,
+    "cost_usd": 14.2,
+    "by_model": [{ "model": "anthropic::claude-opus-5-6", "turns": 51, "cost_usd": 12.9 }]
+  }
+}
+```
+
+(shortened)
+
+Without `from` and `to` it answers the last 30 days. An agent may call it too: "what did I use most this week?" is one
+call.
+
+## What the numbers say
+
+- **`complete: false` means "at least".** A day is complete when the engine and this worker were there for all of it. The
+  engine forgets its counts when it stops, and this worker reads them every five minutes and when it is stopped itself,
+  so a crash loses up to five minutes. When it was away over midnight, the calls of that time are on no day, because
+  nobody knows on which they belong. The day on which you install it is never complete.
+- **Days are UTC,** as in the harness. A call within minutes of midnight may be on the day beside it.
+- **Every call counts,** also those workers make among themselves, and this worker's own.
+- **A group is the part of a function's id before the first `::`,** mostly a worker. A day names 2,000 functions; the
+  calls of any more are together under `other`.
+- **The cost is at the price of the provider's API.** With a subscription nobody paid it.
+- **They are for looking, not for billing.** Any worker can call any function, so don't hang a limit, a bill or a
+  permission on them.
+
+## What is kept, and how it goes away
+
+The names of the functions that were called and how often, for the last 400 days that were counted. No arguments, no
+answers, and not who called. They are in scopes of State that only this worker reads.
+
+A part of a name that is of one tab, connection or process is kept as `*` (`ui::on-changed::*`). The rest stays as it is.
+So a name you gave yourself is in it, such as that of a function you wrote or of an MCP server you added.
+
+`usage::forget from=2026-12-01 to=2026-12-07` throws those days away, and `usage::forget all=true` all of them. It can't
+be undone, and agents may not call it. How far the engine's own counts were read stays until the engine starts again, so
+that nothing thrown away is counted anew. The tokens and the cost are the harness's and stay there.
+
+## Configuration
+
+There is none.
