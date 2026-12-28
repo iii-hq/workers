@@ -347,6 +347,7 @@ harness::harnesses::commands  asks
 harness::harnesses::list  asks
 harness::harnesses::models  asks
 harness::hook::on-post-call  asks
+harness::hook::on-post-call-batch  asks
 harness::hook::on-post-generate  asks
 harness::hook::on-post-turn  asks
 harness::hook::on-pre-call  asks
