@@ -17,9 +17,12 @@ use serde_json::{Value, json};
 
 use super::workspace::{BelongsTo, Direction};
 
-/// The pages that are a chat's own when nothing else is said. The console
-/// reads it from the page (`belongsTo`), which this worker can't see; the same
-/// two are named in `web/src/lib/chat-panels.ts`.
+/// Whose a page is, by screen, as the page itself says (`belongsTo`). This
+/// worker can't see that; a browser that has loaded the page writes it into the
+/// layout document (`web/src/hooks/use-page-owners.ts`).
+const OWNERS_KEY: &str = "pageOwners";
+/// The pages that are a chat's own when the document says nothing; the same two
+/// are named in `web/src/lib/chat-panels.ts`.
 const CHAT_PAGES: [&str; 2] = ["ext:browser", "ext:ide"];
 
 const KEY: &str = "chatPanels";
@@ -41,11 +44,19 @@ pub struct ChatPanelSummary {
     pub size: f64,
 }
 
-pub fn is_chat_page(screen: &str, asked: Option<BelongsTo>) -> bool {
+/// Whether `screen` is the calling chat's own: what the caller `asked` for,
+/// else what the page says, else the pages known to be.
+pub fn is_chat_page(screen: &str, asked: Option<BelongsTo>, layout: &Value) -> bool {
+    if !screen.starts_with(super::workspace::EXT_SCREEN_PREFIX) {
+        return false;
+    }
     match asked {
-        Some(BelongsTo::Chat) => screen.starts_with(super::workspace::EXT_SCREEN_PREFIX),
-        Some(BelongsTo::Workspace) => false,
-        None => CHAT_PAGES.contains(&screen),
+        Some(asked) => asked == BelongsTo::Chat,
+        None => match layout[OWNERS_KEY][screen].as_str() {
+            Some("chat") => true,
+            Some("workspace") => false,
+            _ => CHAT_PAGES.contains(&screen),
+        },
     }
 }
 
@@ -379,10 +390,35 @@ mod tests {
 
     #[test]
     fn whose_page_it_is() {
-        assert!(is_chat_page("ext:browser", None));
-        assert!(!is_chat_page("ext:kanban", None));
-        assert!(is_chat_page("ext:kanban", Some(BelongsTo::Chat)));
-        assert!(!is_chat_page("ext:browser", Some(BelongsTo::Workspace)));
-        assert!(!is_chat_page("traces", Some(BelongsTo::Chat)));
+        let nothing = json!({});
+        assert!(is_chat_page("ext:browser", None, &nothing));
+        assert!(!is_chat_page("ext:kanban", None, &nothing));
+        assert!(is_chat_page("ext:kanban", Some(BelongsTo::Chat), &nothing));
+        assert!(!is_chat_page(
+            "ext:browser",
+            Some(BelongsTo::Workspace),
+            &nothing
+        ));
+        assert!(!is_chat_page("traces", Some(BelongsTo::Chat), &nothing));
+
+        // What the page says counts before the names known here, and what the
+        // caller asked for before both.
+        let said = json!({ "pageOwners": {
+            "ext:notes": "chat", "ext:browser": "workspace", "ext:ide": 7, "traces": "chat"
+        } });
+        assert!(is_chat_page("ext:notes", None, &said));
+        assert!(!is_chat_page(
+            "ext:notes",
+            Some(BelongsTo::Workspace),
+            &said
+        ));
+        assert!(!is_chat_page("ext:browser", None, &said));
+        assert!(is_chat_page("ext:ide", None, &said));
+        assert!(!is_chat_page("traces", None, &said));
+        assert!(!is_chat_page(
+            "ext:notes",
+            None,
+            &json!({ "pageOwners": [] })
+        ));
     }
 }
