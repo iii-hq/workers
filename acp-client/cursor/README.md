@@ -26,7 +26,7 @@ A new chat waits up to 4 s for the list. A later one comes as `config_option_upd
 
 **A probe** lists the models and options like any other session, but loads none of Cursor's settings, so no hook and no MCP server of the person starts. It is kept in a temporary folder that goes with the process, and refuses `session/prompt` and `session/resume`.
 
-**Pictures.** Up to 5 in a message, PNG, JPEG, GIF or WebP, up to 15 MB each, as Cursor documents them for its agents. Others are refused before anything is sent.
+**Pictures.** Up to 5 in a message, PNG, JPEG, GIF or WebP, up to 15 MB each, as Cursor documents them for [its cloud agents](https://cursor.com/docs/cloud-agent/api/endpoints.md); its page for the library names none. Others are refused before anything is sent.
 
 | Code | When |
 |---|---|
