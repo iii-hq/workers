@@ -248,7 +248,8 @@ pub fn register(iii: &Arc<IIIClient>) {
             })
             .description(kind.description)
             .metadata(kind.metadata())
-            // The text is somebody's, and not sent yet.
+            // No other worker gets the unsent text by observing the call. It is
+            // traced and counted like any other.
             .observable(false),
         );
     }
