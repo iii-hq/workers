@@ -114,6 +114,8 @@ import { isQuickOpenKey, QUICK_OPEN_SHORTCUT, quickOpenPlatform } from './quick-
 import { QuickOpen } from './QuickOpen'
 import { recordFileUse } from './file-use'
 import { dirname, isUnder } from './paths'
+import { SaveNotice } from './SaveNotice'
+import { useSaveFile } from './save-file'
 import { createTabUiStateSaver, loadTabUiState, type TabUiState, type TerminalDock } from './persist'
 import {
   EMPTY_ROOT_MEMORY,
@@ -840,6 +842,15 @@ export function ShellExplorerPage({
   const activateTabId = useCallback((id: string) => showTab((s) => activateTab(s, id)), [showTab])
   const pinTabId = useCallback((id: string) => setTabs((s) => pinTab(s, id)), [])
 
+  const saving = useSaveFile(host)
+  const saveFile = saving.save
+  const downloadFile = useCallback(
+    (rel: string) => {
+      if (rootRef.current) saveFile(joinPath(rootRef.current, rel))
+    },
+    [saveFile],
+  )
+
   const dropFileCache = useCallback((path: string) => {
     objectUrlsRef.current.release(cacheRef.current.get(path)?.image)
     cacheRef.current.delete(path)
@@ -1095,6 +1106,7 @@ export function ShellExplorerPage({
         const currentRoot = rootRef.current
         void copyText(absolute && currentRoot ? joinPath(currentRoot, rel) : rel)
       },
+      download: downloadFile,
       compare: (rel) => compareFile(rel),
       findInFolder,
       newWorker: setNewWorkerBase,
@@ -1113,6 +1125,7 @@ export function ShellExplorerPage({
       afterDiskChange,
       openFileTab,
       openTerminalAt,
+      downloadFile,
       compareFile,
       findInFolder,
       refreshTree,
@@ -2861,6 +2874,7 @@ export function ShellExplorerPage({
                 </span>
               </Panel>
             ) : null}
+            {saving.state !== null ? <SaveNotice state={saving.state} onDismiss={saving.dismiss} /> : null}
             {pendingOpenError ? (
               <Panel className="shui-review-notice warn" role="alert">
                 <span className="shui-review-notice-icon" aria-hidden="true">
@@ -2907,6 +2921,7 @@ export function ShellExplorerPage({
                 onCloseAll={closeAllTabs}
                 onReveal={revealFolder}
                 onCopyPath={explorerActions.copyPath}
+                onDownload={downloadFile}
                 onCompare={compareFile}
                 onOpenFile={openPinnedFile}
               />

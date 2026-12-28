@@ -31,6 +31,7 @@ import { basename } from './paths'
 import { RepoSetup } from './RepoSetup'
 import { gitRemotes } from './repo-setup'
 import { RollbackDialog } from './RollbackDialog'
+import { downloadBlob } from './save-file'
 import { sameFolder, scmCleanCopy } from './scm-clean'
 import { changeMenu } from './scm-menus'
 import { readScmShowUnversioned, readScmViewMode, writeScmShowUnversioned, writeScmViewMode } from './scm-view'
@@ -82,17 +83,6 @@ function writePublishDismissed(root: string): void {
   } catch {
     // Storage may be blocked; the row stays hidden until the folder changes.
   }
-}
-
-/** Hands `text` to the browser as a file download. */
-function download(name: string, text: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/x-patch' }))
-  const link = document.createElement('a')
-  link.href = url
-  link.download = name
-  link.click()
-  // Some browsers read the blob after click() returns: free it later.
-  setTimeout(() => URL.revokeObjectURL(url), 30_000)
 }
 
 function plural(count: number, one: string, many: string): string {
@@ -388,7 +378,7 @@ export function CommitView({
                     ignore: (paths) => void scm.ignore(paths),
                     savePatch: (entries) =>
                       void scm.patch(entries, async (patch) => {
-                        download('changes.patch', patch)
+                        downloadBlob('changes.patch', new Blob([patch], { type: 'text/x-patch' }))
                         return `saved ${changeSummary(entries)} as changes.patch`
                       }),
                     copyPatch: (entries) =>

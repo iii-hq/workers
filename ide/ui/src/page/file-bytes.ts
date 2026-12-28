@@ -5,6 +5,7 @@
    URL. */
 
 import type { Host } from '@iii-dev/console-ui'
+import { formatBytes } from '@iii-dev/console-ui/format'
 import { IMAGE_CHUNK_BYTES } from './large-file'
 
 export interface ReadBytesChunk {
@@ -23,7 +24,7 @@ export interface ReadBytesOptions {
   parallel?: number
   signal?: AbortSignal
   onProgress?: (received: number, total: number) => void
-  /** Refuse files over this many bytes before reading anything. */
+  /** Refuse files over this many bytes after the first chunk, which says the size. */
   maxBytes?: number
 }
 
@@ -67,7 +68,7 @@ export async function readFileBytes(
   const parallel = Math.max(1, options.parallel ?? 2)
   const first = await readChunk(host, path, 0, chunk)
   if (options.maxBytes !== undefined && first.size > options.maxBytes) {
-    throw new Error(`file is ${first.size} bytes, over the ${options.maxBytes} byte preview limit`)
+    throw new Error(`The file has ${formatBytes(first.size)}, over the limit of ${formatBytes(options.maxBytes)}.`)
   }
   const parts: Uint8Array[] = new Array(Math.max(1, Math.ceil(first.size / chunk)))
   parts[0] = decodeBase64(first.content)

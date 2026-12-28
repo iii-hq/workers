@@ -36,6 +36,7 @@ function render(tabs: OpenTab[]) {
       onCloseAll={noop}
       onReveal={noop}
       onCopyPath={noop}
+      onDownload={noop}
       onCompare={noop}
       onOpenFile={noop}
     />,

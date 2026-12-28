@@ -48,6 +48,7 @@ interface EditorTabsProps {
   onCloseAll: () => void
   onReveal: (path: string) => void
   onCopyPath: (path: string, absolute: boolean) => void
+  onDownload: (path: string) => void
   onCompare: (path: string) => void
   onOpenFile: (path: string) => void
 }
@@ -69,6 +70,7 @@ function EditorTabsView({
   onCloseAll,
   onReveal,
   onCopyPath,
+  onDownload,
   onCompare,
   onOpenFile,
 }: EditorTabsProps) {
@@ -123,6 +125,10 @@ function EditorTabsView({
           : []),
         { id: 'copy-path', label: 'Copy path', onSelect: () => onCopyPath(path, true) },
         { id: 'copy-rel', label: 'Copy relative path', onSelect: () => onCopyPath(path, false) },
+        // Of a diff or an old revision this would be another text than shown.
+        ...(tab.target.kind === 'file'
+          ? [{ id: 'download', label: 'Download', onSelect: () => onDownload(path) } satisfies ContextMenuItem]
+          : []),
         { type: 'separator', id: 's2' },
         { id: 'reveal', label: 'Reveal in explorer', disabled: outside, onSelect: () => onReveal(path) },
         { id: 'compare', label: 'Compare with', disabled: outside, onSelect: () => onCompare(path) },
@@ -137,6 +143,7 @@ function EditorTabsView({
       onCloseAll,
       onPin,
       onCopyPath,
+      onDownload,
       onReveal,
       onCompare,
       onOpenFile,

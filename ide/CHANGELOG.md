@@ -4,6 +4,9 @@
 
 ### Added
 
+- **A file can be downloaded.** "Download" in the menu of a file in the
+  explorer, or of its tab, saves it to the computer the browser runs on, also
+  when iii runs on a server. Up to 512 MB; a large one shows how far it is.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

@@ -27,6 +27,7 @@ import {
   ChevronsDownUp,
   ClipboardCopy,
   Copy,
+  Download,
   Eye,
   FileDiff,
   FilePlus,
@@ -77,6 +78,8 @@ export interface ExplorerActions {
   duplicate: (rel: string) => Promise<void>
   openTerminal: (dir: string) => void
   copyPath: (rel: string, absolute: boolean) => void
+  /** Save the file to the computer the browser runs on. */
+  download: (rel: string) => void
   compare: (rel: string) => void
   /** Search the folder's contents in the Search view. */
   findInFolder: (dir: string) => void
@@ -540,6 +543,7 @@ function FilesTabView({
           icon: <ClipboardCopy />,
           onSelect: () => actionsRef.current.copyPath(rel, false),
         },
+        { id: 'download', label: 'Download', icon: <Download />, onSelect: () => actionsRef.current.download(rel) },
         { type: 'separator', id: 's2' },
         { id: 'rename', label: 'Rename', icon: <Pencil />, shortcut: 'F2', onSelect: () => beginRename(rel) },
         {
