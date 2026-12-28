@@ -3,17 +3,17 @@
 use super::*;
 use crate::log::Reason;
 
-const LIMITS: &str = "harness::usage-limits::list";
+const LIMITS: &str = "harness::usage-limits::check";
 const SEND: &str = "harness::send";
 const STATUS: &str = "harness::status";
 
-/// A harness whose turns end well, with these chats at a limit.
-fn with_limits(waits: Value) -> Arc<World> {
+/// A harness whose turns end well, and which says this about limits.
+fn with_limits(answer: Value) -> Arc<World> {
     let world = World::new();
     let sent = json!({ "accepted": true, "turn_id": "t-1" });
     world.serves(SEND, Duration::ZERO, Ok(sent));
     ends(&world, "completed");
-    says(&world, waits);
+    says(&world, answer);
     world
 }
 
@@ -22,20 +22,21 @@ fn ends(world: &World, status: &str) {
     world.serves(STATUS, Duration::ZERO, Ok(status));
 }
 
-fn says(world: &World, waits: Value) {
-    world.serves(LIMITS, Duration::ZERO, Ok(json!({ "waits": waits })));
+fn says(world: &World, answer: Value) {
+    world.serves(LIMITS, Duration::ZERO, Ok(answer));
+}
+
+fn no_limit() -> Value {
+    json!({ "ready": true })
 }
 
 fn lifted(world: &World) {
-    says(world, json!([]));
+    says(world, no_limit());
 }
 
-/// Another chat met the limit of the model, which is back at `until`.
+/// The model is at its limit, which is back at `until`.
 fn used_up(until: i64) -> Value {
-    json!([{
-        "session_id": "elsewhere", "turn_id": "t-0", "state": "off", "since_ms": 1,
-        "provider": "acme", "model": "small", "resets_at_ms": until,
-    }])
+    json!({ "ready": false, "reason": "limit", "until_ms": until, "provider_named": true })
 }
 
 fn in_an_hour() -> i64 {
@@ -161,7 +162,7 @@ async fn nothing_is_sent_while_the_limit_holds_and_one_run_is_made_after_seven_f
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_harness_that_knows_no_limits_and_a_function_wait_for_nothing() {
-    let world = with_limits(json!([]));
+    let world = with_limits(no_limit());
     lock(&world.targets).remove(LIMITS);
     let keeper = start(&world).await;
     let (_, expression) = seconds(1).await;
@@ -187,7 +188,7 @@ async fn a_harness_that_knows_no_limits_and_a_function_wait_for_nothing() {
 
 /// Also a quiet one, and one whose runs have a chat each.
 #[tokio::test(flavor = "multi_thread")]
-async fn whatever_its_runs_are_it_waits_only_when_the_limit_is_its_own() {
+async fn it_waits_whatever_its_runs_are() {
     let world = with_limits(used_up(in_an_hour()));
     for more in [json!({ "quiet": true }), json!({ "each_run": "new_chat" })] {
         let target = starts(more);
@@ -204,18 +205,6 @@ async fn whatever_its_runs_are_it_waits_only_when_the_limit_is_its_own() {
         keeper.shutdown();
         *lock(&world.stored) = HashMap::new();
     }
-    // Two accounts met it: the run may go on a third, or on the one that has
-    // room by now.
-    let mut accounts = used_up(in_an_hour());
-    let mut other = accounts[0].clone();
-    (accounts[0]["account"], other["account"]) = (json!("a"), json!("b"));
-    accounts.as_array_mut().unwrap().push(other);
-    says(&world, accounts);
-    let keeper = start(&world).await;
-    let (_, expression) = seconds(1).await;
-    create(&keeper, waking(&expression)).await;
-    until("it is sent", || sent(&world) == 1).await;
-    keeper.shutdown();
 }
 
 /// Whatever the schedule does about what it missed.
@@ -326,6 +315,12 @@ async fn a_change_keeps_the_run_and_looks_again_with_what_is_set_now() {
         ..Wanted::default()
     };
     keeper.update(&id, None, model).await.ok().unwrap();
+    until("it asks about the new one", || {
+        let asked = world.calls_of(LIMITS);
+        asked.last().unwrap().payload["model"] == "large"
+    })
+    .await;
+    lifted(&world);
     until("it is sent", || sent(&world) == 1).await;
     assert_eq!(world.calls_of(SEND)[0].payload["model"], "acme::large");
     assert_eq!(log(&keeper, &id).active[0].scheduled_at, Some(at));
@@ -395,12 +390,7 @@ async fn a_run_by_hand_asks_nothing_and_ends_the_wait_once_it_gets_through() {
 /// The chat's own answer comes first.
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_goes_into_a_chat_that_waits_before_it_carried_on() {
-    let due_at = |due: i64| {
-        json!([{
-            "session_id": "chat-7", "turn_id": "t-0", "state": "waiting", "since_ms": 1,
-            "due_at_ms": due, "model": "another",
-        }])
-    };
+    let due_at = |due: i64| json!({ "ready": false, "reason": "limit", "until_ms": due });
     let world = with_limits(due_at(in_an_hour()));
     let target = starts(json!({ "session_id": "chat-7" }));
     let more = Wanted {
@@ -478,8 +468,7 @@ async fn schedules_that_wait_for_the_same_limit_start_one_after_the_other() {
 /// Nobody names a time, so each tries at a time of its own.
 #[tokio::test(flavor = "multi_thread")]
 async fn schedules_that_wait_without_a_time_start_one_after_the_other_too() {
-    let met = json!({ "session_id": "c", "turn_id": "t-0", "state": "off", "since_ms": now_ms() });
-    let world = with_limits(json!([met]));
+    let world = with_limits(json!({ "ready": true, "met_at_ms": now_ms() }));
     let keeper = start(&world).await;
     let (_, expression) = seconds(1).await;
     let mut made = Vec::new();
@@ -544,7 +533,7 @@ async fn a_wait_behind_the_run_it_owed_hears_of_a_new_time() {
 /// The harness carries the run on, and the fires meanwhile make one more.
 #[tokio::test(flavor = "multi_thread")]
 async fn fires_behind_a_run_at_its_limit_are_owed_one_run() {
-    let world = with_limits(json!([]));
+    let world = with_limits(no_limit());
     let keeper = start(&world).await;
     let (first, expression) = seconds(5).await;
     let queued = Wanted {
@@ -554,13 +543,7 @@ async fn fires_behind_a_run_at_its_limit_are_owed_one_run() {
     let id = create(&keeper, queued).await;
     until("the first is sent", || sent(&world) == 1).await;
     let back = in_an_hour();
-    says(
-        &world,
-        json!([{
-            "session_id": format!("cron-{id}"), "turn_id": "t-1", "state": "waiting",
-            "since_ms": 1, "due_at_ms": back,
-        }]),
-    );
+    says(&world, used_up(back));
     let at_its_limit = json!({
         "status": "failed", "turn_id": "t-1", "observing": true, "result_error": "limit",
         "waiting_for_limit": { "until_ms": back, "provider_named": true },

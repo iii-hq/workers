@@ -433,13 +433,13 @@ when it is sent, and not said. A run that waited for
 
 ### A model at its usage limit
 
-A run that starts an agent starts only when its model can answer. Before each
-one cron asks the harness which chats stand at a usage limit
-(`harness::usage-limits::list`). Is the limit the run's own, nothing is sent and
-no chat is made: the schedule waits, says so in its `waiting`, and makes **one**
-run once the limit is back, for the latest of the times that passed. The history
-has one `skipped` entry with `waited_for: "limit"` for the others. To its agent
-that run is an ordinary one: it hears nothing of the wait.
+A run that starts an agent starts only when its model can answer. Before each one
+cron asks the harness whether it would meet a usage limit
+(`harness::usage-limits::check`). Would it, nothing is sent and no chat is made:
+the schedule waits, says so in its `waiting`, and makes **one** run once the limit
+is back, for the latest of the times that passed. The history has one `skipped`
+entry with `waited_for: "limit"` for the others. To its agent that run is an
+ordinary one: it hears nothing of the wait.
 
 | `waiting` | Description |
 |---|---|
@@ -449,17 +449,17 @@ that run is an ordinary one: it hears nothing of the wait.
 | `provider_named` | Whether the provider said that the limit is back at `until`. |
 | `passed` | How many times have passed. |
 
-**The limit is its own** when the chat it writes to stands at it (with
-`each_run: "new_chat"`, the chat of its last run or one in progress), unless the
-schedule names another model by now, or another harness for its new chats. A chat
-somebody chose that waits to carry on does that first, whatever model the schedule
-names. It is also its own when any chat of the same harness met it on the same
-provider and model, `target.agent.model` names both (`provider::model`), and the
-provider said until when. Does such a
-chat name an account, the run may go on another that has room, and it starts. So
-it does when nobody can say, with a harness that does not know
-`harness::usage-limits::list`, for instance. A schedule that calls a function has
-no model and asks nobody.
+**Which limit counts** is the harness's to say. Cron tells it the chat (with
+`each_run: "new_chat"`, that of the latest run since the schedule was changed),
+the harness, the provider and the model as far as the schedule names them, and
+when a run last got an answer: a limit met before that is lifted. The chat's own
+limit counts, unless the schedule names another model by now, and one that another
+chat met on the same model, when neither names an account or both the same one. Of
+several the latest time counts. With a bare model id instead of `provider::model`,
+others' don't. A chat somebody chose that waits to carry on does that first,
+whatever model the schedule names. When nobody can say, the run starts, with a
+harness that does not know the function for instance. A schedule that calls a
+function has no model and asks nobody.
 
 **When it goes on.** Ten seconds after `until`, so that the chats that wait for
 the same limit carry on first, and three seconds after each schedule that has
@@ -479,6 +479,7 @@ somebody tries: `cron::schedules::run` does.
 | `expires_at` passes, or `max_fires` is used up | It is over. The run it owes counts as one of `max_fires`, and is not made after the end. |
 | Another target | It looks at once. |
 | Other times | It still owes the run. |
+| Any change, with `each_run: "new_chat"` | It looks again without the chat of its last run, so the run it owes may start at once and meet the limit. |
 | A restart | It waits until the same time, and still owes one run, whatever `missed` says. With `run_once` that one also makes up for what passed while nothing ran. |
 
 **A run that meets the limit** on its way goes on as the same run when the
