@@ -420,6 +420,30 @@ it('asks for the choices of more than ten places in parts, and shows one twice t
   ).toEqual([10, 1])
 })
 
+it('offers only the people of the places that are chosen', async () => {
+  const by = (host: string, name: string) =>
+    answer({
+      items: [
+        item('1', { id: host, host, author: { id: name.toLowerCase(), name } }),
+      ],
+    })
+  await show(
+    {
+      harbor: () => by('harbor.example.com', 'Bo'),
+      pier: () => by('pier.example.com', 'Ida'),
+    },
+    [source('harbor', 'Harbor'), source('pier', 'Pier')],
+  )
+  await press('Filters')
+  await act(async () => row('Place')?.click())
+  await act(async () => row('pier.example.com')?.click())
+  await settle()
+  await act(async () => row('Author')?.click())
+  await settle()
+  expect(row('Ida')).toBeTruthy()
+  expect(row('Bo')).toBeUndefined()
+})
+
 it('clears what was typed as a filter, and keeps the words', async () => {
   keep({ query: 'author:bo tide' })
   await show({ harbor: () => answer({ items: [item('1')] }) })

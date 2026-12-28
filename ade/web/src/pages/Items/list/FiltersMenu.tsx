@@ -96,6 +96,8 @@ export function FiltersMenu({
       ),
     )
   const places = placesToChoose(seen, sources, view.places)
+  // With places chosen only their hosts are asked, and only theirs are offered.
+  const asked = view.places.length > 0 ? view.places : sources
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -187,7 +189,7 @@ export function FiltersMenu({
                 field === 'reviewer'
                   ? []
                   : seen[field].filter((one) =>
-                      sources.some((source) => isOn(source, one)),
+                      asked.some((where) => isOn(where, one)),
                     )
               }
               workers={workers}

@@ -436,6 +436,7 @@ async fn floor_refusal(deps: &Deps, record: &PendingApprovalRecord) -> Option<De
         namespace: record.namespace.as_deref(),
         implicit_namespace: record.implicit_namespace.as_deref(),
         arguments: args,
+        limited: false,
     };
     let function_id = &record.function_id;
     Some(match ladder::floor_denial(&cfg, &view)? {

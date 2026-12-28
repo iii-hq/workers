@@ -5,9 +5,7 @@ import { findAction } from './allowed-actions'
 import { type Choice, ChoicePicker } from './ChoicePicker'
 import { useItemActions } from './item-actions'
 
-// GitHub's worker has only the name so far.
-const takesAway = ({ removes, field }: Need) =>
-  removes ?? field.startsWith('remove')
+const takesAway = ({ removes }: Need) => !!removes
 
 const FIELDS: Record<string, ChoicesRequest['field']> = {
   labels: 'label',
