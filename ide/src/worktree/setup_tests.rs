@@ -369,3 +369,34 @@ async fn a_percent_is_told_once_and_goes_with_the_last_file() {
     setup.percent(None);
     assert_eq!(percent(), None);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_a_call_that_waits_for_another_leaves_that_ones_worktree() {
+    let (_dir, repo) = cloned();
+    endless_checkout(&repo);
+    let all = Setups::new(None);
+    let start = |id: &'static str| {
+        let (all, repo) = (all.clone(), repo.clone());
+        tokio::spawn(async move { make(&all, &repo, id, "a").await })
+    };
+    let first = start("first");
+    let file = repo.with_file_name("repo.a").join("base.txt");
+    for _ in 0..500 {
+        if file.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let second = start("second");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!second.is_finished());
+    let answer = tokio::time::timeout(Duration::from_secs(5), all.cancel("second"));
+    assert!(answer.await.unwrap().cancelled);
+    assert_eq!(second.await.unwrap().unwrap_err().code, "S225");
+    // The first one goes on, with all it has made.
+    assert!(file.exists() && !first.is_finished());
+    assert_eq!(all.get("first").unwrap().phase, Phase::Running);
+    assert_eq!(sh(&repo, &["worktree", "list"]).lines().count(), 2);
+    assert!(all.cancel("first").await.cancelled);
+}
