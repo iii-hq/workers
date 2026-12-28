@@ -2551,7 +2551,7 @@ impl Stack {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
             let mut snap = snapshot(S, size, 0, 916_000);
             snap["cache_expires_at_ms"] = json!(now.unwrap().as_millis() as i64 + ends_in);
-            let mut turn = ended_turn(S, snap.clone());
+            let turn = ended_turn(S, snap.clone());
             store.put("harness_context", S, snap);
             store.put("harness_turn", S, turn.clone());
             serde_json::from_value(turn).unwrap()
@@ -2587,7 +2587,10 @@ async fn a_summary_is_written_before_the_cache_ends_and_used_on_return() {
     stack.summary_ready().await;
     {
         let store = stack.store();
-        assert!(store.customs(S).is_empty(), "the conversation stays whole");
+        // The end of the test's turn writes a notice of its own.
+        let compacted = store.custom(S, "compaction", None);
+        assert!(compacted.is_none(), "the conversation stays whole");
+        assert!(store.custom(S, "notice", Some("compacting")).is_none());
         assert!(store.events_of(ON_COMPACTION_FN).is_empty());
         let sent = store.sent("context::compact");
         assert_eq!(sent.len(), 1);
