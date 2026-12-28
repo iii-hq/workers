@@ -1781,7 +1781,6 @@ impl Worker {
             return;
         }
         let mut prompt = text.clone();
-        let files = crate::cli::attachments::attaches(message);
         let trimmed = text.trim();
         if trimmed.starts_with('/')
             && trimmed
@@ -1812,10 +1811,7 @@ impl Worker {
                     pane.leave(command);
                 }
                 let stopped = || !self.turn_runs(id, &turn_id);
-                let entered = match files {
-                    true => pane.paste_command_and_enter(&prompt, stopped).await,
-                    false => pane.paste_and_enter(&prompt, stopped).await,
-                };
+                let entered = pane.paste_command_and_enter(&prompt, stopped).await;
                 if !matches!(entered, Ok(true)) {
                     self.with(id, |s| s.shell = None);
                 }

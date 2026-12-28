@@ -271,7 +271,10 @@ What the Chat gets:
   only as the message's own first character, not once an unseen one before it
   is gone, and a `/` with no name after it is text, as is a `!` alone. A
   message that is only `exit`, `quit`, `:q` or `:wq` gets a full stop, so
-  Claude Code answers it instead of closing.
+  Claude Code answers it instead of closing. A `/name` with arguments is typed
+  in two pastes, its name and its arguments: Claude Code takes one paste of four
+  lines or more, or of more than some 800 characters, for text, a `/name` in it
+  too, and the command would not run.
 - **Messages while it works.** A message sent while Claude Code works goes
   into the running turn, as in Claude Code's terminal: it is typed into the
   session at once, Claude Code queues it and its model reads it at its next
@@ -330,10 +333,7 @@ What the Chat gets:
   arguments of a command (`/review src /tmp/…/1798…-a.png`), so `$ARGUMENTS` has
   them and `$1`, `$2` count each as one. Of a file that could not be saved, the
   message says only that one is missing, a token of it becomes
-  `@attachment(id="not-delivered")`, and the notice in the Chat has the name. A
-  command with files is typed in two pastes, its name and its arguments: Claude
-  Code takes one paste of four lines or more, or of more than some 800
-  characters, for text, a `/name` in it too.
+  `@attachment(id="not-delivered")`, and the notice in the Chat has the name.
 - **Old copies of attachments** are removed when a message with attachments
   comes: those of more than 7 days, then the oldest past 1 GiB in all, never one
   of the last 24 hours. A copy goes only as it was saved, by the worker's own
