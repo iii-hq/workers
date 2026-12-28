@@ -31,9 +31,5 @@ export function StatusPill({
   label: string
   variant?: 'default' | 'warn' | 'alert' | 'accent'
 }) {
-  return (
-    <Badge variant={variant} className="normal-case tracking-normal">
-      {label}
-    </Badge>
-  )
+  return <Badge variant={variant}>{label}</Badge>
 }
