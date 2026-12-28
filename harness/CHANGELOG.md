@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **A question can leave the agent working.** `harness::ask` takes
   `keep_working: true`: the turn goes on, and the answer joins it or starts a
   new one. The entry and the result details carry it. A chat message with a line

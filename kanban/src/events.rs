@@ -167,7 +167,8 @@ impl TicketPayload {
     pub fn summarized(&self) -> TicketPayload {
         match self {
             TicketPayload::Full(view) => {
-                TicketPayload::Summary(Box::new(summarize(&view.ticket, view.plan.as_ref())))
+                let (plan, after) = (view.plan.as_ref(), view.after.clone());
+                TicketPayload::Summary(Box::new(summarize(&view.ticket, plan, after)))
             }
             TicketPayload::Summary(summary) => TicketPayload::Summary(summary.clone()),
         }
