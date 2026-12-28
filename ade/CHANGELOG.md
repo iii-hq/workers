@@ -4,6 +4,15 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **One set of logos.** A harness, the service behind it and its models show the same logo in the
+  same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
+  blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
+  registry's for other agents; they ship with the console, which never loads one from the internet.
+  In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
+  In a reply's header the model's logo now stands beside the model's name. The console serves
+  their notices at `/NOTICE.txt`.
 - **One picker for the harness, the model and its options.** The composer's model button opens
   T3 Code's model picker, on iii's harnesses and models: favorites and harnesses down the side,
   their models beside them, and the effort, speed and other options of the current model next to
@@ -14,13 +23,6 @@
   settings and adding one. It opens from the picker's +, Settings and ⌘K. A model you never use can be
   hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
   last model lookup stands in xAI's settings.
-- **One set of logos.** A harness, the service behind it and its models show the same logo in the
-  same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
-  blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
-  registry's for other agents; they ship with the console, which never loads one from the internet.
-  In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
-  In a reply's header the model's logo now stands beside the model's name. The console serves
-  their notices at `/NOTICE.txt`.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -30,19 +32,6 @@
 
 ### Added
 
-- **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
-  (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
-  wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
-  has a reset. Nothing changes until something is chosen.
-- **The effort beside the model as bars.** Settings, Appearance has "Effort display": the level's
-  name, as before, or bars that rise from the model's lowest level and are filled up to the chosen
-  one. The tooltip with a mouse and the button's name for screen readers still say the level.
-  Default, Max and Ultra get no bar and keep their name, so Extra High fills all bars also where
-  the model has Max above it. Off is all bars faint. A model with fewer than two levels that get a
-  bar, or with more than seven levels, not counting those that always stay a word, keeps the names.
-- **A star on every model.** A click on it makes the model a favorite, or takes that away. There
-  is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
-  already have stay, and are shared by every harness that offers the model.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -59,6 +48,9 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **A star on every model.** A click on it makes the model a favorite, or takes that away. There
+  is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
+  already have stay, and are shared by every harness that offers the model.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (Providers › Claude Code) has the same switch after
@@ -77,6 +69,16 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
+  (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
+  wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
+  has a reset. Nothing changes until something is chosen.
+- **The effort beside the model as bars.** Settings, Appearance has "Effort display": the level's
+  name, as before, or bars that rise from the model's lowest level and are filled up to the chosen
+  one. The tooltip with a mouse and the button's name for screen readers still say the level.
+  Default, Max and Ultra get no bar and keep their name, so Extra High fills all bars also where
+  the model has Max above it. Off is all bars faint. A model with fewer than two levels that get a
+  bar, or with more than seven levels, not counting those that always stay a word, keeps the names.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
