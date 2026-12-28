@@ -4,6 +4,7 @@ import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { chatSkills as chatSkillsOf } from '@/lib/chat-skills'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
 import type { SlashCommand } from '@/lib/slash-commands'
 import { RichComposerFromProps } from './like-classic/props.fixture'
@@ -177,6 +178,48 @@ it('lists the page, the harness, the workers and the skills together', async () 
   expect(rows()).toEqual(['model', 'init', 'standup', 'review'])
   const list = document.querySelector('[data-composer-menu] [role="listbox"]')
   expect(list?.getAttribute('aria-label')).toBe('Commands and skills')
+})
+
+// Prevents: a skill that is off in the project offered like the others, one that
+// cannot be found any more, and the switch flipped by picking the skill.
+it('leaves out what is off, and offers it once it is named in full', async () => {
+  answers = { [SKILLS]: () => skills('review', 'code-review', 'release') }
+  const write = vi.fn()
+  const chatSkills = chatSkillsOf({
+    chatId: 'menu',
+    project: { skills: { Review: false }, servers: {} },
+    general: { skills: {}, servers: {} },
+    write,
+  })
+  await render(undefined, undefined, { chatSkills })
+  await type('/')
+  expect(rows()).toEqual(['compact', 'code-review', 'release'])
+  await type('revie')
+  expect(rows()).toEqual(['code-review'])
+  await type('w')
+  expect(rows()).toEqual(['code-review', 'review', 'review'])
+  expect(
+    options()
+      .map((row) => row.textContent)
+      .slice(1),
+  ).toEqual([
+    '/reviewIt is off in this project. Use it for this message',
+    '/reviewSwitch it on in this project',
+  ])
+  expect(chatSkills.picked('review')).toBe(false)
+  await press('ArrowDown')
+  await press('Enter')
+  expect(chatSkills.picked('review')).toBe(true)
+  expect(write).not.toHaveBeenCalled()
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('/skill:review')
+
+  await type('/review')
+  await press('ArrowUp')
+  await press('Enter')
+  expect(write.mock.calls).toEqual([[{ skills: { review: null } }, 'review']])
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('/skill:review')
 })
 
 // Prevents: `/compact` picked where it is only a word.

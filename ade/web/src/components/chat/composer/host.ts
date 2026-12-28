@@ -36,6 +36,7 @@ import type { ReactNode } from 'react'
 import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
+import type { ChatSkills } from '@/lib/chat-skills'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
@@ -147,6 +148,8 @@ export interface ComposerModelsHost {
 export interface ComposerCommandsHost {
   functions?: FunctionEntry[]
   slash?: readonly SlashCommand[]
+  /** The skills that are off in this chat; absent when none can be. */
+  skills?: ChatSkills
   /** Where worker mention searches (`@kanban:…`) are asked from. */
   mentionContext?: MentionSearchContext
 }

@@ -60,6 +60,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     functionEntries: commands.functions,
     mentionContext: commands.mentionContext,
     slashCommands: commands.slash,
+    chatSkills: commands.skills,
 
     searchFiles: files.search,
     onOpenFileMention: files.onOpenMention,

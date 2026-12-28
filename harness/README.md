@@ -1520,7 +1520,8 @@ stays off, beside what is off in general, and the turn runs. For iii's own agent
   names it says that it is switched off in place of its text. When a turn
   starts, the agent is told what joined and left the list, and not to follow a
   skill this conversation has loaded and that is off now (its text stays in the
-  conversation), or that it may again. The list in the prompt stays as the
+  conversation), or that it may again. A skill the person sends along by hand
+  counts for that message; after it the agent is told again. The list in the prompt stays as the
   conversation began, so after a compaction it can still name a skill switched
   off since; loading it is refused.
 - Every function of a server that is off, `mcp::<server>::*`, is denied by the

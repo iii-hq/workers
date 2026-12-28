@@ -24,6 +24,7 @@ import {
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
+import type { ChatSkills } from '@/lib/chat-skills'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
   fuzzyFilterSlash,
@@ -39,7 +40,7 @@ import { $createSlashCommandNode } from './SlashCommandNode'
 class SlashCommandOption extends MenuOption {
   entry: SlashCommand
   constructor(entry: SlashCommand) {
-    super(entry.command)
+    super(entry.id ?? entry.command)
     this.entry = entry
   }
 }
@@ -56,6 +57,8 @@ interface SlashCommandsPluginProps {
   page?: readonly SlashCommand[]
   /** The chat's harness: one other than iii lists its own commands too. */
   harness?: string
+  /** The skills that are off in this chat; absent when none can be. */
+  chatSkills?: ChatSkills
 }
 
 /* `/` after a start-of-line, whitespace or `(` — the same boundary as `@`
@@ -171,24 +174,26 @@ export function SlashCommandsPlugin({
   compact = true,
   page,
   harness,
+  chatSkills,
 }: SlashCommandsPluginProps = {}) {
   const [query, setQuery] = useState<string | null>(null)
 
   // Whether the `/` starts the message; behind other words only skills count.
   const [leads, setLeads] = useState(true)
   const other = Boolean(harness && harness !== DEFAULT_HARNESS_ID)
-  const { entries, note, refresh } = useSlashEntries({
+  const { entries, offRows, note, refresh } = useSlashEntries({
     harness,
     compact,
     page,
     leads,
+    chatSkills,
   })
   const options = useMemo(
     () =>
-      fuzzyFilterSlash(query ?? '', entries).map(
+      [...fuzzyFilterSlash(query ?? '', entries), ...offRows(query ?? '')].map(
         (entry) => new SlashCommandOption(entry),
       ),
-    [query, entries],
+    [query, entries, offRows],
   )
   const sure = options.length > 0 && namesIt(query ?? '', options[0].entry)
 
@@ -220,6 +225,7 @@ export function SlashCommandsPlugin({
       closeMenu: () => void,
     ) => {
       if (option.entry.disabled) return
+      option.entry.onPick?.()
       if (option.entry.run) {
         textNodeContainingQuery?.remove()
         closeMenu()

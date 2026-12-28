@@ -4,6 +4,7 @@ import { parseHarnessCatalog } from '@/lib/harnesses'
 import {
   draftPatches,
   filterToolRows,
+  offLevel,
   parseToolSwitches,
   placesLine,
   projectToolsText,
@@ -47,6 +48,22 @@ describe('parseToolSwitches', () => {
     const switches = parseToolSwitches({ servers: { Linear: false } })
     expect(switchOf(switches, 'servers', ' linear')).toBe(false)
     expect(switchOf(switches, 'skills', 'linear')).toBeUndefined()
+  })
+})
+
+describe('offLevel', () => {
+  it("goes by the project's switch, then by the general one", () => {
+    const general = parseToolSwitches({ skills: { review: false } })
+    const project = parseToolSwitches({
+      skills: { Review: true, release: false },
+    })
+    const level = (name: string, own: typeof project | null) =>
+      offLevel(own, general, 'skills', name)
+    expect(level('review', project)).toBeNull()
+    expect(level('Release', project)).toBe('project')
+    expect(level('review', NONE)).toBe('general')
+    expect(level('review', null)).toBe('general')
+    expect(level('other', project)).toBeNull()
   })
 })
 

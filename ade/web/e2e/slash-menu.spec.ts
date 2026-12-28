@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test'
 import { expect, openSession, test } from './harness-stack'
+import { addSkillThatIsOff, pickTheSkillThatIsOff } from './skill-that-is-off'
 
 /*
  * The composer's `/` menu in a real console, on the scripted stack of harness
@@ -25,6 +26,7 @@ test('lists, finds, and carries out what the page does itself', async ({
     page.screenshot({ path: info.outputPath(`${name}.png`) })
   const conversation = stack.ready.session.id
   await page.setViewportSize({ width: 1440, height: 900 })
+  await addSkillThatIsOff(stack)
   await openSession(page, stack)
   const transcript = page.locator(`[data-chat-session-id="${conversation}"]`)
   const input = page.getByRole('textbox', { name: 'message composer' })
@@ -56,6 +58,9 @@ test('lists, finds, and carries out what the page does itself', async ({
   await expect(page.getByText('No matching command')).toBeVisible()
   await picture('3-nothing')
   for (let i = 0; i < 4; i += 1) await page.keyboard.press('Backspace')
+  await pickTheSkillThatIsOff(menu(page), stack, picture)
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.press('Backspace')
 
   // Behind other words only what works there, and the words stay.
   await page.keyboard.type('Fix it /')

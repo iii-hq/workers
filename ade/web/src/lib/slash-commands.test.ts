@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { chatSkills } from '@/lib/chat-skills'
 import {
   expandSlashInvocations,
   fetchHarnessCommands,
@@ -276,6 +277,46 @@ describe('expandSlashInvocations gate', () => {
     expect(await expandSlashInvocations('/etc is full')).toEqual([])
     expect(await expandSlashInvocations('/compact now')).toEqual([])
     expect(await expandSlashInvocations('/skill:coder/index go')).toEqual([])
+    setDynamicSlashEntries(null)
+  })
+
+  // Prevents: a pasted `/skill:` that brings a skill along that is off, and one
+  // picked "for this message" that goes as a pointer to a copy the agent was
+  // told not to follow.
+  it('sends a skill that is off only when it was picked, and in full', async () => {
+    call.mockClear()
+    setDynamicSlashEntries([
+      { command: '/skill:kits/review', description: '', skill: 'review' },
+      { command: '/skill:release', description: '', skill: 'release' },
+    ])
+    call.mockResolvedValue({ id: 'kits/review', title: '', body: 'Review so.' })
+    const skills = chatSkills({
+      chatId: 'send',
+      project: { skills: { review: false }, servers: {} },
+      general: { skills: {}, servers: {} },
+      write: () => {},
+    })
+    const send = () =>
+      expandSlashInvocations(
+        '/skill:kits/review then /skill:release',
+        new Set(['kits/review', 'release']),
+        [],
+        skills,
+      )
+    const [review, release] = await send()
+    expect(call).not.toHaveBeenCalled()
+    expect(review).toEqual({
+      status: 'off',
+      command: '/skill:kits/review',
+      name: 'review',
+      where: 'off in this project',
+    })
+    expect(release).toMatchObject({ status: 'attached' })
+    skills.useOnce('kits/review')
+    expect((await send())[0]).toMatchObject({
+      status: 'attached',
+      block: expect.stringContaining('Review so.'),
+    })
     setDynamicSlashEntries(null)
   })
 

@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test'
 import { expect, openSession, test } from './harness-stack'
+import { addSkillThatIsOff, pickTheSkillThatIsOff } from './skill-that-is-off'
 
 /*
  * The menus of the rich text composer in a real console, on the scripted stack
@@ -33,6 +34,7 @@ test('lists, finds, and carries out what the page does itself', async ({
   const picture = (name: string) =>
     page.screenshot({ path: info.outputPath(`${name}.png`) })
   await page.setViewportSize({ width: 1440, height: 900 })
+  await addSkillThatIsOff(stack)
   await openSession(page, stack)
   const input = editor(page)
 
@@ -61,6 +63,8 @@ test('lists, finds, and carries out what the page does itself', async ({
   await page.keyboard.type('zzz')
   await expect(menu(page)).toContainText('No matching command')
   await picture('2-nothing')
+  await empty(page)
+  await pickTheSkillThatIsOff(menu(page), stack, picture)
   await empty(page)
 
   // Behind other words only what works there, and the words stay.

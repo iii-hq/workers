@@ -77,6 +77,9 @@
   The project dialog (new and edit) has the same table with a choice per name: as everywhere (it
   says whether that is on or off), on here, off here, or only in this project, which also switches
   the name off in general.
+  In a chat, a skill that is off is not in the `/` menu and no phrase brings it. Its full name does:
+  "Use it for this message" sends it along once, and "Switch it on" does that for good. A
+  `/skill:…` that was pasted or typed out goes as plain words then, and a line says so.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

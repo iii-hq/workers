@@ -13,8 +13,10 @@ import {
   type SkillEntry,
   skillBodyWithBaseDir,
 } from '@/lib/backend/directory-prompts'
+import { type ChatSkills, OFF_WORDS } from '@/lib/chat-skills'
 import { getIiiClient } from '@/lib/iii-client'
 import { SKILL_PREFIX, searchSlash } from '@/lib/slash-search'
+import { skillName, toolKey } from '@/lib/tool-switches'
 
 /** Where a skill comes from, for its label in the menu. */
 export interface SkillOrigin {
@@ -39,6 +41,10 @@ export interface SlashCommand {
   yields?: boolean
   /** Picked, it acts at once and only its own letters go. */
   run?: () => void
+  /** The name agents call it by, of a skill: what a switch goes by. */
+  skill?: string
+  /** What else a pick does, beside putting it into the text. */
+  onPick?: () => void
 }
 
 /** A harness's own slash commands, `{ harness, commands: [{ name, description, input_hint? }] }`. */
@@ -253,6 +259,7 @@ export async function fetchSkillEntries(): Promise<SlashCommand[]> {
     command: `${SKILL_PREFIX}${skill.id}`,
     description: skill.description || skill.title,
     origin: skillOrigin(skill.source),
+    skill: skillName(skill),
   }))
   // A menu and a send can read at once: the one that asked last knows best.
   if (read > skillsFrom) {
@@ -263,8 +270,47 @@ export async function fetchSkillEntries(): Promise<SlashCommand[]> {
   return dynamicSlashEntries ?? entries
 }
 
+/**
+ * The rows for a skill that is off in this chat and that `query` names in
+ * full: use it for this message, or switch it on.
+ */
+export function offSkillRows(
+  query: string,
+  entries: readonly SlashCommand[],
+  skills: ChatSkills,
+): SlashCommand[] {
+  const typed = toolKey(query).replace(/^skill:/, '')
+  const named = entries.flatMap((entry) => {
+    const { skill } = entry
+    const level = skill && skills.off(skill)
+    const id = slashCommandLabel(entry.command)
+    return level && [toolKey(skill), toolKey(id)].includes(typed)
+      ? [{ entry, id, skill, level }]
+      : []
+  })
+  if (named.length === 0) return []
+  const [{ entry: first, id: firstId, skill: name }] = named
+  return [
+    ...named.map(({ entry, id, level }) => ({
+      ...entry,
+      id: `once:${id}`,
+      description: `It is ${OFF_WORDS[level]}. Use it for this message`,
+      onPick: () => skills.useOnce(id),
+    })),
+    // One switch counts for every copy of a name.
+    {
+      command: first.command,
+      id: `on:${firstId}`,
+      description: `Switch it on in ${skills.inProject ? 'this' : 'every'} project`,
+      onPick: () => skills.switchOn(firstId, name),
+    },
+  ]
+}
+
 export type SlashExpansion =
   | { status: 'attached'; block: string; inv: SlashInvocation }
+  /** Off in this chat, and nobody picked it: it goes out as the words it is. */
+  | { status: 'off'; command: string; name: string; where: string }
   | { status: 'failed'; command: string }
 
 /**
@@ -307,11 +353,16 @@ export function loadedSkillIds(
  *
  * `said`: skills the person asked for in words of their own (`skill-phrases`).
  * They go the same way.
+ *
+ * `skills`: what is off in the chat. A `/skill:<id>` of one goes along only
+ * when it was picked for it, and then with its text: the agent was told not to
+ * follow an earlier copy.
  */
 export async function expandSlashInvocations(
   text: string,
   loaded?: ReadonlySet<string>,
   said: readonly string[] = [],
+  skills?: Pick<ChatSkills, 'off' | 'picked'>,
 ): Promise<SlashExpansion[]> {
   const typed = parseSlashInvocations(text)
   const offered =
@@ -324,12 +375,18 @@ export async function expandSlashInvocations(
       )
     : typed
   const ids = new Set(known.map((inv) => inv.id))
+  const expandTyped = (inv: SlashInvocation) => {
+    const command = invocationCommand(inv)
+    if (!offered) return { status: 'failed' as const, command }
+    const name = offered.find((e) => e.command === command)?.skill
+    const level = name && skills?.off(name)
+    if (!level) return expandOne(inv, loaded)
+    return skills?.picked(inv.id)
+      ? expandOne(inv)
+      : { status: 'off' as const, command, name, where: OFF_WORDS[level] }
+  }
   return Promise.all([
-    ...known.map((inv) =>
-      offered
-        ? expandOne(inv, loaded)
-        : { status: 'failed' as const, command: invocationCommand(inv) },
-    ),
+    ...known.map(expandTyped),
     ...said
       .filter((id) => !ids.has(id))
       .map((id) => expandOne({ kind: 'skill', id }, loaded)),

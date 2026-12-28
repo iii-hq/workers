@@ -37,6 +37,7 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useApprovalSettings } from '@/hooks/use-approval-settings'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
+import { useChatSkills } from '@/hooks/use-chat-skills'
 import { harnessStartingModel, uid } from '@/hooks/use-conversations'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
@@ -98,7 +99,7 @@ import {
   mergeFiredObservers,
   type SessionObserverInfo,
 } from '@/lib/backend/observers'
-import { NO_PROJECT, tildePath } from '@/lib/backend/projects'
+import { NO_PROJECT, projectOf, tildePath } from '@/lib/backend/projects'
 import {
   type SessionObserverLoader,
   startSessionObserverLoader,
@@ -825,19 +826,23 @@ export function ChatView({
           (project) => project.id === conversation.projectId,
         ) ?? null)
       : null
+  const folderProject = projectOf(
+    conversation.workingDir,
+    chatProjects.projects,
+  )
   // The folder chip's colour: the chat's project, else (a chat with none
   // yet) the project the chosen folder belongs to.
-  const composerProjectColor =
-    chatProject?.color ??
-    (conversation.workingDir
-      ? chatProjects.projects.find((project) =>
-          project.folders.some(
-            (folder) =>
-              conversation.workingDir === folder ||
-              conversation.workingDir?.startsWith(`${folder}/`),
-          ),
-        )?.color
-      : undefined)
+  const composerProjectColor = (chatProject ?? folderProject)?.color
+  const chatSkills = useChatSkills({
+    chatId: conversation.id,
+    // As the harness tells it: a folder decides only for a chat without a choice.
+    project: conversation.projectId ? chatProject : folderProject,
+    enabled: realBackend,
+    warn: (text) =>
+      onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
+  })
+  const chatSkillsRef = useRef(chatSkills)
+  chatSkillsRef.current = chatSkills
   // Claude Code accounts (chat-projects §4.3): the chip and the limit card,
   // for claude-code conversations on an engine with the whole feature.
   const claudeAccounts = useClaudeAccounts(realBackend)
@@ -3314,6 +3319,7 @@ export function ChatView({
               trimmed,
               loadedSkillIds(messagesRef.current),
               payload.skills,
+              chatSkillsRef.current,
             )
           : []
       const slashChips: Attachment[] = []
@@ -3321,6 +3327,13 @@ export function ChatView({
         if (expansion.status === 'attached') {
           attachedBlocks = [...(attachedBlocks ?? []), expansion.block]
           slashChips.push(slashChip(expansion.inv, expansion.block.length))
+        } else if (expansion.status === 'off') {
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(
+              `The skill ${expansion.name} is ${expansion.where}, so ${expansion.command} went out as plain words. To use it once, or to switch it on, type /${expansion.name} and pick it in the menu.`,
+            ),
+          )
         } else {
           onAppendMessage(
             conversationId,
@@ -5012,6 +5025,7 @@ export function ChatView({
     commands: {
       functions: functionEntries,
       slash: chatCommands.commands,
+      skills: chatSkills,
       mentionContext,
     },
     files: {

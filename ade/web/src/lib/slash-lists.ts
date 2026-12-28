@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import { onCatalog } from '@/lib/chat-capabilities'
+import type { ChatSkills } from '@/lib/chat-skills'
 import { isFunctionNotFound } from '@/lib/errors'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
@@ -7,6 +8,7 @@ import {
   fetchHarnessCommands,
   fetchSkillEntries,
   mergeSlashEntries,
+  offSkillRows,
   parseOwnCommand,
   SKILL_PREFIX,
   SLASH_COMMANDS,
@@ -335,6 +337,8 @@ export function useGoesToAgent({
 
 export interface SlashEntries {
   entries: SlashCommand[]
+  /** The rows behind them for a skill that is off and that is named in full. */
+  offRows: (query: string) => SlashCommand[]
   /** What the menu still has to say about its lists. */
   note: string | null
   /** A menu opened: reads what is missing or old. */
@@ -345,29 +349,40 @@ export interface SlashEntries {
  * The menu's entries in a chat of `harness`. `compact`: iii's `/compact` works
  * there. `page`: the commands the page around the composer carries out.
  * `leads`: the `/` starts the message; behind other words only skills and what
- * says so (`anywhere`) do anything.
+ * says so (`anywhere`) do anything. `chatSkills`: what is off in the chat.
  */
 export function useSlashEntries({
   harness,
   compact,
   page = NO_COMMANDS,
   leads,
+  chatSkills,
 }: {
   harness: string | undefined
   compact: boolean
   page?: readonly SlashCommand[]
   leads: boolean
+  chatSkills?: ChatSkills
 }): SlashEntries {
   const other = agentOf(harness)
   const skills = useList(SKILLS)
+  const usable = useMemo(
+    () =>
+      (skills.entries ?? []).filter(
+        ({ skill }) => !(skill && chatSkills?.off(skill)),
+      ),
+    [skills.entries, chatSkills],
+  )
+  const offRows = useCallback(
+    (query: string) =>
+      chatSkills ? offSkillRows(query, skills.entries ?? [], chatSkills) : [],
+    [skills.entries, chatSkills],
+  )
   const own = useList(`harness:${other ?? ''}`)
   const workers = useList<WorkerCommand>(WORKERS)
   const entries = useMemo(() => {
     if (!leads) {
-      return [
-        ...page.filter((entry) => entry.anywhere),
-        ...(skills.entries ?? []),
-      ]
+      return [...page.filter((entry) => entry.anywhere), ...usable]
     }
     const commands = other ? (own.entries ?? []) : []
     const taken = takenNames(page, other ? own.entries : [])
@@ -386,7 +401,7 @@ export function useSlashEntries({
       ({ command }) => !taken?.has(command.toLowerCase()),
     )
     return mergeSlashEntries(
-      [...commands, ...free, ...(skills.entries ?? [])],
+      [...commands, ...free, ...usable],
       [
         ...page.filter(
           (entry) => !entry.yields || !has(commands, entry.command),
@@ -396,15 +411,7 @@ export function useSlashEntries({
         ),
       ],
     )
-  }, [
-    other,
-    own.entries,
-    workers.entries,
-    skills.entries,
-    compact,
-    page,
-    leads,
-  ])
+  }, [other, own.entries, workers.entries, usable, compact, page, leads])
   const refreshAll = useCallback(() => {
     void refresh(SKILLS, fetchSkillEntries)
     void readCommands(other)
@@ -424,5 +431,5 @@ export function useSlashEntries({
       : loading
         ? 'Loading more…'
         : null
-  return { entries, note, refresh: refreshAll }
+  return { entries, offRows, note, refresh: refreshAll }
 }

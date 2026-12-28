@@ -56,6 +56,7 @@ import {
 } from '@/lib/attachments/prompt-clipboard'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
+import type { ChatSkills } from '@/lib/chat-skills'
 import {
   markComposerUsed,
   onComposerAttach,
@@ -283,6 +284,8 @@ interface ComposerProps {
   onSubmit: (payload: ComposerSubmitPayload) => void
   /** The `/` commands the page around the composer carries out itself. */
   slashCommands?: readonly SlashCommand[]
+  /** The skills that are off in this chat; absent when none can be. */
+  chatSkills?: ChatSkills
   onStop?: () => void
   /** A stop was requested and the server hasn't finalized the turn yet. */
   stopping?: boolean
@@ -560,6 +563,7 @@ export function Composer({
   onPermissionModeChange,
   onSubmit,
   slashCommands,
+  chatSkills,
   onStop,
   stopping,
   isStreaming,
@@ -1417,6 +1421,7 @@ export function Composer({
         autoFocus={autoFocus}
         slashCompact={harnessControls.compact}
         slashCommands={slashCommands}
+        chatSkills={chatSkills}
         slashHarness={harness}
         externalInput={externalInput}
         composerId={composerId}

@@ -60,6 +60,22 @@ export function switchOf(
   )?.[1]
 }
 
+/** Where a switch is that turns a name off. */
+export type OffLevel = 'project' | 'general'
+
+/** Where `name` is off for a chat whose project has `project`: that switch
+ *  counts first, then the general one. Null: it's on. */
+export function offLevel(
+  project: ToolSwitches | null,
+  general: ToolSwitches,
+  kind: ToolKind,
+  name: string,
+): OffLevel | null {
+  const own = project ? switchOf(project, kind, name) : undefined
+  if (own !== undefined) return own ? null : 'project'
+  return switchOf(general, kind, name) === false ? 'general' : null
+}
+
 /** The name agents call a skill by: the directory's, else its id's last part. */
 export function skillName(skill: Pick<SkillEntry, 'id' | 'name'>): string {
   return (

@@ -16,10 +16,12 @@ import {
   formatMegabytes,
   MAX_ATTACHMENT_BYTES,
 } from '@/lib/attachments/from-files'
+import type { SkillEntry } from '@/lib/backend/directory-prompts'
 import { markComposerUsed } from '@/lib/composer-insert'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
 import { useSendKey } from '@/lib/send-key'
 import { useGoesToAgent } from '@/lib/slash-lists'
+import { skillName } from '@/lib/tool-switches'
 import { cn } from '@/lib/utils'
 import { AttachmentButton } from '../../AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from '../../agent-defaults'
@@ -39,7 +41,7 @@ import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
 import { SkillPhraseCard } from './SkillPhraseCard'
-import { tellWhatTheAgentGets } from './skill-phrases'
+import { tellAboutChat } from './skill-phrases'
 import { useDraftState } from './use-draft-state'
 import { useSkillByMeaning } from './use-skill-by-meaning'
 import '../../conversation-design.css'
@@ -102,6 +104,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     }
   }, [editor])
   useSkillByMeaning(editor, chat.judge)
+  const chatSkills = host.commands.skills
   const goesToAgent = useGoesToAgent({
     harness: chat.harness,
     compact: capabilities.compact,
@@ -109,9 +112,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   })
   useLayoutEffect(() => {
     if (editor && !editor.isDestroyed) {
-      tellWhatTheAgentGets(editor.view, goesToAgent)
+      const isOff = (skill: SkillEntry) =>
+        Boolean(chatSkills?.off(skillName(skill)))
+      tellAboutChat(editor.view, { goesToAgent, isOff })
     }
-  }, [editor, goesToAgent])
+  }, [editor, goesToAgent, chatSkills])
 
   const submit = () =>
     state.submit(() => {

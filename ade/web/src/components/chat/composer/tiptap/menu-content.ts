@@ -10,6 +10,8 @@ export interface MenuItem {
   row: ReactNode
   /** What replaces the trigger; a function acts instead. */
   pick: string | (() => void)
+  /** What else a pick does. */
+  onPick?: () => void
   /** Listed, but not to be picked now; its row says why. */
   disabled?: boolean
   /** It makes the list longer, and the highlight goes to the first new row. */

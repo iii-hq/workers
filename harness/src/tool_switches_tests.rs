@@ -402,6 +402,48 @@ async fn a_skill_picked_by_hand_counts_until_the_person_writes_again() {
     assert!(notice(Value::Null).is_some(), "the person wrote it");
 }
 
+/// Prevents: a skill picked for one message, a second time, that the agent goes
+/// on following: it was told to stop only before that message.
+#[tokio::test]
+async fn a_skill_picked_again_is_taken_back_again() {
+    let (deps, _dir) = offline(Value::Null).await;
+    let review = policy_off(&deps, off(json!({ "skills": { "review": false } }))).await;
+    let block = "<skill id=\"kits/review\">\nReview so.\n</skill>";
+    let picked = said("user", block);
+    let (answer, words) = (said("result", "release"), said("user", "Go on"));
+    let entry = |id: &str, text: &str| -> LoadedEntry {
+        serde_json::from_value(json!({ "entry_id": id, "custom": {
+            "custom_type": crate::window::MODEL_NOTICE,
+            "data": { "kind": SKILLS_OFF_NOTICE_KIND, "text": text } } }))
+        .unwrap()
+    };
+    let once = window(json!([picked, answer, words]));
+    let text = loaded_skills_notice(&review, None, &[], &once).expect("it was for one message");
+
+    // Told at e1, picked again at e3.
+    let told = said("user", &text);
+    let twice = json!([picked, told, answer, picked]);
+    let entries = [entry("e1", &text)];
+    assert_eq!(
+        loaded_skills_notice(&review, None, &entries, &window(twice)),
+        None,
+        "this message is what it was picked for"
+    );
+    let later = window(json!([picked, told, answer, picked, answer, words]));
+    assert_eq!(
+        loaded_skills_notice(&review, None, &entries, &later),
+        Some(text.clone())
+    );
+    let entries = [entry("e1", &text), entry("e5", &text)];
+    let told_again = window(json!([
+        picked, told, answer, picked, answer, told, answer, words
+    ]));
+    assert_eq!(
+        loaded_skills_notice(&review, None, &entries, &told_again),
+        None
+    );
+}
+
 /// Prevents: the list, or the functions a turn offers, naming what is off.
 #[tokio::test]
 async fn the_offered_functions_leave_a_server_out() {

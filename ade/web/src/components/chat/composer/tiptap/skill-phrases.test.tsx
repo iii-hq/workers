@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SkillEntry } from '@/lib/backend/directory-prompts'
+import { chatSkills } from '@/lib/chat-skills'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
 import { holdComposerPlace, type PlacedWords } from '@/lib/composer-place'
 import {
@@ -54,6 +55,18 @@ const SKILLS = [
   row('watch-zh', { phrases: ['盯着'] }),
   row('silent', {}),
 ]
+
+/** A chat in whose project these skills are off. */
+const without = (...names: string[]) =>
+  chatSkills({
+    chatId: 'phrases',
+    project: {
+      skills: Object.fromEntries(names.map((name) => [name, false])),
+      servers: {},
+    },
+    general: { skills: {}, servers: {} },
+    write: () => {},
+  })
 
 type Props = Parameters<typeof RichComposerFromProps>[0]
 let root: Root
@@ -263,6 +276,17 @@ it('starts over once the draft was emptied, or written over', async () => {
   await emptyDraft()
   await type('babysit')
   expect(lit()).toEqual(['babysit'])
+})
+
+// Prevents: a phrase of a skill that is off in the project lights up, and the
+// one other skill with the same phrase is held for a choice between two.
+it('is dark for a skill that is off, also when it goes off meanwhile', async () => {
+  await render({ chatSkills: without('ship-b') })
+  await type('babysit this and ship it now')
+  expect(lit()).toEqual(['babysit', 'ship it'])
+  await render({ chatSkills: without('ship-b', 'Babysit-PR') })
+  expect(lit()).toEqual(['ship it'])
+  expect((await send())?.skills).toEqual(['ship-a'])
 })
 
 describe('Escape', () => {

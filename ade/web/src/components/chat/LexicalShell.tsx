@@ -45,6 +45,7 @@ import {
   useMemo,
   useRef,
 } from 'react'
+import type { ChatSkills } from '@/lib/chat-skills'
 import { onComposerFocusRequest, onComposerInsert } from '@/lib/composer-insert'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
@@ -101,6 +102,8 @@ interface LexicalShellProps {
   slashCompact?: boolean
   /** The `/` commands the page around the composer carries out itself. */
   slashCommands?: readonly SlashCommand[]
+  /** The skills that are off in this chat; absent when none can be. */
+  chatSkills?: ChatSkills
   /** The chat's harness: one other than iii fills the `/` menu with its own commands. */
   slashHarness?: string
   /**
@@ -684,6 +687,7 @@ export function LexicalShell({
   mentionContext,
   slashCompact = true,
   slashCommands,
+  chatSkills,
   slashHarness,
 }: LexicalShellExtendedProps) {
   /* LexicalComposer reads initialConfig once on mount; lock it behind useMemo
@@ -781,6 +785,7 @@ export function LexicalShell({
           frameRef={menuFrameRef}
           compact={slashCompact}
           page={slashCommands}
+          chatSkills={chatSkills}
           harness={slashHarness}
         />
         <FunctionMentionTransformPlugin />

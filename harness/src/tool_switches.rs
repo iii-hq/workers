@@ -496,20 +496,27 @@ pub(crate) const SKILLS_OFF_NOTICE_KIND: &str = "skills-switched-off";
 /// What a turn's first step tells the agent about skills this conversation
 /// has loaded: which are off now, or that none is any more. Their text stays
 /// in the conversation, so the list without them is not enough. Told once
-/// while it stays true and in the window; a name it holds stays in it while it
-/// is off, also when a compaction took the skill's text away.
+/// while it stays true and in the window, and again when the text of one came
+/// after it (the person picked it for one message). A name it holds stays in it
+/// while it is off, also when a compaction took the skill's text away.
 pub(crate) fn loaded_skills_notice(
     policy: &CompiledPolicy,
     system_prompt: Option<&str>,
     entries: &[LoadedEntry],
     window: &Window,
 ) -> Option<String> {
-    let told = crate::window::latest_notice_text(entries, window, SKILLS_OFF_NOTICE_KIND);
+    let (told_at, told) =
+        crate::window::latest_notice(entries, window, SKILLS_OFF_NOTICE_KIND).unzip();
+    let mut came_after = false;
     let off: BTreeSet<String> = policy
         .switched_off()
         .map(|switched| {
             let loaded = loaded_ids(system_prompt, entries, window);
-            let loaded = loaded.iter().filter_map(|id| switched.skill(id));
+            let loaded = loaded.iter().filter_map(|(id, at)| {
+                let off = switched.skill(id)?;
+                came_after |= told_at.is_some_and(|told| *at > told);
+                Some(off)
+            });
             let named = told.into_iter().flat_map(names_told);
             let named = named.filter_map(|name| find(&switched.off.skills, name));
             loaded
@@ -530,7 +537,7 @@ pub(crate) fn loaded_skills_notice(
             off.into_iter().collect::<Vec<_>>().join(", ")
         )
     };
-    (told != Some(&*text)).then_some(text)
+    (told != Some(&*text) || came_after).then_some(text)
 }
 
 /// The names in a notice of [`loaded_skills_notice`].
@@ -538,15 +545,15 @@ fn names_told(notice: &str) -> impl Iterator<Item = &str> {
     notice.split('`').skip(1).step_by(2)
 }
 
-/// The skills whose text is in the conversation: loaded by the agent, sent
-/// along by the person, or preloaded by the profile. What came with the
-/// person's last words is left out, also in a turn a notification starts after
-/// them: they picked it by hand for that.
+/// The skills whose text is in the conversation, with where in the window it
+/// stands last: loaded by the agent, sent along by the person, or preloaded by
+/// the profile. What came with the person's last words is left out, also in a
+/// turn a notification starts after them: they picked it by hand for that.
 fn loaded_ids(
     system_prompt: Option<&str>,
     entries: &[LoadedEntry],
     window: &Window,
-) -> BTreeSet<String> {
+) -> BTreeMap<String, usize> {
     let by_machine: BTreeSet<&str> = entries
         .iter()
         .filter(|entry| {
@@ -564,17 +571,19 @@ fn loaded_ids(
             let before = messages[..last].iter().rposition(|row| !is_user(row));
             before.map_or(0, |before| before + 1)..last + 1
         });
-    let mut ids = blocks_in(system_prompt.unwrap_or_default());
+    let mut ids = BTreeMap::new();
+    ids.extend(blocks_in(system_prompt.unwrap_or_default()).map(|id| (id, 0)));
     for (at, (_, message)) in messages.iter().enumerate() {
         match message {
             AgentMessage::User(user) if !last_words.contains(&at) => {
-                ids.extend(blocks_in(&ContentBlock::join_text(&user.content)));
+                let text = ContentBlock::join_text(&user.content);
+                ids.extend(blocks_in(&text).map(|id| (id, at)));
             }
             AgentMessage::FunctionResult(result)
                 if result.function_id == SKILLS_GET_ID && !result.is_error =>
             {
                 let id = result.details.get("id").and_then(Value::as_str);
-                ids.extend(id.map(str::to_string));
+                ids.extend(id.map(|id| (id.to_string(), at)));
             }
             _ => {}
         }
@@ -583,11 +592,10 @@ fn loaded_ids(
 }
 
 /// The ids of the `<skill id="…">` blocks in `text`.
-fn blocks_in(text: &str) -> BTreeSet<String> {
+fn blocks_in(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split("<skill id=\"")
         .skip(1)
         .filter_map(|rest| Some(rest.split_once('"')?.0.to_string()))
-        .collect()
 }
 
 #[cfg(test)]

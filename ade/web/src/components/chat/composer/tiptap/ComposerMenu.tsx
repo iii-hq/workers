@@ -119,6 +119,7 @@ export function ComposerMenu({
     harness,
     compact,
     page: commands.slash,
+    skills: commands.skills,
     run: (act) => {
       replace('')
       // Once the editor has let go of its letters.
@@ -137,6 +138,7 @@ export function ComposerMenu({
   const pick = (item: MenuItem) => {
     if (item.disabled) return
     if (item.grows) moveTo(items.indexOf(item))
+    item.onPick?.()
     if (typeof item.pick === 'string') replace(item.pick)
     else item.pick()
   }

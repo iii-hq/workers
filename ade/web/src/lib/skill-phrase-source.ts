@@ -48,9 +48,8 @@ export function useSkillPhrases(): SkillPhrases {
   return useSyncExternalStore(onSkillPhrases, skillPhrases, () => NONE)
 }
 
-function take(rows: readonly SkillEntry[]) {
-  const before = JSON.stringify([...known.skills.values()])
-  if (JSON.stringify(rows) === before) return
+function of(rows: readonly SkillEntry[]): SkillPhrases {
+  if (rows.length === 0) return NONE
   const phrased = rows.filter((row) => row.phrases?.length)
   const index = indexPhrases(
     phrased.map((row) => ({
@@ -60,14 +59,25 @@ function take(rows: readonly SkillEntry[]) {
       own: row.phrases_by === 'person',
     })),
   )
-  show(
-    rows.length === 0
-      ? NONE
-      : {
-          index: phrased.length > 0 ? index : null,
-          skills: new Map(rows.map((row) => [row.id, row])),
-        },
-  )
+  return {
+    index: phrased.length > 0 ? index : null,
+    skills: new Map(rows.map((row) => [row.id, row])),
+  }
+}
+
+/** `all` as if the skills that `isOff` names were not installed. */
+export function withoutSkills(
+  all: SkillPhrases,
+  isOff: (skill: SkillEntry) => boolean,
+): SkillPhrases {
+  const rows = [...all.skills.values()]
+  const on = rows.filter((row) => !isOff(row))
+  return on.length === rows.length ? all : of(on)
+}
+
+function take(rows: readonly SkillEntry[]) {
+  const before = JSON.stringify([...known.skills.values()])
+  if (JSON.stringify(rows) !== before) show(of(rows))
 }
 
 /** Reads the list when it is missing or old. Without an answer what is known

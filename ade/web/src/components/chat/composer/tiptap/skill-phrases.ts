@@ -9,6 +9,7 @@ import {
 } from '@tiptap/pm/state'
 import { Step, StepMap, StepResult } from '@tiptap/pm/transform'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
+import type { SkillEntry } from '@/lib/backend/directory-prompts'
 import { COMPOSER_TOKEN_NODE } from '@/lib/composer-editor/tokens'
 import { isPasteTransaction } from '@/lib/composer-editor/undo-grouping'
 import { type TextRange, WORD } from '@/lib/phrase-words'
@@ -16,7 +17,9 @@ import { sentencesOf } from '@/lib/skill-meaning'
 import {
   onSkillPhrases,
   refreshSkillPhrases,
+  type SkillPhrases,
   skillPhrases,
+  withoutSkills,
 } from '@/lib/skill-phrase-source'
 import {
   type Dictated,
@@ -123,23 +126,43 @@ const NOTHING: Kept = {
 
 /* ── commands ────────────────────────────────────────────────────── */
 
+/** What a chat lets light up. */
+interface PhraseChat {
+  /** Whether the words of a draft that starts with `/` go to the agent. In one
+   *  whose words don't, nothing lights up: no skill could go along. */
+  goesToAgent: (text: string) => boolean
+  /** A skill that is off there is as good as not installed. */
+  isOff: (skill: SkillEntry) => boolean
+}
+
 /** By editor, which each has a schema of its own: a draft that is opened starts
  *  the plugin anew, and knows nothing else then. */
-const agentGets = new WeakMap<Schema, (text: string) => boolean>()
+const chats = new WeakMap<
+  Schema,
+  PhraseChat & { all?: SkillPhrases; here?: SkillPhrases }
+>()
 
-/** Says whether the words of a draft that starts with `/` go to the agent. In
- *  one whose words don't, nothing lights up: no skill could go along. */
-export function tellWhatTheAgentGets(
-  view: EditorView,
-  goesToAgent: (text: string) => boolean,
-): void {
-  agentGets.set(view.state.schema, goesToAgent)
+export function tellAboutChat(view: EditorView, chat: PhraseChat): void {
+  chats.set(view.state.schema, { ...chat })
   tell(view, null)
+}
+
+/** The skills this chat can use, and their phrases. */
+function phrasesHere({ type }: ProseMirrorNode): SkillPhrases {
+  const all = skillPhrases()
+  const chat = chats.get(type.schema)
+  if (!chat) return all
+  if (chat.all !== all || !chat.here) {
+    chat.all = all
+    chat.here = withoutSkills(all, chat.isOff)
+  }
+  return chat.here
 }
 
 function goesToAgent(doc: ProseMirrorNode, text: string): boolean {
   if (!COMMAND.test(text)) return true
-  return agentGets.get(doc.type.schema)?.(text.replaceAll(ATOM, ' ')) ?? false
+  const chat = chats.get(doc.type.schema)
+  return chat?.goesToAgent(text.replaceAll(ATOM, ' ')) ?? false
 }
 
 /* ── the draft's words ───────────────────────────────────────────── */
@@ -716,9 +739,9 @@ function litByMeaning(
   { meant, foreign, off }: Kept,
   phrases: readonly LitPhrase[],
   named: ReadonlySet<string>,
+  listed: SkillPhrases['skills'],
 ): LitPhrase[] {
   if (meant.length === 0) return []
-  const listed = skillPhrases().skills
   const taken = meant.filter((one) => one.taken)
   const going = new Set([
     ...phrases.flatMap((phrase) => phrase.going),
@@ -883,7 +906,7 @@ function lightUp(
   state: Omit<PhraseState, 'lit' | 'decorations'>,
 ): PhraseState {
   const { picked, text } = state
-  const { index } = skillPhrases()
+  const { index, skills: listed } = phrasesHere(doc)
   if (!goesToAgent(doc, text))
     return { ...state, lit: [], decorations: DecorationSet.empty }
   const present = skillsNamed(doc)
@@ -900,7 +923,7 @@ function lightUp(
           }),
         ),
   )
-  const meant = litByMeaning(lines, state, phrases, present)
+  const meant = litByMeaning(lines, state, phrases, present, listed)
   const lit = [...phrases, ...meant].sort((a, b) => a.from - b.from)
   const decorations = DecorationSet.create(
     doc,

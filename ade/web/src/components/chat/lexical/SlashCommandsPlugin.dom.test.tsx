@@ -9,6 +9,7 @@ import {
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { type ChatSkills, chatSkills } from '@/lib/chat-skills'
 import type { SlashCommand } from '@/lib/slash-commands'
 import { LexicalShell } from '../LexicalShell'
 
@@ -76,7 +77,12 @@ async function settle() {
   }
 }
 
-async function open(text: string, harness?: string, page?: SlashCommand[]) {
+async function open(
+  text: string,
+  harness?: string,
+  page?: SlashCommand[],
+  off?: ChatSkills,
+) {
   const onSubmit = vi.fn()
   let editor!: LexicalEditor
   await act(async () => {
@@ -88,6 +94,7 @@ async function open(text: string, harness?: string, page?: SlashCommand[]) {
         slashCompact={!harness}
         slashHarness={harness}
         slashCommands={page}
+        chatSkills={off}
         initialContent={(instance) => {
           editor = instance
           $getRoot().append(
@@ -181,6 +188,26 @@ it('reads the lists again only once they are old', async () => {
 })
 
 // Prevents: `/compact` picked where it is only a word.
+it('offers a skill that is off by its full name, for this message', async () => {
+  answers = { [SKILLS]: () => skills('review', 'release') }
+  const off = chatSkills({
+    chatId: 'classic',
+    project: null,
+    general: { skills: { review: false }, servers: {} },
+    write: vi.fn(),
+  })
+  await open('look, /re', undefined, undefined, off)
+  expect(rows()).toEqual(['release'])
+  const { editor } = await open('look, /review', undefined, undefined, off)
+  expect(rows()).toEqual(['review', 'review'])
+  expect(document.body.textContent).toContain('Switch it on in every project')
+  await press('Enter')
+  expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe(
+    'look, /skill:review ',
+  )
+  expect(off.picked('review')).toBe(true)
+})
+
 it('offers only skills behind other words', async () => {
   answers = { [SKILLS]: () => skills('review') }
   await open('please /')

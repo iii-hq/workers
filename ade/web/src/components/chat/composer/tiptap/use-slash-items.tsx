@@ -16,21 +16,24 @@ export function useSlashItems({
   harness,
   compact,
   page,
+  skills,
   run,
 }: {
   trigger: ComposerTrigger | null
   harness: string | undefined
   compact: boolean
   page: ComposerCommandsHost['slash']
+  skills: ComposerCommandsHost['skills']
   /** Takes the typed letters out and then acts. */
   run: (act: () => void) => void
 }): MenuContent {
   const query = trigger?.kind === 'slash' ? trigger.query : null
-  const { entries, note, refresh } = useSlashEntries({
+  const { entries, offRows, note, refresh } = useSlashEntries({
     harness,
     compact,
     page,
     leads: trigger?.leads ?? true,
+    chatSkills: skills,
   })
   const open = query !== null
   // Also when the chat moves to another harness under the open menu.
@@ -38,15 +41,18 @@ export function useSlashItems({
     if (open) refresh()
   }, [open, refresh])
   const found = useMemo(
-    () => (query === null ? [] : fuzzyFilterSlash(query, entries)),
-    [query, entries],
+    () =>
+      query === null
+        ? []
+        : [...fuzzyFilterSlash(query, entries), ...offRows(query)],
+    [query, entries, offRows],
   )
   if (query === null) return { items: [] }
 
   const items = found.map((entry): MenuItem => {
     const act = entry.run
     return {
-      key: entry.command,
+      key: entry.id ?? entry.command,
       id: entry.id,
       row: (
         <SlashRow
@@ -57,6 +63,7 @@ export function useSlashItems({
       ),
       disabled: Boolean(entry.disabled),
       pick: act ? () => run(act) : `${entry.command} `,
+      onPick: entry.onPick,
     }
   })
   const none = items.length === 0
