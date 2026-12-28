@@ -25,6 +25,10 @@
   read is refused to every command that would show it. `runs` in the answer is
   the command with what a file could make it run turned off: that one runs. The
   harness's description declares `side_chats`.
+- **A failed turn says which kind of API error it met.** The turn's failure code is
+  `llm.transient` when Anthropic is down or cut the answer off, `llm.rate_limited`, or
+  `llm.auth_expired` when somebody has to sign in, by what Claude Code calls the error.
+  Anything else stays `llm.generation_failed`, as all of them were.
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

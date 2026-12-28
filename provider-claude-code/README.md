@@ -1374,7 +1374,7 @@ as written, with their reason and what to do, whatever the account's
 name quotes: an account named "Invalid API Key Lab" does not make them a
 sign-in error to be worded again.
 Once per turn: a second sign-in error, or an account with no sign-in there,
-fails the turn (`llm.generation_failed`, retryable) saying where to sign
+fails the turn (`llm.auth_expired`, retryable) saying where to sign
 the account in: "The Claude Code account Work is signed out. Sign it in
 from Claude Code accounts in the iii app or the ADE, then retry this
 conversation." (the global account's words say it is the global one, "The
