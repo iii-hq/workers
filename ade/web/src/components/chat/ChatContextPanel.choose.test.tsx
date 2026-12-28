@@ -165,6 +165,40 @@ describe('choosing what the Context panel shows', () => {
     }
   })
 
+  it("renders a worker's section that is off at first only once it is ticked", async () => {
+    const rendered = vi.fn(() => <p>34%</p>)
+    const dispose = registerExtContextSection({
+      id: 'system-machine',
+      title: 'Machine',
+      scope: 'system',
+      path: 'system/page.js',
+      offAtFirst: true,
+      render: rendered,
+    })
+    const shown = () => view.querySelector('section[aria-label="Machine"]')
+    try {
+      await render({ workingDir: '/work/repo' })
+      expect(shown()).toBeNull()
+      expect(rendered).not.toHaveBeenCalled()
+      rightClick(row('Folder /work/repo'))
+      expect(box('Machine').checked).toBe(false)
+      act(() => box('Machine').click())
+      expect(shown()?.textContent).toContain('34%')
+      act(() => box('Machine').click())
+      expect(shown()).toBeNull()
+      // The usual state again: nothing is kept of it.
+      expect(window.localStorage.getItem('iii-context-shown')).toBe('[]')
+      expect(window.localStorage.getItem('iii-context-hidden')).toBeNull()
+      // An older console, which showed it, kept that it was hidden.
+      hide('system-machine')
+      act(() => resetFoldedGroups())
+      act(() => box('Machine').click())
+      expect(shown()?.textContent).toContain('34%')
+    } finally {
+      dispose()
+    }
+  })
+
   it('says in the list which items are empty', async () => {
     await render({ workingDir: '/work/repo' })
     rightClick(row('Folder /work/repo'))

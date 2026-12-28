@@ -91,6 +91,7 @@ import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
+import { usePaneVisible } from '@/lib/pane-visibility'
 import {
   deleteSession,
   setSessionDraft,
@@ -300,6 +301,7 @@ export function ChatAside({
     return () => observer.disconnect()
   }, [phone])
   const visible = phone ? sheetOpen : expanded
+  const paneVisible = usePaneVisible()
   const onVisibleChangeRef = useRef(onVisibleChange)
   onVisibleChangeRef.current = onVisibleChange
 
@@ -1019,7 +1021,7 @@ export function ChatAside({
         })
       }
       landBlocked={landBlocked}
-      active={visible}
+      active={visible && paneVisible}
       items={contextItems}
       finishedChecklists={finishedChecklists}
       phone={phone}

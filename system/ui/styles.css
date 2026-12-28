@@ -1,0 +1,70 @@
+/* The system worker's console UI: "Machine" in a chat's Context panel. */
+
+[data-iii-ui="system"] .sys-note {
+  margin: 0;
+  padding: 0.25rem 0.75rem;
+  color: var(--color-ink-faint);
+  font-size: 0.75rem;
+  line-height: 1rem;
+}
+[data-iii-ui="system"] .sys-figure {
+  display: grid;
+  grid-template-columns: 1rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.375rem 0.5rem;
+  padding: 0.25rem 0.75rem 0.5rem;
+  color: var(--color-ink);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+[data-iii-ui="system"] .sys-figure > svg {
+  width: 1rem;
+  height: 1rem;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="system"] .sys-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="system"] .sys-value {
+  color: var(--color-ink-faint);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+[data-iii-ui="system"] .sys-figure[data-full] .sys-value {
+  color: var(--color-alert-strong);
+}
+[data-iii-ui="system"] .sys-meter {
+  grid-column: 1 / -1;
+  height: 0.25rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--color-surface-active);
+}
+[data-iii-ui="system"] .sys-meter > div {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--color-accent);
+  transition: width var(--motion-duration-panel) var(--motion-ease-standard);
+}
+[data-iii-ui="system"] .sys-figure[data-full] .sys-meter > div {
+  background: var(--color-alert);
+}
+[data-iii-ui="system"] .sys-more {
+  font-size: 0.75rem;
+  line-height: 1rem;
+}
+[data-iii-ui="system"] .sys-caret {
+  width: 1rem;
+  height: 1rem;
+  color: var(--color-ink-ghost);
+}
+[data-iii-ui="system"] .sys-caret.sys-open {
+  transform: rotate(180deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-iii-ui="system"] .sys-meter > div {
+    transition: none;
+  }
+}

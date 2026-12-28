@@ -158,6 +158,14 @@ screen, and opens the System page.
 | SSD health | M L | Each NVMe drive's wear, data written, errors and hours on (needs root or `CAP_SYS_ADMIN` on Linux) |
 | Containers | M L XL | The Docker or Podman containers running, with their CPU and memory |
 
+## In the console
+
+"Machine", a section of a chat's side panel, shows the processors, memory and
+the room left on the disks. It is off until you tick it in the panel's
+"Sections" list. Other disks unfold; one that is nearly full (under 5 GB, or
+5 % of a small one) shows by itself. It follows `system::on-sample` only while
+it is on screen.
+
 ## What it can read
 
 - Process names and usage on macOS are the worker's own user's (the kernel

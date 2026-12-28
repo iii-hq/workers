@@ -35,6 +35,7 @@ packages:
   - image-resize/ui
   - state/ui
   - state/native-ui
+  - system/ui
   - storage/ui
   - cron/ui
   - cron/native-ui

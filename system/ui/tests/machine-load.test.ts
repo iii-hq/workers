@@ -5,7 +5,7 @@ import {
   loadOf,
   usedShare,
   withSample,
-} from './machine-load'
+} from '../src/machine-load'
 
 const snapshot = {
   cpu: { usage: 34.2, threads: 16 },

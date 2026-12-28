@@ -1,6 +1,6 @@
 /**
- * What the engine's machine uses now, from the `system` worker: a
- * `system::snapshot`, and the samples of `system::on-sample` on top of it.
+ * What the engine's machine uses now: a `system::snapshot`, and the samples
+ * of `system::on-sample` on top of it.
  */
 
 export interface MachineVolume {

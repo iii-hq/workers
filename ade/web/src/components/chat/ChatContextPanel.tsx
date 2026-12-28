@@ -82,7 +82,6 @@ import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import { useLiveChecks } from '@/hooks/use-live-checks'
-import { useMachineLoad } from '@/hooks/use-machine-load'
 import {
   type AutoFixSeen,
   autoFixBaseline,
@@ -212,7 +211,6 @@ import {
   LinkItemButton,
   linkedItemRow,
 } from './linked-item-rows'
-import { MachineLoadSection } from './MachineLoadSection'
 import {
   ObserverDetailDialog,
   ObserverStatus,
@@ -986,12 +984,6 @@ export function ChatContextPanel({
   const contextSnapshot = useContextSnapshot(
     conversation,
     inSight && !hiddenSections.has('context'),
-  )
-  const showsMachine =
-    !hiddenSections.has('machine') && order.some(({ id }) => id === 'machine')
-  // The phone drawer's chips leave it out.
-  const machineLoad = useMachineLoad(
-    inSight && showsMachine && filter === 'all',
   )
   const subagentTotal = subagents.length + engineSubagents.length
   const activeCount = subagents.filter(
@@ -2171,7 +2163,6 @@ export function ChatContextPanel({
   if (hasLimits(limits)) groups.limits = <LimitsSection limits={limits} />
   if (contextSnapshot)
     groups.context = <ContextWindowSection snapshot={contextSnapshot} />
-  if (showsMachine) groups.machine = <MachineLoadSection load={machineLoad} />
   // The common sections' counts: the empty pane, and the phone drawer's chips.
   const commonCounts = {
     checklists: finishedChecklists.length,
@@ -2217,10 +2208,7 @@ export function ChatContextPanel({
     ...(tracking.items.length > 0 ? [] : ['tracking']),
     ...COMMON_SECTIONS.filter((id) => commonCounts[id] === 0),
     ...emptyWorkerSections,
-    // Machine is never empty, only not asked for.
-    ...order
-      .map(({ id }) => id)
-      .filter((id) => !groups[id] && id !== 'machine'),
+    ...order.map(({ id }) => id).filter((id) => !groups[id]),
   ])
   const emptyKey = [...emptySections].sort().join('\0')
   // biome-ignore lint/correctness/useExhaustiveDependencies: emptyKey stands for `emptySections`

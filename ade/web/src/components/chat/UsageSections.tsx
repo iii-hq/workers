@@ -21,7 +21,7 @@ import {
 import { cn } from '@/lib/utils'
 import { Row, Section } from './context-panel-parts'
 
-export const TONE_TEXT: Record<UsageTone, string> = {
+const TONE_TEXT: Record<UsageTone, string> = {
   normal: 'text-ink-faint',
   warn: 'text-warn-strong',
   danger: 'text-alert-strong',
@@ -122,7 +122,7 @@ function Windows({
   })
 }
 
-export function Meter({
+function Meter({
   value,
   tone,
   label,

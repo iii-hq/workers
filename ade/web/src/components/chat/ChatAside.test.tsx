@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { type SideChatQuote, sideChatsMadeHere } from '@/lib/chat-aside'
 import { resetFoldedGroups } from '@/lib/context-groups'
+import { PaneVisibleContext } from '@/lib/pane-visibility'
 import type { Conversation } from '@/types/chat'
 import type { AsideRequest } from './ChatAside'
 
@@ -146,6 +147,7 @@ let pendingQuote: SideChatQuote | null = null
 let phone = false
 let extra: Partial<Parameters<typeof ChatAside>[0]> = {}
 
+let paneVisible = true
 function render(
   request: AsideRequest | null = null,
   conversation: Conversation = main,
@@ -158,23 +160,25 @@ function render(
   }
   act(() =>
     root?.render(
-      <TooltipProvider delay={0}>
-        <ChatAside
-          conversation={conversation}
-          side="right"
-          phone={phone}
-          sheetOpen={phone}
-          onSheetOpenChange={() => {}}
-          request={request}
-          observers={[]}
-          onDisposeObserver={() => {}}
-          pendingQuote={pendingQuote}
-          onPendingQuoteChange={pending}
-          onJumpToMessage={() => {}}
-          onAskAgent={onAskAgent}
-          {...extra}
-        />
-      </TooltipProvider>,
+      <PaneVisibleContext.Provider value={paneVisible}>
+        <TooltipProvider delay={0}>
+          <ChatAside
+            conversation={conversation}
+            side="right"
+            phone={phone}
+            sheetOpen={phone}
+            onSheetOpenChange={() => {}}
+            request={request}
+            observers={[]}
+            onDisposeObserver={() => {}}
+            pendingQuote={pendingQuote}
+            onPendingQuoteChange={pending}
+            onJumpToMessage={() => {}}
+            onAskAgent={onAskAgent}
+            {...extra}
+          />
+        </TooltipProvider>
+      </PaneVisibleContext.Provider>,
     ),
   )
   return container
@@ -579,6 +583,13 @@ describe('ChatAside context', () => {
     const view = render()
     await settle()
     const panel = () => view.querySelector('[data-context-panel]')
+    expect(panel()?.getAttribute('data-active')).toBe('true')
+    // Another tab of the same pane comes to the front: this one stays mounted.
+    paneVisible = false
+    render()
+    expect(panel()?.getAttribute('data-active')).toBe('false')
+    paneVisible = true
+    render()
     expect(panel()?.getAttribute('data-active')).toBe('true')
     act(() => button('collapse Context pane')?.click())
     await settle()

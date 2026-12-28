@@ -26,7 +26,6 @@
  * | `optionHarnesses` | `<harness>::harness::options::get` (and `set`, `reset`, `on-changed`) | no mode or option control in that ACP agent's chats |
  * | `sessionPreview` | `acp-client::sessions::preview` | a listed agent's session shows "No preview" |
  * | `accountUsage`   | `harness::accounts::list`   | no Limits in the chat's side panel            |
- * | `machineLoad`    | `system::snapshot`          | no Machine in the chat's side panel           |
  * | `agentSignIn`    | `acp-client::sign_in::start` | no Sign in or Sign out on an ACP agent's row in Settings |
  *
  * `claudeAccounts` is phase 4's whole feature (spec §4.3.6, D144): the engine
@@ -86,8 +85,6 @@ export interface ChatCapabilities {
   agentSignIn: boolean
   /** `harness::accounts::list`: every harness's limits in one shape. */
   accountUsage: boolean
-  /** `system::snapshot`: the `system` worker, which reads the engine's machine. */
-  machineLoad: boolean
   /** `<harness>::harness::adopt`: the harnesses that can continue a session started outside iii. */
   adoptHarnesses: string[]
   /** `<harness>::harness::sessions`: the harnesses whose agents list their own sessions, for the import dialog. */
@@ -138,7 +135,6 @@ export const CAPABILITY_FUNCTIONS = {
   sessionPreview: 'acp-client::sessions::preview',
   agentSignIn: 'acp-client::sign_in::start',
   accountUsage: 'harness::accounts::list',
-  machineLoad: 'system::snapshot',
 } as const satisfies Record<FunctionCapability, string>
 
 export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
@@ -161,7 +157,6 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   sessionPreview: false,
   agentSignIn: false,
   accountUsage: false,
-  machineLoad: false,
   adoptHarnesses: [],
   sessionHarnesses: [],
   backgroundHarnesses: [],
@@ -257,7 +252,6 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     sessionPreview: ids.has(CAPABILITY_FUNCTIONS.sessionPreview),
     agentSignIn: ids.has(CAPABILITY_FUNCTIONS.agentSignIn),
     accountUsage: ids.has(CAPABILITY_FUNCTIONS.accountUsage),
-    machineLoad: ids.has(CAPABILITY_FUNCTIONS.machineLoad),
     adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
     sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
     backgroundHarnesses: harnessesWithAll(ids, BACKGROUND_FUNCTION_SUFFIXES),

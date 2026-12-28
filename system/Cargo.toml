@@ -21,6 +21,8 @@ path = "src/main.rs"
 iii-sdk = "=0.27.0"
 # The native app for the iii app (src/native_ui.rs): descriptor, bundle, hot reload.
 iii-native-ui = { path = "../crates/native-ui" }
+# The section in the console (src/ui.rs): its assets, their observers, hot reload.
+iii-console-ui = { path = "../crates/console-ui" }
 # One current-thread runtime: the sampler, the streams and main. The SDK
 # runs its connection, handlers and hooks on a thread of its own. `net` and
 # `io-util` (Docker's socket) are in the SDK's graph already.

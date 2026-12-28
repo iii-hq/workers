@@ -1,6 +1,10 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
-import { CONTEXT_PANEL_GROUPS, useExtContextSections } from '@/lib/ui-slots'
+import {
+  CONTEXT_PANEL_GROUPS,
+  isExtContextSectionOffAtFirst,
+  useExtContextSections,
+} from '@/lib/ui-slots'
 
 /** The Context panel's own groups, in their default order. */
 export const CONTEXT_GROUPS = CONTEXT_PANEL_GROUPS
@@ -23,21 +27,18 @@ const GROUP_LABELS: Record<ContextGroup, string> = {
   observers: 'Observers',
   limits: 'Limits',
   context: 'Context window',
-  machine: 'Machine',
 }
 
 /** Shown only once somebody asks for them. */
 const OFF_AT_FIRST: readonly string[] = [
   'limits',
   'context',
-  'machine',
 ] satisfies ContextGroup[]
 
 /** The place of a group that isn't its index: right after the last one. */
 const RANKS: Partial<Record<ContextGroup, number>> = {
   limits: 1110,
   context: 1120,
-  machine: 1130,
 }
 
 /** The rows of the Project section: each shows or hides by itself. */
@@ -150,10 +151,14 @@ export function useFoldedGroups(): ReadonlySet<string> {
 export function useHiddenSections(): ReadonlySet<string> {
   const off = useIds(hidden)
   const on = useIds(turnedOn)
-  return useMemo(
-    () => new Set([...off, ...OFF_AT_FIRST.filter((id) => !on.has(id))]),
-    [off, on],
-  )
+  const workers = useExtContextSections()
+  return useMemo(() => {
+    const asked = [
+      ...OFF_AT_FIRST,
+      ...workers.flatMap(({ id, offAtFirst }) => (offAtFirst ? [id] : [])),
+    ]
+    return new Set([...off, ...asked.filter((id) => !on.has(id))])
+  }, [off, on, workers])
 }
 
 export function toggleGroup(id: string) {
@@ -181,9 +186,15 @@ export function allGroupsFolded(
 }
 
 export function setSectionHidden(id: string, hide: boolean) {
-  const store = OFF_AT_FIRST.includes(id) ? turnedOn : hidden
+  const store =
+    OFF_AT_FIRST.includes(id) || isExtContextSectionOffAtFirst(id)
+      ? turnedOn
+      : hidden
   const next = store.read().filter((x) => x !== id)
   store.write(hide === (store === hidden) ? [...next, id] : next)
+  // Hidden before it was off at first (an older console, an older worker).
+  if (store === turnedOn && hidden.read().includes(id))
+    hidden.write(hidden.read().filter((x) => x !== id))
 }
 
 /**
@@ -261,13 +272,11 @@ export function useContextSections(): ContextSectionInfo[] {
   const workers = useExtContextSections()
   const stored = useSyncExternalStore(order.subscribe, order.read, order.read)
   // Sidechats is a section only where the engine has side chats.
-  const { sideChats, accountUsage, machineLoad } = useKnownChatCapabilities()
+  const { sideChats, accountUsage } = useKnownChatCapabilities()
   return useMemo(() => {
     const known: (ContextSectionInfo & { rank: number })[] = [
       ...CONTEXT_GROUPS.flatMap((id, index) =>
-        (id === 'sidechats' && !sideChats) ||
-        (id === 'limits' && !accountUsage) ||
-        (id === 'machine' && !machineLoad)
+        (id === 'sidechats' && !sideChats) || (id === 'limits' && !accountUsage)
           ? []
           : [{ id, index }],
       ).map(({ id, index }) => ({
@@ -296,7 +305,7 @@ export function useContextSections(): ContextSectionInfo[] {
       const { rank: _rank, ...info } = section
       return [info]
     })
-  }, [workers, stored, sideChats, accountUsage, machineLoad])
+  }, [workers, stored, sideChats, accountUsage])
 }
 
 /** Tests start from a clean slate. */
