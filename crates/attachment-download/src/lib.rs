@@ -18,6 +18,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
+mod pictures;
+pub use pictures::original_or_copy;
+
 pub const GET_ATTACHMENT: &str = "session::get-attachment";
 
 /// How long to wait for one answer of [`GET_ATTACHMENT`].
@@ -127,6 +130,8 @@ pub struct Saved {
     /// What session-manager says of a stored one: `name`, `mime`, `size`,
     /// `sha256`.
     pub attachment: Value,
+    /// The extension of the picture it holds, when [`original_or_copy`] knows.
+    holds: Option<&'static str>,
 }
 
 impl Saved {
@@ -309,6 +314,7 @@ impl Partial {
         // Some disks say only here that they are full.
         self.file.sync_all()?;
         Ok(Saved {
+            holds: None,
             temp: self.temp,
             attachment,
         })
