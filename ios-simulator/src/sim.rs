@@ -21,17 +21,16 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use base64::Engine;
+use iii_device_control::{Chats, keys};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::{Mutex, Notify};
 
 use crate::bridge::{Bridge, Bridges, now_ms};
-use crate::chat::Chats;
 use crate::config::SharedConfig;
 use crate::control::{Act, Asked, Controls, called_by_a_chat};
 use crate::events::{ActivityEvent, DeviceChangedEvent, Events, MediaChangedEvent};
-use crate::input;
 use crate::room::{self, DeviceStorage, GB, MB, Needs, Storage, gb};
 use crate::simctl::{Device, Runtime, is_udid};
 use crate::tenant::{self, Tenant};
@@ -560,7 +559,7 @@ impl Sim {
         act: &Act,
     ) -> Result<(), String> {
         let bridge = self.bridge(tenant, udid).await?;
-        match input::type_commands(text) {
+        match keys::type_commands(text) {
             Some(cmds) => {
                 bridge
                     .play(cmds.into_iter().map(|c| (c, 0)).collect(), act)
@@ -570,7 +569,7 @@ impl Sim {
                 self.pbcopy(tenant, udid, text).await?;
                 bridge
                     .play(
-                        input::chord_commands(&["cmd".into(), "v".into()])?
+                        keys::chord_commands(&["cmd".into(), "v".into()])?
                             .into_iter()
                             .map(|c| (c, 0))
                             .collect(),

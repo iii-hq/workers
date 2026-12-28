@@ -1,0 +1,48 @@
+[workspace]
+
+[package]
+name = "devices"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "devices"
+path = "src/main.rs"
+
+[lib]
+name = "devices"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1"
+arc-swap = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+iii-sdk = "=0.27.0"
+iii-console-ui = { path = "../crates/console-ui" }
+iii-device-control = { path = "../crates/device-control" }
+iii-worker-paths = { path = "../crates/worker-paths" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+schemars = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+url = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "net", "test-util"] }
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

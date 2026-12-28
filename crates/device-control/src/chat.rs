@@ -48,18 +48,76 @@ impl Chat {
     }
 }
 
+/// Workers that call whatever function somebody else names, in their own name:
+/// their call says nothing of who asked. `*` ends a name that goes on. The same
+/// as in `iii-cloud/src/power.rs`, which says of each why.
+const RELAYS: [&str; 12] = [
+    "queue",
+    "iii-queue",
+    "sandbox-code-runner*",
+    "code-runner",
+    "fp",
+    "harness",
+    "mcp-server",
+    "bridge",
+    "mesh*",
+    "http",
+    "workflow",
+    "cron",
+];
+
+/// Whether a part of a worker's name is `pattern`: a name may say through what
+/// it came (`rbac-proxy:<session>:<name>`).
+fn is_named(worker: &str, pattern: &str) -> bool {
+    worker
+        .split(':')
+        .any(|part| match pattern.strip_suffix('*') {
+            Some(start) => part.starts_with(start),
+            None => part == pattern,
+        })
+}
+
 /// The session that makes this call: the harness names it on the call itself,
-/// or in the baggage of its turn. Read it in the handler's own task, before
-/// anything is awaited.
+/// or in the baggage of its turn. A call by a worker that calls for others, or
+/// through an observer, is taken for a session of that name: whoever asked can
+/// be an agent, so it is never a person's. Read it in the handler's own task,
+/// before anything is awaited.
 pub fn calling_session() -> Option<String> {
     use opentelemetry::baggage::BaggageExt;
+    let call = iii_sdk::current_invocation();
+    let call = call.as_ref();
+    let context = opentelemetry::Context::current();
+    let turn = context
+        .baggage()
+        .get("iii.session.id")
+        .map(|id| id.as_ref());
+    session_of(
+        call.and_then(|call| call.metadata.as_ref()?.get("__harness_session")?.as_str()),
+        turn,
+        call.and_then(|call| call.caller.as_ref()?.worker_name.as_deref()),
+        call.is_some_and(|call| call.activation.is_some()),
+    )
+}
+
+fn session_of(
+    marked: Option<&str>,
+    turn: Option<&str>,
+    worker: Option<&str>,
+    observed: bool,
+) -> Option<String> {
     let named = |id: &str| Some(id.trim().to_string()).filter(|id| !id.is_empty());
-    let on_the_call = iii_sdk::current_invocation()
-        .and_then(|call| named(call.metadata?.get("__harness_session")?.as_str()?));
-    on_the_call.or_else(|| {
-        let context = opentelemetry::Context::current();
-        named(context.baggage().get("iii.session.id")?.as_ref())
-    })
+    let worker = worker.unwrap_or_default();
+    // The code in it connects by itself and could write the mark.
+    if is_named(worker, "sandbox-code-runner*") {
+        return named(worker);
+    }
+    (marked.and_then(named))
+        .or_else(|| turn.and_then(named))
+        .or_else(|| {
+            let relay = RELAYS.iter().any(|relay| is_named(worker, relay));
+            relay.then(|| worker.to_string())
+        })
+        .or_else(|| observed.then(|| "an observer".to_string()))
 }
 
 /// How long a call waits, over all the parents asked, to learn whose it is.
@@ -186,6 +244,32 @@ mod tests {
     }
 
     /// Nothing answers `session::get` here.
+    #[test]
+    fn who_calls_for_others_is_no_person() {
+        let by = |worker| session_of(None, None, Some(worker), false);
+        for worker in [
+            "code-runner",
+            "sandbox-code-runner:run",
+            "mcp-server",
+            "queue",
+            "mesh-node-2",
+            "rbac-proxy:laptop::bridge",
+        ] {
+            assert_eq!(by(worker).as_deref(), Some(worker));
+        }
+        for worker in ["browser:0a1b2c3d", "ade", "host:4711", "my-queue", ""] {
+            assert_eq!(by(worker), None, "{worker}");
+        }
+        assert!(session_of(None, None, Some("iii-engine"), true).is_some());
+        assert_eq!(session_of(None, None, None, false), None);
+        // What the harness says counts more, but not from a sandbox's own code.
+        let marked = |worker| session_of(Some("s1"), None, Some(worker), false).unwrap();
+        assert_eq!(marked("harness"), "s1");
+        assert_eq!(marked("sandbox-code-runner"), "sandbox-code-runner");
+        let turn = session_of(None, Some("s1"), Some("code-runner"), false);
+        assert_eq!(turn.unwrap(), "s1");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_chat_once_known_stays_known_when_a_later_lookup_fails() {
         let iii = iii_sdk::register_worker("ws://127.0.0.1:9", iii_sdk::InitOptions::default());

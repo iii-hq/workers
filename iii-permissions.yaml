@@ -532,6 +532,15 @@ rules:
   - '!ios-simulator::control'
   - '!ios-simulator::tenants::list'
   - '!ios-simulator::on-config-change'
+  # devices: touch and watch feed the page's live screen, sources::test is the
+  # settings' own. What drives a device stays at needs_approval, and so must
+  # close-any: it deletes what a person or another chat has on a device. Put it
+  # into approval-gate's `always_ask` to be asked in every mode.
+  - '!devices::touch'
+  - '!devices::watch'
+  - '!devices::sources::test'
+  - '!devices::on-config-change'
+  - '!devices::on-secret-change'
   # rbac-proxy: internal reload + catalog-cache handlers — the targets of the
   # proxy's own observers, never agent-callable. The handlers already
   # re-fetch/ignore the event payload; these denies are defense-in-depth.

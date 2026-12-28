@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use iii_device_control::{Gesture, calling_session, keys};
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
@@ -11,9 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::bridge::{Bridge, WATCH_LEASE_MS, now_ms};
-use crate::chat::calling_session;
 use crate::control::{Act, ControlTold, Doing, UseTold, called_by_a_chat};
-use crate::input;
 use crate::room::Storage;
 use crate::sim::{MAX_READ_CHUNK, MediaInfo, Sim, content_blocks};
 use crate::simctl::{Device, Runtime};
@@ -533,6 +532,9 @@ fn handler_err(e: String) -> Error {
     Error::Handler(e)
 }
 
+/// ~60 Hz moves: SimulatorKit drops drags closer than 16 ms apart.
+const MOVE_MS: u64 = 17;
+
 /// Register one async function whose body gets the shared `Sim`.
 fn register<Req, Resp, F, Fut>(iii: &IIIClient, sim: &Arc<Sim>, (id, desc): (&str, &str), body: F)
 where
@@ -827,31 +829,15 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
     });
     register(iii, sim, GESTURE, |sim, req: GestureInput| async move {
         let t = sim.tenant(req.tenant.as_deref())?;
-        let at = (req.x, req.y);
-        let steps = match req.kind.as_str() {
-            "tap" => input::tap(req.x, req.y, 60),
-            "double_tap" => {
-                let mut steps = input::tap(req.x, req.y, 50);
-                steps.last_mut().expect("tap has steps").1 = 80;
-                steps.extend(input::tap(req.x, req.y, 50));
-                steps
-            }
-            "long_press" => input::tap(req.x, req.y, req.duration_ms.unwrap_or(800)),
-            "swipe" => {
-                let (Some(to_x), Some(to_y)) = (req.to_x, req.to_y) else {
-                    return Err("swipe needs to_x and to_y".into());
-                };
-                // Starting on the bottom edge is the home-indicator swipe.
-                input::swipe(at, (to_x, to_y), req.duration_ms.unwrap_or(300))
-            }
-            "pinch" => {
-                let (Some(from), Some(to)) = (req.from_distance, req.to_distance) else {
-                    return Err("pinch needs from_distance and to_distance".into());
-                };
-                input::pinch(at, from, to, req.duration_ms.unwrap_or(400))
-            }
-            other => return Err(format!("unknown gesture '{other}'")),
+        let gesture = Gesture {
+            kind: &req.kind,
+            // Starting on the bottom edge is the home-indicator swipe.
+            at: (req.x, req.y),
+            to: req.to_x.zip(req.to_y),
+            distances: req.from_distance.zip(req.to_distance),
+            duration_ms: req.duration_ms,
         };
+        let steps = gesture.steps(MOVE_MS)?;
         let act = begin(&sim, &t, &req.udid, &req.holder, Doing::Using).await?;
         let bridge = drive(&sim, &t, &req.udid, &act).await?;
         sim.used(&act, &t.name, &req.udid, GESTURE.0);
@@ -886,7 +872,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
     });
     register(iii, sim, KEY, |sim, req: KeyInput| async move {
         let t = sim.tenant(req.tenant.as_deref())?;
-        let cmds = input::chord_commands(&req.keys)?;
+        let cmds = keys::chord_commands(&req.keys)?;
         let act = begin(&sim, &t, &req.udid, &req.holder, Doing::Using).await?;
         let bridge = drive(&sim, &t, &req.udid, &act).await?;
         sim.used(&act, &t.name, &req.udid, KEY.0);

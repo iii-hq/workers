@@ -56,8 +56,8 @@ def test_rust_frontends_are_explicit_workspace_locked_builds():
         for worker in document["workers"].values()
         for frontend in worker["artifact"].get("frontends", [])
     ]
-    assert sum(bool(worker["artifact"].get("frontends")) for worker in document["workers"].values()) == 48
-    assert len(frontends) == 59
+    assert sum(bool(worker["artifact"].get("frontends")) for worker in document["workers"].values()) == 49
+    assert len(frontends) == 60
     for frontend in frontends:
         assert set(frontend) == {
             "workspace_root", "source_path", "runtime", "package_manager", "lockfile",
@@ -264,6 +264,7 @@ def test_every_rust_worker_ships_windows_or_justifies_its_absence():
         "tunnel",  # New Unix-only worker; child lifecycle is not supported on Windows.
         "sandbox-code-runner",
         "sandbox-libkrun",  # microVMs need KVM or Hypervisor.framework; neither exists on Windows.
+        "devices",  # New worker, not tried on Windows yet.
         "ios-simulator",  # Drives Xcode's iOS Simulators; macOS only.
         "tmux",  # Drives the host's tmux server; tmux has no Windows build.
         "provider-antigravity",  # Drives the Antigravity CLI (agy), which ships for macOS and Linux only.

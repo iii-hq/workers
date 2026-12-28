@@ -14,13 +14,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::time::Duration;
 
+use iii_device_control::{Chat, Chats, calling_session};
 use schemars::JsonSchema;
 use serde::Serialize;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::bridge::now_ms;
-use crate::chat::{Chat, Chats, calling_session};
 use crate::config::SharedConfig;
 use crate::room;
 

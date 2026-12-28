@@ -669,6 +669,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-device-control"
+version = "0.1.0"
+dependencies = [
+ "iii-sdk",
+ "opentelemetry",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "iii-filter"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -747,6 +760,7 @@ dependencies = [
  "clap",
  "futures-util",
  "iii-console-ui",
+ "iii-device-control",
  "iii-sdk",
  "iii-worker-paths",
  "libc",

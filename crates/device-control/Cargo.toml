@@ -1,0 +1,25 @@
+[workspace]
+
+[package]
+name = "iii-device-control"
+version = "0.1.0"
+edition = "2024"
+description = "What the workers that drive a screen a person can touch share: which chat makes a call, and gestures and keys that can be stopped"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+# Deliberately unpublished: workers in this repo link it by path, the same way
+# they link crates/console-ui.
+publish = false
+
+[dependencies]
+# The same exact pin as every worker: one iii-sdk per build graph.
+iii-sdk = "=0.27.0"
+opentelemetry = { version = "0.32", default-features = false }
+schemars = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["time"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros", "test-util"] }

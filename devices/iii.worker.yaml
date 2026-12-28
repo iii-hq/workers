@@ -1,0 +1,14 @@
+iii: v1
+name: devices
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: devices
+tags: [simulator, emulator, ios, android, simlock, mobile, automation]
+description: Simulators and emulators of other computers on the iii bus - open a fresh one from a Simlock pool, watch it live, touch it, type, start apps, and give it back. The pool's token stays in the secrets worker.
+dependencies:
+  configuration: "latest"
+  # Each pool's agent token is a secret://NAME, resolved when it is needed.
+  secrets: "latest"

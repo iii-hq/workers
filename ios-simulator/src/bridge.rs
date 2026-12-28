@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use iii_device_control::{Pressed, Step, run_steps};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -25,7 +26,6 @@ use tokio::sync::{Mutex, oneshot};
 use crate::config::WorkerConfig;
 use crate::control::Act;
 use crate::events::{Events, FrameEvent};
-use crate::input::{Pressed, Step};
 use crate::tenant::Tenant;
 
 const SOURCE: &str = include_str!("../bridge/simbridge.swift");
@@ -33,32 +33,6 @@ const SOURCE: &str = include_str!("../bridge/simbridge.swift");
 pub const WATCH_LEASE_MS: i64 = 15_000;
 /// An idle bridge (no watcher, no input) exits after this long.
 const IDLE_EXIT_MS: i64 = 60_000;
-
-/// A long pause looks this often whether it may go on.
-const LOOK_MS: u64 = 100;
-
-/// Send `steps` in order, pausing after each, for as long as `check` lets it.
-async fn run_steps<F>(
-    steps: Vec<Step>,
-    check: impl Fn() -> Result<(), String>,
-    send: impl Fn(Value, bool) -> F,
-) -> Result<(), String>
-where
-    F: Future<Output = Result<(), String>>,
-{
-    let last = steps.len().saturating_sub(1);
-    for (i, (cmd, mut left)) in steps.into_iter().enumerate() {
-        check()?;
-        send(cmd, i == last).await?;
-        while left > 0 {
-            let nap = left.min(LOOK_MS);
-            tokio::time::sleep(Duration::from_millis(nap)).await;
-            left -= nap;
-            check()?;
-        }
-    }
-    Ok(())
-}
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -466,60 +440,5 @@ impl Bridges {
         }
         *cached = Some(path.clone());
         Ok(path)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::input;
-    use std::cell::{Cell, RefCell};
-
-    /// How many steps go out when control changes hands after `looks` looks.
-    async fn sent(steps: Vec<Step>, looks: usize) -> (usize, bool) {
-        let (out, looked) = (RefCell::new(0), Cell::new(0));
-        let ended = run_steps(
-            steps,
-            || {
-                looked.set(looked.get() + 1);
-                if looked.get() > looks {
-                    return Err("stopped".into());
-                }
-                Ok(())
-            },
-            |_, _| {
-                *out.borrow_mut() += 1;
-                async { Ok(()) }
-            },
-        )
-        .await;
-        (out.into_inner(), ended.is_ok())
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_gesture_stops_at_its_next_step() {
-        let swipe = || input::swipe((10.0, 10.0), (10.0, 200.0), 5_000);
-        let all = swipe().len();
-        assert_eq!(sent(swipe(), usize::MAX).await, (all, true));
-        // Two looks a step: before it, and after its pause.
-        assert_eq!(sent(swipe(), 6).await, (3, false));
-        // It waited for the simulator, and meanwhile somebody took control.
-        assert_eq!(sent(swipe(), 0).await, (0, false));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_long_press_stops_soon() {
-        let began = tokio::time::Instant::now();
-        assert_eq!(sent(input::tap(1.0, 1.0, 60_000), 3).await, (1, false));
-        assert!(began.elapsed() < Duration::from_secs(1));
-    }
-
-    #[tokio::test]
-    async fn typing_stops_too() {
-        let steps = |text| -> Vec<Step> {
-            let cmds = input::type_commands(text).unwrap();
-            cmds.into_iter().map(|c| (c, 0)).collect()
-        };
-        assert_eq!(sent(steps("hello"), 4).await, (4, false));
     }
 }
