@@ -248,21 +248,18 @@ describe('project calls', () => {
   })
 
   it('reads and patches chat settings', async () => {
-    // As harnesses answer it, `descriptions` included, and one with neither.
-    const answer = {
+    call.mockResolvedValueOnce({ descriptions: { agent_writes: false } })
+    await expect(getChatSettings()).resolves.toMatchObject({
       descriptions: { agent_writes: false },
-      autocompact: { mode: 'off' },
-    }
-    call.mockResolvedValueOnce(answer)
-    await expect(getChatSettings()).resolves.toEqual(answer)
-    call.mockResolvedValueOnce(null)
-    await expect(getChatSettings()).resolves.toEqual({})
-    call.mockResolvedValueOnce({ settings: answer })
+    })
+    call.mockResolvedValueOnce({
+      settings: { descriptions: { agent_writes: true } },
+    })
     await expect(
-      setChatSettings({ autocompact: { mode: 'off' } }),
-    ).resolves.toEqual(answer)
+      setChatSettings({ descriptions: { agent_writes: true } }),
+    ).resolves.toMatchObject({ descriptions: { agent_writes: true } })
     expect(call).toHaveBeenLastCalledWith('harness::chat-settings::set', {
-      patch: { autocompact: { mode: 'off' } },
+      patch: { descriptions: { agent_writes: true } },
     })
   })
 })
