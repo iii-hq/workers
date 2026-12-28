@@ -82,7 +82,9 @@ pub fn limit_of(board: &Board, rules: &[DispatchRule], project_id: &str) -> Opti
 /// time. `changes` are read from `limit`, what there is now, backwards: one that
 /// doesn't end where the next begins says that others were missed, and nothing
 /// before it is known. Then, as before the first one, the agents are the ones
-/// that the oldest change still understood began with.
+/// that the oldest change still understood began with: with 2 to 4 kept, 4 to 6
+/// missed and 6 to 8 kept, they were 6 until the last one, and not 8, which
+/// would take back what its trial promised.
 fn mean(changes: &[LimitChange], limit: u32, days: Range<i64>) -> f64 {
     let (mut agents, mut until, mut sum) = (limit, days.end, 0.0);
     for change in changes.iter().rev() {

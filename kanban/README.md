@@ -520,8 +520,9 @@ the newest instant of the answer. New York, asked in December 2026:
 ```
 
 - **Pace**: tickets done a week, over the last 28 days, or since the first one
-  was done (at least 7 days) in a younger project. It is what was done, whoever
-  did it: another number of agents doesn't change it.
+  was done (at least 7 days) in a younger project. `per_week` is what was done,
+  whoever did it, so another number of agents doesn't change it; only in a trial
+  (`agents`) is it what it would be with as many.
 - **Landing**: the day the open tickets are done, milestone after milestone, at
   that pace with the agents there are now: times their number over the mean
   there was while the pace was made. So the day a trial says (`agents`) is the
@@ -557,9 +558,11 @@ is lost, and has to be made again.
 Each project keeps, in `board.json`, when its number of agents changed, from how
 many and to how many, for the days a pace is measured over (`agents_changes`; no
 answer has it). A number changed by hand in the configuration counts too, while
-the worker runs. One changed while it was stopped, or by a rule that was added or
-taken away, is not known: when the last change kept doesn't end at the number
-there is now, or none is kept, the landing goes by the measured pace alone.
+the worker runs, and so does a rule added or taken away while another one names
+the project. Not known are a change made while the worker was stopped, and the
+first rule of a project or its last one going: when the last change kept doesn't
+end at the number there is now, or none is kept, the landing goes by the measured
+pace alone.
 
 ## Questions and decisions
 

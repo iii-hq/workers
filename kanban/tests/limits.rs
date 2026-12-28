@@ -365,6 +365,13 @@ fn the_pace_was_made_by_the_mean_of_the_agents_there_were() {
             0.5,
         ),
         (
+            "2 to 4, then 4 to 6 missed, then 6 to 8: 6 before the last one",
+            vec![(2.0, 2, 4), (5.0, 6, 8)],
+            Some(8),
+            None,
+            8.0 / 7.0,
+        ),
+        (
             "written by hand as 0",
             vec![(9.0, 0, 6)],
             Some(6),

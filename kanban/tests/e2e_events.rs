@@ -1456,27 +1456,26 @@ async fn a_new_number_of_agents_keeps_the_day_its_trial_said() {
     assert_eq!(row(None).await["lands"], trial["lands"]);
     assert_eq!(kept().await, [(4, 8), (8, 2)]);
 
-    // The board can't be written: the number changes, and the day goes by the
-    // pace alone. The next change is right again.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let data = folder.path().join("data");
-        let mode = |mode| {
-            std::fs::set_permissions(&data, std::fs::Permissions::from_mode(mode)).unwrap();
-        };
-        mode(0o555);
-        let writes = std::fs::write(data.join("probe"), "").is_ok();
-        if !writes {
-            assert_eq!(agents(6).await["to"], 6);
-            assert_eq!(row(None).await["agents"]["limit"], 6);
-            assert_eq!(kept().await, [(4, 8), (8, 2)]);
-            assert_eq!(row(None).await["lands"], before["lands"]);
-        }
-        mode(0o755);
-        let trial = row(Some(3)).await;
-        agents(3).await;
-        assert_eq!(row(None).await["lands"], trial["lands"]);
-    }
+    // The board can't be written, whoever runs this: it is of version 3 and a
+    // folder has the name its copy goes through. The number changes, and the
+    // day goes by the pace alone. The next change is right again.
+    let file = folder.path().join("data").join("board.json");
+    let older =
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .replacen("\"version\": 4", "\"version\": 3", 1);
+    std::fs::write(&file, &older).unwrap();
+    let in_the_way = file.with_file_name("board.v3.json.tmp");
+    std::fs::create_dir(&in_the_way).unwrap();
+    assert_eq!(agents(6).await["to"], 6);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), older);
+    let measured = row(None).await;
+    assert_eq!(measured["agents"]["limit"], 6);
+    assert_eq!(measured["lands"], before["lands"]);
+    std::fs::remove_dir(&in_the_way).unwrap();
+    let trial = row(Some(3)).await;
+    agents(3).await;
+    assert_eq!(row(None).await["lands"], trial["lands"]);
+    assert_eq!(kept().await, [(4, 8), (8, 2), (6, 3)]);
     owner.shutdown_async().await;
 }

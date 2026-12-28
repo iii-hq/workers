@@ -693,13 +693,25 @@ fn the_pace_shown_is_what_was_done_whoever_did_it() {
 }
 
 #[test]
-fn a_number_changed_by_hand_counts_and_a_rule_that_comes_or_goes_does_not() {
+fn a_number_changed_by_hand_counts_and_the_first_rule_or_the_last_does_not() {
     // By hand, one of the rules: from 4 to 6, as with the function.
     let mut world = World::new();
     let trial = world.landings(Some(6), "UTC");
     world.configure(|stored| {
         stored["dispatch"][0]["projects"][0]["max_running"] = json!(4);
     });
+    assert_eq!(world.landings(None, "UTC"), trial);
+
+    // The third rule taken away while others name the project, then put back
+    // with two agents: from 4 to 3, to 5.
+    let mut world = World::new();
+    let mut third = json!(null);
+    let trial = world.landings(Some(3), "UTC");
+    world.configure(|stored| third = stored["dispatch"].as_array_mut().unwrap().remove(2));
+    assert_eq!(world.landings(None, "UTC"), trial);
+    let trial = world.landings(Some(5), "UTC");
+    third["projects"][0]["max_running"] = json!(2);
+    world.configure(|stored| stored["dispatch"].as_array_mut().unwrap().push(third));
     assert_eq!(world.landings(None, "UTC"), trial);
 
     // Without any rule, then with one again: the date goes by the pace alone.
