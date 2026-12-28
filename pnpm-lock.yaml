@@ -172,6 +172,9 @@ importers:
       '@iii-dev/traces-ui':
         specifier: workspace:*
         version: link:../../packages/traces-ui
+      '@iii-workers/draw':
+        specifier: workspace:*
+        version: link:../../packages/draw
       '@iii-workers/icons':
         specifier: workspace:*
         version: link:../../packages/icons

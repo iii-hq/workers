@@ -180,6 +180,7 @@ BUNDLED_PACKAGES = (
     "editor-prefs",
     "terminal-font",
     "agent-terminal-ui",
+    "draw",
 )
 
 # The native-ui job (ci.yml) runs the @iii-dev/native-ui SDK's suite and every
@@ -231,6 +232,7 @@ ADE_WEB_PREFIXES = (
     "packages/console-ui/",
     "packages/editor-prefs/",
     "packages/terminal-font/",
+    "packages/draw/",
     "crates/mention-contract/fixtures/",
     "judge/assets/marks/",
 )

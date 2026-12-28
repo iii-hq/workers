@@ -4,6 +4,7 @@ import {
   File,
   Image as ImageIcon,
   Loader2,
+  Pencil,
   TriangleAlert,
   X,
 } from '@iii-workers/icons'
@@ -46,6 +47,8 @@ function chipName(attachment: Attachment): string {
 interface AttachmentChipProps {
   attachment: Attachment
   onRemove?: (id: string) => void
+  /** Offers to draw on the picture (the composer's chip only). */
+  onDraw?: (id: string) => void
   /**
    * The session whose store holds this attachment's original bytes. With it,
    * a chip carrying an `attachmentId` offers the original for download; the
@@ -102,6 +105,7 @@ export function isLazyImage(
 export function AttachmentChip({
   attachment,
   onRemove,
+  onDraw,
   sessionId,
   appearance = 'default',
   label,
@@ -181,6 +185,15 @@ export function AttachmentChip({
             </span>
           </>
         )}
+        {onDraw ? (
+          <Pressable
+            onClick={() => onDraw(attachment.id)}
+            className="flex h-8 w-7 shrink-0 items-center justify-center text-ink-faint transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-inset"
+            aria-label={`draw on ${attachment.name}`}
+          >
+            <Pencil size={16} aria-hidden />
+          </Pressable>
+        ) : null}
         {onRemove ? (
           <Pressable
             onClick={() => onRemove(attachment.id)}

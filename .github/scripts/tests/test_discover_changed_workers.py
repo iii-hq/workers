@@ -216,6 +216,7 @@ def test_a_console_ui_change_rebuilds_the_workers_whose_ui_bundles_it(
     [
         ("packages/editor-prefs/src/index.ts", {"ade", "ide"}),
         ("packages/terminal-font/src/index.ts", {"ade", "ide", "tmux"}),
+        ("packages/draw/src/index.ts", {"ade"}),
         ("packages/agent-terminal-ui/src/index.tsx", {"claude-code", "pi"}),
     ],
 )
@@ -351,6 +352,7 @@ def test_the_web_host_and_docs_site_skip_the_other_package_jobs(path: str) -> No
         "packages/console-ui/format.mjs",
         "packages/editor-prefs/index.ts",
         "packages/terminal-font/src/index.ts",
+        "packages/draw/src/index.ts",
         "crates/mention-contract/fixtures/tokens.json",
         "acp-client/src/builtin.rs",
         "judge/assets/marks/laya.svg",
