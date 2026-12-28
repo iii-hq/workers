@@ -456,6 +456,7 @@ export function PaletteHost({
         title: 'New chat',
         detail: 'Start a chat',
         keywords: ['conversation', 'session'],
+        shortcut: bindingsFor('chat.new', platform)[0],
         icon: SquarePen,
         run: () => {
           openScreen('chat')

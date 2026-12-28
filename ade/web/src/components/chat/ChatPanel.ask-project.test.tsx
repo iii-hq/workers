@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act } from 'react'
+import { act, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Conversation } from '@/types/chat'
@@ -399,6 +399,19 @@ it('starts the chat of the quick dialog without a project when that was picked',
   )
 })
 
+const readers = new Set<() => void>()
+const chats = {
+  now: {} as { conversations: Conversation[] },
+  subscribe: (reader: () => void) => {
+    readers.add(reader)
+    return () => readers.delete(reader)
+  },
+  set: (next: object) => {
+    chats.now = { ...chats.now, ...next }
+    for (const reader of [...readers]) reader()
+  },
+}
+
 /** A chat with messages, in front of the unsent one. */
 const openChat = async (extra: object, others: object = {}) => {
   await mount(true, others)
@@ -410,13 +423,34 @@ const openChat = async (extra: object, others: object = {}) => {
     messages: [{ id: 'm', role: 'user', parts: [] }],
     ...extra,
   }
-  mocks.useConversationsCtx.mockReturnValue({
+  // Drawn anew on a store: what changes in it is on the page at once, as with
+  // the real provider.
+  await act(async () => root.unmount())
+  chats.now = {
     ...ctx,
     conversations: [sent, ...ctx.conversations],
     activeId: 'sent',
     active: sent,
-  })
+  }
+  mocks.useConversationsCtx.mockImplementation(() =>
+    useSyncExternalStore(chats.subscribe, () => chats.now),
+  )
+  root = createRoot(document.body.appendChild(document.createElement('div')))
   await rerender()
+}
+
+/** New chat puts the unsent chat in front, as the real one does. */
+const newChatShows = (unsent: object) => {
+  const [sent, before] = chats.now.conversations
+  const draft = { ...before, ...unsent }
+  createNew.mockImplementationOnce(() => {
+    chats.set({
+      conversations: [sent, draft],
+      activeId: 'draft',
+      active: draft,
+    })
+    return 'draft'
+  })
 }
 
 it('starts one in the project of the chat that is open, without asking', async () => {
@@ -428,6 +462,7 @@ it('starts one in the project of the chat that is open, without asking', async (
 
 it('asks when that chat is in no project', async () => {
   await openChat({ workingDir: '/w/notes', projectId: 'none' })
+  newChatShows({})
   await act(async () => requestChatDialog('new-chat-here'))
   expect(setWorkingDir).not.toHaveBeenCalled()
   expect(list()).not.toBeNull()
@@ -506,21 +541,6 @@ it('starts one from the keys over the open question, which is not answered', asy
   expect(chooseNoProject).toHaveBeenCalledWith('draft')
   expect(setWorkingDir).not.toHaveBeenCalled()
 })
-
-/** New chat puts the unsent chat in front, as the real one does. */
-const newChatShows = (unsent: object) => {
-  const ctx = mocks.useConversationsCtx()
-  const draft = { ...ctx.conversations[1], ...unsent }
-  createNew.mockImplementationOnce(() => {
-    mocks.useConversationsCtx.mockReturnValue({
-      ...ctx,
-      conversations: [ctx.conversations[0], draft],
-      activeId: 'draft',
-      active: draft,
-    })
-    return 'draft'
-  })
-}
 
 it.each([
   ['filled in', { workingDir: '/w/web', workingDirPrefilled: true }],
