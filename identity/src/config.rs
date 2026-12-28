@@ -18,7 +18,8 @@ pub struct IdentityConfig {
     /// vouches for as `identity-<provider>::verify`, such as `iii-cloud`. Empty: invites only.
     pub provider: String,
     /// What a member may call through an rbac-proxy that asks `identity::authenticate`: the doors of the workers that
-    /// serve the team, each of which asks `identity::verify` who comes in. Function ids, `*` for any characters.
+    /// serve the team, each of which asks `identity::verify` who comes in. Function ids; `*` after `<worker>::` is any
+    /// characters. A member may also observe what is here, unless its worker registered it with `observable: false`.
     pub member_functions: Vec<String>,
     /// The workers of this engine that get this machine's token of a team it joined.
     pub token_consumers: Vec<String>,
@@ -67,17 +68,8 @@ impl IdentityConfig {
         if config.data_path.trim().is_empty() {
             config.data_path = Self::default().data_path;
         }
-        // A pattern as wide as this worker's own functions would hand members the team itself.
-        for own in ["identity::member::invite", "identity::verify"] {
-            if let Some(wide) = config
-                .member_functions
-                .iter()
-                .find(|pattern| matches(pattern, own))
-            {
-                return Err(format!(
-                    "member_functions: {wide} would let every member call {own}"
-                ));
-            }
+        for pattern in &config.member_functions {
+            check_pattern(pattern)?;
         }
         Ok(config)
     }
@@ -91,25 +83,28 @@ impl IdentityConfig {
     }
 }
 
-/// Whether `pattern` (`*` is any run of characters) is all of `id`, as
-/// rbac-proxy reads it.
-fn matches(pattern: &str, id: &str) -> bool {
-    let mut parts = pattern.split('*');
-    let first = parts.next().unwrap_or_default();
-    let Some(mut rest) = id.strip_prefix(first) else {
-        return false;
+/// `<worker>::…`, with the worker written out. rbac-proxy takes more (`*::team::*`, `match("…")`), which can be wide
+/// enough to hand every member the team itself, or the engine, without looking like it.
+fn check_pattern(pattern: &str) -> Result<(), String> {
+    let (worker, function) = pattern.split_once("::").unwrap_or_default();
+    let word = |text: &str, more: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c) || more.contains(c))
     };
-    let parts: Vec<&str> = parts.collect();
-    let Some((last, middle)) = parts.split_last() else {
-        return rest.is_empty();
-    };
-    for part in middle {
-        match rest.find(part) {
-            Some(at) => rest = &rest[at + part.len()..],
-            None => return false,
-        }
+    if !word(worker, "") || !word(function, ":.*") {
+        return Err(format!(
+            "member_functions: {pattern:?} is not the id of a worker's function, or <worker>::* with the worker written out"
+        ));
     }
-    rest.ends_with(last)
+    if ["identity", "engine", "configuration"].contains(&worker) || worker.starts_with("identity-")
+    {
+        return Err(format!(
+            "member_functions: {pattern} would hand every member what is this engine's own"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -124,6 +119,8 @@ mod tests {
         assert_eq!(config.data_path, IdentityConfig::default().data_path);
         let default = IdentityConfig::default();
         assert_eq!(IdentityConfig::from_json(&default.to_json()), Ok(default));
+        let wide = json!({ "member_functions": ["kanban::team::*", "my_board::hello"] });
+        assert!(IdentityConfig::from_json(&wide).is_ok());
     }
 
     #[test]
@@ -133,29 +130,17 @@ mod tests {
             json!({ "provider": "invite" }),
             json!({ "member_functions": ["*"] }),
             json!({ "member_functions": ["identity::*"] }),
+            json!({ "member_functions": ["identity::team::get"] }),
+            json!({ "member_functions": ["identity-iii-cloud::token"] }),
+            json!({ "member_functions": ["configuration::set"] }),
+            json!({ "member_functions": ["*::team::*"] }),
+            json!({ "member_functions": ["kanban::team::call", "match(\"*\")"] }),
+            json!({ "member_functions": ["match(\"kanban::*\")"] }),
+            json!({ "member_functions": ["k*::team::hello"] }),
+            json!({ "member_functions": ["kanban::"] }),
             json!({ "members": [] }),
         ] {
             assert!(IdentityConfig::from_json(&wrong).is_err(), "{wrong}");
-        }
-    }
-
-    #[test]
-    fn a_star_is_any_run_of_characters() {
-        for (pattern, id) in [
-            ("*::team::hello", "kanban::team::hello"),
-            ("kanban::*", "kanban::"),
-            ("a*b*c", "a-b-b-c"),
-            ("exact", "exact"),
-        ] {
-            assert!(matches(pattern, id), "{pattern} {id}");
-        }
-        for (pattern, id) in [
-            ("*::team::hello", "kanban::team::hello2"),
-            ("exact", "exactly"),
-            ("a*a", "a"),
-            ("b*", "ab"),
-        ] {
-            assert!(!matches(pattern, id), "{pattern} {id}");
         }
     }
 }

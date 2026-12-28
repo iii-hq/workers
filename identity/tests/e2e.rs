@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -359,14 +360,17 @@ async fn heard(changes: &Arc<Mutex<Vec<Value>>>, event: &str, key: &str, who: &s
 /// Kanban's door on the server, as kanban makes it: whose token hello has.
 fn board(url: &str) -> IIIClient {
     let board = client(url, "kanban", None);
-    let ask = board.clone();
-    board.register_function(
-        "kanban::team::hello",
+    let door = |observable| {
+        let ask = board.clone();
         RegisterFunction::new_async(move |hello: Value| {
             let ask = ask.clone();
             async move { call(&ask, "identity::verify", json!({ "token": hello["token"] })).await }
-        }),
-    );
+        })
+        .observable(observable)
+    };
+    board.register_function("kanban::team::hello", door(false));
+    // One that forgot it.
+    board.register_function("kanban::loud::hello", door(true));
     board.register_function(
         "kanban::ticket::list",
         RegisterFunction::new(|_: Value| Ok::<_, Error>(json!([]))),
@@ -429,6 +433,16 @@ async fn a_member_gets_in_with_an_invite_and_reaches_only_the_teams_doors() {
         let refused = call(&kanban, closed, hello.clone()).await;
         assert_eq!(code(refused), "FORBIDDEN", "{closed}");
     }
+
+    // Tokens go through that door: she cannot look on, and a door where she could gets no answer from identity.
+    kanban.register_function(
+        "look-on",
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({}))),
+    );
+    let observer = kanban.observe(Source::function("kanban::team::hello"), "look-on");
+    assert!(observer.ready().await.is_err(), "every token is hers");
+    let refused = server.ask("kanban::loud::hello", hello.clone()).await;
+    assert_eq!(code(refused), "NOT_ALLOWED");
 
     // What she registers there is under her machine, whatever id she asks for.
     let session = call(&kanban, "rbac-proxy::session", json!({})).await;
@@ -592,7 +606,34 @@ async fn an_invite_is_not_lost_and_a_removed_member_is_out() {
     let person = server.get("identity::verify", hello.clone()).await;
     assert_eq!(person["name"], "bruno");
 
+    // Out for good, also while he asks for another machine of his own all the time: he is no admin, and may.
     let changes = server.changes().await;
+    let out = Arc::new(AtomicBool::new(false));
+    let asking: Vec<_> = (0..8)
+        .map(|n| {
+            let there = client(&address, &format!("again-{n}"), Some(&token));
+            let (token, out) = (token.clone(), out.clone());
+            tokio::spawn(async move {
+                let another = json!({
+                    "token": token,
+                    "function_id": "identity::member::invite",
+                    "payload": { "name": "bruno" },
+                });
+                let mut invited = 0;
+                while !out.load(Ordering::Relaxed) {
+                    let answer = call(&there, "identity::team::call", another.clone()).await;
+                    invited += usize::from(answer.is_ok());
+                }
+                there.shutdown_async().await;
+                invited
+            })
+        })
+        .collect();
+    until("he is asking", async || {
+        let roster = server.get("identity::team::get", json!({})).await;
+        roster["invites"].as_array().unwrap().len() > 8
+    })
+    .await;
     let removed = ana
         .get(
             "identity::member::remove",
@@ -601,6 +642,12 @@ async fn an_invite_is_not_lost_and_a_removed_member_is_out() {
         .await;
     assert_eq!(removed, json!({ "name": "bruno" }));
     heard(&changes, "member.removed", "name", "bruno").await;
+    out.store(true, Ordering::Relaxed);
+    for asked in asking {
+        assert!(asked.await.unwrap() > 0, "every one of them got through");
+    }
+    let roster = server.get("identity::team::get", json!({})).await;
+    assert_eq!(roster["invites"], json!([]), "no way back");
     assert_eq!(
         code(server.ask("identity::verify", hello).await),
         "NOT_A_MEMBER"

@@ -42,6 +42,10 @@ pub struct Machine {
     /// When what its provider said ends, for one that came with an account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
+    /// What the provider said last of the account. It is of the account only: a machine of the same person that came
+    /// with an invite never asks the provider again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    admin: bool,
 }
 
 impl Machine {
@@ -60,8 +64,9 @@ pub struct Member {
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
+    /// As their invite said.
     #[serde(default)]
-    pub admin: bool,
+    admin: bool,
     pub joined_at: String,
     /// `<provider>:<subject>` of the account they come with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,6 +84,10 @@ impl Member {
             .as_deref()
             .and_then(|account| account.split_once(':'))
             .map_or(INVITE, |(provider, _)| provider)
+    }
+
+    fn is_admin(&self) -> bool {
+        self.admin || self.machines.iter().any(|machine| machine.admin)
     }
 }
 
@@ -198,7 +207,7 @@ pub fn is_code(text: &str) -> bool {
         .is_some_and(|random| random.len() == 64 && random.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-fn same(a: &str, b: &str) -> bool {
+pub fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
@@ -249,10 +258,16 @@ impl Team {
     }
 
     /// Name the person of this machine and the address the others reach it at.
-    pub fn set_up(&mut self, name: &str, url: &str) -> Result<(), String> {
+    pub fn set_up(&mut self, name: &str, url: &str, now: &str) -> Result<(), String> {
         let name = clean_name(name)?;
         if self.member(&name).is_some() {
             return Err(format!("{name} is the name of a member already"));
+        }
+        let invited = |invite: &Invite| same(&invite.name, &name) && after(&invite.expires_at, now);
+        if self.invites.iter().any(invited) {
+            return Err(format!(
+                "{name} is invited to the team already; take that invite back first (identity::member::remove)"
+            ));
         }
         if let Some(host) = self.host.as_deref().filter(|host| *host != name)
             && !self.members.is_empty()
@@ -278,7 +293,7 @@ impl Team {
                 .clone()
                 .unwrap_or_else(|| member.name.clone()),
             avatar_url: member.avatar_url.clone(),
-            admin: member.admin,
+            admin: member.admin || machine.admin,
             joined_at: member.joined_at.clone(),
             machine: machine.id.clone(),
             since: machine.joined_at.clone(),
@@ -297,6 +312,29 @@ impl Team {
             let machine = member.machines.iter().find(|m| m.token == wanted)?;
             Some(Self::person(member, machine))
         })
+    }
+
+    /// The same person as they are now: `None` when they, or this machine of theirs, were taken off the team since.
+    pub fn still(&self, person: &Person) -> Option<Person> {
+        let member = self.member(&person.name).filter(|member| !member.removed)?;
+        let machine = member.machines.iter().find(|m| m.id == person.machine)?;
+        Some(Self::person(member, machine))
+    }
+
+    /// Whether an invite `by` made counts. The person of this machine is no member, nor is a worker's name for one.
+    fn vouches(&self, by: &str, name: &str, admin: bool) -> bool {
+        self.member(by).is_none_or(|member| {
+            !member.removed && (member.is_admin() || (!admin && same(&member.name, name)))
+        })
+    }
+
+    /// An invite goes with the right of who made it.
+    fn take_back_invites(&mut self) {
+        let invites = std::mem::take(&mut self.invites);
+        self.invites = invites
+            .into_iter()
+            .filter(|invite| self.vouches(&invite.invited_by, &invite.name, invite.admin))
+            .collect();
     }
 
     pub fn invite_for(&self, code: &str, now: &str) -> Option<&Invite> {
@@ -322,6 +360,20 @@ impl Team {
         if same(&name, host) {
             return Err(format!(
                 "{name} is the person of the machine the team is on"
+            ));
+        }
+        if !self.vouches(invited_by, &name, admin) {
+            return Err(format!(
+                "{invited_by} is not an admin of the team, or not on it any more"
+            ));
+        }
+        // An invite's token never asks the provider again, so it would outlast the account it came from.
+        if let Some(member) = self.member(invited_by).filter(|by| same(&by.name, &name))
+            && member.account.is_some()
+            && !member.machines.iter().any(|m| m.token.is_some())
+        {
+            return Err(format!(
+                "{name} is here with an account: on the other machine, sign in with it and join with the team's address"
             ));
         }
         let code = secret(CODE_PREFIX);
@@ -356,6 +408,7 @@ impl Team {
             token: Some(hash(&token)),
             joined_at: now.to_string(),
             expires_at: None,
+            admin: false,
         };
         let member = self.member_called(&invite.name, now);
         // One who comes back is what the new invite says.
@@ -367,6 +420,7 @@ impl Team {
         member.removed = false;
         member.machines.push(machine.clone());
         let person = Self::person(member, &machine);
+        self.take_back_invites();
         Ok(Joined { token, person })
     }
 
@@ -442,7 +496,6 @@ impl Team {
             .avatar_url
             .clone()
             .filter(|url| url.starts_with("https://"));
-        member.admin = account.admin;
         let at = now.parse().unwrap_or_else(|_| Utc::now());
         member
             .machines
@@ -457,15 +510,22 @@ impl Team {
                     token: None,
                     joined_at: now.to_string(),
                     expires_at: None,
+                    admin: false,
                 });
                 member.machines.len() - 1
             });
         member.machines[at].expires_at = Some(account.expires_at.clone());
-        Some(Self::person(member, &member.machines[at]))
+        for machine in &mut member.machines {
+            machine.admin = machine.token.is_none() && account.admin;
+        }
+        let person = Self::person(member, &member.machines[at]);
+        self.take_back_invites();
+        Some(person)
     }
 
-    /// Take a member off the team, or an invite back. What they wrote stays,
-    /// and so does their name. Answers whose it was.
+    /// Take a member off the team, with the invites they made, or an invite
+    /// back. What they wrote stays, and so does their name. Answers whose it
+    /// was.
     pub fn remove(&mut self, who: &str) -> Result<String, String> {
         let who = who.trim();
         let invited = self
@@ -489,6 +549,7 @@ impl Team {
             member.admin = false;
             member.removed = true;
         }
+        self.take_back_invites();
         Ok(name)
     }
 
@@ -524,7 +585,7 @@ impl Team {
                             .clone()
                             .unwrap_or_else(|| member.name.clone()),
                         avatar_url: member.avatar_url.clone(),
-                        admin: member.admin,
+                        admin: member.is_admin(),
                         // An account's machine comes and goes; the person stays until removed.
                         active: !member.removed
                             && (member.account.is_some() || !machines.is_empty()),
@@ -633,15 +694,19 @@ impl<T: Default + Clone + PartialEq + Serialize + DeserializeOwned> Store<T> {
     }
 
     /// Change the file; one that ends as it was is not written.
-    pub async fn update<R>(
+    /// The outer error is the file's, the inner one what `mutate` refused; then nothing is written.
+    pub async fn update<R, E>(
         &self,
-        mutate: impl FnOnce(&mut T) -> Result<R, String>,
-    ) -> Result<R, String> {
+        mutate: impl FnOnce(&mut T) -> Result<R, E>,
+    ) -> Result<Result<R, E>, String> {
         let _serialized = self.write_lock.lock().await;
         let file = self.file();
         let before: T = read_json(&file).await?;
         let mut value = before.clone();
-        let result = mutate(&mut value)?;
+        let result = mutate(&mut value);
+        if result.is_err() {
+            return Ok(result);
+        }
         if value != before {
             write_private(&file, &value).await?;
         }
@@ -694,7 +759,7 @@ mod tests {
 
     fn team() -> Team {
         let mut team = Team::default();
-        team.set_up("clara", "wss://team.example.com").unwrap();
+        team.set_up("clara", "wss://team.example.com", NOW).unwrap();
         team
     }
 
@@ -788,6 +853,54 @@ mod tests {
     }
 
     #[test]
+    fn an_invite_goes_with_the_right_of_who_made_it() {
+        let mut team = team();
+        let ana = join(&mut team, "ana", true).person;
+        let by_ana = |team: &mut Team, name: &str, admin| {
+            team.invite(name, admin, "ana", at()).map(|(_, code)| code)
+        };
+        let eve = by_ana(&mut team, "eve", true).unwrap();
+        let (_, of_clara) = team.invite("bia", false, "clara", at()).unwrap();
+        assert_eq!(team.still(&ana), Some(ana.clone()));
+        team.remove("ana").unwrap();
+        assert!(team.join(&eve, NOW).is_err(), "made by who was removed");
+        assert!(team.still(&ana).is_none());
+        for name in ["ana", "eve"] {
+            assert!(by_ana(&mut team, name, false).is_err(), "{name}");
+        }
+        assert!(team.join(&of_clara, NOW).is_ok());
+        // Back, and no admin: one more machine of their own, and nobody else.
+        join(&mut team, "ana", false);
+        assert!(team.still(&ana).is_none(), "the old machine stays out");
+        assert!(by_ana(&mut team, "eve", false).is_err());
+        assert!(by_ana(&mut team, "ana", true).is_err());
+        assert!(by_ana(&mut team, "Ana", false).is_ok());
+    }
+
+    #[test]
+    fn what_an_account_may_do_ends_with_the_account() {
+        let mut team = team();
+        let mut admin = account("7", "bia");
+        admin.admin = true;
+        assert!(team.admit("iii-cloud", &admin, NOW).unwrap().admin);
+        let why = team.invite("bia", false, "bia", at()).unwrap_err();
+        assert!(why.contains("sign in"), "no token that never ends: {why}");
+        let (_, code) = team.invite("eve", true, "bia", at()).unwrap();
+        // The person of the machine may vouch for them: for that machine, and not as an admin.
+        let vouched = join(&mut team, "bia", false);
+        assert!(!vouched.person.admin);
+        assert!(team.roster(NOW).members[0].admin, "with the account");
+        // No admin any more, says the provider.
+        let person = team.admit("iii-cloud", &account("7", "bia"), NOW).unwrap();
+        assert!(!person.admin && !team.roster(NOW).members[0].admin);
+        assert!(team.join(&code, NOW).is_err());
+        // What the team gave them, the provider does not take.
+        join(&mut team, "bia", true);
+        let person = team.admit("iii-cloud", &account("7", "bia"), NOW).unwrap();
+        assert!(person.admin);
+    }
+
+    #[test]
     fn a_name_is_one_word_that_nobody_has() {
         for good in ["ana", " @Ana ", "ana.souza", "joão-2"] {
             assert!(clean_name(good).is_ok(), "{good}");
@@ -810,11 +923,19 @@ mod tests {
     #[test]
     fn the_person_of_the_machine_keeps_their_name_once_others_know_it() {
         let mut team = team();
-        team.set_up("clara-s", "wss://team.example.com").unwrap();
+        team.set_up("clara-s", "wss://team.example.com", NOW)
+            .unwrap();
         join(&mut team, "ana", false);
-        assert!(team.set_up("bea", "wss://team.example.com").is_err());
-        assert!(team.set_up("ana", "wss://team.example.com").is_err());
-        team.set_up("clara-s", "wss://new.example.com").unwrap();
+        let (open, _) = team.invite("bruno", false, "clara-s", at()).unwrap();
+        let mut fresh = Team::default();
+        fresh.set_up("clara", "wss://h", NOW).unwrap();
+        fresh.invite("bruno", false, "clara", at()).unwrap();
+        assert!(fresh.set_up("Bruno", "wss://h", NOW).is_err(), "invited");
+        team.remove(&open.id).unwrap();
+        assert!(team.set_up("bea", "wss://team.example.com", NOW).is_err());
+        assert!(team.set_up("ana", "wss://team.example.com", NOW).is_err());
+        team.set_up("clara-s", "wss://new.example.com", NOW)
+            .unwrap();
         assert_eq!(team.url.as_deref(), Some("wss://new.example.com"));
     }
 
@@ -930,11 +1051,16 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("deep/team.json");
         let store: Store<Team> = Store::new(file.clone());
-        store.update(|_| Ok(())).await.unwrap();
+        store
+            .update(|_| Ok::<_, String>(()))
+            .await
+            .unwrap()
+            .unwrap();
         assert!(!file.exists(), "nothing to say yet");
         store
-            .update(|team| team.set_up("clara", "wss://h"))
+            .update(|team| team.set_up("clara", "wss://h", NOW))
             .await
+            .unwrap()
             .unwrap();
         assert_eq!(store.read().await.unwrap().host.as_deref(), Some("clara"));
         #[cfg(unix)]
@@ -944,7 +1070,7 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         tokio::fs::write(&file, "{ not json").await.unwrap();
-        assert!(store.update(|_| Ok(())).await.is_err());
+        assert!(store.update(|_| Ok::<_, String>(())).await.is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
     }
 }

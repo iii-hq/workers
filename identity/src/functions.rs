@@ -7,6 +7,7 @@
 //! [`CALL_FN`], and each call through the second carries a token: nothing of
 //! this worker takes a caller's word for who they are.
 
+use std::convert::Infallible;
 use std::sync::{Arc, RwLock};
 
 use iii_sdk::errors::Error;
@@ -147,6 +148,22 @@ fn failed(why: String) -> Error {
     Error::Handler(why)
 }
 
+/// The team's file does not work. What is wrong with it is for the log here: who asks may be on another machine.
+fn not_kept(why: String) -> Error {
+    tracing::error!(%why, "identity cannot read or keep who is on the team");
+    coded(
+        UNAVAILABLE,
+        "the team's engine cannot read or keep who is on the team; the log of its identity worker says why",
+    )
+}
+
+fn nobody() -> Error {
+    coded(
+        REFUSED,
+        "this machine is not on the team; ask for a new invite",
+    )
+}
+
 #[derive(Deserialize, JsonSchema)]
 pub struct VerifyInput {
     /// What `identity::token` gave on the machine that presents it.
@@ -154,17 +171,40 @@ pub struct VerifyInput {
 }
 
 pub async fn verify(ctx: Arc<Ctx>, input: VerifyInput) -> Result<Person, Error> {
+    let asking = iii_sdk::current_invocation()
+        .and_then(|call| call.caller)
+        .and_then(|caller| caller.function_id);
+    if let Some(door) = asking {
+        cannot_be_watched(&ctx, &door).await?;
+    }
     whose(&ctx, &input.token).await
 }
 
+/// Who may call a function through rbac-proxy may also observe it, and an observer gets what the others send: here,
+/// every member the tokens of all. A worker with such a door does not work at all, so that nobody ships one.
+async fn cannot_be_watched(ctx: &Ctx, door: &str) -> Result<(), Error> {
+    let info = ctx.iii.call(CallRequest {
+        function_id: "engine::functions::info".into(),
+        payload: json!({ "function_id": door }),
+        action: None,
+        timeout_ms: Some(5_000),
+    });
+    match info.await {
+        Ok(info) if info["observable"] == json!(false) || info["private"] == json!(true) => Ok(()),
+        Ok(_) => Err(coded(
+            NOT_ALLOWED,
+            format!(
+                "{door} gets tokens, and every member could observe it and read them; its worker has to register it with observable: false"
+            ),
+        )),
+        // Of a namespace that no member reaches.
+        Err(Error::Remote { code, .. }) if code == "NOT_FOUND" => Ok(()),
+        Err(_) => Err(coded(UNAVAILABLE, "the engine did not say who asks")),
+    }
+}
+
 async fn whose(ctx: &Ctx, token: &str) -> Result<Person, Error> {
-    let nobody = || {
-        coded(
-            REFUSED,
-            "this machine is not on the team; ask for a new invite",
-        )
-    };
-    let team = ctx.team.read().await.map_err(failed)?;
+    let team = ctx.team.read().await.map_err(not_kept)?;
     if token.starts_with(TOKEN_PREFIX) {
         return team.by_token(token).ok_or_else(nobody);
     }
@@ -187,17 +227,17 @@ async fn whose(ctx: &Ctx, token: &str) -> Result<Person, Error> {
     account
         .check(&team::now())
         .map_err(|why| coded(UNAVAILABLE, format!("identity-{provider} answered {why}")))?;
-    let (person, new) = ctx
+    let Ok((person, new)) = ctx
         .team
         .update(|team| {
             let known = team
                 .members
                 .iter()
                 .any(|member| member.machines.iter().any(|m| m.id == account.machine));
-            Ok((team.admit(&provider, &account, &team::now()), !known))
+            Ok::<_, Infallible>((team.admit(&provider, &account, &team::now()), !known))
         })
         .await
-        .map_err(failed)?;
+        .map_err(not_kept)?;
     let person = person.ok_or_else(|| {
         coded(
             REFUSED,
@@ -228,7 +268,7 @@ pub async fn team_get(ctx: Arc<Ctx>, input: TeamInput) -> Result<Roster, Error> 
     if let Some(server) = &input.server {
         return there(&ctx, server, TEAM_FN, json!({})).await;
     }
-    let team = ctx.team.read().await.map_err(failed)?;
+    let team = ctx.team.read().await.map_err(not_kept)?;
     Ok(team.roster(&team::now()))
 }
 
@@ -246,10 +286,11 @@ pub async fn setup(ctx: Arc<Ctx>, input: SetupInput) -> Result<Roster, Error> {
     let roster = ctx
         .team
         .update(|team| {
-            team.set_up(&input.name, &url)?;
+            team.set_up(&input.name, &url, &team::now())?;
             Ok(team.roster(&team::now()))
         })
         .await
+        .map_err(not_kept)?
         .map_err(failed)?;
     announce(&ctx, Event::TeamSetUp, None, None).await;
     Ok(roster)
@@ -283,20 +324,44 @@ pub struct Invited {
     pub existing: bool,
 }
 
+fn only_admins() -> Error {
+    coded(NOT_ALLOWED, "only an admin of the team can do that")
+}
+
 pub async fn invite(ctx: Arc<Ctx>, input: InviteInput) -> Result<Invited, Error> {
     if let Some(server) = &input.server {
         let payload = json!({ "name": input.name, "admin": input.admin });
         return there(&ctx, server, INVITE_FN, payload).await;
     }
+    invite_by(&ctx, input, None).await
+}
+
+/// `by` is the member who asks from another machine. What they may do is looked at in the write itself: they can be
+/// removed while the call waits for it.
+async fn invite_by(ctx: &Ctx, input: InviteInput, by: Option<Person>) -> Result<Invited, Error> {
     let invited = ctx
         .team
         .update(|team| {
-            let by = input
-                .invited_by
-                .clone()
-                .or_else(|| team.host.clone())
-                .unwrap_or_default();
-            let (invite, code) = team.invite(&input.name, input.admin, &by, chrono::Utc::now())?;
+            let by = match &by {
+                Some(person) => {
+                    let person = team.still(person).ok_or_else(nobody)?;
+                    // Anyone may add another machine of their own.
+                    let own = !input.admin
+                        && team::clean_name(&input.name)
+                            .is_ok_and(|name| team::same(&name, &person.name));
+                    if !person.admin && !own {
+                        return Err(only_admins());
+                    }
+                    person.name
+                }
+                None => input
+                    .invited_by
+                    .or_else(|| team.host.clone())
+                    .unwrap_or_default(),
+            };
+            let (invite, code) = team
+                .invite(&input.name, input.admin, &by, chrono::Utc::now())
+                .map_err(failed)?;
             let url = team.url.as_deref().unwrap_or_default();
             Ok(Invited {
                 invite: format!("{url}#{code}"),
@@ -307,8 +372,8 @@ pub async fn invite(ctx: Arc<Ctx>, input: InviteInput) -> Result<Invited, Error>
             })
         })
         .await
-        .map_err(failed)?;
-    announce(&ctx, Event::Invited, Some(&invited.name), None).await;
+        .map_err(not_kept)??;
+    announce(ctx, Event::Invited, Some(&invited.name), None).await;
     Ok(invited)
 }
 
@@ -331,12 +396,23 @@ pub async fn remove(ctx: Arc<Ctx>, input: RemoveInput) -> Result<Removed, Error>
     if let Some(server) = &input.server {
         return there(&ctx, server, REMOVE_FN, json!({ "who": input.who })).await;
     }
+    remove_by(&ctx, input, None).await
+}
+
+async fn remove_by(ctx: &Ctx, input: RemoveInput, by: Option<Person>) -> Result<Removed, Error> {
     let name = ctx
         .team
-        .update(|team| team.remove(&input.who))
+        .update(|team| {
+            if let Some(person) = &by
+                && !team.still(person).ok_or_else(nobody)?.admin
+            {
+                return Err(only_admins());
+            }
+            team.remove(&input.who).map_err(failed)
+        })
         .await
-        .map_err(failed)?;
-    announce(&ctx, Event::Removed, Some(&name), None).await;
+        .map_err(not_kept)??;
+    announce(ctx, Event::Removed, Some(&name), None).await;
     Ok(Removed { name })
 }
 
@@ -380,7 +456,7 @@ pub async fn authenticate(ctx: Arc<Ctx>, input: AuthenticateInput) -> Result<Adm
         .map(|(_, token)| token.trim())
         .unwrap_or_default();
     if bearer.starts_with(CODE_PREFIX) {
-        let team = ctx.team.read().await.map_err(failed)?;
+        let team = ctx.team.read().await.map_err(not_kept)?;
         team.invite_for(bearer, &team::now())
             .ok_or_else(|| coded(INVITE_REFUSED, "no open invite has this code"))?;
         return Ok(Admitted {
@@ -420,13 +496,14 @@ pub async fn accept(ctx: Arc<Ctx>, input: AcceptInput) -> Result<Accepted, Error
         .team
         .update(|team| {
             let joined = team.join(&input.code, &team::now())?;
-            Ok(Accepted {
+            Ok::<_, String>(Accepted {
                 token: joined.token,
                 person: joined.person,
                 host: team.host.clone(),
             })
         })
         .await
+        .map_err(not_kept)?
         .map_err(|why| coded(INVITE_REFUSED, why))?;
     tracing::info!(name = accepted.person.name, "a machine joined the team");
     announce(&ctx, Event::Joined, Some(&accepted.person.name), None).await;
@@ -463,10 +540,9 @@ fn answer(value: impl Serialize) -> Result<Value, Error> {
 /// What a member's machine asks about the team, as the person its token says.
 pub async fn door(ctx: Arc<Ctx>, input: DoorInput) -> Result<Value, Error> {
     let person = whose(&ctx, &input.token).await?;
-    let only_admins = || coded(NOT_ALLOWED, "only an admin of the team can do that");
     match input.function_id.as_str() {
         WHOAMI => {
-            let host = ctx.team.read().await.map_err(failed)?.host;
+            let host = ctx.team.read().await.map_err(not_kept)?.host;
             answer(Whoami { person, host })
         }
         TEAM_FN => {
@@ -476,31 +552,17 @@ pub async fn door(ctx: Arc<Ctx>, input: DoorInput) -> Result<Value, Error> {
             }
             answer(roster)
         }
-        INVITE_FN => {
-            let mut wanted: InviteInput = take(input.payload)?;
-            // Anyone may add another machine of their own.
-            let own = !wanted.admin
-                && wanted
-                    .name
-                    .trim()
-                    .trim_start_matches('@')
-                    .eq_ignore_ascii_case(&person.name);
-            if !person.admin && !own {
-                return Err(only_admins());
-            }
-            wanted.invited_by = Some(person.name);
-            answer(invite(ctx, wanted).await?)
-        }
-        REMOVE_FN if person.admin => answer(remove(ctx, take(input.payload)?).await?),
-        REMOVE_FN => Err(only_admins()),
+        INVITE_FN => answer(invite_by(&ctx, take(input.payload)?, Some(person)).await?),
+        REMOVE_FN => answer(remove_by(&ctx, take(input.payload)?, Some(person)).await?),
         LEAVE => {
-            ctx.team
+            let Ok(()) = ctx
+                .team
                 .update(|team| {
                     team.leave(&person.machine);
-                    Ok(())
+                    Ok::<_, Infallible>(())
                 })
                 .await
-                .map_err(failed)?;
+                .map_err(not_kept)?;
             announce(&ctx, Event::Left, Some(&person.name), None).await;
             Ok(json!({ "left": true }))
         }
@@ -577,7 +639,7 @@ pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<Server, Error> {
         }
         _ => return Err(failed("pass an invite, or the server's url".into())),
     };
-    let over = ctx
+    let Ok(over) = ctx
         .servers
         .update(|servers| {
             let (over, others) = std::mem::take(&mut servers.servers)
@@ -585,7 +647,7 @@ pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<Server, Error> {
                 .partition::<Vec<_>, _>(|other| other.server == server.server);
             servers.servers = others;
             servers.servers.push(server.clone());
-            Ok(over)
+            Ok::<_, Infallible>(over)
         })
         .await
         .map_err(failed)?;
@@ -689,8 +751,8 @@ pub struct ServerInput {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct LeftServer {
     pub server: String,
-    /// The server heard it, and this machine's token works no more. False: it was away; ask an admin to remove this
-    /// machine.
+    /// The server heard it, and this machine's token works no more. False: it was away, and still counts a token that
+    /// this machine does not have any more. An admin can end that by removing the person, all their machines at once.
     pub told: bool,
 }
 
@@ -703,12 +765,13 @@ pub async fn leave(ctx: Arc<Ctx>, input: ServerInput) -> Result<LeftServer, Erro
         Err(Error::Remote { code, .. }) => code == REFUSED,
         Err(_) => false,
     };
-    ctx.servers
+    let Ok(()) = ctx
+        .servers
         .update(|servers| {
             servers
                 .servers
                 .retain(|other| other.server != server.server);
-            Ok(())
+            Ok::<_, Infallible>(())
         })
         .await
         .map_err(failed)?;
