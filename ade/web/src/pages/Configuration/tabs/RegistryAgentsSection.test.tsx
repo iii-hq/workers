@@ -100,6 +100,8 @@ const probed: AcpAgentRow = {
   detail: null,
   canSignIn: true,
   canSignOut: false,
+  keptKey: false,
+  note: null,
 }
 
 let root: Root | null = null

@@ -30,6 +30,9 @@
 
 ### Added
 
+- **Settings › Harnesses knows an agent whose key iii keeps.** Before a sign-out it says that iii
+  deletes the key, not that it signs out outside iii too. After it, the row says where the key stays
+  valid, with the link. A key that its maker refused shows why, beside Sign in.
 - **What to know before the first message to an agent.** An agent can say something a person
   should know first, such as whose account pays for it. The model picker shows it under that
   agent's models, and a new chat above its composer. One that can't ask before a step runs on

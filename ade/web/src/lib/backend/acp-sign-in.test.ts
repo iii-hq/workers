@@ -244,6 +244,8 @@ describe('the agent rows', () => {
         detail: 'Sign in first.',
         canSignIn: true,
         canSignOut: false,
+        keptKey: false,
+        note: null,
       },
       {
         agent: 'old',
@@ -253,6 +255,8 @@ describe('the agent rows', () => {
         detail: null,
         canSignIn: false,
         canSignOut: false,
+        keptKey: false,
+        note: null,
       },
     ])
     expect(call).toHaveBeenCalledWith('acp-client::agents::list', {})
@@ -265,6 +269,8 @@ describe('the agent rows', () => {
       name: 'Codex',
       state: 'sign_in',
       can_sign_in: true,
+      kept_key: true,
+      note: 'The key stays valid.',
     })
     expect(await signOutAcpAgent('codex')).toEqual({
       agent: 'codex',
@@ -274,6 +280,8 @@ describe('the agent rows', () => {
       detail: null,
       canSignIn: true,
       canSignOut: false,
+      keptKey: true,
+      note: 'The key stays valid.',
     })
     expect(call).toHaveBeenCalledWith('acp-client::sign_out', {
       agent: 'codex',

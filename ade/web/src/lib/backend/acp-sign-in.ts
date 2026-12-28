@@ -64,6 +64,10 @@ export interface AcpAgentRow {
   /** False when the worker leaves them out (an older acp-client). */
   canSignIn: boolean
   canSignOut: boolean
+  /** Its sign-in is a key that iii keeps, and nothing outside iii has. */
+  keptKey: boolean
+  /** Only a sign-out's answer has one: what the person should know after it. */
+  note: string | null
 }
 
 /**
@@ -179,6 +183,8 @@ function parseRow(raw: unknown): AcpAgentRow {
     detail: str(r.detail),
     canSignIn: r.can_sign_in === true,
     canSignOut: r.can_sign_out === true,
+    keptKey: r.kept_key === true,
+    note: str(r.note),
   }
 }
 

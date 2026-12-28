@@ -45,7 +45,10 @@ export const DONE = 'Done'
 export function signOutTitle(name: string): string {
   return `Sign out of ${name}?`
 }
-export function signOutBody(name: string): string {
+/** `keptKey`: its sign-in is a key that iii keeps for it. */
+export function signOutBody(name: string, keptKey: boolean): string {
+  if (keptKey)
+    return `iii deletes its key for ${name}. Its chats need a new sign-in at their next message.`
   return `This signs ${name} out on this computer, also outside iii. Its chats need a new sign-in at their next message.`
 }
 export const SIGN_OUT = 'Sign out'
