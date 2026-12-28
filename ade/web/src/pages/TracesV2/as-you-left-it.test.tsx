@@ -172,6 +172,15 @@ it('starts with the filters and the trace it was left with', async () => {
   })
 })
 
+it('opens it again when the list is still known', async () => {
+  const state = { ...left, list: { ...left.list, filters: {} }, search: '' }
+  await show({ ...state, trace: 'picked' })
+  await act(async () => root.unmount())
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  await show({ ...state, trace: 'picked' })
+  expect(opened()).toEqual(['picked'])
+})
+
 it('opens the newest turn when the trace is gone', async () => {
   known.delete('picked')
   await show({ ...left, trace: 'picked' })
@@ -299,7 +308,11 @@ it('goes to the turn at work when following is switched on again', async () => {
   )
   expect(opened()).toEqual(['picked'])
   for (const on of [false, true])
-    await act(async () => void client.setQueryData(queryKey, following(on)))
+    await act(async () => {
+      client.setQueryData(queryKey, following(on))
+      // The page hears of it a moment later.
+      await new Promise((done) => setTimeout(done, 50))
+    })
   expect(opened()).toEqual(['picked', 'running'])
 })
 

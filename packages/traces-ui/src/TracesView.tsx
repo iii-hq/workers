@@ -1297,24 +1297,6 @@ function TracesPage({
   // longer has is no error: the page opens as if none had been picked.
   const restoredTraceRef = useRef(initialTraceId ? undefined : restored?.trace)
   const [checking, setChecking] = useState<string | null>(null)
-  useEffect(() => {
-    const traceId = restoredTraceRef.current
-    if (!traceId) return
-    restoredTraceRef.current = undefined
-    setChecking(traceId)
-    selectTrace(traceId)
-  }, [selectTrace])
-  useEffect(() => {
-    if (!checking || selectedTraceId !== checking) return
-    if (waterfallData) setChecking(null)
-    // Any other error is shown, and can be tried again.
-    if (spansError !== NO_SPANS) return
-    setChecking(null)
-    focusedAtRef.current = null
-    setPickedTrace(undefined)
-    seededForRef.current = null
-    selectTrace(null)
-  }, [checking, selectedTraceId, waterfallData, spansError, selectTrace])
 
   // Opening traces beside a conversation is almost always a question about
   // THAT conversation, so the newest turn of the running chat (else the
@@ -1356,9 +1338,11 @@ function TracesPage({
     // Something is open already — clicked before the list landed, or a turn
     // the follow toggle opened: it stays, and this chat counts as seeded so
     // a later list refresh cannot replace it.
-    // One that was closed before the page left stays closed, too.
-    if (selectedTraceId !== null || restoredTraceRef.current === null) {
-      restoredTraceRef.current = undefined
+    // One that was open before the page left is about to open again, and one
+    // that was closed stays closed.
+    if (selectedTraceId !== null || restoredTraceRef.current !== undefined) {
+      if (restoredTraceRef.current === null)
+        restoredTraceRef.current = undefined
       seededForRef.current = activeSessionId
       return
     }
@@ -1379,6 +1363,26 @@ function TracesPage({
     initialTraceId,
     selectTrace,
   ])
+
+  // After the seed: in one commit with it, these have the last word.
+  useEffect(() => {
+    const traceId = restoredTraceRef.current
+    if (!traceId) return
+    restoredTraceRef.current = undefined
+    setChecking(traceId)
+    selectTrace(traceId)
+  }, [selectTrace])
+  useEffect(() => {
+    if (!checking || selectedTraceId !== checking) return
+    if (waterfallData) setChecking(null)
+    // Any other error is shown, and can be tried again.
+    if (spansError !== NO_SPANS) return
+    setChecking(null)
+    focusedAtRef.current = null
+    setPickedTrace(undefined)
+    seededForRef.current = null
+    selectTrace(null)
+  }, [checking, selectedTraceId, waterfallData, spansError, selectTrace])
 
   // Esc walks back out: span panel first, then the expanded detail. A
   // pane-scoped command when the host offers one, so it only fires while
