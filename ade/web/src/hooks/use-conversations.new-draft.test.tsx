@@ -254,12 +254,16 @@ describe('the new chat across a browser restart', () => {
     const { id } = newChat()
     await act(async () => {
       api.setWorkingDir(id, '/w/acme.chat-1', { keep: true, remember: false })
+      void api.moveToProject(id, 'prj_a')
       api.setDraftText(id, 'typed there')
     })
     await act(async () => api.select('somewhere-else'))
     await act(async () => api.createNew())
     expect(newChat()).toMatchObject({ id, workingDir: null })
     expect(newChat().keepFolder).toBeUndefined()
+    // Nor in its project, which the session would be filed under.
+    expect(newChat().projectId).toBeUndefined()
+    expect(newChat().sessionMetadata?.project_id).toBeUndefined()
     expect(api.getDraftText(id)).toBe('typed there')
   })
 
