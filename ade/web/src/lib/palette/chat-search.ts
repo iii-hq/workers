@@ -8,6 +8,7 @@
  * the title-only row and lands in recents like any chat.
  */
 
+import { Archive } from '@iii-workers/icons'
 import { formatRelative } from '@/lib/relative-age'
 import type { SessionSearchHit, TextRange } from '@/lib/sessions/api'
 import type { MatchRange, PaletteEntry } from './sources'
@@ -79,6 +80,8 @@ export function chatSearchEntries(
       title,
       // Two chats can share a title; their ages tell them apart.
       meta: archived ? `Archived · ${age}` : age,
+      // A phone has no room for the tag.
+      icon: archived ? Archive : undefined,
       // The sidebar may show a title the server has not stored yet; its
       // ranges only fit the title they were measured on.
       titleRanges: title === hit.title ? hit.title_ranges : undefined,

@@ -9,7 +9,7 @@ import type { Conversation } from '@/types/chat'
 const mocks = vi.hoisted(() => ({
   ctx: {} as Record<string, unknown>,
   select: vi.fn(),
-  openConversation: vi.fn(),
+  openConversationInPanel: vi.fn(),
   call: vi.fn(),
   live: undefined as unknown,
   local: undefined as unknown,
@@ -52,7 +52,7 @@ function render(conversations: Conversation[]) {
   mocks.ctx = {
     conversations,
     select: mocks.select,
-    openConversation: mocks.openConversation,
+    openConversationInPanel: mocks.openConversationInPanel,
     createNew: () => 'fresh',
     active: null,
     backend: { id: 'real' },
@@ -149,39 +149,39 @@ it('lists chats and not their sub-agents', () => {
 })
 
 // Prevents: an archived chat that only scrolling through the archive finds.
-it('finds archived chats last, says so, and opens one in its own panel', async () => {
+it('finds archived chats too, says so, and opens one in its own panel', async () => {
   render([chat('new')])
-  const hit = (id: string) => ({
+  const hit = (id: string, extra: object = {}) => ({
     session_id: id,
     root_session_id: id,
     title: id,
     updated_at: 1,
     matched_in: 'title',
     title_ranges: [],
+    ...extra,
   })
-  mocks.call.mockImplementation(async (_id: string, input) => ({
-    // One from before the archive leaves `archived` unread and answers with all.
-    results:
-      input.archived === 'only' ? [hit('put'), hit('old')] : [hit('old')],
-  }))
-  const { entries: rows } = await search('older')
-  expect(rows.map((row) => row.title)).toEqual(['old', 'put'])
-  expect(rows[0].meta).not.toContain('Archived')
-  expect(rows[1].meta).toMatch(/^Archived · /)
-  rows[1].run()
-  expect(mocks.openConversation).toHaveBeenCalledWith('put')
-  expect(mocks.select).not.toHaveBeenCalled()
-})
-
-it('finds the other chats when the archive cannot be searched', async () => {
-  render([chat('new')])
-  const answer = mocks.call.getMockImplementation()
+  // Newer ones that are no chat of their own must not use up its places.
+  const beside = Array.from({ length: 12 }, (_, at) =>
+    hit(`beside-${at}`, { relation: 'side_chat', parent_session_id: 'put' }),
+  )
   mocks.call.mockImplementation(async (id: string, input) => {
-    if (input.archived === 'only') throw new Error('offline')
-    return answer?.(id, input)
+    if (id !== 'session::search')
+      return { meta: { metadata: { side_chat_of: 'put' } } }
+    // One from before the archive leaves `archived` unread and answers with all.
+    return input.archived === 'only'
+      ? { results: [hit('old'), ...beside, hit('put')] }
+      : { results: [hit('old')] }
   })
-  const { entries: rows } = await search('older')
-  expect(rows.map((row) => row.title)).toEqual(['Older than the list'])
+  const { entries: rows, more } = await search('older')
+  expect(rows.map((row) => row.title)).toEqual(['old'])
+  expect(rows[0].meta).not.toContain('Archived')
+  const archived = (await more)?.entries ?? []
+  expect(archived.map((row) => row.title)).toEqual(['put'])
+  expect(archived[0].meta).toMatch(/^Archived · /)
+  expect(archived[0].icon).toBeDefined()
+  archived[0].run()
+  expect(mocks.openConversationInPanel).toHaveBeenCalledWith('put')
+  expect(mocks.select).not.toHaveBeenCalled()
 })
 
 it('does not start the search over while a chat streams', () => {
@@ -209,8 +209,7 @@ it('reads nothing more for a search typed past', async () => {
     entries: [],
     unread: 0,
   })
-  // The chats and the archive, and no read after them.
-  expect(mocks.call).toHaveBeenCalledTimes(2)
+  expect(mocks.call).toHaveBeenCalledTimes(1)
 })
 
 it('counts a match it could not read, and logs it unless it was typed past', async () => {
@@ -235,7 +234,7 @@ it('counts a match it could not read, and logs it unless it was typed past', asy
     late?.abort()
     throw new Error('offline')
   })
-  expect(await search('older')).toEqual({ entries: [], unread: 1 })
+  expect(await search('older')).toMatchObject({ entries: [], unread: 1 })
   expect(warn).toHaveBeenCalledTimes(1)
   late = typedPast
   await search('older', typedPast.signal)

@@ -179,6 +179,63 @@ describe('CommandPalette row tags', () => {
     expect(rows[0].querySelector('mark')?.textContent).toBe('streamlined')
   })
 
+  // Prevents: every chat found late, or not at all, because the archive is
+  // slow or can't be read.
+  it('shows what is found first, and puts what takes longer below', async () => {
+    const row = (id: string): PaletteEntry => ({
+      id: `chat:${id}`,
+      kind: 'chat',
+      title: id,
+      run: () => {},
+    })
+    const titles = () =>
+      [...document.querySelectorAll('[data-palette-index]')].map(
+        (shown) => shown.textContent,
+      )
+    for (const answers of [true, false]) {
+      let finish = (_: { entries: PaletteEntry[]; unread: number }) => {}
+      let fail = (_: Error) => {}
+      const more = new Promise<{ entries: PaletteEntry[]; unread: number }>(
+        (resolve, reject) => {
+          finish = resolve
+          fail = reject
+        },
+      )
+      await act(async () => {
+        root.render(
+          <CommandPalette
+            key={String(answers)}
+            open
+            onClose={() => {}}
+            localEntries={[]}
+            onOpenWorker={() => {}}
+            onOpenFunction={() => {}}
+            readInventory={readInventory}
+            liveSearch={async () => ({
+              entries: [row('Harbour')],
+              unread: 0,
+              more,
+            })}
+            initialQuery="@lighthouse"
+          />,
+        )
+      })
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 200))
+      })
+      expect(titles()).toEqual([expect.stringContaining('Harbour')])
+      await act(async () => {
+        if (answers) finish({ entries: [row('Storm')], unread: 0 })
+        else fail(new Error('offline'))
+      })
+      expect(titles()).toEqual(
+        ['Harbour', ...(answers ? ['Storm'] : [])].map((title) =>
+          expect.stringContaining(title),
+        ),
+      )
+    }
+  })
+
   it('does not ask the live search for a one-letter query', async () => {
     const asked: string[] = []
     const liveSearch = async ({ text }: { text: string }) => {

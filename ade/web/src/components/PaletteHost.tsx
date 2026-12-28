@@ -60,7 +60,11 @@ import { usePaletteSources } from '@/lib/palette/providers'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
 import { type HeldChats, withUnlistedChats } from '@/lib/palette/unlisted-chats'
 import { formatRelative } from '@/lib/relative-age'
-import { getSession, searchSessions } from '@/lib/sessions/api'
+import {
+  getSession,
+  type SessionSearchHit,
+  searchSessions,
+} from '@/lib/sessions/api'
 import { useExtPages } from '@/lib/ui-slots'
 import {
   providerIdForRegistryWorker,
@@ -141,8 +145,8 @@ const PAGE_ACTIONS: Partial<Record<string, KeybindingActionId>> = {
 /** As many as `session::search` gives: side chats are taken out afterwards, and
  *  each repeats what its conversation says. */
 const CHAT_HITS = 100
-/** The best few of the archive: they stand below every other chat. */
-const ARCHIVED_HITS = 10
+/** The best few of the archive, which stand below every other chat. */
+const ARCHIVED_ROWS = 10
 
 /** The chats this client holds, and which of them search may show. */
 function heldChats(conversations: readonly Conversation[]): HeldChats {
@@ -202,7 +206,7 @@ export function PaletteHost({
   const {
     conversations,
     select,
-    openConversation,
+    openConversationInPanel,
     createNew,
     active,
     backend,
@@ -258,37 +262,46 @@ export function PaletteHost({
   const liveSearch = useCallback<PaletteLiveSearch>(
     async ({ text, signal }) => {
       if (!live) return { entries: [], unread: 0 }
-      const [hits, inArchive] = await Promise.all([
-        searchSessions(text, { limit: CHAT_HITS }),
-        // The other chats are found without the archive too.
-        searchSessions(text, {
-          limit: ARCHIVED_HITS,
-          archived: 'only',
-        }).catch(() => []),
-      ])
-      if (signal.aborted) return { entries: [], unread: 0 }
-      const held = heldChats(conversationsRef.current)
-      // A session-manager from before the archive answers with every chat.
-      const found = new Set(hits.map((hit) => hit.session_id))
-      const archived = inArchive.filter(
-        ({ session_id: id }) => !found.has(id) && !held.ids.has(id),
-      )
-      const { chats, unread } = await withUnlistedChats(
-        [...hits, ...archived],
-        held,
-        getSession,
-        signal,
-      )
-      return {
-        entries: [
-          ...chatSearchEntries(hits, chats, openChat),
-          // In a panel of its own, as a link to one opens it.
-          ...chatSearchEntries(archived, chats, openConversation, true),
-        ],
-        unread,
+      const rows = async (
+        hits: SessionSearchHit[],
+        open: (id: string) => void,
+        archived = false,
+      ) => {
+        if (signal.aborted) return { entries: [], unread: 0 }
+        const held = heldChats(conversationsRef.current)
+        const { chats, unread } = await withUnlistedChats(
+          hits,
+          held,
+          getSession,
+          signal,
+        )
+        return {
+          entries: chatSearchEntries(hits, chats, open, archived),
+          unread,
+        }
       }
+      const hits = await searchSessions(text, { limit: CHAT_HITS })
+      const found = await rows(hits, openChat)
+      if (signal.aborted) return found
+      const inArchive = async () => {
+        const all = await searchSessions(text, {
+          limit: CHAT_HITS,
+          archived: 'only',
+        })
+        // A session-manager from before the archive answers with every chat.
+        const known = new Set(hits.map((hit) => hit.session_id))
+        for (const { id } of conversationsRef.current) known.add(id)
+        const { entries, unread } = await rows(
+          all.filter((hit) => !known.has(hit.session_id)),
+          // As a link to one opens it. The chat in front stays there.
+          openConversationInPanel,
+          true,
+        )
+        return { entries: entries.slice(0, ARCHIVED_ROWS), unread }
+      }
+      return { ...found, more: inArchive() }
     },
-    [live, openChat, openConversation],
+    [live, openChat, openConversationInPanel],
   )
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `open` re-asks each command's `enabled` when the palette opens.

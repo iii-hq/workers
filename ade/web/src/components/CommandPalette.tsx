@@ -86,6 +86,7 @@ import {
   matchRanges,
   type PaletteEntry,
   type PaletteKind,
+  type PaletteLiveAnswer,
   type PaletteLiveSearch,
   parseQuery,
   readEngine,
@@ -548,13 +549,22 @@ export function CommandPalette({
         .catch(() => {})
         .finally(settle)
       // A live search that fails leaves the local rows standing.
-      const fromLive = askLive
+      const show = ({ entries, unread }: PaletteLiveAnswer) => {
+        if (!controller.signal.aborted) setLiveAnswer({ text, entries, unread })
+      }
+      const fromLive: ReturnType<PaletteLiveSearch> = askLive
         ? liveSearch({ text, signal: controller.signal })
         : Promise.resolve(NO_LIVE_ANSWER)
       void fromLive
-        .then(({ entries, unread }) => {
-          if (!controller.signal.aborted)
-            setLiveAnswer({ text, entries, unread })
+        .then(async ({ more, ...first }) => {
+          show(first)
+          // Without it the rows above stand as they are.
+          const rest = await more?.catch(() => null)
+          if (!rest) return
+          show({
+            entries: [...first.entries, ...rest.entries],
+            unread: first.unread + rest.unread,
+          })
         })
         .catch(() => {
           if (!controller.signal.aborted) setLiveAnswer(NO_LIVE_ANSWER)
