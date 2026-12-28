@@ -89,8 +89,9 @@ export function useHeldQueue({
     [],
   )
 
-  /** A message is out of the queue. Taking one out rings nobody, and a read
-   *  from before it would bring it back: the queue is read again. */
+  /** A message is out of the queue. With an older harness, taking one out
+   *  rings nobody, and a read from before it would bring it back: the queue is read
+   *  again. */
   const drop = useCallback((id: string) => {
     setRows((shown) => shown.filter((row) => row.id !== id))
     setReading((count) => count + 1)
