@@ -214,9 +214,10 @@ impl PtyManager {
         let access_key = control.access_key().to_string();
         let reconnect_token = control.reconnect_token().to_string();
         let pid = spawned.child.process_id();
-        // The program leads a group of its own number. The terminal can't be asked
-        // for it: a program that has ended by now has left no group in front, and
-        // what it left behind would be forgotten.
+        // portable-pty calls `setsid` in the child, so the program leads a group of
+        // its own number. The terminal can't be asked for it: a program that has
+        // ended by now has left no group in front, and what it left behind in its
+        // group would be forgotten.
         #[cfg(unix)]
         let process_group = pid.and_then(|pid| libc::pid_t::try_from(pid).ok());
         let killer = spawned.child.clone_killer();
@@ -1087,13 +1088,20 @@ async fn reset_session_closing(session: &PtySession) {
 #[cfg(unix)]
 fn session_process_groups(session: &PtySession) -> Result<Vec<libc::pid_t>, String> {
     let mut process_groups = Vec::new();
-    if let Some(process_group) = *session
+    let exited = session_exited(session)?;
+    let mut own = session
         .process_group
         .lock()
-        .map_err(|_| "terminal process group lock poisoned".to_string())?
-    {
+        .map_err(|_| "terminal process group lock poisoned".to_string())?;
+    // The number stays taken while anything is left in the group. Once our
+    // program has ended, a process with that number is a stranger's.
+    if exited && own.is_some_and(process_exists) {
+        *own = None;
+    }
+    if let Some(process_group) = *own {
         add_process_group(&mut process_groups, process_group)?;
     }
+    drop(own);
     let foreground = session
         .master
         .lock()
@@ -1169,6 +1177,14 @@ fn signal_process_group(process_group: libc::pid_t, signal: libc::c_int) -> Resu
     Err(format!(
         "terminal close failed to signal process group {process_group}: {error}"
     ))
+}
+
+#[cfg(unix)]
+fn process_exists(pid: libc::pid_t) -> bool {
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 #[cfg(unix)]
@@ -2114,14 +2130,6 @@ mod tests {
         assert_eq!(harness.manager.permits.available_permits(), MAX_SESSIONS);
     }
 
-    #[cfg(unix)]
-    fn process_exists(pid: libc::pid_t) -> bool {
-        if unsafe { libc::kill(pid, 0) } == 0 {
-            return true;
-        }
-        std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-    }
-
     #[tokio::test]
     async fn detached_session_replays_output() {
         let harness = PtyTestHarness::new("/bin/sh").await;
@@ -2916,6 +2924,31 @@ mod tests {
                 .is_ok()
         );
         let _ = harness.manager.close_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn closing_an_ended_terminal_spares_a_stranger_with_its_number() {
+        use std::os::unix::process::CommandExt;
+
+        let harness = PtyTestHarness::unpinned().await;
+        let ended = harness.run("exit 0").await;
+        harness.wait_for_exit(&ended.session_id).await;
+        let mut stranger = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let session = harness.manager.session(&ended.session_id).await.unwrap();
+        *session.process_group.lock().unwrap() = libc::pid_t::try_from(stranger.id()).ok();
+
+        let closed = harness.close(&ended.session_id, &ended.access_key).await;
+        let spared = stranger.try_wait().unwrap().is_none();
+        let _ = stranger.kill();
+        let _ = stranger.wait();
+
+        assert!(closed.closed);
+        assert!(spared, "another program got the number since");
     }
 
     #[tokio::test]
