@@ -15,11 +15,12 @@ import { SharedHints } from './hint'
 import { ItemListRow } from './ItemListRow'
 import { FOUND_ELSEWHERE, type Group, matchScore } from './rows'
 
-const ICONS: Record<Group['key'], IconComponent> = {
+const ICONS: Record<Group['key'], IconComponent | null> = {
   authored: PenLine,
   review: Eye,
   assigned: UserRound,
   others: Users,
+  only: null,
 }
 
 const FIRST_ROWS = 24

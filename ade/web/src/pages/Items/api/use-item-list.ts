@@ -9,6 +9,7 @@ import type { ListRequest } from '../types'
 import { reading } from './fresh'
 import { dropLastList, keepLastList, readLastList } from './last-list'
 import { type ListPage, mergeLists } from './merge-lists'
+import type { Asked } from './places'
 import { type SourcesAnswer, sourcesKey } from './queries'
 import {
   type Cursors,
@@ -24,21 +25,23 @@ const LIMIT = 100
 const START: Cursors = {}
 const NO_PAGES: Cursors[] = []
 
-type Request = Omit<ListRequest, 'cursor' | 'fresh' | 'limit'>
+type Request = Omit<ListRequest, 'cursor' | 'fresh' | 'limit' | 'places'>
 
 /** The page can narrow the rows of one to the other while it waits. */
 function isNear(
   list: unknown,
   { mine, sources }: Request,
-  workers: readonly string[],
+  asked: readonly Asked[],
 ): boolean {
   if (typeof list !== 'string') return false
-  const [before, workersBefore]: [Request, string[]] = JSON.parse(list)
+  const [before, askedBefore]: [Request, Asked[]] = JSON.parse(list)
+  const workers = (of: readonly Asked[]) =>
+    of.map(({ worker }) => worker).join()
   return (
     before.mine === mine &&
     before.sources?.join('\n') === sources?.join('\n') &&
     // A source has its id from its worker: another one can have the same.
-    (!sources || workersBefore.join() === workers.join())
+    (!sources || workers(askedBefore) === workers(asked))
   )
 }
 
@@ -48,13 +51,13 @@ function isNear(
  * after it are read again when the first one has other rows than before.
  */
 export function useItemList(
-  asked: Request,
-  workers: readonly string[],
+  request: Request,
+  asked: readonly Asked[],
   visible: boolean,
 ) {
   const queries = useQueryClient()
-  const enabled = visible && workers.length > 0
-  const list = JSON.stringify([asked, workers])
+  const enabled = visible && asked.length > 0
+  const list = JSON.stringify([request, asked])
   const [more, setMore] = useState({ list, pages: NO_PAGES })
   const later = more.list === list ? more.pages : NO_PAGES
 
@@ -65,8 +68,8 @@ export function useItemList(
       queryFn: () =>
         reading(queryKey, (how) =>
           readPage({
-            request: { ...asked, limit: LIMIT, ...how },
-            workers,
+            request: { ...request, limit: LIMIT, ...how },
+            asked,
             cursors,
             before: queries.getQueryData<ListPage>(queryKey),
             sourceOf: (worker, id) =>
@@ -79,16 +82,19 @@ export function useItemList(
       retry: false,
     }
   }
-  const { kind } = asked
+  const { kind } = request
   const last = useMemo(() => readLastList(kind, list), [kind, list])
   const first = useQuery({
     ...page(START),
     initialData: last?.page,
     // Never taken for new: it is read again at once.
     initialDataUpdatedAt: 0,
-    // Rows of another service or of other people aren't ones to wait with.
+    // Where nobody is asked, the last answer isn't one to wait with.
+    // Nor are rows of another service or of other people.
     placeholderData: (before: ListPage | undefined, query) =>
-      isNear(query?.queryKey[2], asked, workers) ? before : undefined,
+      asked.length > 0 && isNear(query?.queryKey[2], request, asked)
+        ? before
+        : undefined,
     refetchInterval: ({ state }) =>
       visible && state.data ? mergeLists([state.data]).refreshAfterMs : false,
     refetchOnWindowFocus: true,
@@ -144,11 +150,7 @@ export function useItemList(
   const lastFailed = !!lastPage && isUnread(lastPage.data)
   const next =
     first.data && !first.isPlaceholderData && !lastPage?.isPending
-      ? cursorsAfter(
-          lastPage?.data ?? first.data,
-          workers,
-          later.at(-1) ?? START,
-        )
+      ? cursorsAfter(lastPage?.data ?? first.data, asked, later.at(-1) ?? START)
       : undefined
   // Something couldn't be read there, so it goes on from the same place: that
   // page once more, not another one behind it.
@@ -157,7 +159,7 @@ export function useItemList(
   return {
     ...merged,
     pages,
-    isPending: first.isPending,
+    isPending: asked.length > 0 && first.isPending,
     isPlaceholderData: first.isPlaceholderData,
     refetch: first.refetch,
     isLoadingMore:

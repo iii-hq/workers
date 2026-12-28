@@ -173,8 +173,17 @@ describe('order', () => {
   })
 })
 
-it('narrows the rows at hand while the services search', () => {
-  const rows = [row('1', { title: 'Low tide' }), row('2', { title: 'Lamps' })]
-  expect(keys(narrowRows(rows, 'low'))).toEqual(['1'])
-  expect(keys(narrowRows(rows, ''))).toEqual(['1', '2'])
+describe('the rows at hand', () => {
+  const at = { state: 'open' as const, places: [], filters: {}, text: '' }
+
+  it('stay when they don’t say what is asked', () => {
+    const rows = [
+      row('1', { checks: failed }),
+      row('2', { checks: passed }),
+      row('3'),
+    ]
+    expect(
+      keys(narrowRows(rows, { ...at, filters: { checks: 'passed' } })),
+    ).toEqual(['2', '3'])
+  })
 })
