@@ -215,6 +215,7 @@ describe('the Schedules section', () => {
     schedules = [row('b', 'main'), row('a', 'main')]
     await act(async () => Object.values(handlers)[0]?.())
     expect(names()).toEqual(['Schedule b', 'Schedule a'])
+    expect(observed).toHaveLength(before.length)
     expect(observed.every((entry, index) => entry === before[index])).toBe(true)
   })
 
