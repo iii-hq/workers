@@ -339,6 +339,43 @@ describe("the project's skills and servers", () => {
     })
     expect(sent(SET)).toHaveLength(2)
     expect(onOpenChange).toHaveBeenCalledWith(false)
+    // Nor written again: only the second write was left.
+    expect(sent(UPDATE)).toHaveLength(0)
+  })
+
+  it('a change after that saves the project again, and a failure there keeps what is still on', async () => {
+    engine.answers[SET] = () => {
+      throw new Error('The disk is full')
+    }
+    await render(null)
+    typeName('fresh')
+    await press('Show')
+    choose('linear', 'only')
+    await press('Create project')
+    engine.answers[UPDATE] = () => {
+      throw new Error('No answer')
+    }
+    typeName('fresher')
+    await press('Save')
+    expect(sent(UPDATE)).toHaveLength(1)
+    expect(sent(SET)).toHaveLength(1)
+    expect(section()?.textContent).toContain('Still on everywhere: “linear”.')
+  })
+
+  it('stays open, and takes no other choice, until the second write has answered', async () => {
+    const second = hold(SET)
+    await render()
+    await press('Show')
+    choose('linear', 'only')
+    await press('Save')
+    expect(dropdown('linear')?.disabled).toBe(true)
+    await press('Cancel')
+    expect(onOpenChange).not.toHaveBeenCalled()
+    second.reject(new Error('The disk is full'))
+    await flush()
+    expect(section()?.textContent).toContain('Still on everywhere: “linear”.')
+    await press('Cancel')
+    expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
   it('a late failure leaves the next opening alone', async () => {

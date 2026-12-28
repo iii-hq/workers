@@ -770,6 +770,10 @@ pub struct TurnRecord {
     /// its first step; the turn before's until then. Absent: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools_off: Option<Box<crate::tool_switches::ToolsOff>>,
+    /// What the agent was told last of loaded skills that are off: a
+    /// compaction takes that out of what a step reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills_off_told: Option<String>,
     /// The compaction the end of this turn runs (D158), while it runs: the
     /// record stays `running`, so sends queue, and a side chat reads its
     /// reply as final.
@@ -1065,6 +1069,7 @@ pub(crate) mod tests {
             account: None,
             autocompact: None,
             tools_off: None,
+            skills_off_told: None,
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,

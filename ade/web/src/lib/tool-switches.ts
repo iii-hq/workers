@@ -31,10 +31,13 @@ export function toolKey(name: string): string {
 
 function parseNames(raw: unknown): Record<string, boolean> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
-  // The harness counts a value it can't read as off.
-  return Object.fromEntries(
-    Object.entries(raw).map(([name, on]) => [name, on === true]),
+  // Of two spellings of one name the harness takes the last in this order, and
+  // it counts a value it can't read as off.
+  const names = Object.entries(raw).sort(([a], [b]) => (a < b ? -1 : 1))
+  const last = new Map(
+    names.map(([name, on]) => [toolKey(name), [name, on === true] as const]),
   )
+  return Object.fromEntries(last.values())
 }
 
 export function parseToolSwitches(raw: unknown): ToolSwitches {

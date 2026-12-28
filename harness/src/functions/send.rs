@@ -1402,7 +1402,10 @@ async fn start_with_delivery_lock(
                 message: &message,
                 entry_id: entry_id.as_deref(),
                 origin: None,
-                lineage: &TurnLineage::default(),
+                lineage: &TurnLineage {
+                    tools_off: tools_off.map(Box::new),
+                    ..TurnLineage::default()
+                },
                 caller_holds_session_lock: caller_holds_target_session_lock,
                 skills_explicit: req
                     .options
@@ -2071,6 +2074,9 @@ pub(crate) struct TurnLineage {
     pub display_parent_session_id: Option<String>,
     /// See `TurnRecord::dispatch_only_functions`.
     pub dispatch_only_functions: Vec<String>,
+    /// What was found switched off for a conversation that starts, which stays
+    /// off when its first step can't tell.
+    pub tools_off: Option<Box<ToolsOff>>,
 }
 
 impl TurnLineage {
@@ -2100,6 +2106,7 @@ impl TurnLineage {
             parent: record.parent.clone(),
             display_parent_session_id: record.display_parent_session_id.clone(),
             dispatch_only_functions: record.dispatch_only_functions.clone(),
+            tools_off: record.tools_off.clone(),
         }
     }
 }
@@ -3482,7 +3489,11 @@ pub(crate) async fn seed_new(
         // Resolved at the first step.
         autocompact: None,
         // Its first step works it out; until then the turn before's.
-        tools_off: prior.and_then(|record| record.tools_off.clone()),
+        tools_off: match prior {
+            Some(record) => record.tools_off.clone(),
+            None => lineage.tools_off.clone(),
+        },
+        skills_off_told: prior.and_then(|record| record.skills_off_told.clone()),
         compacting: None,
         compaction_stopped: false,
         stopped_at,
@@ -4608,6 +4619,7 @@ mod tests {
             account: None,
             autocompact: None,
             tools_off: None,
+            skills_off_told: None,
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,

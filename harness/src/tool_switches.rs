@@ -117,6 +117,9 @@ impl ToolsPatch {
     pub fn merge_into(&self, stored: &Value) -> Value {
         let mut tools = stored.as_object().cloned().unwrap_or_default();
         for (kind, changes) in [("skills", &self.skills), ("servers", &self.servers)] {
+            if changes.is_empty() {
+                continue;
+            }
             let mut names = match tools.remove(kind) {
                 Some(Value::Object(names)) => names,
                 _ => Map::new(),
@@ -232,15 +235,36 @@ fn find<'a>(off: &'a [OffName], name: &str) -> Option<&'a OffName> {
     off.iter().find(|off| key(&off.name) == wanted)
 }
 
-/// Why an agent's call is refused: only a person changes the switches.
-pub(crate) fn agent_refusal(function_id: &str, arguments: &Value) -> Option<&'static str> {
-    let fields = match function_id {
-        projects::CREATE_ID | projects::UPDATE_ID => arguments,
-        chat_settings::SET_ID => arguments.get("patch")?,
-        _ => return None,
+const PERSON_ONLY: &str = "Only a person switches skills and servers. Tell them which one and why.";
+const TOO_DEEP: &str = "it makes too many calls inside one another";
+
+/// Why an agent's call is refused: only a person changes the switches, also by
+/// a call that this one makes.
+pub(crate) fn agent_refusal(
+    function_id: &str,
+    namespace: &str,
+    arguments: &Value,
+) -> Option<String> {
+    crate::limits::find_call(function_id, namespace, arguments, |id, payload, landing| {
+        writes_switches(id, payload, landing).then(|| PERSON_ONLY.to_string())
+    })
+    .unwrap_or_else(|_| Some(format!("`{function_id}` was not run: {TOO_DEEP}.")))
+}
+
+/// Whether the call changes a switch, or may: another step's result lands
+/// where the switches are.
+fn writes_switches(function_id: &str, payload: &Value, landing: Option<&str>) -> bool {
+    let at = match function_id {
+        projects::CREATE_ID | projects::UPDATE_ID => "/tools",
+        chat_settings::SET_ID => "/patch/tools",
+        _ => return false,
     };
-    let switches = fields.get(FIELD).is_some_and(|tools| !tools.is_null());
-    switches.then_some("Only a person switches skills and servers. Tell them which one and why.")
+    let within = |inner: &str, outer: &str| {
+        let rest = inner.strip_prefix(outer);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    landing.is_some_and(|landing| within(at, landing) || within(landing, at))
+        || payload.pointer(at).is_some_and(|tools| !tools.is_null())
 }
 
 // ── what is off for a conversation ──
@@ -357,7 +381,8 @@ pub async fn policy_with(
 }
 
 /// Why `function_id`, called with `payload` for `session_id` outside a turn (an
-/// observer's target or condition), is refused: an MCP server it reaches is off.
+/// observer's target or condition), is refused: it changes a switch, or an MCP
+/// server it reaches is off.
 pub async fn unattended_refusal(
     deps: &Deps,
     session_id: &str,
@@ -365,23 +390,34 @@ pub async fn unattended_refusal(
     payload: &Value,
 ) -> Option<String> {
     let namespace = crate::clients::engine::resolve_namespace(function_id, None);
-    let runs = crate::limits::functions_run(function_id, &namespace, payload);
-    if runs.iter().all(|id| server_of(id).is_none()) {
+    if let Some(refusal) = agent_refusal(function_id, &namespace, payload) {
+        return Some(refusal);
+    }
+    let reaches_a_server = |id: &str, _: &Value, _: Option<&str>| server_of(id).map(drop);
+    if crate::limits::find_call(function_id, &namespace, payload, reaches_a_server) == Ok(None) {
         return None;
     }
     let off = resolve(deps, session_id, None, None).await;
-    call_refusal(&off, function_id, runs)
+    let refusal = |id: &str| server_refusal(&off, id);
+    call_refusal(function_id, &namespace, payload, refusal)
 }
 
-/// Why a call to `function_id`, which runs the functions `runs`, is refused.
-fn call_refusal(off: &ToolsOff, function_id: &str, runs: Vec<String>) -> Option<String> {
-    runs.iter().find_map(|id| {
-        let refusal = server_refusal(off, id)?;
+/// Why a call to `function_id` is refused, when `refusal` says so of a function
+/// it runs.
+fn call_refusal(
+    function_id: &str,
+    namespace: &str,
+    payload: &Value,
+    refusal: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    crate::limits::find_call(function_id, namespace, payload, |id, _, _| {
+        let refusal = refusal(id)?;
         Some(match id == function_id {
             true => refusal,
             false => format!("it calls `{id}`, and {refusal}"),
         })
     })
+    .unwrap_or_else(|_| Some(TOO_DEEP.to_string()))
 }
 
 /// The MCP server `function_id` belongs to.
@@ -412,23 +448,34 @@ impl SwitchedOff {
     }
 
     /// Why a call is refused, when it or a call that its payload names is to an
-    /// MCP server that is off.
+    /// MCP server that is off, or when it loads a skill inside another call,
+    /// whose answer nobody looks through for one that is off.
     pub fn call_refusal(
         &self,
         namespace: &str,
         function_id: &str,
         payload: &Value,
     ) -> Option<String> {
-        if self.off.servers.is_empty() {
+        if self.off.is_empty() {
             return None;
         }
-        let runs = crate::limits::functions_run(function_id, namespace, payload);
-        call_refusal(&self.off, function_id, runs)
+        call_refusal(function_id, namespace, payload, |id| {
+            if id == SKILLS_GET_ID && id != function_id && !self.off.skills.is_empty() {
+                let why = "some skills are switched off: load each skill with a call of its own";
+                return Some(why.to_string());
+            }
+            self.server_refusal(id)
+        })
     }
 
     /// The skill with this id, when it is off.
     fn skill(&self, id: &str) -> Option<&OffName> {
         find(&self.off.skills, self.catalog.name_of(id))
+    }
+
+    /// Whether the skill called `name` is off.
+    pub fn name_is_off(&self, name: &str) -> bool {
+        find(&self.off.skills, name).is_some()
     }
 
     pub fn skill_is_off(&self, id: &str) -> bool {
@@ -535,17 +582,20 @@ pub(crate) const SKILLS_OFF_NOTICE_KIND: &str = "skills-switched-off";
 /// the list without them is not enough. Told once while it stays true and in the
 /// window, and again when the text of one came after it (the person picked it
 /// for one message). A name it holds stays in it while it is off, also when a
-/// compaction took the skill's text away. Nothing is said of those the person
+/// compaction took the skill's text away; `cut` is the last notice when a
+/// compaction may have taken that too. Nothing is said of those the person
 /// picked for the message being answered.
 pub(crate) fn loaded_skills_notice(
     policy: &CompiledPolicy,
     system_prompt: Option<&str>,
     entries: &[LoadedEntry],
     window: &Window,
+    cut: Option<&str>,
 ) -> Option<String> {
     let (told_at, told) =
         crate::window::latest_notice(entries, window, SKILLS_OFF_NOTICE_KIND).unzip();
     let told_of: BTreeSet<&str> = told.into_iter().flat_map(names_told).collect();
+    let cut = cut.filter(|_| told.is_none());
     let Loaded { ids, picked } = loaded_ids(system_prompt, entries, window);
     let mut off = BTreeMap::new();
     let mut is_news = false;
@@ -571,6 +621,11 @@ pub(crate) fn loaded_skills_notice(
         for name in &told_of {
             if let Some(skill) = find(&switched.off.skills, name) {
                 add(skill, false);
+            }
+        }
+        for name in cut.into_iter().flat_map(names_told) {
+            if let Some(skill) = find(&switched.off.skills, name) {
+                add(skill, true);
             }
         }
     }
@@ -633,11 +688,11 @@ fn loaded_ids(system_prompt: Option<&str>, entries: &[LoadedEntry], window: &Win
     let mut picked = BTreeSet::new();
     let mut ids = BTreeMap::new();
     ids.extend(blocks_in(system_prompt.unwrap_or_default()).map(|id| (id, 0)));
-    for (at, (_, message)) in messages.iter().enumerate() {
+    for (at, (entry_id, message)) in messages.iter().enumerate() {
         match message {
             AgentMessage::User(user) => {
                 let text = ContentBlock::join_text(&user.content);
-                match last_words.contains(&at) {
+                match last_words.contains(&at) && !by_machine.contains(entry_id.as_str()) {
                     true => picked.extend(blocks_in(&text)),
                     false => ids.extend(blocks_in(&text).map(|id| (id, at))),
                 }

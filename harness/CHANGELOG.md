@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **Skills and MCP servers on or off, per project or in general.** A project and
   the Chat settings take `tools: { skills: { "<name>": true | false }, servers:
   { "<name>": true | false } }`: the project's switch counts first, then the
