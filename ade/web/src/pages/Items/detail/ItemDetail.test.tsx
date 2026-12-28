@@ -28,6 +28,7 @@ vi.mock('../api/calls', async (original) => ({
   ...(await original<typeof import('../api/calls')>()),
   ...calls,
 }))
+vi.mock('./files/FilesTab', () => ({ FilesTab: () => null }))
 
 let root: Root
 let queries: QueryClient

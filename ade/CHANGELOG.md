@@ -29,7 +29,9 @@
   choose, with one word for what holds a pull request up. A service that can't be read says why above
   the list and keeps its last rows. A row opens beside the list: description, people, labels, checks
   and the conversation, as the service has them; an address pasted into the search opens the same
-  way. When somebody pushes meanwhile, the commit you read stays until you load the new one.
+  way. The code has its files, their diffs in your diff settings, the conversations at their lines
+  and one commit at a time. When somebody pushes meanwhile, the commit you read stays until you load
+  the new one.
   The pages show whatever a worker
   offers as `<worker>::items::list`; without such a worker they say so. Filters come from a menu or
   are typed (`label:bug author:me -label:later`), and a set of them can be saved under a name, the

@@ -1,0 +1,158 @@
+/* From T3 Code (MIT), see ade/NOTICE. For the inside of the diff viewer, which
+   draws in a shadow root of its own. */
+
+/* The person's diff colours, as FileDiff.tsx sets them. */
+:host {
+  --diffs-addition-color-override: var(--diff-addition, var(--color-ok));
+  --diffs-deletion-color-override: var(
+    --diff-deletion,
+    var(--color-alert-strong)
+  );
+  --diffs-modified-color-override: var(--color-accent);
+}
+
+[data-gutter] [data-line-number-content] {
+  color: var(--diffs-fg-number);
+}
+
+/* Names the change bars for screen readers. */
+[data-indicators="bars"] [data-line][data-line-type="change-deletion"]::before {
+  content: "" / "Removed";
+}
+[data-indicators="bars"] [data-line][data-line-type="change-addition"]::before {
+  content: "" / "Added";
+}
+
+/* The head of a file has its own counts: a file without a patch has them too. */
+[data-diffs-header] [data-additions-count],
+[data-diffs-header] [data-deletions-count] {
+  display: none;
+}
+
+[data-expand-button]:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
+}
+
+/* A 1fr track's automatic minimum grows with the currently mounted lines. In split
+   wrap mode that shifts width between columns, rewraps rows and makes the virtualizer
+   repeatedly correct the scroll position. Keep both code columns at the same width. */
+[data-diff-type="split"][data-overflow="wrap"] {
+  --diffs-code-grid: var(--diffs-grid-number-column-width) minmax(0, 1fr);
+}
+
+[data-file-info] {
+  background-color: var(--color-bg);
+  border-block-color: transparent;
+  color: var(--color-ink);
+}
+
+[data-diffs-header] {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background-color: var(--color-bg);
+  border-bottom-color: transparent;
+  align-items: center;
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  line-height: 1;
+  /* Collapsed items are never remeasured: the painted header must match diffHeaderHeight.
+     Center controls in that height instead of adding padding to their intrinsic height. */
+  height: 32px;
+  min-height: 32px;
+  padding-block: 0;
+  padding-inline: 8px 12px;
+}
+
+[data-diffs-header]:hover {
+  /* A native scrollbar gutter cannot be painted by descendants. Use an inset edge cue instead
+     of a full-width band that would look accidentally clipped at the gutter. */
+  background-color: var(--color-bg);
+  box-shadow: inset 3px 0 color-mix(in srgb, var(--color-ink) 24%, transparent);
+}
+
+/* Hunk separators are the way to the unchanged lines between hunks. They keep the library's
+   layout, with the expand button in its own cell, but sit one step off the code surface so they
+   read as quiet controls; hover brings them forward. */
+:is([data-separator="line-info"], [data-separator="line-info-basic"]) {
+  /* Exact and margin-free: the virtualizer places rows from hunkSeparatorHeight below. */
+  height: 24px;
+  margin-block: 0;
+  --diffs-bg-separator: color-mix(
+    in srgb,
+    var(--color-bg) 97%,
+    var(--color-ink)
+  );
+}
+
+:is([data-separator="line-info"], [data-separator="line-info-basic"])
+  [data-separator-content] {
+  color: color-mix(in srgb, var(--color-ink) 50%, var(--color-bg));
+  font-family: var(--font-sans);
+  font-size: var(--text-meta);
+  text-decoration: none;
+}
+
+:is([data-separator="line-info"], [data-separator="line-info-basic"])
+  [data-expand-button] {
+  color: color-mix(in srgb, var(--color-ink) 50%, var(--color-bg));
+}
+
+:is(
+    [data-separator="line-info"],
+    [data-separator="line-info-basic"]
+  )[data-expand-index]
+  :is([data-separator-content], [data-expand-button]):hover {
+  color: var(--color-ink);
+  background-color: color-mix(in srgb, var(--color-bg) 92%, var(--color-ink));
+}
+
+[data-diffs-header] [data-header-content] {
+  align-items: center;
+  line-height: 1;
+}
+
+/* Pierre clips file names with overflow: hidden for its start ellipsis. A 1em line box cuts off
+   descenders; give the clipped names room inside the fixed-height header. */
+[data-diffs-header] :is([data-title], [data-prev-name]) {
+  line-height: 16px;
+}
+
+[data-diffs-header] [data-metadata] {
+  align-items: center;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-diffs-header] [data-change-icon],
+[data-diffs-header] [data-rename-icon] {
+  display: block;
+  flex-shrink: 0;
+}
+
+[data-title] {
+  font-family: var(--font-sans);
+}
+
+/* Expanding a file mounts its body all at once; easing it in matches the 200ms the app's
+   collapsibles take. Appearance only: the viewer owns geometry, so height cannot animate.
+   Departing content cuts, the same one-way rule the pull request chrome fold follows. */
+[data-diff],
+[data-file] {
+  transition: opacity 200ms ease-out;
+}
+
+@starting-style {
+  [data-diff],
+  [data-file] {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-diff],
+  [data-file] {
+    transition: none;
+  }
+}

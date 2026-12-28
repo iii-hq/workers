@@ -24,7 +24,7 @@ export function IssueDetail({
   onRefresh,
   onLoad,
   onClose,
-}: DetailProps) {
+}: Omit<DetailProps, 'visible'>) {
   const { worker, answer } = useItemActions()
   const { item } = answer
   const [order, setOrder] = useState<Order>('oldest')
