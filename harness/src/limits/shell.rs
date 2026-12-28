@@ -1,0 +1,344 @@
+//! What a shell command of another harness's agent does with the `iii`
+//! command line. One call on a line of its own is that function, and the
+//! conversation's policy judges it. A call written any other way is not read
+//! further: the agent is told how to write it, so nothing here has to follow
+//! what a shell makes of a line. A command whose own name is not written out
+//! (`$x call`) is asked about: it may be iii.
+//!
+//! It reads text. What a script in a file, an alias of the machine, or a
+//! program with an SDK calls is not seen here: it is the agent's own
+//! permission rules that such a command meets.
+
+use serde_json::{Map, Value};
+
+mod does;
+mod line;
+mod opened;
+mod programs;
+mod texts;
+
+use does::Does;
+
+/// The subcommand that calls a function, and its aliases.
+const CALLS: [&str; 3] = ["call", "trigger", "t"];
+/// The others, of iii 0.28.1 (`engine/src/main.rs`, hidden ones too), then
+/// those an older one has.
+const SUBCOMMANDS: [&str; 16] = [
+    "observe",
+    "build",
+    "cloud",
+    "project",
+    "compose",
+    "registry",
+    "ps",
+    "kill",
+    "gen-cli-docs",
+    "update",
+    "help",
+    "sandbox",
+    "worker",
+    "console",
+    "start",
+    "serve",
+];
+/// What points the command line at another engine.
+const ENGINE_VARIABLES: [&str; 3] = ["III_URL", "III_ENGINE", "III_CALL_DEFAULTS"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reading {
+    /// It does nothing with iii that can be read.
+    Elsewhere,
+    /// `iii call`, one function and what it is given.
+    Call(Call),
+    /// It asks the command line how it is used.
+    Help,
+    /// iii in another way: another subcommand, another engine.
+    Other,
+    /// A call that is not alone on its line, or not plainly written.
+    Tangled,
+    /// The name of a command in it is known only when it runs.
+    Unnamed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    pub function_id: String,
+    /// `None`: the engine's `default` one.
+    pub namespace: Option<String>,
+    /// What it is given, as written once the shell has taken the quotes off:
+    /// the JSON of `--json`, and `key=value`s.
+    pub json: Option<String>,
+    pub pairs: Vec<String>,
+}
+
+/// The namespace the command line calls in without `-n`, whatever this
+/// harness's own is.
+pub const COMMAND_LINE_NAMESPACE: &str = "default";
+
+impl Call {
+    pub fn namespace(&self) -> &str {
+        self.namespace.as_deref().unwrap_or(COMMAND_LINE_NAMESPACE)
+    }
+
+    /// The namespace, when it is not the one a bare call goes to.
+    pub fn elsewhere(&self) -> Option<&str> {
+        self.namespace
+            .as_deref()
+            .filter(|ns| *ns != COMMAND_LINE_NAMESPACE)
+    }
+
+    /// What the function gets, as the command line makes it. One that this
+    /// can't read, the command line refuses: `null`.
+    pub fn payload(&self) -> Value {
+        let read = |text: &str| serde_json::from_str::<Value>(text).ok();
+        let base = match &self.json {
+            Some(json) => read(json).unwrap_or_default(),
+            None => Value::Object(Map::new()),
+        };
+        if self.pairs.is_empty() {
+            return base;
+        }
+        let Value::Object(mut payload) = base else {
+            return Value::Null;
+        };
+        for (key, value) in self.pairs.iter().filter_map(|pair| pair.split_once('=')) {
+            let value = read(value).unwrap_or_else(|| Value::String(value.to_string()));
+            payload.insert(key.to_string(), value);
+        }
+        Value::Object(payload)
+    }
+}
+
+pub fn read(command: &str) -> Reading {
+    match alone(command.trim_matches([' ', '\t', '\n'])) {
+        Some(words) if words[0] == "iii" => alone_with_iii(&words[1..]),
+        _ => within(command),
+    }
+}
+
+/// The function ids a command names, in the order they stand.
+pub fn named(command: &str) -> Vec<String> {
+    let words = commands(command).into_iter().flatten();
+    words
+        .flat_map(|word| {
+            // One colon only parts two ids: `"id":"a::b"`, its quotes gone.
+            let joined = word.replace("::", "\0");
+            let ids = joined.split(|c: char| c != '\0' && (c == ':' || !is_id(c)));
+            ids.map(|id| id.replace('\0', "::")).collect::<Vec<_>>()
+        })
+        .filter(|id| id.contains("::"))
+        .collect()
+}
+
+fn alone_with_iii(args: &[String]) -> Reading {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["-h" | "--help" | "-v" | "--version"] | ["help", ..] => Reading::Help,
+        [subcommand, rest @ ..] if CALLS.contains(subcommand) => call(rest),
+        _ => Reading::Other,
+    }
+}
+
+fn call(args: &[&str]) -> Reading {
+    let (mut function_id, mut namespace) = (None, None);
+    let (mut json, mut pairs) = (None, Vec::new());
+    let mut said = Vec::new();
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        let (option, value) = match arg.split_once('=') {
+            Some((option, value)) if option.starts_with("--") => (option, Some(value)),
+            _ => (arg, None),
+        };
+        // The command line takes each option once.
+        if option.starts_with('-') {
+            let option = if option == "-n" {
+                "--namespace"
+            } else {
+                option
+            };
+            if said.contains(&option) {
+                return Reading::Other;
+            }
+            said.push(option);
+        }
+        match (option, value) {
+            ("-h" | "--help", None) => return Reading::Help,
+            ("--no-follow" | "--print-result", None) => {}
+            ("--json" | "--timeout-ms" | "-n" | "--namespace", value) => {
+                // Clap takes no value that looks like an option after a space.
+                let next = || args.next().filter(|next| !next.starts_with('-'));
+                let Some(value) = value.or_else(next) else {
+                    return Reading::Other;
+                };
+                match option {
+                    "--json" => json = Some(value.to_string()),
+                    "--timeout-ms" => {}
+                    _ if !plain(value) => return Reading::Other,
+                    _ => namespace = Some(value.to_string()),
+                }
+            }
+            _ if option.starts_with('-') => return Reading::Other,
+            _ if function_id.is_none() && plain(arg) => function_id = Some(arg.to_string()),
+            _ if function_id.is_some() && arg.contains('=') => pairs.push(arg.to_string()),
+            _ => return Reading::Other,
+        }
+    }
+    match function_id {
+        Some(function_id) => Reading::Call(Call {
+            function_id,
+            namespace,
+            json,
+            pairs,
+        }),
+        None => Reading::Other,
+    }
+}
+
+fn is_id(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-' | '.')
+}
+
+fn plain(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(is_id)
+}
+
+/// The words of a command that is one command and says what it says: every
+/// character that a shell reads as something else is quoted. `None`: it isn't.
+fn alone(command: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' => words.extend(word.take()),
+            '\'' => {
+                let word = word.get_or_insert_default();
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        c => word.push(printed(c)?),
+                    }
+                }
+            }
+            '"' => {
+                let word = word.get_or_insert_default();
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '$' | '`' => return None,
+                        '\\' => match chars.next()? {
+                            c @ ('"' | '\\' | '$' | '`') => word.push(c),
+                            '\n' => return None,
+                            c => word.extend(['\\', printed(c)?]),
+                        },
+                        c => word.push(printed(c)?),
+                    }
+                }
+            }
+            // zsh reads `=name` as a path to it.
+            '=' if word.is_none() => return None,
+            c if c.is_alphanumeric() || "_-./:=,+@%".contains(c) => {
+                word.get_or_insert_default().push(c);
+            }
+            _ => return None,
+        }
+    }
+    words.extend(word);
+    (!words.is_empty()).then_some(words)
+}
+
+fn printed(c: char) -> Option<char> {
+    (!c.is_control() || matches!(c, '\n' | '\t')).then_some(c)
+}
+
+/// What a command that is not plainly one call does with iii, wherever in it.
+fn within(command: &str) -> Reading {
+    match Does::read(command) {
+        Does { engine: true, .. } => Reading::Other,
+        Does { calls: true, .. } => Reading::Tangled,
+        Does { uses: true, .. } => Reading::Other,
+        Does { unnamed: true, .. } => Reading::Unnamed,
+        _ => Reading::Elsewhere,
+    }
+}
+
+/// What may be the subcommand among the words `after` an `iii`: the first that
+/// is no option, and before that one what may be an option's value.
+fn subcommands<'a>(after: impl Iterator<Item = &'a str>) -> impl Iterator<Item = &'a str> {
+    let (mut value, mut found) = (false, false);
+    let words = after.map_while(move |word| {
+        let option = word.starts_with('-');
+        let said = (!found).then_some((!option).then_some(word));
+        found |= !option && !value;
+        value = option;
+        said
+    });
+    words.flatten()
+}
+
+/// The command of `shell::exec` or `shell::exec_bg`, written as a shell would
+/// take it: those run one program, its words apart in `args` or together in
+/// `command`. `None`: not as those take it.
+pub fn written(payload: &Value) -> Option<String> {
+    let command = payload["command"].as_str()?;
+    let quoted = |word: &str| {
+        let mut out = String::from('"');
+        for c in word.chars() {
+            if "\"\\$`".contains(c) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out + "\""
+    };
+    let mut line = match &payload["args"] {
+        Value::Null => command.to_string(),
+        Value::Array(args) => {
+            let args = args.iter().map(|arg| arg.as_str().map(quoted));
+            let words: Option<Vec<String>> =
+                std::iter::once(Some(quoted(command))).chain(args).collect();
+            words?.join(" ")
+        }
+        _ => return None,
+    };
+    for (name, value) in payload["env"].as_object().into_iter().flatten() {
+        // `BASH_FUNC_ls%%` is a function of bash.
+        let name = name.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+        let value = quoted(value.as_str().unwrap_or_default());
+        line = format!("{name}={value} {line}");
+    }
+    if let Some(stdin) = payload["stdin"].as_str() {
+        line = format!("{line} <<< {}", quoted(stdin));
+    }
+    Some(line)
+}
+
+/// `iii`, or a path to it. A file system may read it in any case.
+fn is_iii(word: &str) -> bool {
+    line::program(word).eq_ignore_ascii_case("iii")
+}
+
+/// The commands of a line and their words, as if nothing in it were quoted:
+/// what is only text to this shell may be a command to the next one.
+fn commands(text: &str) -> Vec<Vec<String>> {
+    let mut commands = vec![vec![String::new()]];
+    for c in text.chars() {
+        match c {
+            '\'' | '"' | '\\' => {}
+            '\n' | '\r' | ';' | '|' | '&' | '(' | ')' | '<' | '>' | '`' => {
+                commands.push(vec![String::new()]);
+            }
+            c if c.is_whitespace() || matches!(c, '{' | '}' | ',') => {
+                commands.last_mut().unwrap().push(String::new());
+            }
+            c => commands.last_mut().unwrap().last_mut().unwrap().push(c),
+        }
+    }
+    for words in &mut commands {
+        words.retain(|word| !word.is_empty());
+    }
+    commands
+}
+
+#[cfg(test)]
+mod tests;
