@@ -425,7 +425,9 @@ There are two sources, and a message that both find is one event with one
   what is read for other observers. Where the bridge brings no events, because it is
   off or serves another workspace than the one the filter names, `on_message_problems`
   in `slack::config-status` says so. A filter names something with `$eq` or `$in` at
-  its top: what stands inside `$or` or `$not` is not read.
+  its top. What stands inside `$or` or `$not` names nothing, it can only rule a
+  workspace out; an observer that rules out the default one and names no other is
+  listed there too.
 
 How often it may read is Slack's decision, per method, workspace and app
 ([rate limits](https://docs.slack.dev/apis/web-api/rate-limits/), as of December

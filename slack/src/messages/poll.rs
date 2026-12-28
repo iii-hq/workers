@@ -198,7 +198,7 @@ fn unheard(observers: &[(String, Value)], cfg: &WorkerConfig) -> BTreeSet<String
         let asked = asked(filters, cfg);
         if asked.is_empty() && workspaces(filters, cfg).1.is_empty() {
             found.insert(format!(
-                "Observer {id} of slack::on-message hears nothing of its own: its filter leaves no workspace to read. Name one in input.workspace with $eq or $in, at the top of the filter, not inside $or, or drop the condition that rules it out; configured: {}.",
+                "Observer {id} of slack::on-message hears nothing of its own: its filter rules out the default workspace and names no other, or rules out every one it names. Name one in input.workspace with $eq or $in, at the top of the filter, not inside $or, or drop the condition that rules it out; configured: {}.",
                 cfg.workspace_names().join(", ")
             ));
         }
@@ -890,7 +890,7 @@ mod tests {
             assert!(places(filters, &bridged).is_empty(), "{filters}");
             let said = of(filters.clone(), &bridged);
             assert_eq!(said.len(), 1, "{filters}");
-            assert!(said[0].contains("leaves no workspace to read"), "{said:?}");
+            assert!(said[0].contains("rules out every one it names"), "{said:?}");
             assert!(said[0].ends_with("configured: default, acme."), "{said:?}");
         }
         let one_left = json!({ "$and": [{ "input.workspace": { "$in": ["default", "acme"], "$ne": "default" } }, { "input.channel": { "$eq": "C1" } }] });
