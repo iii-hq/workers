@@ -1497,6 +1497,7 @@ export function applyConversationStatusEvent(
   return {
     ...conversation,
     status: event.status,
+    awaitedTurn: undefined,
     statusReason: event.status_reason,
     serverMetaUpdatedAt: Math.max(
       conversation.serverMetaUpdatedAt ?? -Infinity,
@@ -1707,6 +1708,7 @@ export function mergeConversationMeta(
   if (statusIsStale) {
     merged.status = existing.status
     merged.statusReason = existing.statusReason
+    merged.awaitedTurn = existing.awaitedTurn
     merged.serverStatusUpdatedAt = existing.serverStatusUpdatedAt
   }
   return reconcileLegacySkillMigration(existing, merged)
@@ -1814,11 +1816,36 @@ export function appendMessageToConversation(
   if (startsTurn) {
     next.status = 'working'
     next.statusReason = undefined
+    const { status, statusReason } = c.awaitedTurn ?? c
+    next.awaitedTurn = { messageId: message.id, status, statusReason }
   }
   if (!c.titleManual && startsTurn && hasNoAsk(c)) {
     next.title = deriveTitle(message.content)
   }
   return next
+}
+
+/** See `ConversationsApi.settleUnsentMessage`. A turn the server has reported
+ *  since, or that a later message waits for, stays as it is. */
+export function withoutUnsentMessage(
+  c: Conversation,
+  messageId: string,
+  { keepRow }: { keepRow: boolean },
+): Conversation {
+  const awaited = c.awaitedTurn?.messageId === messageId ? c.awaitedTurn : null
+  return {
+    ...c,
+    messages: keepRow
+      ? c.messages
+      : c.messages.filter((m) => m.id !== messageId),
+    ...(awaited
+      ? {
+          status: awaited.status,
+          statusReason: awaited.statusReason,
+          awaitedTurn: undefined,
+        }
+      : {}),
+  }
 }
 
 export interface ConversationsApi {
@@ -1914,6 +1941,15 @@ export interface ConversationsApi {
   chooseNoProject: (id: string) => void
   appendMessage: (id: string, message: Message) => void
   updateMessage: (id: string, messageId: string, patch: MessagePatch) => void
+  /**
+   * This message's send failed: the chat stops waiting for its turn, and its
+   * row leaves the thread unless the message may have arrived (`keepRow`).
+   */
+  settleUnsentMessage: (
+    id: string,
+    messageId: string,
+    options: { keepRow: boolean },
+  ) => void
   compactConversation: (id: string, marker: Message) => void
   /**
    * Fetch the page of history above the loaded window and put it in front.
@@ -4457,6 +4493,12 @@ export function useConversations(
     [patchConversation],
   )
 
+  const settleUnsentMessage = useCallback(
+    (id: string, messageId: string, options: { keepRow: boolean }) =>
+      patchConversation(id, (c) => withoutUnsentMessage(c, messageId, options)),
+    [patchConversation],
+  )
+
   const compactConversation = useCallback(
     (id: string, marker: Message) =>
       patchConversation(id, (c) =>
@@ -4955,6 +4997,7 @@ export function useConversations(
     chooseNoProject,
     appendMessage,
     updateMessage,
+    settleUnsentMessage,
     compactConversation,
     loadOlderMessages,
     loadActivityEntries,
