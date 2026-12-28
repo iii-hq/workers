@@ -1904,8 +1904,7 @@ async fn end_unstarted(
         if stored.status == TurnStatus::Failed {
             // Nor did a wait for a limit hear of it, which the queue waits along with.
             Box::pin(crate::limit_wait::foreign_turn_ended(deps, &stored)).await;
-            let timeout = deps.cfg().await.session_timeout_ms;
-            let queued = waiting(deps, session_id, timeout).await?;
+            let queued = waiting(deps, session_id).await?;
             if queued.is_empty() {
                 say_over(deps, &stored).await;
             } else {
