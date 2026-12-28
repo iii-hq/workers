@@ -98,6 +98,7 @@ Keep an ended watch for a while (a week is a good number), so that
 | Field | Meaning |
 |---|---|
 | `watch_id`, and what names the thing | What was asked for |
+| `title` | What a person calls the thing, such as `acme/shop#12` or `a thread in #orders`. A page shows it as it is and guesses no name from other fields. Leave out what is private, such as an address or a subject |
 | `status` | `preparing`, `active`, `completed` (the thing is done), `expired` or `stopped`. A worker may add states of its own, such as a cleanup that is still running |
 | `stopped_because` | Once it has ended: `done`, `expired`, `unwatched`, `no_observer`, `unreadable` or `no_progress` |
 | `snapshot` | The thing's state at the last look |
@@ -141,12 +142,12 @@ last event may have no items when only the watch ended, as with `expired`.
   its args or a filter that refuses other ids, is the agent being there. One of
   every watch, such as a log, gets the event too, but what only it heard does
   not count as told, and it does not keep the watch of an agent that is gone.
-- **At least once, not exactly once.** Store news before the call and mark it as
+- **At least once, as far as the worker can tell.** Store news before the call and mark it as
   told after. A worker that stops in between tells it again, with the same ids.
   Nor does the call say whether an observer's target got the event: one that
-  leaves at that moment misses it. So an observer that must act once remembers
-  the ids it has handled, and an agent reads the thing once more after it
-  observes again.
+  leaves at that moment misses it. So an observer that must act once keeps the
+  ids it has handled where they survive its own restart, such as `state`, and an
+  agent reads the thing once more after it observes again.
 - **Text by others is data.** Say so in the description, and shorten it.
 
 ### When it ends
@@ -157,7 +158,7 @@ with one last event that says why, when:
 | `stopped_because` | When |
 |---|---|
 | `done` | The thing is merged, closed, resolved or deleted. With `stop_on`, only what was chosen there: a pull request watched until it is merged goes on when it is closed without that |
-| `expired` | `expires_at` has passed. It is required, and the worker caps it |
+| `expired` | `expires_at` has passed. It is required, and the worker caps it. The error for a wrong one says what time it is now: a model often does not know |
 | `no_observer` | Nobody has observed the watch for a while. Allow more than a turn: an observer that delivers once is gone until the agent observes again |
 | `unreadable` | Reading failed several times in a row (8 is a good number). One failure is not an end: keep the state and try again later |
 | `no_progress` | Several events in a row led to nothing but more comments (10 is a good number). It is the way out when two bots answer each other |
