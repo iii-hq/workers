@@ -1915,6 +1915,12 @@ impl Stack {
         wait_until("the summary is ready", || self.deps.ahead.is_ready(S)).await;
     }
 
+    /// One was started and not dropped: `after_reply` claims its place before
+    /// it returns, so there is nothing to wait for.
+    fn has_one(&self) -> bool {
+        self.deps.ahead.is_taken(S)
+    }
+
     fn compactions_of(&self) -> usize {
         self.store().sent("context::compact").len()
     }
@@ -1941,8 +1947,7 @@ fn step_world() -> Store {
 async fn a_summary_is_written_ahead_near_the_threshold_when_it_is_on() {
     let off = Stack::new(step_world(), projects(), global(None)).await;
     off.reply_at(150_000).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(off.compactions_of(), 0, "off");
+    assert!(!off.has_one(), "off");
     drop(off);
 
     let stack = Stack::ahead_of(step_world()).await;
@@ -1950,14 +1955,13 @@ async fn a_summary_is_written_ahead_near_the_threshold_when_it_is_on() {
     let mut child = turn_at(&mut stack.store(), 150_000);
     child.depth = 1;
     harness::compaction::ahead::after_reply(&stack.deps, &child, false, None).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(stack.compactions_of(), 0);
+    assert!(!stack.has_one());
 
     stack.reply_at(136_000).await;
     stack.summary_ready().await;
     // The next replies start no second one.
     stack.reply_at(150_000).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(stack.deps.ahead.is_ready(S), "the first one still waits");
     let store = stack.copy();
     let sent = store.sent("context::compact");
     assert_eq!(sent.len(), 1);
@@ -2228,9 +2232,9 @@ async fn a_guided_compact_ends_the_wait_of_a_step() {
         .await
         .unwrap();
     running.await.unwrap();
+    // Its place is gone, so its answer has nowhere to go.
+    assert!(!stack.has_one());
     stack.release();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(!stack.deps.ahead.is_ready(S));
     let store = stack.copy();
     let mut records = store.customs(S);
     records.retain(|(_, custom)| custom["custom_type"] == "compaction");
@@ -2254,7 +2258,7 @@ async fn a_summary_that_makes_too_little_room_is_not_written_again_at_once() {
     stack.run(S, 0).await;
     assert!(stack.store().custom(S, "compaction", None).is_none());
     stack.reply_at(165_000).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!stack.has_one());
     assert_eq!(stack.compactions_of(), 1);
     // Tried again once the context grew by a tenth of the threshold.
     stack.reply_at(178_000).await;

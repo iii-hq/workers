@@ -115,7 +115,7 @@ impl Ahead {
     }
 
     /// One is being written or waits, so that no other one is started.
-    pub(super) fn is_taken(&self, session_id: &str) -> bool {
+    pub fn is_taken(&self, session_id: &str) -> bool {
         matches!(
             self.get(session_id),
             Some(Slot::Writing { .. } | Slot::Ready(_))
