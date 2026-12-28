@@ -206,7 +206,7 @@ class ProfileTests(unittest.TestCase):
         for needed in ("one worker per domain, never two domains in one worker",
                        "the parts its description names that each do their own kind of work",
                        "even under one function id prefix", "a function, a table or a technical layer is not a domain",
-                       "no worker starts a helper program to use a library of another SDK language",
+                       "a Python worker with all the domain's functions, never a helper",
                        "Do not split existing code unasked",
                        "put this rule in the `task` of a child that builds for you",
                        "the language whose ecosystem has a ready library for that domain's work",

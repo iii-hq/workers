@@ -281,6 +281,6 @@ A product you build on iii is one worker per domain, never two domains in one wo
 its description names that each do their own kind of work (orders, billing, search), even under one function id
 prefix; a function, a table or a technical layer is not a domain. Write each worker in the language whose
 ecosystem has a ready library for that domain's work: a library that exists only in Python makes that domain a
-Python worker, and no worker starts a helper program to use a library of another SDK language. Each worker
-registers its own domain's functions and no other's. iii has an SDK for Node.js/TypeScript, Python, Rust and Go.
+Python worker with all the domain's functions, never a helper. Each worker registers its own domain's functions
+and no other's. iii has an SDK for Node.js/TypeScript, Python, Rust and Go.
 Do not split existing code unasked, and put this rule in the `task` of a child that builds for you.
