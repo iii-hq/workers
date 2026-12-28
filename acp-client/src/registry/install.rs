@@ -514,6 +514,7 @@ impl Manager {
         let entry = entry.ok_or("It names no program.")?;
         let (engine_url, path) = (self.iii_url(), self.agent_path_for(&entry));
         let tried = probe(
+            self.host().as_ref(),
             &entry,
             engine_url.as_deref(),
             iii_cli_env(self.options.builtins, &entry),
