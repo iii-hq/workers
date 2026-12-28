@@ -90,9 +90,10 @@ fn split_turn(messages: &[AgentMessage], prefix: &[u64], turn: Turn, budget: u64
 /// per-candidate re-estimation.
 ///
 /// No turn begins at one of the `notices` ([`turns`]), so the tail keeps the
-/// question a notice came after. Only when the last turn fits neither
-/// `budget` nor `ceiling`, the most the caller can keep, is it cut as if its
-/// notices began turns: a long run has to shrink somewhere.
+/// question a notice came after. `budget` holds as ever: a last turn over it
+/// is cut to the part that fits. When no part fits (a forced compaction's
+/// budget is 0) the turn stays whole up to `ceiling`, the most the caller can
+/// keep; past it, it is cut as if its notices began turns.
 pub fn select(
     messages: &[AgentMessage],
     sizes: &[u64],

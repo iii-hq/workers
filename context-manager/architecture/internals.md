@@ -320,10 +320,11 @@ it is pure and the most invariant-sensitive code in the worker.
   `tail_turns` whole turns that fit `budget`, newest-first; when a whole turn
   won't fit, it falls back to a **safe partial cut** inside that turn via
   `split_turn`. Everything before the kept tail is the head to summarise.
-  A turn over `budget` that only its notices would have cut stays whole up to
-  `ceiling`: half the input budget for `context::compact`, half of what the
-  prompt, the tools and the overhead leave for an inline compaction. Past it,
-  the cut is the one made without `notice_indices`.
+  When no part of the last turn fits (a forced compaction's budget is 0), a
+  turn with notices in it stays whole up to `ceiling`: half the input budget
+  for `context::compact`, half of what the prompt, the tools and the overhead
+  leave for an inline compaction. Past it, the cut is the one made without
+  `notice_indices`.
 - **The safe-cut invariant** is the whole point. A `function_call` and its
   `function_result` must land on the same side of the boundary, or providers
   reject the orphaned result. So the tail may only *start* at:
