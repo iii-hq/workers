@@ -1,0 +1,40 @@
+{
+  "description": "Turn binding.",
+  "function_id": "slack::on-turn-started",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      },
+      "timestamp": {
+        "description": "Epoch ms.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "turn_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "timestamp",
+      "turn_id"
+    ],
+    "title": "TurnStartedEvent",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "ok"
+    ],
+    "title": "BindingAck",
+    "type": "object"
+  }
+}
