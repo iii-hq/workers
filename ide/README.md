@@ -343,6 +343,8 @@ provider on `llm-router` first.
 | `shell::scm::commit-message-config` | `{}` | `{ "model": string \| null, "thinking": string, "instructions": string }` from the live config (`model` trimmed, blank → `null`). |
 | `shell::scm::commit-message` | `{ "changes": string, "recent_subjects"?: string[], "fallback_model"?: string \| null }` | `{ "message": string, "model": string }`, `model` being the id actually used. |
 
+- **Protected files**: of a file `code.non_accessible_globs` protects, the page
+  sends the name and not the content.
 - **Model**: `commit_messages.model` when set, else `fallback_model` (the
   panel passes the chat's default model), else `NO_MODEL`. `provider::model`
   is split on the first `::` into the router's `provider` and `model`; a bare

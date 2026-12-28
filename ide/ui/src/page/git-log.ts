@@ -314,6 +314,8 @@ export async function gitDescribeChanges(
   root: string,
   entries: readonly Pick<GitComparisonEntry, 'path' | 'status' | 'renameFrom'>[],
   budget = 60_000,
+  /** Files whose content must not be in it. */
+  without: readonly string[] = [],
 ): Promise<string> {
   const tracked = entries.filter((entry) => entry.status !== 'untracked')
   const untracked = entries.filter((entry) => entry.status === 'untracked')
@@ -321,7 +323,13 @@ export async function gitDescribeChanges(
   if (tracked.length > 0) {
     const head = await git(host, root, ['rev-parse', '--verify', '--quiet', 'HEAD'])
     const base = head.exit_code === 0 ? 'HEAD' : EMPTY_TREE
-    const paths = tracked.flatMap((entry) => (entry.renameFrom ? [entry.renameFrom, entry.path] : [entry.path]))
+    // Names, not patterns: a file can be called `*.txt`. A changed file can
+    // also be a folder by now, so what is left out is named too.
+    const names = tracked.flatMap((entry) => (entry.renameFrom ? [entry.renameFrom, entry.path] : [entry.path]))
+    const paths = [
+      ...names.map((path) => `:(literal)${path}`),
+      ...without.map((path) => `:(exclude,literal)${path}`),
+    ]
     const [stat, patch] = await Promise.all([
       run(
         host,
