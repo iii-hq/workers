@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use iii_attachment_names::unseen;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde_json::Value;
 
@@ -413,33 +414,10 @@ fn needed(c: char, before: Option<char>, after: Option<char>) -> bool {
     }
 }
 
-/// Whether `c` shows: neither a control character, but for the ends of lines
-/// and a tab, nor one of Unicode's `Default_Ignorable_Code_Point`, nor a mark
-/// of a note between lines (U+FFF9 to U+FFFB) or of how hieroglyphs are laid
-/// out.
+/// Whether `c` shows: any but what [`unseen`] says, and the ends of lines and
+/// a tab.
 pub(crate) fn draws(c: char) -> bool {
-    match c {
-        '\n' | '\t' | '\r' => true,
-        '\u{ad}'
-        | '\u{34f}'
-        | '\u{61c}'
-        | '\u{115f}'..='\u{1160}'
-        | '\u{17b4}'..='\u{17b5}'
-        | '\u{180b}'..='\u{180f}'
-        | '\u{200b}'..='\u{200f}'
-        | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}'
-        | '\u{3164}'
-        | '\u{fe00}'..='\u{fe0f}'
-        | '\u{feff}'
-        | '\u{ffa0}'
-        | '\u{fff0}'..='\u{fffb}'
-        | '\u{13430}'..='\u{1343f}'
-        | '\u{1bca0}'..='\u{1bca3}'
-        | '\u{1d173}'..='\u{1d17a}'
-        | '\u{e0000}'..='\u{e0fff}' => false,
-        _ => !c.is_control(),
-    }
+    matches!(c, '\n' | '\t' | '\r') || !unseen(c)
 }
 
 /// The letters of England's, Scotland's or Wales's flag, after its 🏴.
