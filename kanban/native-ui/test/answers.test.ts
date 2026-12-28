@@ -132,6 +132,24 @@ describe('a card that waits', () => {
     expect(card(host)).toMatchObject({ kind: 0 })
   })
 
+  it('one that had ended before the answer came is not said to be answered with it', async () => {
+    for (const [outcome, how] of [
+      ['withdrawn', 'The question was taken back'],
+      ['expired_default', 'Nobody answered in time, so it went on by itself'],
+    ]) {
+      const { fake, question } = asked()
+      fake.overrides['question::answer'] = () => {
+        fake.settleAsk(question, outcome, '')
+        return { outcome }
+      }
+      const { host } = await start({ fake })
+      await touch(host, 1)
+      await fake.told()
+      expect(host.toasts).toEqual([{ text: `KAN-1: ${how}`, kind: 'info' }])
+      expect(card(host)).toMatchObject({ kind: 0 })
+    }
+  })
+
   it('an answer given somewhere else, or a question taken back, closes the card by itself', async () => {
     for (const outcome of ['answered', 'withdrawn', 'expired_default']) {
       const { fake, question } = asked()

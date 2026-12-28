@@ -196,7 +196,8 @@ export function createFeeder(): (
       let same = 0
       while (now[same]?.key === keys[same]) same += 1
       const rows: TicketRow[] = []
-      while (same + rows.length < keys.length && rows.length < first) {
+      // One that can't be made is work too: the turns after this one go on.
+      for (let tries = 0; same + rows.length < keys.length && tries < first; tries++) {
         const row = make(same + rows.length)
         if (row) rows.push(row)
       }

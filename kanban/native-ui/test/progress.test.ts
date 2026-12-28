@@ -304,7 +304,7 @@ describe('the conversation', () => {
   it('says in words what became of its milestones, of what done means and of its date', async () => {
     const fake = whole((t) => {
       const change = (field: string, from: string | null, to: string | null) => ({
-        id: `x-${field}-${to}`,
+        id: `x-${field}-${from}-${to}`,
         ticket_id: t.id,
         seq: t.activity.length + 1,
         type: 'ticket.updated',
@@ -315,7 +315,8 @@ describe('the conversation', () => {
       for (const [field, from, to] of [
         ['milestone', null, 'Dashboard GA'],
         ['criterion', 'It is in the docs', null],
-        ['criterion_dropped', 'x'.repeat(200), null],
+        ['criterion_dropped', `${'x'.repeat(200)} (it was met)`, null],
+        ['criterion_dropped', 'Refuses a wrong signature (it was not met)', null],
         ['due_at', null, '2026-12-20'],
         ['due_at', '2026-12-20', null],
       ] as const)
@@ -331,6 +332,7 @@ describe('the conversation', () => {
         expect.stringContaining('Dashboard GA'),
         'Backend Engineer took back “It is in the docs”',
         `Backend Engineer dropped “${'x'.repeat(79)}…”, which was met`,
+        'Backend Engineer dropped “Refuses a wrong signature”, which was not met',
         'Backend Engineer made it due Dec 20',
         'Backend Engineer took the due date off',
       ]),
@@ -378,6 +380,40 @@ describe('ready for you', () => {
     await host.settle()
     expect(callsOf(host, 'comment::create').at(-1)).toMatchObject({ body: 'Not on a phone.' })
     expect(callsOf(host, 'ticket::move').at(-1)).toMatchObject({ status: 'in_progress' })
+    expect(host.toasts.at(-1)?.text).toBe('KAN-61 went back')
+  })
+
+  it('says how many points there are now, and goes when one is not met any more', async () => {
+    const { host, fake } = await openTicket('KAN-61', programme(), WIDE)
+    const t = fake.get('KAN-61') as Payload
+    const now = async (met: number, total: number) => {
+      t.criteria = { met, total }
+      await fake.elsewhere('comment::create', { ticket_id: t.id, body: 'One point more.', author: 'qa-engineer' })
+      await host.tick(1_500)
+    }
+    await now(7, 7)
+    expect(texts(host, 'ready')).toContain('Ready for you. All 7 points are met.')
+    fake.hold('overview::get')
+    await now(6, 7)
+    expect(host.findAll('ready')).toHaveLength(0)
+  })
+
+  it('sent back twice while the words are on their way, they are said once', async () => {
+    const { host, fake } = await openTicket('KAN-61', programme())
+    fake.hold('comment::create')
+    await host.press(onTop(host, 'send-back'))
+    await host.settle()
+    await host.type(onTop(host, { type: 'TextField' }), 'Not on a phone.')
+    await host.press(onTop(host, { type: 'Button', kind: 'primary' }))
+    await host.settle()
+    await host.tick(1_000)
+    await host.press(onTop(host, 'send-back'))
+    await host.settle()
+    expect(host.toasts.at(-1)?.text).toBe('KAN-61 is already going back')
+    expect(topCard(host)?.name).toBe('ticket')
+    fake.release('comment::create')
+    await host.settle()
+    expect(callsOf(host, 'comment::create')).toHaveLength(1)
     expect(host.toasts.at(-1)?.text).toBe('KAN-61 went back')
   })
 

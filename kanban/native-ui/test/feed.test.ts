@@ -166,6 +166,19 @@ describe('a big board', () => {
     said.mockRestore()
   })
 
+  it('those that can’t be made count as work: a step doesn’t try all of them', () => {
+    const said = vi.spyOn(iii, 'reportError').mockImplementation(() => {})
+    const all = abc(1000)
+    const { source, make } = list(
+      new Set(all),
+      all.map((k) => `before-${k}`),
+    )
+    const made = vi.fn(make(all))
+    createFeeder()(source, all, made, 50)
+    expect(made.mock.calls.length).toBeLessThanOrEqual(100)
+    said.mockRestore()
+  })
+
   it('stops with the page that made it', async () => {
     const all = abc(300)
     const { rows, source, make } = list(new Set())

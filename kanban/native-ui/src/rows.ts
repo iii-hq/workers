@@ -406,6 +406,7 @@ export function createRowCache(): ((t: Summary, ctx: RowContext, base: object) =
     done: number
     total: number
     titled: boolean | undefined
+    acts: boolean | undefined
     row: TicketRow
   }
   const cache = new Map<string, Entry>()
@@ -423,7 +424,7 @@ export function createRowCache(): ((t: Summary, ctx: RowContext, base: object) =
     const selected = ctx.selected === ticket.key
     const chosen = ctx.chosen.size > 0 && ctx.chosen.has(id)
     const picking = ctx.picking === true
-    const { titled } = ctx
+    const { titled, acts } = ctx
     const hit = cache.get(id)
     if (
       !hit ||
@@ -436,10 +437,11 @@ export function createRowCache(): ((t: Summary, ctx: RowContext, base: object) =
       hit.parent !== parent ||
       hit.done !== done ||
       hit.total !== total ||
-      hit.titled !== titled
+      hit.titled !== titled ||
+      hit.acts !== acts
     ) {
       const row = ticketRow(ticket, ctx)
-      cache.set(id, { ticket, base, ask, going, need, work, parent, done, total, titled, row })
+      cache.set(id, { ticket, base, ask, going, need, work, parent, done, total, titled, acts, row })
       return row
     }
     // Only a mark on it changed: all of them can at once (choose all), so the words aren't worked out again.

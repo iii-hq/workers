@@ -5,7 +5,7 @@
 
 import { batch, createSignal } from '@iii-dev/native-ui'
 import { type AskAnswer, type ChangeEvent, kanban, type OpenAsk, type Outcome, openAsk, type Summary } from './api'
-import { type Asks, applyAsk, endWords, isOwn, refusal, UNHEARD } from './asks'
+import { type Asks, applyAsk, endOf, endWords, isOwn, refusal, UNHEARD } from './asks'
 import { last } from './format'
 import {
   agentOf,
@@ -205,7 +205,12 @@ export async function answer(
     return { outcome, given }
   }
   try {
-    return done(await kanban.answer(ask, answers))
+    const outcome = await kanban.answer(ask, answers)
+    if (outcome !== 'withdrawn' && outcome !== 'expired_default') return done(outcome)
+    // It ended before this came, and the worker keeps how: these words are not what was said.
+    close(ask.id)
+    tell(`${key}: ${endOf(outcome, 'You', null)}`)
+    return null
   } catch (err) {
     const why = refusal(readable(err))
     const over = why !== readable(err)

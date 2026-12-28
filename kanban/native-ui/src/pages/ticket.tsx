@@ -637,13 +637,13 @@ function Head(props: { desk: Desk; ticket: Ticket; aside: boolean }) {
 /** Everything it had to be is met: the person says it is done, or what is missing. */
 function Ready(props: { desk: Desk; ticket: Ticket }) {
   const act = (work: (row: Summary) => Promise<void>) => () => void tell(() => work(summaryOf(props.ticket)))
-  const { total } = props.ticket.met
+  const total = () => props.ticket.met.total
   return (
     <Card testTag="ready" tone="attention" gap={12}>
       <Row gap={8}>
         <Icon name="circle-check" size={16} tone="attention" />
         <Text role="strong" weight={1}>
-          {`Ready for you. ${total === 1 ? 'The one point is' : `All ${total} points are`} met.`}
+          {`Ready for you. ${total() === 1 ? 'The one point is' : `All ${total()} points are`} met.`}
         </Text>
       </Row>
       <Row gap={8}>
@@ -666,6 +666,11 @@ const live = (item: () => Item): Bound<Item> =>
 function Standing(props: { row: Bound<Item>; desk: Desk }) {
   const r = props.row
   const alone = untrack(props.desk.alone)
+  /** On its milestone: touched as a row of a list, or beside the ticket on its own, where no item comes with it. */
+  const touch = (go: (id: string) => void) => (item?: Item) => {
+    const id = item ? item.milestone : (untrack(() => r.milestone) as unknown)
+    if (typeof id === 'string' && id) go(id)
+  }
   const Said = (p: { words: Bound<Item>['inside']; on: Bound<Item>['hasInside']; what: string }) => (
     <Column gap={0} visible={p.on}>
       <Text role="smallStrong" text={p.words} />
@@ -696,8 +701,8 @@ function Standing(props: { row: Bound<Item>; desk: Desk }) {
         testTag="part-of"
         gap={10}
         visible={r.isMilestone}
-        onPress={alone ? (item: Item) => item.milestone && props.desk.openProject(item.milestone) : undefined}
-        onLongPress={(item: Item) => item.milestone && void milestoneMenu(item.milestone, null, alone)}
+        onPress={alone ? touch((id) => props.desk.openProject(id)) : undefined}
+        onLongPress={touch((id) => void milestoneMenu(id, null, alone))}
       >
         <Row gap={10}>
           <Pin n={r.n as never} hue={r.hue as never} />

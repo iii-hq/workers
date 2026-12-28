@@ -4,7 +4,7 @@
  */
 import { decodeMessage, type TestHost } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
-import { dayOf } from '../src/days'
+import { calendar, dayOf } from '../src/days'
 import type { Milestone, Need, Overview } from '../src/overview'
 import { overviewOf as read } from '../src/overview'
 import { needBrief, needTitle, whenOf } from '../src/progress'
@@ -138,6 +138,19 @@ describe('the timeline of every project', () => {
 })
 
 describe('the timeline of one project', () => {
+  it('past the lanes it can draw, it says how many milestones are left out, completed ones first', async () => {
+    const { host } = await open({
+      storage: ONE,
+      change: (o) => {
+        const [done, , , last] = o.projects[0].milestones
+        o.projects[0].milestones = Array.from({ length: 70 }, (_, i) => ({ ...(i < 9 ? done : last), id: `m${i}` }))
+      },
+    })
+    await host.tick(50)
+    expect(tracks(host).map((t) => t.id)).toEqual(Array.from({ length: 64 }, (_, i) => `m${i + 6}`))
+    expect(host.prop('more-lanes', 'text')).toBe('6 more milestones without a lane')
+  })
+
   it('has a block for each ticket, and the tickets of the milestone picked by state', async () => {
     const { host } = await open({ storage: ONE })
     expect(host.prop('lanes', 'selected')).toBe('sp')
@@ -158,6 +171,16 @@ describe('the timeline of one project', () => {
     await host.select('lanes', 'sp', 'sp', signed.spans[0].items?.[8].id)
     await host.settle()
     expect(topCard(host)?.name).toBe('ticket')
+  })
+
+  it('on the board, the milestone that is open here is the one it is about, not the one before', async () => {
+    const { host } = await open({ storage: { filters: { projects: ['webhooks'], milestones: ['sa'] } } })
+    await host.select('lanes', 'ga')
+    await host.press('open-board')
+    await host.settle()
+    expect(host.prop('views-wide', 'selected')).toBe(2)
+    await host.tick(1_000)
+    expect(host.storage.get('filters')).toMatchObject({ projects: ['webhooks'], milestones: ['ga'] })
   })
 
   it('is there at once from the answer for every project, while its own is read', async () => {
@@ -277,6 +300,29 @@ describe('down the page, on a phone', () => {
     expect(host.findAll('piece-KAN-58')).toHaveLength(0)
   })
 
+  it('one that is over opens like the others: what was done in it, and the way to the board', async () => {
+    const { host } = await open({ env: PHONE, storage: ONE })
+    await host.press('spine-over')
+    expect(host.findAll('over-picked')).toHaveLength(0)
+    await host.press('over-rp')
+    expect(host.findAll('over-picked')).toHaveLength(1)
+    await host.press('over-rp')
+    expect(host.findAll('over-picked')).toHaveLength(0)
+    await host.press('over-rp')
+    await host.press('open-board')
+    await host.tick(1_000)
+    expect(host.storage.get('filters')).toMatchObject({ milestones: ['rp'] })
+  })
+
+  it('from the line of every project, one that is over is there with its tickets', async () => {
+    const { host } = await open({ env: PHONE })
+    await host.press('spine-over')
+    await host.press('over-rp')
+    await host.settle()
+    expect(host.prop('project', 'text')).toBe('Webhooks v2')
+    expect(host.findAll('over-picked')).toHaveLength(1)
+  })
+
   it('hundreds of milestones come a few at a time', async () => {
     const { host } = await open({
       env: PHONE,
@@ -335,6 +381,17 @@ describe('the words over the lanes', () => {
     const [first, ...rest] = nextOf([only({ due: null, lands: null }), mobile, search], when)
     expect(first.milestone.name).toBe('Last details')
     expect(rest.at(-1)?.day).toBeNull()
+  })
+
+  it('a day whose midnight the clocks skip begins when they are put forward', () => {
+    const skips = Date.UTC(2026, 8, 6, 4)
+    const it = calendar([
+      [Date.UTC(2026, 3, 5, 3), -240],
+      [skips, -180],
+    ])
+    const day = dayOf('2026-09-06') as number
+    expect(it.starts(day)).toBe(skips)
+    expect([-1, 1].map((d) => it.starts(day + d))).toEqual([Date.UTC(2026, 8, 5, 4), Date.UTC(2026, 8, 7, 3)])
   })
 
   it('a day that is years away doesn’t squeeze the others, and one off the axis is said', () => {

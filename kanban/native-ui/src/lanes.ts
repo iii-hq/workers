@@ -65,7 +65,13 @@ export const boardLanes = createRoot(() =>
       const by = grouping()
       if (by === 'milestone')
         return [
-          ...openMilestones(scope()).map((m) => ({
+          // A completed one too while a ticket of it is open again: it would be nowhere else.
+          ...[
+            ...openMilestones(scope()),
+            ...milestones().filter(
+              (m) => m.project_id === scope() && m.state === 'completed' && held().has(milestoneLane(m.id)),
+            ),
+          ].map((m) => ({
             id: milestoneLane(m.id),
             label: numbered(m),
             aside: false,

@@ -155,6 +155,20 @@ describe('pulse of every project', () => {
   })
 })
 
+describe('a word looked for', () => {
+  it('brings back what was there also when the search field moved meanwhile', async () => {
+    const { host } = await open({ env: { ...WIDE, width: 1050 }, storage: { view: 'timeline' } })
+    if (!host.findAll('search').length) await press(host, 'search-toggle')
+    await host.type('search', 'retry')
+    await host.tick(300)
+    expect(host.findAll('list')).toHaveLength(1)
+    await host.type('search', '')
+    await host.tick(300)
+    expect(host.findAll('list')).toHaveLength(0)
+    expect(host.prop('views-wide', 'selected')).toBe(1)
+  })
+})
+
 describe('what the header has room for', () => {
   it('the name keeps its width: the search, then the lanes or the time, then the views go to their other place', async () => {
     const bar = async (view: string, width: number) => {
@@ -367,6 +381,26 @@ describe('pulse when there is little to say', () => {
     expect([arcs[0].id, arcs[22].id, arcs[23].id]).toEqual(['m0', 'm22', 'm29'])
   })
 
+  it('of more milestones than a page has tiles, the first completed ones are left out, and it says how many', async () => {
+    const { host } = await open({
+      storage: ONE,
+      change: (o) => {
+        const [done, , , last] = o.projects[0].milestones
+        o.projects[0].milestones = Array.from({ length: 70 }, (_, i) => ({
+          ...(i < 20 ? done : last),
+          id: `m${i}`,
+          n: i + 1,
+        }))
+      },
+    })
+    await host.tick(200)
+    const tiles = host.prop('project-pulse', 'ids') as string[]
+    expect(tiles.length).toBeLessThanOrEqual(64)
+    expect(tiles.filter((id) => /^m\d/.test(id))).toEqual(Array.from({ length: 56 }, (_, i) => `m${i + 14}`))
+    expect(host.prop('more-milestones', 'text')).toBe('and 14 more milestones')
+    expect(shown(host, 'news')).toBe(true)
+  })
+
   it('a long name gives way to its number, which stays whole', async () => {
     const long = 'A milestone somebody named with a whole sentence'
     const { host } = await open({
@@ -391,6 +425,21 @@ describe('pulse when there is little to say', () => {
     expect(callsOf(host, 'project::create')).toEqual([expect.objectContaining({ name: 'Search v3' })])
     expect(fake.projects.at(-1)).toMatchObject({ name: 'Search v3' })
     expect(topCard(host)?.name).toBe('root')
+  })
+
+  it('a project that was just made has its name, also when the board can’t be read after it', async () => {
+    const { host, fake } = await open({
+      change: (o) => {
+        o.projects = []
+      },
+    })
+    fake.overrides['board::get'] = () => {
+      throw unanswered()
+    }
+    await press(host, 'new-first-project')
+    await host.type('project-name', 'Search v3')
+    await press(host, 'create-project')
+    expect(host.prop('project', 'text')).toBe('Search v3')
   })
 
   it('a worker older than it says to update it, and the board and the list work', async () => {

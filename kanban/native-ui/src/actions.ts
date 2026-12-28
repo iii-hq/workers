@@ -14,6 +14,7 @@ import type { TicketRow } from './rows'
 import { arrived, type Doubt, doubtOf } from './said'
 import { stagesOf } from './stages'
 import {
+  type BoardMeta,
   filters,
   lanes,
   meta,
@@ -280,11 +281,14 @@ export async function approve(row: Summary): Promise<void> {
 
 /** What was said to send a ticket back, until it went: it is still there on the next try, and isn't said twice. */
 const back = new Map<string, { words: string; doubt: Doubt | null }>()
+/** The tickets whose words are on their way: a second time would say them twice. */
+const goingBack = new Set<string>()
 
 /** Back to the one who worked on it, with what is missing. */
 export async function sendBack(row: Summary): Promise<void> {
   const m = meta()
   if (!m) return
+  if (goingBack.has(row.id)) return toast(`${row.key} is already going back`)
   const before = back.get(row.id)
   const said = await iii.nav.push<{ text: string }>('text', {
     title: `Send ${row.key} back`,
@@ -295,8 +299,19 @@ export async function sendBack(row: Summary): Promise<void> {
     save: 'Send it back',
   })
   if (typeof said?.text !== 'string') return
+  // The same ticket may have been open twice, beside the board and on a page of its own.
+  if (goingBack.has(row.id)) return toast(`${row.key} is already going back`)
+  goingBack.add(row.id)
+  try {
+    await goBack(row, m, said.text.trim())
+  } finally {
+    goingBack.delete(row.id)
+  }
+}
+
+async function goBack(row: Summary, m: BoardMeta, words: string): Promise<void> {
   const to = m.columns.find((c) => stageOf(c.id) === 'doing')?.id ?? m.defaultStatus
-  const words = said.text.trim()
+  const before = back.get(row.id)
   back.set(row.id, { words, doubt: before?.doubt ?? null })
   const t = await inReview(row)
   if (!t) return

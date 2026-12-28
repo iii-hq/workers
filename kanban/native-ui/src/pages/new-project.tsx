@@ -13,7 +13,7 @@ import {
   usePage,
 } from '@iii-dev/native-ui'
 import { kanban } from '../api'
-import { load, online, readable, toast } from '../state'
+import { load, madeProject, online, readable, toast } from '../state'
 
 /** Amber says "waits for you" and green "in time": no project is in one of them. */
 const COLORS: { id: Hue; label: string }[] = [
@@ -39,7 +39,8 @@ export function NewProjectPage() {
         name: name().trim(),
         ...(color() === 'none' ? {} : { color: color() }),
       })
-      // The header names it from the board.
+      // The header names it from the board; made it is, whether or not that can be read now.
+      madeProject(project)
       await load(true)
       page.pop({ id: project.id })
     } catch (err) {

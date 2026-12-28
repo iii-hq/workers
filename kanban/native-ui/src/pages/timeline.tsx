@@ -30,15 +30,17 @@ import {
   Tiles,
   type TilesLayout,
   Timeline,
+  untrack,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
 import { openTicket, showProject } from '../actions'
 import { zoneOfDays } from '../api'
-import { SPANS, setSpan, setView, span } from '../choices'
+import { SPANS, setSpan, span } from '../choices'
 import { dateOf } from '../days'
 import { needOf, personOf, workOf } from '../derived'
 import { plural, sameIds } from '../format'
 import { header } from '../header'
+import { showOnBoard } from '../milestones'
 import { type Overview, PARTS, type Part, type Piece, type ProjectRow } from '../overview'
 import {
   Bar,
@@ -58,6 +60,7 @@ import {
 import {
   currentOf,
   endWords,
+  fitting,
   hueOfProject,
   milestoneHealth,
   milestoneSaid,
@@ -341,9 +344,12 @@ function One() {
   const hue = () => hueOfProject(p())
   const { id, one } = useMilestone(p)
   const pick = (next: string | null) => pickMilestone(p().id, next)
-  const axis = createMemo(() => axisOfProject(tried(p()).milestones, when()))
+  /** With a lane each, as many as a Timeline has. */
+  const drawn = createMemo(() => ({ ...tried(p()), milestones: fitting(tried(p()).milestones, MOST_LANES) }))
+  const more = () => p().milestones.length - drawn().milestones.length
+  const axis = createMemo(() => axisOfProject(drawn().milestones, when()))
   const live = createMemo(() => new Map(all().working.map((w) => [w.ticket.id, faceOf(w.who)])))
-  const tracks = createMemo(() => milestoneTracks(tried(p()), when(), (ticket) => live().get(ticket)))
+  const tracks = createMemo(() => milestoneTracks(drawn(), when(), (ticket) => live().get(ticket)))
   const waits = () => all().for_you.length > 0
   const keyOf = (ticket: string) =>
     p()
@@ -385,6 +391,11 @@ function One() {
                 else pick(track === id() ? null : track)
               }}
             />
+            <Show when={more() > 0}>
+              <Text testTag="more-lanes" role="small" tone="muted">
+                {`${plural(more(), 'more milestone')} without a lane`}
+              </Text>
+            </Show>
           </Show>
           <Later>
             <Show when={one()}>
@@ -418,6 +429,29 @@ const MOST = { card: 4, done: 8 }
 
 type Milestones = ProjectRow['milestones'][number]
 
+/** Finished tickets, by name. */
+const Finished = (props: { tickets: readonly Piece[]; tall?: boolean }) => (
+  <Column gap={0}>
+    <For each={props.tickets}>
+      {(t) => (
+        <Row gap={8}>
+          <Icon name="check" size={14} tone="success" />
+          <Text
+            role="small"
+            tone="secondary"
+            weight={1}
+            maxLines={1}
+            padding={[props.tall ? 8 : 4.5, 0]}
+            onPress={() => void openTicket(t.key)}
+          >
+            {t.title}
+          </Text>
+        </Row>
+      )}
+    </For>
+  </Column>
+)
+
 /** The tickets of the milestone picked, by state. */
 function Picked(props: { project: ProjectRow; milestone: Milestones }) {
   const m = () => props.milestone
@@ -428,9 +462,10 @@ function Picked(props: { project: ProjectRow; milestone: Milestones }) {
     return [left() ? `${left()} left` : '', due, milestoneHealth(m(), when()).text].filter(Boolean).join(', ')
   }
   const of = (part: Part) => (m().tickets ?? []).filter((t) => t.stage === part)
+  const toBoard = () => showOnBoard(props.project.id, m().id)
   const more = (n: number) => (
     <Show when={n > 0}>
-      <Text testTag="more-of-it" role="small" tone="muted" padding={[8, 0]} onPress={() => setView('board')}>
+      <Text testTag="more-of-it" role="small" tone="muted" padding={[8, 0]} onPress={toBoard}>
         {`and ${n} more`}
       </Text>
     </Show>
@@ -450,25 +485,7 @@ function Picked(props: { project: ProjectRow; milestone: Milestones }) {
           </>
         }
       >
-        <Column gap={0}>
-          <For each={of(part).slice(0, MOST.done)}>
-            {(t) => (
-              <Row gap={8}>
-                <Icon name="check" size={14} tone="success" />
-                <Text
-                  role="small"
-                  tone="secondary"
-                  weight={1}
-                  maxLines={1}
-                  padding={[4.5, 0]}
-                  onPress={() => void openTicket(t.key)}
-                >
-                  {t.title}
-                </Text>
-              </Row>
-            )}
-          </For>
-        </Column>
+        <Finished tickets={of(part).slice(0, MOST.done)} />
         {more(m().counts[part] - Math.min(MOST.done, of(part).length))}
       </Show>
     </Column>
@@ -482,7 +499,7 @@ function Picked(props: { project: ProjectRow; milestone: Milestones }) {
         <Text testTag="picked-words" role="small" tone="muted" weight={1} maxLines={1}>
           {words()}
         </Text>
-        <Button testTag="open-board" small kind="soft" onPress={() => setView('board')}>
+        <Button testTag="open-board" small kind="soft" onPress={toBoard}>
           Open on the board
         </Button>
       </Row>
@@ -550,10 +567,14 @@ interface DownProps {
   /** A last word under them all. */
   end?: JSX.Element
   card: (next: Next) => JSX.Element
+  /** A milestone that is over was touched, and which one is picked: its tickets are under it. */
+  onOver: (next: Next) => void
+  picked?: string | null
 }
 
 function Down(props: DownProps) {
-  const [past, setPast] = createSignal(false)
+  // Open when the one picked is in there: somewhere else, or by a widget.
+  const [past, setPast] = createSignal(untrack(() => props.over.some((n) => n.milestone.id === props.picked)))
   const [work, setWork] = createSignal(false)
   const [most, setMost] = createSignal(FIRST)
   const { needs, count } = useNeeds()
@@ -605,7 +626,13 @@ function Down(props: DownProps) {
                 }
               >
                 <Match when={id === '@over'}>
-                  <Over over={props.over} open={past()} onOpen={() => setPast(!past())} />
+                  <Over
+                    over={props.over}
+                    open={past()}
+                    picked={props.picked}
+                    onOpen={() => setPast(!past())}
+                    onPick={props.onOver}
+                  />
                 </Match>
                 <Match when={id === '@now'}>
                   <Card
@@ -651,7 +678,13 @@ function Down(props: DownProps) {
 }
 
 /** What is over, folded to a line. */
-function Over(props: { over: readonly Next[]; open: boolean; onOpen: () => void }) {
+function Over(props: {
+  over: readonly Next[]
+  open: boolean
+  picked?: string | null
+  onOpen: () => void
+  onPick: (next: Next) => void
+}) {
   const one = () => (props.over.length === 1 ? `: ${props.over[0].milestone.name}` : '')
   return (
     <Card testTag="spine-over" gap={10} onPress={props.onOpen}>
@@ -664,22 +697,46 @@ function Over(props: { over: readonly Next[]; open: boolean; onOpen: () => void 
       <Show when={props.open}>
         <For each={props.over}>
           {(n) => (
-            <Row gap={8}>
-              <Square hue={hueOfProject(n.project)} size={8} />
-              <Text
-                role="small"
-                tone="default"
-                weight={1}
-                maxLines={1}
-                padding={[8, 0]}
-                onPress={() => openMilestone(n.project.id, n.milestone.id)}
-              >
-                {n.milestone.name}
-              </Text>
-              <Text role="small" tone="muted" maxLines={1}>
-                {milestoneHealth(n.milestone, when()).text}
-              </Text>
-            </Row>
+            <>
+              <Row gap={8}>
+                <Square hue={hueOfProject(n.project)} size={8} />
+                <Text
+                  testTag={`over-${n.milestone.id}`}
+                  role={props.picked === n.milestone.id ? 'smallStrong' : 'small'}
+                  tone="default"
+                  weight={1}
+                  maxLines={1}
+                  padding={[8, 0]}
+                  onPress={() => props.onPick(n)}
+                >
+                  {n.milestone.name}
+                </Text>
+                <Text role="small" tone="muted" maxLines={1}>
+                  {milestoneHealth(n.milestone, when()).text}
+                </Text>
+              </Row>
+              <Show when={props.picked === n.milestone.id}>
+                <Column testTag="over-picked" gap={6}>
+                  <For each={(n.milestone.tickets ?? []).filter((t) => t.stage !== 'done').slice(0, MOST.card)}>
+                    {(t) => <PieceCard piece={t} />}
+                  </For>
+                  <Finished
+                    tickets={(n.milestone.tickets ?? []).filter((t) => t.stage === 'done').slice(0, MOST.done)}
+                    tall
+                  />
+                  <Row>
+                    <Button
+                      testTag="open-board"
+                      small
+                      kind="soft"
+                      onPress={() => showOnBoard(n.project.id, n.milestone.id)}
+                    >
+                      Open on the board
+                    </Button>
+                  </Row>
+                </Column>
+              </Show>
+            </>
           )}
         </For>
       </Show>
@@ -727,6 +784,7 @@ function EveryDown() {
             </Card>
           ) : undefined
         }
+        onOver={(n) => openMilestone(n.project.id, n.milestone.id)}
         card={(n) => <LineCard next={n} onPress={() => openMilestone(n.project.id, n.milestone.id)} />}
       />
     </Show>
@@ -742,6 +800,8 @@ function OneDown() {
         head={projectHeadline(p(), when())}
         next={nextOf([p()], when())}
         over={overOf([p()])}
+        picked={pickedOf(p())}
+        onOver={(n) => pickMilestone(p().id, pickedOf(p()) === n.milestone.id ? null : n.milestone.id)}
         end={p().milestones.length ? undefined : <FirstMilestone />}
         card={(n) => (
           <LineCard
@@ -800,7 +860,7 @@ function LineCard(props: { next: Next; open?: boolean; onPress: () => void }) {
       <Show when={props.open}>
         <For each={left().slice(0, FIRST)}>{(t) => <PieceCard piece={t} />}</For>
         <Row>
-          <Button testTag="open-board" small kind="soft" onPress={() => setView('board')}>
+          <Button testTag="open-board" small kind="soft" onPress={() => showOnBoard(p().id, m().id)}>
             Open on the board
           </Button>
         </Row>

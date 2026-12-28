@@ -349,6 +349,8 @@ describe('a ticket as a row', () => {
     const first = rowOf(a, context(), base)
     expect(rowOf(a, context(), base)).toBe(first)
     expect(rowOf(a, context({ chosen: new Set(['a']) }), base)).not.toBe(first)
+    // A window that gets narrow gives it its buttons.
+    expect(rowOf(a, context({ acts: true }), base)).not.toBe(rowOf(a, context(), base))
     rowOf(card('b', 'todo', 2), context(), base)
     expect(rowOf.size()).toBe(2)
     rowOf.prune(new Set(['a']))

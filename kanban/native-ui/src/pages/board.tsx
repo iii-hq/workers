@@ -314,12 +314,11 @@ function Columns(props: { lanes: readonly Lane[] }) {
     }
     const target = laneOf(to)
     if (!target) return
+    // Dropped on a folded lane, it goes to its end: past the cards that are here, where the worker has it.
+    if (folded(to)) return void (row.status !== to && moveTicket(id, to))
     // The cards the lane shows, all of them: the host may hold only the first ones while a big lane is fed.
     const visible = laneRows(to).map((r) => r.id)
-    // Dropped on a folded lane, it goes to its end.
-    const where = folded(to)
-      ? target.rows.length
-      : dropIndex(target.rows, visible, Number.isFinite(at) ? Math.max(0, Math.floor(at)) : 0, id)
+    const where = dropIndex(target.rows, visible, Number.isFinite(at) ? Math.max(0, Math.floor(at)) : 0, id)
     // Dropped where it already is: nothing to write.
     if (row.status === to && target.rows.findIndex((r) => r.id === id) === where) return
     void moveTicket(id, to, where)

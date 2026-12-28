@@ -83,6 +83,12 @@ const pointSentence = ({ from, to }: Change) => {
   return point ? `${text(to) ? 'met' : 'took back'} “${cut(point, 80)}”` : 'changed what done means'
 }
 
+/** The worker says after the words whether it was met. */
+const droppedSentence = (from: string) => {
+  const [, point, was] = /^(.*?)(?: \(it was (met|not met)\))?$/s.exec(from) ?? []
+  return `dropped “${cut(point ?? from, 80)}”${was ? `, which was ${was}` : ''}`
+}
+
 function changeSentence(change: Change, columns: readonly Column[], nameOf: (id: string) => string): string {
   switch (change.field) {
     case 'status':
@@ -100,7 +106,7 @@ function changeSentence(change: Change, columns: readonly Column[], nameOf: (id:
     case 'criterion':
       return pointSentence(change)
     case 'criterion_dropped':
-      return `dropped “${cut(text(change.from) ?? '', 80)}”, which was met`
+      return droppedSentence(text(change.from) ?? '')
     case 'due_at': {
       const day = dayOf(text(change.to))
       return day === null ? 'took the due date off' : `made it due ${dateOf(day, day)}`

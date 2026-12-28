@@ -156,6 +156,30 @@ describe('lanes', () => {
     expect(host.toasts.at(-1)).toMatchObject({ kind: 'error' })
   })
 
+  it('refused twice in a row, it is where the worker has it, not where the first drop put it', async () => {
+    const { host, fake } = await open(byMilestone)
+    fake.hold('ticket::update')
+    await host.drop('lane:ms:sa', 'ticket-67', 0, 'lane:ms:sp')
+    await host.drop('lane:ms:ga', 'ticket-67', 0, 'lane:ms:sa')
+    const refuse = () => new Error('the board file is busy')
+    fake.waiting('ticket::update')[0].reject(refuse())
+    await host.settle()
+    fake.waiting('ticket::update')[1].reject(refuse())
+    await host.settle()
+    expect(keysOf(host, 'ms:sp')).toContain('KAN-67')
+    for (const lane of ['ms:sa', 'ms:ga']) expect(keysOf(host, lane)).not.toContain('KAN-67')
+  })
+
+  it('a completed milestone stands there too while a ticket of it is open again', async () => {
+    const { host, fake } = await open(byMilestone)
+    expect(laneOrder(host)).not.toContain('ms:rp')
+    const t = fake.tickets.find((x) => x.status === 'done' && String(x.milestone_ids) === 'rp')
+    await fake.elsewhere('ticket::move', { id: t?.id, status: 'todo' })
+    await host.tick(1_500)
+    expect(laneOrder(host).slice(0, 4)).toEqual(['ms:sp', 'ms:sa', 'ms:ga', 'ms:rp'])
+    expect(keysOf(host, 'ms:rp')).toEqual([t?.key])
+  })
+
   it('stand under each person, you first and nobody last, and a drop gives it to them', async () => {
     const { host } = await open({ group: 'who' })
     expect(host.prop('lanes', 'titles')).toEqual([

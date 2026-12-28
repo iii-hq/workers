@@ -19,16 +19,18 @@ import {
   Text,
   Tiles,
   type TilesLayout,
+  useContext,
 } from '@iii-dev/native-ui'
 import { letMoreWork, newMilestone } from '../actions'
 import { plural, sameIds } from '../format'
 import type { Overview, ProjectRow } from '../overview'
 import { Landing, Legend, MilestoneCard, Needs, ProjectRing, Title } from '../pieces'
-import { curveOf, endWords, hueOfProject, offWords, paceWords } from '../progress'
+import { curveOf, endWords, fitting, hueOfProject, offWords, paceWords } from '../progress'
 import {
   changing,
   endTrial,
   failed,
+  OwnProject,
   overview,
   pickedOf,
   pickMilestone,
@@ -42,6 +44,9 @@ import {
 import { online } from '../state'
 import { EDGE, First, isWide, Later, room } from '../ui'
 import { JustNow, useNeeds, WorkingNow } from './pulse'
+
+/** Milestones at most, with the others of the page (limits.maxTiles). */
+const MOST = 56
 
 const layouts = (milestones: readonly string[], you: boolean): TilesLayout[] => {
   const waits = you ? ['you'] : []
@@ -74,8 +79,9 @@ export function ProjectPulse() {
   const hue = () => hueOfProject(p())
   const picked = () => pickedOf(p()) ?? null
   const setPicked = (id: string | null) => pickMilestone(p().id, id)
-  const ids = createMemo(() => p()?.milestones.map((m) => m.id) ?? [], [], { equals: sameIds })
-  const names = () => (ids().length ? ids() : ['none'])
+  const ids = createMemo(() => fitting(p()?.milestones ?? [], MOST).map((m) => m.id), [], { equals: sameIds })
+  const more = () => (p()?.milestones.length ?? 0) - ids().length
+  const names = () => (ids().length ? [...ids(), ...(more() > 0 ? ['more'] : [])] : ['none'])
   const of = (id: string) => p() && tried(p()).milestones.find((m) => m.id === id)
   const waits = () => o().for_you.length > 0
   return (
@@ -103,6 +109,11 @@ export function ProjectPulse() {
               </Later>
             )}
           </For>
+          <Show when={more() > 0}>
+            <Text testTag="more-milestones" role="small" tone="muted" padding={[8, 0]}>
+              {`and ${plural(more(), 'more milestone')}`}
+            </Text>
+          </Show>
           <Later>
             <WillItLand project={p()} />
           </Later>
@@ -120,13 +131,15 @@ export function ProjectPulse() {
 }
 
 export function FirstMilestone() {
-  const project = subject() as string
+  // Of the page it is on: a touch finds nobody to ask. Under the root another project can take its place.
+  const own = useContext(OwnProject)
+  const project = () => own?.id ?? (subject() as string)
   return (
     <First
       tag="first-milestone"
       title="Give it a first milestone and it gets a date"
       words="A milestone is a few tickets that make one thing true, and the day it should be."
-      act={{ tag: 'new-first-milestone', label: 'New milestone', run: () => newMilestone(project), makes: true }}
+      act={{ tag: 'new-first-milestone', label: 'New milestone', run: () => newMilestone(project()), makes: true }}
     />
   )
 }

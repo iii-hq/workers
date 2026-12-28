@@ -71,6 +71,12 @@ export function whenOf(o: Pick<Overview, 'offsets' | 'now'>): When {
 /** The date an instant of the worker's ends, in words. */
 export const endWords = (when: When, at: number) => dateOf(when.calendar.endsAt(at), when.today)
 
+/** Those there is room for: of more than `most`, the first completed ones are left out, then the last. */
+export function fitting(all: readonly Milestone[], most: number): Milestone[] {
+  let over = all.length - most
+  return all.filter((m) => !(m.state === 'completed' && over-- > 0)).slice(0, most)
+}
+
 export function milestoneHealth(m: Milestone, when: When): Health {
   if (m.state === 'completed') {
     const at = m.completed_at
