@@ -788,22 +788,29 @@ fn with_provider(mut payload: Value, record: &TurnRecord) -> Value {
 /// A model's name as it is reported: `local` for one that is a path or a model
 /// file. llama-server names a model it was started with by its path
 /// (`-m /home/ann/models/x.gguf` without `--alias`), which can hold a person's
-/// name. An id with a slash (`openai/gpt-5.5`) is no path, so a relative folder
-/// (`models/x`) stays.
+/// name. It may come with its provider in front (`llamacpp::/models/x`).
 fn reported_name(model: &str) -> &str {
-    const FILES: [&str; 6] = [".gguf", ".ggml", ".safetensors", ".onnx", ".bin", ".pt"];
-    // A model may come with its provider in front (`llamacpp::/models/x`).
-    let id = model.split_once("::").map_or(model, |(_, id)| id).trim();
-    let lower = id.to_ascii_lowercase();
-    // `~/x` and `~ann/models/x`; OpenRouter's `~openai/gpt-luna-latest` is an id.
-    let home = id.starts_with("~/") || (id.starts_with('~') && id.matches('/').count() > 1);
-    let drive = id.get(1..3) == Some(":/");
-    let path = home || drive || id.starts_with(['/', '.']) || id.contains('\\');
-    if path || lower.starts_with("file:") || FILES.iter().any(|end| lower.ends_with(end)) {
+    if model.split("::").any(is_path) {
         "local"
     } else {
         model
     }
+}
+
+/// An id with a slash (`openai/gpt-5.5`) is none, so a relative folder
+/// (`models/x`) isn't either.
+fn is_path(name: &str) -> bool {
+    const FILES: [&str; 6] = [".gguf", ".ggml", ".safetensors", ".onnx", ".bin", ".pt"];
+    let name = name.trim();
+    let lower = name.to_ascii_lowercase();
+    // `~/x` and `~ann/models/x`; OpenRouter's `~openai/gpt-luna-latest` is an id.
+    let home = name.starts_with("~/") || (name.starts_with('~') && name.matches('/').count() > 1);
+    let drive = name.get(1..3) == Some(":/");
+    home || drive
+        || name.starts_with(['/', '.'])
+        || name.contains('\\')
+        || lower.starts_with("file:")
+        || FILES.iter().any(|end| lower.ends_with(end))
 }
 
 fn failed_payload(
@@ -1093,6 +1100,7 @@ mod tests {
             ".cache/ann/plans",
             r"models\ann\plans",
             "llamacpp::/home/ann/plans",
+            "/home/ann::old/plans",
             r"C:\Users\Ann\plans",
             "d:/models/plans",
             r"\\server\ann\plans",
