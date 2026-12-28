@@ -278,7 +278,7 @@ mod tests {
         let entry = json!({ "entry_id": "e_note_0",
             "custom": { "custom_type": MODEL_NOTICE, "data": notice("Ana likes rye.") } });
         let entries = [serde_json::from_value(entry).unwrap()];
-        let window = crate::window::build("s1", &entries, 0, None, None);
+        let window = crate::window::build("s1", &entries, 0, &Default::default(), None, None);
         let [(_, AgentMessage::User(message))] = &window.candidate[..] else {
             panic!("one message");
         };
