@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **A break in the connection no longer reloads the console.** After a network change or a sleeping
   laptop the page stays, with what was written, the open dialog and the place in the chat, and
   reads again what it may have missed; workers' pages open anew after a break of a second or more.
