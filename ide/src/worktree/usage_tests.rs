@@ -117,3 +117,22 @@ async fn the_list_has_every_marked_worktree() {
     ]);
     assert_eq!(serde_json::json!(worktrees), expected);
 }
+
+/// The folder that is named and the main checkout both count.
+#[tokio::test]
+async fn nothing_is_said_of_a_repository_outside_the_host_roots() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let path = folder.to_string_lossy().into_owned();
+    // The worktree is inside, its repository is not; or nothing of it is.
+    for roots in [&folder, &r.remote] {
+        let cfg = inside(&[roots]);
+        let listed = list(ListRequest { path: path.clone() }, cfg.clone()).await;
+        assert_eq!(listed.unwrap_err().code, "S215");
+        let used = usage(UsageRequest { path: path.clone() }, cfg).await;
+        assert_eq!(used.unwrap_err().code, "S215");
+    }
+    let both = inside(&[&folder, &r.repo]);
+    let listed = list(ListRequest { path }, both).await.unwrap();
+    assert_eq!(listed.worktrees.len(), 1);
+}

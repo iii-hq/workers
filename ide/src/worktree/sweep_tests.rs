@@ -284,3 +284,21 @@ async fn one_in_use_through_a_link_stays_after_a_removal_that_broke_off() {
     assert_eq!(only_kept(&answer), (folder.as_path(), "it is in use"));
     assert!(folder.join("web/app.txt").exists());
 }
+
+#[tokio::test]
+async fn nothing_outside_the_host_roots_goes() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let before = state(&r);
+    for (from, root) in [(&r.repo, &r.remote), (&folder, &folder)] {
+        let request = unused(from, &[], false);
+        let error = sweep_at(request, inside(&[root]), None, in_days(100)).await;
+        assert_eq!(error.err().unwrap().code, "S215");
+    }
+    // The repository is inside and the worktree is not: it stays, and is named.
+    let request = unused(&r.repo, &[], false);
+    let answer = sweep_at(request, inside(&[&r.repo]), None, in_days(100));
+    let answer = answer.await.unwrap();
+    assert_eq!(only_kept(&answer).0, folder);
+    assert_eq!(state(&r), before);
+}

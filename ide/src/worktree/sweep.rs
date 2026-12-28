@@ -9,14 +9,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::aside::{UNDER_WAY, is_under_way};
+use super::create::allowed;
 use super::elsewhere::Remotes;
 use super::git::{At, hold};
 use super::list::{Repository, listed, real, refuse};
 use super::mark::{self, Marks};
+use super::named::named;
 use super::remove::{Fate, Order, Removed, set_right, take_away};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
-use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
 use crate::pty::PtyManager;
 
 pub const SWEEP_FN_ID: &str = "shell::worktree::sweep";
@@ -90,11 +91,12 @@ async fn sweep_at(
         terminals,
         dry_run: req.dry_run,
     };
-    let request = WorkspaceValidateRequest { path: req.path };
-    let from = PathBuf::from(handle_validate(request, cfg.clone()).await?.path);
-    let at = |dir| At { dir, cfg: &cfg };
-    let Repository { main, common, all } = Repository::of(at(&from)).await?;
-    let repo = at(&main);
+    let found = named(&req.path, &cfg).await?;
+    let Repository { main, common, all } = Repository::of(found, &cfg).await?;
+    let repo = At {
+        dir: &main,
+        cfg: &cfg,
+    };
     let marks = Marks::read(&common);
 
     let mut answer = SweepResponse::default();
@@ -132,6 +134,7 @@ async fn look_at(
     let (Some(wt), Some(marked)) = (found, mark::of(common, folder)) else {
         return Ok(None);
     };
+    allowed(folder, repo.cfg)?;
     if !rule.dry_run {
         set_right(folder, &marked)?;
     } else if is_under_way(&marked.admin) {
