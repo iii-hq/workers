@@ -146,6 +146,7 @@ describe('the text of a message', () => {
     const element = root(`<div><p>Run <code>npm test</code> now.<button>Copy</button></p><pre>let x</pre>
       <p>See <button class="chat-inline-file-button">retry.ts</button><svg><text>icon</text></svg></p></div>`)
     expect(shownText([element]).value.replace(/\s*\n\s*/g, '\n').trim()).toBe('Run npm test now.\nSee retry.ts')
+    expect(shownText([element], true).value).toContain('let x')
   })
   it('leads from a place in it to the page and back, also across elements', () => {
     const shown = shownText([root('<div><p>One <b>two</b> three.</p><p>Four.</p></div>')])
