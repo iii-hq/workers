@@ -153,12 +153,16 @@ export function ScheduleEditor({
       if (errorCode(error) !== 'REVISION_CONFLICT') throw error
       const now = await readBefore(host, before.schedule.id)
       const mine = rebased(next, before.draft, now.draft)
+      // What it runs as was chosen for the harness it had.
+      const left = now.draft.harness !== before.draft.harness && next.runsAs !== before.draft.runsAs
       // Changed by this very draft, when only the answer was lost.
-      if (!updateRequest(mine, now)) return undefined
+      if (!left && !updateRequest(mine, now)) return undefined
       setBefore(now)
       setDraft(mine)
       setUntouched(now.draft)
-      return 'It was changed somewhere else meanwhile. This is how it is now, with what you changed. Save again to keep that.'
+      return left
+        ? 'It was moved to another harness meanwhile, and the model or profile you chose is not for that one. This is how it is now, with what else you changed.'
+        : 'It was changed somewhere else meanwhile. This is how it is now, with what you changed. Save again to keep that.'
     }
     return undefined
   }
