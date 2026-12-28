@@ -233,6 +233,60 @@ async fn two_callers_at_once_end_with_one_whole_worktree() {
     );
 }
 
+// Prevents: a worktree handed out while its files are still being written.
+#[cfg(unix)]
+#[tokio::test]
+async fn one_that_is_being_made_is_handed_out_when_it_is_whole() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = repos();
+    let (started, go) = (
+        r.repo.with_file_name("started"),
+        r.repo.with_file_name("go"),
+    );
+    let hook = r.repo.join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let script = format!(
+        "#!/bin/sh\ntouch '{}'\nn=0\nwhile [ ! -e '{}' ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done\necho whole > whole.txt\n",
+        started.display(),
+        go.display()
+    );
+    std::fs::write(&hook, script).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let first = tokio::spawn(create(ask(&r.repo, Some("a")), cfg()));
+    while !started.exists() {
+        assert!(!first.is_finished());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let listed = sh(&r.repo, &["worktree", "list"]);
+    assert_eq!(listed.lines().count(), 2, "git lists it already");
+    let second = tokio::spawn(create(ask(&r.repo, Some("a")), cfg()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!second.is_finished());
+    std::fs::write(&go, "").unwrap();
+    let second = second.await.unwrap().unwrap();
+    assert!(!second.created);
+    assert!(Path::new(&second.path).join("whole.txt").exists());
+    let first = first.await.unwrap().unwrap();
+    assert_eq!((first.created, first.path), (true, second.path));
+}
+
+// Prevents: the path of a worktree that was taken back while a call waited for it.
+#[tokio::test]
+async fn one_that_was_taken_back_is_made_again() {
+    let r = repos();
+    let made = create(ask(&r.repo, Some("a")), cfg()).await.unwrap();
+    let held = hold(Path::new(&made.path)).await;
+    let second = tokio::spawn(create(ask(&r.repo, Some("a")), cfg()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!second.is_finished());
+    sh(&r.repo, &["worktree", "remove", &made.path]);
+    drop(held);
+    let second = second.await.unwrap().unwrap();
+    assert_eq!((second.created, &second.path), (true, &made.path));
+    assert!(Path::new(&second.path).join("base.txt").exists());
+}
+
 #[tokio::test]
 async fn a_refusal_leaves_nothing_behind() {
     let r = repos();

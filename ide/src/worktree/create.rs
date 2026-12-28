@@ -183,26 +183,36 @@ pub async fn create(req: CreateRequest, cfg: Arc<ShellConfig>) -> Result<CreateR
         Some(name) => plain_name(repo, name).await?,
         None => format!("chat-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
     };
-    if let Some(wt) = worktrees
-        .iter()
-        .find(|wt| wt.branch.as_ref() == Some(&branch))
-    {
-        let path = wt.path.to_string_lossy().into_owned();
-        if wt.folder_gone {
-            return Err(refuse(format!(
-                "{branch} is still checked out at {path}, whose folder is gone; prune that worktree first"
-            )));
+    let having = |all: &[Listed]| {
+        let wt = all.iter().find(|wt| wt.branch.as_ref() == Some(&branch));
+        wt.map(|wt| (wt.path.clone(), wt.folder_gone))
+    };
+    if let Some((there, _)) = having(&worktrees) {
+        allowed(&there, &cfg)?;
+        // Git lists it while its files are still being written. Whoever makes it
+        // holds its folder until it is whole, or gone again.
+        let _made = hold(&there).await;
+        let path = there.to_string_lossy().into_owned();
+        match having(&listed(repo).await?) {
+            Some((now, true)) if now == there => {
+                return Err(refuse(format!(
+                    "{branch} is still checked out at {path}, whose folder is gone; prune that worktree first"
+                )));
+            }
+            Some((now, false)) if now == there => {
+                return Ok(CreateResponse {
+                    folder: same_subfolder(&worktrees, &cwd, &there),
+                    path,
+                    branch,
+                    created: false,
+                    base: None,
+                    commit: None,
+                    note: None,
+                });
+            }
+            // Taken back meanwhile: this call makes its own.
+            _ => {}
         }
-        allowed(&wt.path, &cfg)?;
-        return Ok(CreateResponse {
-            folder: same_subfolder(&worktrees, &cwd, &wt.path),
-            path,
-            branch,
-            created: false,
-            base: None,
-            commit: None,
-            note: None,
-        });
     }
     let folder = folder_for(repo.dir, &branch);
     let _one_at_a_time = hold(&folder).await;
