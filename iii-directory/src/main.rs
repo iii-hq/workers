@@ -39,7 +39,6 @@ use iii_sdk::{Capture, IIIClient, InitOptions, RegisterFunction, Source, registe
 use serde_json::Value;
 
 use iii_directory::config::{FunctionSearchMode, SharedConfig, SkillsConfig};
-use iii_directory::events::ChangeSources;
 use iii_directory::functions::download::{
     ClassifiedInput, InFlightGuard, download_worker_skills, fan_out, reconcile_decision,
     refresh_decision,
@@ -48,7 +47,7 @@ use iii_directory::functions::registry::RegistryCache;
 use iii_directory::functions::search::call_namespace;
 use iii_directory::functions::search_index::ToolSchema;
 use iii_directory::functions::skills::{
-    ENGINE_NAMESPACE, RegisteredWorkersCache, compose_status_request, make_registered_cache,
+    Asked, ENGINE_NAMESPACE, RegisteredWorkersCache, compose_status_request, make_registered_cache,
 };
 use iii_directory::sources::registry::VersionSpec;
 use iii_directory::{configuration, events, functions, manifest};
@@ -190,11 +189,10 @@ async fn main() -> Result<()> {
 
     // The change functions come first: the write functions call them on
     // success.
-    let sources = events::register_all(&iii);
+    events::register_all(&iii);
     functions::register_all_with_cache(
         &iii,
         &cfg_handle,
-        &sources,
         &registered_cache,
         registry_cache.clone(),
     );
@@ -280,19 +278,15 @@ async fn main() -> Result<()> {
     // directory::* function-call renderer, and the configuration form.
     iii_directory::ui::register(&iii);
 
-    // Auto-download: boot reconcile, then the worker pass again on every
-    // worker connection (observed). Wired from the boot value of
+    // The installed workers: asked at the start, at each worker connection
+    // (observed) and on a timer. Auto-download: boot reconcile, then the worker
+    // pass again on every worker connection. Wired from the boot value of
     // `auto_download` (a topology field — changing it requires a restart).
-    if auto_download {
-        let in_flight = Arc::new(InFlightGuard::new());
-        setup_auto_download(&iii, &cfg_handle, &registered_cache, &in_flight, sources);
-        spawn_boot_reconcile(
-            iii.clone(),
-            cfg_handle.clone(),
-            registered_cache.clone(),
-            in_flight,
-            sources,
-        );
+    let in_flight = auto_download.then(|| Arc::new(InFlightGuard::new()));
+    observe_workers(&iii, &cfg_handle, &registered_cache, in_flight.clone());
+    registered_cache.clone().keep_current(iii.clone());
+    if let Some(in_flight) = in_flight {
+        spawn_boot_reconcile(iii.clone(), cfg_handle.clone(), in_flight);
     }
 
     // Observe configuration changes so tunable fields hot-reload.
@@ -352,14 +346,22 @@ async fn main() -> Result<()> {
     let watch_iii = iii.clone();
     let rt = tokio::runtime::Handle::current();
     let _fs_watch = match iii_directory::watch::spawn_fs_watch(watch_roots, move |kind| {
-        let source = match kind {
-            iii_directory::fs_source::SourceKind::Skill => sources.skills,
-            iii_directory::fs_source::SourceKind::SystemPrompt => sources.system_prompts,
-            iii_directory::fs_source::SourceKind::Agent => sources.agents,
-        };
         let iii = watch_iii.clone();
         rt.spawn(async move {
-            events::emit(&iii, source, serde_json::json!({ "op": "external" })).await;
+            use iii_directory::fs_source::SourceKind;
+            let external = serde_json::json!({ "op": "external" });
+            // One literal id per call, for the fx scan.
+            match kind {
+                SourceKind::Skill => {
+                    events::send_change(&iii, events::SKILLS_ON_CHANGE, external).await
+                }
+                SourceKind::SystemPrompt => {
+                    events::send_change(&iii, events::SYSTEM_PROMPTS_ON_CHANGE, external).await
+                }
+                SourceKind::Agent => {
+                    events::send_change(&iii, events::AGENTS_ON_CHANGE, external).await
+                }
+            }
         });
     }) {
         Ok(h) => {
@@ -403,6 +405,11 @@ impl WorkersChanged {
     fn is_connect(&self) -> bool {
         self.output.event == "worker_connected"
     }
+
+    /// A worker connected or went away, so the installed set can be another one.
+    fn changes_the_set(&self) -> bool {
+        self.is_connect() || self.output.event == "worker_disconnected"
+    }
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
@@ -428,21 +435,20 @@ fn judge_hub_installed(catalog: &[ToolSchema], own: &str) -> bool {
 }
 
 /// Register the internal `directory::__on_workers_changed` handler and
-/// observe `engine::on-workers-changed` with it: each worker connection
-/// re-runs the boot reconcile's worker pass over `compose::status`, which
-/// skips every namespace already on disk and every worker version already
-/// tried.
-fn setup_auto_download(
+/// observe `engine::on-workers-changed` with it: when a worker connects or
+/// goes away, it reads the installed workers again. With `in_flight` (auto-download), each worker
+/// connection re-runs the boot reconcile's worker pass over
+/// `compose::status`, which skips every namespace already on disk and every
+/// worker version already tried.
+fn observe_workers(
     iii: &Arc<IIIClient>,
     cfg: &SharedConfig,
     cache: &Arc<RegisteredWorkersCache>,
-    in_flight: &Arc<InFlightGuard>,
-    sources: ChangeSources,
+    in_flight: Option<Arc<InFlightGuard>>,
 ) {
     let iii_inner = iii.clone();
     let cfg_inner = cfg.clone();
     let cache_inner = cache.clone();
-    let in_flight_inner = in_flight.clone();
 
     iii.register_function(
         "directory::__on_workers_changed",
@@ -450,41 +456,40 @@ fn setup_auto_download(
             let iii = iii_inner.clone();
             let cfg = cfg_inner.load_full();
             let cache = cache_inner.clone();
-            let in_flight = in_flight_inner.clone();
+            let in_flight = in_flight.clone().filter(|_| change.is_connect());
             async move {
-                // The installed set may have changed; the next read refetches it.
-                cache.invalidate().await;
-                if change.is_connect() {
-                    // Off the observer's path: a download takes seconds.
-                    tokio::spawn(async move {
-                        let status = match iii.call(compose_status_request(10_000)).await {
-                            Ok(status) => status,
-                            Err(e) => {
-                                tracing::debug!(error = %e, "compose::status unavailable; no worker pass");
-                                return;
-                            }
-                        };
-                        let notify = Some((iii.as_ref(), &sources));
-                        if worker_pass(&cfg, &in_flight, &status, notify).await > 0 {
-                            cache.invalidate().await;
-                        }
-                    });
+                if !change.changes_the_set() {
+                    return Ok::<_, Error>(WorkersChangedAck { ok: true });
                 }
-                Ok::<_, Error>(WorkersChangedAck { ok: true })
+                let mut asked = cache.ask(&iii).await;
+                // Off the observer's path: an operation of Compose and a
+                // download take seconds.
+                tokio::spawn(async move {
+                    if asked == Asked::Busy {
+                        asked = cache.ask_until_free(&iii).await;
+                    }
+                    if asked == Asked::Answer
+                        && let Some(in_flight) = in_flight
+                        && let Some(status) = cache.status()
+                    {
+                        worker_pass(&cfg, &in_flight, &status, Some(iii.as_ref())).await;
+                    }
+                });
+                Ok(WorkersChangedAck { ok: true })
             }
         })
-        .description("Internal: auto-download the skills of workers added after boot.")
+        .description(
+            "Internal: read the installed workers again, and auto-download the skills of \
+             workers added after boot.",
+        )
         .metadata(serde_json::json!({ "internal": true })),
     );
 
-    // Every event, unfiltered: each one invalidates the installed set. The
+    // Every event, unfiltered: the handler reads the kind of the event. The
     // observer stays `pending` until the engine source is registered, and
     // lives as long as the worker's connection.
     let handle = iii.observe(workers_changed_source(), "directory::__on_workers_changed");
-    tracing::info!(
-        observer_id = handle.id(),
-        "observing worker connections for auto-download"
-    );
+    tracing::info!(observer_id = handle.id(), "observing worker connections");
 }
 
 /// Every `engine::on-workers-changed` call, unfiltered.
@@ -513,7 +518,7 @@ fn worker_versions(status: &Value) -> Option<Vec<(String, String)>> {
 }
 
 /// Where a download reports the change; `None` (the tests) reports nothing.
-type Notify<'a> = Option<(&'a IIIClient, &'a ChangeSources)>;
+type Notify<'a> = Option<&'a IIIClient>;
 
 /// A worker connection's pass over `compose::status`. Only a worker version
 /// this process has not tried reaches the registry, so a connection that
@@ -598,12 +603,12 @@ async fn reconcile_one(
     match download_worker_skills(cfg, name, spec).await {
         Ok(Some(result)) => {
             tracing::info!(worker = name, "auto-download: downloaded skills");
-            if let Some((iii, sources)) = notify {
+            if let Some(iii) = notify {
                 let source = ClassifiedInput::Registry {
                     worker: name.to_string(),
                     spec: spec.clone(),
                 };
-                fan_out(iii, sources, &source, &result).await;
+                fan_out(iii, &source, &result).await;
             }
             true
         }
@@ -670,13 +675,7 @@ async fn fetch_worker_names_with_retry(iii: &IIIClient) -> Option<Vec<(String, S
 /// Spawn a non-blocking boot reconcile task. Always brings the engine's
 /// own skill (`iii`) up to date, then fetches the installed worker list and
 /// runs the worker pass over it (see [`reconcile_workers`]).
-fn spawn_boot_reconcile(
-    iii: Arc<IIIClient>,
-    cfg: SharedConfig,
-    cache: Arc<RegisteredWorkersCache>,
-    in_flight: Arc<InFlightGuard>,
-    sources: ChangeSources,
-) {
+fn spawn_boot_reconcile(iii: Arc<IIIClient>, cfg: SharedConfig, in_flight: Arc<InFlightGuard>) {
     tokio::spawn(async move {
         // Snapshot the live config for this one-shot boot pass. The fields it
         // reads (skills_folder / local_skills_folder) are topology — fixed for
@@ -690,7 +689,7 @@ fn spawn_boot_reconcile(
 
         // The engine's own skill comes before the worker list, so it lands
         // even when `compose::status` isn't ready yet on a cold start.
-        let notify = Some((iii.as_ref(), &sources));
+        let notify = Some(iii.as_ref());
         if refresh_engine_skill(&cfg, &in_flight, notify).await {
             reconciled += 1;
         }
@@ -701,9 +700,6 @@ fn spawn_boot_reconcile(
         let workers = match fetch_worker_names_with_retry(&iii).await {
             Some(w) => w,
             None => {
-                if reconciled > 0 {
-                    cache.invalidate().await;
-                }
                 tracing::info!(
                     workers = 0,
                     reconciled,
@@ -714,10 +710,6 @@ fn spawn_boot_reconcile(
         };
 
         reconciled += reconcile_workers(&cfg, &in_flight, &workers, notify).await;
-
-        if reconciled > 0 {
-            cache.invalidate().await;
-        }
 
         tracing::info!(
             workers = workers.len(),
@@ -752,6 +744,9 @@ mod tests {
         assert!(change("worker_connected").is_connect());
         assert!(!change("worker_disconnected").is_connect());
         assert!(!change("worker_metadata_updated").is_connect());
+        assert!(change("worker_connected").changes_the_set());
+        assert!(change("worker_disconnected").changes_the_set());
+        assert!(!change("worker_metadata_updated").changes_the_set());
     }
 
     /// The observer captures the event (the output) and sets no `deliver`.

@@ -904,6 +904,7 @@ pub(crate) fn refused(message: String) -> Error {
             code: code.to_string(),
             message: rest.to_string(),
             stacktrace: None,
+            details: None,
         },
         None => Error::Handler(message),
     }
@@ -954,7 +955,7 @@ pub(crate) async fn apply<T>(
     ) {
         ctx.dispatch.poke();
     }
-    ctx.working.poke();
+    ctx.working.after_write();
     Ok(outcome)
 }
 
@@ -1356,6 +1357,7 @@ fn invalid_request(message: String) -> Error {
         code: "invalid_request".to_string(),
         message,
         stacktrace: None,
+        details: None,
     }
 }
 
@@ -1973,17 +1975,25 @@ async fn mention_milestone_get(
 
 /* ── registration ─────────────────────────────────────────────────────── */
 
-fn register<I, O, F, Fut>(ctx: &Arc<Ctx>, id: &'static str, description: &'static str, handler: F)
-where
+fn add_function<I, O, F, Fut>(
+    ctx: &Arc<Ctx>,
+    id: &'static str,
+    description: &'static str,
+    handler: F,
+) where
     I: DeserializeOwned + JsonSchema + Send + 'static,
     O: Serialize + JsonSchema + Send + 'static,
     F: Fn(Arc<Ctx>, I) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<O, Error>> + Send + 'static,
 {
-    register_with(ctx, id, description, None, handler);
+    // The id is a parameter of this helper, so the fx scan reads each caller's id.
+    let captured = ctx.clone();
+    let function = RegisterFunction::new_async(move |input: I| handler(captured.clone(), input))
+        .description(description);
+    ctx.iii.register_function(id, function);
 }
 
-/// [`register`] for a function people see by a name of its own: its `title`.
+/// [`add_function`] for a function people see by a name of its own: its `title`.
 fn register_titled<I, O, F, Fut>(
     ctx: &Arc<Ctx>,
     id: &'static str,
@@ -2044,324 +2054,326 @@ pub fn mention_search_metadata() -> Value {
     serde_json::json!({ "internal": true, "trace_hidden": true })
 }
 
+// The handler is named in its registration, where the fx scan reads it.
+#[allow(clippy::redundant_closure)]
 pub fn register_functions(ctx: &Arc<Ctx>) {
-    register(
+    add_function(
         ctx,
         "kanban::config::info",
         "Resolved kanban settings: the folder the board file lives in, the columns, and the numbering prefix.",
-        config_info,
+        |ctx, input| config_info(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::board::get",
         "Read the board: every configured column with its tickets and their total, the done column, every project and release with its counts, the milestones with their dates, plus the resolved paths and priorities. A row says who works on the ticket now. Narrow it with statuses, updated_since, limit and parent_id / project_id / release_id (empty string = none), page a long column with offset and limit, and ask for compact rows to keep the response small.",
-        board_get,
+        |ctx, input| board_get(ctx, input),
     );
     register_titled(
         ctx,
         "kanban::overview::get",
         "See how the projects are going",
         "Read every project at once: how many tickets are done, its pace (tickets done a week), when it lands with the agents it has now against when it is due (state: done, late, early, on_time, quiet = nothing changed for 5 days, none = nothing to compare, with why), its milestones with the same, how many agents work on it. Also what waits for the person (open questions, tickets ready to look at, their own due soon), who works on what now, what happened last, and tickets done by day. With project (id or name) it is about that one, with the tickets of each milestone and what each comes after. Give zone, the person's timezone, so that days are theirs.",
-        overview::overview_get,
+        |ctx, input| overview::overview_get(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::ticket::create",
         "Create a ticket on the board and return it; pass compact to get back only its compact row (id, key, title, status, priority, assignee, comment_count, open_questions). Say what done means in criteria, one line each. Optionally make it a subtask (parent), file it under a project or release (id or name), put it in milestones of its project, give it a due date (due_at, YYYY-MM-DD), or say which tickets it comes after (after): that only informs, nothing is held back.",
-        said(ticket_create),
+        said(|ctx, input| ticket_create(ctx, input)),
     );
-    register(
+    add_function(
         ctx,
         "kanban::ticket::get",
         "Read one ticket with its comments and activity, its parent, its live subtasks and their progress, the tickets it comes after (after) and the ones that come after it (waited_by), each with done: true when nobody waits for it any more. The activity is bounded to keep the result small: every comment.created entry plus the newest 50 other entries (activity_total says how many exist), and a changed text longer than 200 chars (a description edit) is cut to a prefix ending in [truncated, N chars; ...]. kanban::activity::list returns the full history and the full text. The id accepts the internal uuid or the human-readable key.",
-        ticket_get,
+        |ctx, input| ticket_get(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::ticket::lookup",
         "Confirm many ticket keys in one call: keys (1 to 100, KAN-1, case-insensitive) answer the tickets that exist, each once, with the canonical key, id, title, status (column id) and status_label (its name on the board), priority, assignee and created_at, and missing: the keys, exactly as asked (a blank one too), that name no ticket, each once. A soft-deleted ticket is missing unless include_deleted, which answers it with deleted_at. No keys or more than 100 is invalid_request. kanban::ticket::get reads one ticket in full.",
-        ticket_lookup,
+        |ctx, input| ticket_lookup(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::ticket::list",
         "List tickets, optionally narrowed to columns (statuses) or what the columns mean (stages), to assignees, an updated_since timestamp, a parent (its subtasks), a project, a release or a milestone (empty string = none), or to what waits for the person (needs_you); sort says the order (board by default, updated, priority, needs_you); offset and limit page the result and total counts every match; compact rows carry only id, key, title, status, priority, assignee, comment_count and open_questions.",
-        ticket_list,
+        |ctx, input| ticket_list(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::ticket::links",
         "Cross-references of one ticket: the tickets it mentions and the tickets that mention it, found by key (KAN-12) in titles, descriptions and comments. Rows are the same summaries kanban::ticket::list returns. The id accepts the internal uuid or the human-readable key.",
-        ticket_links,
+        |ctx, input| ticket_links(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::ticket::update",
         "Update a ticket field (title, description, status, priority, assignee, labels, parent, project, release, milestones, after, due_at, criteria) and return the ticket (compact returns only its compact row). To change labels pass add_labels / remove_labels (they edit the current labels, so concurrent edits do not overwrite each other); labels replaces the whole set. parent makes the ticket a subtask (one level: the parent must be live and not a subtask, a ticket with subtasks cannot become one) and null detaches it; the activity is recorded on both tickets. project and release take an id or a name; null clears. add_milestones / remove_milestones put the ticket in milestones of its project; a ticket that changes project leaves the old one's, and left_milestones in the answer lists them. after sets the whole list of tickets this one comes after, and [] empties it; one that already comes after this ticket is refused, and nothing is held back by it; add_after / remove_after edit the ones it has, so concurrent edits do not overwrite each other. criteria sets the whole list of what done means, and kanban::ticket::criterion marks one as met. A patch that changes nothing records and fires nothing.",
-        said(ticket_update),
+        said(|ctx, input| ticket_update(ctx, input)),
     );
-    register(
+    add_function(
         ctx,
         "kanban::ticket::move",
         "Move a ticket to a column (and position inside it); used by the board drag and drop. Moving a ticket to where it already is changes nothing; a deleted ticket cannot be moved. Returns the ticket, or only its compact row with compact.",
-        said(ticket_move),
+        said(|ctx, input| ticket_move(ctx, input)),
     );
-    register(
+    add_function(
         ctx,
         "kanban::ticket::delete",
         "Soft-delete a ticket: it leaves the board but stays in the board file. Deleting a deleted ticket changes nothing.",
-        ticket_delete,
+        |ctx, input| ticket_delete(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::ticket::restore",
         "Put a soft-deleted ticket back on the board. A subtask whose parent is deleted, gone or a subtask itself comes back detached (activity on both tickets, an event for each), and a ticket it came after that was put after it meanwhile leaves its list. Restoring a ticket that is not deleted changes nothing.",
-        ticket_restore,
+        |ctx, input| ticket_restore(ctx, input),
     );
     register_titled(
         ctx,
         "kanban::ticket::criterion",
         "Mark what is done on a ticket",
         "Say that one of a ticket's criteria (its id, or its words) is met, with the proof: a few words about how you know (\"12 tests pass\") and a link when there is something to open. Mark each one as soon as it is met; when all are, move the ticket to review. met: false takes it back. Returns how the ticket stands, not the whole ticket. The list itself is set with criteria on kanban::ticket::update.",
-        said(progress::ticket_criterion),
+        said(|ctx, input| progress::ticket_criterion(ctx, input)),
     );
     register_titled(
         ctx,
         "kanban::ticket::plan",
         "Write the plan of a ticket",
         "Write the plan of the ticket you work on: steps is the whole list, in order, each todo, doing or done; doing says in a few words what you are doing now (\"Running the tests, 61 of 96\") and can be sent alone, as often as it changes. A person follows both live, so write the plan before you start and keep it true. It leaves no line in the ticket's activity. Returns how the ticket stands, with the ids of the steps.",
-        said(progress::ticket_plan),
+        said(|ctx, input| progress::ticket_plan(ctx, input)),
     );
-    register(
+    add_function(
         ctx,
         "kanban::comment::create",
         "Comment on a ticket, or reply to a comment by passing parent_id. Returns the new comment and the ticket (only its compact row with compact).",
-        said(comment_create),
+        said(|ctx, input| comment_create(ctx, input)),
     );
-    register(
+    add_function(
         ctx,
         "kanban::comment::list",
         "Read a ticket's comments with filtering, with the args a kanban::on-comment observer takes: by author, excluding an author, roots only, or after a timestamp.",
-        comment_list,
+        |ctx, input| comment_list(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::activity::list",
         "Read activity narrowed by types, since and limit: one ticket oldest first, or omit ticket_id for the whole board newest first.",
-        activity_list,
+        |ctx, input| activity_list(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::question::answer",
         "Answer or dismiss a harness question from its ticket; forwards to the harness with by.channel kanban, or records not_delivered when the harness entry is gone. People only.",
-        crate::questions::answer,
+        |ctx, input| crate::questions::answer(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::question::list",
         "List mirrored questions and recorded choices with their derived state and answer reply, newest first; filter by state, project or release and page with cursor. Merge client-side with harness::ask::list for authoritative transient state.",
-        crate::questions::list_questions,
+        |ctx, input| crate::questions::list_questions(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::question::record",
         "Record a material choice made by an agent without asking: append a question and its answer atomically, tagged recorded_by with the profile. Does not answer a harness ask.",
-        crate::questions::record_question,
+        |ctx, input| crate::questions::record_question(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::sessions::links",
         "Which agent sessions changed which tickets: one row per ticket and session (first and latest change, how many, the latest kind and turn), recorded from the session of the agent turn that made each change. Filter by project (id or name; an empty string = no project), by ticket (uuid or key), by session, or by several sessions at once with session_ids (at most 50, e.g. a conversation and its subagents; each row names its session_id; more is invalid_request). An agent outside iii (Claude Code, Codex) is known by the session_id it gave with the change. A change by a person carries no session.",
-        sessions_links,
+        |ctx, input| sessions_links(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::agent::list",
         "List assignable agent profiles, resolved through iii-directory with a fallback to the configured agents folder.",
-        agent_list,
+        |ctx, input| agent_list(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::project::list",
         "List projects with their repositories, open_questions and live ticket counts (total, done, per column). Archived projects only with include_archived.",
-        project_list,
+        |ctx, input| project_list(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::project::create",
         "Create a project: a named group of tickets with an optional lead and color. Names are unique (ASCII case ignored).",
-        project_create,
+        |ctx, input| project_create(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::project::update",
         "Rename a project or change its description, lead, color or repos (owner/name; null clears lead, color or repos). The id accepts the project id or its name.",
-        project_update,
+        |ctx, input| project_update(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::project::archive",
         "Archive a project. Its tickets stay; an archived project refuses new tickets. Archiving an archived project changes nothing.",
-        project_archive,
+        |ctx, input| project_archive(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::project::restore",
         "Put an archived project back. Restoring a project that is not archived changes nothing.",
-        project_restore,
+        |ctx, input| project_restore(ctx, input),
     );
     register_titled(
         ctx,
         "kanban::project::agents",
         "Change how many agents a project has",
         "Set how many agents may work on a project at once, by changing the dispatch rules that name it in the kanban configuration. A person decides this, never an agent. One more goes to the rule with the longest queue, one less comes from the one with the fewest running, and each keeps at least one. Returns the number before and after, and each rule's part; dry_run answers the same without changing anything. When the project would land with as many: kanban::overview::get with agents.",
-        said(limits::project_agents),
+        said(|ctx, input| limits::project_agents(ctx, input)),
     );
     register_titled(
         ctx,
         "kanban::milestone::list",
         "See the milestones of a project",
         "List milestones, the steps of a project in their order, each with its due date, when it lands at the project's pace and how many days that is off (off_days, above 0 = late), its state (planned, active, ready: every ticket done and waiting for a person to complete it, completed) and its tickets by stage. Of one project (id or name), or of every project that is not archived. Completed ones only with include_completed.",
-        milestones::milestone_list,
+        |ctx, input| milestones::milestone_list(ctx, input),
     );
     register_titled(
         ctx,
         "kanban::milestone::get",
         "See one milestone and its tickets",
         "Read one milestone with its tickets, as compact rows: the ones still to be done, or every one with tickets: \"all\". Give its id, or its name with the project.",
-        milestones::milestone_get,
+        |ctx, input| milestones::milestone_get(ctx, input),
     );
     register_titled(
         ctx,
         "kanban::milestone::create",
         "Add a milestone to a project",
         "Add a milestone to a project: a step with a name and a due date (target_at, YYYY-MM-DD), last unless after says which one it follows (null = first). Names are unique in a project. Then put tickets in it with add_milestones on kanban::ticket::update, or milestones on kanban::ticket::create.",
-        said(milestones::milestone_create),
+        said(|ctx, input| milestones::milestone_create(ctx, input)),
     );
     register_titled(
         ctx,
         "kanban::milestone::update",
         "Change a milestone",
         "Rename a milestone, or change its description, its dates (null clears one) or its place in the project (order, from 1; the others make room). Give its id, or its name with the project.",
-        said(milestones::milestone_update),
+        said(|ctx, input| milestones::milestone_update(ctx, input)),
     );
     register_titled(
         ctx,
         "kanban::milestone::complete",
         "Complete a milestone",
         "Mark a milestone as completed. A person decides this, never an agent. Its tickets that are not done must go somewhere: move_open_to is another open milestone of the project (id or name), or null to leave them in none; it is required when there are such tickets. Returns the milestone and the tickets moved.",
-        said(milestones::milestone_complete),
+        said(|ctx, input| milestones::milestone_complete(ctx, input)),
     );
     register_titled(
         ctx,
         "kanban::milestone::reopen",
         "Reopen a completed milestone",
         "Open a completed milestone again. A person decides this, never an agent. Tickets moved out when it was completed do not come back.",
-        said(milestones::milestone_reopen),
+        said(|ctx, input| milestones::milestone_reopen(ctx, input)),
     );
     register_titled(
         ctx,
         "kanban::milestone::delete",
         "Delete a milestone",
         "Delete a milestone and take its tickets out of it; they stay in the project. A person decides this, never an agent. A completed one is reopened first.",
-        said(milestones::milestone_delete),
+        said(|ctx, input| milestones::milestone_delete(ctx, input)),
     );
     register_titled(
         ctx,
         choices::PROJECTS_FN,
         "List the projects a widget can show",
         "Read-only. The projects that are not archived, without the runs of the agent kits, as the choices of a widget's form: { options: [{ value, label, detail? }] }, at most 64, value 'any' first, for every project. kanban::overview::get reads them.",
-        choices::project_options,
+        |ctx, input| choices::project_options(ctx, input),
     );
     register_titled(
         ctx,
         choices::MILESTONES_FN,
         "List the milestones a widget can show",
         "Read-only. The open milestones of the projects of kanban::project::options as the choices of a widget's form: { options: [{ value, label, detail? }] }, at most 64, value 'any' first, for the next one due; of more, the ones due last are left out. kanban::milestone::list reads them.",
-        choices::milestone_options,
+        |ctx, input| choices::milestone_options(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::release::list",
         "List releases by target date then name, each with open_questions and its derived status (planned, active, released), live ticket counts, how many tickets were reopened after shipping, and a per-project breakdown.",
-        release_list,
+        |ctx, input| release_list(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::release::create",
         "Create a release with an optional target date (YYYY-MM-DD). Names are unique (ASCII case ignored). Its status is derived from its tickets.",
-        release_create,
+        |ctx, input| release_create(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::release::update",
         "Rename a release or change its description or target date (null clears the date). The id accepts the release id or its name.",
-        release_update,
+        |ctx, input| release_update(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::release::ship",
         "Mark a release as released. Live tickets that are not done must go somewhere: move_open_to is another unreleased release (id or name), or null to take them out of any release; it is required when there are such tickets. Returns the release and the tickets moved.",
-        release_ship,
+        |ctx, input| release_ship(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::release::reopen",
         "Clear a release's released date. Tickets moved out when it shipped do not come back.",
-        release_reopen,
+        |ctx, input| release_reopen(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::release::delete",
         "Delete a release no ticket references (soft-deleted tickets included).",
-        release_delete,
+        |ctx, input| release_delete(ctx, input),
     );
-    register(
+    add_function(
         ctx,
         "kanban::label::convert",
         "Turn a label into a project, a release or a milestone: create one (or reuse the one with that name, or pass an existing id) and file every ticket carrying the label under it. A milestone needs its project; a ticket without a project gets it, and one already in another milestone of it is in both. Reports which tickets were added, already there, in another project/release (kept unless replace) or deleted (skipped). Running it twice adds nothing; dry_run changes nothing.",
-        label_convert,
+        |ctx, input| label_convert(ctx, input),
     );
     register_with(
         ctx,
         mentions::SEARCH_FN,
         "Search live tickets for the chat @kanban mention menu, by key (KAN-12, 12) or title words; best match first.",
         Some(mention_search_metadata()),
-        mention_search,
+        |ctx, input| mention_search(ctx, input),
     );
     register_with(
         ctx,
         mentions::GET_FN,
         "Resolve a @kanban(id=…) chat mention to its pill, preview card and agent summary; null for an unknown id. Declares the kanban mention provider.",
         Some(mentions::provider().metadata()),
-        mention_get,
+        |ctx, input| mention_get(ctx, input),
     );
     register_with(
         ctx,
         mentions::PROJECT_SEARCH_FN,
         "Search the projects that are not archived for the chat @kanban-project mention menu, by name; best match first.",
         Some(mention_search_metadata()),
-        mention_project_search,
+        |ctx, input| mention_project_search(ctx, input),
     );
     register_with(
         ctx,
         mentions::PROJECT_GET_FN,
         "Resolve a @kanban-project(id=…) chat mention to its pill, preview card and agent summary; null for an unknown id. Declares the kanban-project mention provider.",
         Some(mentions::project_provider().metadata()),
-        mention_project_get,
+        |ctx, input| mention_project_get(ctx, input),
     );
     register_with(
         ctx,
         mentions::MILESTONE_SEARCH_FN,
         "Search milestones for the chat @kanban-milestone mention menu, by their name or their project's; best match first, open ones before completed ones.",
         Some(mention_search_metadata()),
-        mention_milestone_search,
+        |ctx, input| mention_milestone_search(ctx, input),
     );
     register_with(
         ctx,
         mentions::MILESTONE_GET_FN,
         "Resolve a @kanban-milestone(id=…) chat mention to its pill, preview card and agent summary; null for an unknown id. Declares the kanban-milestone mention provider.",
         Some(mentions::milestone_provider().metadata()),
-        mention_milestone_get,
+        |ctx, input| mention_milestone_get(ctx, input),
     );
 }

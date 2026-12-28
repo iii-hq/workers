@@ -15,12 +15,14 @@
 use std::{collections::VecDeque, time::Duration};
 
 use futures::{FutureExt, StreamExt};
+use iii_sdk::fx::{Connect, Fx};
 use lapin::{Channel, Consumer, message::Delivery, options::*, types::FieldTable};
 use tokio::time::Instant;
 
 use super::look::{
     Held, Leaves, Way, messages_in, until_counted, was_out, was_returned, write_again,
 };
+use crate::fx::RabbitMq;
 
 /// How many messages one consumer may hold: from so many up to so many.
 const WINDOW: u64 = 200;
@@ -67,11 +69,9 @@ pub struct Taker {
     until: Option<Instant>,
     /// How many there were at first.
     here: u64,
-    consumer: Option<Consumer>,
+    running: Option<Running>,
     /// The next one that comes is the first of another consumer.
     begins: bool,
-    /// So many more the consumer may be sent.
-    room: u64,
     /// The ones that came and were not given.
     came: VecDeque<Delivery>,
     /// How many came in all.
@@ -101,6 +101,12 @@ pub struct Taker {
     pub held: Held,
 }
 
+/// A consumer, and how many more it may be sent.
+struct Running {
+    consumer: Consumer,
+    room: u64,
+}
+
 /// How far a [`Taker`] came.
 #[derive(Debug, Clone, Copy)]
 pub struct Rest {
@@ -124,9 +130,8 @@ impl Taker {
             most: u64::MAX,
             until: None,
             here,
-            consumer: None,
+            running: None,
             begins: true,
-            room: 0,
             came: VecDeque::new(),
             taken: 0,
             given: 0,
@@ -179,7 +184,7 @@ impl Taker {
     /// The next one; `None` at the end of the queue, after `most`, when the
     /// time is over, or once it was [`Self::refused`]. The caller settles it or
     /// [`Self::leave`]s it.
-    pub async fn next(&mut self) -> anyhow::Result<Option<Delivery>> {
+    pub async fn next_letter(&mut self) -> anyhow::Result<Option<Delivery>> {
         if let Some(tag) = self.last_given.take() {
             self.keep(tag);
         }
@@ -194,32 +199,27 @@ impl Taker {
                 self.last_given = Some(delivery.delivery_tag);
                 return Ok(Some(delivery));
             }
-            if self.room == 0 {
+            let Some(running) = self.running.as_mut().filter(|running| running.room > 0) else {
                 self.renew().await?;
-                continue;
-            }
-            let Some(consumer) = self.consumer.as_mut() else {
-                self.room = 0;
                 continue;
             };
             let wait = match self.given < self.here {
                 true => QUIET,
                 false => BRIEF,
             };
-            match tokio::time::timeout(wait, consumer.next()).await {
+            match tokio::time::timeout(wait, running.consumer.next()).await {
                 Ok(Some(delivery)) => {
-                    self.arrived(delivery?);
-                    self.room -= 1;
+                    let delivery = delivery?;
+                    running.room -= 1;
+                    let room = running.room;
+                    self.arrived(delivery);
                     // Much larger than the ones before it: no more like this one.
-                    if self.largest * self.room > 2 * WINDOW_BYTES {
+                    if self.largest * room > 2 * WINDOW_BYTES {
                         self.cancel().await?;
                     }
                 }
                 // The broker ended it. If the queue is gone the next one says so.
-                Ok(None) => {
-                    self.consumer = None;
-                    self.room = 0;
-                }
+                Ok(None) => self.running = None,
                 // What it was sent is here once it ended. One more by itself
                 // could be one that was written again.
                 Err(_) if self.goes_round() => {
@@ -273,7 +273,7 @@ impl Taker {
         if !self.came.is_empty() {
             return Ok(());
         }
-        self.write().await?;
+        self.write_left().await?;
         if self.refused || self.been_round() {
             return Ok(());
         }
@@ -291,18 +291,21 @@ impl Taker {
             .max(1);
         self.channel
             .basic_qos(window as u16, BasicQosOptions::default())
-            .await?;
-        self.consumer = Some(
-            self.channel
-                .basic_consume(
-                    self.queue_name.as_str(),
-                    "",
-                    BasicConsumeOptions::default(),
-                    FieldTable::default(),
-                )
-                .await?,
-        );
-        (self.room, self.begins) = (window, true);
+            .await
+            .fx::<Connect<RabbitMq>>()?;
+        let consumer = self
+            .channel
+            .basic_consume(
+                self.queue_name.as_str(),
+                "",
+                BasicConsumeOptions::default(),
+                FieldTable::default(),
+            )
+            .await
+            .fx::<Connect<RabbitMq>>()?;
+        let room = window;
+        self.running = Some(Running { consumer, room });
+        self.begins = true;
         Ok(())
     }
 
@@ -313,15 +316,16 @@ impl Taker {
         let got = self
             .channel
             .basic_get(self.queue_name.as_str(), options)
-            .await?;
+            .await
+            .fx::<Connect<RabbitMq>>()?;
         let left = messages_in(&self.channel, &self.queue_name).await?;
         let mut came = Vec::new();
-        if let Some(consumer) = self.consumer.as_mut() {
+        if let Some(Running { consumer, room }) = self.running.as_mut() {
             while let Some(Some(delivery)) = consumer.next().now_or_never() {
                 came.push(delivery?);
             }
+            *room = room.saturating_sub(came.len() as u64);
         }
-        self.room = self.room.saturating_sub(came.len() as u64);
         came.into_iter().for_each(|delivery| self.arrived(delivery));
         if let Some(message) = got {
             // It is no consumer's.
@@ -334,14 +338,14 @@ impl Taker {
 
     /// Ends the consumer, and keeps what it was sent until then.
     async fn cancel(&mut self) -> lapin::Result<()> {
-        self.room = 0;
-        let Some(mut consumer) = self.consumer.take() else {
+        let Some(Running { mut consumer, .. }) = self.running.take() else {
             return Ok(());
         };
         let tag = consumer.tag();
         self.channel
             .basic_cancel(tag.as_str(), BasicCancelOptions::default())
-            .await?;
+            .await
+            .fx::<Connect<RabbitMq>>()?;
         while let Some(delivery) = consumer.next().await {
             self.arrived(delivery?);
         }
@@ -349,7 +353,7 @@ impl Taker {
     }
 
     /// The ones that are to be written again are. No consumer runs.
-    async fn write(&mut self) -> anyhow::Result<()> {
+    async fn write_left(&mut self) -> anyhow::Result<()> {
         let left = std::mem::take(&mut self.left);
         if left.is_empty() {
             return Ok(());
@@ -384,7 +388,7 @@ impl Taker {
     /// What was left goes back to the queue, and the rest of [`Self::held`] is
     /// settled. It is paused.
     pub async fn settle(&mut self) -> anyhow::Result<()> {
-        self.write().await?;
+        self.write_left().await?;
         self.held.settle(&self.channel, &self.queue_name).await?;
         Ok(())
     }
@@ -405,7 +409,7 @@ impl Taker {
         }
         (self.most, self.until) = (u64::MAX, None);
         while self.was_out {
-            let Some(delivery) = self.next().await? else {
+            let Some(delivery) = self.next_letter().await? else {
                 break;
             };
             self.leave(delivery);
@@ -422,7 +426,7 @@ impl Taker {
             return Ok(());
         }
         (self.most, self.until) = (u64::MAX, None);
-        while let Some(delivery) = self.next().await? {
+        while let Some(delivery) = self.next_letter().await? {
             self.leave(delivery);
         }
         self.pause().await?;

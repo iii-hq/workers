@@ -13,6 +13,9 @@ pub struct UploadAbortResponse {
     pub aborted: bool,
 }
 
-pub async fn handle(deps: &Deps, req: UploadRequest) -> Result<UploadAbortResponse, SessionError> {
+pub async fn handle_upload_abort(
+    deps: &Deps,
+    req: UploadRequest,
+) -> Result<UploadAbortResponse, SessionError> {
     deps.service.upload_abort(req).await
 }

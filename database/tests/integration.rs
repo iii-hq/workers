@@ -64,7 +64,7 @@ async fn end_to_end_query_execute_prepare_run_transaction() {
     let st = build_state().await;
 
     // Schema setup via execute
-    execute::handle(
+    execute::handle_execute(
         &st,
         serde_json::from_value::<ExecuteReq>(json!({
             "db": "primary",
@@ -76,7 +76,7 @@ async fn end_to_end_query_execute_prepare_run_transaction() {
     .unwrap();
 
     // Insert via execute (multi-row VALUES is a single INSERT statement, OK for SQLite)
-    let r = execute::handle(
+    let r = execute::handle_execute(
         &st,
         serde_json::from_value::<ExecuteReq>(json!({
             "db": "primary",
@@ -90,7 +90,7 @@ async fn end_to_end_query_execute_prepare_run_transaction() {
     assert_eq!(r.affected_rows, 2);
 
     // Read via query
-    let r = query::handle(
+    let r = query::handle_query(
         &st,
         serde_json::from_value::<QueryReq>(json!({
             "db": "primary",
@@ -103,7 +103,7 @@ async fn end_to_end_query_execute_prepare_run_transaction() {
     assert_eq!(r.row_count, 2);
 
     // Prepare + run
-    let p = prepare::handle(
+    let p = prepare::handle_prepare(
         &st,
         serde_json::from_value::<PrepareReq>(json!({
             "db": "primary",
@@ -114,7 +114,7 @@ async fn end_to_end_query_execute_prepare_run_transaction() {
     .await
     .unwrap();
     let id = p.handle.id.clone();
-    let r = run_statement::handle(
+    let r = run_statement::handle_run_statement(
         &st,
         serde_json::from_value::<RunReq>(json!({"handle_id": id, "params": [1]})).unwrap(),
     )
@@ -123,7 +123,7 @@ async fn end_to_end_query_execute_prepare_run_transaction() {
     assert_eq!(r.row_count, 1);
 
     // Transaction
-    let r = transaction::handle(
+    let r = transaction::handle_transaction(
         &st,
         serde_json::from_value::<TxReq>(json!({
             "db": "primary",
@@ -139,7 +139,7 @@ async fn end_to_end_query_execute_prepare_run_transaction() {
     assert!(r.committed);
 
     // Verify final state
-    let r = query::handle(
+    let r = query::handle_query(
         &st,
         serde_json::from_value::<QueryReq>(json!({
             "db": "primary",
@@ -159,7 +159,7 @@ async fn list_databases_reports_configured_primary() {
     let st = build_state().await;
 
     // Act
-    let resp = list_databases::handle(&st, ListDatabasesReq::default())
+    let resp = list_databases::handle_list_databases(&st, ListDatabasesReq::default())
         .await
         .unwrap();
 
@@ -181,7 +181,7 @@ async fn apply_config_updates_list_snapshot() {
     configuration::apply_config(&st, new_cfg, None)
         .await
         .unwrap();
-    let resp = list_databases::handle(&st, ListDatabasesReq::default())
+    let resp = list_databases::handle_list_databases(&st, ListDatabasesReq::default())
         .await
         .unwrap();
 
@@ -233,7 +233,7 @@ async fn build_pool_creates_missing_sqlite_parent_dir() {
     };
 
     // The freshly-created on-disk db is usable end-to-end.
-    execute::handle(
+    execute::handle_execute(
         &st,
         serde_json::from_value::<ExecuteReq>(json!({
             "db": "primary",
@@ -243,7 +243,7 @@ async fn build_pool_creates_missing_sqlite_parent_dir() {
     )
     .await
     .unwrap();
-    let r = query::handle(
+    let r = query::handle_query(
         &st,
         serde_json::from_value::<QueryReq>(json!({
             "db": "primary",
@@ -272,7 +272,7 @@ async fn seed_catalog(st: &AppState) {
         "CREATE INDEX ix_orders_user_total ON orders (user_id, total)",
         "CREATE VIEW big_orders AS SELECT * FROM orders WHERE total > 100",
     ] {
-        execute::handle(
+        execute::handle_execute(
             st,
             serde_json::from_value::<ExecuteReq>(json!({"db": "primary", "sql": sql})).unwrap(),
         )
@@ -458,7 +458,7 @@ async fn describe_schema_flags_truncation_instead_of_hiding_it() {
 /* ---------------- browseTable ---------------- */
 
 async fn seed_rows(st: &AppState) {
-    execute::handle(
+    execute::handle_execute(
         st,
         serde_json::from_value::<ExecuteReq>(json!({
             "db": "primary",
@@ -475,7 +475,7 @@ async fn seed_rows(st: &AppState) {
         ("dee", Some(""), 40),
         ("eve", Some("other"), 50),
     ] {
-        execute::handle(
+        execute::handle_execute(
             st,
             serde_json::from_value::<ExecuteReq>(json!({
                 "db": "primary",
@@ -494,7 +494,7 @@ async fn browse_pages_with_a_sentinel_and_counts_the_whole_table() {
     let st = build_state().await;
     seed_rows(&st).await;
 
-    let first = browse::handle(
+    let first = browse::handle_browse(
         &st,
         serde_json::from_value::<BrowseTableReq>(
             json!({"db": "primary", "table": "people", "page_size": 2}),
@@ -508,7 +508,7 @@ async fn browse_pages_with_a_sentinel_and_counts_the_whole_table() {
     assert!(first.has_more);
     assert_eq!(first.total, Some(5));
 
-    let last = browse::handle(
+    let last = browse::handle_browse(
         &st,
         serde_json::from_value::<BrowseTableReq>(
             json!({"db": "primary", "table": "people", "page": 2, "page_size": 2}),
@@ -526,7 +526,7 @@ async fn browse_total_reflects_the_filters_not_the_table() {
     let st = build_state().await;
     seed_rows(&st).await;
 
-    let r = browse::handle(
+    let r = browse::handle_browse(
         &st,
         serde_json::from_value::<BrowseTableReq>(json!({
             "db": "primary", "table": "people", "page_size": 2,
@@ -545,7 +545,7 @@ async fn browse_treats_a_percent_in_a_filter_as_a_literal() {
     let st = build_state().await;
     seed_rows(&st).await;
 
-    let r = browse::handle(
+    let r = browse::handle_browse(
         &st,
         serde_json::from_value::<BrowseTableReq>(json!({
             "db": "primary", "table": "people",
@@ -565,7 +565,7 @@ async fn browse_separates_null_from_the_empty_string() {
     let st = build_state().await;
     seed_rows(&st).await;
 
-    let nulls = browse::handle(
+    let nulls = browse::handle_browse(
         &st,
         serde_json::from_value::<BrowseTableReq>(json!({
             "db": "primary", "table": "people",
@@ -577,7 +577,7 @@ async fn browse_separates_null_from_the_empty_string() {
     .unwrap();
     assert_eq!(nulls.total, Some(1), "only bob has a NULL note");
 
-    let empty = browse::handle(
+    let empty = browse::handle_browse(
         &st,
         serde_json::from_value::<BrowseTableReq>(json!({
             "db": "primary", "table": "people",
@@ -595,7 +595,7 @@ async fn browse_sorts_and_can_skip_the_count() {
     let st = build_state().await;
     seed_rows(&st).await;
 
-    let r = browse::handle(
+    let r = browse::handle_browse(
         &st,
         serde_json::from_value::<BrowseTableReq>(json!({
             "db": "primary", "table": "people",
@@ -616,7 +616,7 @@ async fn browse_follows_a_foreign_key_with_an_equality_filter() {
     seed_rows(&st).await;
 
     // This is why there is no separate read-a-row function.
-    let r = browse::handle(
+    let r = browse::handle_browse(
         &st,
         serde_json::from_value::<BrowseTableReq>(json!({
             "db": "primary", "table": "people", "page_size": 1,
@@ -635,7 +635,7 @@ async fn browse_refuses_an_incomplete_filter() {
     let st = build_state().await;
     seed_rows(&st).await;
 
-    let err = browse::handle(
+    let err = browse::handle_browse(
         &st,
         serde_json::from_value::<BrowseTableReq>(json!({
             "db": "primary", "table": "people",
@@ -655,7 +655,7 @@ async fn browse_refuses_the_wrong_operand_instead_of_panicking() {
     let st = build_state().await;
     seed_rows(&st).await;
 
-    let err = browse::handle(
+    let err = browse::handle_browse(
         &st,
         serde_json::from_value::<BrowseTableReq>(json!({
             "db": "primary", "table": "people",
@@ -675,7 +675,7 @@ async fn explain_returns_a_plan_tree_for_a_read() {
     let st = build_state().await;
     seed_rows(&st).await;
 
-    let r = explain::handle(
+    let r = explain::handle_explain(
         &st,
         serde_json::from_value::<ExplainReq>(json!({
             "db": "primary", "sql": "SELECT * FROM people WHERE score > 20"
@@ -711,7 +711,7 @@ async fn explain_refuses_analyze_on_anything_that_writes() {
         // A comment must not smuggle the verb past the check.
         "-- SELECT\nDELETE FROM people",
     ] {
-        let reply = explain::handle(
+        let reply = explain::handle_explain(
             &st,
             serde_json::from_value::<ExplainReq>(json!({
                 "db": "primary", "sql": sql, "analyze": true
@@ -723,7 +723,7 @@ async fn explain_refuses_analyze_on_anything_that_writes() {
     }
 
     // The rows are all still there.
-    let after = browse::handle(
+    let after = browse::handle_browse(
         &st,
         serde_json::from_value::<BrowseTableReq>(json!({"db": "primary", "table": "people"}))
             .unwrap(),
@@ -739,7 +739,7 @@ async fn explain_allows_analyze_on_a_plain_read() {
     seed_rows(&st).await;
 
     // Accepted by the gate; sqlite then reports it could not actually analyze.
-    let r = explain::handle(
+    let r = explain::handle_explain(
         &st,
         serde_json::from_value::<ExplainReq>(json!({
             "db": "primary", "sql": "SELECT * FROM people", "analyze": true
@@ -758,7 +758,7 @@ async fn column_stats_defaults_to_planner_statistics() {
     let st = build_state().await;
     seed_rows(&st).await;
 
-    let r = column_stats::handle(
+    let r = column_stats::handle_column_stats(
         &st,
         serde_json::from_value::<ColumnStatsReq>(json!({"db": "primary", "table": "people"}))
             .unwrap(),
@@ -786,7 +786,7 @@ async fn column_stats_exact_counts_nulls_and_top_values() {
     let st = build_state().await;
     seed_rows(&st).await;
 
-    let r = column_stats::handle(
+    let r = column_stats::handle_column_stats(
         &st,
         serde_json::from_value::<ColumnStatsReq>(json!({
             "db": "primary", "table": "people", "columns": ["note"], "exact": true
@@ -812,7 +812,7 @@ async fn column_stats_rejects_a_column_that_does_not_exist() {
     let st = build_state().await;
     seed_rows(&st).await;
 
-    let err = column_stats::handle(
+    let err = column_stats::handle_column_stats(
         &st,
         serde_json::from_value::<ColumnStatsReq>(json!({
             "db": "primary", "table": "people", "columns": ["nope"]
@@ -831,7 +831,7 @@ async fn health_reports_pool_stats_and_says_what_sqlite_cannot_answer() {
     let st = build_state().await;
     seed_rows(&st).await;
 
-    let h = health::handle(
+    let h = health::handle_health(
         &st,
         serde_json::from_value::<HealthReq>(json!({"db": "primary"})).unwrap(),
     )

@@ -14,11 +14,15 @@ use indexmap::IndexMap;
 
 use crate::disk_format;
 use crate::entries::{EntriesPage, Fit, PageBudget, Selection};
+use crate::fx::Entry;
 use crate::order::{Order, Ordered, clock};
 use crate::structs::{StateEntriesResult, StateEntry, StateScope, StateValue};
 use crate::update_ops::{apply_update_ops, check_stored};
 use anyhow::Context as _;
-use iii_helpers::stream::{StreamDeleteResult, StreamSetResult, StreamUpdateResult, UpdateOp};
+#[cfg(test)]
+use iii_helpers::stream::StreamDeleteResult;
+use iii_helpers::stream::{StreamSetResult, StreamUpdateResult, UpdateOp};
+use iii_sdk::fx::{Delete, Fx, Read, Write};
 use serde_json::Value;
 use tokio::sync::RwLock;
 
@@ -234,7 +238,7 @@ fn load_store_from_dir(dir: &Path) -> HashMap<String, Scope> {
                 continue;
             }
         };
-        let value = match disk_format::read_scope::<Scope>(&path) {
+        let value = match disk_format::read_scope::<Scope>(&path).fx::<Read<Entry>>() {
             Ok(value) => value,
             Err(err) => {
                 tracing::warn!(error = format!("{err:#}"), path = %path.display(), "failed to load index file");
@@ -249,7 +253,7 @@ fn load_store_from_dir(dir: &Path) -> HashMap<String, Scope> {
 
 /// The last place this store gave, as its files keep it; 0 when they don't.
 fn load_order(dir: &Path) -> u64 {
-    match std::fs::read_to_string(dir.join(ORDER_FILE)) {
+    match std::fs::read_to_string(dir.join(ORDER_FILE)).fx::<Read<Entry>>() {
         Ok(text) => text.trim().parse().unwrap_or_else(|_| {
             tracing::warn!(path = %dir.join(ORDER_FILE).display(), "the last place is not a number, starting from the clock");
             0
@@ -275,7 +279,9 @@ impl Temp {
     /// Puts it in the place of the last good file.
     fn publish(self) -> std::io::Result<()> {
         drop(self.file);
-        std::fs::rename(&self.temp_path, self.path).inspect_err(|_| discard(&self.temp_path))
+        std::fs::rename(&self.temp_path, self.path)
+            .fx::<Write<Entry>>()
+            .inspect_err(|_| discard(&self.temp_path))
     }
 
     /// Puts it in its place unless its sync failed. `None`: nobody waited for
@@ -304,7 +310,9 @@ fn write_order(dir: &Path, last: u64) -> std::io::Result<Temp> {
         std::io::Write::write_all(&mut &file, format!("{last}\n").as_bytes())?;
         Ok(file)
     };
-    let file = write().inspect_err(|_| discard(&temp_path))?;
+    let file = write()
+        .fx::<Write<Entry>>()
+        .inspect_err(|_| discard(&temp_path))?;
     Ok(Temp {
         file: Arc::new(file),
         temp_path,
@@ -322,7 +330,7 @@ struct Pending {
 
 /// Removes the temporary file of a scope that could not be written.
 fn discard(temp_path: &Path) {
-    match std::fs::remove_file(temp_path) {
+    match std::fs::remove_file(temp_path).fx::<Delete<Entry>>() {
         Ok(()) => {}
         Err(err) if err.kind() == ErrorKind::NotFound => {}
         Err(err) => {
@@ -334,7 +342,7 @@ fn discard(temp_path: &Path) {
 /// Writes `value` to the scope's temporary file. Neither a failure nor a kill
 /// touches the last good file; the temporary one is removed on failure.
 fn write_temp_file(dir: &Path, index: &str, op: DirtyOp, value: &Scope) -> anyhow::Result<Pending> {
-    std::fs::create_dir_all(dir)?;
+    std::fs::create_dir_all(dir).fx::<Write<Entry>>()?;
     let file_name = index_file_name(index);
     let path = dir.join(&file_name);
     let temp_path = dir.join(format!("{file_name}.{TEMP_FILE_EXTENSION}"));
@@ -347,6 +355,7 @@ fn write_temp_file(dir: &Path, index: &str, op: DirtyOp, value: &Scope) -> anyho
         Ok(buffered.into_inner()?)
     };
     let file = write()
+        .fx::<Write<Entry>>()
         .inspect_err(|_| discard(&temp_path))
         .with_context(|| format!("failed to persist {json_len}-byte scope JSON"))?;
     Ok(Pending {
@@ -471,7 +480,7 @@ fn sync_dir(dir: &Path, stop_by: &StopBy) -> anyhow::Result<bool> {
 
 fn delete_index_from_disk(dir: &Path, index: &str) -> anyhow::Result<()> {
     let path = dir.join(index_file_name(index));
-    match std::fs::remove_file(&path) {
+    match std::fs::remove_file(&path).fx::<Delete<Entry>>() {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err.into()),
@@ -834,7 +843,7 @@ impl KvStore {
         let file_store_dir = match store_method.as_str() {
             "file_based" => {
                 let dir = file_path;
-                if let Err(err) = std::fs::create_dir_all(&dir) {
+                if let Err(err) = std::fs::create_dir_all(&dir).fx::<Write<Entry>>() {
                     tracing::error!(error = ?err, path = %dir.display(), "failed to create storage directory");
                 }
                 Some(dir)
@@ -1018,7 +1027,9 @@ impl KvStore {
         let longest = MAX_FILE_NAME - KEY_FILE_EXTENSION.len() - TEMP_FILE_EXTENSION.len() - 2;
         let bytes = encode_index(index).len();
         anyhow::ensure!(
-            bytes <= longest || self.is_volatile() || self.store.read().await.contains_key(index),
+            bytes <= longest
+                || self.keeps_no_files()
+                || self.store.read().await.contains_key(index),
             "the scope's name takes {bytes} bytes as a file name; the disk takes at most {longest} \
              (a character other than A-Z a-z 0-9 - _ . takes 3 for each of its bytes)"
         );
@@ -1026,7 +1037,7 @@ impl KvStore {
     }
 
     /// An in-memory store keeps nothing past the process.
-    pub fn is_volatile(&self) -> bool {
+    pub fn keeps_no_files(&self) -> bool {
         self.file_store_dir.is_none()
     }
 
@@ -1110,6 +1121,7 @@ impl KvStore {
         removed
     }
 
+    #[cfg(test)]
     pub async fn delete(&self, index: String, key: String) -> StreamDeleteResult {
         let removed = self.remove_shared(index, key).await.result;
         StreamDeleteResult {
@@ -1349,7 +1361,7 @@ impl KvStore {
         let mut budget = PageBudget::default();
         let mut entries = Vec::with_capacity(picked.len());
         for (key, value) in picked {
-            let bytes = crate::json_budget::size_within(&value, usize::MAX)?.unwrap_or(usize::MAX);
+            let bytes = crate::json_budget::size_within(&value.0, usize::MAX).unwrap_or(usize::MAX);
             let (value, omitted_bytes) = match budget.fit(&key, bytes) {
                 Fit::Send => (value, None),
                 Fit::Omit => (StateValue::from(Value::Null), Some(bytes as u64)),

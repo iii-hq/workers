@@ -46,6 +46,10 @@ pub struct SandboxState {
     pub exec_in_flight: u32,
     pub idle_timeout_secs: u64,
     pub stopped: bool,
+    /// What the sandbox runs in: `wire::BOUNDARY_VM` or `wire::BOUNDARY_JAIL`.
+    pub boundary: &'static str,
+    /// Created with `network: true`.
+    pub network: bool,
 }
 
 impl SandboxState {
@@ -69,6 +73,18 @@ pub const DEFAULT_MAX_EXEC_IN_FLIGHT: u32 = 4;
 /// it with everything else.
 pub fn net_activity_path(shell_sock: &std::path::Path) -> std::path::PathBuf {
     shell_sock.with_file_name("net-activity")
+}
+
+/// Path of a sandbox's network events file, beside its beacon: the VM
+/// process creates it at boot and appends to it (`sandbox::network::events`).
+pub fn net_events_path(shell_sock: &std::path::Path) -> std::path::PathBuf {
+    shell_sock.with_file_name("net-events.jsonl")
+}
+
+/// Path of a sandbox's network policy file, beside its beacon: the daemon
+/// writes it (`sandbox::network::set`), the VM process reads it.
+pub fn net_policy_path(shell_sock: &std::path::Path) -> std::path::PathBuf {
+    shell_sock.with_file_name("net-policy.json")
 }
 
 #[derive(Clone)]
@@ -295,6 +311,8 @@ pub fn sandbox_state_for_test(id: Uuid) -> SandboxState {
         exec_in_flight: 0,
         idle_timeout_secs: 300,
         stopped: false,
+        boundary: crate::wire::BOUNDARY_VM,
+        network: false,
     }
 }
 
@@ -318,6 +336,8 @@ mod tests {
             exec_in_flight: 0,
             idle_timeout_secs: 300,
             stopped: false,
+            boundary: crate::wire::BOUNDARY_VM,
+            network: false,
         }
     }
 

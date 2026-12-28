@@ -50,7 +50,7 @@ pub async fn build(
                 }),
                 _ => None,
             };
-            let b = S3Backend::build(
+            let b = S3Backend::from_opts(
                 S3BackendOpts {
                     region: &s.region,
                     credentials: creds,
@@ -65,7 +65,7 @@ pub async fn build(
             Ok(Arc::new(b))
         }
         BucketConfig::Gcs(g) => {
-            let b = super::gcs::GcsBackend::build(
+            let b = super::gcs::GcsBackend::from_opts(
                 super::gcs::GcsBackendOpts {
                     credentials_json: value("credentials_json"),
                     credentials_file: g.credentials_file.clone(),

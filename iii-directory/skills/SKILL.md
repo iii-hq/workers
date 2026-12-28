@@ -114,7 +114,9 @@ of: a download that wrote at least one file of that kind (`op: "download"`), tha
 family's `update`, `create`, or `delete` (`op: "update"` / `"create"` /
 `"delete"`), or a change made to
 that kind's files directly on disk, outside this worker (`op: "external"` — a
-file pasted in, edited in an external editor, deleted, or renamed). Observe one when
+file pasted in, edited in an external editor, deleted, or renamed).
+`directory::skills::on-change` is also called when the installed workers change
+(`op: "workers"`), because another set of skills shows. Observe one when
 a *different* worker must react to the on-disk set changing; the `mcp` worker uses
 this to emit `notifications/*_list_changed` to its clients without re-polling.
 Direct `<id>.md` profile edits under `agents_folder` call
@@ -160,7 +162,9 @@ iii.observe(
 Delivery is fire-and-forget (best-effort, at-most-once): a slow or failing
 observer cannot block the write path. Direct edits under `skills_folder` call
 it as `op: "external"` — a filesystem watch supplies that, coalescing a burst
-into one event per kind. Read calls never call it, and neither does this
+into one event per kind. A call that reads skills never calls it
+(`directory::search_functions` can, when it finds another set of installed
+workers), and neither does this
 worker's own writing twice (a `create` or `update` sends its precise op, not
 an extra `external`). The watch is a doorbell, not a ledger: every read
 re-scans disk, so a missed event costs a stale open view until the next call,

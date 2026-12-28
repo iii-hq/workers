@@ -71,6 +71,7 @@ pub async fn serve<T>(
             code: "invalid_request".to_string(),
             message,
             stacktrace: None,
+            details: None,
         })?,
     };
     SAID.scope(said, work).await

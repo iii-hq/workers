@@ -151,10 +151,42 @@ def test_lock_readers(tmp_path: Path) -> None:
     assert pin.lock_names(cargo, pin.RUST_CRATES) == {"iii-sdk": ["0.25.0"]}
 
 
+# `feat/effects` only: the fx workers run the iii alpha of iii fx. Remove this when
+# they move back to the release pin.
+ALPHA = {
+    "0.28.1-alpha.3": {
+        "cron/Cargo.toml",
+        "database/Cargo.toml",
+        "github/Cargo.toml",
+        "http/Cargo.toml",
+        "iii-directory/Cargo.toml",
+        "kanban/Cargo.toml",
+        "queue/Cargo.toml",
+        "session-manager/Cargo.toml",
+        "state/Cargo.toml",
+        "storage/Cargo.toml",
+        "web/Cargo.toml",
+    },
+}
+
+
 def test_repository_pins_one_sdk_version_in_supported_forms() -> None:
     files = pin.git_files(ROOT)
     assert pin.unsupported_forms(ROOT, files) == []
-    assert len(pin.current_versions(ROOT, files)) == 1
+    versions = pin.current_versions(ROOT, files)
+    for version, paths in ALPHA.items():
+        assert versions.pop(version, set()) <= paths
+    assert len(versions) == 1
+
+
+def test_each_cargo_lock_has_one_iii_sdk() -> None:
+    # `feat/effects` only: console-ui's iii-sdk range spans 0.27 and the 0.28 alpha, two
+    # Cargo compatibility groups, so a fresh resolve could lock both. One copy per build.
+    locks = pin.git_files(ROOT, "*Cargo.lock", "**/Cargo.lock")
+    assert locks
+    many = {lock: names for lock in locks
+            if len((names := pin.lock_names(ROOT / lock, ["iii-sdk"])).get("iii-sdk", [])) > 1}
+    assert many == {}
 
 
 def test_kit_lists_its_workers() -> None:

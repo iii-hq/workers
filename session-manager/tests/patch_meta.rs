@@ -26,7 +26,7 @@ async fn concurrent_patches_of_different_keys_all_land() {
     let dir = tempfile::tempdir().unwrap();
     let service = service(dir.path());
     let (created, _) = service
-        .create(CreateRequest {
+        .create_session(CreateRequest {
             title: Some("t".into()),
             metadata: Some(map(json!({ "owner": "u_1" }))),
             ..CreateRequest::default()
@@ -83,7 +83,10 @@ async fn concurrent_patches_of_different_keys_all_land() {
 async fn two_racing_patches_of_one_key_leave_one_whole_value() {
     let dir = tempfile::tempdir().unwrap();
     let service = service(dir.path());
-    let (created, _) = service.create(CreateRequest::default()).await.unwrap();
+    let (created, _) = service
+        .create_session(CreateRequest::default())
+        .await
+        .unwrap();
     let patch = |value: Value| PatchMetaRequest {
         session_id: created.session_id.clone(),
         title: None,
@@ -122,7 +125,10 @@ async fn two_racing_patches_of_one_key_leave_one_whole_value() {
 async fn touch_false_keeps_updated_at_and_still_emits_once() {
     let dir = tempfile::tempdir().unwrap();
     let service = service(dir.path());
-    let (created, _) = service.create(CreateRequest::default()).await.unwrap();
+    let (created, _) = service
+        .create_session(CreateRequest::default())
+        .await
+        .unwrap();
     let before = created.meta.updated_at;
     let patch = |touch: Option<bool>, project: &str| PatchMetaRequest {
         session_id: created.session_id.clone(),

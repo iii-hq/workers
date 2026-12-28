@@ -152,6 +152,16 @@ impl RabbitMqContainer {
         );
     }
 
+    /// Stops the broker for a time: it answers nothing, and no connection ends.
+    pub fn pause(&self, on: bool) {
+        let to = if on { "pause" } else { "unpause" };
+        let output = Command::new("docker")
+            .args([to, &self.container_id])
+            .output()
+            .expect("run docker pause for the broker container");
+        assert!(output.status.success(), "docker {to} failed");
+    }
+
     /// Caps the default vhost at `max` client connections; the broker
     /// refuses any connection past it.
     pub fn limit_connections(&self, max: u32) {
@@ -306,21 +316,19 @@ pub async fn start_rabbitmq_version(version: &str) -> Option<RabbitMqContainer> 
 
 #[cfg(feature = "rabbitmq")]
 async fn wait_until_amqp_ready(container: &RabbitMqContainer) -> bool {
-    use tokio::time::{Duration, Instant, sleep};
+    use tokio::time::{Duration, Instant, sleep, timeout};
 
     let deadline = Instant::now() + Duration::from_secs(120);
     while Instant::now() < deadline {
-        match lapin::Connection::connect(
-            &container.amqp_url(),
-            lapin::ConnectionProperties::default(),
-        )
-        .await
-        {
-            Ok(connection) => {
+        let url = container.amqp_url();
+        let connect = lapin::Connection::connect(&url, lapin::ConnectionProperties::default());
+        // A try once never ended: the broker got no header from lapin.
+        match timeout(Duration::from_secs(10), connect).await {
+            Ok(Ok(connection)) => {
                 let _ = connection.close(200, "readiness check").await;
                 return true;
             }
-            Err(_) => sleep(Duration::from_millis(300)).await,
+            _ => sleep(Duration::from_millis(300)).await,
         }
     }
     false

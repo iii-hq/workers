@@ -9,9 +9,15 @@ pub mod conn;
 pub mod device;
 pub mod dns;
 pub mod network;
+pub mod observe;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod packet_stream;
 pub mod proxy;
+pub mod seal;
 pub mod shared;
 pub mod stack;
+#[cfg(target_os = "linux")]
+pub mod tap;
 pub mod udp_relay;
 pub mod wake_pipe;
 

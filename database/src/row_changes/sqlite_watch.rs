@@ -15,6 +15,8 @@
 //! changelog head, so writes made while no worker was running are not
 //! replayed. At-most-once, a doorbell not a ledger.
 
+use crate::fx::SqliteJournal;
+use crate::fx::SqliteUrlFile;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -27,7 +29,10 @@ use serde_json::{Map, Value};
 use super::bus::{KEY_CAP, RowChangedEvent, now_ms};
 use super::native::quote_table;
 use super::sql::Op;
+use crate::fx::SqliteFile;
+use crate::pool::sqlite::keep_journal;
 use crate::value::RowValue;
+use iii_sdk::fx::{Fx, Read, Write};
 
 /// The changelog every captured table's triggers append to.
 pub(crate) const CHANGELOG: &str = "_iii_row_changes";
@@ -308,30 +313,35 @@ pub(crate) struct WatchStart {
 
 /// Opens the watcher's connection on `path`, creates the changelog when it
 /// is missing, and reads where the watcher starts. Skips history: only
-/// changes committed after it returns are announced. `None` (logged) when
-/// the database cannot be opened.
-pub(crate) fn open_watch(db_name: &str, path: &Path) -> Option<WatchStart> {
-    let conn = match Connection::open(path) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(db = %db_name, error = %e, "sqlite watcher could not open database");
-            return None;
-        }
-    };
+/// changes committed after it returns are announced. `journal`: the entry has
+/// one, see [`keep_journal`].
+pub(crate) fn open_watch(path: &Path, journal: bool) -> rusqlite::Result<WatchStart> {
+    let conn = Connection::open(path)
+        .fx::<Read<SqliteFile>>()
+        .fx::<Read<SqliteUrlFile>>()
+        .fx::<Read<SqliteJournal>>()?;
     let _ = conn.busy_timeout(Duration::from_secs(5));
+    if journal {
+        keep_journal(&conn)?;
+    }
     // The changelog may not exist yet (no observer added yet); create
     // it here too so MAX(id) and data_version have something to run against.
-    if let Err(e) = ensure_changelog(&conn) {
-        tracing::warn!(db = %db_name, error = %e, "sqlite watcher could not ensure changelog");
-        return None;
-    }
+    ensure_changelog(&conn)
+        .fx::<Write<SqliteFile>>()
+        .fx::<Write<SqliteUrlFile>>()
+        .fx::<Write<SqliteJournal>>()?;
     let cursor = head(&conn, 0).unwrap_or(0);
     let data_version = pragma_data_version(&conn).unwrap_or(0);
-    Some(WatchStart {
+    Ok(WatchStart {
         conn,
         cursor,
         data_version,
     })
+}
+
+/// Another program holds the database: it is free later.
+pub(crate) fn is_locked(e: &rusqlite::Error) -> bool {
+    e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
 }
 
 /// [`open_watch`], then [`watch`] on this thread.
@@ -345,7 +355,7 @@ fn run_watcher(
     observed: impl Fn() -> bool,
     on_event: impl FnMut(RowChangedEvent) -> bool,
 ) {
-    if let Some(start) = open_watch(db_name, path) {
+    if let Ok(start) = open_watch(path, false) {
         watch(
             db_name, path, start, stop, wake_tx, wake_rx, observed, on_event,
         );
@@ -473,8 +483,11 @@ pub(crate) fn watch(
                     // ponytail: GC assumes this worker is the only watcher of
                     // this file; two workers watching one db would starve each
                     // other. Per-watcher cursor rows if that ever exists.
-                    let _ =
-                        conn.execute(&format!("DELETE FROM {CHANGELOG} WHERE id <= ?1"), [cursor]);
+                    let _ = conn
+                        .execute(&format!("DELETE FROM {CHANGELOG} WHERE id <= ?1"), [cursor])
+                        .fx::<Write<SqliteFile>>()
+                        .fx::<Write<SqliteUrlFile>>()
+                        .fx::<Write<SqliteJournal>>();
                 }
             }
             Err(e) => {
@@ -857,6 +870,19 @@ mod tests {
         thread.join().unwrap();
     }
 
+    /// The watcher writes too (it makes the changelog and empties it), so its
+    /// connection keeps the journal of an entry that has one.
+    #[test]
+    fn the_watcher_keeps_the_journal_of_its_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, journal) in [("plain", false), ("kept", true)] {
+            let path = dir.path().join(format!("{name}.db"));
+            let _start = open_watch(&path, journal).unwrap();
+            let left = dir.path().join(format!("{name}.db-journal"));
+            assert_eq!(left.exists(), journal, "{name}");
+        }
+    }
+
     /// Where a watcher starts is read when it is opened: a write committed
     /// after `open_watch` returns and before the watcher's thread runs is
     /// delivered.
@@ -875,7 +901,7 @@ mod tests {
             .execute_batch("INSERT INTO items (n) VALUES (1)")
             .unwrap();
 
-        let start = open_watch("primary", &db_path).unwrap();
+        let start = open_watch(&db_path, false).unwrap();
         external
             .execute_batch("INSERT INTO items (n) VALUES (2)")
             .unwrap();
@@ -1005,7 +1031,7 @@ mod tests {
         external
             .execute_batch(&install_sql("items", &["id".into()]).unwrap())
             .unwrap();
-        let start = open_watch("primary", &db_path).unwrap();
+        let start = open_watch(&db_path, false).unwrap();
         // Unobserved: this write wakes the first pass and is skipped.
         external
             .execute_batch("INSERT INTO items (n) VALUES (1)")

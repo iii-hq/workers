@@ -4,12 +4,15 @@ use crate::backend::Backend;
 use crate::backend::worker::FunctionCaller;
 use crate::config::WorkerConfig;
 use crate::error::StorageError;
+use crate::fx::LiveBuckets;
 use crate::material::BucketError;
 use crate::secrets::SecretCache;
+use iii_sdk::fx::{Fx, Read};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+pub mod bucket_probe;
 pub mod buckets;
 pub mod copy_object;
 pub mod delete_object;
@@ -22,7 +25,6 @@ pub mod move_object;
 pub mod presign_post;
 pub mod presign_url;
 pub mod put_object;
-pub mod test_bucket;
 pub mod upload;
 
 /// Hard safety cap for the intentionally small inline convenience calls.
@@ -149,21 +151,35 @@ impl AppState {
     ) -> Result<(Arc<dyn Backend>, Arc<upload::Watch>), StorageError> {
         let _gate = self.reconfigure_gate.read().await;
         let backend = self.writable_gated(bucket).await?;
-        let watch = self
-            .uploads
-            .watch(bucket, &self.catalog.read().await.config);
+        let watch = self.uploads.watch(
+            bucket,
+            &self.catalog.read().await.fx::<Read<LiveBuckets>>().config,
+        );
         Ok((backend, watch))
     }
 
     /// The caller holds the gate.
     async fn backend_gated(&self, bucket: &str) -> Result<Arc<dyn Backend>, StorageError> {
-        if let Some(backend) = self.backends.read().await.get(bucket) {
+        if let Some(backend) = self
+            .backends
+            .read()
+            .await
+            .get(bucket)
+            .fx::<Read<LiveBuckets>>()
+        {
             return Ok(backend.clone());
         }
-        match self.catalog.read().await.errors.get(bucket) {
+        match self
+            .catalog
+            .read()
+            .await
+            .errors
+            .get(bucket)
+            .fx::<Read<LiveBuckets>>()
+        {
             Some(error) => Err(StorageError::BucketUnavailable {
                 bucket: bucket.to_string(),
-                stage: error.stage.as_str().to_string(),
+                stage: error.stage.wire_name(),
                 message: error.message.clone(),
             }),
             None => Err(StorageError::UnknownBucket {
@@ -181,6 +197,7 @@ impl AppState {
             .config
             .buckets
             .get(bucket)
+            .fx::<Read<LiveBuckets>>()
             .is_some_and(|config| config.read_only());
         if read_only {
             return Err(StorageError::BucketReadOnly {
@@ -192,12 +209,12 @@ impl AppState {
 
     pub async fn catalog_snapshot(&self) -> Catalog {
         let _gate = self.reconfigure_gate.read().await;
-        self.catalog.read().await.clone()
+        self.catalog.read().await.clone().fx::<Read<LiveBuckets>>()
     }
 
     pub async fn backends_snapshot(&self) -> HashMap<String, Arc<dyn Backend>> {
         let _gate = self.reconfigure_gate.read().await;
-        self.backends.read().await.clone()
+        self.backends.read().await.clone().fx::<Read<LiveBuckets>>()
     }
 }
 
@@ -259,7 +276,7 @@ pub async fn ensure_absent(
     key: &str,
 ) -> Result<(), StorageError> {
     match backend
-        .head(crate::backend::HeadReq {
+        .head_object(crate::backend::HeadReq {
             key: key.to_string(),
             ..Default::default()
         })
@@ -392,37 +409,37 @@ mod tests {
     async fn every_key_handler(state: &AppState, key: &str) -> Vec<Result<(), String>> {
         let bucket = "b";
         vec![
-            super::put_object::handle(
+            super::put_object::handle_put(
                 state,
                 from_value(json!({"bucket": bucket, "key": key, "body_base64": ""})).unwrap(),
             )
             .await
             .map(|_| ()),
-            super::get_object::handle(
+            super::get_object::handle_get(
                 state,
                 from_value(json!({"bucket": bucket, "key": key})).unwrap(),
             )
             .await
             .map(|_| ()),
-            super::head_object::handle(
+            super::head_object::handle_head(
                 state,
                 from_value(json!({"bucket": bucket, "key": key})).unwrap(),
             )
             .await
             .map(|_| ()),
-            super::delete_object::handle(
+            super::delete_object::handle_delete(
                 state,
                 from_value(json!({"bucket": bucket, "key": key})).unwrap(),
             )
             .await
             .map(|_| ()),
-            super::presign_url::handle(
+            super::presign_url::handle_presign_url(
                 state,
                 from_value(json!({"bucket": bucket, "key": key, "method": "GET"})).unwrap(),
             )
             .await
             .map(|_| ()),
-            super::presign_post::handle(
+            super::presign_post::handle_presign_post(
                 state,
                 from_value(json!({"bucket": bucket, "key": key, "content_type": "text/plain"}))
                     .unwrap(),
@@ -503,46 +520,46 @@ mod tests {
         );
         state.catalog.write().await.config = config;
         let writes: Vec<Result<(), String>> = vec![
-            put_object::handle(
+            put_object::handle_put(
                 &state,
                 from_value(json!({"bucket": "b", "key": "k", "body_base64": ""})).unwrap(),
             )
             .await
             .map(|_| ()),
-            copy_object::handle(
+            copy_object::handle_copy(
                 &state,
                 from_value(json!({"source_bucket": "b", "source_key": "a", "bucket": "b", "key": "k"}))
                     .unwrap(),
             )
             .await
             .map(|_| ()),
-            delete_object::handle(&state, from_value(json!({"bucket": "b", "key": "k"})).unwrap())
+            delete_object::handle_delete(&state, from_value(json!({"bucket": "b", "key": "k"})).unwrap())
                 .await
                 .map(|_| ()),
-            presign_post::handle(
+            presign_post::handle_presign_post(
                 &state,
                 from_value(json!({"bucket": "b", "key": "k", "content_type": "text/plain"}))
                     .unwrap(),
             )
             .await
             .map(|_| ()),
-            presign_url::handle(
+            presign_url::handle_presign_url(
                 &state,
                 from_value(json!({"bucket": "b", "key": "k", "method": "PUT", "content_type": "text/plain"}))
                     .unwrap(),
             )
             .await
             .map(|_| ()),
-            move_object::handle(
+            move_object::handle_move_object(
                 &state,
                 from_value(json!({"bucket": "b", "source_key": "a", "key": "k"})).unwrap(),
             )
             .await
             .map(|_| ()),
-            delete_objects::handle(&state, from_value(json!({"bucket": "b", "keys": ["k"]})).unwrap())
+            delete_objects::handle_delete_objects(&state, from_value(json!({"bucket": "b", "keys": ["k"]})).unwrap())
                 .await
                 .map(|_| ()),
-            upload::start(
+            upload::upload_start(
                 &state,
                 from_value(json!({"bucket": "b", "key": "k", "size": 1})).unwrap(),
             )
@@ -564,13 +581,13 @@ mod tests {
             mock.calls.lock().unwrap().is_empty(),
             "no write reached the backend"
         );
-        presign_url::handle(
+        presign_url::handle_presign_url(
             &state,
             from_value(json!({"bucket": "b", "key": "k", "method": "GET"})).unwrap(),
         )
         .await
         .expect("reads are served");
-        let listed = list_buckets::handle(&state, list_buckets::ListBucketsReq {})
+        let listed = list_buckets::handle_list_buckets(&state, list_buckets::ListBucketsReq {})
             .await
             .unwrap();
         assert!(listed.buckets.iter().any(|b| b.name == "b" && b.read_only));

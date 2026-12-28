@@ -61,6 +61,8 @@ fn make_state(id: Uuid) -> SandboxState {
         exec_in_flight: 0,
         idle_timeout_secs: 300,
         stopped: false,
+        boundary: sandbox_libkrun::wire::BOUNDARY_VM,
+        network: false,
     }
 }
 
@@ -123,6 +125,7 @@ async fn create_resource_limit_returns_s400_before_allowlist() {
             network: None,
             idle_timeout_secs: None,
             env: EnvShape::default(),
+            boundary: None,
         },
         &cfg,
         &reg,
@@ -161,6 +164,7 @@ async fn create_image_not_in_catalog_skips_launcher() {
             network: None,
             idle_timeout_secs: None,
             env: EnvShape::default(),
+            boundary: None,
         },
         &cfg,
         &reg,

@@ -43,7 +43,7 @@ pub struct UploadStartResponse {
     pub expires_at: i64,
 }
 
-pub async fn handle(
+pub async fn handle_upload_start(
     deps: &Deps,
     req: UploadStartRequest,
 ) -> Result<UploadStartResponse, SessionError> {

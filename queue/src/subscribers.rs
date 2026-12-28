@@ -10,13 +10,14 @@
 //! message to [`Subscriber::deliver`], one call of `queue::on-message` for
 //! that observer, and the result acks the message or fails it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use iii_sdk::errors::Error;
+use iii_sdk::fx::{Connect, Delete, Fx, Read, Write};
 use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,7 @@ use tokio::sync::{Mutex, watch};
 use crate::adapter::{QueueAdapter, SwappableAdapter};
 use crate::boot::ConfigCell;
 use crate::config::DEFAULT_SUBSCRIBER_RETENTION_MS;
+use crate::fx::{Jobs, RabbitMq, Redis};
 use crate::on_message::{ON_MESSAGE_FN, SUBSCRIBER_METADATA_KEY};
 use crate::steps::Steps;
 use crate::subscriber_config::SubscriberQueueConfig;
@@ -130,39 +132,30 @@ impl EngineEvents {
     /// wait is never lost.
     pub fn subscribe(&self) -> EngineChanges {
         EngineChanges {
-            rx: Some(self.tx.subscribe()),
+            rx: self.tx.subscribe(),
         }
     }
 }
 
 /// One subscriber's view of an [`EngineEvents`] feed.
 pub struct EngineChanges {
-    rx: Option<watch::Receiver<u64>>,
+    rx: watch::Receiver<u64>,
 }
 
 impl EngineChanges {
-    /// A feed that never fires, for invokers with nothing to wait on.
-    pub fn never() -> Self {
-        Self { rx: None }
-    }
-
     /// Whether at least one change happened since the subscription was taken
     /// or since it was last asked.
     pub fn take(&mut self) -> bool {
-        self.rx.as_mut().is_some_and(|rx| {
-            let changed = rx.has_changed().unwrap_or(false);
-            rx.mark_unchanged();
-            changed
-        })
+        let changed = self.rx.has_changed().unwrap_or(false);
+        self.rx.mark_unchanged();
+        changed
     }
 
     /// Resolve once at least one change has happened since the subscription
     /// was taken or since the previous `changed` returned (bursts coalesce).
-    /// Never resolves on an unbound or closed feed.
+    /// Never resolves on a closed feed.
     pub async fn changed(&mut self) {
-        if let Some(rx) = self.rx.as_mut()
-            && rx.changed().await.is_ok()
-        {
+        if self.rx.changed().await.is_ok() {
             return;
         }
         std::future::pending::<()>().await
@@ -253,7 +246,15 @@ pub fn observe_engine_events(iii: &IIIClient, steps: Steps) -> EngineEvents {
             async move {
                 tracing::debug!(event = ?event.event(), "engine registry changed");
                 event.tell(|who| steps.came(who), |who| steps.left(who));
-                events.notify();
+                // A job held for this change runs now. Its end is written after the answer.
+                // The task that connects again waits for it, and can build each adapter.
+                events
+                    .fx::<Read<Jobs>>()
+                    .fx::<Write<Jobs>>()
+                    .fx::<Delete<Jobs>>()
+                    .fx::<Connect<RabbitMq>>()
+                    .fx::<Connect<Redis>>()
+                    .notify();
                 Ok::<_, Error>(EngineChangeAck { ok: true })
             }
         })
@@ -290,70 +291,42 @@ where
 
 #[async_trait]
 pub trait Invoker: Send + Sync + 'static {
-    async fn call(&self, function_id: &str, payload: Value) -> Result<Option<Value>, String>;
-
+    /// Run a job's function in the namespace that enqueued it.
     async fn call_with_timeout(
         &self,
         function_id: &str,
         payload: Value,
-        _timeout_ms: u64,
+        timeout_ms: u64,
         namespace: &str,
-    ) -> Result<Option<Value>, String> {
-        let _ = namespace;
-        self.call(function_id, payload).await
-    }
+    ) -> Result<Option<Value>, String>;
 
     /// Hand one message to the subscriber `subscriber` (a `queue::on-message`
     /// observer id): one call of `queue::on-message` naming it, whose deliver
     /// hook calls through that observer. `Ok` acks the message; `Err` fails
-    /// it (retry with backoff, then the DLQ). The default calls
-    /// [`Self::call`] with the subscriber id, which suits test invokers; the
-    /// iii-backed invoker overrides it.
-    async fn deliver(&self, subscriber: &str, payload: Value) -> Result<Option<Value>, String> {
-        self.call(subscriber, payload).await
-    }
+    /// it (retry with backoff, then the DLQ).
+    async fn deliver(&self, subscriber: &str, payload: Value) -> Result<Option<Value>, String>;
 
-    /// Whether the target is currently registered with the engine.
-    ///
-    /// Adapters used in unit tests and embedded deployments can keep the
-    /// optimistic default. The real iii-backed invoker overrides this so a
-    /// durable job restored before its worker boots is held instead of
-    /// burning delivery retries on a transient `FUNCTION_NOT_FOUND` error.
-    async fn function_available(
-        &self,
-        _function_id: &str,
-        namespace: &str,
-    ) -> Result<bool, String> {
-        let _ = namespace;
-        Ok(true)
-    }
+    /// Whether the target is currently registered with the engine: a durable
+    /// job restored before its worker boots is held instead of burning delivery
+    /// retries on a transient `FUNCTION_NOT_FOUND` error.
+    async fn function_available(&self, function_id: &str, namespace: &str) -> Result<bool, String>;
 
     /// Engine registry change feed (see [`EngineEvents`]). Waiters subscribe
-    /// before checking and re-check once per change. The default never
-    /// fires, which suits invokers whose targets are always available and
-    /// whose connection never restarts.
-    fn engine_changes(&self) -> EngineChanges {
-        EngineChanges::never()
-    }
+    /// before checking and re-check once per change.
+    fn engine_changes(&self) -> EngineChanges;
 
     /// Whether a function-queue job whose target is not registered goes back to the broker
     /// instead of being held: see [`IiiInvoker::with_worker_namespace`].
-    fn hands_back_unavailable(&self) -> bool {
-        false
-    }
+    fn hands_back_unavailable(&self) -> bool;
 
     /// Capture the engine epoch immediately before a restart-sensitive
     /// invocation. `None` disables restart watching for this invocation.
-    async fn connection_epoch(&self) -> Result<Option<u64>, String> {
-        Ok(None)
-    }
+    async fn connection_epoch(&self) -> Result<Option<u64>, String>;
 
     /// Resolve when the engine moves away from the captured epoch. `changes`
     /// is the [`Self::engine_changes`] subscription taken before `baseline`
     /// was sampled.
-    async fn connection_lost_since(&self, _baseline: u64, _changes: EngineChanges) {
-        std::future::pending::<()>().await
-    }
+    async fn connection_lost_since(&self, baseline: u64, changes: EngineChanges);
 }
 
 #[derive(Clone)]
@@ -396,19 +369,6 @@ impl IiiInvoker {
 
 #[async_trait]
 impl Invoker for IiiInvoker {
-    async fn call(&self, function_id: &str, payload: Value) -> Result<Option<Value>, String> {
-        self.iii
-            .call(CallRequest {
-                function_id: function_id.to_string(),
-                payload,
-                action: None,
-                timeout_ms: Some(FUNCTION_QUEUE_INVOCATION_TIMEOUT_MS),
-            })
-            .await
-            .map(Some)
-            .map_err(|e| e.to_string())
-    }
-
     async fn call_with_timeout(
         &self,
         function_id: &str,
@@ -713,22 +673,27 @@ impl Subscribers {
         self.adapter.shutdown().await;
     }
 
-    /// Re-subscribe every currently tracked registration directly against
-    /// the adapter, bypassing [`Self::register`]'s duplicate-id check and
-    /// leaving the registrations map untouched. Used by the configuration
-    /// hot-swap path (`crate::configuration::swap_adapter`) *after*
-    /// [`SwappableAdapter::replace`] has pointed `self.adapter` at the newly
-    /// built transport, so these `subscribe` calls attach consumers to the
-    /// new adapter rather than the one being retired.
-    pub async fn resubscribe_all(&self) {
-        let mut seen = HashSet::new();
-        for registration in self.registrations().await {
-            let key = registration.subscription_key();
-            if !seen.insert((registration.spec.queue.clone(), key.clone())) {
-                continue; // a group's members share one subscription
+    /// Attach every subscription to `adapter`, then make it the live adapter
+    /// of `live`: a publish that it gets from the first moment reaches the
+    /// subscribers. No observer comes or leaves between the two. Each
+    /// subscription delivers into the observer it delivers into now.
+    pub async fn take_over(
+        &self,
+        live: &SwappableAdapter,
+        adapter: Arc<dyn QueueAdapter>,
+        name: String,
+    ) {
+        let registrations = self.registrations.lock().await;
+        let served_by = self.served_by.lock().await.clone();
+        for ((queue, key), id) in &served_by {
+            if let Some(registration) = registrations.get(id) {
+                let queue_config = merged_queue_config(&registration.spec);
+                adapter
+                    .subscribe(queue, key, registration.subscriber(), Some(queue_config))
+                    .await;
             }
-            self.subscribe_for(&registration, &key).await;
         }
+        live.replace_adapter(adapter, name).await;
     }
 
     /// Track `registration` and attach it to the adapter. Its consumer starts
@@ -836,6 +801,7 @@ mod tests {
     use super::*;
     use crate::adapter::TopicInfo;
     use crate::store::TopicStats;
+    use crate::test_invoker::{TestInvoker, test_invoker};
     use serde_json::json;
     use std::collections::VecDeque;
     use std::sync::Mutex as StdMutex;
@@ -948,10 +914,12 @@ mod tests {
                 .is_err(),
             "bursts coalesce: two notifies before one wait are one change"
         );
+        drop(events);
         assert!(
-            tokio::time::timeout(Duration::from_secs(3600), EngineChanges::never().changed())
+            tokio::time::timeout(Duration::from_secs(3600), changes.changed())
                 .await
-                .is_err()
+                .is_err(),
+            "a feed that is gone never fires"
         );
     }
 
@@ -1025,13 +993,20 @@ mod tests {
 
     #[async_trait]
     impl QueueAdapter for MockAdapter {
+        fn function_queues(
+            self: std::sync::Arc<Self>,
+        ) -> Option<std::sync::Arc<dyn crate::adapter::FunctionQueues>> {
+            Some(self)
+        }
+
         async fn enqueue(
             &self,
             _topic: &str,
             _data: Value,
             _traceparent: Option<String>,
             _baggage: Option<String>,
-        ) {
+        ) -> anyhow::Result<()> {
+            Ok(())
         }
 
         async fn subscribe(
@@ -1077,6 +1052,33 @@ mod tests {
             Ok(false)
         }
 
+        async fn redrive_dlq_messages(
+            &self,
+            _topic: &str,
+            _message_ids: &[String],
+            _within: Duration,
+        ) -> anyhow::Result<crate::adapter::Found<String>> {
+            Ok(Vec::new().into())
+        }
+
+        async fn discard_dlq_messages(
+            &self,
+            _topic: &str,
+            _message_ids: &[String],
+            _within: Duration,
+        ) -> anyhow::Result<crate::adapter::Found<String>> {
+            Ok(Vec::new().into())
+        }
+
+        async fn dlq_find(
+            &self,
+            _topic: &str,
+            _message_ids: &[String],
+            _within: Duration,
+        ) -> anyhow::Result<crate::adapter::Found<Value>> {
+            Ok(Vec::new().into())
+        }
+
         async fn dlq_count(&self, _topic: &str) -> anyhow::Result<u64> {
             Ok(0)
         }
@@ -1090,6 +1092,61 @@ mod tests {
         }
 
         async fn shutdown(&self) {}
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[async_trait::async_trait]
+    impl crate::adapter::FunctionQueues for MockAdapter {
+        async fn note_stage(&self, _: &str, _: u64, _: crate::adapter::Stage) {}
+
+        #[allow(clippy::too_many_arguments)]
+        async fn publish_to_function_queue(
+            &self,
+            _: &str,
+            _: &str,
+            _: serde_json::Value,
+            _: &str,
+            _: u32,
+            _: u64,
+            _: Option<String>,
+            _: Option<String>,
+            _: Option<String>,
+            _: Option<u8>,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("function queue publishing is not supported by this adapter")
+        }
+
+        async fn setup_function_queue(
+            &self,
+            _: &str,
+            _: &crate::adapter::FunctionQueueConfig,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn consume_function_queue(
+            &self,
+            _: &str,
+            _: u32,
+        ) -> anyhow::Result<tokio::sync::mpsc::Receiver<crate::adapter::QueueMessage>> {
+            anyhow::bail!("function queue consumption is not supported by this adapter")
+        }
+
+        async fn stop_function_queue_consumer(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn forget_function_queue(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn ack_function_queue(&self, _: &str, _: u64) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn nack_function_queue(&self, _: &str, _: u64, _: u32, _: u32) -> anyhow::Result<()> {
+            Ok(())
+        }
     }
 
     fn registration(id: &str, args: Value) -> RegisteredSubscriber {
@@ -1246,7 +1303,7 @@ mod tests {
     /// swap would stack duplicate consumers that each deliver every message
     /// again.
     #[tokio::test]
-    async fn resubscribe_all_subscribes_shared_keys_once() {
+    async fn take_over_subscribes_shared_keys_once() {
         let (subscribers, _old_mock) = subscribers_with_mock();
         let group = json!({"topic": "demo", "group": "billing"});
         subscribers
@@ -1260,8 +1317,9 @@ mod tests {
 
         let new_mock = Arc::new(MockAdapter::default());
         let new_adapter: Arc<dyn QueueAdapter> = new_mock.clone();
-        subscribers.adapter.replace(new_adapter, "new-mock").await;
-        subscribers.resubscribe_all().await;
+        subscribers
+            .take_over(&subscribers.adapter, new_adapter, "new-mock".to_string())
+            .await;
 
         assert_eq!(
             new_mock.calls().len(),
@@ -1363,8 +1421,28 @@ mod tests {
         );
     }
 
+    /// An observer that left is not on the new adapter.
     #[tokio::test]
-    async fn resubscribe_all_attaches_every_registration_to_the_new_adapter() {
+    async fn take_over_leaves_out_an_observer_that_left() {
+        let (subscribers, _old_mock) = subscribers_with_mock();
+        for (id, topic) in [("obs-1", "demo-1"), ("obs-2", "demo-2")] {
+            subscribers
+                .register(registration(id, json!({"topic": topic})))
+                .await
+                .unwrap();
+        }
+        subscribers.unregister("obs-1").await;
+
+        let new_mock = Arc::new(MockAdapter::default());
+        let new_adapter: Arc<dyn QueueAdapter> = new_mock.clone();
+        subscribers
+            .take_over(&subscribers.adapter, new_adapter, "new-mock".to_string())
+            .await;
+        assert_eq!(new_mock.calls().len(), 1, "{:?}", new_mock.calls());
+    }
+
+    #[tokio::test]
+    async fn take_over_attaches_every_registration_to_the_new_adapter() {
         let (subscribers, old_mock) = subscribers_with_mock();
         subscribers
             .register(registration(
@@ -1383,9 +1461,9 @@ mod tests {
         // `SwappableAdapter` is replaced with a fresh mock.
         let new_mock = Arc::new(MockAdapter::default());
         let new_adapter: Arc<dyn QueueAdapter> = new_mock.clone();
-        subscribers.adapter.replace(new_adapter, "new-mock").await;
-
-        subscribers.resubscribe_all().await;
+        subscribers
+            .take_over(&subscribers.adapter, new_adapter, "new-mock".to_string())
+            .await;
 
         // The old adapter never sees another call post-swap.
         assert_eq!(old_mock.calls().len(), 2);
@@ -1460,7 +1538,7 @@ mod tests {
         struct Recording(StdMutex<Vec<(String, Value)>>);
 
         #[async_trait]
-        impl Invoker for Recording {
+        impl TestInvoker for Recording {
             async fn call(
                 &self,
                 function_id: &str,
@@ -1473,6 +1551,7 @@ mod tests {
                 Ok(Some(json!("acked")))
             }
         }
+        test_invoker!(Recording);
 
         let invoker = Recording::default();
         let out = Subscriber::new("obs-1")

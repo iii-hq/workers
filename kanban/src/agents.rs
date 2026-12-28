@@ -3,7 +3,10 @@
 
 use std::path::Path;
 
+use iii_sdk::fx::{Fx, Read};
 use iii_sdk::{CallRequest, IIIClient};
+
+use crate::fx::Agents;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -91,7 +94,7 @@ pub fn profile_from_markdown(stem: &str, raw: &str) -> AgentProfile {
 }
 
 pub async fn profiles_from_disk(dir: &Path) -> Vec<AgentProfile> {
-    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await.fx::<Read<Agents>>() else {
         return Vec::new();
     };
     let mut profiles = Vec::new();
@@ -105,7 +108,7 @@ pub async fn profiles_from_disk(dir: &Path) -> Vec<AgentProfile> {
         else {
             continue;
         };
-        if let Ok(raw) = tokio::fs::read_to_string(&path).await {
+        if let Ok(raw) = tokio::fs::read_to_string(&path).await.fx::<Read<Agents>>() {
             profiles.push(profile_from_markdown(stem, &raw));
         }
     }

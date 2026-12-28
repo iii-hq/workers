@@ -633,6 +633,7 @@ fn not_found(function: &str) -> Failure {
         code: "function_not_found".into(),
         message: format!("Function {function} not found in namespace default."),
         stacktrace: None,
+        details: None,
     })
 }
 fn listener_on() -> Value {

@@ -60,7 +60,7 @@ pub struct UpdateMessageResponse {
     pub revision: u64,
 }
 
-pub async fn handle(
+pub async fn handle_update_message(
     deps: &Deps,
     req: UpdateMessageRequest,
 ) -> Result<UpdateMessageResponse, SessionError> {

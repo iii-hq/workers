@@ -1658,3 +1658,554 @@ fn sed_path_form_recursive_false_on_single_file_is_ok() {
     assert_eq!(total_replacements, 1);
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "NEW\n");
 }
+
+/// A tty the host names does not become PID 1's controlling tty: a forked
+/// session leader without one reads a pty slave through `open_read`, and
+/// `/dev/tty` then still has nothing to open.
+#[test]
+fn reading_a_tty_does_not_make_it_the_controlling_tty() {
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+    // SAFETY: plain syscalls on a new fd and locals.
+    let master = unsafe { libc::open(c"/dev/ptmx".as_ptr(), flags) };
+    assert!(master >= 0, "{}", std::io::Error::last_os_error());
+    let (unlock, mut n): (libc::c_int, libc::c_uint) = (0, 0);
+    unsafe {
+        assert_eq!(libc::ioctl(master, libc::TIOCSPTLCK, &unlock), 0);
+        assert_eq!(libc::ioctl(master, libc::TIOCGPTN, &mut n), 0);
+    }
+    let slave = std::path::PathBuf::from(format!("/dev/pts/{n}"));
+    // SAFETY: the child makes syscalls only (a short path is not
+    // allocated), then `_exit`.
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0);
+    if pid == 0 {
+        let step = unsafe {
+            if libc::setsid() < 0 {
+                1
+            } else if ops::open_read(&slave).is_err() {
+                2
+            } else if libc::open(c"/dev/tty".as_ptr(), libc::O_RDWR) >= 0 {
+                3
+            } else {
+                0
+            }
+        };
+        unsafe { libc::_exit(step) }
+    }
+    let mut status = 0;
+    // SAFETY: valid out pointer; the master is ours.
+    unsafe {
+        assert_eq!(libc::waitpid(pid, &mut status, 0), pid);
+        libc::close(master);
+    }
+    assert!(libc::WIFEXITED(status), "{status:#x}");
+    assert_eq!(libc::WEXITSTATUS(status), 0, "failed step");
+}
+
+/// A file that stays PID 1's loses its set-ID bits; one given to its owner
+/// keeps them (only root may give a file away).
+#[test]
+fn a_file_that_stays_ours_loses_its_set_id_bits() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tmpdir();
+    let path = dir.path().join("f");
+    let f = std::fs::File::create(&path).unwrap();
+    ops::take_owner_and_mode(&f, 0, 0, 0o106_755).unwrap();
+    let mode = f.metadata().unwrap().mode() & 0o7777;
+    // SAFETY: no failure mode.
+    if unsafe { libc::geteuid() } == 0 {
+        assert_eq!(mode, 0o6755);
+    } else {
+        assert_eq!(mode, 0o755);
+    }
+}
+
+/// A failed copy leaves no temp file; an existing destination is kept.
+#[test]
+fn a_failed_copy_leaves_no_file() {
+    let dir = tmpdir();
+    let to = dir.path().join("to");
+    // A regular file whose read fails (EIO at address 0).
+    assert!(ops::copy_file(std::path::Path::new("/proc/self/mem"), &to).is_err());
+    assert!(!to.exists());
+
+    write_file(dir.path(), "from", "new");
+    write_file(dir.path(), "to", "old");
+    assert!(ops::copy_file(&dir.path().join("from"), &to).is_err());
+    assert_eq!(std::fs::read_to_string(&to).unwrap(), "old");
+}
+
+fn mkfifo(path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: valid C string.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+}
+
+/// `op`'s result, or a failure when it still waits after 5 s; a writer
+/// then opens `fifo`, so a blocked open of it ends.
+fn without_a_writer<T: Send + 'static>(
+    fifo: &std::path::Path,
+    op: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(op());
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+        Ok(v) => v,
+        Err(_) => {
+            let _writer = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(fifo);
+            panic!("blocked on a FIFO without a writer");
+        }
+    }
+}
+
+/// A FIFO does not hold the open, and the file reads blocking after it.
+#[test]
+fn open_read_does_not_wait_for_a_fifo_writer() {
+    use std::os::fd::AsRawFd;
+    let dir = tmpdir();
+    let fifo = dir.path().join("fifo");
+    mkfifo(&fifo);
+    let path = fifo.clone();
+    let f = without_a_writer(&fifo, move || ops::open_read(&path)).unwrap();
+    // SAFETY: fcntl on an open fd.
+    let fl = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETFL) };
+    assert_eq!(fl & libc::O_NONBLOCK, 0);
+}
+
+/// sed, grep and mv read regular files only: a FIFO or a device is refused
+/// on the open file.
+#[test]
+fn open_regular_refuses_a_fifo_and_a_device() {
+    let dir = tmpdir();
+    let fifo = dir.path().join("fifo");
+    mkfifo(&fifo);
+    let path = fifo.clone();
+    let err = without_a_writer(&fifo, move || ops::open_regular(&path, 0)).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    let err = ops::open_regular(std::path::Path::new("/dev/null"), 0).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    write_file(dir.path(), "f", "x");
+    assert!(ops::open_regular(&dir.path().join("f"), 0).is_ok());
+}
+
+/// mv's copy does not follow a link: mv recreates links itself.
+#[test]
+fn the_copy_refuses_a_link() {
+    let dir = tmpdir();
+    write_file(dir.path(), "f", "x");
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(dir.path().join("f"), &link).unwrap();
+    let to = dir.path().join("to");
+    let err = ops::copy_file(&link, &to).unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
+    assert!(!to.exists());
+}
+
+#[test]
+fn read_text_refuses_more_than_its_limit() {
+    let dir = tmpdir();
+    write_file(dir.path(), "four", "abcd");
+    write_file(dir.path(), "five", "abcde");
+    let open = |name| std::fs::File::open(dir.path().join(name)).unwrap();
+    assert_eq!(ops::read_text(open("four"), 4).unwrap(), "abcd");
+    let err = ops::read_text(open("five"), 4).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::FileTooLarge);
+}
+
+/// A line longer than one reply frame is skipped; the lines after it keep
+/// their numbers.
+#[test]
+fn grep_skips_a_line_longer_than_a_frame() {
+    let dir = tmpdir();
+    let mut body = "needle".to_string();
+    body.push_str(&"a".repeat(ops::GREP_MAX_LINE));
+    body.push_str("\nneedle\r\n");
+    write_file(dir.path(), "f", &body);
+    let path = dir.path().join("f").to_string_lossy().into_owned();
+    let Ok(FsResult::Grep { matches, truncated }) =
+        ops::grep(path, "needle".into(), false, false, vec![], vec![], 0, 0)
+    else {
+        panic!("grep failed");
+    };
+    assert!(!truncated);
+    assert_eq!(matches.len(), 1);
+    assert_eq!(
+        (matches[0].line, matches[0].content.as_str()),
+        (2, "needle")
+    );
+}
+
+/// download, grep, sed and mv read through `open_read`: a FIFO without a
+/// writer holds none of them, where a plain open would wait for a writer.
+#[test]
+fn download_reads_through_open_read() {
+    let dir = tmpdir();
+    let fifo = dir.path().join("fifo");
+    mkfifo(&fifo);
+    let path = fifo.to_string_lossy().into_owned();
+    let msgs = without_a_writer(&fifo, move || {
+        let (writer, rx) = mock_writer();
+        streaming::handle_read_start(path, &writer, 1, &Window::new(u32::MAX)).unwrap();
+        drop(writer);
+        collect_messages(rx)
+    });
+    assert!(matches!(msgs.last(), Some(ShellMessage::FsEnd)), "{msgs:?}");
+}
+
+#[test]
+fn grep_reads_through_open_read() {
+    let dir = tmpdir();
+    let fifo = dir.path().join("fifo");
+    mkfifo(&fifo);
+    let path = fifo.to_string_lossy().into_owned();
+    let res = without_a_writer(&fifo, move || {
+        ops::grep(path, "x".into(), false, false, vec![], vec![], 0, 0)
+    });
+    assert!(res.is_err());
+}
+
+#[test]
+fn sed_reads_through_open_read() {
+    let dir = tmpdir();
+    let fifo = dir.path().join("fifo");
+    mkfifo(&fifo);
+    let path = fifo.to_string_lossy().into_owned();
+    let res = without_a_writer(&fifo, move || {
+        ops::sed(
+            vec![path],
+            None,
+            false,
+            vec![],
+            vec![],
+            "x".into(),
+            "y".into(),
+            false,
+            false,
+            false,
+        )
+    });
+    let Ok(FsResult::Sed { results, .. }) = res else {
+        panic!("sed failed: {res:?}");
+    };
+    assert!(!results[0].success);
+}
+
+/// Across filesystems mv copies, through `open_read` too. Skipped where no
+/// second filesystem is at hand.
+#[test]
+fn mv_reads_through_open_read() {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(shm) = tempfile::tempdir_in("/dev/shm") else {
+        eprintln!("[skip] mv test: no /dev/shm");
+        return;
+    };
+    let dir = tmpdir();
+    let dev = |p: &std::path::Path| std::fs::metadata(p).unwrap().dev();
+    if dev(shm.path()) == dev(dir.path()) {
+        eprintln!("[skip] mv test: /dev/shm and the temp dir share a filesystem");
+        return;
+    }
+    let fifo = shm.path().join("fifo");
+    mkfifo(&fifo);
+    let (src, dst) = (
+        fifo.to_string_lossy().into_owned(),
+        dir.path().join("moved").to_string_lossy().into_owned(),
+    );
+    let res = without_a_writer(&fifo, move || ops::mv(src, dst, false));
+    assert!(res.is_err());
+    assert!(fifo.exists());
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "a temp file is left"
+    );
+}
+
+/// The line limit counts no line ending: a line of exactly the limit is
+/// matched with an LF or a CRLF ending, and one byte more is skipped.
+#[test]
+fn grep_keeps_a_line_of_exactly_the_limit_with_either_ending() {
+    let dir = tmpdir();
+    let line = |len: usize| format!("needle{}", "a".repeat(len - "needle".len()));
+    let max = ops::GREP_MAX_LINE;
+    let body = [
+        line(max) + "\n",
+        line(max) + "\r\n",
+        line(max + 1) + "\r\n",
+        line(max + 1) + "\n",
+        "needle".to_string(),
+    ]
+    .concat();
+    write_file(dir.path(), "f", &body);
+    let path = dir.path().join("f").to_string_lossy().into_owned();
+    let Ok(FsResult::Grep { matches, .. }) =
+        ops::grep(path, "needle".into(), false, false, vec![], vec![], 0, 0)
+    else {
+        panic!("grep failed");
+    };
+    let got: Vec<_> = matches.iter().map(|m| (m.line, m.content.len())).collect();
+    assert_eq!(got, [(1, max), (2, max), (5, 6)]);
+}
+
+/// A refused chown, EPERM or EINVAL (an id with no mapping, as in the
+/// jail), keeps the copy and drops its set-ID bits; another error fails it.
+/// A source with an overflow id drops them even when its chown works, as
+/// root's does.
+#[test]
+fn a_refused_chown_keeps_the_file_without_set_id_bits() {
+    let err = std::io::Error::from_raw_os_error;
+    let over = (65534, 65534);
+    let cases = [
+        (Ok(()), (1, 2), 0o6755),
+        (Ok(()), (65534, 2), 0o755),
+        (Ok(()), (1, 65534), 0o755),
+        (Ok(()), (65534, 65534), 0o755),
+        (Err(libc::EPERM), (1, 2), 0o755),
+        (Err(libc::EINVAL), (1, 2), 0o755),
+        (Err(libc::EINVAL), (1, 65534), 0o755),
+    ];
+    for (chown, ids, want) in cases {
+        let got = ops::mode_after_chown(chown.map_err(err), 0o6755, ids, over).unwrap();
+        assert_eq!(got, want, "{chown:?} {ids:?}");
+    }
+    assert!(ops::mode_after_chown(Err(err(libc::EIO)), 0o6755, (1, 2), over).is_err());
+}
+
+/// sed refuses a result larger than its limit, before it is built: an empty
+/// match with a long replacement, a literal one, and an expansion of `$0`.
+/// The file stays as it was.
+#[test]
+fn sed_refuses_a_result_larger_than_its_limit() {
+    let dir = tmpdir();
+    write_file(dir.path(), "f", &"a".repeat(1000));
+    let path = dir.path().join("f");
+    let long = "b".repeat(1 << 20);
+    let dollars = "$0".repeat(40_000);
+    let cases: [(&str, &str, bool, bool); 4] = [
+        ("", &long, true, false),
+        ("a", &long, false, false),
+        ("A", &long, false, true),
+        ("a+", &dollars, true, false),
+    ];
+    for (pattern, replacement, regex, ignore_case) in cases {
+        let Ok(FsResult::Sed { results, .. }) = ops::sed(
+            vec![path.to_string_lossy().into()],
+            None,
+            false,
+            vec![],
+            vec![],
+            pattern.into(),
+            replacement.into(),
+            regex,
+            false,
+            ignore_case,
+        ) else {
+            panic!("sed failed");
+        };
+        assert!(!results[0].success, "{pattern:?}");
+        assert!(results[0].error.as_deref().unwrap().contains("larger than"));
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "a".repeat(1000));
+}
+
+/// Runs sed on a file of `text`; the file's text after it.
+fn sed_text(text: &str, pattern: &str, replacement: &str, first_only: bool) -> String {
+    let dir = tmpdir();
+    write_file(dir.path(), "f", text);
+    let path = dir.path().join("f");
+    let res = ops::sed(
+        vec![path.to_string_lossy().into()],
+        None,
+        false,
+        vec![],
+        vec![],
+        pattern.into(),
+        replacement.into(),
+        true,
+        first_only,
+        false,
+    );
+    let Ok(FsResult::Sed { results, .. }) = res else {
+        panic!("sed failed: {res:?}");
+    };
+    assert!(results[0].success, "{:?}", results[0].error);
+    std::fs::read_to_string(&path).unwrap()
+}
+
+/// sed gives what `Regex::replace_all` and `replacen` give, line by line.
+#[test]
+fn sed_replaces_as_the_regex_crate_does() {
+    let cases = [
+        ("(a)(b)", "$1a"),
+        ("(a)(b)", "${1}a"),
+        ("(a)(b)", "[$2$1]"),
+        ("b", "$$"),
+        ("(a)", "$9"),
+        ("(?P<w>[a-z]+)", "<$w>"),
+        ("(?P<w>[a-z]+)", "<${w}_>"),
+        ("(?P<w>[a-z]+)", "<$w_>"),
+        ("a*", "-"),
+        ("x*", "-"),
+        ("é+", "[$0]"),
+        ("(a)", "${1"),
+        ("(a)", "a$"),
+        ("(a)", "$ {1} $-"),
+        ("(a)|(b)", "[$1|$2]"),
+        ("(b)?c", "<$1>"),
+    ];
+    let text = "ab ab baaac\ncafé éé abc\n\nxyz";
+    for (pattern, replacement) in cases {
+        let re = regex::Regex::new(pattern).unwrap();
+        for first_only in [false, true] {
+            let want: String = text
+                .split_inclusive('\n')
+                .map(|full| {
+                    let line = full.strip_suffix('\n').unwrap_or(full);
+                    let done = match first_only {
+                        true => re.replacen(line, 1, replacement),
+                        false => re.replace_all(line, replacement),
+                    };
+                    done.into_owned() + &full[line.len()..]
+                })
+                .collect();
+            let got = sed_text(text, pattern, replacement, first_only);
+            assert_eq!(
+                got, want,
+                "{pattern:?} {replacement:?} first_only={first_only}"
+            );
+        }
+    }
+}
+
+/// The size of each expansion is exact, for any template: it is compared
+/// with `Captures::expand` on generated templates.
+#[test]
+fn a_templates_size_is_its_expansion() {
+    let alphabet = [
+        '$', '{', '}', '0', '1', '2', '9', 'a', 'w', '_', 'x', 'é', ' ',
+    ];
+    // Groups 2 of the 2nd and 4th take no part in the match.
+    let regexes = [
+        r"(?P<w>a)(b)?(c*)",
+        r"(?P<w>a)(x)?(c*)",
+        r"abc",
+        r"(a)|(b)",
+        r"(?P<a1>a)(?P<_x>b)(c)",
+    ];
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for pattern in regexes {
+        let re = regex::Regex::new(pattern).unwrap();
+        let caps = re.captures("zabcc").unwrap();
+        for _ in 0..20_000 {
+            let len = (next() % 12) as usize;
+            let raw: String = (0..len)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect();
+            let mut expanded = String::new();
+            caps.expand(&raw, &mut expanded);
+            let template = ops::Template::parse(&raw, &re);
+            assert_eq!(template.size(&caps), expanded.len(), "{pattern:?} {raw:?}");
+        }
+    }
+}
+
+/// A result of exactly `SED_MAX_BYTES` is in the limit.
+#[test]
+fn sed_accepts_a_result_of_exactly_its_limit() {
+    let max = ops::SED_MAX_BYTES as usize;
+    let text = "a".repeat(max - 3) + "\nab";
+    let got = sed_text(&text, "b", "$$", false);
+    assert_eq!(got.len(), max);
+    assert!(got.ends_with("\na$"));
+}
+
+/// The expansion size holds when it is the whole budget: one byte less is
+/// refused (a 17 MiB line through `(.)(.*)` -> `$2$1`, made small).
+#[test]
+fn replace_line_takes_an_expansion_of_exactly_its_budget() {
+    let re = regex::Regex::new("(.)(.*)").unwrap();
+    let template = ops::Template::parse("$2$1", &re);
+    let got = ops::replace_line(&re, "abcdef", &template, false, 6);
+    assert_eq!(got, Some(("bcdefa".to_string(), 1)));
+    assert_eq!(ops::replace_line(&re, "abcdef", &template, false, 5), None);
+}
+
+/// sed gives its result the owner and mode of the file it read, not of
+/// what the path holds after the read.
+#[test]
+fn sed_takes_the_mode_of_the_file_it_read() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = tmpdir();
+    write_file(dir.path(), "f", "a\n");
+    let path = dir.path().join("f");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    fn chmod(p: &std::path::Path) {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o604)).unwrap();
+    }
+    ops::SED_AFTER_READ.set(Some(chmod));
+    let res = ops::sed(
+        vec![path.to_string_lossy().into()],
+        None,
+        false,
+        vec![],
+        vec![],
+        "a".into(),
+        "b".into(),
+        false,
+        false,
+        false,
+    );
+    ops::SED_AFTER_READ.set(None);
+    let Ok(FsResult::Sed { results, .. }) = res else {
+        panic!("sed failed: {res:?}");
+    };
+    assert!(results[0].success, "{:?}", results[0].error);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "b\n");
+    assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o7777, 0o640);
+}
+
+/// A chown gives only the ids that differ; an overflow id always counts as
+/// different.
+#[test]
+fn the_chown_gives_only_the_ids_that_differ() {
+    let over = (65534, 65534);
+    let cases = [
+        ((1, 2), (1, 2), (None, None)),
+        ((1, 2), (3, 2), (Some(1), None)),
+        ((1, 2), (1, 3), (None, Some(2))),
+        ((1, 2), (3, 4), (Some(1), Some(2))),
+        ((65534, 2), (65534, 2), (Some(65534), None)),
+        ((1, 65534), (1, 65534), (None, Some(65534))),
+    ];
+    for (want, now, give) in cases {
+        assert_eq!(ops::ids_to_give(want, now, over), give, "{want:?} {now:?}");
+    }
+}
+
+/// A file given its own ids keeps its set-ID bits.
+#[test]
+fn a_file_given_its_own_ids_keeps_its_set_id_bits() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tmpdir();
+    let path = dir.path().join("f");
+    let f = std::fs::File::create(&path).unwrap();
+    // Our gid, not that of a set-GID temp dir: else chmod drops set-GID.
+    // SAFETY: no failure mode.
+    std::os::unix::fs::fchown(&f, None, Some(unsafe { libc::getegid() })).unwrap();
+    let md = f.metadata().unwrap();
+    ops::take_owner_and_mode(&f, md.uid(), md.gid(), 0o6755).unwrap();
+    assert_eq!(f.metadata().unwrap().mode() & 0o7777, 0o6755);
+}

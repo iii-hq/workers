@@ -33,7 +33,10 @@ pub struct TxQueryReq {
     pub params: Vec<Value>,
 }
 
-pub async fn handle(state: &AppState, req: TxQueryReq) -> Result<QueryResp, String> {
+pub async fn handle_transaction_query(
+    state: &AppState,
+    req: TxQueryReq,
+) -> Result<QueryResp, String> {
     if req.sql.trim().is_empty() {
         return Err(err_to_str(DbError::DriverError {
             driver: "(tx)".into(),
@@ -150,7 +153,7 @@ mod tests {
     async fn query_inside_active_tx_returns_rows() {
         let st = state();
         // Open a transaction
-        let begin = crate::handlers::begin_transaction::handle(
+        let begin = crate::handlers::begin_transaction::handle_begin_transaction(
             &st,
             serde_json::from_value(json!({ "db": "primary" })).unwrap(),
         )
@@ -158,7 +161,7 @@ mod tests {
         .unwrap();
         let tx_id = begin.transaction.id;
 
-        let resp = handle(
+        let resp = handle_transaction_query(
             &st,
             req(json!({
                 "transaction_id": tx_id,
@@ -174,7 +177,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn unknown_transaction_id_returns_not_found() {
         let st = state();
-        let err = handle(
+        let err = handle_transaction_query(
             &st,
             req(json!({
                 "transaction_id": "00000000-0000-0000-0000-000000000000",
@@ -189,13 +192,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn empty_sql_rejected_at_handler_boundary() {
         let st = state();
-        let begin = crate::handlers::begin_transaction::handle(
+        let begin = crate::handlers::begin_transaction::handle_begin_transaction(
             &st,
             serde_json::from_value(json!({ "db": "primary" })).unwrap(),
         )
         .await
         .unwrap();
-        let err = handle(
+        let err = handle_transaction_query(
             &st,
             req(json!({ "transaction_id": begin.transaction.id, "sql": "  " })),
         )
@@ -212,13 +215,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn rejects_commit_via_query() {
         let st = state();
-        let begin = crate::handlers::begin_transaction::handle(
+        let begin = crate::handlers::begin_transaction::handle_begin_transaction(
             &st,
             serde_json::from_value(json!({ "db": "primary" })).unwrap(),
         )
         .await
         .unwrap();
-        let err = handle(
+        let err = handle_transaction_query(
             &st,
             req(json!({ "transaction_id": begin.transaction.id, "sql": "COMMIT" })),
         )
@@ -231,13 +234,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn rejects_rollback_via_query() {
         let st = state();
-        let begin = crate::handlers::begin_transaction::handle(
+        let begin = crate::handlers::begin_transaction::handle_begin_transaction(
             &st,
             serde_json::from_value(json!({ "db": "primary" })).unwrap(),
         )
         .await
         .unwrap();
-        let err = handle(
+        let err = handle_transaction_query(
             &st,
             req(json!({ "transaction_id": begin.transaction.id, "sql": "ROLLBACK" })),
         )
@@ -251,13 +254,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn rejects_block_comment_prefixed_commit_via_query() {
         let st = state();
-        let begin = crate::handlers::begin_transaction::handle(
+        let begin = crate::handlers::begin_transaction::handle_begin_transaction(
             &st,
             serde_json::from_value(json!({ "db": "primary" })).unwrap(),
         )
         .await
         .unwrap();
-        let err = handle(
+        let err = handle_transaction_query(
             &st,
             req(json!({
                 "transaction_id": begin.transaction.id,
@@ -272,13 +275,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn rejects_start_transaction_via_query() {
         let st = state();
-        let begin = crate::handlers::begin_transaction::handle(
+        let begin = crate::handlers::begin_transaction::handle_begin_transaction(
             &st,
             serde_json::from_value(json!({ "db": "primary" })).unwrap(),
         )
         .await
         .unwrap();
-        let err = handle(
+        let err = handle_transaction_query(
             &st,
             req(json!({
                 "transaction_id": begin.transaction.id,

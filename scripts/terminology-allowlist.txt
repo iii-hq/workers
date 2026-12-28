@@ -151,6 +151,8 @@ tech-specs/2026-12-chat-harnesses/README.md:wake
 # A tokio sweep task waking on a timer; terminal mouse events waking the TUI.
 tech-specs/2026-11-mcp-gateway/README.md:wakes every 60 s
 workers-dev/README.md:which wakes the
+# The futex operations that a seccomp filter allows.
+sandbox-libkrun/src/cli/sealed_jail/README.md:futex wait and wake
 # Vendored sherpa-onnx docs: "wake word" is a speech-recognition term.
 voice/vendor/:wake
 # Old transcripts carry the pre-rename notice prefix (split across two lines).

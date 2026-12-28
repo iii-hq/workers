@@ -3,7 +3,9 @@
 use super::{AppState, err_to_str, validate_key};
 use crate::backend::PresignPostReq as BackendPresignPostReq;
 use crate::error::{StorageError, backend_error_to_storage};
+use crate::fx::{LocalObjects, OnObjectCreated};
 use chrono::{DateTime, Utc};
+use iii_sdk::fx::{Call, Delete, Fx, Write};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -33,7 +35,10 @@ pub struct PresignPostResp {
     pub expires_at: DateTime<Utc>,
 }
 
-pub async fn handle(state: &AppState, req: PresignPostReq) -> Result<PresignPostResp, String> {
+pub async fn handle_presign_post(
+    state: &AppState,
+    req: PresignPostReq,
+) -> Result<PresignPostResp, String> {
     if req.key.is_empty() || req.content_type.is_empty() {
         return Err(err_to_str(StorageError::InvalidPresignParams {
             reason: "key and content_type must not be empty".into(),
@@ -61,6 +66,10 @@ pub async fn handle(state: &AppState, req: PresignPostReq) -> Result<PresignPost
             expires_in_seconds: req.expires_in_seconds,
             max_size_bytes: req.max_size_bytes,
         })
+        // The holder of the form writes the object later (`local` buckets only).
+        .fx::<Write<LocalObjects>>()
+        .fx::<Delete<LocalObjects>>()
+        .fx::<Call<OnObjectCreated>>()
         .await
         .map_err(|error| {
             err_to_str(backend_error_to_storage(

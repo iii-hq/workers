@@ -3,6 +3,9 @@
 use crate::config::{PoolConfig, TlsConfig};
 use crate::connector::Connector;
 use crate::error::DbError;
+use crate::fx::MysqlHost;
+use crate::fx::{Mysql, SshServer};
+use iii_sdk::fx::{Connect, Fx};
 use mysql_async::{Pool as MyPool, PoolConstraints, PoolOpts};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -110,9 +113,21 @@ impl MysqlPool {
     async fn get_conn(&self) -> Result<MysqlConn, mysql_async::Error> {
         if let Some(fallback) = &self.fallback {
             if self.use_fallback.load(Ordering::Relaxed) {
-                return fallback.get_conn().await;
+                return fallback
+                    .get_conn()
+                    .await
+                    .fx::<Connect<Mysql>>()
+                    .fx::<Connect<MysqlHost>>()
+                    .fx::<Connect<SshServer>>();
             }
-            return match self.inner.get_conn().await {
+            return match self
+                .inner
+                .get_conn()
+                .await
+                .fx::<Connect<Mysql>>()
+                .fx::<Connect<MysqlHost>>()
+                .fx::<Connect<SshServer>>()
+            {
                 Err(mysql_async::Error::Driver(
                     mysql_async::DriverError::NoClientSslFlagFromServer,
                 )) => {
@@ -120,7 +135,12 @@ impl MysqlPool {
                     // case that falls back. A failed certificate check never
                     // lands here.
                     self.use_fallback.store(true, Ordering::Relaxed);
-                    fallback.get_conn().await
+                    fallback
+                        .get_conn()
+                        .await
+                        .fx::<Connect<Mysql>>()
+                        .fx::<Connect<MysqlHost>>()
+                        .fx::<Connect<SshServer>>()
                 }
                 other => other,
             };

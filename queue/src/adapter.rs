@@ -250,6 +250,93 @@ impl<T> From<Vec<T>> for Found<T> {
 /// changes.
 pub type FixData<'a> = dyn Fn(&Value) -> anyhow::Result<Value> + Send + Sync + 'a;
 
+/// The function queue transport: `engine::queue::enqueue` publishes through
+/// it, and the runtime consumes from it.
+#[allow(clippy::too_many_arguments)]
+#[async_trait]
+pub trait FunctionQueues: Send + Sync + 'static {
+    /// Publish a message directly onto a function's dedicated queue.
+    #[allow(clippy::too_many_arguments)]
+    async fn publish_to_function_queue(
+        &self,
+        _queue_name: &str,
+        _function_id: &str,
+        _data: Value,
+        _message_id: &str,
+        _max_retries: u32,
+        _backoff_ms: u64,
+        _traceparent: Option<String>,
+        _baggage: Option<String>,
+        // Target namespace captured at enqueue; adapters persist it in their
+        // native message so consumers can resolve the queued function there.
+        _namespace: Option<String>,
+        // AMQP message priority (`None` = default). Honored by adapters whose
+        // queues are declared as priority queues; others ignore it.
+        _priority: Option<u8>,
+    ) -> anyhow::Result<()>;
+
+    /// Set up transport topology for a function queue (exchanges, queues,
+    /// bindings). Called once per queue during initialization.
+    async fn setup_function_queue(
+        &self,
+        queue_name: &str,
+        config: &FunctionQueueConfig,
+    ) -> anyhow::Result<()>;
+
+    /// Start consuming from a function queue. Returns a receiver that yields
+    /// `QueueMessage`s.
+    async fn consume_function_queue(
+        &self,
+        queue_name: &str,
+        prefetch: u32,
+    ) -> anyhow::Result<mpsc::Receiver<QueueMessage>>;
+
+    /// Stop all active consumers for one named function queue and return any
+    /// unacknowledged deliveries to the transport before returning.
+    async fn stop_function_queue_consumer(&self, _queue_name: &str) -> anyhow::Result<()>;
+
+    /// Forget an in-memory queue definition after a failed apply. Durable
+    /// messages and transport topology are intentionally retained.
+    async fn forget_function_queue(&self, _queue_name: &str) -> anyhow::Result<()>;
+
+    /// Acknowledge successful processing of a message.
+    async fn ack_function_queue(&self, _queue_name: &str, _delivery_id: u64) -> anyhow::Result<()>;
+
+    /// The part of a transport that several workers share. `None` for one of
+    /// this worker alone: nobody else could take what it gives back.
+    fn shared(&self) -> Option<&dyn SharedQueues> {
+        None
+    }
+
+    /// Why a delivery failed, told before the [`Self::nack_function_queue`]
+    /// that settles it, for a transport that keeps it with the message.
+    async fn note_failures(&self, _queue_name: &str, _delivery_id: u64, _failed: Vec<Try>) {}
+
+    /// Where a delivery is now, for a transport that counts what waits: one
+    /// that was handed out waits all the same until its function is called.
+    async fn note_stage(&self, queue_name: &str, delivery_id: u64, stage: Stage);
+
+    /// Negative-acknowledge a message. When `attempt < max_retries`, the
+    /// adapter should route to retry. When `attempt >= max_retries`, the
+    /// adapter should route to the DLQ.
+    async fn nack_function_queue(
+        &self,
+        _queue_name: &str,
+        _delivery_id: u64,
+        _attempt: u32,
+        _max_retries: u32,
+    ) -> anyhow::Result<()>;
+}
+
+/// The function queues of a broker that other workers consume too.
+#[async_trait]
+pub trait SharedQueues: Send + Sync {
+    /// Give a delivery back to the broker unspent (no attempt counted), so another consumer can
+    /// take it: a worker that runs jobs in its own namespace does so with a job whose function is
+    /// not registered there.
+    async fn give_back(&self, queue_name: &str, delivery_id: u64) -> anyhow::Result<()>;
+}
+
 /// Transport abstraction implemented by every queue backend adapter
 /// (builtin in-process store, RabbitMQ, SQS, ...).
 ///
@@ -258,14 +345,24 @@ pub type FixData<'a> = dyn Fn(&Value) -> anyhow::Result<Value> + Send + Sync + '
 #[allow(clippy::too_many_arguments)]
 #[async_trait]
 pub trait QueueAdapter: Send + Sync + 'static {
-    /// Enqueue a message onto `topic`.
+    /// The function queue side of this adapter. `None` for one that has no
+    /// function queues (redis). Ask the adapter of
+    /// [`SwappableAdapter::current`], not the hot-swap adapter itself.
+    fn function_queues(self: Arc<Self>) -> Option<Arc<dyn FunctionQueues>> {
+        None
+    }
+
+    /// Enqueue a message onto `topic`. `Ok` means the transport took the
+    /// message for every subscription the topic routes to. An error means that
+    /// at least one of them may not have it: the publisher sends it again, and
+    /// a subscription that did get it then sees it twice.
     async fn enqueue(
         &self,
         topic: &str,
         data: Value,
         traceparent: Option<String>,
         baggage: Option<String>,
-    );
+    ) -> anyhow::Result<()>;
 
     /// Register a subscription (`id`) on `topic` that hands each delivered
     /// message to `subscriber` ([`Subscriber::deliver`]), a
@@ -311,32 +408,16 @@ pub trait QueueAdapter: Send + Sync + 'static {
         &self,
         topic: &str,
         message_ids: &[String],
-        _within: Duration,
-    ) -> anyhow::Result<Found<String>> {
-        let mut found = Vec::new();
-        for message_id in message_ids {
-            if self.redrive_dlq_message(topic, message_id).await? {
-                found.push(message_id.clone());
-            }
-        }
-        Ok(found.into())
-    }
+        within: Duration,
+    ) -> anyhow::Result<Found<String>>;
 
     /// As [`Self::redrive_dlq_messages`], discarding them.
     async fn discard_dlq_messages(
         &self,
         topic: &str,
         message_ids: &[String],
-        _within: Duration,
-    ) -> anyhow::Result<Found<String>> {
-        let mut found = Vec::new();
-        for message_id in message_ids {
-            if self.discard_dlq_message(topic, message_id).await? {
-                found.push(message_id.clone());
-            }
-        }
-        Ok(found.into())
-    }
+        within: Duration,
+    ) -> anyhow::Result<Found<String>>;
 
     /// The dead letters with these ids that are there, wherever they are in
     /// the list, as [`Self::dlq_peek`] shows them. `within` as in
@@ -345,20 +426,13 @@ pub trait QueueAdapter: Send + Sync + 'static {
         &self,
         topic: &str,
         message_ids: &[String],
-        _within: Duration,
-    ) -> anyhow::Result<Found<Value>> {
-        let all = self.dlq_peek(topic, 0, u64::MAX).await?;
-        let asked = |message: &Value| {
-            let id = message.get("id").and_then(Value::as_str);
-            id.is_some_and(|id| message_ids.iter().any(|asked| asked == id))
-        };
-        Ok(all.into_iter().filter(asked).collect::<Vec<_>>().into())
-    }
+        within: Duration,
+    ) -> anyhow::Result<Found<Value>>;
 
     /// What the store still holds that [`Self::list_topics`] and the calls by
     /// topic leave out. Empty when the transport cannot tell.
-    async fn left_behind(&self) -> anyhow::Result<Vec<LeftBehind>> {
-        Ok(Vec::new())
+    async fn left_behind(&self) -> Vec<LeftBehind> {
+        Vec::new()
     }
 
     /// What this transport can tell and do.
@@ -382,8 +456,8 @@ pub trait QueueAdapter: Send + Sync + 'static {
 
     /// What waits on `topic`, with the messages `look` asks for. `None` when
     /// the transport cannot look without taking them.
-    async fn waiting(&self, _topic: &str, _look: Look<'_>) -> anyhow::Result<Option<Waiting>> {
-        Ok(None)
+    async fn waiting(&self, _topic: &str, _look: Look<'_>) -> Option<Waiting> {
+        None
     }
 
     /// Whether what is published to `topic` could only end in the named queue
@@ -392,28 +466,11 @@ pub trait QueueAdapter: Send + Sync + 'static {
         false
     }
 
-    /// Why a delivery failed, told before the [`Self::nack_function_queue`]
-    /// that settles it, for a transport that keeps it with the message.
-    async fn note_failures(&self, _queue_name: &str, _delivery_id: u64, _failed: Vec<Try>) {}
-
-    /// Where a delivery is now, for a transport that counts what waits: one
-    /// that was handed out waits all the same until its function is called.
-    async fn note_stage(&self, _queue_name: &str, _delivery_id: u64, _stage: Stage) {}
-
     /// Count of messages currently in `topic`'s dead-letter queue.
     async fn dlq_count(&self, topic: &str) -> anyhow::Result<u64>;
 
-    /// Peek at up to `count` dead-lettered messages on `topic`,
-    /// non-destructively. Default implementation delegates to
-    /// [`Self::dlq_peek`] starting at offset 0.
-    async fn dlq_messages(&self, topic: &str, count: usize) -> anyhow::Result<Vec<Value>> {
-        self.dlq_peek(topic, 0, count as u64).await
-    }
-
     /// List all known queue topics.
-    async fn list_topics(&self) -> anyhow::Result<Vec<TopicInfo>> {
-        Ok(vec![])
-    }
+    async fn list_topics(&self) -> anyhow::Result<Vec<TopicInfo>>;
 
     /// Get stats for a specific topic.
     async fn topic_stats(&self, _topic: &str) -> anyhow::Result<TopicStats> {
@@ -442,98 +499,12 @@ pub trait QueueAdapter: Send + Sync + 'static {
     async fn connection_lost(&self) {
         std::future::pending::<()>().await
     }
-
-    // -- Function queue transport methods --
-    //
-    // The engine routes `CallAction::Enqueue` through the standalone
-    // `engine::queue::enqueue` provider, which publishes through this surface.
-
-    /// Publish a message directly onto a function's dedicated queue.
-    #[allow(clippy::too_many_arguments)]
-    async fn publish_to_function_queue(
-        &self,
-        _queue_name: &str,
-        _function_id: &str,
-        _data: Value,
-        _message_id: &str,
-        _max_retries: u32,
-        _backoff_ms: u64,
-        _traceparent: Option<String>,
-        _baggage: Option<String>,
-        // Target namespace captured at enqueue; adapters persist it in their
-        // native message so consumers can resolve the queued function there.
-        _namespace: Option<String>,
-        // AMQP message priority (`None` = default). Honored by adapters whose
-        // queues are declared as priority queues; others ignore it.
-        _priority: Option<u8>,
-    ) -> anyhow::Result<()> {
-        anyhow::bail!("function queue publishing is not supported by this adapter")
-    }
-
-    /// Set up transport topology for a function queue (exchanges, queues,
-    /// bindings). Called once per queue during initialization.
-    async fn setup_function_queue(
-        &self,
-        _queue_name: &str,
-        _config: &FunctionQueueConfig,
-    ) -> anyhow::Result<()> {
-        Ok(()) // no-op by default (schemaless stores like builtin)
-    }
-
-    /// Start consuming from a function queue. Returns a receiver that yields
-    /// `QueueMessage`s.
-    async fn consume_function_queue(
-        &self,
-        _queue_name: &str,
-        _prefetch: u32,
-    ) -> anyhow::Result<mpsc::Receiver<QueueMessage>> {
-        anyhow::bail!("function queue consumption is not supported by this adapter")
-    }
-
-    /// Stop all active consumers for one named function queue and return any
-    /// unacknowledged deliveries to the transport before returning.
-    async fn stop_function_queue_consumer(&self, _queue_name: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    /// Forget an in-memory queue definition after a failed apply. Durable
-    /// messages and transport topology are intentionally retained.
-    async fn forget_function_queue(&self, _queue_name: &str) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    /// Acknowledge successful processing of a message.
-    async fn ack_function_queue(&self, _queue_name: &str, _delivery_id: u64) -> anyhow::Result<()> {
-        Ok(()) // no-op by default
-    }
-
-    /// Give a delivery back to the broker unspent (no attempt counted), so another consumer can
-    /// take it: a worker that runs jobs in its own namespace does so with a job whose function is
-    /// not registered there.
-    async fn release_function_queue(
-        &self,
-        _queue_name: &str,
-        _delivery_id: u64,
-    ) -> anyhow::Result<()> {
-        anyhow::bail!("this queue adapter cannot give a delivery back")
-    }
-
-    /// Negative-acknowledge a message. When `attempt < max_retries`, the
-    /// adapter should route to retry. When `attempt >= max_retries`, the
-    /// adapter should route to the DLQ.
-    async fn nack_function_queue(
-        &self,
-        _queue_name: &str,
-        _delivery_id: u64,
-        _attempt: u32,
-        _max_retries: u32,
-    ) -> anyhow::Result<()> {
-        Ok(()) // no-op by default
-    }
 }
 
 /// Hot-swappable [`QueueAdapter`]: holds the currently active adapter behind
-/// an `RwLock` and forwards every trait method to it. A configuration change
+/// an `RwLock` and forwards every trait method to it but
+/// [`QueueAdapter::function_queues`], which cannot wait for the lock: ask the
+/// adapter of [`Self::current`] for them. A configuration change
 /// replaces the inner adapter (e.g. builtin -> file-backed builtin) without
 /// the subscribers or service functions needing to know a swap happened.
 #[derive(Clone)]
@@ -563,7 +534,7 @@ impl SwappableAdapter {
         self.name.read().await.clone()
     }
 
-    pub async fn replace(&self, adapter: Arc<dyn QueueAdapter>, name: impl Into<String>) {
+    pub async fn replace_adapter(&self, adapter: Arc<dyn QueueAdapter>, name: impl Into<String>) {
         *self.inner.write().await = adapter;
         *self.name.write().await = name.into();
     }
@@ -577,11 +548,11 @@ impl QueueAdapter for SwappableAdapter {
         data: Value,
         traceparent: Option<String>,
         baggage: Option<String>,
-    ) {
+    ) -> anyhow::Result<()> {
         self.current()
             .await
             .enqueue(topic, data, traceparent, baggage)
-            .await;
+            .await
     }
 
     async fn subscribe(
@@ -671,11 +642,11 @@ impl QueueAdapter for SwappableAdapter {
             .await
     }
 
-    async fn left_behind(&self) -> anyhow::Result<Vec<LeftBehind>> {
+    async fn left_behind(&self) -> Vec<LeftBehind> {
         self.current().await.left_behind().await
     }
 
-    async fn waiting(&self, topic: &str, look: Look<'_>) -> anyhow::Result<Option<Waiting>> {
+    async fn waiting(&self, topic: &str, look: Look<'_>) -> Option<Waiting> {
         self.current().await.waiting(topic, look).await
     }
 
@@ -683,26 +654,8 @@ impl QueueAdapter for SwappableAdapter {
         self.current().await.is_only_a_queue(topic).await
     }
 
-    async fn note_failures(&self, queue_name: &str, delivery_id: u64, failed: Vec<Try>) {
-        self.current()
-            .await
-            .note_failures(queue_name, delivery_id, failed)
-            .await;
-    }
-
-    async fn note_stage(&self, queue_name: &str, delivery_id: u64, stage: Stage) {
-        self.current()
-            .await
-            .note_stage(queue_name, delivery_id, stage)
-            .await;
-    }
-
     async fn dlq_count(&self, topic: &str) -> anyhow::Result<u64> {
         self.current().await.dlq_count(topic).await
-    }
-
-    async fn dlq_messages(&self, topic: &str, count: usize) -> anyhow::Result<Vec<Value>> {
-        self.current().await.dlq_messages(topic, count).await
     }
 
     async fn list_topics(&self) -> anyhow::Result<Vec<TopicInfo>> {
@@ -720,100 +673,6 @@ impl QueueAdapter for SwappableAdapter {
     async fn shutdown(&self) {
         self.current().await.shutdown().await;
     }
-
-    async fn publish_to_function_queue(
-        &self,
-        queue_name: &str,
-        function_id: &str,
-        data: Value,
-        message_id: &str,
-        max_retries: u32,
-        backoff_ms: u64,
-        traceparent: Option<String>,
-        baggage: Option<String>,
-        namespace: Option<String>,
-        priority: Option<u8>,
-    ) -> anyhow::Result<()> {
-        self.current()
-            .await
-            .publish_to_function_queue(
-                queue_name,
-                function_id,
-                data,
-                message_id,
-                max_retries,
-                backoff_ms,
-                traceparent,
-                baggage,
-                namespace,
-                priority,
-            )
-            .await
-    }
-
-    async fn setup_function_queue(
-        &self,
-        queue_name: &str,
-        config: &FunctionQueueConfig,
-    ) -> anyhow::Result<()> {
-        self.current()
-            .await
-            .setup_function_queue(queue_name, config)
-            .await
-    }
-
-    async fn consume_function_queue(
-        &self,
-        queue_name: &str,
-        prefetch: u32,
-    ) -> anyhow::Result<mpsc::Receiver<QueueMessage>> {
-        self.current()
-            .await
-            .consume_function_queue(queue_name, prefetch)
-            .await
-    }
-
-    async fn stop_function_queue_consumer(&self, queue_name: &str) -> anyhow::Result<()> {
-        self.current()
-            .await
-            .stop_function_queue_consumer(queue_name)
-            .await
-    }
-
-    async fn forget_function_queue(&self, queue_name: &str) -> anyhow::Result<()> {
-        self.current().await.forget_function_queue(queue_name).await
-    }
-
-    async fn ack_function_queue(&self, queue_name: &str, delivery_id: u64) -> anyhow::Result<()> {
-        self.current()
-            .await
-            .ack_function_queue(queue_name, delivery_id)
-            .await
-    }
-
-    async fn release_function_queue(
-        &self,
-        queue_name: &str,
-        delivery_id: u64,
-    ) -> anyhow::Result<()> {
-        self.current()
-            .await
-            .release_function_queue(queue_name, delivery_id)
-            .await
-    }
-
-    async fn nack_function_queue(
-        &self,
-        queue_name: &str,
-        delivery_id: u64,
-        attempt: u32,
-        max_retries: u32,
-    ) -> anyhow::Result<()> {
-        self.current()
-            .await
-            .nack_function_queue(queue_name, delivery_id, attempt, max_retries)
-            .await
-    }
 }
 
 #[cfg(test)]
@@ -824,19 +683,29 @@ mod tests {
     #[derive(Default)]
     struct CountingAdapter {
         enqueue_calls: AtomicU64,
-        function_publish_calls: AtomicU64,
     }
 
     #[async_trait]
     impl QueueAdapter for CountingAdapter {
+        fn function_queues(
+            self: std::sync::Arc<Self>,
+        ) -> Option<std::sync::Arc<dyn crate::adapter::FunctionQueues>> {
+            Some(self)
+        }
+
+        async fn list_topics(&self) -> anyhow::Result<Vec<crate::adapter::TopicInfo>> {
+            Ok(vec![])
+        }
+
         async fn enqueue(
             &self,
             _topic: &str,
             _data: Value,
             _traceparent: Option<String>,
             _baggage: Option<String>,
-        ) {
+        ) -> anyhow::Result<()> {
             self.enqueue_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
         }
 
         async fn subscribe(
@@ -870,11 +739,60 @@ mod tests {
             Ok(false)
         }
 
+        async fn redrive_dlq_messages(
+            &self,
+            _topic: &str,
+            _message_ids: &[String],
+            _within: Duration,
+        ) -> anyhow::Result<Found<String>> {
+            Ok(Vec::new().into())
+        }
+
+        async fn discard_dlq_messages(
+            &self,
+            _topic: &str,
+            _message_ids: &[String],
+            _within: Duration,
+        ) -> anyhow::Result<Found<String>> {
+            Ok(Vec::new().into())
+        }
+
+        async fn dlq_find(
+            &self,
+            _topic: &str,
+            _message_ids: &[String],
+            _within: Duration,
+        ) -> anyhow::Result<Found<Value>> {
+            Ok(Vec::new().into())
+        }
+
         async fn dlq_count(&self, _topic: &str) -> anyhow::Result<u64> {
             Ok(0)
         }
 
         async fn shutdown(&self) {}
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[async_trait::async_trait]
+    impl crate::adapter::FunctionQueues for CountingAdapter {
+        async fn note_stage(&self, _: &str, _: u64, _: crate::adapter::Stage) {}
+
+        async fn setup_function_queue(
+            &self,
+            _: &str,
+            _: &crate::adapter::FunctionQueueConfig,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn consume_function_queue(
+            &self,
+            _: &str,
+            _: u32,
+        ) -> anyhow::Result<tokio::sync::mpsc::Receiver<crate::adapter::QueueMessage>> {
+            anyhow::bail!("function queue consumption is not supported by this adapter")
+        }
 
         async fn publish_to_function_queue(
             &self,
@@ -889,7 +807,22 @@ mod tests {
             _namespace: Option<String>,
             _priority: Option<u8>,
         ) -> anyhow::Result<()> {
-            self.function_publish_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn stop_function_queue_consumer(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn forget_function_queue(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn ack_function_queue(&self, _: &str, _: u64) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn nack_function_queue(&self, _: &str, _: u64, _: u32, _: u32) -> anyhow::Result<()> {
             Ok(())
         }
     }
@@ -898,12 +831,18 @@ mod tests {
     async fn current_reflects_replace() {
         let first = Arc::new(CountingAdapter::default());
         let swappable = SwappableAdapter::new(first.clone(), "first");
-        swappable.enqueue("demo", Value::Null, None, None).await;
+        swappable
+            .enqueue("demo", Value::Null, None, None)
+            .await
+            .unwrap();
         assert_eq!(first.enqueue_calls.load(Ordering::SeqCst), 1);
 
         let second = Arc::new(CountingAdapter::default());
-        swappable.replace(second.clone(), "second").await;
-        swappable.enqueue("demo", Value::Null, None, None).await;
+        swappable.replace_adapter(second.clone(), "second").await;
+        swappable
+            .enqueue("demo", Value::Null, None, None)
+            .await
+            .unwrap();
 
         assert_eq!(first.enqueue_calls.load(Ordering::SeqCst), 1);
         assert_eq!(second.enqueue_calls.load(Ordering::SeqCst), 1);
@@ -916,7 +855,7 @@ mod tests {
         assert_eq!(swappable.current_name().await, "builtin");
 
         let second = Arc::new(CountingAdapter::default());
-        swappable.replace(second, "redis").await;
+        swappable.replace_adapter(second, "redis").await;
         assert_eq!(swappable.current_name().await, "redis");
     }
 
@@ -942,27 +881,5 @@ mod tests {
             ..FunctionQueueConfig::default()
         };
         assert!(invalid.validate("harness-turn").is_err());
-    }
-
-    #[tokio::test]
-    async fn swappable_forwards_function_queue_publish_result() {
-        let adapter = Arc::new(CountingAdapter::default());
-        let swappable = SwappableAdapter::new(adapter.clone(), "counting");
-        swappable
-            .publish_to_function_queue(
-                "turns",
-                "harness::turn",
-                Value::Null,
-                "receipt-1",
-                3,
-                1_000,
-                None,
-                None,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        assert_eq!(adapter.function_publish_calls.load(Ordering::SeqCst), 1);
     }
 }

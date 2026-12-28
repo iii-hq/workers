@@ -3,12 +3,14 @@
 //! events a live screen observes.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::FunctionRef;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -18,7 +20,7 @@ use crate::keeper::{
     Ask, ChangeEvent, Keeper, Kept, ON_RUN_FN, ON_SCHEDULE_CHANGED_FN, RunEvent, Started, Written,
 };
 use crate::log::{Asker, Hour, Run, RunStatus, Totals};
-use crate::reader::{self, SESSION_STAMP};
+use crate::reader::{self, SESSION_STAMP, Told};
 use crate::schedules::{self, Origin, Owner, ScheduleRow, Schedules, owner_of, refused};
 use crate::titles;
 use chrono_tz::Tz;
@@ -614,7 +616,7 @@ impl Manager {
 
     /// Like a pause it changes nothing of what is called, so an agent's call
     /// needs no check of the harness.
-    async fn skip(&self, request: SkipRequest) -> Result<ScheduleResponse, Error> {
+    async fn skip_one(&self, request: SkipRequest) -> Result<ScheduleResponse, Error> {
         refuse_unknown_but_authority(request.unknown)?;
         let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
         let metadata = iii_sdk::current_invocation().and_then(|call| call.metadata);
@@ -623,11 +625,11 @@ impl Manager {
             undo: request.undo,
             by: asker(metadata.as_ref().map(|metadata| &metadata[SESSION_STAMP])),
         };
-        let written = self.keeper.skip(&request.id, &ask).await?;
+        let written = self.keeper.skip_fire(&request.id, &ask).await?;
         self.answer(written, viewer)
     }
 
-    async fn runs(&self, request: RunsRequest) -> Result<RunsResponse, Error> {
+    async fn list_runs(&self, request: RunsRequest) -> Result<RunsResponse, Error> {
         let limit = request.limit.unwrap_or(DEFAULT_RUNS).clamp(1, MAX_RUNS);
         let before = request.before.as_deref();
         if let Some(sent) = self.schedules.sent(&request.id).await? {
@@ -682,78 +684,89 @@ pub fn register(
     schedules: Arc<Schedules>,
 ) -> Vec<FunctionRef> {
     let manager = Arc::new(Manager { keeper, schedules });
-    macro_rules! serve {
-        ($id:expr, $description:expr, |$manager:ident, $request:ident: $kind:ty| $answer:expr) => {{
-            let manager = manager.clone();
-            reader::serve(iii, $id, $description, move |sent: Sent<$kind>| {
-                let $manager = manager.clone();
-                async move {
-                    let $request = sent.read()?;
-                    $answer
-                }
-            })
-        }};
-    }
-    vec![
-        serve!(GET_FN, GET_DESCRIPTION, |manager, request: IdRequest| {
+    let mut functions = Vec::new();
+    functions.push(serve_managed(
+        iii,
+        &manager,
+        GET_FN,
+        GET_DESCRIPTION,
+        |manager, request: IdRequest| async move {
             let schedule = manager
                 .schedules
-                .get(&request.id, request.viewer_timezone.as_deref())
+                .get_row(&request.id, request.viewer_timezone.as_deref())
                 .await?;
             Ok::<_, Error>(ScheduleResponse {
                 schedule,
                 durable: manager.keeper.durable(),
             })
-        }),
-        serve!(
-            CREATE_FN,
-            CREATE_DESCRIPTION,
-            |manager, request: CreateRequest| manager.create(request).await
-        ),
-        serve!(
-            UPDATE_FN,
-            UPDATE_DESCRIPTION,
-            |manager, request: UpdateRequest| manager.update(request).await
-        ),
-        serve!(
-            PAUSE_FN,
-            PAUSE_DESCRIPTION,
-            |manager, request: IdRequest| {
-                refuse_unknown_but_authority(request.unknown)?;
-                let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
-                let written = manager.keeper.pause(&request.id).await?;
-                manager.answer(written, viewer)
-            }
-        ),
-        serve!(
-            RESUME_FN,
-            RESUME_DESCRIPTION,
-            |manager, request: ResumeRequest| {
-                calling_agent()?;
-                refuse_unknown_but_authority(request.unknown)?;
-                let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
-                let written = manager.keeper.resume(&request.id, request.revision).await?;
-                manager.answer(written, viewer)
-            }
-        ),
-        serve!(
-            SKIP_FN,
-            SKIP_DESCRIPTION,
-            |manager, request: SkipRequest| manager.skip(request).await
-        ),
-        serve!(
-            DELETE_FN,
-            DELETE_DESCRIPTION,
-            |manager, request: IdRequest| {
-                refuse_unknown_but_authority(request.unknown)?;
-                manager.keeper.delete(&request.id).await?;
-                Ok::<_, Error>(DeleteResponse {
-                    deleted: true,
-                    id: request.id,
-                })
-            }
-        ),
-        serve!(RUN_FN, RUN_DESCRIPTION, |manager, request: RunRequest| {
+        },
+    ));
+    functions.push(serve_managed(
+        iii,
+        &manager,
+        CREATE_FN,
+        CREATE_DESCRIPTION,
+        |manager, request: CreateRequest| async move { manager.create(request).await },
+    ));
+    functions.push(serve_managed(
+        iii,
+        &manager,
+        UPDATE_FN,
+        UPDATE_DESCRIPTION,
+        |manager, request: UpdateRequest| async move { manager.update(request).await },
+    ));
+    functions.push(serve_managed(
+        iii,
+        &manager,
+        PAUSE_FN,
+        PAUSE_DESCRIPTION,
+        |manager, request: IdRequest| async move {
+            refuse_unknown_but_authority(request.unknown)?;
+            let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
+            let written = manager.keeper.pause(&request.id).await?;
+            manager.answer(written, viewer)
+        },
+    ));
+    functions.push(serve_managed(
+        iii,
+        &manager,
+        RESUME_FN,
+        RESUME_DESCRIPTION,
+        |manager, request: ResumeRequest| async move {
+            calling_agent()?;
+            refuse_unknown_but_authority(request.unknown)?;
+            let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
+            let written = manager.keeper.resume(&request.id, request.revision).await?;
+            manager.answer(written, viewer)
+        },
+    ));
+    functions.push(serve_managed(
+        iii,
+        &manager,
+        SKIP_FN,
+        SKIP_DESCRIPTION,
+        |manager, request: SkipRequest| async move { manager.skip_one(request).await },
+    ));
+    functions.push(serve_managed(
+        iii,
+        &manager,
+        DELETE_FN,
+        DELETE_DESCRIPTION,
+        |manager, request: IdRequest| async move {
+            refuse_unknown_but_authority(request.unknown)?;
+            manager.keeper.delete(&request.id).await?;
+            Ok::<_, Error>(DeleteResponse {
+                deleted: true,
+                id: request.id,
+            })
+        },
+    ));
+    functions.push(serve_managed(
+        iii,
+        &manager,
+        RUN_FN,
+        RUN_DESCRIPTION,
+        |manager, request: RunRequest| async move {
             let agent = calling_agent()?;
             refuse_unanswered(agent.as_deref(), request.authority.is_some())?;
             refuse_unknown(&request.unknown)?;
@@ -762,15 +775,43 @@ pub fn register(
                 .run_now(&request.id, request.authority)
                 .await?;
             Ok::<_, Error>(RunResponse::from(started))
-        }),
-        serve!(
-            RUNS_LIST_FN,
-            RUNS_LIST_DESCRIPTION,
-            |manager, request: RunsRequest| manager.runs(request).await
-        ),
-        event::<RunEvent>(iii, ON_RUN_FN, ON_RUN_DESCRIPTION),
-        event::<ChangeEvent>(iii, ON_SCHEDULE_CHANGED_FN, ON_SCHEDULE_CHANGED_DESCRIPTION),
-    ]
+        },
+    ));
+    functions.push(serve_managed(
+        iii,
+        &manager,
+        RUNS_LIST_FN,
+        RUNS_LIST_DESCRIPTION,
+        |manager, request: RunsRequest| async move { manager.list_runs(request).await },
+    ));
+    functions.push(event::<RunEvent>(iii, ON_RUN_FN, ON_RUN_DESCRIPTION));
+    functions.push(event::<ChangeEvent>(
+        iii,
+        ON_SCHEDULE_CHANGED_FN,
+        ON_SCHEDULE_CHANGED_DESCRIPTION,
+    ));
+    functions
+}
+
+/// Registers one function of the schedules: `work` gets the request once it
+/// is read, as [`Sent::read`] reads it.
+fn serve_managed<Request, Answer, Work>(
+    iii: &IIIClient,
+    manager: &Arc<Manager>,
+    function_id: &'static str,
+    description: &'static str,
+    work: impl Fn(Arc<Manager>, Request) -> Work + Send + Sync + 'static,
+) -> FunctionRef
+where
+    Request: DeserializeOwned + JsonSchema + Send + 'static,
+    Answer: Told + Serialize + JsonSchema + Send + 'static,
+    Work: Future<Output = Result<Answer, Error>> + Send + 'static,
+{
+    let manager = manager.clone();
+    reader::serve(iii, function_id, description, move |sent: Sent<Request>| {
+        let work = sent.read().map(|request| work(manager.clone(), request));
+        async move { work?.await }
+    })
 }
 
 /// One of this worker's events: a private function whose handler returns

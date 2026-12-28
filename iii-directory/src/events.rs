@@ -10,7 +10,8 @@
 //!   `delete`, and a kit apply that wrote skills (`kit`) or downloaded the
 //!   bundles of the workers it added or updated (`download`). External edits under the
 //!   read-only `agents_skills_folder` call it too, through the fs watcher
-//!   (doorbell only: the worker never writes there).
+//!   (doorbell only: the worker never writes there). A change of the installed
+//!   workers calls it with `workers`.
 //! - `directory::system-prompts::on-change`: after every successful download
 //!   that wrote at least one system prompt, a
 //!   `directory::system-prompts::update`, or a
@@ -53,8 +54,9 @@ pub const KITS_ON_CHANGE: &str = "directory::kits::on-change";
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ChangeEvent {
     /// `create`, `update`, `delete` (one file), `download` (a bundle),
-    /// `kit` (a kit apply) or `external` (an edit on disk outside this
-    /// worker).
+    /// `kit` (a kit apply), `external` (an edit on disk outside this
+    /// worker) or `workers` (the installed workers changed, so another set of
+    /// skills shows).
     pub op: String,
     /// `create`, `update`, `delete`: the edited skill (its id), system
     /// prompt or agent profile.
@@ -105,62 +107,24 @@ pub struct KitsChangeEvent {
     pub error: Option<String>,
 }
 
-/// One of this worker's change functions, by id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChangeSource(&'static str);
-
-impl ChangeSource {
-    pub fn id(self) -> &'static str {
-        self.0
-    }
-}
-
-/// The four change functions, passed into the write modules (`download`,
-/// `update`, `agents`, `kits`) so they call the matching
-/// `directory::*::on-change` after a successful write.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChangeSources {
-    pub skills: ChangeSource,
-    pub system_prompts: ChangeSource,
-    pub agents: ChangeSource,
-    pub kits: ChangeSource,
-}
-
-impl ChangeSources {
-    pub const fn new() -> Self {
-        Self {
-            skills: ChangeSource(SKILLS_ON_CHANGE),
-            system_prompts: ChangeSource(SYSTEM_PROMPTS_ON_CHANGE),
-            agents: ChangeSource(AGENTS_ON_CHANGE),
-            kits: ChangeSource(KITS_ON_CHANGE),
-        }
-    }
-}
-
-impl Default for ChangeSources {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Call `source` with `payload` as a fire-and-forget `CallAction::Void`, so
+/// Call the change function `function_id` with `payload` as a fire-and-forget `CallAction::Void`, so
 /// the mutation that produced the change is not held by its observers. The
 /// call is skipped when nothing observes the function (one atomic load), and
 /// a failure is logged and swallowed: an observer must not break the write
 /// path.
-pub async fn emit(iii: &IIIClient, source: ChangeSource, payload: Value) {
-    if !iii.is_observed(source.id()) {
+pub async fn send_change(iii: &IIIClient, function_id: &str, payload: Value) {
+    if !iii.is_observed(function_id) {
         return;
     }
     let request = CallRequest {
-        function_id: source.id().to_string(),
+        function_id: function_id.to_string(),
         payload,
         action: Some(CallAction::Void),
         timeout_ms: None,
     };
     if let Err(e) = iii.call(request).await {
         tracing::warn!(
-            function_id = source.id(),
+            function_id,
             error = %e,
             "on-change call failed"
         );
@@ -169,9 +133,7 @@ pub async fn emit(iii: &IIIClient, source: ChangeSource, payload: Value) {
 
 /// Register the four change functions. Each is private (only this worker
 /// calls it), takes no args, and returns the event it is called with.
-pub fn register_all(iii: &IIIClient) -> ChangeSources {
-    let sources = ChangeSources::new();
-
+pub fn register_all(iii: &IIIClient) {
     iii.register_function(
         SKILLS_ON_CHANGE,
         RegisterFunction::new(|event: ChangeEvent| Ok::<_, Error>(event))
@@ -180,7 +142,8 @@ pub fn register_all(iii: &IIIClient) -> ChangeSources {
                  least one skill markdown file, or a directory::skills::update, create, or \
                  delete. Also called with { op: \"external\" } when a watched skills root \
                  changes on disk outside this worker, including the read-only agents skills \
-                 root when that root exists at startup. Observe it; filter on input.op, \
+                 root when that root exists at startup, and with { op: \"workers\" } when the \
+                 installed workers change. Observe it; filter on input.op, \
                  input.name (the skill id) or input.namespace.",
             )
             .private(),
@@ -233,22 +196,12 @@ pub fn register_all(iii: &IIIClient) -> ChangeSources {
         ],
         "registered change functions"
     );
-    sources
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn sources_name_their_functions() {
-        let sources = ChangeSources::new();
-        assert_eq!(sources.skills.id(), SKILLS_ON_CHANGE);
-        assert_eq!(sources.system_prompts.id(), SYSTEM_PROMPTS_ON_CHANGE);
-        assert_eq!(sources.agents.id(), AGENTS_ON_CHANGE);
-        assert_eq!(sources.kits.id(), KITS_ON_CHANGE);
-    }
 
     #[test]
     fn change_events_round_trip_every_emitted_shape() {

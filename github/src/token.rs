@@ -535,6 +535,7 @@ mod tests {
             code: code.into(),
             message: message.into(),
             stacktrace: None,
+            details: None,
         };
         let forbidden = resolve_error(
             "secret://GH_TOKEN",

@@ -166,7 +166,7 @@ async fn try_get_config_value(iii: &IIIClient) -> Result<Option<Value>, String> 
 }
 
 /// Apply a freshly-fetched configuration: swap the live snapshot, update the
-/// shared cache TTL, and clear both caches so a repointed `registry_url`
+/// shared cache TTL, and clear the registry cache so a repointed `registry_url`
 /// takes effect immediately and stale entries from the old registry drop.
 pub async fn apply_config(state: &SharedState, cfg: SkillsConfig) {
     let _apply = state.apply_lock.lock().await;
@@ -189,7 +189,6 @@ pub async fn apply_config(state: &SharedState, cfg: SkillsConfig) {
         state.search.semantic.rebuild(tools.clone());
     }
     state.registry_cache.clear().await;
-    state.registered_cache.invalidate().await;
 }
 
 /// The `configuration::on-updated` event, as `directory::on-config-change`

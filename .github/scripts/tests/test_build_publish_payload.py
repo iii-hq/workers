@@ -251,3 +251,40 @@ def test_builtin_only_diff_uses_exact_worker_name() -> None:
         },
     )
     assert target == {"harness"}
+
+
+def test_payload_function_rows_carry_effects_grade_and_laws() -> None:
+    """iii fx: an interface row with `effects`, `grade` and `laws` keeps the
+    three keys in the payload; a row without them gets none (never `null`)."""
+    projection = {
+        "worker_name": "smoke", "type": "binary", "description": "smoke",
+        "license": "Apache-2.0", "tags": [], "dependencies": [], "config": {},
+        "experimental": False, "readme": "# Smoke\n",
+    }
+    items = [{"kind": "read", "name": "state:scope", "extra": {"kept": True}}]
+    row = {
+        "name": "smoke::run",
+        "description": "Run",
+        "request_schema": {"type": "object"},
+        "response_schema": {"type": "object"},
+        "args_format": None,
+        "private": False,
+        "observable": True,
+        "metadata": {},
+    }
+    payload = build_payload(
+        registry_projection=projection,
+        published_version="1.0.0",
+        repo_url="https://github.com/iii-hq/workers",
+        interface={"functions": [
+            {**row, "effects": items, "grade": "declared", "laws": ["deterministic"]},
+            {**row, "name": "smoke::stop", "effects": None, "grade": "unknown", "laws": None},
+            {**row, "name": "smoke::plain"},
+        ]},
+        interface_capture="required",
+        artifacts={"kind": "rust-binary", "binaries": {"x86_64-unknown-linux-gnu": {"url": "https://example.test/smoke.tgz", "sha256": "b" * 64}}},
+    )
+    run, stop, plain = payload["functions"]
+    assert run == {**row, "effects": items, "grade": "declared", "laws": ["deterministic"]}
+    assert stop == {**row, "name": "smoke::stop", "effects": None, "grade": "unknown", "laws": None}
+    assert plain == {**row, "name": "smoke::plain"}

@@ -435,8 +435,9 @@ pub trait EventDeliverer: Send + Sync {
     /// Whether anything observes `function_id`. The emitter builds and
     /// sends no payload for an unobserved function.
     fn is_observed(&self, function_id: &str) -> bool;
-    /// Call `function_id` with `payload`.
-    async fn call(&self, function_id: &str, payload: Value);
+    /// Call `function_id` with `payload`. Not named `call`: the fx scan joins
+    /// by name, so every store `call` would reach the event calls.
+    async fn deliver(&self, function_id: &str, payload: Value);
 }
 
 /// Fire-and-forget calls (`CallAction::Void`) so the mutation that produced
@@ -458,21 +459,42 @@ impl EventDeliverer for IiiDeliverer {
         self.iii.is_observed(function_id)
     }
 
-    async fn call(&self, function_id: &str, payload: Value) {
+    async fn deliver(&self, function_id: &str, payload: Value) {
+        // One arm per id, so the fx scan reads which functions are called.
+        match function_id {
+            ON_CREATED_FN => self.send(event_call(ON_CREATED_FN, payload)).await,
+            ON_MESSAGE_ADDED_FN => self.send(event_call(ON_MESSAGE_ADDED_FN, payload)).await,
+            ON_MESSAGE_UPDATED_FN => self.send(event_call(ON_MESSAGE_UPDATED_FN, payload)).await,
+            ON_STATUS_CHANGED_FN => self.send(event_call(ON_STATUS_CHANGED_FN, payload)).await,
+            ON_META_UPDATED_FN => self.send(event_call(ON_META_UPDATED_FN, payload)).await,
+            ON_DELETED_FN => self.send(event_call(ON_DELETED_FN, payload)).await,
+            STORE_ON_EVENTS_FN => self.send(event_call(STORE_ON_EVENTS_FN, payload)).await,
+            _ => tracing::warn!(function_id, "not an event function"),
+        }
+    }
+}
+
+fn event_call(function_id: &str, payload: Value) -> CallRequest {
+    CallRequest {
+        function_id: function_id.to_string(),
+        payload,
+        action: Some(CallAction::Void),
+        timeout_ms: None,
+    }
+}
+
+impl IiiDeliverer {
+    async fn send(&self, request: CallRequest) {
         // Every session mutation calls an event function, and its observers
         // (the console's live relays among them) run on every one: pure
         // bookkeeping in a trace, so the call rides an `iii.tag.hidden`
         // baggage scope. The spans it produces stack into the trace UI's
         // span-filter INTERNAL section, hidden by default
         // (workers/docs/sops/trace-hidden-functions.md).
+        let function_id = request.function_id.clone();
         let res = iii_helpers::observability::run_with_baggage(
             &[("iii.tag.hidden", "session events")],
-            self.iii.call(CallRequest {
-                function_id: function_id.to_string(),
-                payload,
-                action: Some(CallAction::Void),
-                timeout_ms: None,
-            }),
+            self.iii.call(request),
         )
         .await;
         if let Err(e) = res {
@@ -568,7 +590,7 @@ impl Emitter {
         if !self.deliverer.is_observed(function_id) {
             return;
         }
-        self.deliverer.call(function_id, ev.payload()).await;
+        self.deliverer.deliver(function_id, ev.payload()).await;
     }
 
     /// Call the bridge feed with the event's envelope (main mode), when any
@@ -579,7 +601,7 @@ impl Emitter {
         }
         let envelope = serde_json::to_value(EventEnvelope::from_emittable(ev))
             .expect("event envelopes always serialize");
-        self.deliverer.call(STORE_ON_EVENTS_FN, envelope).await;
+        self.deliverer.deliver(STORE_ON_EVENTS_FN, envelope).await;
     }
 }
 
@@ -918,7 +940,7 @@ mod tests {
             self.observed.contains(&function_id)
         }
 
-        async fn call(&self, function_id: &str, payload: Value) {
+        async fn deliver(&self, function_id: &str, payload: Value) {
             self.calls
                 .lock()
                 .unwrap()

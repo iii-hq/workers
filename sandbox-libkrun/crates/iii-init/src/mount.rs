@@ -48,13 +48,46 @@ fn mount_ignore_busy(
 /// 7. `/tmp` as tmpfs (MS_NOSUID | MS_NODEV | MS_RELATIME, mode=1777)
 /// 8. `/run` as tmpfs (MS_NOSUID | MS_NODEV | MS_RELATIME, mode=755)
 pub fn mount_filesystems() -> Result<(), InitError> {
+    mount_system(false)?;
+    // Legacy optional heap controller.
+    mount_cgroup2().ok();
+    Ok(())
+}
+
+/// Mount fresh kernel filesystems in the final root, before trusting sysfs or /dev.
+/// An image symlink or a refused mount is a boot error, never an existing mount receipt.
+pub fn mount_sealed_filesystems() -> Result<(), InitError> {
+    mount_system(true)
+}
+
+fn mount_system(strict: bool) -> Result<(), InitError> {
+    let mkdir_system = |dir: &str| {
+        mkdir_ignore_exists(dir)?;
+        if strict && !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+            return Err(InitError::Sealed(std::io::Error::other(
+                "invalid system mountpoint",
+            )));
+        }
+        Ok(())
+    };
+    let mount_system =
+        |source: Option<&str>, target: &str, ty: Option<&str>, flags, data: Option<&str>| {
+            if strict {
+                mount(source, target, ty, flags, data).map_err(|source| InitError::Mount {
+                    target: target.into(),
+                    source,
+                })
+            } else {
+                mount_ignore_busy(source, target, ty, flags, data)
+            }
+        };
     let nodev_noexec_nosuid =
         MsFlags::MS_NODEV | MsFlags::MS_NOEXEC | MsFlags::MS_NOSUID | MsFlags::MS_RELATIME;
     let noexec_nosuid = MsFlags::MS_NOEXEC | MsFlags::MS_NOSUID | MsFlags::MS_RELATIME;
 
     // 1. /dev -- devtmpfs
-    mkdir_ignore_exists("/dev")?;
-    mount_ignore_busy(
+    mkdir_system("/dev")?;
+    mount_system(
         Some("devtmpfs"),
         "/dev",
         Some("devtmpfs"),
@@ -63,8 +96,8 @@ pub fn mount_filesystems() -> Result<(), InitError> {
     )?;
 
     // 2. /proc -- proc
-    mkdir_ignore_exists("/proc")?;
-    mount_ignore_busy(
+    mkdir_system("/proc")?;
+    mount_system(
         Some("proc"),
         "/proc",
         Some("proc"),
@@ -73,8 +106,8 @@ pub fn mount_filesystems() -> Result<(), InitError> {
     )?;
 
     // 3. /sys -- sysfs
-    mkdir_ignore_exists("/sys")?;
-    mount_ignore_busy(
+    mkdir_system("/sys")?;
+    mount_system(
         Some("sysfs"),
         "/sys",
         Some("sysfs"),
@@ -83,8 +116,8 @@ pub fn mount_filesystems() -> Result<(), InitError> {
     )?;
 
     // 4. /dev/pts -- devpts
-    mkdir_ignore_exists("/dev/pts")?;
-    mount_ignore_busy(
+    mkdir_system("/dev/pts")?;
+    mount_system(
         Some("devpts"),
         "/dev/pts",
         Some("devpts"),
@@ -93,8 +126,8 @@ pub fn mount_filesystems() -> Result<(), InitError> {
     )?;
 
     // 5. /dev/shm -- tmpfs
-    mkdir_ignore_exists("/dev/shm")?;
-    mount_ignore_busy(
+    mkdir_system("/dev/shm")?;
+    mount_system(
         Some("tmpfs"),
         "/dev/shm",
         Some("tmpfs"),
@@ -112,8 +145,8 @@ pub fn mount_filesystems() -> Result<(), InitError> {
 
     // 7. /tmp -- tmpfs (real kernel tmpfs so Unix domain sockets work;
     //    the rootfs passthrough filesystem does not implement mknod)
-    mkdir_ignore_exists("/tmp")?;
-    mount_ignore_busy(
+    mkdir_system("/tmp")?;
+    mount_system(
         Some("tmpfs"),
         "/tmp",
         Some("tmpfs"),
@@ -122,17 +155,14 @@ pub fn mount_filesystems() -> Result<(), InitError> {
     )?;
 
     // 8. /run -- tmpfs (runtime scratch space)
-    mkdir_ignore_exists("/run")?;
-    mount_ignore_busy(
+    mkdir_system("/run")?;
+    mount_system(
         Some("tmpfs"),
         "/run",
         Some("tmpfs"),
         MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_RELATIME,
         Some("mode=755"),
     )?;
-
-    // 9. /sys/fs/cgroup -- cgroup2 (best-effort, used for worker memory limits)
-    mount_cgroup2().ok();
 
     Ok(())
 }

@@ -85,6 +85,10 @@ handle database passwords; connections reference them as `secret://NAME`.
   Postgres; MySQL has none). The `returning` option never adds the clause:
   SQLite rejects it without one, Postgres and MySQL ignore it. SQLite
   degrades `read_committed` / `repeatable_read` isolation to serializable.
+- A SQLite file in a sealed run (`fx: { sealed: true }`) also needs its journal
+  in the entry: `journal: ./data/iii.db-journal` beside
+  `url: sqlite:./data/iii.db`. Without it, reads pass and writes fail with
+  `unable to open database file`.
 - For filesystem or shell operations, use the `shell` worker instead.
 
 ## Functions

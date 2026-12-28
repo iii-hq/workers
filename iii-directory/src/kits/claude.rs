@@ -27,6 +27,8 @@
 //! Names in this module say "Claude Code" where they predate the second
 //! target; what they do is the same for both.
 
+use crate::fx::{ClaudeSkillsFolder, KitAgentsSkillsFolder, ProjectFolder};
+use iii_sdk::fx::{self as fxt, Fx};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -165,7 +167,7 @@ impl Targets {
         }
     }
 
-    pub fn get(&self, target: FileTarget) -> &TargetFolder {
+    pub fn of_target(&self, target: FileTarget) -> &TargetFolder {
         match target {
             FileTarget::ClaudeCode => &self.claude_code,
             FileTarget::AgentsSkills => &self.agents_skills,
@@ -174,17 +176,19 @@ impl Targets {
 
     /// The targets that are on.
     pub fn on(&self) -> impl Iterator<Item = FileTarget> + '_ {
-        FileTarget::ALL.into_iter().filter(|t| self.get(*t).enabled)
+        FileTarget::ALL
+            .into_iter()
+            .filter(|t| self.of_target(*t).enabled)
     }
 
     /// Is this the project's own file, or a copy in a target that is on?
     pub fn covers(&self, path: &str) -> bool {
-        FileTarget::of(path).is_none_or(|t| self.get(t).enabled)
+        FileTarget::of(path).is_none_or(|t| self.of_target(t).enabled)
     }
 
     /// The target's folder for messages: `~/.claude/skills`, never a home path.
-    pub fn display(&self, target: FileTarget) -> &str {
-        self.get(target)
+    pub fn shown_as(&self, target: FileTarget) -> &str {
+        self.of_target(target)
             .display
             .as_deref()
             .unwrap_or(target.unnamed_folder())
@@ -192,7 +196,7 @@ impl Targets {
 
     /// `~/.claude/skills/<name>` for notes and messages.
     pub fn display_folder(&self, folder: &SkillFolder) -> String {
-        format!("{}/{}", self.display(folder.target), folder.name)
+        format!("{}/{}", self.shown_as(folder.target), folder.name)
     }
 }
 
@@ -375,7 +379,7 @@ pub fn skill_groups<'a>(
         .map_or(FileTarget::ClaudeCode.prefix(), |t| t.prefix());
     let join = |parts: Vec<&str>| parts.join(" or ");
     let readers = join(on.iter().map(|t| t.readers()).collect());
-    let folders_disp = join(on.iter().map(|t| targets.display(*t)).collect());
+    let folders_disp = join(on.iter().map(|t| targets.shown_as(*t)).collect());
     let mut folders: BTreeMap<String, Option<&'a str>> = BTreeMap::new();
     let mut issues = Vec::new();
     for (source, content) in files {
@@ -480,7 +484,10 @@ pub fn read_sha(root: &Path, path: &Path) -> Result<Option<String>, String> {
 /// The bytes of a Claude Code file, with [`read_sha`]'s rules.
 pub fn read_text(root: &Path, path: &Path) -> Result<Option<Vec<u8>>, String> {
     check_below_root(root, path)?;
-    match std::fs::read(path) {
+    match std::fs::read(path)
+        .fx::<fxt::Read<ClaudeSkillsFolder>>()
+        .fx::<fxt::Read<KitAgentsSkillsFolder>>()
+    {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{} cannot be read: {e}", display_path(path))),
@@ -515,19 +522,21 @@ pub fn replace_file(
     expected: Option<&str>,
 ) -> Result<bool, String> {
     let tmp = stage(root, dest, bytes)?;
-    let discard = |tmp: &Path| {
-        let _ = std::fs::remove_file(tmp);
+    let discard_tmp = |tmp: &Path| {
+        let _ = std::fs::remove_file(tmp)
+            .fx::<fxt::Delete<ClaudeSkillsFolder>>()
+            .fx::<fxt::Delete<KitAgentsSkillsFolder>>();
     };
     match expected {
         None => publish(&tmp, dest),
         Some(sha) => match read_sha(root, dest) {
             Ok(Some(now)) if now == sha => rename_staged(&tmp, dest).map(|()| true),
             Ok(_) => {
-                discard(&tmp);
+                discard_tmp(&tmp);
                 Ok(false)
             }
             Err(e) => {
-                discard(&tmp);
+                discard_tmp(&tmp);
                 Err(e)
             }
         },
@@ -540,7 +549,11 @@ pub(crate) fn publish(tmp: &Path, dest: &Path) -> Result<bool, String> {
     publish_new(
         tmp,
         dest,
-        |from, to| std::fs::hard_link(from, to),
+        |from, to| {
+            std::fs::hard_link(from, to)
+                .fx::<fxt::Write<ClaudeSkillsFolder>>()
+                .fx::<fxt::Write<KitAgentsSkillsFolder>>()
+        },
         rename_no_replace,
     )
 }
@@ -559,16 +572,18 @@ fn publish_new(
     link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
     rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<bool, String> {
-    let discard = || {
-        let _ = std::fs::remove_file(tmp);
+    let discard_tmp = || {
+        let _ = std::fs::remove_file(tmp)
+            .fx::<fxt::Delete<ClaudeSkillsFolder>>()
+            .fx::<fxt::Delete<KitAgentsSkillsFolder>>();
     };
     let link_error = match link(tmp, dest) {
         Ok(()) => {
-            discard();
+            discard_tmp();
             return Ok(true);
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            discard();
+            discard_tmp();
             return Ok(false);
         }
         Err(e) => e,
@@ -576,11 +591,11 @@ fn publish_new(
     match rename(tmp, dest) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            discard();
+            discard_tmp();
             Ok(false)
         }
         Err(e) => {
-            discard();
+            discard_tmp();
             Err(format!(
                 "{} was not created: this file system offers neither a hard link ({link_error}) \
                  nor a rename that never replaces ({e}), so nothing was written",
@@ -594,7 +609,10 @@ fn publish_new(
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
 fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
-    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(std::io::Error::from)
+    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)
+        .fx::<fxt::Write<ClaudeSkillsFolder>>()
+        .fx::<fxt::Write<KitAgentsSkillsFolder>>()
+        .map_err(std::io::Error::from)
 }
 
 /// No rename that never replaces on this system.
@@ -614,6 +632,8 @@ fn stage(root: &Path, dest: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
         .parent()
         .ok_or_else(|| format!("{} has no parent folder", dest.display()))?;
     std::fs::create_dir_all(parent)
+        .fx::<fxt::Write<ClaudeSkillsFolder>>()
+        .fx::<fxt::Write<KitAgentsSkillsFolder>>()
         .map_err(|e| format!("create_dir_all {}: {e}", display_path(parent)))?;
     // A link may have appeared while the folders were created.
     check_below_root(root, dest)?;
@@ -629,29 +649,42 @@ fn stage(root: &Path, dest: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
         f.write_all(bytes)?;
         f.sync_all()
     };
-    if let Err(e) = write() {
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = write()
+        .fx::<fxt::Write<ClaudeSkillsFolder>>()
+        .fx::<fxt::Write<KitAgentsSkillsFolder>>()
+    {
+        let _ = std::fs::remove_file(&tmp)
+            .fx::<fxt::Delete<ClaudeSkillsFolder>>()
+            .fx::<fxt::Delete<KitAgentsSkillsFolder>>();
         return Err(format!("write {}: {e}", display_path(&tmp)));
     }
     Ok(tmp)
 }
 
 fn rename_staged(tmp: &Path, dest: &Path) -> Result<(), String> {
-    std::fs::rename(tmp, dest).map_err(|e| {
-        let _ = std::fs::remove_file(tmp);
-        format!(
-            "rename {} -> {}: {e}",
-            display_path(tmp),
-            display_path(dest)
-        )
-    })
+    std::fs::rename(tmp, dest)
+        .fx::<fxt::Write<ClaudeSkillsFolder>>()
+        .fx::<fxt::Write<KitAgentsSkillsFolder>>()
+        .map_err(|e| {
+            let _ = std::fs::remove_file(tmp)
+                .fx::<fxt::Delete<ClaudeSkillsFolder>>()
+                .fx::<fxt::Delete<KitAgentsSkillsFolder>>();
+            format!(
+                "rename {} -> {}: {e}",
+                display_path(tmp),
+                display_path(dest)
+            )
+        })
 }
 
 /// Delete a Claude Code file, never through a link. Missing is fine.
 pub fn remove_file(root: &Path, path: &Path) -> Result<(), String> {
     guard_test_path(path);
     check_below_root(root, path)?;
-    match std::fs::remove_file(path) {
+    match std::fs::remove_file(path)
+        .fx::<fxt::Delete<ClaudeSkillsFolder>>()
+        .fx::<fxt::Delete<KitAgentsSkillsFolder>>()
+    {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("delete {}: {e}", display_path(path))),
@@ -732,7 +765,10 @@ pub fn read_marker(folder: &Path) -> MarkerRead {
         }
         Ok(_) => {}
     }
-    match std::fs::read(&path) {
+    match std::fs::read(&path)
+        .fx::<fxt::Read<ClaudeSkillsFolder>>()
+        .fx::<fxt::Read<KitAgentsSkillsFolder>>()
+    {
         Ok(bytes) => match serde_json::from_slice::<Marker>(&bytes) {
             Ok(m) if !m.kit.is_empty() => MarkerRead::Found(m),
             Ok(_) => MarkerRead::Unreadable(format!("{} names no kit", display_path(&path))),
@@ -752,7 +788,10 @@ fn read_marker_settled(folder: &Path) -> MarkerRead {
             MarkerRead::Unreadable(format!("{} is not a regular file", display_path(&lock)))
         }
         Ok(_) => {
-            let Ok(file) = std::fs::File::open(&lock) else {
+            let Ok(file) = std::fs::File::open(&lock)
+                .fx::<fxt::Read<ClaudeSkillsFolder>>()
+                .fx::<fxt::Read<KitAgentsSkillsFolder>>()
+            else {
                 return read_marker(folder);
             };
             match file.try_lock_shared() {
@@ -816,6 +855,8 @@ fn with_marker_lock<T>(
             .create(true)
             .truncate(false)
             .open(&lock)
+            .fx::<fxt::Write<ClaudeSkillsFolder>>()
+            .fx::<fxt::Write<KitAgentsSkillsFolder>>()
             .map_err(|e| MarkerFail::Io(format!("{}: {e}", display_path(&lock))))?;
         match file.try_lock() {
             Ok(()) if same_file(&file, &lock) => break file,
@@ -834,7 +875,9 @@ fn with_marker_lock<T>(
     let out = f();
     #[cfg(unix)]
     {
-        let _ = std::fs::remove_file(&lock);
+        let _ = std::fs::remove_file(&lock)
+            .fx::<fxt::Delete<ClaudeSkillsFolder>>()
+            .fx::<fxt::Delete<KitAgentsSkillsFolder>>();
     }
     drop(file);
     out
@@ -864,7 +907,10 @@ pub fn folder_is_free(folder: &Path) -> bool {
         if depth > 16 {
             return false;
         }
-        let Ok(entries) = std::fs::read_dir(dir) else {
+        let Ok(entries) = std::fs::read_dir(dir)
+            .fx::<fxt::Read<ClaudeSkillsFolder>>()
+            .fx::<fxt::Read<KitAgentsSkillsFolder>>()
+        else {
             return false;
         };
         entries.into_iter().all(|e| {
@@ -897,7 +943,7 @@ fn now_secs() -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnerOp {
     /// Before anything is written: record this project as a pending owner
-    /// of a folder the apply writes into ([`register`]). `take`: the review
+    /// of a folder the apply writes into ([`register_owner`]). `take`: the review
     /// chose overwrite for a folder that is not this kit's (another kit's
     /// marker, or files without one), so the marker becomes this kit's.
     Register { take: bool },
@@ -909,7 +955,7 @@ pub enum OwnerOp {
     Release,
 }
 
-/// What [`register`] changed, so a failed apply can put it back.
+/// What [`register_owner`] changed, so a failed apply can put it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Registration {
     pub skill: SkillFolder,
@@ -964,7 +1010,7 @@ pub enum Takeover<'a> {
 /// folder that is not this kit's (another kit's marker, files without a
 /// marker, a marker that cannot be read) is `Changed`, unless `take` (the
 /// review chose overwrite) makes the marker this kit's.
-pub fn register(
+pub fn register_owner(
     root: &Path,
     skill: &SkillFolder,
     kit: &str,
@@ -975,7 +1021,7 @@ pub fn register(
     register_taking(root, skill, kit, lock_path, takeover)
 }
 
-/// [`register`] with the owner a reviewed overwrite was decided against:
+/// [`register_owner`] with the owner a reviewed overwrite was decided against:
 /// the marker becomes this kit's only while the folder still belongs to
 /// that owner (or its marker went away).
 pub fn register_taking(
@@ -992,6 +1038,8 @@ pub fn register_taking(
     check_below_root(root, &marker).map_err(MarkerFail::Changed)?;
     let created_folder = !folder.exists();
     std::fs::create_dir_all(&folder)
+        .fx::<fxt::Write<ClaudeSkillsFolder>>()
+        .fx::<fxt::Write<KitAgentsSkillsFolder>>()
         .map_err(|e| MarkerFail::Io(format!("create_dir_all {}: {e}", display_path(&folder))))?;
     check_below_root(root, &marker).map_err(MarkerFail::Changed)?;
     let me = owner_key(lock_path);
@@ -1046,7 +1094,7 @@ pub fn register_taking(
     out
 }
 
-/// Put back what [`register`] changed, for an apply that stops before it
+/// Put back what [`register_owner`] changed, for an apply that stops before it
 /// writes anything: the marker as it was when it still is what the
 /// registration wrote; otherwise only this project's registration is taken
 /// out (another apply changed the marker since).
@@ -1104,7 +1152,7 @@ pub fn update_owners(
     op: OwnerOp,
 ) -> Result<(), MarkerFail> {
     if let OwnerOp::Register { take } = op {
-        return register(root, skill, kit, lock_path, take).map(|_| ());
+        return register_owner(root, skill, kit, lock_path, take).map(|_| ());
     }
     let folder = root.join(&skill.name);
     let marker = marker_path(&folder);
@@ -1475,7 +1523,7 @@ fn owner_state(owner: &str, kit: &str, skill: &SkillFolder, pending: Option<u64>
         Err(_) => return unknown(UnknownOwner::Unreachable),
         Ok(_) => {}
     }
-    let Ok(lock) = KitsLock::read(path) else {
+    let Ok(lock) = KitsLock::read_lock_file(path) else {
         return unknown(UnknownOwner::LockUnreadable);
     };
     let Some(locked) = lock.kits.get(kit) else {
@@ -1538,7 +1586,11 @@ pub fn prune_empty(dir: &Path, root: &Path) {
         if std::fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_symlink()) {
             break;
         }
-        if std::fs::remove_dir(d).is_err() {
+        if std::fs::remove_dir(d)
+            .fx::<fxt::Delete<ClaudeSkillsFolder>>()
+            .fx::<fxt::Delete<KitAgentsSkillsFolder>>()
+            .is_err()
+        {
             break;
         }
         current = d.parent();
@@ -1548,12 +1600,19 @@ pub fn prune_empty(dir: &Path, root: &Path) {
 /// Copy a file the apply is about to replace to
 /// `<backup_root>/<name>/<rest>` (outside the agents' folders, so no agent
 /// ever loads the copy as a skill). Returns the copy's path.
-pub fn back_up(backup_root: &Path, install_path: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+pub fn back_up_skill(
+    backup_root: &Path,
+    install_path: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, String> {
     let mut dest = backup_path(backup_root, install_path)
         .ok_or_else(|| format!("{install_path} is not a skill file of a coding agent"))?;
     // A second copy for the same plan (the file changed again while it was
     // being replaced) never overwrites the first.
-    if std::fs::read(&dest).is_ok_and(|old| old != bytes) {
+    if std::fs::read(&dest)
+        .fx::<fxt::Read<ProjectFolder>>()
+        .is_ok_and(|old| old != bytes)
+    {
         let sha = super::lock::sha256_hex(bytes);
         let mut file = dest.file_name().unwrap_or_default().to_os_string();
         file.push(format!(".{}", &sha[..8]));
@@ -1561,13 +1620,16 @@ pub fn back_up(backup_root: &Path, install_path: &str, bytes: &[u8]) -> Result<P
     }
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
+            .fx::<fxt::Write<ProjectFolder>>()
             .map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
     }
-    std::fs::write(&dest, bytes).map_err(|e| format!("write {}: {e}", dest.display()))?;
+    std::fs::write(&dest, bytes)
+        .fx::<fxt::Write<ProjectFolder>>()
+        .map_err(|e| format!("write {}: {e}", dest.display()))?;
     Ok(dest)
 }
 
-/// Where [`back_up`] first copies a file for a plan: a folder per target, so
+/// Where [`back_up_skill`] first copies a file for a plan: a folder per target, so
 /// the copies of one skill never meet (Claude Code's has no folder of its
 /// own, as before there was a second target).
 fn backup_path(backup_root: &Path, install_path: &str) -> Option<PathBuf> {
@@ -1746,7 +1808,7 @@ mod tests {
             },
         );
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        lock.write(path).unwrap();
+        lock.write_lock_file(path).unwrap();
         path.to_path_buf()
     }
 
@@ -2094,7 +2156,7 @@ mod tests {
         std::fs::create_dir_all(&taken).unwrap();
         let theirs = r#"{"kit":"acme/other","owners":["/elsewhere/kits.lock"]}"#;
         std::fs::write(marker_path(&taken), theirs).unwrap();
-        let reg = register(&root, &skill("iii-storage"), KIT, &a, true).unwrap();
+        let reg = register_owner(&root, &skill("iii-storage"), KIT, &a, true).unwrap();
         assert_eq!(found(&taken).kit, KIT);
         undo_registration(&root, KIT, &a, &reg).unwrap();
         assert_eq!(found(&taken).kit, "acme/other");
@@ -2104,7 +2166,7 @@ mod tests {
         );
 
         // A folder the registration created goes away again.
-        let reg = register(&root, &skill("iii-database"), KIT, &a, false).unwrap();
+        let reg = register_owner(&root, &skill("iii-database"), KIT, &a, false).unwrap();
         assert!(root.join("iii-database").is_dir());
         undo_registration(&root, KIT, &a, &reg).unwrap();
         assert!(!root.join("iii-database").exists());
@@ -2114,7 +2176,7 @@ mod tests {
         let a = owner_lock(&tmp.path().join("a2/kits.lock"), "iii-native-ui");
         let b = owner_lock(&tmp.path().join("b2/kits.lock"), "iii-native-ui");
         install(&root, "iii-native-ui", &b);
-        let reg = register(&root, &skill("iii-native-ui"), KIT, &a, false).unwrap();
+        let reg = register_owner(&root, &skill("iii-native-ui"), KIT, &a, false).unwrap();
         let c = tmp.path().join("c/kits.lock");
         std::fs::create_dir_all(c.parent().unwrap()).unwrap();
         update_owners(&root, &skill("iii-native-ui"), KIT, &c, REGISTER).unwrap();
@@ -2125,7 +2187,7 @@ mod tests {
 
         // An owner already listed before stays listed.
         install(&root, "iii-native-ui", &a);
-        let reg = register(&root, &skill("iii-native-ui"), KIT, &a, false).unwrap();
+        let reg = register_owner(&root, &skill("iii-native-ui"), KIT, &a, false).unwrap();
         update_owners(&root, &skill("iii-native-ui"), KIT, &c, OwnerOp::Release).unwrap();
         undo_registration(&root, KIT, &a, &reg).unwrap();
         let m = found(&shared);
@@ -2217,7 +2279,7 @@ mod tests {
         assert!(seen.others.contains(&owner_key(&b)));
 
         // b records upload.md now.
-        let mut lock = KitsLock::read(&b).unwrap();
+        let mut lock = KitsLock::read_lock_file(&b).unwrap();
         lock.kits.get_mut(KIT).unwrap().files.insert(
             "claude-skills/iii-storage/examples/upload.md".to_string(),
             LockedFile {
@@ -2225,7 +2287,7 @@ mod tests {
                 skipped: false,
             },
         );
-        lock.write(&b).unwrap();
+        lock.write_lock_file(&b).unwrap();
         let why = check_removal(
             &root,
             &skill("iii-storage"),
@@ -2271,7 +2333,7 @@ mod tests {
         }
         let upload = "claude-skills/iii-storage/examples/upload.md".to_string();
         let records_upload = |lock: &Path| {
-            let mut kits = KitsLock::read(lock).unwrap();
+            let mut kits = KitsLock::read_lock_file(lock).unwrap();
             kits.kits.get_mut(KIT).unwrap().files.insert(
                 upload.clone(),
                 LockedFile {
@@ -2279,7 +2341,7 @@ mod tests {
                     skipped: false,
                 },
             );
-            kits.write(lock).unwrap();
+            kits.write_lock_file(lock).unwrap();
         };
         records_upload(&b);
         std::fs::create_dir_all(folder.join("examples")).unwrap();

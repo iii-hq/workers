@@ -27,12 +27,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
+use iii_sdk::fx::{Call, Fx};
 use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::config::{StorageAdapter, WorkerConfig};
 use crate::events::EventKind;
+use crate::fx::{ConfigurationEnsure, ConfigurationGet, ConfigurationRegister};
 use crate::runtime::{SessionBuildContext, SessionRuntime, build_runtime};
 
 /// Hot-swappable config snapshot shared with `SessionService`. The
@@ -179,6 +181,9 @@ mod initialization;
 async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Result<(), String> {
     initialization::ensure_with(payload, |function, payload| {
         call_configuration_with_retry(iii, function, payload)
+            .fx::<Call<ConfigurationEnsure>>()
+            .fx::<Call<ConfigurationGet>>()
+            .fx::<Call<ConfigurationRegister>>()
     })
     .await
 }

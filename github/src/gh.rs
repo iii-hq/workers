@@ -68,6 +68,7 @@ impl From<GhError> for iii_sdk::errors::Error {
             code: err.code.to_string(),
             message: err.message,
             stacktrace: None,
+            details: None,
         }
     }
 }

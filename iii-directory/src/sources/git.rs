@@ -5,6 +5,8 @@
 //! `skills_folder`, so two parallel downloads of different skills from
 //! the same repo never collide on disk.
 
+use crate::fx::SkillsFolder;
+use iii_sdk::fx::{Fx, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -82,7 +84,7 @@ pub fn validate_repo_url(repo: &str) -> Result<(), String> {
 /// `timeout_ms` caps the entire operation (clone + copy). The tempdir
 /// is cleaned up on every exit path because [`tempfile::TempDir`] does
 /// it on drop.
-pub async fn download(
+pub async fn download_repo(
     repo: &str,
     skill: &str,
     branch: &str,
@@ -116,6 +118,7 @@ pub async fn download(
 
     let dest_root = skills_folder.join(skill);
     std::fs::create_dir_all(&dest_root)
+        .fx::<Write<SkillsFolder>>()
         .map_err(|e| format!("create_dir_all {}: {e}", dest_root.display()))?;
 
     let mut result = DownloadResult::new(skill);
@@ -136,6 +139,8 @@ async fn run_git_clone(
     let fut = Command::new("git")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_PROTOCOL_FROM_USER", "0")
+        // A clone that runs out of time must not go on in a folder that is removed.
+        .kill_on_drop(true)
         .args([
             "-c",
             "protocol.ext.allow=never",
@@ -216,7 +221,7 @@ fn copy_recursive(
             }
             let bytes = std::fs::read(entry.path())
                 .map_err(|e| format!("read {}: {e}", entry.path().display()))?;
-            write_file_atomic(&dest, &bytes)?;
+            write_file_atomic(&dest, &bytes).fx::<Write<SkillsFolder>>()?;
             // Re-validate the relative path for sanity, even though
             // we built it ourselves.
             let rel_str = next_rel.to_string_lossy().replace('\\', "/");
@@ -253,6 +258,33 @@ pub(crate) fn stem_of(p: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_clone_that_runs_out_of_time_is_killed() {
+        // A server that accepts and never answers.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let repo = format!("http://{}/x", server.local_addr().unwrap());
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("clone");
+        let error = run_git_clone(&repo, "main", &dest, 500).await.unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+
+        let dest = dest.to_str().unwrap();
+        let running = || {
+            std::fs::read_dir("/proc").unwrap().flatten().any(|p| {
+                std::fs::read_to_string(p.path().join("cmdline"))
+                    .is_ok_and(|cmd| cmd.contains(dest))
+            })
+        };
+        for _ in 0..50 {
+            if !running() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("git still runs after the timeout");
+    }
 
     #[test]
     fn validate_skill_name_accepts_simple() {

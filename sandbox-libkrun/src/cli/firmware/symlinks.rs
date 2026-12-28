@@ -4,19 +4,21 @@ use std::path::Path;
 
 use super::constants::{LIBKRUNFW_ABI, LIBKRUNFW_VERSION};
 
-/// Create soname symlinks for libkrunfw in the given directory.
+/// Create soname symlinks for libkrunfw in the given directory. Each link is
+/// made under a temporary name (`.<name>.<pid>`) and renamed over the old
+/// one: a scan of the folder in another process never sees it missing.
 #[cfg(unix)]
 pub fn create_libkrunfw_symlinks(lib_dir: &Path) {
     let symlinks = libkrunfw_symlink_pairs();
 
     for (link_name, target) in &symlinks {
         let link_path = lib_dir.join(link_name);
-
-        if link_path.exists() || link_path.is_symlink() {
-            let _ = std::fs::remove_file(&link_path);
-        }
-
-        if let Err(e) = std::os::unix::fs::symlink(target, &link_path) {
+        let tmp = lib_dir.join(format!(".{link_name}.{}", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let made = std::os::unix::fs::symlink(target, &tmp)
+            .and_then(|()| std::fs::rename(&tmp, &link_path));
+        if let Err(e) = made {
+            let _ = std::fs::remove_file(&tmp);
             tracing::warn!(
                 link = %link_path.display(),
                 target = %target,
@@ -72,8 +74,18 @@ mod tests {
         std::fs::write(tmp.path().join(&filename), b"firmware").unwrap();
 
         create_libkrunfw_symlinks(tmp.path());
+        // An old link to another target is replaced in one rename.
+        let (first, _) = &libkrunfw_symlink_pairs()[0];
+        std::fs::remove_file(tmp.path().join(first)).unwrap();
+        std::os::unix::fs::symlink("old", tmp.path().join(first)).unwrap();
         create_libkrunfw_symlinks(tmp.path());
 
+        let left: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|name| name.starts_with('.'))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
         let pairs = libkrunfw_symlink_pairs();
         for (link_name, target) in &pairs {
             let link_path = tmp.path().join(link_name);

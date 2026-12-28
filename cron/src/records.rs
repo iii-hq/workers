@@ -121,7 +121,7 @@ impl Records {
     }
 
     /// Reserves every scope. Harmless when they already are.
-    pub async fn claim(&self) -> Result<(), Unavailable> {
+    pub async fn claim_scopes(&self) -> Result<(), Unavailable> {
         let runs = (0..RUN_SCOPES).map(runs_scope);
         let scopes: Vec<_> = runs.chain([SCHEDULES.to_string()]).collect();
         let request = json!({ "functions_prefix": PREFIX, "scopes": scopes });
@@ -130,7 +130,7 @@ impl Records {
     }
 
     /// Every record of `scope`.
-    pub async fn list(&self, scope: &str) -> Result<Vec<Value>, Unavailable> {
+    pub async fn list_scope(&self, scope: &str) -> Result<Vec<Value>, Unavailable> {
         let listed = self
             .ask("cron::state::list", json!({ "scope": scope }))
             .await?;
@@ -147,7 +147,7 @@ impl Records {
     /// Every schedule, and the store they are in: `None` when it was not
     /// named yet.
     pub async fn schedules(&self) -> Result<(Vec<Value>, Option<String>), Unavailable> {
-        let mut schedules = self.list(SCHEDULES).await?;
+        let mut schedules = self.list_scope(SCHEDULES).await?;
         let mut store = None;
         schedules.retain(|record| {
             let name = record[STORE].as_str().filter(|_| record["id"].is_null());
@@ -158,8 +158,8 @@ impl Records {
     }
 
     /// The name of the store there is.
-    pub async fn store(&self) -> Result<Option<String>, Unavailable> {
-        let record = self.get(SCHEDULES, STORE).await?;
+    pub async fn store_name(&self) -> Result<Option<String>, Unavailable> {
+        let record = self.get_record(SCHEDULES, STORE).await?;
         Ok(record[STORE].as_str().map(str::to_string))
     }
 
@@ -167,7 +167,7 @@ impl Records {
     pub async fn name_store(&self, name: String) -> Result<String, Unavailable> {
         let value = json!({ STORE: name });
         let swap = self
-            .swap(SCHEDULES, STORE, &Value::Null, &value, true)
+            .swap_record(SCHEDULES, STORE, &Value::Null, &value, true)
             .await?;
         Ok(swap.current[STORE].as_str().map_or(name, str::to_string))
     }
@@ -177,7 +177,7 @@ impl Records {
         let mut scopes = JoinSet::new();
         for nth in 0..RUN_SCOPES {
             let records = self.clone();
-            scopes.spawn(async move { records.list(&runs_scope(nth)).await });
+            scopes.spawn(async move { records.list_scope(&runs_scope(nth)).await });
         }
         let mut runs = Vec::new();
         while let Some(scope) = scopes.join_next().await {
@@ -188,7 +188,7 @@ impl Records {
     }
 
     /// The record of `key`, `null` when there is none.
-    pub async fn get(&self, scope: &str, key: &str) -> Result<Value, Unavailable> {
+    pub async fn get_record(&self, scope: &str, key: &str) -> Result<Value, Unavailable> {
         self.ask("cron::state::get", json!({ "scope": scope, "key": key }))
             .await
     }
@@ -196,7 +196,7 @@ impl Records {
     /// Writes `value` if `expected` is what is stored; `null` expects
     /// nothing. With `durable`, answers once it is on disk, also when it did
     /// not swap: repeating a write whose answer was lost makes it durable.
-    pub async fn swap(
+    pub async fn swap_record(
         &self,
         scope: &str,
         key: &str,

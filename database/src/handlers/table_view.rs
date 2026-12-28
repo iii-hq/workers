@@ -69,7 +69,11 @@ pub struct SaveTableViewResp {
     pub saved: bool,
 }
 
-pub async fn get(iii: &Arc<IIIClient>, db: &str, table: &str) -> Result<TableView, String> {
+pub async fn get_table_view(
+    iii: &Arc<IIIClient>,
+    db: &str,
+    table: &str,
+) -> Result<TableView, String> {
     let raw = call(
         iii,
         "state::get",
@@ -82,7 +86,7 @@ pub async fn get(iii: &Arc<IIIClient>, db: &str, table: &str) -> Result<TableVie
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
-pub async fn save(
+pub async fn save_table_view(
     iii: &Arc<IIIClient>,
     db: &str,
     req: SaveTableViewReq,

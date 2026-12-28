@@ -117,6 +117,7 @@ pub fn parse_ref(value: &str) -> Option<Result<SecretRef, SecretError>> {
 }
 
 /// A resolved value. `Debug` never prints it and dropping it overwrites it.
+#[derive(Clone)]
 pub struct SecretValue(String);
 
 impl SecretValue {
@@ -126,12 +127,6 @@ impl SecretValue {
 
     pub fn expose(&self) -> &str {
         &self.0
-    }
-}
-
-impl Clone for SecretValue {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
     }
 }
 
@@ -256,15 +251,31 @@ impl SecretError {
     }
 }
 
+/// Resolves one canonical reference.
+pub trait ResolveSecret: Send + Sync {
+    fn resolve_secret(
+        &self,
+        reference: String,
+    ) -> BoxFuture<'static, Result<SecretValue, SecretError>>;
+}
+
 /// One `secrets::resolve` round trip for a canonical reference.
-pub type Fetch =
-    Arc<dyn Fn(String) -> BoxFuture<'static, Result<SecretValue, SecretError>> + Send + Sync>;
+pub type Fetch = Arc<dyn ResolveSecret>;
 
 /// [`Fetch`] over the bus. The engine stamps the caller's worker id on the
 /// call, which is what the secrets worker checks against `consumers`.
 pub fn bus_fetch(iii: Arc<IIIClient>) -> Fetch {
-    Arc::new(move |reference: String| {
-        let iii = iii.clone();
+    Arc::new(BusFetch(iii))
+}
+
+struct BusFetch(Arc<IIIClient>);
+
+impl ResolveSecret for BusFetch {
+    fn resolve_secret(
+        &self,
+        reference: String,
+    ) -> BoxFuture<'static, Result<SecretValue, SecretError>> {
+        let iii = self.0.clone();
         Box::pin(async move {
             let response = iii
                 .call(CallRequest {
@@ -284,13 +295,24 @@ pub fn bus_fetch(iii: Arc<IIIClient>) -> Fetch {
                 _ => Err(SecretError::Failed("malformed_response".into())),
             }
         })
-    })
+    }
 }
 
 /// A [`Fetch`] for a worker with no engine connection (tests, offline
 /// tools): every reference is unavailable.
 pub fn unavailable_fetch() -> Fetch {
-    Arc::new(|_reference: String| Box::pin(async { Err(SecretError::Unavailable) }))
+    Arc::new(Unavailable)
+}
+
+struct Unavailable;
+
+impl ResolveSecret for Unavailable {
+    fn resolve_secret(
+        &self,
+        _reference: String,
+    ) -> BoxFuture<'static, Result<SecretValue, SecretError>> {
+        Box::pin(async { Err(SecretError::Unavailable) })
+    }
 }
 
 /// How [`SecretCache::refresh`] treats an unreachable secrets worker.
@@ -383,7 +405,7 @@ impl SecretCache {
     ) -> HashMap<String, Result<SecretValue, SecretError>> {
         let keys: BTreeSet<String> = keys.into_iter().collect();
         join_all(keys.into_iter().map(|key| {
-            let fetch = (self.fetch)(key.clone());
+            let fetch = self.fetch.resolve_secret(key.clone());
             async move { (key, fetch.await) }
         }))
         .await
@@ -425,7 +447,7 @@ impl SecretCache {
             return Vec::new();
         }
         let results = join_all(keys.into_iter().map(|key| {
-            let fetch = (self.fetch)(key.clone());
+            let fetch = self.fetch.resolve_secret(key.clone());
             async move { (key, fetch.await) }
         }))
         .await;
@@ -528,22 +550,28 @@ pub(crate) mod testing {
         }
 
         pub fn fetch(&self) -> Fetch {
-            let me = self.clone();
-            Arc::new(move |key: String| {
-                let me = me.clone();
-                Box::pin(async move {
-                    me.calls.lock().unwrap().push(key.clone());
-                    match me.values.lock().unwrap().get(&key) {
-                        Some(Ok(v)) => Ok(SecretValue::new(v.clone())),
-                        Some(Err(e)) => Err(e.clone()),
-                        None => Err(SecretError::NotFound),
-                    }
-                })
-            })
+            Arc::new(self.clone())
         }
 
         pub fn cache(&self) -> SecretCache {
             SecretCache::new(self.fetch())
+        }
+    }
+
+    impl ResolveSecret for FakeSecrets {
+        fn resolve_secret(
+            &self,
+            key: String,
+        ) -> BoxFuture<'static, Result<SecretValue, SecretError>> {
+            let me = self.clone();
+            Box::pin(async move {
+                me.calls.lock().unwrap().push(key.clone());
+                match me.values.lock().unwrap().get(&key) {
+                    Some(Ok(v)) => Ok(SecretValue::new(v.clone())),
+                    Some(Err(e)) => Err(e.clone()),
+                    None => Err(SecretError::NotFound),
+                }
+            })
         }
     }
 }

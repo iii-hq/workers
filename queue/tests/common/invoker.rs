@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-//! An [`Invoker`] for adapter-direct e2e tests: each subscriber id names the
+//! An invoker for adapter-direct e2e tests: each subscriber id names the
 //! function its messages go to, called through the engine. The adapters are
 //! driven without `queue::on-message` in between, so a test exercises the
 //! transport alone.
@@ -7,9 +7,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use iii_queue::subscribers::Invoker;
 use iii_sdk::{CallRequest, IIIClient};
 use serde_json::Value;
+
+use super::test_invoker::{TestInvoker, test_invoker};
 
 pub struct FunctionInvoker {
     iii: Arc<IIIClient>,
@@ -22,8 +23,8 @@ impl FunctionInvoker {
 }
 
 #[async_trait]
-impl Invoker for FunctionInvoker {
-    /// The default [`Invoker::deliver`] calls this with the subscriber id.
+impl TestInvoker for FunctionInvoker {
+    /// The `deliver` of a test invoker calls this with the subscriber id.
     async fn call(&self, function_id: &str, payload: Value) -> Result<Option<Value>, String> {
         self.iii
             .call(CallRequest::new(function_id, payload))
@@ -32,3 +33,4 @@ impl Invoker for FunctionInvoker {
             .map_err(|error| error.to_string())
     }
 }
+test_invoker!(FunctionInvoker);

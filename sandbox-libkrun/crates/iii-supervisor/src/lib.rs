@@ -10,6 +10,7 @@
 //! virtio-console ports that carry them.
 
 pub mod env_channel;
+pub mod sealed_gate;
 pub mod shell_protocol;
 pub mod source_sync;
 pub mod virtio;

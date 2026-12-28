@@ -112,7 +112,10 @@ pub struct MessagesResponse {
     pub start_offset: Option<usize>,
 }
 
-pub async fn handle(deps: &Deps, req: MessagesRequest) -> Result<MessagesResponse, SessionError> {
+pub async fn handle_messages(
+    deps: &Deps,
+    req: MessagesRequest,
+) -> Result<MessagesResponse, SessionError> {
     let (resp, _) = deps.service.messages(req).await?;
     Ok(resp)
 }

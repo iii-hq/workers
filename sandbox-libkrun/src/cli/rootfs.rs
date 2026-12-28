@@ -11,20 +11,50 @@ pub fn clone_rootfs(base: &std::path::Path, dest: &std::path::Path) -> Result<()
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir: {}", e))?;
     }
-    let status = std::process::Command::new("cp")
-        .args(if cfg!(target_os = "macos") {
-            vec!["-c", "-a"]
-        } else {
-            vec!["--reflink=auto", "-a"]
-        })
-        .arg(base.as_os_str())
-        .arg(dest.as_os_str())
-        .status()
+    let mut cp = std::process::Command::new("cp");
+    cp.args(if cfg!(target_os = "macos") {
+        vec!["-c", "-a"]
+    } else {
+        vec!["--reflink=auto", "-a"]
+    })
+    .arg(base.as_os_str())
+    .arg(dest.as_os_str());
+    let spawned = {
+        // P40 (macOS): no daemon spawn between a sealed descriptor's
+        // creation and its FD_CLOEXEC.
+        #[cfg(target_os = "macos")]
+        let _fds = crate::sealed::platform::fd_lock();
+        cp.spawn()
+    };
+    let status = spawned
+        .and_then(|mut child| child.wait())
         .map_err(|e| format!("cp: {}", e))?;
     if !status.success() {
         return Err(format!("cp exited with {}", status));
     }
     Ok(())
+}
+
+/// [`clone_rootfs`] of `base` to `dest`, the guest's `/` of a legacy VM, with
+/// its top folder then set to the base's mode without group or other write,
+/// on its own descriptor. `cp -a` keeps the base's mode, and a base folder
+/// made under umask 002 or 000 is 0775 or 0777: a start replaces a `root`
+/// that others could write (review H1), so it would replace every clone.
+pub fn clone_root(base: &std::path::Path, dest: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    clone_rootfs(base, dest)?;
+    let mode = std::fs::metadata(base)
+        .map_err(|e| format!("cannot read the base rootfs: {e}"))?
+        .permissions()
+        .mode()
+        & 0o7777
+        & !0o022;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dest)
+        .and_then(|top| top.set_permissions(std::fs::Permissions::from_mode(mode)))
+        .map_err(|e| format!("cannot set the mode of the VM root: {e}"))
 }
 
 #[cfg(test)]

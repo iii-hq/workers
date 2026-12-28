@@ -149,7 +149,7 @@ pub fn note(board: &mut Board, before: &[DispatchRule], next: &[DispatchRule], a
 /// [`note`] on the board's file, as `next` takes the place of `before`. When it
 /// can't be written the number changes all the same: the project's changes no
 /// longer end at it, so they are not used.
-pub(crate) async fn keep(ctx: &Ctx, before: &KanbanConfig, next: &KanbanConfig) {
+pub(crate) async fn keep_noted(ctx: &Ctx, before: &KanbanConfig, next: &KanbanConfig) {
     let (old, new) = (&before.dispatch, &next.dispatch);
     // Another board: what its projects had is not in `before`.
     if old == new || before.board_file() != next.board_file() {
@@ -267,7 +267,7 @@ fn share(places: &[Place], agents: u32) -> Vec<u32> {
 /// Change the agents of a project in a stored configuration. Everything else in
 /// it is left as it was: a field this worker doesn't know, a `${VAR}`. `config`
 /// is the same with each `${VAR}` read, which is what the dispatch goes by.
-pub fn change(
+pub fn change_agents(
     board: &Board,
     config: &Value,
     stored: &mut Value,
@@ -395,7 +395,7 @@ pub async fn project_agents(ctx: Arc<Ctx>, input: AgentsInput) -> Result<AgentsC
     };
     let (config, mut stored) = read_both(read).await?;
     let before = stored.clone();
-    let change = change(&board, &config, &mut stored, &input.project, input.agents)
+    let change = change_agents(&board, &config, &mut stored, &input.project, input.agents)
         .map_err(Error::Handler)?;
     if input.dry_run || stored == before {
         return Ok(change);

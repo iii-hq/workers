@@ -12,7 +12,7 @@
 //! successful proxied calls).
 
 use crate::sandbox_daemon::{
-    overlay::OverlayLayout,
+    overlay::remove_sandbox,
     registry::{SandboxRegistry, net_activity_path},
     stop::VmStopper,
 };
@@ -93,7 +93,7 @@ pub async fn run_reaper_loop<S: VmStopper>(
             if let Some(pid) = state.vm_pid {
                 let _ = stopper.stop(pid).await;
             }
-            let _ = OverlayLayout::for_sandbox(state.id).cleanup();
+            remove_sandbox(state.id).await;
             registry.remove(state.id).await;
         }
     }
@@ -139,6 +139,8 @@ mod tests {
             exec_in_flight: 0,
             idle_timeout_secs: timeout,
             stopped: false,
+            boundary: crate::wire::BOUNDARY_VM,
+            network: false,
         }
     }
 

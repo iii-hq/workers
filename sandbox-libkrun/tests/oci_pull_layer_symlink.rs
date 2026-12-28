@@ -342,8 +342,8 @@ async fn ensure_rootfs_shares_the_tag_dir_only_with_the_pulled_digests() {
     let digest = sha(&mock.manifest);
     let tag = format!("127.0.0.1:{}/evil/base:1", serve(mock).await);
     let shared = ensure_rootfs(&tag, || {}).await.unwrap();
-    let pin_hit = resolve_cached(&format!("{tag}@{digest}"));
-    let pin_miss = resolve_cached(&format!("{tag}@{other}"));
+    let pin_hit = resolve_cached(&format!("{tag}@{digest}")).unwrap();
+    let pin_miss = resolve_cached(&format!("{tag}@{other}")).unwrap();
 
     let mut mock = build_mock(layer(None), b"{}".to_vec());
     let platform = sha(&mock.manifest);
@@ -356,8 +356,8 @@ async fn ensure_rootfs_shares_the_tag_dir_only_with_the_pulled_digests() {
         .unwrap();
     let mut pulled_again = false;
     let by_tag = ensure_rootfs(&multi, || pulled_again = true).await.unwrap();
-    let platform_hit = resolve_cached(&format!("{multi}@{platform}"));
-    let multi_miss = resolve_cached(&format!("{multi}@{other}"));
+    let platform_hit = resolve_cached(&format!("{multi}@{platform}")).unwrap();
+    let multi_miss = resolve_cached(&format!("{multi}@{other}")).unwrap();
 
     match prior {
         Some(v) => unsafe { std::env::set_var("HOME", v) },
@@ -415,4 +415,82 @@ async fn blob_longer_than_its_descriptor_fails_the_pull() {
     let err = pull_error(mock).await;
 
     assert!(err.contains("layer 1 is larger than"), "got: {err}");
+}
+
+/// A layer whose extraction takes a while: many small files in `bin/`.
+fn wide_layer() -> Vec<u8> {
+    use flate2::{Compression, write::GzEncoder};
+    let mut b = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    for n in 0..WIDE {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(1);
+        h.set_mode(0o644);
+        b.append_data(&mut h, format!("bin/{n}"), &b"x"[..])
+            .unwrap();
+    }
+    b.into_inner().unwrap().finish().unwrap()
+}
+
+const WIDE: usize = 4000;
+
+/// Ends when an extraction runs: its staging folder is in `cache`.
+async fn extraction_seen(cache: &Path) {
+    let staging = |e: std::io::Result<std::fs::DirEntry>| {
+        e.is_ok_and(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+    };
+    while !std::fs::read_dir(cache).is_ok_and(|mut dir| dir.any(staging)) {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+}
+
+/// The SDK runs the handlers and the keepalive of the adapter on one thread, and the engine drops
+/// a worker that sends nothing for 60 s: an extraction on a slow disk must leave that thread free.
+/// This runtime has one thread too.
+#[tokio::test]
+#[serial_test::parallel]
+async fn an_extraction_leaves_the_thread_of_the_runtime_free() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("rootfs");
+    let port = serve(build_mock(wide_layer(), b"{}".to_vec())).await;
+    let image = format!("127.0.0.1:{port}/slow/disk:1");
+    let mut pull = std::pin::pin!(oci::pull_and_extract_rootfs(&image, &dest));
+    tokio::select! {
+        biased;
+        _ = extraction_seen(tmp.path()) => {}
+        _ = &mut pull => panic!("no other task ran during the extraction"),
+    }
+    pull.await.unwrap();
+    assert_eq!(std::fs::read_dir(dest.join("bin")).unwrap().count(), WIDE);
+}
+
+/// A caller that goes away does not stop the extraction, so the next one waits for it and takes
+/// its rootfs, and does not pull again beside it.
+#[tokio::test]
+#[serial_test::serial]
+async fn an_abandoned_extraction_keeps_the_lock_of_its_image() {
+    use sandbox_libkrun::cli::rootfs_cache::ensure_rootfs;
+
+    let home = tempfile::tempdir().unwrap();
+    let prior = std::env::var_os("HOME");
+    // SAFETY: #[serial], and every other test in this binary is #[parallel].
+    unsafe { std::env::set_var("HOME", home.path()) };
+    let port = serve(build_mock(wide_layer(), b"{}".to_vec())).await;
+    let image = format!("127.0.0.1:{port}/slow/disk:1");
+    let cache = home.path().join(".iii/cache");
+    let abandoned = tokio::select! {
+        biased;
+        _ = extraction_seen(&cache) => true,
+        _ = ensure_rootfs(&image, || {}) => false,
+    };
+    let mut pulled_again = false;
+    let rootfs = ensure_rootfs(&image, || pulled_again = true).await;
+    match prior {
+        Some(v) => unsafe { std::env::set_var("HOME", v) },
+        None => unsafe { std::env::remove_var("HOME") },
+    }
+
+    assert!(abandoned, "no other task ran during the extraction");
+    assert!(!pulled_again, "a second pull ran beside the first");
+    let bin = rootfs.unwrap().join("bin");
+    assert_eq!(std::fs::read_dir(bin).unwrap().count(), WIDE);
 }

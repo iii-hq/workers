@@ -5,6 +5,10 @@
 
 mod common;
 
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::redis::{connect, redis_url};
@@ -35,12 +39,20 @@ async fn redis_stores_what_it_can_read_back() {
 
     let key = json!([{ "!": 1, "$serde_json::private::RawValue": 1 }]);
     let set_key = vec![UpdateOp::set("b", key.clone())];
-    for (error, said) in [
-        (update(123).await.err(), "nested 123 levels"),
+    for (error, text) in [
+        (
+            update(123).await.err(),
+            "value is nested 123 levels deep; state stores at most 122",
+        ),
         (
             adapter.update(&scope, "k", set_key).await.err(),
-            "is reserved",
+            "the key `$serde_json::private::RawValue` is reserved",
         ),
+    ] {
+        let error = error.expect("refused").to_string();
+        assert_eq!(error, format!("Redis atomic update script failed: {text}"));
+    }
+    for (error, said) in [
         (
             adapter.set(&scope, "k", nested(123)).await.err(),
             "nested 123 levels",
@@ -213,6 +225,37 @@ async fn redis_cas_swaps_only_on_match() {
         .await
         .expect_err("redis barriers must refuse, not race");
     assert!(refusal.to_string().contains("kv adapter"), "{refusal}");
+}
+
+/// The JSON of the server's Lua permits `0x10`; the worker's does not.
+#[tokio::test]
+#[serial]
+async fn redis_update_refuses_a_stored_value_that_is_not_json() {
+    let Some(adapter) = connect().await else {
+        return;
+    };
+    let scope = format!("e2e-redis-hex-{}", Uuid::new_v4());
+    let mut admin = redis::Client::open(redis_url())
+        .expect("redis url")
+        .get_multiplexed_async_connection()
+        .await
+        .expect("admin connection");
+    redis::cmd("HSET")
+        .arg(format!("state:{scope}"))
+        .arg(&["k", "0x10"])
+        .query_async::<()>(&mut admin)
+        .await
+        .expect("HSET");
+
+    let add = vec![UpdateOp::increment("", 1)];
+    let error = adapter.update(&scope, "k", add).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("Failed to deserialize old value: "),
+        "{error}"
+    );
+    adapter.delete(&scope, "k").await.ok();
 }
 
 /// What a Redis restart (node drain, upgrade, OOM kill) does to the worker:
@@ -513,4 +556,68 @@ async fn a_redis_user_without_the_clock_still_writes() {
         .query_async::<()>(&mut admin)
         .await
         .expect("cleanup");
+}
+
+/// The server of `url` behind a proxy that counts the bytes of its replies.
+fn counted(url: &str) -> (String, Arc<AtomicUsize>) {
+    let server = url.split_once("://").expect("a redis url").1;
+    let server = server.split(['/', '?']).next().unwrap_or(server);
+    let server = server.rsplit('@').next().unwrap_or(server).to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let proxy = url.replacen(&server, &listener.local_addr().unwrap().to_string(), 1);
+    let sent = Arc::new(AtomicUsize::new(0));
+    let count = sent.clone();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.expect("a client");
+            let mut to_server = TcpStream::connect(&server).expect("the redis server");
+            let mut from_client = client.try_clone().unwrap();
+            let mut from_server = to_server.try_clone().unwrap();
+            std::thread::spawn(move || std::io::copy(&mut from_client, &mut to_server));
+            let count = count.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0; 16 * 1024];
+                while let Ok(n @ 1..) = from_server.read(&mut buf) {
+                    count.fetch_add(n, Ordering::SeqCst);
+                    if client.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (proxy, sent)
+}
+
+#[tokio::test]
+#[serial]
+async fn redis_a_page_reads_no_value_that_it_does_not_send() {
+    let Some(adapter) = connect().await else {
+        return;
+    };
+    let scope = format!("e2e-redis-page-{}", Uuid::new_v4());
+    adapter.set(&scope, "a", json!("small")).await.unwrap();
+    let large = "x".repeat(2_000_000);
+    adapter.set(&scope, "b", json!(large)).await.unwrap();
+
+    let (url, sent) = counted(&redis_url());
+    let proxied = RedisAdapter::new(url).await.expect("connect");
+    let page = EntriesPage {
+        after: None,
+        prefix: None,
+        keys: None,
+        limit: 10,
+        reverse: false,
+    };
+    let before = sent.load(Ordering::SeqCst);
+    let read = proxied.entries(&scope, &page).await.unwrap();
+    let bytes = sent.load(Ordering::SeqCst) - before;
+
+    assert_eq!((read.entries.len(), read.total), (1, 2));
+    assert!(
+        bytes < 10_000,
+        "{bytes} bytes for a page of one small value"
+    );
+    adapter.delete(&scope, "a").await.ok();
+    adapter.delete(&scope, "b").await.ok();
 }

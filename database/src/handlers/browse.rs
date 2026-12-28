@@ -84,7 +84,10 @@ async fn driver_of(state: &AppState, db: &str) -> Result<DriverKind, String> {
     })
 }
 
-pub async fn handle(state: &AppState, req: BrowseTableReq) -> Result<BrowseTableResp, String> {
+pub async fn handle_browse(
+    state: &AppState,
+    req: BrowseTableReq,
+) -> Result<BrowseTableResp, String> {
     if req.table.trim().is_empty() {
         return Err(err_to_str(DbError::InvalidParam {
             index: 0,
@@ -143,7 +146,7 @@ pub async fn handle(state: &AppState, req: BrowseTableReq) -> Result<BrowseTable
     let limit = page_size as u64 + 1;
     let sql = format!("SELECT * FROM {target}{predicate}{order_by} LIMIT {limit} OFFSET {offset}");
 
-    let mut resp = query::handle(
+    let mut resp = query::run_query(
         state,
         QueryReq {
             db: Some(db.clone()),
@@ -162,7 +165,7 @@ pub async fn handle(state: &AppState, req: BrowseTableReq) -> Result<BrowseTable
 
     let total = if req.include_total {
         let count_sql = format!("SELECT COUNT(*) AS total FROM {target}{predicate}");
-        let counted = query::handle(
+        let counted = query::run_query(
             state,
             QueryReq {
                 db: Some(db),

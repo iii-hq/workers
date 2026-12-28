@@ -1,0 +1,301 @@
+{
+  "config": {
+    "databases": {
+      "primary": { "driver": "sqlite", "database": "/tmp/fx-database.db" },
+      "lite": { "url": "sqlite:/tmp/fx-database-url.db", "display": { "color": "#00FFCC" } },
+      "kept": { "url": "sqlite:/tmp/fx-database-kept.db", "journal": "/tmp/fx-database-kept.db-journal" },
+      "pgurl": { "url": "postgres://fx@pg.fx.invalid:5432/fx", "tls": { "mode": "disable" }, "display": { "color": "#FF0000" }, "folder": "/tmp/fx-queries" },
+      "pghost": { "driver": "postgres", "host": "pg.fx.invalid", "port": 5433, "user": "fx", "database": "fx", "tls": { "mode": "disable" }, "display": { "color": "#FFAA00" } },
+      "my": { "url": "mysql://fx@my.fx.invalid:3306", "tls": { "mode": "disable" }, "display": { "color": "#00FF00" } },
+      "pgssh": { "driver": "postgres", "host": "db.internal", "user": "fx", "database": "fx", "tls": { "mode": "disable" }, "ssh": { "host": "ssh.fx.invalid", "user": "fx", "password": "fx" }, "display": { "color": "#0000FF" } },
+      "violet": { "url": "postgres://fx@pg.fx.invalid:5432/fx", "tls": { "mode": "disable" }, "display": { "color": "#FF00FF" } },
+      "grey": { "url": "postgres://fx@pg.fx.invalid:5432/fx", "tls": { "mode": "disable" }, "display": { "color": "#808080" } },
+      "pink": { "url": "postgres://fx@pg.fx.invalid:5432/fx", "tls": { "mode": "disable" }, "display": { "color": "#FF0080" } }
+    },
+    "history_max_entries": 20
+  },
+  "cases": [
+    {
+      "function": "database::execute",
+      "name": "a table",
+      "payload": { "sql": "CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)" }
+    },
+    {
+      "function": "database::execute",
+      "name": "a row, with its id back",
+      "payload": { "sql": "INSERT INTO items (name) VALUES (?) RETURNING id", "params": ["a"] }
+    },
+    {
+      "function": "database::execute",
+      "name": "two statements in one call",
+      "payload": { "sql": "DELETE FROM items WHERE id = 0; DELETE FROM items WHERE id = 0" }
+    },
+    {
+      "function": "database::execute",
+      "name": "the url form has its own file",
+      "payload": { "db": "lite", "sql": "CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY)" }
+    },
+    {
+      "function": "database::transaction",
+      "payload": { "statements": [{ "sql": "INSERT INTO items (name) VALUES (?)", "params": ["d"] }] }
+    },
+    {
+      "function": "database::transaction",
+      "name": "a statement that fails rolls back",
+      "payload": { "statements": [{ "sql": "INSERT INTO items (name) VALUES ('e')" }, { "sql": "INSERT INTO nope VALUES (1)" }] }
+    },
+    {
+      "function": "database::insertRow",
+      "payload": { "table": "items", "values": { "name": "f" } }
+    },
+    {
+      "function": "database::query",
+      "payload": { "sql": "SELECT id, name FROM items ORDER BY id" }
+    },
+    {
+      "function": "database::query",
+      "name": "a write is refused",
+      "payload": { "sql": "DELETE FROM items" }
+    },
+    {
+      "function": "database::history",
+      "payload": {}
+    },
+    {
+      "function": "database::prepareStatement",
+      "payload": { "sql": "SELECT name FROM items WHERE id = ?" }
+    },
+    {
+      "function": "database::runStatement",
+      "name": "a handle that does not exist",
+      "payload": { "handle_id": "fx-none", "params": [1] }
+    },
+    {
+      "function": "database::beginTransaction",
+      "payload": {}
+    },
+    {
+      "function": "database::transactionQuery",
+      "name": "a transaction that does not exist",
+      "payload": { "transaction_id": "fx-none", "sql": "SELECT 1" }
+    },
+    {
+      "function": "database::transactionExecute",
+      "name": "a transaction that does not exist",
+      "payload": { "transaction_id": "fx-none", "sql": "INSERT INTO items (name) VALUES ('g')" }
+    },
+    {
+      "function": "database::commitTransaction",
+      "name": "a transaction that does not exist",
+      "payload": { "transaction_id": "fx-none" }
+    },
+    {
+      "function": "database::rollbackTransaction",
+      "name": "a transaction that does not exist",
+      "payload": { "transaction_id": "fx-none" }
+    },
+    {
+      "function": "database::listDatabases",
+      "payload": {}
+    },
+    {
+      "function": "database::listTables",
+      "payload": {}
+    },
+    {
+      "function": "database::describeTable",
+      "payload": { "table": "items" }
+    },
+    {
+      "function": "database::describeSchema",
+      "payload": {}
+    },
+    {
+      "function": "database::schemaDiagram",
+      "payload": {}
+    },
+    {
+      "function": "database::browseTable",
+      "payload": { "table": "items", "include_total": true }
+    },
+    {
+      "function": "database::columnStats",
+      "payload": { "table": "items" }
+    },
+    {
+      "function": "database::distinctValues",
+      "payload": { "table": "items", "column": "name" }
+    },
+    {
+      "function": "database::explain",
+      "payload": { "sql": "SELECT name FROM items WHERE id = 1" }
+    },
+    {
+      "function": "database::health",
+      "payload": {}
+    },
+    {
+      "function": "database::terminateQuery",
+      "name": "sqlite has no sessions",
+      "payload": { "id": "1" }
+    },
+    {
+      "function": "database::formatSql",
+      "payload": { "sql": "select id,name from items where id=1", "driver": "sqlite" }
+    },
+    {
+      "function": "database::testConnection",
+      "name": "the sqlite file",
+      "payload": { "url": "sqlite:/tmp/fx-database.db" }
+    },
+    {
+      "function": "database::testConnection",
+      "name": "a sqlite file that does not exist",
+      "payload": { "url": "sqlite:/tmp/fx-none.db" }
+    },
+    {
+      "function": "database::getConnection",
+      "payload": { "name": "primary" }
+    },
+    {
+      "function": "database::saveConnection",
+      "payload": { "name": "extra", "connection": { "driver": "sqlite", "database": "/tmp/fx-database.db" } }
+    },
+    {
+      "function": "database::deleteConnection",
+      "payload": { "name": "extra" }
+    },
+    {
+      "function": "database::saveQuery",
+      "payload": { "name": "all items", "sql": "SELECT * FROM items" }
+    },
+    {
+      "function": "database::listSavedQueries",
+      "payload": {}
+    },
+    {
+      "function": "database::deleteSavedQuery",
+      "name": "a query that does not exist",
+      "payload": { "id": "fx-none" }
+    },
+    {
+      "function": "database::saveTableView",
+      "payload": { "table": "items", "hidden": ["id"] }
+    },
+    {
+      "function": "database::getTableView",
+      "payload": { "table": "items" }
+    },
+    {
+      "function": "database::mention::search",
+      "name": "every connection",
+      "payload": { "query": "" }
+    },
+    {
+      "function": "database::mention::search",
+      "name": "a name that starts with the query",
+      "payload": { "query": "pri" }
+    },
+    {
+      "function": "database::mention::search",
+      "name": "a name that has the query",
+      "payload": { "query": "ssh" }
+    },
+    {
+      "function": "database::mention::search",
+      "name": "the driver or the server has the query",
+      "payload": { "query": "invalid" }
+    },
+    {
+      "function": "database::mention::search",
+      "name": "nothing has the query",
+      "payload": { "query": "fx-none" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "the connection primary",
+      "payload": { "id": "primary" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "the connection lite",
+      "payload": { "id": "lite" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "the connection pgurl",
+      "payload": { "id": "pgurl" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "the connection pghost",
+      "payload": { "id": "pghost" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "the connection my",
+      "payload": { "id": "my" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "the connection pgssh",
+      "payload": { "id": "pgssh" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "the connection violet",
+      "payload": { "id": "violet" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "the connection grey",
+      "payload": { "id": "grey" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "the connection pink",
+      "payload": { "id": "pink" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "a connection that does not exist",
+      "payload": { "id": "fx-none" }
+    },
+    {
+      "function": "database::on-row-changed",
+      "payload": { "db": "primary", "schema": null, "table": "items", "op": "insert", "affected_rows": 1, "at": 0 }
+    },
+    {
+      "function": "database::on-config-change",
+      "payload": {}
+    },
+    {
+      "function": "database::on-secret-change",
+      "payload": { "observer_id": "fx", "activation_id": "fx", "function_id": "secrets::on-changed", "invocation_id": "fx", "status": "success", "started_at_ms": 0, "duration_ms": 0.0, "output": { "name": "FX_NONE", "ref": "secret://FX_NONE" } }
+    },
+    {
+      "function": "database::ui-content",
+      "name": "the page script",
+      "payload": { "path": "database/page.js" }
+    },
+    {
+      "function": "database::ui-content",
+      "name": "the stylesheet",
+      "payload": { "path": "database/styles.css" }
+    },
+    {
+      "function": "database::ui-content",
+      "name": "an asset that the worker does not serve",
+      "payload": { "path": "database/nope.js" }
+    },
+    {
+      "function": "database::executeBatch",
+      "payload": { "statements": ["INSERT INTO items (name) VALUES ('b')", "UPDATE items SET name = 'c' WHERE name = 'b'"] }
+    },
+    {
+      "function": "database::executeBatch",
+      "name": "a journal that stays (the last function: as root, sqlite changes that file each time it opens it)",
+      "payload": { "db": "kept", "statements": ["CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY)"] }
+    }
+  ]
+}

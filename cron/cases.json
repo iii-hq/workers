@@ -1,0 +1,374 @@
+{
+  "cases": [
+    {
+      "function": "cron::on-tick",
+      "name": "a fire (private: the engine refuses the call)",
+      "payload": {
+        "expression": "* * * * * *",
+        "scheduled_time": "2026-12-21T00:00:00+00:00",
+        "actual_time": "2026-12-21T00:00:00.004+00:00"
+      }
+    },
+    {
+      "function": "cron::on-tick",
+      "name": "a fire while the worker starts, 2 (private: the engine refuses the call)",
+      "payload": {
+        "expression": "* * * * * *",
+        "scheduled_time": "2026-12-21T00:00:00+00:00",
+        "actual_time": "2026-12-21T00:00:00.004+00:00"
+      }
+    },
+    {
+      "function": "cron::on-tick",
+      "name": "a fire while the worker starts, 3 (private: the engine refuses the call)",
+      "payload": {
+        "expression": "* * * * * *",
+        "scheduled_time": "2026-12-21T00:00:00+00:00",
+        "actual_time": "2026-12-21T00:00:00.004+00:00"
+      }
+    },
+    {
+      "function": "cron::on-tick",
+      "name": "a fire while the worker starts, 4 (private: the engine refuses the call)",
+      "payload": {
+        "expression": "* * * * * *",
+        "scheduled_time": "2026-12-21T00:00:00+00:00",
+        "actual_time": "2026-12-21T00:00:00.004+00:00"
+      }
+    },
+    {
+      "function": "cron::on-run",
+      "name": "a run (private: the engine refuses the call)",
+      "payload": {
+        "schedule_id": "0123456789abcdef0123456789abcdef",
+        "run": { "id": "r1", "status": "ok", "scheduled_at": 1798016400000 }
+      }
+    },
+    {
+      "function": "cron::on-run",
+      "name": "a run while the worker starts, 2 (private: the engine refuses the call)",
+      "payload": {
+        "schedule_id": "0123456789abcdef0123456789abcdef",
+        "run": { "id": "r1", "status": "ok", "scheduled_at": 1798016400000 }
+      }
+    },
+    {
+      "function": "cron::on-run",
+      "name": "a run while the worker starts, 3 (private: the engine refuses the call)",
+      "payload": {
+        "schedule_id": "0123456789abcdef0123456789abcdef",
+        "run": { "id": "r1", "status": "ok", "scheduled_at": 1798016400000 }
+      }
+    },
+    {
+      "function": "cron::on-run",
+      "name": "a run while the worker starts, 4 (private: the engine refuses the call)",
+      "payload": {
+        "schedule_id": "0123456789abcdef0123456789abcdef",
+        "run": { "id": "r1", "status": "ok", "scheduled_at": 1798016400000 }
+      }
+    },
+    {
+      "function": "cron::on-schedule-changed",
+      "name": "a change (private: the engine refuses the call)",
+      "payload": { "change": "ready" }
+    },
+    {
+      "function": "cron::on-schedule-changed",
+      "name": "a change while the worker starts, 2 (private: the engine refuses the call)",
+      "payload": { "change": "ready" }
+    },
+    {
+      "function": "cron::on-schedule-changed",
+      "name": "a change while the worker starts, 3 (private: the engine refuses the call)",
+      "payload": { "change": "ready" }
+    },
+    {
+      "function": "cron::on-schedule-changed",
+      "name": "a change while the worker starts, 4 (private: the engine refuses the call)",
+      "payload": { "change": "ready" }
+    },
+    {
+      "function": "cron::ui-content",
+      "name": "the page script",
+      "payload": { "path": "cron/page.js" }
+    },
+    {
+      "function": "cron::ui-content",
+      "name": "the stylesheet",
+      "payload": { "path": "cron/styles.css" }
+    },
+    {
+      "function": "cron::ui-content",
+      "name": "an asset that the worker does not serve",
+      "payload": { "path": "cron/nope.js" }
+    },
+    {
+      "function": "cron::native-ui",
+      "name": "the app bundle",
+      "payload": { "path": "cron/native.js" }
+    },
+    {
+      "function": "cron::native-ui",
+      "name": "an asset that is not the app bundle",
+      "payload": { "path": "cron/nope.js" }
+    },
+    {
+      "function": "cron::schedules::create",
+      "name": "a schedule that calls a function, once a year",
+      "payload": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "name": "Nightly sync",
+        "expression": "0 0 3 1 1 *",
+        "timezone": "Europe/Lisbon",
+        "target": { "function_id": "acme::sync", "input": {} }
+      }
+    },
+    {
+      "function": "cron::schedules::create",
+      "name": "a request that is not one",
+      "payload": { "name": "", "expression": "nope", "target": {} }
+    },
+    {
+      "function": "cron::schedules::list",
+      "name": "every schedule",
+      "payload": {}
+    },
+    {
+      "function": "cron::schedules::list",
+      "name": "on a viewer's clock",
+      "payload": { "viewer_timezone": "Europe/Lisbon" }
+    },
+    {
+      "function": "cron::schedules::list",
+      "name": "a timezone that does not exist",
+      "payload": { "viewer_timezone": "Nowhere/Never" }
+    },
+    {
+      "function": "cron::schedules::fires",
+      "name": "one day of fires",
+      "payload": { "from": 1798000000000, "to": 1798086400000, "viewer_timezone": "Europe/Lisbon" }
+    },
+    {
+      "function": "cron::schedules::fires",
+      "name": "an end before the start",
+      "payload": { "from": 1798086400000, "to": 1798000000000 }
+    },
+    {
+      "function": "cron::schedules::preview",
+      "name": "every morning in a timezone",
+      "payload": { "expression": "0 0 9 * * *", "timezone": "Europe/Lisbon", "count": 3 }
+    },
+    {
+      "function": "cron::schedules::preview",
+      "name": "every 15 minutes on weekdays",
+      "payload": { "expression": "0 */15 * * * Mon-Fri", "viewer_timezone": "America/New_York" }
+    },
+    {
+      "function": "cron::schedules::preview",
+      "name": "an expression that is not one",
+      "payload": { "expression": "every day" }
+    },
+    {
+      "function": "cron::schedules::options",
+      "name": "the schedules to choose from",
+      "payload": {}
+    },
+    {
+      "function": "cron::schedules::agents",
+      "name": "no directory, router or harness",
+      "payload": {}
+    },
+    {
+      "function": "cron::schedules::agents",
+      "name": "the profiles and models offered",
+      "payload": {},
+      "mocks": [
+        {
+          "type": "function",
+          "function": "directory::agents::list",
+          "response": {
+            "result": {
+              "agents": [
+                { "id": "writer", "name": "Writer", "model": "m-1", "description": "Writes" },
+                { "id": "hidden", "model": "m-1", "hidden": true }
+              ]
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": "router::models::list",
+          "response": {
+            "result": {
+              "models": [
+                { "id": "m-1", "display_name": "Model one", "provider": "acme" },
+                { "id": "m-1" }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "function": "cron::schedules::get",
+      "name": "a saved schedule",
+      "payload": { "id": "0123456789abcdef0123456789abcdef" }
+    },
+    {
+      "function": "cron::schedules::run",
+      "name": "now",
+      "payload": { "id": "0123456789abcdef0123456789abcdef" }
+    },
+    {
+      "function": "cron::schedules::update",
+      "name": "a new name",
+      "payload": { "id": "0123456789abcdef0123456789abcdef", "name": "Renamed" }
+    },
+    {
+      "function": "cron::schedules::pause",
+      "name": "the saved schedule",
+      "payload": { "id": "0123456789abcdef0123456789abcdef" }
+    },
+    {
+      "function": "cron::schedules::resume",
+      "name": "the saved schedule",
+      "payload": { "id": "0123456789abcdef0123456789abcdef" }
+    },
+    {
+      "function": "cron::schedules::skip",
+      "name": "a skip to undo, when none is asked",
+      "payload": { "id": "0123456789abcdef0123456789abcdef", "scheduled_at": 4102444800000, "undo": true }
+    },
+    {
+      "function": "cron::runs::list",
+      "name": "the runs of a schedule",
+      "payload": { "id": "0123456789abcdef0123456789abcdef", "limit": 10 }
+    },
+    {
+      "function": "cron::schedules::delete",
+      "name": "the saved schedule",
+      "payload": { "id": "0123456789abcdef0123456789abcdef" }
+    }
+  ],
+  "runs": [
+    {
+      "name": "each-second",
+      "mocks": [{ "type": "function", "function": "acme::tick", "response": { "result": {} } }],
+      "cases": [
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the worker starts, 1",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the worker starts, 2",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the worker starts, 3",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the worker starts, 4",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the worker starts, 5",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the worker starts, 6",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the worker starts, 7",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the worker starts, 8",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the worker starts, 9",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the worker starts, 10",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the worker starts, 11",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the worker starts, 12",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a schedule that fires each second, two times",
+          "payload": {
+            "id": "fedcba9876543210fedcba9876543210",
+            "name": "Tick",
+            "expression": "* * * * * *",
+            "timezone": "UTC",
+            "target": { "function_id": "acme::tick", "input": {} },
+            "max_fires": 2
+          }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the schedule fires, 1",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the schedule fires, 2",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the schedule fires, 3",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the schedule fires, 4",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the schedule fires, 5",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the schedule fires, 6",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::update",
+          "name": "a new name, after two fires",
+          "payload": { "id": "fedcba9876543210fedcba9876543210", "name": "Tock" }
+        },
+        {
+          "function": "cron::schedules::delete",
+          "name": "a schedule that fired",
+          "payload": { "id": "fedcba9876543210fedcba9876543210" }
+        }
+      ]
+    }
+  ]
+}

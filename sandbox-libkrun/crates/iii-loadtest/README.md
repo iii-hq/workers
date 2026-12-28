@@ -97,7 +97,9 @@ target/release/iii-loadtest suite --scenarios rpc,fanout \
 ```
 
 `--init` is required (`sandbox-libkrun/scripts/build-init.sh` builds it). Without `--krunfw` it uses
-`~/.iii/lib/libkrunfw.so`, which sandbox-libkrun extracts on its first VM boot, when it exists.
+the adapter's checked lookup: `III_LIBKRUNFW_PATH`, then the copy in `~/.iii/lib` that sandbox-libkrun
+extracts on its first VM boot (used only when no one else can write it), then the
+system library folders.
 
 Results go to `target/loadtest/<timestamp>/`:
 - `report.md`: a capacity summary per profile, then every step of every scenario.

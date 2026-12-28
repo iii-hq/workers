@@ -9,6 +9,7 @@ use database::handlers::{
     browse::{self, BrowseTableReq},
     column_stats::{self, ColumnStatsReq},
     commit_transaction::{self, CommitTxReq},
+    connection_check::{self, TestConnectionReq},
     connections::{self, DeleteConnectionReq, GetConnectionReq, SaveConnectionReq},
     diagram::{self, SchemaDiagramReq},
     distinct_values::{self, DistinctValuesReq},
@@ -26,7 +27,6 @@ use database::handlers::{
     saved::{self, DeleteSavedReq, HistoryReq, ListSavedReq, SaveQueryReq},
     schema::{self, DescribeSchemaReq, DescribeTableReq, ListTablesReq},
     table_view::{self, GetTableViewReq, SaveTableViewReq},
-    test_connection::{self, TestConnectionReq},
     transaction::{self, TxReq},
     transaction_execute::{self, TxExecuteReq},
     transaction_query::{self, TxQueryReq},
@@ -34,6 +34,7 @@ use database::handlers::{
 use database::row_changes::NativeCapture;
 use database::transaction::TxRegistry;
 use iii_helpers::observability::{Logger, OtelConfig};
+use iii_sdk::fx::{Fx, Idempotent};
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -186,7 +187,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: QueryReq| {
                 let st = st.clone();
                 async move {
-                    query::handle(&st, req)
+                    query::handle_query(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -201,7 +202,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: ExecuteReq| {
                 let st = st.clone();
                 async move {
-                    execute::handle(&st, req)
+                    execute::handle_execute(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -219,7 +220,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: ExecuteBatchReq| {
                 let st = st.clone();
                 async move {
-                    execute_batch::handle(&st, req)
+                    execute_batch::handle_execute_batch(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -238,7 +239,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: PrepareReq| {
                 let st = st.clone();
                 async move {
-                    prepare::handle(&st, req)
+                    prepare::handle_prepare(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -253,7 +254,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: RunReq| {
                 let st = st.clone();
                 async move {
-                    run_statement::handle(&st, req)
+                    run_statement::handle_run_statement(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -268,7 +269,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: TxReq| {
                 let st = st.clone();
                 async move {
-                    transaction::handle(&st, req)
+                    transaction::handle_transaction(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -286,7 +287,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: BeginTxReq| {
                 let st = st.clone();
                 async move {
-                    begin_transaction::handle(&st, req)
+                    begin_transaction::handle_begin_transaction(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -304,7 +305,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: TxQueryReq| {
                 let st = st.clone();
                 async move {
-                    transaction_query::handle(&st, req)
+                    transaction_query::handle_transaction_query(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -319,7 +320,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: TxExecuteReq| {
                 let st = st.clone();
                 async move {
-                    transaction_execute::handle(&st, req)
+                    transaction_execute::handle_transaction_execute(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -337,7 +338,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: CommitTxReq| {
                 let st = st.clone();
                 async move {
-                    commit_transaction::handle(&st, req)
+                    commit_transaction::handle_commit_transaction(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -352,7 +353,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: RollbackTxReq| {
                 let st = st.clone();
                 async move {
-                    rollback_transaction::handle(&st, req)
+                    rollback_transaction::handle_rollback_transaction(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -367,7 +368,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: TestConnectionReq| {
                 let st = st.clone();
                 async move {
-                    test_connection::handle(&st, req)
+                    connection_check::handle_connection_check(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -380,7 +381,8 @@ async fn main() -> Result<()> {
             )
             // Candidate credentials ride these payloads: nobody may observe
             // them.
-            .observable(false),
+            .observable(false)
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -390,7 +392,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: GetConnectionReq| {
                 let st = st.clone();
                 async move {
-                    connections::get(&st, req)
+                    connections::get_connection(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -401,7 +403,8 @@ async fn main() -> Result<()> {
             )
             // Candidate credentials ride these payloads: nobody may observe
             // them.
-            .observable(false),
+            .observable(false)
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -411,7 +414,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: SaveConnectionReq| {
                 let st = st.clone();
                 async move {
-                    connections::save(&st, req)
+                    connections::save_connection(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -433,7 +436,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: DeleteConnectionReq| {
                 let st = st.clone();
                 async move {
-                    connections::delete(&st, req)
+                    connections::delete_connection(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -451,7 +454,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: ListDatabasesReq| {
                 let st = st.clone();
                 async move {
-                    list_databases::handle(&st, req)
+                    list_databases::handle_list_databases(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -460,7 +463,8 @@ async fn main() -> Result<()> {
                 "List all configured databases with connection details (driver, \
                  credential-redacted URL, pool settings, TLS mode). Config only — \
                  no health checks or live pool statistics.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -475,7 +479,7 @@ async fn main() -> Result<()> {
                         .resolve_db(req.db.clone())
                         .await
                         .map_err(database::handlers::query::err_to_str)?;
-                    table_view::get(&client, &db, &req.table)
+                    table_view::get_table_view(&client, &db, &req.table)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -484,7 +488,8 @@ async fn main() -> Result<()> {
                 "Get a table's column layout for reading: widths, hidden columns and \
                  column order. Stored in the state worker rather than a browser, so it \
                  survives a restart and any caller can set it up for someone else.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -499,7 +504,7 @@ async fn main() -> Result<()> {
                         .resolve_db(req.db.clone())
                         .await
                         .map_err(database::handlers::query::err_to_str)?;
-                    table_view::save(&client, &db, req)
+                    table_view::save_table_view(&client, &db, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -523,7 +528,7 @@ async fn main() -> Result<()> {
                         .resolve_db(req.db.clone())
                         .await
                         .map_err(database::handlers::query::err_to_str)?;
-                    saved::save(&client, &db, req)
+                    saved::save_query(&client, &db, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -549,12 +554,13 @@ async fn main() -> Result<()> {
                         .resolve_db(req.db.clone())
                         .await
                         .map_err(database::handlers::query::err_to_str)?;
-                    saved::list(&client, &db)
+                    saved::list_saved_queries(&client, &db)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
             })
-            .description("List the saved queries for a database, sorted by name."),
+            .description("List the saved queries for a database, sorted by name.")
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -569,7 +575,7 @@ async fn main() -> Result<()> {
                         .resolve_db(req.db.clone())
                         .await
                         .map_err(database::handlers::query::err_to_str)?;
-                    saved::delete(&client, &db, req)
+                    saved::delete_saved_query(&client, &db, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -600,7 +606,8 @@ async fn main() -> Result<()> {
                  an audit log. For an audit trail observe database::on-row-changed. Off by \
                  default: recorded only while history_max_entries > 0 in the database \
                  configuration; earlier entries stay readable.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -610,7 +617,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: SchemaDiagramReq| {
                 let st = st.clone();
                 async move {
-                    diagram::handle(&st, req)
+                    diagram::handle_diagram(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -620,7 +627,8 @@ async fn main() -> Result<()> {
                  keys as routed edges. Also reports hub degree per table, isolated \
                  tables and remaining edge crossings. Reads the whole catalog in a \
                  handful of queries rather than one per table.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -630,7 +638,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: ColumnStatsReq| {
                 let st = st.clone();
                 async move {
-                    column_stats::handle(&st, req)
+                    column_stats::handle_column_stats(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -640,7 +648,8 @@ async fn main() -> Result<()> {
                  default, which is free and approximate; `exact` runs real aggregates \
                  and scans the table. To profile rows you already hold, pipe a \
                  browseTable result through the fp worker instead.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -650,7 +659,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: HealthReq| {
                 let st = st.clone();
                 async move {
-                    health::handle(&st, req)
+                    health::handle_health(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -660,7 +669,8 @@ async fn main() -> Result<()> {
                  locks and cache hit ratio. Each section reports separately as \
                  available, unsupported or denied, so a driver gap or a restricted role \
                  never reads as an empty result.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -689,7 +699,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: ExplainReq| {
                 let st = st.clone();
                 async move {
-                    explain::handle(&st, req)
+                    explain::handle_explain(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -699,7 +709,8 @@ async fn main() -> Result<()> {
                  estimates and warnings. `analyze` collects real timings by RUNNING the \
                  statement, so it defaults to false and is refused for anything that is \
                  not a single read.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -709,7 +720,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: BrowseTableReq| {
                 let st = st.clone();
                 async move {
-                    browse::handle(&st, req)
+                    browse::handle_browse(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -720,7 +731,8 @@ async fn main() -> Result<()> {
                  compile to a parameterised WHERE for the driver in hand; the \
                  total honours the same filters. Use an equality filter at \
                  page_size 1 to follow a foreign key.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -739,7 +751,8 @@ async fn main() -> Result<()> {
                 "List every table and view in a database, with its kind and (on \
                  postgres) its schema. Reads the driver's own catalog, so no \
                  dialect-specific SQL is needed from the caller.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -759,7 +772,8 @@ async fn main() -> Result<()> {
                  default, primary-key membership and foreign-key target; plus \
                  indexes and a planner row estimate. Foreign keys are structured \
                  (schema, table, column), not a joined string.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -779,7 +793,8 @@ async fn main() -> Result<()> {
                  but one catalog query per aspect across the whole database \
                  instead of one call per table. Use this to reason about \
                  relationships; set include_indexes only when you need them.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
 
@@ -790,7 +805,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: DistinctValuesReq| {
                 let st = st.clone();
                 async move {
-                    distinct_values::handle(&st, req)
+                    distinct_values::handle_distinct_values(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -799,7 +814,8 @@ async fn main() -> Result<()> {
                 "List the distinct values of one column, most frequent first, with their row \
                  counts — for a filter's value picker. `search` narrows by a case-insensitive \
                  substring of the text form.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -809,7 +825,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: InsertRowReq| {
                 let st = st.clone();
                 async move {
-                    insert_row::handle(&st, req)
+                    insert_row::handle_insert_row(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -828,7 +844,7 @@ async fn main() -> Result<()> {
             RegisterFunction::new_async(move |req: FormatSqlReq| {
                 let st = st.clone();
                 async move {
-                    format_sql::handle(&st, req)
+                    format_sql::handle_format_sql(&st, req)
                         .await
                         .map_err(iii_sdk::errors::Error::from)
                 }
@@ -836,7 +852,8 @@ async fn main() -> Result<()> {
             .description(
                 "Pretty-print SQL for a driver's dialect: keywords cased, clauses indented, \
                  statements and comments kept. Pure text; nothing runs.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
 
@@ -848,7 +865,7 @@ async fn main() -> Result<()> {
                 let st = st.clone();
                 async move {
                     Ok::<_, iii_sdk::errors::Error>(
-                        database::handlers::mentions::search(&st, req).await,
+                        database::handlers::mentions::search_mentions(&st, req).await,
                     )
                 }
             })
@@ -856,7 +873,8 @@ async fn main() -> Result<()> {
                 "Search the configured connections for the chat @database mention menu, by \
                  name, driver or host; best match first.",
             )
-            .metadata(database::handlers::mentions::search_metadata()),
+            .metadata(database::handlers::mentions::search_metadata())
+            .fx::<Idempotent>(),
         );
     }
     {
@@ -867,7 +885,7 @@ async fn main() -> Result<()> {
                 let st = st.clone();
                 async move {
                     Ok::<_, iii_sdk::errors::Error>(
-                        database::handlers::mentions::get(&st, req).await,
+                        database::handlers::mentions::get_mention(&st, req).await,
                     )
                 }
             })
@@ -875,7 +893,8 @@ async fn main() -> Result<()> {
                 "Resolve a @database(id=…) chat mention to its pill, preview card and agent \
                  summary; null for an unknown connection. Declares the database mention provider.",
             )
-            .metadata(database::handlers::mentions::provider().metadata()),
+            .metadata(database::handlers::mentions::provider().metadata())
+            .fx::<Idempotent>(),
         );
     }
 

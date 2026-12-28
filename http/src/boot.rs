@@ -14,7 +14,7 @@ use crate::configuration::{self, ApplyLock, ConfigCell};
 use crate::inflight::InFlightRequests;
 use crate::on_request;
 use crate::routes::RouteTable;
-use crate::server::{self, HotRouter, RouterCell, ServerControlCell, ServerHandle};
+use crate::server::{self, HotRouter, RouterCell, ServerControlCell, ServerHandle, WebhookServer};
 
 /// Handle to a running worker: the shared route table, the live config cell (so
 /// the caller can observe `configuration::on-updated` and follow
@@ -39,6 +39,8 @@ pub struct BootHandle {
     pub config: ConfigCell,
     pub router: RouterCell,
     pub hot_router: HotRouter,
+    /// The restricted webhook server, also while it is off.
+    pub webhook: Arc<WebhookServer>,
     pub control: ServerControlCell,
     pub apply_lock: ApplyLock,
 }
@@ -99,6 +101,7 @@ pub async fn start(iii: Arc<IIIClient>, config: RestApiConfig) -> anyhow::Result
         local_addr,
         router,
         hot_router,
+        webhook,
         control,
     } = match server::serve(routes.clone(), requests, iii.clone(), cell.clone()).await {
         Ok(handle) => handle,
@@ -117,6 +120,7 @@ pub async fn start(iii: Arc<IIIClient>, config: RestApiConfig) -> anyhow::Result
         config: cell,
         router,
         hot_router,
+        webhook,
         control,
         apply_lock,
     })

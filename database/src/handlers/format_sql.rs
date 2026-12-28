@@ -50,7 +50,10 @@ pub struct FormatSqlResp {
     pub sql: String,
 }
 
-pub async fn handle(state: &AppState, req: FormatSqlReq) -> Result<FormatSqlResp, String> {
+pub async fn handle_format_sql(
+    state: &AppState,
+    req: FormatSqlReq,
+) -> Result<FormatSqlResp, String> {
     if req.sql.len() > MAX_SQL_LEN {
         return Err(err_to_str(DbError::InvalidParam {
             index: 0,
@@ -842,11 +845,11 @@ mod tests {
             runtime: Default::default(),
         };
         let req = |v: serde_json::Value| serde_json::from_value(v).unwrap();
-        let err = handle(&state, req(serde_json::json!({ "sql": "select 'a\\' x" })))
+        let err = handle_format_sql(&state, req(serde_json::json!({ "sql": "select 'a\\' x" })))
             .await
             .unwrap_err();
         assert!(err.contains("needs `db` or `driver`"), "{err}");
-        let ok = handle(
+        let ok = handle_format_sql(
             &state,
             req(serde_json::json!({ "sql": "select 1", "driver": "postgres" })),
         )

@@ -8,6 +8,7 @@ import gzip
 import hashlib
 import json
 import os
+import plistlib
 import re
 import shutil
 import stat
@@ -16,7 +17,7 @@ import subprocess
 import tarfile
 import tempfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import deployment_targets
 import validate_oci_dockerfile
@@ -24,6 +25,30 @@ import worker_screenshots
 
 # Where the prepared directory carries the descriptor's screenshots, by name.
 PREPARED_SCREENSHOTS = "screenshots"
+# iii fx: the archive member of the pipeline's interface.json, beside the binary.
+INTERFACE_MEMBER = "interface.json"
+# Set for every Rust release build: sandbox-libkrun's build.rs compiles the
+# signed door's dev self-sign (cfg door_dev_sign) only into builds without it.
+RELEASE_BUILD_ENV = "III_RELEASE_BUILD"
+# CS_RUNTIME: the hardened runtime flag of a macOS code directory (`codesign -d` "flags=0x...").
+CS_RUNTIME = 0x10000
+
+
+def same_entitlements(signed: str, wanted: bytes) -> bool:
+    """Whether the plist in `codesign -d --entitlements - --xml` output `signed` holds exactly the entries of
+    the plist file `wanted`: each key with the same value and type (`<true/>` is not `<integer>1</integer>`).
+    No plist, a second one, or one that does not parse is `False`."""
+    found = re.findall(rb"<plist\b.*?</plist>", signed.encode(), re.DOTALL)
+    if len(found) != 1:
+        return False
+    try:
+        got, want = plistlib.loads(found[0]), plistlib.loads(wanted)
+    except Exception:
+        return False
+    if not isinstance(got, dict) or not isinstance(want, dict):
+        return False
+    # Canonical bytes: dict equality would take True == 1.
+    return plistlib.dumps(got, sort_keys=True) == plistlib.dumps(want, sort_keys=True)
 
 def run(*command: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
     print("+", " ".join(command))
@@ -475,6 +500,12 @@ def build_oci_layout(*, context: Path, dockerfile: Path, platforms: list[object]
     return f"sha256:{sha256(index)}"
 
 
+# Workers whose Linux units stay on the GitHub-hosted pool whatever
+# vars.RELEASE_LINUX_BUILD_RUNNER says: the signed door's release key signs
+# sandbox-libkrun's Linux bytes, so they build only on fresh GitHub-hosted VMs.
+GITHUB_HOSTED_WORKERS = frozenset({"sandbox-libkrun"})
+
+
 def matrix(args: argparse.Namespace) -> int:
     descriptor = verify_descriptor(json.loads(args.descriptor.read_text(encoding="utf-8")))
     include: list[dict[str, str]] = []
@@ -489,7 +520,7 @@ def matrix(args: argparse.Namespace) -> int:
                 raise SystemExit(f"no runner configured for target {target}")
         else:
             runner = "workers-release-linux-8core"
-        if runner == "workers-release-linux-8core":
+        if runner == "workers-release-linux-8core" and descriptor["worker"] not in GITHUB_HOSTED_WORKERS:
             # vars.RELEASE_LINUX_BUILD_RUNNER moves the Linux builds to another pool (the Hetzner runners);
             # unset, they stay on the GitHub-hosted 8-core pool.
             runner = os.environ.get("RELEASE_LINUX_BUILD_RUNNER") or runner
@@ -500,6 +531,34 @@ def matrix(args: argparse.Namespace) -> int:
                         "container": container})
     print(json.dumps({"include": include}, separators=(",", ":")))
     return 0
+
+
+def _interface_entry(path: Path | None) -> tuple[Path, str] | None:
+    """iii fx: the `--interface` file as an archive entry, after a check of its shape."""
+    if path is None:
+        return None
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        raise SystemExit(f"--interface is not a file: {path}") from None
+    if not stat.S_ISREG(mode):
+        raise SystemExit(f"--interface must be a regular file: {path}")
+    try:
+        value = json.loads(path.read_bytes())
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise SystemExit(f"--interface is not JSON: {error}") from None
+    if not isinstance(value, dict) or not isinstance(value.get("functions"), list):
+        raise SystemExit("--interface is not an interface.json: it has no functions array")
+    return path, INTERFACE_MEMBER
+
+
+def _with_interface(entries: list[tuple[Path, str]], interface: tuple[Path, str] | None) -> list[tuple[Path, str]]:
+    """The pipeline's file replaces an `interface.json` that the entries already carry,
+    by any spelling of its name (`./interface.json`, `interface.json/.`)."""
+    if interface is None:
+        return entries
+    member = PurePosixPath(INTERFACE_MEMBER)
+    return [entry for entry in entries if PurePosixPath(entry[1]) != member] + [interface]
 
 
 SHT_GNU_VERNEED = 0x6FFFFFFE
@@ -569,6 +628,9 @@ def build(args: argparse.Namespace) -> int:
     source_dir = Path(str(source["path"]))
     args.out.mkdir(parents=True, exist_ok=True)
     kind = str(artifact["kind"])
+    interface = _interface_entry(getattr(args, "interface", None))
+    if interface is not None and kind == "oci-image":
+        raise SystemExit("an OCI image build has no archive for --interface")
 
     if kind in {"rust-binary", "go-binary"}:
         target = str(unit.get("target") or "")
@@ -589,28 +651,40 @@ def build(args: argparse.Namespace) -> int:
                 )
             else:
                 manifest = source_dir / str(source["package_manifest"])
+                environment = {**os.environ, RELEASE_BUILD_ENV: "1"}
                 prebuild = artifact.get("prebuild")
                 if prebuild:
-                    run(*(str(part) for part in prebuild), cwd=source_dir, env={**os.environ, "BUILD_TARGET": target})
+                    run(*(str(part) for part in prebuild), cwd=source_dir, env={**environment, "BUILD_TARGET": target})
                 command = ["cargo", "build", "--release", "--target", target, "--manifest-path", str(manifest)]
                 if (source_dir / "Cargo.lock").is_file():
                     command.append("--locked")
                 if artifact.get("features"):
                     command += ["--features", ",".join(str(feature) for feature in artifact["features"])]
-                run(*command)
+                run(*command, env=environment)
                 binary_path = source_dir / "target" / target / "release" / binary_filename
             if not binary_path.is_file():
                 raise SystemExit(f"built binary not found at {binary_path}")
             entitlements = artifact.get("macos_entitlements")
             if entitlements and target.endswith("-apple-darwin"):
-                # Sign at build time, so the runtime self-sign finds the entitlements and never re-signs the cached binary.
-                run("codesign", "--sign", "-", "--entitlements", str(source_dir / str(entitlements)),
-                    "--force", str(binary_path))
+                # Sign at build time, so the runtime self-sign finds the signature and never re-signs the cached
+                # binary. Hardened runtime: macOS ignores DYLD_INSERT_LIBRARIES for it and loads only system or
+                # its own code (no disable-library-validation in the entitlements file).
+                run("codesign", "--sign", "-", "--options", "runtime", "--entitlements",
+                    str(source_dir / str(entitlements)), "--force", str(binary_path))
                 signed = subprocess.check_output(
-                    ["codesign", "-d", "--entitlements", "-", str(binary_path)], stderr=subprocess.STDOUT, text=True,
+                    ["codesign", "-d", "--verbose=1", "--entitlements", "-", "--xml", str(binary_path)],
+                    stderr=subprocess.STDOUT, text=True,
                 )
                 if "com.apple.security.hypervisor" not in signed:
                     raise SystemExit(f"{binary_path} was signed without com.apple.security.hypervisor")
+                flags = re.search(r"^CodeDirectory .*\bflags=0x([0-9a-fA-F]+)", signed, re.MULTILINE)
+                if not flags or not int(flags.group(1), 16) & CS_RUNTIME:
+                    raise SystemExit(f"{binary_path} was signed without the hardened runtime")
+                # Exactly the file's entitlements, keys and values: an extra one (allow-dyld-environment-variables,
+                # disable-library-validation) would undo the runtime, and a `<false/>` hypervisor value would
+                # pass here but fail the adapter's own run-time check.
+                if not same_entitlements(signed, (source_dir / str(entitlements)).read_bytes()):
+                    raise SystemExit(f"{binary_path} was not signed with exactly the entitlements of {entitlements}")
             # Runtime-loaded companions ship beside the executable.
             entries = [(binary_path, binary_filename)]
             for pattern in artifact.get("companions") or []:
@@ -620,6 +694,7 @@ def build(args: argparse.Namespace) -> int:
                             entries.append((path, path.name))
             if target in deployment_targets.GLIBC_TARGETS:
                 check_glibc_ceiling([path for path, _ in entries])
+            entries = _with_interface(entries, interface)
             if is_windows:
                 archive = args.out / f"{binary}-{target}.zip"
                 normalized_zip(entries, archive, executables={binary_filename})
@@ -640,7 +715,7 @@ def build(args: argparse.Namespace) -> int:
         includes = artifact.get("include")
         if not isinstance(includes, list) or not includes:
             raise SystemExit("bundle include must be non-empty")
-        entries = [(source_dir / str(relative), str(relative)) for relative in includes]
+        entries = _with_interface([(source_dir / str(relative), str(relative)) for relative in includes], interface)
         archive = args.out / f"{descriptor['worker']}.tar.gz"
         normalized_tar(entries, archive)
         role = "bundle"
@@ -849,6 +924,11 @@ def make_parser() -> argparse.ArgumentParser:
     build_parser.add_argument("--descriptor", type=Path, required=True)
     build_parser.add_argument("--unit", required=True)
     build_parser.add_argument("--out", type=Path, required=True)
+    # iii fx: build.yml feature-detects this option in `build --help`.
+    build_parser.add_argument(
+        "--interface", type=Path,
+        help="the pipeline's interface.json, packed beside the binary (at the root of a bundle)",
+    )
     assemble_parser = sub.add_parser("assemble")
     assemble_parser.set_defaults(handler=assemble)
     assemble_parser.add_argument("--descriptor", type=Path, required=True)

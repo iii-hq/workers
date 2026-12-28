@@ -20,10 +20,11 @@
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read as _, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
+use iii_sdk::fx::{Delete, Fx, Read, Write};
 use sha2::{Digest, Sha256};
 
 use super::fs::{
@@ -31,6 +32,7 @@ use super::fs::{
     write_attachment_meta,
 };
 use super::{AppendedUpload, FinishedUpload, StagedUpload, StartedUpload, StoreError};
+use crate::fx::Sessions;
 use crate::names::unique_name;
 use crate::types::AttachmentMeta;
 
@@ -76,7 +78,7 @@ impl RunningHash {
         if self.bytes == end {
             return Ok(());
         }
-        let mut file = File::open(path)?;
+        let mut file = File::open(path).fx::<Read<Sessions>>()?;
         file.seek(SeekFrom::Start(self.bytes))?;
         let mut rest = file.take(end - self.bytes);
         let mut buffer = vec![0; 256 * 1024];
@@ -103,7 +105,7 @@ fn failed(doing: &str, path: &Path, e: std::io::Error) -> StoreError {
 
 /// The file's length; `None` when there is no file.
 fn length_of(path: &Path) -> Result<Option<u64>, StoreError> {
-    match std::fs::metadata(path) {
+    match std::fs::metadata(path).fx::<Read<Sessions>>() {
         Ok(stat) => Ok(Some(stat.len())),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(failed("stat", path, e)),
@@ -111,7 +113,7 @@ fn length_of(path: &Path) -> Result<Option<u64>, StoreError> {
 }
 
 fn remove_file(path: &Path) -> Result<(), StoreError> {
-    match std::fs::remove_file(path) {
+    match std::fs::remove_file(path).fx::<Delete<Sessions>>() {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(failed("remove", path, e)),
         _ => Ok(()),
     }
@@ -120,7 +122,8 @@ fn remove_file(path: &Path) -> Result<(), StoreError> {
 /// When the file was last written, in milliseconds since epoch; `None` when
 /// there is no file.
 fn written_at(path: &Path) -> Result<Option<i64>, StoreError> {
-    let modified = match std::fs::metadata(path).and_then(|stat| stat.modified()) {
+    let stat = std::fs::metadata(path).fx::<Read<Sessions>>();
+    let modified = match stat.and_then(|stat| stat.modified()) {
         Ok(modified) => modified,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(failed("stat", path, e)),
@@ -149,7 +152,7 @@ fn holds(path: &Path, offset: u64, bytes: &[u8]) -> Result<bool, StoreError> {
         return Ok(true);
     }
     let read = || {
-        let mut file = File::open(path)?;
+        let mut file = File::open(path).fx::<Read<Sessions>>()?;
         file.seek(SeekFrom::Start(offset))?;
         let mut held = vec![0; bytes.len()];
         file.read_exact(&mut held)?;
@@ -166,11 +169,14 @@ fn write_at_end(path: &Path, offset: u64, bytes: &[u8]) -> Result<(), StoreError
             .write(true)
             .create(true)
             .truncate(false)
-            .open(path)?;
+            .open(path)
+            .fx::<Write<Sessions>>()?;
         file.seek(SeekFrom::Start(offset))?;
-        file.write_all(bytes).inspect_err(|_| {
-            let _ = file.set_len(offset);
-        })
+        file.write_all(bytes)
+            .fx::<Write<Sessions>>()
+            .inspect_err(|_| {
+                let _ = file.set_len(offset).fx::<Write<Sessions>>();
+            })
     };
     write().map_err(|e: std::io::Error| failed("write", path, e))
 }
@@ -192,7 +198,9 @@ impl Uploads {
     /// The session's folder, made when it has none.
     fn make_folder(&self, session_id: &str) -> Result<(), StoreError> {
         let folder = self.folder(session_id);
-        std::fs::create_dir_all(&folder).map_err(|e| failed("create", &folder, e))
+        std::fs::create_dir_all(&folder)
+            .fx::<Write<Sessions>>()
+            .map_err(|e| failed("create", &folder, e))
     }
 
     /// A file of the session, laid out as the attachments are.
@@ -241,7 +249,9 @@ impl Uploads {
     /// The upload of a state file, as far as its bytes and its attachment say
     /// it got.
     fn read(&self, state: &Path) -> Result<StagedUpload, StoreError> {
-        let raw = std::fs::read(state).map_err(|e| failed("read", state, e))?;
+        let raw = std::fs::read(state)
+            .fx::<Read<Sessions>>()
+            .map_err(|e| failed("read", state, e))?;
         let mut upload: StagedUpload = serde_json::from_slice(&raw)
             .map_err(|e| StoreError(format!("malformed upload {}: {e}", state.display())))?;
         upload.finished = upload.finished || self.attachment(&upload)?.is_some();
@@ -256,13 +266,13 @@ impl Uploads {
     /// Every upload on disk, as the last run left it.
     fn walk(&self) -> Result<Table, StoreError> {
         let mut found = Table::default();
-        let sessions = match std::fs::read_dir(&self.root) {
+        let sessions = match std::fs::read_dir(&self.root).fx::<Read<Sessions>>() {
             Ok(sessions) => sessions,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(found),
             Err(e) => return Err(failed("read", &self.root, e)),
         };
         for session in sessions.flatten() {
-            let Ok(files) = std::fs::read_dir(session.path()) else {
+            let Ok(files) = std::fs::read_dir(session.path()).fx::<Read<Sessions>>() else {
                 continue;
             };
             for file in files.flatten() {
@@ -304,7 +314,7 @@ impl Uploads {
     fn free_name(&self, session_id: &str, name: &str) -> Result<String, StoreError> {
         // The uploads first: one finished in between is then in both lists.
         let mut taken: Vec<String> = self
-            .list(Some(session_id))?
+            .staged(Some(session_id))?
             .into_iter()
             .filter(|upload| !upload.finished)
             .map(|upload| upload.name)
@@ -341,9 +351,11 @@ impl Uploads {
 
     /// The key, the limits and the name are looked at under one lock: of two
     /// starts at once, the second sees the first.
-    pub(super) fn create(&self, asked: &StagedUpload) -> Result<StartedUpload, StoreError> {
+    // Not named `create`: the fx scan joins by name, and the `.create(true)` of
+    // an append would reach it.
+    pub(super) fn stage(&self, asked: &StagedUpload) -> Result<StartedUpload, StoreError> {
         let _naming = lock(&self.naming);
-        let uploads = self.list(None)?;
+        let uploads = self.staged(None)?;
         let in_session = |upload: &&StagedUpload| upload.session_id == asked.session_id;
         let known = asked.client_key.as_ref().and_then(|key| {
             let mut of_session = uploads.iter().filter(in_session);
@@ -382,7 +394,7 @@ impl Uploads {
         Ok(StartedUpload::Open { upload })
     }
 
-    pub(super) fn list(&self, session_id: Option<&str>) -> Result<Vec<StagedUpload>, StoreError> {
+    pub(super) fn staged(&self, session_id: Option<&str>) -> Result<Vec<StagedUpload>, StoreError> {
         self.with_table(|table| {
             table
                 .uploads
@@ -488,7 +500,9 @@ impl Uploads {
                 };
                 let bin = self.attachment_path(&upload, "bin");
                 if held_at != bin {
-                    std::fs::rename(&held_at, &bin).map_err(|e| failed("rename", &held_at, e))?;
+                    std::fs::rename(&held_at, &bin)
+                        .fx::<Write<Sessions>>()
+                        .map_err(|e| failed("rename", &held_at, e))?;
                 }
                 write_attachment_meta(&self.attachment_path(&upload, "json"), &attachment)?;
                 attachment
@@ -638,7 +652,7 @@ mod tests {
                 touched_at: 1,
                 finished: false,
             };
-            uploads.create(&upload).unwrap();
+            uploads.stage(&upload).unwrap();
             assert!(root.join(folder).join(format!("{id}.upload")).is_file());
             // Found again by who starts anew on the same folder.
             let restarted = Uploads::new(root.clone());
@@ -666,13 +680,13 @@ mod tests {
                 touched_at: 1,
                 finished: false,
             };
-            uploads.create(&upload).unwrap();
+            uploads.stage(&upload).unwrap();
         }
         let gone = uploads.find("s_1", "u_s_1").unwrap().unwrap();
         let other = uploads.find("s_2", "u_s_2").unwrap().unwrap();
         uploads.forget_session("s_1").unwrap();
         assert!(lock(&gone.hash).is_none());
         assert!(lock(&other.hash).is_some());
-        assert_eq!(uploads.list(None).unwrap().len(), 1);
+        assert_eq!(uploads.staged(None).unwrap().len(), 1);
     }
 }

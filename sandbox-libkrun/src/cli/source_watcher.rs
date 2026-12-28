@@ -98,11 +98,40 @@ static IGNORED_DIR_SET: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| IGNORED_DIR_NAMES.iter().copied().collect());
 
 /// `.iii` holds the project's token, so it never reaches a guest. In any case:
-/// macOS's default filesystem resolves `.III` to it.
+/// macOS's default filesystem resolves `.III` to it. Also with trailing `.` or
+/// ` `: vfat, exFAT and CIFS drop those, so `.iii.` names the same folder there.
 // shortcut: ASCII case only, so a filesystem that folds more (HFS+ ignores U+200C
 // in a name) still resolves a variant; compare the host inode if one ever matters.
 pub(crate) fn is_compose_state(name: &[u8]) -> bool {
-    name.eq_ignore_ascii_case(b".iii")
+    let end = name
+        .iter()
+        .rposition(|&b| b != b'.' && b != b' ')
+        .map_or(0, |i| i + 1);
+    name[..end].eq_ignore_ascii_case(b".iii")
+}
+
+/// The folders of Compose's state under `iii`, a host root's `.iii`, symlinks
+/// resolved: `.iii` itself, its `compose/`, and each folder in that (one per
+/// namespace, with the token in its `state.json`). The canonical path and the
+/// identity (device, inode) of each that is a folder now.
+pub(crate) fn compose_state_dirs(iii: &Path) -> Vec<(PathBuf, (u64, u64))> {
+    use std::os::unix::fs::MetadataExt;
+    let folder = |path: &Path| {
+        let meta = std::fs::metadata(path).ok().filter(|m| m.is_dir())?;
+        Some((path.canonicalize().ok()?, (meta.dev(), meta.ino())))
+    };
+    let Some(state) = folder(iii) else {
+        return Vec::new();
+    };
+    let compose = iii.join("compose");
+    let mut dirs = vec![state];
+    if let Some(found) = folder(&compose) {
+        dirs.push(found);
+        if let Ok(entries) = std::fs::read_dir(&compose) {
+            dirs.extend(entries.flatten().filter_map(|e| folder(&e.path())));
+        }
+    }
+    dirs
 }
 
 /// Whether the entry `name` is ignored; `root_dir` when it is a directory
@@ -399,6 +428,9 @@ mod tests {
             "/proj/.iii/compose/default/state.json",
             "/proj/.III/compose/default/state.json",
             "/proj/sub/.iIi/compose/default/state.json",
+            // vfat, exFAT and CIFS drop trailing `.` and ` `.
+            "/proj/.iii./compose/default/state.json",
+            "/proj/.III . /compose/default/state.json",
         ] {
             assert!(should_ignore_path(&PathBuf::from(path), &root()), "{path}");
         }

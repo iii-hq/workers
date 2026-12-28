@@ -31,7 +31,10 @@ fn undo(at: i64) -> Ask {
 }
 
 async fn skip(keeper: &Arc<Keeper>, id: &str, at: i64) -> Outcomes<Kept> {
-    keeper.skip(id, &ask(at)).await.map(|written| written.kept)
+    keeper
+        .skip_fire(id, &ask(at))
+        .await
+        .map(|written| written.kept)
 }
 
 async fn gone_by(at: i64) {
@@ -107,11 +110,11 @@ async fn a_skip_can_be_undone_until_its_time_comes() {
     let (at, expression) = in_a_moment(TimeDelta::seconds(2));
     let id = create(&keeper, wanted(&expression)).await;
     // What is not skipped is not skipped after it either.
-    keeper.skip(&id, &undo(at)).await.ok().unwrap();
+    keeper.skip_fire(&id, &undo(at)).await.ok().unwrap();
     skip(&keeper, &id, at).await.ok().unwrap();
-    let other = keeper.skip(&id, &undo(at + 86_400_000)).await;
+    let other = keeper.skip_fire(&id, &undo(at + 86_400_000)).await;
     assert_eq!(code(other), codes::INVALID_SKIP);
-    let undone = keeper.skip(&id, &undo(at)).await.ok().unwrap();
+    let undone = keeper.skip_fire(&id, &undo(at)).await.ok().unwrap();
     assert_eq!(undone.kept.skipped_at(Utc::now()), None);
     let said = world.events_of(ON_SCHEDULE_CHANGED_FN).pop().unwrap();
     assert_eq!(said["change"], "unskipped");
@@ -122,7 +125,7 @@ async fn a_skip_can_be_undone_until_its_time_comes() {
     until("it ran", || log(&keeper, &id).totals.ok == 1).await;
     assert_eq!(log(&keeper, &id).runs[0].scheduled_at, Some(at));
     for late in [ask(at), undo(at)] {
-        assert_eq!(code(keeper.skip(&id, &late).await), codes::TOO_LATE);
+        assert_eq!(code(keeper.skip_fire(&id, &late).await), codes::TOO_LATE);
     }
     keeper.shutdown();
 }

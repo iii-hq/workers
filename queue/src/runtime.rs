@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
+use iii_sdk::fx::{Fx, Write};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,10 +13,13 @@ use tokio::sync::{Mutex, Semaphore, mpsc};
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
-use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, Stage, SwappableAdapter};
+use crate::adapter::{
+    FunctionQueueConfig, FunctionQueues, QueueAdapter, QueueMessage, Stage, SwappableAdapter,
+};
 use crate::boot::{ApplyLock, ConfigCell};
 use crate::config::QueueConfig;
 use crate::functions::{PublishAck, PublishInput, not_a_topic};
+use crate::fx::Jobs;
 use crate::insiders::{Asked, Missed};
 use crate::subscribers::{Invoker, Subscribers};
 use crate::tries::{self, Delivery};
@@ -89,7 +93,7 @@ impl ConsumerHandle {
         self.task.is_finished()
     }
 
-    async fn abort(self) {
+    async fn abort_task(self) {
         self.task.abort();
         let _ = self.task.await;
     }
@@ -371,7 +375,9 @@ impl FunctionQueueRuntime {
             ))
         })?;
         let priority = priority_from_data(&input.data, config.priority_field.as_deref());
-        self.adapter
+        let queues = self.adapter.current().await.function_queues();
+        let queues = queues.expect("a queue is defined only on an adapter with function queues");
+        queues
             .publish_to_function_queue(
                 queue,
                 &input.function_id,
@@ -385,6 +391,7 @@ impl FunctionQueueRuntime {
                 priority,
             )
             .await
+            .fx::<Write<Jobs>>()
             .map_err(|err| Error::Handler(format!("enqueue to '{queue}' failed: {err}")))?;
         self.asked.note(queue, &input.function_id);
 
@@ -501,7 +508,9 @@ impl FunctionQueueRuntime {
                     "cannot stop previous queue consumers before adapter replacement: {error}; consumer restart: {restart_summary}"
                 );
             }
-            self.adapter.replace(new_adapter.clone(), name).await;
+            subscribers
+                .take_over(&self.adapter, new_adapter.clone(), name)
+                .await;
 
             match self
                 .start_consumers(new_adapter.clone(), &next.queue_configs)
@@ -510,13 +519,12 @@ impl FunctionQueueRuntime {
                 Ok(pending) => {
                     *self.config.write().await = Arc::new(next);
                     self.replace_all_consumers(pending).await?;
-                    subscribers.resubscribe_all().await;
                     old_adapter.shutdown().await;
                     return Ok(());
                 }
                 Err(error) => {
                     self.adapter
-                        .replace(
+                        .replace_adapter(
                             old_adapter.clone(),
                             crate::boot::adapter_identity_name(&old),
                         )
@@ -708,7 +716,9 @@ impl FunctionQueueRuntime {
         config: &FunctionQueueConfig,
     ) -> anyhow::Result<()> {
         config.validate(queue).map_err(anyhow::Error::msg)?;
-        adapter.setup_function_queue(queue, config).await?;
+        function_queues(adapter)?
+            .setup_function_queue(queue, config)
+            .await?;
         Ok(())
     }
 
@@ -718,6 +728,7 @@ impl FunctionQueueRuntime {
         queue: &str,
         config: &FunctionQueueConfig,
     ) -> anyhow::Result<ConsumerHandle> {
+        let adapter = function_queues(adapter)?;
         let receiver = adapter
             .consume_function_queue(queue, config.concurrency)
             .await?;
@@ -740,7 +751,7 @@ impl FunctionQueueRuntime {
     ) -> anyhow::Result<()> {
         match previous {
             Some(config) => self.setup_consumer(adapter, queue, config).await,
-            None => adapter.forget_function_queue(queue).await,
+            None => forget_function_queue(adapter, queue).await,
         }
     }
 
@@ -752,7 +763,7 @@ impl FunctionQueueRuntime {
     ) -> anyhow::Result<()> {
         for name in attempted.keys() {
             if !previous.contains_key(name) {
-                adapter.forget_function_queue(name).await?;
+                forget_function_queue(adapter.clone(), name).await?;
             }
         }
         self.setup_consumers(adapter, previous).await
@@ -766,7 +777,7 @@ impl FunctionQueueRuntime {
     ) -> anyhow::Result<()> {
         for name in previous.keys() {
             if !next.contains_key(name) {
-                adapter.forget_function_queue(name).await?;
+                forget_function_queue(adapter.clone(), name).await?;
             }
         }
         Ok(())
@@ -778,8 +789,11 @@ impl FunctionQueueRuntime {
         name: &str,
         handle: ConsumerHandle,
     ) -> anyhow::Result<()> {
-        handle.abort().await;
-        adapter.stop_function_queue_consumer(name).await
+        handle.abort_task().await;
+        if let Some(queues) = adapter.function_queues() {
+            queues.stop_function_queue_consumer(name).await?;
+        }
+        Ok(())
     }
 
     async fn replace_consumer(&self, name: String, handle: ConsumerHandle) -> anyhow::Result<()> {
@@ -820,12 +834,26 @@ impl FunctionQueueRuntime {
     }
 }
 
+fn function_queues(adapter: Arc<dyn QueueAdapter>) -> anyhow::Result<Arc<dyn FunctionQueues>> {
+    adapter
+        .function_queues()
+        .ok_or_else(|| anyhow::anyhow!("Redis does not support durable function queues"))
+}
+
+/// An adapter with no function queues has no definition to forget.
+async fn forget_function_queue(adapter: Arc<dyn QueueAdapter>, queue: &str) -> anyhow::Result<()> {
+    if let Some(queues) = adapter.function_queues() {
+        queues.forget_function_queue(queue).await?;
+    }
+    Ok(())
+}
+
 pub(crate) const RECONNECT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 async fn run_supervised_consumer(
     queue: String,
     config: FunctionQueueConfig,
-    adapter: Arc<dyn QueueAdapter>,
+    adapter: Arc<dyn FunctionQueues>,
     invoker: Arc<dyn Invoker>,
     asked: Asked,
     mut receiver: mpsc::Receiver<QueueMessage>,
@@ -862,13 +890,22 @@ async fn run_supervised_consumer(
 async fn run_consumer(
     queue: String,
     config: FunctionQueueConfig,
-    adapter: Arc<dyn QueueAdapter>,
+    adapter: Arc<dyn FunctionQueues>,
     invoker: Arc<dyn Invoker>,
     asked: Asked,
     receiver: tokio::sync::mpsc::Receiver<QueueMessage>,
 ) {
     if config.r#type == "fifo" {
-        run_grouped_fifo(queue, config, adapter, invoker, asked, receiver).await;
+        run_grouped_fifo(
+            queue,
+            config,
+            FIFO_GROUP_IDLE,
+            adapter,
+            invoker,
+            asked,
+            receiver,
+        )
+        .await;
     } else {
         run_concurrent(queue, config, adapter, invoker, asked, receiver).await;
     }
@@ -877,7 +914,7 @@ async fn run_consumer(
 async fn run_concurrent(
     queue: String,
     config: FunctionQueueConfig,
-    adapter: Arc<dyn QueueAdapter>,
+    adapter: Arc<dyn FunctionQueues>,
     invoker: Arc<dyn Invoker>,
     asked: Asked,
     mut receiver: mpsc::Receiver<QueueMessage>,
@@ -917,23 +954,42 @@ async fn run_concurrent(
     while tasks.join_next().await.is_some() {}
 }
 
+/// How long a FIFO group's task waits for its next message before it ends.
+const FIFO_GROUP_IDLE: Duration = Duration::from_secs(60);
+
+/// The running task of one FIFO group, as [`run_grouped_fifo`] sees it.
+struct FifoGroup {
+    sender: mpsc::UnboundedSender<QueueMessage>,
+    /// How many messages the task was given.
+    given: u64,
+}
+
+/// Runs the messages of one group in order and different groups side by side,
+/// each group in a task of its own.
+///
+/// A task never ends by itself. After `idle` without a message it says how many
+/// it has handled, and this loop, the only one that gives it messages, lets it
+/// go when that is all of them. A task that ended by itself could end while a
+/// message was on its way to it, and that message was never run, acked or
+/// retried until the worker restarted.
 async fn run_grouped_fifo(
     queue: String,
     config: FunctionQueueConfig,
-    adapter: Arc<dyn QueueAdapter>,
+    idle: Duration,
+    adapter: Arc<dyn FunctionQueues>,
     invoker: Arc<dyn Invoker>,
     asked: Asked,
     mut receiver: mpsc::Receiver<QueueMessage>,
 ) {
     let active = Arc::new(Semaphore::new(config.concurrency as usize));
-    let mut groups: HashMap<String, mpsc::UnboundedSender<QueueMessage>> = HashMap::new();
-    let (idle_tx, mut idle_rx) = mpsc::unbounded_channel::<String>();
+    let mut groups: HashMap<String, FifoGroup> = HashMap::new();
+    let (idle_tx, mut idle_rx) = mpsc::unbounded_channel::<(String, u64)>();
     let mut tasks = tokio::task::JoinSet::new();
 
     loop {
         tokio::select! {
             message = receiver.recv() => {
-                let Some(message) = message else { break };
+                let Some(mut message) = message else { break };
                 asked.note(&queue, &message.function_id);
                 let group = match group_key(&message.data, config.message_group_field.as_deref()) {
                     Ok(group) => group,
@@ -964,17 +1020,22 @@ async fn run_grouped_fifo(
                 adapter
                     .note_stage(&queue, message.delivery_id, Stage::Behind)
                     .await;
-                groups.retain(|_, sender| !sender.is_closed());
-                if let Some(sender) = groups.get(&group)
-                    && sender.send(message.clone()).is_ok() {
-                        continue;
+                if let Some(running) = groups.get_mut(&group) {
+                    match running.sender.send(message) {
+                        Ok(()) => {
+                            running.given += 1;
+                            continue;
+                        }
+                        // Its task panicked: a new one takes the message.
+                        Err(mpsc::error::SendError(returned)) => message = returned,
                     }
+                }
 
                 let (sender, mut group_rx) = mpsc::unbounded_channel();
                 // A fresh channel cannot be closed before its receiver is moved
                 // into the task.
                 let _ = sender.send(message);
-                groups.insert(group.clone(), sender);
+                groups.insert(group.clone(), FifoGroup { sender, given: 1 });
 
                 let queue_name = queue.clone();
                 let adapter = adapter.clone();
@@ -987,9 +1048,16 @@ async fn run_grouped_fifo(
                 let timeout_ms = config.timeout_ms;
                 let redeliver_on_engine_restart = config.redeliver_on_engine_restart;
                 tasks.spawn(async move {
-                    while let Ok(Some(message)) =
-                        tokio::time::timeout(Duration::from_secs(60), group_rx.recv()).await
-                    {
+                    let mut handled = 0;
+                    loop {
+                        let next = match tokio::time::timeout(idle, group_rx.recv()).await {
+                            Ok(next) => next,
+                            Err(_) => {
+                                let _ = idle_tx.send((group.clone(), handled));
+                                group_rx.recv().await
+                            }
+                        };
+                        let Some(message) = next else { break };
                         process_fifo_message(
                             &queue_name,
                             max_retries,
@@ -1003,24 +1071,27 @@ async fn run_grouped_fifo(
                             message,
                         )
                         .await;
+                        handled += 1;
                     }
-                    let _ = idle_tx.send(group);
                 });
             }
-            Some(group) = idle_rx.recv() => {
-                if groups.get(&group).is_some_and(mpsc::UnboundedSender::is_closed) {
+            Some((group, handled)) = idle_rx.recv() => {
+                // Unequal: a message is on its way to the task, which says so
+                // again once it is idle again.
+                if groups.get(&group).is_some_and(|running| running.given == handled) {
                     groups.remove(&group);
                 }
             }
             Some(result) = tasks.join_next(), if !tasks.is_empty() => {
                 if let Err(err) = result {
                     tracing::error!(queue = %queue, error = %err, "FIFO group task failed");
+                    groups.retain(|_, running| !running.sender.is_closed());
                 }
             }
         }
     }
 
-    // Closing every sender lets group actors drain their ordered backlog.
+    // Closing every sender lets the group tasks finish their ordered backlog.
     groups.clear();
     while tasks.join_next().await.is_some() {}
 }
@@ -1040,7 +1111,7 @@ async fn process_standard_message(
     timeout_ms: u64,
     redeliver_on_engine_restart: bool,
     active: Arc<Semaphore>,
-    adapter: Arc<dyn QueueAdapter>,
+    adapter: Arc<dyn FunctionQueues>,
     invoker: Arc<dyn Invoker>,
     asked: &Asked,
     message: QueueMessage,
@@ -1049,9 +1120,8 @@ async fn process_standard_message(
         hand_back(queue, &adapter, &message).await;
         return;
     }
-    let Ok(_permit) = active.acquire_owned().await else {
-        return;
-    };
+    let _permit = active.acquire_owned().await;
+    let _permit = _permit.expect("the semaphore is never closed");
     adapter
         .note_stage(queue, message.delivery_id, Stage::Runs)
         .await;
@@ -1090,7 +1160,7 @@ async fn process_fifo_message(
     timeout_ms: u64,
     redeliver_on_engine_restart: bool,
     active: Arc<Semaphore>,
-    adapter: Arc<dyn QueueAdapter>,
+    adapter: Arc<dyn FunctionQueues>,
     invoker: Arc<dyn Invoker>,
     asked: &Asked,
     message: QueueMessage,
@@ -1103,9 +1173,8 @@ async fn process_fifo_message(
             hand_back(queue, &adapter, &message).await;
             return;
         }
-        let Ok(permit) = active.clone().acquire_owned().await else {
-            return;
-        };
+        let permit = active.clone().acquire_owned().await;
+        let permit = permit.expect("the semaphore is never closed");
         adapter
             .note_stage(queue, message.delivery_id, Stage::Runs)
             .await;
@@ -1163,7 +1232,7 @@ async fn process_fifo_message(
 async fn invoke_message_with_restart_policy(
     queue: &str,
     invoker: &Arc<dyn Invoker>,
-    adapter: &Arc<dyn QueueAdapter>,
+    adapter: &Arc<dyn FunctionQueues>,
     asked: &Asked,
     message: &QueueMessage,
     attempt: u32,
@@ -1186,7 +1255,7 @@ async fn invoke_message_with_restart_policy(
 async fn invoke_checkpointed_message_across_engine_restarts(
     queue: &str,
     invoker: &Arc<dyn Invoker>,
-    adapter: &Arc<dyn QueueAdapter>,
+    adapter: &Arc<dyn FunctionQueues>,
     asked: &Asked,
     message: &QueueMessage,
     attempt: u32,
@@ -1300,16 +1369,17 @@ fn scrub_relevance_tags(header: &str) -> Option<String> {
 /// overall deadline: a restored job waits as long as its worker takes to boot,
 /// without spending retry budget.
 ///
-/// An invoker that [hands back](Invoker::hands_back_unavailable) unavailable
-/// jobs (`run_jobs_in: worker`) re-checks once, after one engine change or
-/// [`HAND_BACK_AFTER`], and returns `false` when the target is still missing:
-/// the caller gives the job back to the broker for another worker.
+/// Where other workers take the same jobs ([`FunctionQueues::shared`]), an
+/// invoker that [hands back](Invoker::hands_back_unavailable) unavailable ones
+/// (`run_jobs_in: worker`) re-checks once, after one engine change or
+/// [`HAND_BACK_AFTER`], and gets `false` when the target is still missing: the
+/// caller gives the job back to the broker for another worker.
 ///
 /// Held, the job counts as waiting, and `asked` knows for which function; the
 /// caller says when it runs.
 async fn wait_for_function(
     invoker: &Arc<dyn Invoker>,
-    adapter: &Arc<dyn QueueAdapter>,
+    adapter: &Arc<dyn FunctionQueues>,
     asked: &Asked,
     queue: &str,
     message: &QueueMessage,
@@ -1317,6 +1387,7 @@ async fn wait_for_function(
     let function_id = message.function_id.as_str();
     let namespace = message.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE);
     let mut changes = invoker.engine_changes();
+    let gives_back = adapter.shared().is_some() && invoker.hands_back_unavailable();
     let mut waiting = false;
     let mut missed: Option<Missed> = None;
     loop {
@@ -1335,7 +1406,7 @@ async fn wait_for_function(
                     tracing::info!(queue = %queue, function_id = %function_id, "function queue target is not registered yet; holding delivery");
                 }
                 // One given back may have its function in another worker.
-                if missed.is_none() && !invoker.hands_back_unavailable() {
+                if missed.is_none() && !gives_back {
                     missed = Some(asked.miss(queue, function_id));
                 }
                 false
@@ -1353,7 +1424,7 @@ async fn wait_for_function(
                 .note_stage(queue, message.delivery_id, Stage::Held)
                 .await;
         }
-        if invoker.hands_back_unavailable() {
+        if gives_back {
             let _ = tokio::time::timeout(HAND_BACK_AFTER, changes.changed()).await;
             return invoker.function_available(function_id, namespace).await == Ok(true);
         }
@@ -1374,11 +1445,10 @@ const AVAILABILITY_RECHECK_AFTER: Duration = Duration::from_secs(5);
 const HAND_BACK_AFTER: Duration = Duration::from_secs(1);
 
 /// Return a job to the broker, unspent, for a worker that hosts its function.
-async fn hand_back(queue: &str, adapter: &Arc<dyn QueueAdapter>, message: &QueueMessage) {
+async fn hand_back(queue: &str, adapter: &Arc<dyn FunctionQueues>, message: &QueueMessage) {
     tracing::debug!(queue = %queue, function_id = %message.function_id, "function not registered in this worker's namespace; handing the job back");
-    if let Err(err) = adapter
-        .release_function_queue(queue, message.delivery_id)
-        .await
+    if let Some(broker) = adapter.shared()
+        && let Err(err) = broker.give_back(queue, message.delivery_id).await
     {
         tracing::error!(queue = %queue, function_id = %message.function_id, error = %err, "function queue hand-back failed");
     }
@@ -1449,6 +1519,7 @@ fn priority_from_data(data: &Value, field: Option<&str>) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_invoker::{TestInvoker, test_invoker};
     use async_trait::async_trait;
     use serde_json::json;
     use std::sync::Mutex as StdMutex;
@@ -1472,17 +1543,33 @@ mod tests {
         acked: StdMutex<Vec<u64>>,
         nacked: StdMutex<Vec<(u64, u32, u32)>>,
         published: StdMutex<Vec<PublishedMessage>>,
+        /// Set: a consumer that starts publishes a message here first.
+        publishes_into: StdMutex<Option<Arc<SwappableAdapter>>>,
+        /// The subscribes and publishes of this adapter, in their order.
+        topic_calls: StdMutex<Vec<&'static str>>,
     }
 
     #[async_trait]
     impl QueueAdapter for RecordingAdapter {
+        fn function_queues(
+            self: std::sync::Arc<Self>,
+        ) -> Option<std::sync::Arc<dyn crate::adapter::FunctionQueues>> {
+            Some(self)
+        }
+
+        async fn list_topics(&self) -> anyhow::Result<Vec<crate::adapter::TopicInfo>> {
+            Ok(vec![])
+        }
+
         async fn enqueue(
             &self,
             _topic: &str,
             _data: Value,
             _traceparent: Option<String>,
             _baggage: Option<String>,
-        ) {
+        ) -> anyhow::Result<()> {
+            self.topic_calls.lock().unwrap().push("publish");
+            Ok(())
         }
 
         async fn subscribe(
@@ -1492,6 +1579,7 @@ mod tests {
             _subscriber: crate::subscribers::Subscriber,
             _queue_config: Option<crate::subscriber_config::SubscriberQueueConfig>,
         ) {
+            self.topic_calls.lock().unwrap().push("subscribe");
         }
 
         async fn unsubscribe(&self, _topic: &str, _id: &str, _retain: Duration) {}
@@ -1516,6 +1604,33 @@ mod tests {
             Ok(false)
         }
 
+        async fn redrive_dlq_messages(
+            &self,
+            _topic: &str,
+            _message_ids: &[String],
+            _within: Duration,
+        ) -> anyhow::Result<crate::adapter::Found<String>> {
+            Ok(Vec::new().into())
+        }
+
+        async fn discard_dlq_messages(
+            &self,
+            _topic: &str,
+            _message_ids: &[String],
+            _within: Duration,
+        ) -> anyhow::Result<crate::adapter::Found<String>> {
+            Ok(Vec::new().into())
+        }
+
+        async fn dlq_find(
+            &self,
+            _topic: &str,
+            _message_ids: &[String],
+            _within: Duration,
+        ) -> anyhow::Result<crate::adapter::Found<Value>> {
+            Ok(Vec::new().into())
+        }
+
         async fn dlq_count(&self, _topic: &str) -> anyhow::Result<u64> {
             Ok(0)
         }
@@ -1525,6 +1640,33 @@ mod tests {
         }
 
         async fn shutdown(&self) {}
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[async_trait::async_trait]
+    impl crate::adapter::FunctionQueues for RecordingAdapter {
+        async fn note_stage(&self, _: &str, _: u64, _: crate::adapter::Stage) {}
+
+        async fn setup_function_queue(
+            &self,
+            _: &str,
+            _: &crate::adapter::FunctionQueueConfig,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn consume_function_queue(
+            &self,
+            _: &str,
+            _: u32,
+        ) -> anyhow::Result<tokio::sync::mpsc::Receiver<crate::adapter::QueueMessage>> {
+            let publishes_into = self.publishes_into.lock().unwrap().clone();
+            if let Some(live) = publishes_into {
+                live.enqueue("orders", Value::Null, None, None).await?;
+                return Ok(mpsc::channel(1).1);
+            }
+            anyhow::bail!("function queue consumption is not supported by this adapter")
+        }
 
         async fn publish_to_function_queue(
             &self,
@@ -1573,6 +1715,14 @@ mod tests {
                 .push((delivery_id, attempt, max_retries));
             Ok(())
         }
+
+        async fn stop_function_queue_consumer(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn forget_function_queue(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
     }
 
     #[derive(Default)]
@@ -1581,7 +1731,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl Invoker for TimingInvoker {
+    impl TestInvoker for TimingInvoker {
         async fn call(&self, _function_id: &str, payload: Value) -> Result<Option<Value>, String> {
             let session = payload["session_id"].as_str().unwrap();
             let sequence = payload["sequence"].as_u64().unwrap();
@@ -1595,6 +1745,7 @@ mod tests {
             Ok(None)
         }
     }
+    test_invoker!(TimingInvoker);
 
     struct FailingInvoker {
         calls: AtomicUsize,
@@ -1602,7 +1753,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl Invoker for FailingInvoker {
+    impl TestInvoker for FailingInvoker {
         async fn call(&self, _function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
             let call = self.calls.fetch_add(1, Ordering::SeqCst);
             if call < self.failures {
@@ -1612,6 +1763,7 @@ mod tests {
             }
         }
     }
+    test_invoker!(FailingInvoker);
 
     /// First call pends forever (the invocation stranded by an engine crash);
     /// `connection_lost` resolves exactly once, after that call has started;
@@ -1625,7 +1777,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl Invoker for CrashOnceInvoker {
+    impl TestInvoker for CrashOnceInvoker {
         async fn call(&self, _function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
             if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 self.first_call_started.notify_one();
@@ -1651,6 +1803,7 @@ mod tests {
             std::future::pending::<()>().await
         }
     }
+    test_invoker!(CrashOnceInvoker);
 
     #[derive(Default)]
     struct RestartSignalButSuccessfulInvoker {
@@ -1658,7 +1811,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl Invoker for RestartSignalButSuccessfulInvoker {
+    impl TestInvoker for RestartSignalButSuccessfulInvoker {
         async fn call(&self, _function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1673,6 +1826,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     }
+    test_invoker!(RestartSignalButSuccessfulInvoker);
 
     #[derive(Default)]
     struct AlwaysRestartingInvoker {
@@ -1681,7 +1835,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl Invoker for AlwaysRestartingInvoker {
+    impl TestInvoker for AlwaysRestartingInvoker {
         async fn call(&self, _function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.called.notify_waiters();
@@ -1704,6 +1858,7 @@ mod tests {
             }
         }
     }
+    test_invoker!(AlwaysRestartingInvoker);
 
     #[derive(Default)]
     struct TimeoutRecordingInvoker {
@@ -1713,7 +1868,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl Invoker for TimeoutRecordingInvoker {
+    impl TestInvoker for TimeoutRecordingInvoker {
         async fn call(&self, _function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
             Ok(None)
         }
@@ -1739,6 +1894,7 @@ mod tests {
             Ok(true)
         }
     }
+    test_invoker!(TimeoutRecordingInvoker);
 
     /// Target availability flips only when a test says so; every check is
     /// counted and the engine-change feed is driven by hand.
@@ -1753,7 +1909,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl Invoker for AppearingTargetInvoker {
+    impl TestInvoker for AppearingTargetInvoker {
         async fn call(&self, _function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
             Ok(None)
         }
@@ -1776,9 +1932,10 @@ mod tests {
             Ok(available)
         }
     }
+    test_invoker!(AppearingTargetInvoker);
 
     async fn hold(invoker: &Arc<dyn Invoker>) -> bool {
-        let adapter: Arc<dyn QueueAdapter> = Arc::new(RecordingAdapter::default());
+        let adapter: Arc<dyn FunctionQueues> = Arc::new(RecordingAdapter::default());
         let message = message(1, "s1", 1, 0);
         wait_for_function(invoker, &adapter, &Asked::default(), "turns", &message).await
     }
@@ -1838,7 +1995,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl Invoker for FailedFirstCheckInvoker {
+    impl TestInvoker for FailedFirstCheckInvoker {
         async fn call(&self, _function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
             Ok(None)
         }
@@ -1855,6 +2012,7 @@ mod tests {
             }
         }
     }
+    test_invoker!(FailedFirstCheckInvoker);
 
     // One failed probe must not park a delivery until the next engine change,
     // which may be hours away. This invoker's change feed never fires.
@@ -2020,6 +2178,42 @@ mod tests {
         assert_eq!(published[0].6.as_deref(), Some("my-harness-ns"));
     }
 
+    /// A change of the adapter: the new one routes to the subscribers before it
+    /// takes a publish.
+    #[tokio::test]
+    async fn a_new_adapter_has_the_subscribers_when_it_takes_over() {
+        let live = Arc::new(SwappableAdapter::new(
+            Arc::new(RecordingAdapter::default()),
+            "recording",
+        ));
+        let runtime = FunctionQueueRuntime::new(
+            Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9")),
+            live.clone(),
+            Arc::new(TimingInvoker::default()),
+            Arc::new(tokio::sync::RwLock::new(Arc::new(QueueConfig::default()))),
+            Arc::new(tokio::sync::RwLock::new(())),
+        );
+        let subscribers = Subscribers::new(live.clone());
+        subscribers
+            .register(crate::subscribers::RegisteredSubscriber {
+                id: "obs-1".to_string(),
+                spec: serde_json::from_value(json!({"topic": "orders"})).unwrap(),
+                target: None,
+            })
+            .await
+            .unwrap();
+        let mut next = QueueConfig::default();
+        next.queue_configs
+            .insert("emails".to_string(), FunctionQueueConfig::default());
+        let new = Arc::new(RecordingAdapter::default());
+        *new.publishes_into.lock().unwrap() = Some(live);
+        runtime
+            .apply_config(next, Some((new.clone(), "new".to_string())), &subscribers)
+            .await
+            .unwrap();
+        assert_eq!(*new.topic_calls.lock().unwrap(), ["subscribe", "publish"]);
+    }
+
     /// `queue::publish` is for topics: a queue that is defined is refused on
     /// every transport, also while the adapter says that somebody listens.
     #[tokio::test]
@@ -2086,6 +2280,7 @@ mod tests {
         let consumer = tokio::spawn(run_grouped_fifo(
             "harness-turn".to_string(),
             config,
+            FIFO_GROUP_IDLE,
             adapter.clone(),
             invoker.clone(),
             Asked::default(),
@@ -2107,6 +2302,113 @@ mod tests {
         assert!(position("end:s2:1") < position("end:s1:1"));
         assert_eq!(adapter.acked.lock().unwrap().len(), 3);
         assert!(adapter.nacked.lock().unwrap().is_empty());
+    }
+
+    /// Messages that arrive just as their group's task goes idle all run, once
+    /// and in order. The task ended by itself before: a message given to it at
+    /// that moment was never run, acked or retried.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_message_that_meets_an_idle_fifo_group_is_never_lost() {
+        const GROUPS: u64 = 64;
+        const ROUNDS: u64 = 400;
+        let adapter = Arc::new(RecordingAdapter::default());
+        let invoker = Arc::new(TimingInvoker::default());
+        let config = FunctionQueueConfig {
+            r#type: "fifo".to_string(),
+            message_group_field: Some("session_id".to_string()),
+            concurrency: 64,
+            ..FunctionQueueConfig::default()
+        };
+        let idle = Duration::from_millis(1);
+        let (sender, receiver) = mpsc::channel(256);
+        let consumer = tokio::spawn(run_grouped_fifo(
+            "harness-turn".to_string(),
+            config,
+            idle,
+            adapter.clone(),
+            invoker.clone(),
+            Asked::default(),
+            receiver,
+        ));
+
+        for round in 0..ROUNDS {
+            for group in 0..GROUPS {
+                let id = round * GROUPS + group;
+                sender
+                    .send(message(id, &format!("s{group}"), round, 0))
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(idle).await;
+        }
+        drop(sender);
+        tokio::time::timeout(Duration::from_secs(30), consumer)
+            .await
+            .expect("consumer timed out")
+            .expect("consumer task failed");
+
+        let mut acked = adapter.acked.lock().unwrap().clone();
+        acked.sort_unstable();
+        let missing = (GROUPS * ROUNDS) as usize - acked.len();
+        assert_eq!(missing, 0, "{missing} messages were never settled");
+        assert!(acked.windows(2).all(|pair| pair[0] < pair[1]), "each once");
+
+        let events = invoker.events.lock().unwrap().clone();
+        for group in 0..GROUPS {
+            let of_group = events
+                .iter()
+                .filter(|event| event.split(':').nth(1) == Some(format!("s{group}").as_str()))
+                .cloned()
+                .collect::<Vec<_>>();
+            let in_order = (0..ROUNDS)
+                .flat_map(|n| [format!("start:s{group}:{n}"), format!("end:s{group}:{n}")])
+                .collect::<Vec<_>>();
+            assert_eq!(
+                of_group, in_order,
+                "group s{group} ran one at a time, in order"
+            );
+        }
+    }
+
+    /// An idle group's task ends, and the group's next message runs in a new one.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_fifo_group_ends_its_task_and_starts_again() {
+        let adapter = Arc::new(RecordingAdapter::default());
+        let config = FunctionQueueConfig {
+            r#type: "fifo".to_string(),
+            message_group_field: Some("session_id".to_string()),
+            ..FunctionQueueConfig::default()
+        };
+        let (sender, receiver) = mpsc::channel(8);
+        let consumer = tokio::spawn(run_grouped_fifo(
+            "harness-turn".to_string(),
+            config,
+            FIFO_GROUP_IDLE,
+            adapter.clone(),
+            Arc::new(TimingInvoker::default()),
+            Asked::default(),
+            receiver,
+        ));
+        // The test's and the consumer's; each running group holds one more.
+        let settle = || tokio::time::sleep(Duration::from_millis(10));
+        settle().await;
+        assert_eq!(Arc::strong_count(&adapter), 2);
+
+        for (id, session) in [(1, "s1"), (2, "s2")] {
+            sender.send(message(id, session, 1, 0)).await.unwrap();
+        }
+        settle().await;
+        assert_eq!(Arc::strong_count(&adapter), 4);
+
+        tokio::time::sleep(FIFO_GROUP_IDLE).await;
+        settle().await;
+        assert_eq!(Arc::strong_count(&adapter), 2, "both groups' tasks ended");
+
+        sender.send(message(3, "s1", 2, 0)).await.unwrap();
+        settle().await;
+        assert_eq!(*adapter.acked.lock().unwrap(), vec![1, 2, 3]);
+        drop(sender);
+        consumer.await.unwrap();
     }
 
     #[tokio::test]
@@ -2237,7 +2539,7 @@ mod tests {
     async fn checkpointed_restart_redelivery_is_bounded() {
         let concrete = Arc::new(AlwaysRestartingInvoker::default());
         let invoker: Arc<dyn Invoker> = concrete.clone();
-        let adapter: Arc<dyn QueueAdapter> = Arc::new(RecordingAdapter::default());
+        let adapter: Arc<dyn FunctionQueues> = Arc::new(RecordingAdapter::default());
         let message = message(19, "s1", 1, 0);
         let error = invoke_checkpointed_message_across_engine_restarts(
             "harness-turn",
@@ -2319,12 +2621,13 @@ mod tests {
     }
 
     #[async_trait]
-    impl Invoker for RefusingInvoker {
+    impl TestInvoker for RefusingInvoker {
         async fn call(&self, _function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
             let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
             Err(format!("refused {call}"))
         }
     }
+    test_invoker!(RefusingInvoker);
 
     /// A named queue over the builtin adapter whose function always fails,
     /// run until its one message gives up; then what `queue::dead` says of it
@@ -2335,7 +2638,7 @@ mod tests {
         use crate::store::InMemoryStore;
 
         let invoker: Arc<dyn Invoker> = Arc::new(RefusingInvoker::default());
-        let builtin: Arc<dyn QueueAdapter> = Arc::new(BuiltinAdapter::new(
+        let builtin = Arc::new(BuiltinAdapter::new(
             Arc::new(InMemoryStore::new()),
             invoker.clone(),
         ));
@@ -2356,6 +2659,7 @@ mod tests {
             tokio::spawn(run_grouped_fifo(
                 queue,
                 config.clone(),
+                FIFO_GROUP_IDLE,
                 builtin.clone(),
                 invoker,
                 Asked::default(),
@@ -2426,7 +2730,6 @@ mod tests {
         let waiting = builtin
             .waiting("emails", crate::store::Look::First(5))
             .await
-            .unwrap()
             .unwrap();
         let job = &waiting.jobs[0];
         assert_eq!(job.id, message.id);
@@ -2456,6 +2759,8 @@ mod tests {
         events: crate::subscribers::EngineEvents,
         /// One call ends for each permit.
         ends: Calls,
+        /// It runs jobs in its own namespace only.
+        hands_back: bool,
     }
 
     impl ComingAndGoing {
@@ -2466,7 +2771,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl Invoker for ComingAndGoing {
+    impl TestInvoker for ComingAndGoing {
         async fn call(&self, _function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
             self.ends.0.acquire().await.unwrap().forget();
             Ok(None)
@@ -2479,7 +2784,12 @@ mod tests {
         async fn function_available(&self, _: &str, _: &str) -> Result<bool, String> {
             Ok(self.there.load(Ordering::SeqCst))
         }
+
+        fn hands_back_unavailable(&self) -> bool {
+            self.hands_back
+        }
     }
+    test_invoker!(ComingAndGoing);
 
     /// What waits, what runs and since when, in the overview; what waits as
     /// the stats and the list of topics count it.
@@ -2516,19 +2826,25 @@ mod tests {
 
     /// While nobody runs its function a job waits, though it was handed out,
     /// and so do the ones behind it. That is so for a person's queue as for
-    /// another worker's: nothing here knows whose it is.
+    /// another worker's: nothing here knows whose it is. And so it is with
+    /// `run_jobs_in: worker` once the broker is gone: nobody else takes the job.
     #[tokio::test]
     async fn a_job_whose_function_is_not_there_waits_and_does_not_run() {
         use crate::adapters::builtin::BuiltinAdapter;
         use crate::store::{InMemoryStore, Look};
 
-        for (queue, function, kind) in [
-            ("harness-turn", "harness::turn", "fifo"),
-            ("emails", "mailer::send", "standard"),
+        for (queue, function, kind, hands_back) in [
+            ("harness-turn", "harness::turn", "fifo", false),
+            ("emails", "mailer::send", "standard", false),
+            ("emails", "mailer::send", "standard", true),
         ] {
-            let (worker, asked) = (Arc::new(ComingAndGoing::default()), Asked::default());
+            let worker = Arc::new(ComingAndGoing {
+                hands_back,
+                ..ComingAndGoing::default()
+            });
+            let asked = Asked::default();
             let invoker: Arc<dyn Invoker> = worker.clone();
-            let builtin: Arc<dyn QueueAdapter> = Arc::new(BuiltinAdapter::new(
+            let builtin = Arc::new(BuiltinAdapter::new(
                 Arc::new(InMemoryStore::new()),
                 invoker.clone(),
             ));
@@ -2568,7 +2884,6 @@ mod tests {
             assert_eq!(counts(&adapter, queue).await, all_wait, "{queue}");
             assert_eq!(asked.missed(queue).0, [function]);
             let line = adapter.waiting(queue, Look::First(3)).await.unwrap();
-            let line = line.unwrap();
             assert_eq!((line.waiting, line.jobs.len()), (4, 3));
             let sessions: Vec<_> = line.jobs.iter().map(|job| &job.payload["data"]).collect();
             assert_eq!(sessions[0], &json!({ "session_id": "a" }));
@@ -2638,7 +2953,7 @@ mod tests {
         use crate::store::InMemoryStore;
 
         let invoker = Arc::new(RefusingInvoker::default());
-        let builtin: Arc<dyn QueueAdapter> = Arc::new(BuiltinAdapter::new(
+        let builtin = Arc::new(BuiltinAdapter::new(
             Arc::new(InMemoryStore::new()),
             invoker.clone(),
         ));
@@ -2657,6 +2972,7 @@ mod tests {
         let consumer = tokio::spawn(run_grouped_fifo(
             "emails".to_string(),
             config,
+            FIFO_GROUP_IDLE,
             builtin.clone(),
             invoker.clone(),
             Asked::default(),
@@ -2706,6 +3022,17 @@ mod tests {
     #[tokio::test]
     async fn a_fifo_message_that_gives_up_keeps_why_each_try_failed() {
         give_up("fifo").await;
+    }
+
+    #[test]
+    fn an_adapter_with_no_function_queues_refuses_one_with_the_redis_text() {
+        let inner = Arc::new(RecordingAdapter::default());
+        let adapter = Arc::new(crate::adapter::SwappableAdapter::new(inner, "redis"));
+        let refused = function_queues(adapter).err().unwrap();
+        assert_eq!(
+            refused.to_string(),
+            "Redis does not support durable function queues"
+        );
     }
 
     #[tokio::test]

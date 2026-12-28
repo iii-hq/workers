@@ -43,7 +43,7 @@ async fn start(enabled: bool) -> (FakeEngine, BootHandle) {
     configuration::register_listener_status(
         &engine.iii,
         boot.config.clone(),
-        boot.hot_router.clone(),
+        boot.webhook.clone(),
         boot.apply_lock.clone(),
     );
     configuration::register_status(&engine.iii, boot.control.clone(), boot.apply_lock.clone());

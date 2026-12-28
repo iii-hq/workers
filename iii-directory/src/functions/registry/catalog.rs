@@ -73,7 +73,7 @@ pub(super) fn register(iii: &Arc<IIIClient>, cfg: &SharedConfig, cache: Registry
         let client = client.clone();
         let cell = cell.clone();
         async move {
-            let reg = cell.get(&client,&cfg).await;
+            let reg = cell.client_for(&client,&cfg).await;
             info(cfg.registry_base(),&reg,&cache,input).await.map_err(Error::Handler)
         }
     }).description(
@@ -95,7 +95,7 @@ async fn list(
         .filter(|s| !s.is_empty());
     let cursor = input.cursor.as_deref().filter(|s| !s.is_empty());
     let key = serde_json::json!(["kit-list", base, search, cursor]).to_string();
-    if let Some(page) = cache.get(&key).await {
+    if let Some(page) = cache.cached(&key).await {
         return Ok(page);
     }
     let mut query = Vec::new();
@@ -125,7 +125,7 @@ async fn info(
         VersionRef::parse(input.version.as_deref().unwrap_or("latest")).map_err(invalid)?;
     let key =
         serde_json::json!(["kit-info", base, reg.iii_version(), id, version.as_str()]).to_string();
-    if let Some(data) = cache.get(&key).await {
+    if let Some(data) = cache.cached(&key).await {
         return Ok(data);
     }
     let kit = resolve_version(reg, id, &version).await?;

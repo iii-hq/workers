@@ -9,8 +9,8 @@
 //! Runs on a dedicated thread alongside the worker. Reads multiplexed frames from the port (one stream, many
 //! concurrent sessions distinguished by `corr_id`), spawns child
 //! processes in pipe mode or TTY mode, and streams their output back
-//! on the same port. TTY mode allocates a pseudo-terminal via
-//! `openpty(3)` and points the child's stdin/stdout/stderr at the
+//! on the same port. TTY mode allocates a pseudo-terminal (see
+//! [`open_pty`]) and points the child's stdin/stdout/stderr at the
 //! slave so `isatty(3)` says yes — needed for interactive shells,
 //! line editors, and any program that toggles buffering based on
 //! terminal detection.
@@ -190,7 +190,12 @@ const IO_CHUNK_SIZE: usize = 8 * 1024;
 /// (rare — a wedged session produces a per-session `Error` frame and
 /// does not bring the dispatcher down).
 pub fn run(port_path: &Path) -> anyhow::Result<()> {
-    let writer_file = OpenOptions::new().read(true).write(true).open(port_path)?;
+    run_on(OpenOptions::new().read(true).write(true).open(port_path)?)
+}
+
+/// [`run`] on an open channel: the virtio-console port of a VM, or the
+/// socket of a jail (`crate::jail`).
+pub fn run_on(writer_file: File) -> anyhow::Result<()> {
     let reader_file = writer_file.try_clone()?;
     let writer = spawn_writer_thread(writer_file);
     let sessions: SessionRegistry = Arc::new(Mutex::new(HashMap::new()));
@@ -830,6 +835,66 @@ fn spawn_pipe_session(
     Ok(())
 }
 
+/// A pty pair as `openpty(3)` makes it, but both ends are close-on-exec
+/// from the start: a command spawned by another session meanwhile does
+/// not inherit them. The master gives its own slave (`TIOCGPTPEER`); only a
+/// kernel before 4.13 opens the slave by path.
+fn open_pty() -> std::io::Result<(OwnedFd, OwnedFd)> {
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+    let fail = |r: libc::c_int| {
+        if r < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(r)
+        }
+    };
+    // SAFETY: plain syscalls; each new fd is owned at once.
+    let master = unsafe { OwnedFd::from_raw_fd(fail(libc::open(c"/dev/ptmx".as_ptr(), flags))?) };
+    let (mut unlock, mut n): (libc::c_int, libc::c_uint) = (0, 0);
+    // SAFETY: as above, and valid pointers to locals.
+    unsafe {
+        fail(libc::ioctl(
+            master.as_raw_fd(),
+            libc::TIOCSPTLCK,
+            &mut unlock,
+        ))?;
+        match fail(libc::ioctl(master.as_raw_fd(), libc::TIOCGPTPEER, flags)) {
+            Ok(slave) => return Ok((master, OwnedFd::from_raw_fd(slave))),
+            Err(e) if !matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOTTY)) => {
+                return Err(e);
+            }
+            Err(_) => {}
+        }
+        fail(libc::ioctl(master.as_raw_fd(), libc::TIOCGPTN, &mut n))?;
+    }
+    Ok((master, open_slave(Path::new("/dev/pts"), n)?))
+}
+
+/// `dir/n`, opened as `open_pty` opens a slave, if it is a pty slave
+/// device (majors 136 to 143) with minor `n`.
+fn open_slave(dir: &Path, n: libc::c_uint) -> std::io::Result<OwnedFd> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+    let path = dir.join(n.to_string());
+    // std adds O_CLOEXEC.
+    let f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(&path)?;
+    let md = f.metadata()?;
+    let dev = md.rdev();
+    if !md.file_type().is_char_device()
+        || !(136..=143).contains(&libc::major(dev))
+        || libc::minor(dev) != n
+    {
+        return Err(std::io::Error::other(format!(
+            "{} is not pty slave {n}",
+            path.display()
+        )));
+    }
+    Ok(f.into())
+}
+
 /// Spawn a child attached to a freshly-allocated PTY. The slave side
 /// becomes the child's stdin/stdout/stderr and its controlling
 /// terminal; the master side stays on the dispatcher for stream-out
@@ -858,11 +923,7 @@ fn spawn_tty_session(
     writer: &Writer,
     window: Arc<Window>,
 ) -> anyhow::Result<()> {
-    use nix::pty::openpty;
-
-    let pty = openpty(None, None)?;
-    let master_owned = pty.master;
-    let slave_owned = pty.slave;
+    let (master_owned, slave_owned) = open_pty()?;
 
     // Apply the initial window size on the master before spawning —
     // this becomes the child's TTY size via the slave it inherits.
@@ -1219,8 +1280,8 @@ mod tests {
         false
     }
 
-    /// Serialize spawning tests: the shared OnceLock reaper calls
-    /// `waitpid(-1, WNOHANG)` process-wide, so parallel tests race on
+    /// Serialize spawning tests: the shared OnceLock reaper dispatches
+    /// every registered exit process-wide, so parallel tests race on
     /// `child_exits::dispatch_exit`.
     fn serial_spawn_guard() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
@@ -1246,26 +1307,14 @@ mod tests {
     fn ensure_test_reaper() {
         static STARTED: OnceLock<()> = OnceLock::new();
         STARTED.get_or_init(|| {
-            use nix::sys::wait::WaitStatus;
             thread::Builder::new()
                 .name("shell-dispatcher-test-reaper".to_string())
                 .spawn(|| {
                     loop {
-                        // PID 1's own reap (registry-locked), not a bare waitpid(-1): that
-                        // reaped other tests' failed spawns before std waited for them.
-                        match crate::child_exits::wait_any() {
-                            Ok(WaitStatus::Exited(pid, code)) => {
-                                crate::child_exits::dispatch_exit(pid.as_raw(), code);
-                            }
-                            Ok(WaitStatus::Signaled(pid, sig, _)) => {
-                                crate::child_exits::dispatch_exit(pid.as_raw(), 128 + sig as i32);
-                            }
-                            // Stopped/Continued/PtraceEvent/PtraceSyscall —
-                            // not terminal, leave the child alone.
-                            Ok(_) => {}
-                            // ECHILD (no children yet), EINTR or another transient
-                            // errno; brief pause and retry so we don't busy-loop.
-                            Err(_) => thread::sleep(Duration::from_millis(10)),
+                        // Only the children this module registered: other
+                        // tests fork children and wait for them themselves.
+                        if crate::child_exits::reap_registered() == 0 {
+                            thread::sleep(Duration::from_millis(10));
                         }
                     }
                 })
@@ -1534,6 +1583,122 @@ mod tests {
             output_str.contains("hi"),
             "expected 'hi' in PTY output, got: {output_str:?}"
         );
+    }
+
+    /// The pty's ends are one pair, and the path fallback opens only the
+    /// pty slave it names.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn open_pty_gives_the_masters_own_slave() {
+        let (master, slave) = open_pty().unwrap();
+        for fd in [&master, &slave] {
+            // SAFETY: fcntl on an open fd.
+            let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+            assert_ne!(flags & libc::FD_CLOEXEC, 0, "not close-on-exec");
+        }
+        let (mut master, mut slave) = (File::from(master), File::from(slave));
+        slave.write_all(b"x\n").unwrap();
+        let mut got = [0u8; 1];
+        master.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"x");
+
+        let mut n: libc::c_uint = 0;
+        // SAFETY: valid out pointer.
+        assert_eq!(
+            unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCGPTN, &mut n) },
+            0
+        );
+        assert!(open_slave(Path::new("/dev/pts"), n).is_ok());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(n.to_string()), "").unwrap();
+        assert!(open_slave(dir.path(), n).is_err(), "a regular file");
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("/dev/null", dir.path().join(n.to_string())).unwrap();
+        assert!(open_slave(dir.path(), n).is_err(), "another device");
+    }
+
+    /// A live TTY session's master is close-on-exec: a command started
+    /// while it runs does not hold it. The slave is not checked: PID 1 holds
+    /// it only until the spawn returns, so a later command cannot get it
+    /// either way.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_second_command_does_not_inherit_a_live_ttys_pty() {
+        if skip_if_missing("/bin/sh") {
+            return;
+        }
+        let _g = serial_spawn_guard();
+        ensure_test_reaper();
+        let (host, guest) = UnixStream::pair().expect("socketpair");
+        host.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let guest_clone = guest.try_clone().unwrap();
+        thread::spawn(move || {
+            let writer = spawn_writer_thread(File::from(OwnedFd::from(guest)));
+            let sessions: SessionRegistry = Arc::new(Mutex::new(HashMap::new()));
+            let fs_writes: FsWriteRegistry = Arc::new(Mutex::new(HashMap::new()));
+            let windows = Windows::default();
+            let mut reader = BufReader::new(guest_clone);
+            while let Ok(Some((corr_id, _f, msg))) = sp::read_frame_blocking(&mut reader) {
+                handle_frame(corr_id, msg, &sessions, &writer, &fs_writes, &windows);
+            }
+        });
+        let mut host_writer = host.try_clone().unwrap();
+        let mut send = |corr_id, msg: ShellMessage| {
+            sp::write_frame_blocking(&mut host_writer, corr_id, 0, &msg).unwrap();
+        };
+        let request = |cmd: &str, tty| ShellMessage::Request {
+            cmd: "/bin/sh".into(),
+            args: vec!["-c".into(), cmd.into()],
+            env: vec![],
+            cwd: None,
+            tty,
+            rows: 24,
+            cols: 80,
+        };
+        // Output and exit code by session.
+        type Out = HashMap<u32, Vec<u8>>;
+        type Exits = HashMap<u32, i32>;
+        let mut host_reader = BufReader::new(host);
+        let mut out = Out::new();
+        let mut exited = Exits::new();
+        let mut read_until = |done: &dyn Fn(&Out, &Exits) -> bool| {
+            while !done(&out, &exited) {
+                let (corr_id, _, msg) = sp::read_frame_blocking(&mut host_reader)
+                    .expect("read frame")
+                    .expect("no EOF");
+                match msg {
+                    ShellMessage::Stdout { data_b64 } | ShellMessage::Stderr { data_b64 } => out
+                        .entry(corr_id)
+                        .or_default()
+                        .extend(decode_b64(&data_b64).unwrap()),
+                    ShellMessage::Exited { code } => drop(exited.insert(corr_id, code)),
+                    _ => {}
+                }
+            }
+            (out.clone(), exited.clone())
+        };
+
+        // The TTY session shows that it is on a pty, then waits.
+        send(7, request("readlink /proc/$$/fd/0; exec sleep 30", true));
+        let (out, _) = read_until(&|out, _| out.get(&7).is_some_and(|o| o.contains(&b'\n')));
+        let slave = String::from_utf8_lossy(&out[&7]).trim().to_string();
+        assert!(slave.starts_with("/dev/pts/"), "{slave:?}");
+
+        let list = r#"for f in /proc/$$/fd/*; do readlink "$f"; done 2>/dev/null"#;
+        send(8, request(list, false));
+        let (out, _) = read_until(&|_, exited| exited.contains_key(&8));
+        let fds = String::from_utf8_lossy(&out[&8]).to_string();
+        assert!(
+            fds.lines().filter(|t| t.starts_with("pipe:")).count() >= 3,
+            "{fds}"
+        );
+        for target in fds.lines() {
+            assert!(!target.ends_with("ptmx"), "the master leaked: {fds}");
+        }
+
+        send(7, ShellMessage::Signal { signal: 9 });
+        let (_, exited) = read_until(&|_, exited| exited.contains_key(&7));
+        assert_eq!(exited[&7], 128 + 9);
     }
 
     #[test]

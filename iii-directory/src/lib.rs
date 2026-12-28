@@ -62,6 +62,7 @@ pub mod configuration;
 pub mod events;
 pub mod fs_source;
 pub mod functions;
+pub mod fx;
 pub mod hook;
 pub mod kits;
 pub mod manifest;

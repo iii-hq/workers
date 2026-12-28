@@ -15,8 +15,14 @@
 //!   <root>/<uuid>/merged/    (host-side workdir placeholder)
 //!   <root>/<uuid>/owner      (pid of the adapter that created it)
 
+use nix::errno::Errno;
+use nix::fcntl::{AtFlags, OFlag, openat};
+use nix::sys::stat::{Mode, SFlag, fchmod, fstat, fstatat};
+use nix::unistd::{UnlinkatFlags, unlinkat};
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -35,7 +41,7 @@ fn euid() -> u32 {
 /// Create `root` (0700) if missing, and refuse it unless it is a directory of
 /// this user, not a symlink. A lax mode is tightened: only this user can have
 /// made a directory this user owns.
-fn ensure_private_root(root: &Path) -> io::Result<()> {
+pub(crate) fn ensure_private_root(root: &Path) -> io::Result<()> {
     match std::fs::DirBuilder::new().mode(0o700).create(root) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
         _ => {}
@@ -115,9 +121,149 @@ impl OverlayLayout {
     }
 
     pub fn cleanup(&self) -> std::io::Result<()> {
-        let _ = std::fs::remove_dir_all(self.base());
+        let _ = remove_tree(&self.base());
         Ok(())
     }
+}
+
+/// [`OverlayLayout::cleanup`] of a sandbox, off this thread: the upper of a jail can hold a large
+/// tree, and the keepalive of the adapter runs on the thread of its handlers.
+pub async fn remove_sandbox(id: Uuid) {
+    let remove = move || OverlayLayout::for_sandbox(id).cleanup();
+    let _ = tokio::task::spawn_blocking(remove).await;
+}
+
+/// Removes `path` and all under it, a folder or a file (a link itself, never
+/// its target); a path already gone is no error. See [`remove_tree_at`].
+pub(crate) fn remove_tree(path: &Path) -> io::Result<()> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "no folder to remove from",
+        ));
+    };
+    let parent = match File::open(parent) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        parent => parent?,
+    };
+    remove_tree_at(&parent, name)
+}
+
+/// Removes `name` in `parent` and all under it, following no link at any
+/// level. A folder that this user cannot read, enter or write (a jail's
+/// overlay leaves a mode-000 work folder, and its upper can hold read-only
+/// folders) gets mode 0700 first, through a descriptor of that folder, never
+/// by its path (review M3).
+///
+/// No recursion, so a guest's deep nest cannot overflow the stack, and one
+/// folder descriptor open at a time: a folder emptied is removed from its
+/// `..`, used only when it is still the folder it came from.
+pub(crate) fn remove_tree_at(parent: &File, name: &OsStr) -> io::Result<()> {
+    let unlink = |dir: &File, name: &OsStr, flag| match unlinkat(dir, name, flag) {
+        Ok(()) | Err(Errno::ENOENT) => Ok(()),
+        Err(e) => Err(io::Error::from(e)),
+    };
+    let folder = |st: &nix::sys::stat::FileStat| {
+        SFlag::from_bits_truncate(st.st_mode) & SFlag::S_IFMT == SFlag::S_IFDIR
+    };
+    match fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+        Err(Errno::ENOENT) => return Ok(()),
+        Ok(st) if !folder(&st) => return unlink(parent, name, UnlinkatFlags::NoRemoveDir),
+        st => drop(st?),
+    }
+    // Per level: its name, its identity, the names in it still to remove.
+    let mut cur = open_up(parent, name)?;
+    let id = |f: &File| fstat(f).map(|st| (st.st_dev, st.st_ino));
+    let mut levels = vec![(name.to_owned(), id(&cur)?, names(&cur)?)];
+    while let Some((_, _, todo)) = levels.last_mut() {
+        if let Some(entry) = todo.pop() {
+            match fstatat(&cur, entry.as_os_str(), AtFlags::AT_SYMLINK_NOFOLLOW) {
+                Err(Errno::ENOENT) => {}
+                Ok(st) if folder(&st) => {
+                    let next = open_up(&cur, &entry)?;
+                    levels.push((entry, id(&next)?, names(&next)?));
+                    cur = next;
+                }
+                Ok(_) => unlink(&cur, &entry, UnlinkatFlags::NoRemoveDir)?,
+                Err(e) => return Err(e.into()),
+            }
+            continue;
+        }
+        let (done, ..) = levels.pop().expect("a level");
+        let Some((_, up, _)) = levels.last() else {
+            return unlink(parent, &done, UnlinkatFlags::RemoveDir);
+        };
+        let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        let next: File = openat(&cur, "..", flags, Mode::empty())?.into();
+        if id(&next)? != *up {
+            return Err(io::Error::other("a folder moved while it was removed"));
+        }
+        unlink(&next, &done, UnlinkatFlags::RemoveDir)?;
+        cur = next;
+    }
+    Ok(())
+}
+
+/// The folder `name` in `parent`, open, with mode 0700 if this user could not
+/// read, enter or write it. ELOOP or ENOTDIR for a link or a file.
+fn open_up(parent: &File, name: &OsStr) -> io::Result<File> {
+    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let dir: File = match openat(parent, name, flags, Mode::empty()) {
+        Err(Errno::EACCES) => {
+            make_enterable(parent, name)?;
+            openat(parent, name, flags, Mode::empty())?.into()
+        }
+        dir => dir?.into(),
+    };
+    if fstat(&dir)?.st_mode & 0o700 != 0o700 {
+        fchmod(&dir, Mode::S_IRWXU)?;
+    }
+    Ok(dir)
+}
+
+/// Mode 0700 on the folder `name` in `parent`, which this user cannot open.
+/// An `O_PATH` open needs no permission on the folder, and its `/proc` entry
+/// is that folder: the name is not looked up again.
+#[cfg(target_os = "linux")]
+fn make_enterable(parent: &File, name: &OsStr) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let dir = openat(parent, name, flags, Mode::empty())?;
+    std::fs::set_permissions(
+        format!("/proc/self/fd/{}", dir.as_raw_fd()),
+        std::fs::Permissions::from_mode(0o700),
+    )
+}
+
+/// Mode 0700 on the folder `name` in `parent`, which this user cannot open.
+/// It never follows a link: on one it changes the link's own mode, and the
+/// open after it refuses the link.
+#[cfg(not(target_os = "linux"))]
+fn make_enterable(parent: &File, name: &OsStr) -> io::Result<()> {
+    Ok(nix::sys::stat::fchmodat(
+        parent,
+        name,
+        Mode::S_IRWXU,
+        nix::sys::stat::FchmodatFlags::NoFollowSymlink,
+    )?)
+}
+
+/// The names in `dir`, without `.` and `..`.
+fn names(dir: &File) -> io::Result<Vec<OsString>> {
+    let mut d = nix::dir::Dir::openat(
+        dir,
+        ".",
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )?;
+    let mut names = Vec::new();
+    for entry in d.iter() {
+        let name = entry?.file_name().to_bytes().to_vec();
+        if name != b"." && name != b".." {
+            names.push(OsString::from_vec(name));
+        }
+    }
+    Ok(names)
 }
 
 /// Remove the sandbox directories under `root` whose owning adapter is gone,
@@ -149,7 +295,7 @@ pub fn sweep_stale(root: &Path) {
                 == Err(nix::errno::Errno::ESRCH)
         {
             tracing::info!(dir = %dir.display(), owner = pid, "removing a dead adapter's sandbox dir");
-            let _ = std::fs::remove_dir_all(&dir);
+            let _ = remove_tree(&dir);
         }
     }
 }
@@ -157,6 +303,52 @@ pub fn sweep_stale(root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A jail's overlay work folder is mode 000 and its upper can hold
+    /// read-only folders: cleanup still removes the whole sandbox dir.
+    #[test]
+    fn cleanup_removes_closed_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("sb");
+        let closed = base.join("jail/work/work");
+        let read_only = base.join("jail/upper/root/usr/lib");
+        std::fs::create_dir_all(&closed).unwrap();
+        std::fs::create_dir_all(&read_only).unwrap();
+        std::fs::write(read_only.join("f"), "x").unwrap();
+        std::fs::create_dir(closed.join("inner")).unwrap();
+        std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        remove_tree(&base).unwrap();
+        assert!(!base.exists());
+        remove_tree(&base).unwrap();
+    }
+
+    /// A guest can nest folders deeper than any stack: the removal walks them
+    /// with no recursion, on a 2 MiB thread too.
+    #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "a 30,000-deep nest does not finish in the macOS CI job"
+    )]
+    fn a_deep_nest_is_removed_without_recursion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let top = File::open(tmp.path()).unwrap();
+        let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+        let mut dir = top.try_clone().unwrap();
+        for _ in 0..30_000 {
+            nix::sys::stat::mkdirat(&dir, "d", Mode::S_IRWXU).unwrap();
+            dir = openat(&dir, "d", flags, Mode::empty()).unwrap().into();
+        }
+        drop(dir);
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || remove_tree_at(&top, OsStr::new("d")))
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn layout_paths_are_deterministic() {

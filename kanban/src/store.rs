@@ -26,7 +26,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use iii_sdk::fx::{Delete, Fx, Read, Write};
+
 use crate::config::KanbanConfig;
+use crate::fx::BoardFolder;
 use crate::shared::Shared;
 use crate::stages::Stages;
 
@@ -519,6 +522,59 @@ impl Board {
     }
 }
 
+// Each operation on the board folder is one line, with its fx type.
+type Io<T> = std::io::Result<T>;
+
+#[rustfmt::skip]
+async fn read_file(file: &Path) -> Io<String> {
+    tokio::fs::read_to_string(file).await.fx::<Read<BoardFolder>>()
+}
+
+#[rustfmt::skip]
+async fn exists(file: &Path) -> bool {
+    tokio::fs::try_exists(file).await.fx::<Read<BoardFolder>>().unwrap_or(false)
+}
+
+#[rustfmt::skip]
+async fn metadata(file: &Path) -> Io<std::fs::Metadata> {
+    tokio::fs::metadata(file).await.fx::<Read<BoardFolder>>()
+}
+
+#[rustfmt::skip]
+async fn open_folder(folder: &Path) -> Io<tokio::fs::File> {
+    tokio::fs::File::open(folder).await.fx::<Read<BoardFolder>>()
+}
+
+#[rustfmt::skip]
+async fn open_to_write(file: &Path) -> Io<tokio::fs::File> {
+    tokio::fs::File::options().write(true).open(file).await.fx::<Write<BoardFolder>>()
+}
+
+#[rustfmt::skip]
+async fn copy_file(from: &Path, to: &Path) -> Io<u64> {
+    tokio::fs::copy(from, to).await.fx::<Read<BoardFolder>>().fx::<Write<BoardFolder>>()
+}
+
+#[rustfmt::skip]
+async fn make_dir(dir: &Path) -> Io<()> {
+    tokio::fs::create_dir_all(dir).await.fx::<Write<BoardFolder>>()
+}
+
+#[rustfmt::skip]
+async fn write_file(file: &Path, body: String) -> Io<()> {
+    tokio::fs::write(file, body).await.fx::<Write<BoardFolder>>()
+}
+
+#[rustfmt::skip]
+async fn rename_file(from: &Path, to: &Path) -> Io<()> {
+    tokio::fs::rename(from, to).await.fx::<Write<BoardFolder>>()
+}
+
+#[rustfmt::skip]
+async fn remove_file(file: &Path) -> Io<()> {
+    tokio::fs::remove_file(file).await.fx::<Delete<BoardFolder>>()
+}
+
 /// A missing file is an empty board; anything else that fails is an error
 /// the caller surfaces instead of silently starting a new board over a
 /// corrupt one. `config` says what the columns mean, which bringing an older
@@ -530,7 +586,7 @@ pub async fn read_board(file: &Path, config: &KanbanConfig) -> Result<Board, Str
 /// [`read_board`] plus the version the file was stored with (the current one
 /// for a missing file).
 async fn read_stored(file: &Path, config: &KanbanConfig) -> Result<(Board, u32), String> {
-    let raw = match tokio::fs::read_to_string(file).await {
+    let raw = match read_file(file).await {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok((Board::empty(), BOARD_VERSION));
@@ -628,12 +684,12 @@ pub fn upgrade(board: &mut Board, stages: &Stages) {
 /// before the first write that upgrades it. An existing copy is never replaced.
 async fn keep_old_version(file: &Path, stored: u32) -> Result<(), String> {
     let copy = file.with_file_name(format!("board.v{stored}.json"));
-    if tokio::fs::try_exists(&copy).await.unwrap_or(false) {
+    if exists(&copy).await {
         return Ok(());
     }
     // Through a temp file, so a crash never leaves a truncated copy that the next write would trust.
     let temp = PathBuf::from(format!("{}.tmp", copy.display()));
-    let filled = async { tokio::fs::copy(file, &temp).await.map(drop) };
+    let filled = async { copy_file(file, &temp).await.map(drop) };
     swap_in(&temp, &copy, filled)
         .await
         .map(drop)
@@ -655,17 +711,17 @@ async fn swap_in(
 ) -> std::io::Result<Seen> {
     let swapped = async {
         filled.await?;
-        let content = tokio::fs::File::options().write(true).open(temp).await?;
+        let content = open_to_write(temp).await?;
         content.sync_all().await?;
         // Looked at before the rename, which keeps all of it: afterwards, the name could be another writer's file.
         let seen = Seen::of(temp).await;
-        tokio::fs::rename(temp, file).await?;
+        rename_file(temp, file).await?;
         Ok(seen)
     }
     .await;
     match &swapped {
         Ok(_) => sync_folder(file).await,
-        Err(_) => drop(tokio::fs::remove_file(temp).await),
+        Err(_) => drop(remove_file(temp).await),
     }
     swapped
 }
@@ -674,7 +730,7 @@ async fn swap_in(
 /// system says when: the file is whole all the same.
 async fn sync_folder(file: &Path) {
     let folder = file.parent().unwrap_or(file);
-    let synced = async { tokio::fs::File::open(folder).await?.sync_all().await };
+    let synced = async { open_folder(folder).await?.sync_all().await };
     if let Err(error) = synced.await {
         tracing::debug!(folder = %folder.display(), %error, "the folder can't be put on the disk at once");
     }
@@ -688,7 +744,7 @@ pub async fn write_board(file: &Path, board: &Board) -> Result<Seen, String> {
 
 async fn replace(file: &Path, content: &impl Serialize) -> Result<Seen, String> {
     if let Some(parent) = file.parent() {
-        tokio::fs::create_dir_all(parent)
+        make_dir(parent)
             .await
             .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
     }
@@ -700,7 +756,7 @@ async fn replace(file: &Path, content: &impl Serialize) -> Result<Seen, String> 
         std::process::id(),
         chrono::Utc::now().timestamp_millis()
     ));
-    swap_in(&temp, file, tokio::fs::write(&temp, body))
+    swap_in(&temp, file, write_file(&temp, body))
         .await
         .map_err(|error| format!("cannot write {}: {error}", file.display()))
 }
@@ -737,7 +793,7 @@ struct KeptPlans {
 impl KeptPlans {
     async fn read(file: &Path) -> Self {
         let seen = Seen::of(file).await;
-        let content = match tokio::fs::read_to_string(file).await {
+        let content = match read_file(file).await {
             Ok(raw) => serde_json::from_str(&raw)
                 .map_err(|error| error.to_string())
                 .and_then(|found: PlansFile| match found.version {
@@ -770,7 +826,7 @@ pub struct Seen(Option<(std::time::SystemTime, u64, u64)>);
 impl Seen {
     /// The file as it is now; a missing one is a state too.
     async fn of(file: &Path) -> Self {
-        Self(tokio::fs::metadata(file).await.ok().and_then(|found| {
+        Self(metadata(file).await.ok().and_then(|found| {
             #[cfg(unix)]
             let inode = std::os::unix::fs::MetadataExt::ino(&found);
             #[cfg(not(unix))]
@@ -887,7 +943,10 @@ impl BoardStore {
             false => Some(next_plans(&config.plans_file(), &kept.plans, &board)?),
         };
         // The board first: when it can't be brought to this version, a refused plan is in no file.
-        if kept.stored < BOARD_VERSION || !board.same_rows(&kept.board) || !kept.file.exists() {
+        if kept.stored < BOARD_VERSION
+            || !board.same_rows(&kept.board)
+            || !kept.file.exists().fx::<Read<BoardFolder>>()
+        {
             if kept.stored < BOARD_VERSION {
                 keep_old_version(&kept.file, kept.stored).await?;
             }

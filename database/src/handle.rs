@@ -88,7 +88,7 @@ impl HandleRegistry {
         HandleResponse { id, expires_at }
     }
 
-    pub async fn contains(&self, id: &str) -> bool {
+    pub async fn has_handle(&self, id: &str) -> bool {
         self.inner.read().await.contains_key(id)
     }
 
@@ -148,7 +148,7 @@ mod tests {
         let handle = reg
             .insert_sqlite("hot SQL".into(), conn, Duration::from_secs(60))
             .await;
-        assert!(reg.contains(&handle.id).await);
+        assert!(reg.has_handle(&handle.id).await);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -161,7 +161,7 @@ mod tests {
             .await;
         tokio::time::sleep(Duration::from_millis(120)).await;
         reg.evict_expired().await;
-        assert!(!reg.contains(&handle.id).await);
+        assert!(!reg.has_handle(&handle.id).await);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -196,7 +196,7 @@ mod tests {
             Ok(_) => panic!("expected StatementNotFound, got Ok"),
         }
         assert!(
-            !reg.contains(&h.id).await,
+            !reg.has_handle(&h.id).await,
             "expired entry should be evicted by lock()"
         );
     }

@@ -78,7 +78,7 @@ pub struct SourceError {
     pub message: String,
 }
 
-pub async fn handle(state: &AppState, req: MoveReq) -> Result<MoveResp, String> {
+pub async fn handle_move_object(state: &AppState, req: MoveReq) -> Result<MoveResp, String> {
     validate_key(&req.source_key).map_err(err_to_str)?;
     validate_key(&req.key).map_err(err_to_str)?;
     if req.source_key == req.key {
@@ -186,7 +186,7 @@ fn answer(
 /// just before an unconditional delete (a backend without its own move).
 async fn remove_if_unchanged(backend: &dyn Backend, key: &str, etag: &str) -> SourceRemoval {
     match backend
-        .head(HeadReq {
+        .head_object(HeadReq {
             key: key.to_string(),
             ..Default::default()
         })
@@ -261,7 +261,7 @@ mod tests {
                 ..head("\"v1\"")
             }));
         }
-        let moved = handle(
+        let moved = handle_move_object(
             &state,
             req(json!({"bucket": "files", "source_key": "a.txt", "key": "b.txt"})),
         )
@@ -303,7 +303,7 @@ mod tests {
             // Its metadata read finds another object already.
             responses.head = Some(Ok(head("\"v2\"")));
         }
-        let error = handle(
+        let error = handle_move_object(
             &state,
             req(json!({"bucket": "files", "source_key": "a.txt", "key": "b.txt"})),
         )
@@ -367,7 +367,7 @@ mod tests {
             responses.head = Some(Ok(head("\"v1\"")));
             responses.delete = Some(Err(BackendError::AuthFailed("no delete".into())));
         }
-        let moved = handle(
+        let moved = handle_move_object(
             &state,
             req(json!({"bucket": "files", "source_key": "a.txt", "key": "b.txt"})),
         )
@@ -382,7 +382,7 @@ mod tests {
     async fn a_taken_destination_is_refused_before_anything_moves() {
         let (state, mock) = state();
         mock.responses.lock().unwrap().head = Some(Ok(head("\"there\"")));
-        let error = handle(
+        let error = handle_move_object(
             &state,
             req(json!({"bucket": "files", "source_key": "a.txt", "key": "b.txt", "if_none_match": "*"})),
         )
@@ -407,7 +407,7 @@ mod tests {
             json!({"bucket": "files", "source_key": "../a", "key": "b"}),
             json!({"bucket": "files", "source_key": "a", "key": "x/../b"}),
         ] {
-            assert!(handle(&state, req(payload)).await.is_err());
+            assert!(handle_move_object(&state, req(payload)).await.is_err());
         }
         assert!(
             serde_json::from_value::<MoveReq>(

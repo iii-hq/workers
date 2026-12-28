@@ -11,9 +11,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use super::npm_lock;
 use super::project::{ProjectInfo, WORKER_MANIFEST, project_from_doc};
-use super::rootfs::clone_rootfs;
+
+#[cfg(target_os = "linux")]
+pub(crate) mod jail_build;
+use super::rootfs::clone_root;
 use super::source_watcher::{IGNORED_DIR_NAMES, ROOT_IGNORED_DIR_NAMES};
+use crate::wire::WorkerMount;
 
 const PREPARED_MARKER_VERSION: &str = "workspace-copy-in-v1";
 
@@ -34,7 +39,7 @@ const RUN_SCRIPT_CMD: &str =
 
 /// What a build copies although a run leaves it out: Go vendors source in
 /// `vendor/`, and a PHP `composer install` in the build rewrites it anyway.
-const BUILD_COPIES: &[&str] = &["vendor"];
+pub(crate) const BUILD_COPIES: &[&str] = &["vendor"];
 
 /// Where a guest keeps the manifests of its `/workspace` copies: on the data
 /// disk, outside `/workspace`. A build's copy writes [`BUILD_MANIFEST`], which
@@ -46,8 +51,8 @@ const RUN_MANIFEST: &str = "workspace.manifest";
 /// The names a copy leaves out at any depth: every any-depth name of the list
 /// but `keep`, and `.iii`, Compose's state, which holds the project's token.
 /// The root-only names are left to [`copy_in_script`], which knows whether
-/// they are dirs.
-fn left_out<'a>(keep: &'a [&str]) -> impl Iterator<Item = &'static str> + 'a {
+/// they are dirs. A sealed run's snapshot leaves out the same names.
+pub(crate) fn left_out<'a>(keep: &'a [&str]) -> impl Iterator<Item = &'static str> + 'a {
     IGNORED_DIR_NAMES
         .iter()
         .copied()
@@ -81,8 +86,17 @@ fn copy_in_script(excludes: &str, manifest: &str) -> String {
 for name in {root_only}; do
   if [ -d "$SRC/$name" ] && [ ! -L "$SRC/$name" ]; then ROOT_EXCLUDES="$ROOT_EXCLUDES --exclude=./$name"; fi
 done
-mkdir -p "$IIISTATE"
-( set -o pipefail; ( cd "$SRC" && tar -cf - {excludes} $ROOT_EXCLUDES . ) | ( cd "$WS" && tar -xpvf - ) > "$IIISTATE/{manifest}.tmp" ) || {{ echo "iii: ERROR workspace copy-in failed" >&2; exit 1; }}
+{}"#,
+        tar_copy(&format!("{excludes} $ROOT_EXCLUDES "), manifest)
+    )
+}
+
+/// `$SRC` into `$WS` with tar, `tar_args` before the `.`; what tar extracted
+/// becomes `$IIISTATE/<manifest>`.
+fn tar_copy(tar_args: &str, manifest: &str) -> String {
+    format!(
+        r#"mkdir -p "$IIISTATE"
+( set -o pipefail; ( cd "$SRC" && tar -cf - {tar_args}. ) | ( cd "$WS" && tar -xpvf - ) > "$IIISTATE/{manifest}.tmp" ) || {{ echo "iii: ERROR workspace copy-in failed" >&2; exit 1; }}
 mv -f "$IIISTATE/{manifest}.tmp" "$IIISTATE/{manifest}""#
     )
 }
@@ -97,6 +111,28 @@ static INSTALL_COPY: LazyLock<String> =
 /// A build's copy: its manifest ships in the image.
 static BUILD_COPY: LazyLock<String> =
     LazyLock::new(|| copy_in_script(&BUILD_SOURCE_EXCLUDES, BUILD_MANIFEST));
+/// A jail build's [`BUILD_COPY`]: the host's private copy already left out
+/// what it excludes, so tar takes no `--exclude` (busybox's tar has none).
+static JAIL_BUILD_COPY: LazyLock<String> = LazyLock::new(|| tar_copy("", BUILD_MANIFEST));
+
+/// A sealed run's copy-in: its `$SRC` is the private snapshot, which already
+/// left out what [`RUN_COPY`] and [`INSTALL_COPY`] exclude, so tar takes no
+/// `--exclude` (busybox's tar has none).
+#[cfg(any(target_os = "linux", sealed_hvf))]
+static SEALED_COPY: LazyLock<String> = LazyLock::new(|| tar_copy("", RUN_MANIFEST));
+
+/// Guest-only fragment for copying a private local snapshot into the image's
+/// writable workspace. The caller sets SRC, WS and IIISTATE; no live share,
+/// watcher or mount privilege is required by this fragment.
+#[cfg(any(target_os = "linux", sealed_hvf))]
+pub(crate) fn sealed_local_copy(built: bool) -> (&'static str, &'static str) {
+    let cleanup = if built {
+        &RUN_CLEANUP
+    } else {
+        &INSTALL_CLEANUP
+    };
+    (cleanup, &SEALED_COPY)
+}
 
 /// Re-sync deletions: tar -x only adds and overwrites, and `/workspace` keeps
 /// what earlier copies left (on the data disk, or in the build's image). Before
@@ -202,6 +238,48 @@ static INSTALL_CLEANUP: LazyLock<String> = LazyLock::new(|| workspace_cleanup(BU
 // Shared helpers
 // ──────────────────────────────────────────────────────────────────────────────
 
+/// libkrunfw for a VM start: provisioned, or why not. Round 4: when no copy
+/// is found, the user sees the reason (a failed provision first, else why
+/// the lookup found none; neither names a path), not only the hint.
+async fn require_libkrunfw() -> Result<(), String> {
+    let provisioned = super::firmware::provision::ensure_libkrunfw().await;
+    // macOS: the kernel linked into the binary; no file is looked up.
+    if cfg!(target_os = "macos") {
+        return provisioned.map_err(|e| format!("No runtime available: {e:#}"));
+    }
+    let Err(why) = super::firmware::resolve::libkrunfw_choice() else {
+        if let Err(e) = provisioned {
+            tracing::warn!(error = %e, "failed to ensure libkrunfw");
+        }
+        return Ok(());
+    };
+    Err(no_runtime(provisioned.map(drop), why))
+}
+
+/// The text of a start with no libkrunfw: the provision's error, else why
+/// the lookup found none. The rebuild hint follows only a missing copy
+/// (`NO_LIBKRUNFW`); a refused folder (its own remedy is in the text), a
+/// bad `III_LIBKRUNFW_PATH` or an I/O fault gets none.
+fn no_runtime(provisioned: anyhow::Result<()>, why: String) -> String {
+    use super::firmware::{provision::NotEmbedded, resolve::NO_LIBKRUNFW};
+    let missing = why == NO_LIBKRUNFW;
+    let (cause, hint) = match provisioned {
+        // None embedded and none found: the lookup's reason, if any, is the cause.
+        Err(e) if e.is::<NotEmbedded>() && !missing => (why, false),
+        Err(e) => {
+            let hint = missing && e.is::<NotEmbedded>();
+            (format!("{e:#}"), hint)
+        }
+        Ok(()) => (why, missing),
+    };
+    let hint = if hint {
+        "\n  Rebuild with --features embed-libkrunfw or place libkrunfw in ~/.iii/lib/"
+    } else {
+        ""
+    };
+    format!("No runtime available: {cause}{hint}")
+}
+
 /// In legacy mode the marker is on the guest root, so the guest may have
 /// planted a symlink (to `/dev/zero`, say), a FIFO or a huge file there:
 /// never follow it, never block on it, and read only a marker's worth.
@@ -283,6 +361,19 @@ fn script_header() -> Vec<String> {
 /// The mountpoint check guards against iii-init's mount_virtiofs_shares()
 /// swallowing a mount failure as a warning (leaving the path
 /// existing-but-unmounted), which would otherwise silently copy nothing.
+/// A jail build's [`SOURCE_SHARE_CHECK`]: `/mnt/host-src` is a bind of the
+/// host's private copy, any filesystem type.
+const JAIL_SOURCE_CHECK: &str = r#"SRC=/mnt/host-src
+mkdir -p /workspace
+if ! { mountpoint -q "$SRC" 2>/dev/null || awk -v s="$SRC" '$5 == s { found=1 } END { exit !found }' /proc/self/mountinfo; }; then
+  echo "iii: ERROR $SRC (the build's copy of the worker's code) is not mounted" >&2
+  exit 1
+fi
+if ! command -v tar >/dev/null 2>&1; then
+  echo "iii: ERROR workspace copy-in requires 'tar' in the base image" >&2
+  exit 1
+fi"#;
+
 const SOURCE_SHARE_CHECK: &str = r#"SRC=/mnt/host-src
 mkdir -p /workspace
 if ! { mountpoint -q "$SRC" 2>/dev/null || awk -v s="$SRC" '$5 == s && / - virtiofs /' /proc/self/mountinfo | grep -q .; }; then
@@ -304,28 +395,36 @@ fi"#;
 /// `is_bundle` controls workspace behavior:
 ///   * local-path workers copy host source into a guest-local `/workspace`;
 ///   * bundle workers mount their immutable install directory at `/workspace`.
+///
+/// `npm_lock`: the fragment of [`npm_lock_script`].
 pub fn build_libkrun_local_script(
     project: &ProjectInfo,
     prepared: bool,
     is_bundle: bool,
     overlay: bool,
+    npm_lock: &str,
 ) -> String {
     let provision = if overlay {
         Provision::InGuest
     } else {
         Provision::Host { prepared }
     };
-    boot_script(project, is_bundle, provision)
+    boot_script(project, is_bundle, provision, npm_lock)
 }
 
 /// The boot script of a VM whose root is a build's image (`worker::start`
 /// with `build`): no `scripts.setup` or `scripts.install`, they ran in the
 /// build. A bundle's code is in the image; a local worker's still syncs in.
 pub fn build_image_run_script(project: &ProjectInfo, is_bundle: bool) -> String {
-    boot_script(project, is_bundle, Provision::Image)
+    boot_script(project, is_bundle, Provision::Image, "")
 }
 
-fn boot_script(project: &ProjectInfo, is_bundle: bool, provision: Provision) -> String {
+fn boot_script(
+    project: &ProjectInfo,
+    is_bundle: bool,
+    provision: Provision,
+    npm_lock: &str,
+) -> String {
     let mut parts = script_header();
     // A guest that installs gets what a build's copy gets (`vendor/` too); a
     // run of a build's image the run's list.
@@ -405,6 +504,8 @@ echo "iii: workspace ready (copy-in from host; deps stay VM-local, host project 
     //     legacy's skip semantics without needing host visibility. `set -e`
     //     still aborts (and leaves the marker unwritten) if install fails.
     //   - image: the build ran them; a run never installs.
+    // A bundle's /workspace is a folder of the host: its locks stay as they are.
+    let npm_lock = if is_bundle { "" } else { npm_lock };
     match provision {
         Provision::InGuest => {
             let mut prov = String::new();
@@ -412,6 +513,7 @@ echo "iii: workspace ready (copy-in from host; deps stay VM-local, host project 
                 prov.push_str(&project.setup_cmd);
                 prov.push('\n');
             }
+            prov.push_str(npm_lock);
             if !project.install_cmd.is_empty() {
                 prov.push_str(&project.install_cmd);
                 prov.push('\n');
@@ -435,6 +537,9 @@ fi"#
         Provision::Host { prepared: false } => {
             if !project.setup_cmd.is_empty() {
                 parts.push(project.setup_cmd.clone());
+            }
+            if !npm_lock.is_empty() {
+                parts.push(npm_lock.to_owned());
             }
             if !project.install_cmd.is_empty() {
                 parts.push(project.install_cmd.clone());
@@ -461,6 +566,14 @@ fi"#
     parts.join("\n")
 }
 
+/// [`npm_lock::script`] for the worker folder `worker` and the read-only folders of `mounts`, both
+/// admitted.
+fn npm_lock_script(worker: &Path, mounts: &[WorkerMount]) -> String {
+    let folders = mounts.iter().filter(|mount| mount.read_only);
+    let folders = folders.map(|mount| (mount.host_path.as_str(), mount.guest_path.as_str()));
+    npm_lock::script(&npm_lock::names(worker, folders))
+}
+
 /// The script of a build VM (`worker::build`): copy the worker's code into
 /// `/workspace`, run `scripts.setup` and `scripts.install` there, and exit.
 /// When it exits 0, iii-init exports the merged root for the image. A local
@@ -473,36 +586,68 @@ fi"#
 /// `executable`, a binary package's, must still be an executable regular file
 /// in `/workspace` once the scripts ran: else the script fails, so no image
 /// that cannot start the worker replaces the previous one.
+///
+/// `npm_lock`: the fragment of [`npm_lock_script`].
 pub fn build_image_script(
     project: &ProjectInfo,
     is_bundle: bool,
     executable: Option<&str>,
+    npm_lock: &str,
+) -> String {
+    build_script(project, is_bundle, executable, npm_lock, false)
+}
+
+/// [`build_image_script`] for a VM, or for a jail (`jail`): there the code at
+/// `/mnt/host-src` is a private read-only copy the host made, not a virtiofs
+/// share, and the script cannot unmount it (it has no capability). The copy
+/// holds only what the script copies into `/workspace`.
+fn build_script(
+    project: &ProjectInfo,
+    is_bundle: bool,
+    executable: Option<&str>,
+    npm_lock: &str,
+    jail: bool,
 ) -> String {
     let mut parts = script_header();
-    parts.push(SOURCE_SHARE_CHECK.to_string());
+    parts.push(
+        if jail {
+            JAIL_SOURCE_CHECK
+        } else {
+            SOURCE_SHARE_CHECK
+        }
+        .to_string(),
+    );
     parts.push("echo \"iii: build: copying the worker's code into /workspace\" >&2".to_string());
     if is_bundle {
         // The whole package is the bundle's code; a run never copies it again.
-        parts.push(
-            r#"( set -o pipefail; ( cd "$SRC" && tar -cf - --exclude=.iii . ) | ( cd /workspace && tar -xpf - ) ) || { echo "iii: ERROR workspace copy-in failed" >&2; exit 1; }"#
-                .to_string(),
-        );
+        // A jail's copy has no `.iii` already.
+        parts.push(format!(
+            r#"( set -o pipefail; ( cd "$SRC" && tar -cf - {}. ) | ( cd /workspace && tar -xpf - ) ) || {{ echo "iii: ERROR workspace copy-in failed" >&2; exit 1; }}"#,
+            if jail { "" } else { "--exclude=.iii " }
+        ));
     } else {
         // Its manifest ships in the image, for the first run's cleanup.
         parts.push(format!("WS=/workspace\nIIISTATE={WORKSPACE_STATE}"));
-        parts.push(BUILD_COPY.to_string());
+        parts.push(if jail { &JAIL_BUILD_COPY } else { &BUILD_COPY }.to_string());
     }
     parts.push(
-        r#"cd /
+        if jail {
+            "cd /workspace"
+        } else {
+            r#"cd /
 umount "$SRC" || { echo "iii: ERROR could not detach $SRC" >&2; exit 1; }
 cd /workspace
 echo $$ > /sys/fs/cgroup/worker/cgroup.procs 2>/dev/null || true"#
-            .to_string(),
+        }
+        .to_string(),
     );
     for (name, command) in [
         ("setup", &project.setup_cmd),
         ("install", &project.install_cmd),
     ] {
+        if name == "install" && !npm_lock.is_empty() {
+            parts.push(npm_lock.to_owned());
+        }
         if !command.is_empty() {
             parts.push(format!("echo \"iii: build: running scripts.{name}\" >&2"));
             // Keep eval outside conditionals so errexit applies inside the hook.
@@ -681,6 +826,12 @@ pub struct VmOverride<'a> {
     pub extra_env: HashMap<String, String>,
     /// Boot this build instead of the base image, with no setup or install.
     pub image: Option<BootImage>,
+    /// The request's `mounts`, admitted: each host path canonical and under the
+    /// host roots (`worker.mounts`).
+    pub mounts: Vec<WorkerMount>,
+    /// Each host root's `.iii`, which the VM's read-only shares hide by
+    /// identity, under any name (`__vm-boot --compose-state`).
+    pub compose_state: Vec<PathBuf>,
 }
 
 /// A build's image a VM boots (`worker::start` with `build`).
@@ -698,6 +849,10 @@ const BUILD_EXPORT_ENV: &str = "III_BUILD_EXPORT";
 /// trampoline's `runtime/` on the host.
 const BUILD_EXPORT_GUEST: &str = "/opt/iii/root.tar";
 const BUILD_EXPORT_HOST: &str = "runtime/root.tar";
+
+/// The guest folders the adapter mounts itself, besides `/workspace`: a
+/// worker's `mounts` may be at, under or above none of them.
+pub(crate) const ADAPTER_GUEST_PATHS: [&str; 2] = ["/mnt/host-src", "/opt/iii"];
 
 /// A build VM (`worker::build`), built but not spawned.
 pub struct BuildVm {
@@ -718,10 +873,35 @@ pub fn open_build_export(root: &Path) -> std::io::Result<std::fs::File> {
     super::worker_manager::oci::open_rootfs_file_no_follow(root, Path::new(BUILD_EXPORT_HOST))
 }
 
+/// The project a build runs, its runtime kind, and whether its code is copied
+/// whole (a bundle or a binary package). A base image in the request stands
+/// in for the manifest's.
+fn build_project(
+    worker_dir: &Path,
+    package: Option<&str>,
+    run_override: Option<&str>,
+    executable: Option<&str>,
+    base_image: Option<&str>,
+) -> Result<(ProjectInfo, String, bool), String> {
+    let (mut project, kind) = match (package, executable) {
+        (Some(package), Some(executable)) => (
+            validate_binary(worker_dir, package, executable)?,
+            String::new(),
+        ),
+        _ => validate_source_with(worker_dir, package, run_override, base_image.is_none())?,
+    };
+    if let Some(image) = base_image {
+        project.base_image = Some(image.to_string());
+    }
+    // A binary package is copied whole, as a bundle is.
+    Ok((project, kind, package.is_some()))
+}
+
 /// Builds the build VM of a worker: the base image (pulled if the cache lacks
 /// it) as the lower, a fresh upper in `scratch`, the worker's code shared
-/// read-only at `/mnt/host-src`, and [`build_image_script`] to run. Nothing is
-/// spawned. `env` is the caller's `guest_env`, over the manifest's own env.
+/// read-only at `/mnt/host-src`, the request's admitted `worker_mounts`, and
+/// [`build_image_script`] to run. Nothing is spawned. `env` is the caller's
+/// `guest_env`, over the manifest's own env.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn image_build_command(
     worker_dir: &Path,
@@ -731,30 +911,14 @@ pub(crate) async fn image_build_command(
     base_image: Option<&str>,
     scratch: &Path,
     env: HashMap<String, String>,
+    worker_mounts: &[WorkerMount],
+    compose_state: &[PathBuf],
 ) -> Result<BuildVm, String> {
     use super::worker_manager::oci;
 
-    let (mut project, kind) = match (package, executable) {
-        (Some(package), Some(executable)) => (
-            validate_binary(worker_dir, package, executable)?,
-            String::new(),
-        ),
-        // A base image in the request stands in for the manifest's.
-        _ => validate_source_with(worker_dir, package, run_override, base_image.is_none())?,
-    };
-    if let Some(image) = base_image {
-        project.base_image = Some(image.to_string());
-    }
-    // A binary package is copied whole, as a bundle is.
-    let is_bundle = package.is_some();
-    if let Err(e) = super::firmware::provision::ensure_libkrunfw().await {
-        tracing::warn!(error = %e, "failed to ensure libkrunfw");
-    }
-    if !super::worker_manager::libkrun::libkrun_available() {
-        return Err("No runtime available.\n  \
-             Rebuild with --features embed-libkrunfw or place libkrunfw in ~/.iii/lib/"
-            .to_string());
-    }
+    let (project, kind, is_bundle) =
+        build_project(worker_dir, package, run_override, executable, base_image)?;
+    require_libkrunfw().await?;
     let reference = oci::base_image_ref(&kind, project.base_image.as_deref());
     let base_rootfs = oci::prepare_rootfs(&kind, project.base_image.as_deref())
         .await
@@ -773,10 +937,11 @@ pub(crate) async fn image_build_command(
         .map_err(|e| format!("cannot create the build VM's dir {}: {e}", root.display()))?;
     let upper = crate::cli::upper::ensure_upper_ext4(scratch)
         .map_err(|e| format!("failed to materialize the build's upper: {e}"))?;
+    let npm_lock = npm_lock_script(worker_dir, worker_mounts);
     let script_dir = write_run_script(
         &root,
         true,
-        &build_image_script(&project, is_bundle, executable),
+        &build_image_script(&project, is_bundle, executable, &npm_lock),
     )
     .map_err(|e| format!("Failed to write the build script: {e}"))?;
 
@@ -811,6 +976,8 @@ pub(crate) async fn image_build_command(
         &mounts,
         None,
         Some(worker_dir),
+        worker_mounts,
+        compose_state,
     )?;
     debug_assert_eq!(script_dir.join("root.tar"), root.join(BUILD_EXPORT_HOST));
     Ok(BuildVm {
@@ -898,6 +1065,8 @@ fn image_run_command(
         &mounts,
         (!is_bundle).then_some(project_path),
         None,
+        &over.mounts,
+        &over.compose_state,
     )
 }
 
@@ -1191,7 +1360,7 @@ pub(crate) fn validate_binary(
 }
 
 /// `s` as one single-quoted shell word.
-fn shell_quote(s: &str) -> String {
+pub(crate) fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
@@ -1212,14 +1381,7 @@ pub async fn binary_vm_command(
              worker::start it with `build`"
         ));
     }
-    if let Err(e) = super::firmware::provision::ensure_libkrunfw().await {
-        tracing::warn!(error = %e, "failed to ensure libkrunfw");
-    }
-    if !super::worker_manager::libkrun::libkrun_available() {
-        return Err("No runtime available.\n  \
-             Rebuild with --features embed-libkrunfw or place libkrunfw in ~/.iii/lib/"
-            .to_string());
-    }
+    require_libkrunfw().await?;
     image_run_command(worker_name, package_dir, &project, true, over)
 }
 
@@ -1247,15 +1409,7 @@ pub(crate) async fn start_worker_impl(
     let is_bundle = package.is_some();
 
     // 3. Ensure libkrunfw available
-    if let Err(e) = super::firmware::provision::ensure_libkrunfw().await {
-        tracing::warn!(error = %e, "failed to ensure libkrunfw");
-    }
-
-    if !super::worker_manager::libkrun::libkrun_available() {
-        return Err("No runtime available.\n  \
-             Rebuild with --features embed-libkrunfw or place libkrunfw in ~/.iii/lib/"
-            .to_string());
-    }
+    require_libkrunfw().await?;
     if over.image.is_some() {
         return image_run_command(worker_name, project_path, &project, is_bundle, over);
     }
@@ -1321,7 +1475,7 @@ pub(crate) async fn start_worker_impl(
                     return Err(e.to_string());
                 }
             };
-        if let Err(e) = clone_rootfs(&base_rootfs, &managed_dir) {
+        if let Err(e) = clone_root(&base_rootfs, &managed_dir) {
             return Err(format!("Failed to create project rootfs: {}", e));
         }
     }
@@ -1367,7 +1521,8 @@ pub(crate) async fn start_worker_impl(
 
     // 7. Build boot script. No supervisor wrap is emitted — the in-VM
     //    `iii-init` binary absorbs that role (see iii_init::supervisor).
-    let script = build_libkrun_local_script(&project, is_prepared, is_bundle, overlay);
+    let npm_lock = npm_lock_script(project_path, &over.mounts);
+    let script = build_libkrun_local_script(&project, is_prepared, is_bundle, overlay, &npm_lock);
 
     // Both modes run `/opt/iii/dev-run.sh`; only the SOURCE of that file
     // differs:
@@ -1440,12 +1595,13 @@ pub(crate) async fn start_worker_impl(
     // fails the start cleanly (rather than inside the detached __vm-boot child),
     // and never silently falls back to a per-worker clone.
     let (rootfs_lower, rootfs_mode, rootfs_upper) = if overlay {
-        let erofs_img = match crate::cli::erofs::ensure_base_erofs(&base_rootfs) {
-            Ok(s) => s,
-            Err(e) => {
-                return Err(format!("failed to build base erofs: {}", e));
-            }
-        };
+        // Off this thread: it can take minutes on a slow disk, and the keepalive runs here.
+        let base = base_rootfs.clone();
+        let erofs_img =
+            tokio::task::spawn_blocking(move || crate::cli::erofs::ensure_base_erofs(&base))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("failed to build base erofs: {e}"))?;
         let upper = if crate::cli::upper::has_golden() {
             match crate::cli::upper::ensure_upper_ext4(&managed_dir) {
                 Ok(p) => Some(p),
@@ -1475,12 +1631,103 @@ pub(crate) async fn start_worker_impl(
         &mounts,
         (!is_bundle).then_some(project_path),
         None,
+        &over.mounts,
+        &over.compose_state,
     )
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Tests
 // ──────────────────────────────────────────────────────────────────────────────
+
+/// A tool set to run a guest copy script with in a test.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) struct GuestTools {
+    pub(crate) name: &'static str,
+    pub(crate) sh: PathBuf,
+    pub(crate) path: String,
+}
+
+/// The host's tools, and busybox's when the host has it, each in a folder
+/// under `root`. Each set's `tar` refuses `--exclude` as busybox's does, so a
+/// script that passes one fails on every host.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn guest_tools(root: &Path) -> Vec<GuestTools> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, symlink};
+    let find = |at: [&'static str; 2]| at.into_iter().map(Path::new).find(|p| p.is_file());
+    let tar = find(["/usr/bin/tar", "/bin/tar"]).expect("a tar on the host");
+    let bash = find(["/usr/bin/bash", "/bin/bash"]).expect("bash on the host");
+    let mut sets = vec![("host", format!("{} \"$@\"", tar.display()), None)];
+    match find(["/usr/bin/busybox", "/bin/busybox"]) {
+        Some(b) => sets.push(("busybox", format!("{} tar \"$@\"", b.display()), Some(b))),
+        None => eprintln!("[note] no busybox on this host: host tools only"),
+    }
+    sets.into_iter()
+        .map(|(name, real, busybox)| {
+            let bin = root.join(format!("{name}-bin"));
+            std::fs::create_dir(&bin).unwrap();
+            if let Some(busybox) = busybox {
+                let list = std::process::Command::new(busybox)
+                    .arg("--list")
+                    .output()
+                    .unwrap();
+                for applet in String::from_utf8(list.stdout).unwrap().lines() {
+                    if applet != "tar" {
+                        symlink(busybox, bin.join(applet)).unwrap();
+                    }
+                }
+            }
+            let shim = bin.join("tar");
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o755)
+                .open(&shim)
+                .unwrap();
+            file.write_all(
+                format!(
+                    "#!/bin/sh\nfor arg do\n  case $arg in --exclude*) echo \"tar: unrecognized option '$arg'\" >&2; exit 1 ;; esac\ndone\nexec {real}\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            file.sync_all().unwrap();
+            drop(file);
+            // Exec it once, again on ETXTBSY for up to 2 s: a test thread that
+            // forked while the write was open keeps a copy of it until its
+            // child execs. After one exec no writer is left, so the scripts'
+            // execs of the shim cannot fail that way.
+            let start = std::time::Instant::now();
+            let probe = loop {
+                match std::process::Command::new(&shim).arg("--exclude=x").output() {
+                    Err(e)
+                        if e.raw_os_error() == Some(libc::ETXTBSY)
+                            && start.elapsed() < std::time::Duration::from_secs(2) =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    out => break out.unwrap(),
+                }
+            };
+            let said = String::from_utf8_lossy(&probe.stderr);
+            assert!(!probe.status.success() && said.contains("unrecognized option"), "{said}");
+            match busybox {
+                // Busybox's applets only: the script's PATH line is the test's to drop.
+                Some(_) => GuestTools {
+                    name,
+                    sh: bin.join("sh"),
+                    path: bin.display().to_string(),
+                },
+                None => GuestTools {
+                    name,
+                    sh: bash.to_owned(),
+                    path: format!("{}:/usr/bin:/bin", bin.display()),
+                },
+            }
+        })
+        .collect()
+}
 
 #[cfg(test)]
 mod tests {
@@ -1568,7 +1815,7 @@ mod tests {
     #[test]
     fn the_build_script_installs_and_exits() {
         let project = project_with("apt-get install -y git", "npm ci");
-        let script = build_image_script(&project, /*is_bundle=*/ false, None);
+        let script = build_image_script(&project, /*is_bundle=*/ false, None, "");
         assert!(
             script.contains("eval 'apt-get install -y git'\ncase $? in 0) ;; *) exit $? ;; esac")
         );
@@ -1580,7 +1827,7 @@ mod tests {
         assert!(!script.contains("source-ready"));
         assert!(script.find("apt-get") < script.find("npm ci"));
         // A bundle's whole package is its code, vendored deps included.
-        let bundle = build_image_script(&project, /*is_bundle=*/ true, None);
+        let bundle = build_image_script(&project, /*is_bundle=*/ true, None, "");
         assert!(bundle.contains("tar -cf - --exclude=.iii ."), "{bundle}");
         assert!(!bundle.contains("--exclude=node_modules"));
     }
@@ -1591,14 +1838,14 @@ mod tests {
     fn the_build_script_checks_the_executable_after_the_scripts() {
         use std::os::unix::fs::PermissionsExt;
         let project = project_with("", "chmod a-x bin/worker");
-        let script = build_image_script(&project, true, Some("bin/worker"));
+        let script = build_image_script(&project, true, Some("bin/worker"), "");
         let check = executable_check("bin/worker");
         assert!(script.find("chmod a-x") < script.find(&check), "{script}");
         assert!(
             script.find(&check) < script.find("scripts done"),
             "{script}"
         );
-        assert!(!build_image_script(&project, true, None).contains("is not an executable"));
+        assert!(!build_image_script(&project, true, None, "").contains("is not an executable"));
         let t = tempfile::tempdir().unwrap();
         let ws = t.path().join("ws");
         std::fs::create_dir_all(ws.join("bin/dir")).unwrap();
@@ -1785,7 +2032,7 @@ fi"#,
                     }
 
                     let project = project_with(setup, install);
-                    let mut script = build_image_script(&project, is_bundle, None);
+                    let mut script = build_image_script(&project, is_bundle, None, "");
                     let copy = if is_bundle {
                         r#"( set -o pipefail; ( cd "$SRC" && tar -cf - --exclude=.iii . ) | ( cd /workspace && tar -xpf - ) ) || { echo "iii: ERROR workspace copy-in failed" >&2; exit 1; }"#.to_string()
                     } else {
@@ -2070,13 +2317,71 @@ printf '%s\n' IMAGE_WRITE >&2
     fn a_start_that_installs_copies_as_a_build_does() {
         let project = project_with("", "go build ./...");
         for overlay in [true, false] {
-            let script = build_libkrun_local_script(&project, false, false, overlay);
+            let script = build_libkrun_local_script(&project, false, false, overlay, "");
             assert!(script.contains(BUILD_SOURCE_EXCLUDES.as_str()), "{script}");
             assert!(!script.contains("--exclude=vendor "), "{script}");
         }
         let image = build_image_run_script(&project, false);
         assert!(image.contains(SOURCE_EXCLUDES.as_str()));
         assert!(image.contains("--exclude=vendor "));
+    }
+
+    /// Each guest that installs changes the locks of npm in its copy after `setup`, which can
+    /// install node, and before `install`. A run of an image does not install, and the
+    /// `/workspace` of a bundle with no build is a folder of the host.
+    #[test]
+    fn a_guest_changes_the_npm_locks_before_its_install() {
+        let project = project_with("echo SETUP", "npm ci");
+        let npm_lock = "node -e LOCKS\n";
+        let build = |bundle, jail| build_script(&project, bundle, None, npm_lock, jail);
+        let start = |bundle, overlay| {
+            build_libkrun_local_script(&project, false, bundle, overlay, npm_lock)
+        };
+        for (what, script) in [
+            ("a build", build(false, false)),
+            ("a bundle's build", build(true, false)),
+            ("a jail build", build(false, true)),
+            ("a start", start(false, true)),
+            ("a legacy start", start(false, false)),
+        ] {
+            let order = ["tar -x", "\ncd /workspace", "SETUP", npm_lock, "npm ci"];
+            let at = order.map(|text| {
+                script
+                    .find(text)
+                    .unwrap_or_else(|| panic!("{what}: {text}"))
+            });
+            assert!(at.is_sorted(), "{what}: {at:?}");
+        }
+        for script in [
+            start(true, true),
+            start(true, false),
+            build_libkrun_local_script(&project, true, false, false, npm_lock),
+            build_image_run_script(&project, false),
+        ] {
+            assert!(!script.contains("LOCKS"), "{script}");
+        }
+    }
+
+    /// Only a read-only folder of the request that the worker reads by a longer path.
+    #[test]
+    fn the_npm_locks_change_for_the_read_only_folders_of_the_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let worker = dir.path().join("workers/orders");
+        std::fs::create_dir_all(&worker).unwrap();
+        let mount = |name: &str, read_only| {
+            let host = dir.path().join(name);
+            std::fs::create_dir_all(&host).unwrap();
+            WorkerMount {
+                host_path: host.to_str().unwrap().to_owned(),
+                guest_path: format!("/{name}"),
+                read_only,
+            }
+        };
+        let mounts = [mount("worker-clients", true), mount("data", false)];
+        let pair = ("../../worker-clients".into(), "/worker-clients".into());
+        assert_eq!(npm_lock_script(&worker, &mounts), npm_lock::script(&[pair]));
+        assert_eq!(npm_lock_script(&worker, &mounts[1..]), "");
+        assert_eq!(npm_lock_script(&dir.path().join("workers"), &mounts), "");
     }
 
     /// A run never installs, so what the build put in a dependency or build
@@ -2163,7 +2468,7 @@ printf '%s\n' IMAGE_WRITE >&2
             base_image: None,
         };
         let script = build_libkrun_local_script(
-            &project, false, /*is_bundle=*/ false, /*overlay=*/ false,
+            &project, false, /*is_bundle=*/ false, /*overlay=*/ false, "",
         );
         assert!(script.contains("apt-get install nodejs"));
         assert!(script.contains("npm install"));
@@ -2256,7 +2561,7 @@ printf '%s\n' IMAGE_WRITE >&2
             base_image: None,
         };
         let script = build_libkrun_local_script(
-            &project, true, /*is_bundle=*/ false, /*overlay=*/ false,
+            &project, true, /*is_bundle=*/ false, /*overlay=*/ false, "",
         );
         assert!(!script.contains("apt-get install nodejs"));
         assert!(!script.contains("npm install"));
@@ -2301,7 +2606,7 @@ printf '%s\n' IMAGE_WRITE >&2
             base_image: None,
         };
         let script = build_libkrun_local_script(
-            &project, /*prepared=*/ true, /*is_bundle=*/ false, false,
+            &project, /*prepared=*/ true, /*is_bundle=*/ false, false, "",
         );
         assert!(!script.contains("API_URL"), "{script}");
         assert!(script.ends_with("exec /bin/sh -c 'node server.js'"));
@@ -2566,6 +2871,131 @@ printf '%s\n' IMAGE_WRITE >&2
         }
     }
 
+    const REBUILD_HINT: &str = "Rebuild with --features embed-libkrunfw";
+
+    /// [`require_libkrunfw`] under a fresh `HOME` with `~/.iii/lib` made and
+    /// `~/.iii` set to `mode`; `None` when a system libkrunfw is found (Linux).
+    async fn start_with_iii_mode(mode: u32) -> Option<(Result<(), String>, String)> {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::cli::test_support::TempHome::new();
+        let prior = std::env::var_os("III_LIBKRUNFW_PATH");
+        // SAFETY: `TempHome` holds TEST_HOME_LOCK, which serializes env changes.
+        unsafe { std::env::remove_var("III_LIBKRUNFW_PATH") };
+        let home = dirs::home_dir().unwrap();
+        crate::cli::rootfs_cache::private_folder(&home.join(".iii/lib"), "lib").unwrap();
+        let lax = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(home.join(".iii"), lax).unwrap();
+        let system = !cfg!(target_os = "macos")
+            && super::super::worker_manager::libkrun::libkrun_available();
+        let result = require_libkrunfw().await;
+        if let Some(v) = prior {
+            // SAFETY: as above.
+            unsafe { std::env::set_var("III_LIBKRUNFW_PATH", v) };
+        }
+        if system {
+            eprintln!("[skip] a system libkrunfw is found");
+            return None;
+        }
+        Some((result, home.to_string_lossy().into_owned()))
+    }
+
+    /// macOS reads no `~/.iii/lib`: a start is the linked kernel's answer,
+    /// whatever `~/.iii` is.
+    fn macos_start() -> Result<(), String> {
+        super::super::firmware::static_kernel::require()
+            .map_err(|e| format!("No runtime available: {e}"))
+    }
+
+    /// Round 4: with no copy found, a start names why the provision failed
+    /// (a refused `~/.iii`), with no path. The remedy is the folder's, so no
+    /// rebuild hint follows it.
+    #[tokio::test]
+    async fn a_refused_lib_folder_is_shown_to_the_user() {
+        let Some((result, home)) = start_with_iii_mode(0o777).await else {
+            return;
+        };
+        if cfg!(target_os = "macos") {
+            assert_eq!(result, macos_start());
+            return;
+        }
+        let text = result.unwrap_err();
+        assert!(
+            text.starts_with("No runtime available: `~/.iii` is writable by others")
+                && text.ends_with("then chmod o-w")
+                && !text.contains(REBUILD_HINT)
+                && !text.contains(&home),
+            "{text}"
+        );
+    }
+
+    /// Smoke case 69: a `~/.iii` that a group other users share can write is
+    /// refused with `chmod g-w ~/.iii` alone. The rebuild hint sent the user
+    /// to a fix that cannot help (a release build embeds libkrunfw).
+    #[tokio::test]
+    async fn a_shared_group_iii_gets_its_remedy_and_no_rebuild_hint() {
+        use crate::worker_vm::{HOME_GID, PRIVATE_GID};
+        let group = unsafe { libc::geteuid() } + 7;
+        PRIVATE_GID.set(Some(group + 1));
+        HOME_GID.set(Some(group));
+        let out = start_with_iii_mode(0o775).await;
+        HOME_GID.set(None);
+        PRIVATE_GID.set(None);
+        let Some((result, _)) = out else {
+            return;
+        };
+        if cfg!(target_os = "macos") {
+            assert_eq!(result, macos_start());
+            return;
+        }
+        assert_eq!(
+            result.unwrap_err(),
+            "No runtime available: `~/.iii` is writable by a group that other users \
+             share; run `chmod g-w ~/.iii`"
+        );
+    }
+
+    /// The rebuild hint follows a missing copy only: the lookup's
+    /// `NO_LIBKRUNFW` after a provision that found none (`NotEmbedded`) or
+    /// did not fail. Any other cause is shown alone; after `NotEmbedded`,
+    /// that is the lookup's reason.
+    #[test]
+    fn the_rebuild_hint_follows_a_missing_copy_only() {
+        use super::super::firmware::{provision::NotEmbedded, resolve::NO_LIBKRUNFW};
+        let hint = "\n  Rebuild with --features embed-libkrunfw or place libkrunfw in ~/.iii/lib/";
+        let refused = "the firmware folder `~/.iii/lib` cannot be used: `$HOME` is \
+                       writable by a group that other users share; run `chmod g-w $HOME`";
+        assert_eq!(
+            no_runtime(Err(NotEmbedded.into()), NO_LIBKRUNFW.into()),
+            format!("No runtime available: {NotEmbedded}{hint}")
+        );
+        assert_eq!(
+            no_runtime(Ok(()), NO_LIBKRUNFW.into()),
+            format!("No runtime available: {NO_LIBKRUNFW}{hint}")
+        );
+        assert_eq!(
+            no_runtime(Err(anyhow::anyhow!("{refused}")), NO_LIBKRUNFW.into()),
+            format!("No runtime available: {refused}")
+        );
+        let why = format!("libkrunfw is not available: {refused}");
+        assert_eq!(
+            no_runtime(Ok(()), why.clone()),
+            format!("No runtime available: {why}")
+        );
+        let relative = "III_LIBKRUNFW_PATH is not an absolute path; set it to the full \
+                        path of libkrunfw or of its folder";
+        assert_eq!(
+            no_runtime(Ok(()), relative.into()),
+            format!("No runtime available: {relative}")
+        );
+        // A build without the embed: the lookup's reason, not `NotEmbedded`.
+        for reason in [relative.to_string(), why] {
+            assert_eq!(
+                no_runtime(Err(NotEmbedded.into()), reason.clone()),
+                format!("No runtime available: {reason}")
+            );
+        }
+    }
+
     /// In legacy mode the marker sits on the guest root: a planted symlink
     /// must not be followed and a FIFO must not block the daemon.
     #[test]
@@ -2597,7 +3027,7 @@ printf '%s\n' IMAGE_WRITE >&2
         // always emitted but guarded in-guest on the persistent marker, so the
         // install runs once and is skipped on later boots from the same upper.
         let script = build_libkrun_local_script(
-            &project, /*prepared=*/ true, /*is_bundle=*/ false, true,
+            &project, /*prepared=*/ true, /*is_bundle=*/ false, true, "",
         );
         assert!(script.contains("cat /var/.iii-prepared"));
         assert!(script.contains(PREPARED_MARKER_VERSION));
@@ -2644,7 +3074,7 @@ printf '%s\n' IMAGE_WRITE >&2
             base_image: None,
         };
         let script = build_libkrun_local_script(
-            &project, /*prepared=*/ false, /*is_bundle=*/ false, false,
+            &project, /*prepared=*/ false, /*is_bundle=*/ false, false, "",
         );
         assert!(!script.contains("mount --bind"));
         assert!(!script.contains("/var/iii/deps"));
@@ -2724,6 +3154,8 @@ resources:
             engine_url: "ws://localhost:49134",
             extra_env: HashMap::new(),
             image: None,
+            mounts: Vec::new(),
+            compose_state: Vec::new(),
         }
     }
 

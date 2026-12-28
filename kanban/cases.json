@@ -1,0 +1,466 @@
+{
+  "config": {
+    "data_path": "/tmp/kanban",
+    "id_prefix": "KAN",
+    "default_status": "backlog",
+    "done_status": "done",
+    "canceled_status": "canceled",
+    "columns": [
+      {
+        "id": "backlog",
+        "label": "Backlog"
+      },
+      {
+        "id": "todo",
+        "label": "To do"
+      },
+      {
+        "id": "in_progress",
+        "label": "In progress"
+      },
+      {
+        "id": "in_review",
+        "label": "In review"
+      },
+      {
+        "id": "done",
+        "label": "Done"
+      },
+      {
+        "id": "canceled",
+        "label": "Canceled"
+      }
+    ],
+    "priorities": [
+      "low",
+      "medium",
+      "high",
+      "urgent"
+    ],
+    "agents_path": "/tmp/kanban-agents"
+  },
+  "cases": [
+    {
+      "function": "kanban::config::info",
+      "payload": {}
+    },
+    {
+      "function": "kanban::ticket::create",
+      "payload": {
+        "title": "First ticket",
+        "description": "See KAN-2",
+        "priority": "high",
+        "labels": [
+          "fx"
+        ],
+        "assignee": "agent-a"
+      }
+    },
+    {
+      "function": "kanban::ticket::create",
+      "name": "a subtask",
+      "payload": {
+        "title": "Second ticket",
+        "parent": "KAN-1"
+      }
+    },
+    {
+      "function": "kanban::ticket::create",
+      "payload": {
+        "title": "Third ticket",
+        "status": "todo"
+      }
+    },
+    {
+      "function": "kanban::ticket::get",
+      "payload": {
+        "id": "KAN-1"
+      }
+    },
+    {
+      "function": "kanban::ticket::lookup",
+      "payload": {
+        "keys": [
+          "KAN-1",
+          "KAN-9"
+        ]
+      }
+    },
+    {
+      "function": "kanban::ticket::list",
+      "payload": {}
+    },
+    {
+      "function": "kanban::ticket::links",
+      "payload": {
+        "id": "KAN-1"
+      }
+    },
+    {
+      "function": "kanban::board::get",
+      "payload": {}
+    },
+    {
+      "function": "kanban::ticket::update",
+      "payload": {
+        "id": "KAN-1",
+        "title": "First ticket, edited",
+        "add_labels": [
+          "edited"
+        ],
+        "priority": "urgent"
+      }
+    },
+    {
+      "function": "kanban::ticket::move",
+      "payload": {
+        "id": "KAN-3",
+        "status": "in_progress"
+      }
+    },
+    {
+      "function": "kanban::comment::create",
+      "payload": {
+        "ticket_id": "KAN-1",
+        "body": "A first comment",
+        "author": "fx"
+      }
+    },
+    {
+      "function": "kanban::comment::list",
+      "payload": {
+        "ticket_id": "KAN-1"
+      }
+    },
+    {
+      "function": "kanban::activity::list",
+      "payload": {
+        "ticket_id": "KAN-1"
+      }
+    },
+    {
+      "function": "kanban::question::record",
+      "payload": {
+        "ticket_id": "KAN-1",
+        "questions": [
+          {
+            "header": "Mode",
+            "question": "Which mode?",
+            "options": [
+              {
+                "label": "Fast"
+              },
+              {
+                "label": "Safe"
+              }
+            ]
+          }
+        ],
+        "answer_text": "Fast",
+        "recorded_by": "agent-a"
+      }
+    },
+    {
+      "function": "kanban::question::list",
+      "payload": {}
+    },
+    {
+      "function": "kanban::question::answer",
+      "name": "a comment that is not a question",
+      "payload": {
+        "ticket_id": "KAN-1",
+        "comment_id": "no-such-comment",
+        "user": "fx",
+        "dismissed": true
+      }
+    },
+    {
+      "function": "kanban::sessions::links",
+      "payload": {
+        "ticket_id": "KAN-1"
+      }
+    },
+    {
+      "function": "kanban::agent::list",
+      "payload": {}
+    },
+    {
+      "function": "kanban::project::create",
+      "payload": {
+        "name": "Alpha",
+        "description": "A project",
+        "repos": [
+          "example/repo"
+        ]
+      }
+    },
+    {
+      "function": "kanban::project::update",
+      "payload": {
+        "id": "Alpha",
+        "description": "A project, edited"
+      }
+    },
+    {
+      "function": "kanban::project::list",
+      "payload": {}
+    },
+    {
+      "function": "kanban::project::archive",
+      "payload": {
+        "id": "Alpha"
+      }
+    },
+    {
+      "function": "kanban::project::restore",
+      "payload": {
+        "id": "Alpha"
+      }
+    },
+    {
+      "function": "kanban::release::create",
+      "payload": {
+        "name": "v1",
+        "description": "First release"
+      }
+    },
+    {
+      "function": "kanban::release::update",
+      "payload": {
+        "id": "v1",
+        "description": "First release, edited"
+      }
+    },
+    {
+      "function": "kanban::release::list",
+      "payload": {}
+    },
+    {
+      "function": "kanban::label::convert",
+      "payload": {
+        "label": "fx",
+        "into": "release",
+        "name": "v2"
+      }
+    },
+    {
+      "function": "kanban::label::convert",
+      "name": "a dry run",
+      "payload": {
+        "label": "fx",
+        "into": "project",
+        "name": "Beta",
+        "dry_run": true
+      }
+    },
+    {
+      "function": "kanban::release::ship",
+      "payload": {
+        "id": "v1"
+      }
+    },
+    {
+      "function": "kanban::release::reopen",
+      "payload": {
+        "id": "v1"
+      }
+    },
+    {
+      "function": "kanban::release::delete",
+      "payload": {
+        "id": "v1"
+      }
+    },
+    {
+      "function": "kanban::ticket::delete",
+      "payload": {
+        "id": "KAN-3"
+      }
+    },
+    {
+      "function": "kanban::ticket::restore",
+      "payload": {
+        "id": "KAN-3"
+      }
+    },
+    {
+      "function": "kanban::mention::search",
+      "payload": {
+        "query": "First"
+      }
+    },
+    {
+      "function": "kanban::mention::get",
+      "payload": {
+        "id": "KAN-1"
+      }
+    },
+    {
+      "function": "kanban::on-change",
+      "payload": {
+        "event": "ticket.updated",
+        "at": "2026-01-01T00:00:00Z"
+      }
+    },
+    {
+      "function": "kanban::on-comment",
+      "payload": {
+        "event": "comment.created",
+        "ticket_id": "KAN-1",
+        "at": "2026-01-01T00:00:00Z"
+      }
+    },
+    {
+      "function": "kanban::dispatch::on-turn-completed",
+      "payload": {
+        "input": {
+          "session_id": "dispatch-kan-1-1",
+          "status": "completed",
+          "terminal": true
+        }
+      }
+    },
+    {
+      "function": "kanban::on-config-change",
+      "name": "the configuration changed",
+      "payload": {
+        "id": "kanban"
+      },
+      "mocks": [
+        {
+          "type": "function",
+          "function": "configuration::get",
+          "response": {
+            "result": {
+              "value": {
+                "data_path": "/tmp/kanban",
+                "id_prefix": "KAN",
+                "default_status": "backlog",
+                "done_status": "done",
+                "canceled_status": "canceled",
+                "columns": [
+                  {
+                    "id": "backlog",
+                    "label": "Backlog"
+                  },
+                  {
+                    "id": "todo",
+                    "label": "To do"
+                  },
+                  {
+                    "id": "in_progress",
+                    "label": "In progress"
+                  },
+                  {
+                    "id": "in_review",
+                    "label": "In review"
+                  },
+                  {
+                    "id": "done",
+                    "label": "Done"
+                  },
+                  {
+                    "id": "canceled",
+                    "label": "Canceled"
+                  }
+                ],
+                "priorities": [
+                  "low",
+                  "medium",
+                  "high",
+                  "urgent"
+                ],
+                "agents_path": "/tmp/kanban-agents"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "function": "kanban::question::on-ask",
+      "name": "a question about a ticket",
+      "payload": {
+        "input": {
+          "session_id": "s-1",
+          "question_id": "q-1",
+          "questions": [
+            {
+              "header": "Mode",
+              "question": "Which mode?",
+              "options": [
+                {
+                  "label": "Fast"
+                },
+                {
+                  "label": "Safe"
+                }
+              ]
+            }
+          ],
+          "about": {
+            "ticket": "KAN-1",
+            "blocks": [],
+            "class": "material"
+          },
+          "asked_at": 1700000000000,
+          "state": "open"
+        }
+      }
+    },
+    {
+      "function": "kanban::question::on-ask-settled",
+      "name": "the question is settled",
+      "payload": {
+        "input": {
+          "session_id": "s-1",
+          "question_id": "q-1",
+          "questions": [
+            {
+              "header": "Mode",
+              "question": "Which mode?",
+              "options": [
+                {
+                  "label": "Fast"
+                },
+                {
+                  "label": "Safe"
+                }
+              ]
+            }
+          ],
+          "about": {
+            "ticket": "KAN-1",
+            "blocks": [],
+            "class": "material"
+          },
+          "asked_at": 1700000000000,
+          "state": "answered",
+          "answer_text": "Fast",
+          "settled_at": 1700000001000
+        }
+      }
+    },
+    {
+      "function": "kanban::ui-content",
+      "name": "the page script",
+      "payload": {
+        "path": "kanban/page.js"
+      }
+    },
+    {
+      "function": "kanban::ui-content",
+      "name": "the stylesheet",
+      "payload": {
+        "path": "kanban/styles.css"
+      }
+    },
+    {
+      "function": "kanban::ui-content",
+      "name": "an asset that the worker does not serve",
+      "payload": {
+        "path": "kanban/nope.js"
+      }
+    }
+  ]
+}

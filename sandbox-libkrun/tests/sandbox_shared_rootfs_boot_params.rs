@@ -11,6 +11,8 @@
 //! per-sandbox upper), so two sandboxes never share a writable root and the
 //! cached image is not the guest-visible root.
 
+mod common;
+
 use sandbox_libkrun::cli::rootfs_cache;
 use sandbox_libkrun::sandbox_daemon::config::SandboxConfig;
 use sandbox_libkrun::sandbox_daemon::{
@@ -51,13 +53,13 @@ impl Drop for HomeGuard {
     }
 }
 fn fake_home_with_cached_image(image: &str) -> (HomeGuard, PathBuf) {
-    let td = tempfile::tempdir().unwrap();
+    let td = common::home::private_tempdir();
     let orig = std::env::var_os("HOME");
     // SAFETY: #[serial]; no other thread in this binary touches env.
     unsafe { std::env::set_var("HOME", td.path()) };
     let oci_ref = catalog::resolve_image(image, &Default::default()).unwrap();
     let rootfs = rootfs_cache::canonical_path(&oci_ref);
-    std::fs::create_dir_all(rootfs.join("bin")).unwrap();
+    common::home::warm_rootfs(&rootfs);
     (HomeGuard(td, orig), rootfs)
 }
 
@@ -70,6 +72,7 @@ fn req() -> CreateRequest {
         network: None,
         idle_timeout_secs: None,
         env: EnvShape::default(),
+        boundary: None,
     }
 }
 

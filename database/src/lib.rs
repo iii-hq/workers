@@ -5,6 +5,7 @@ pub mod configuration;
 pub mod connector;
 pub(crate) mod driver;
 pub mod error;
+pub mod fx;
 pub mod handle;
 pub mod handlers;
 pub mod pool;

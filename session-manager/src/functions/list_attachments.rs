@@ -18,7 +18,7 @@ pub struct ListAttachmentsResponse {
     pub attachments: Vec<AttachmentMeta>,
 }
 
-pub async fn handle(
+pub async fn handle_list_attachments(
     deps: &Deps,
     req: ListAttachmentsRequest,
 ) -> Result<ListAttachmentsResponse, SessionError> {

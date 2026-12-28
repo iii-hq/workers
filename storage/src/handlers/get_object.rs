@@ -49,7 +49,7 @@ pub struct GetResp {
     pub uri: Option<String>,
 }
 
-pub async fn handle(state: &AppState, req: GetReq) -> Result<GetResp, String> {
+pub async fn handle_get(state: &AppState, req: GetReq) -> Result<GetResp, String> {
     validate_key(&req.key).map_err(err_to_str)?;
     let range = (req.offset.is_some() || req.length.is_some()).then(|| ByteRange {
         offset: req.offset.unwrap_or(0),
@@ -57,7 +57,7 @@ pub async fn handle(state: &AppState, req: GetReq) -> Result<GetResp, String> {
     });
     let backend = state.backend(&req.bucket).await.map_err(err_to_str)?;
     let resp = backend
-        .get(BackendGetReq {
+        .read_object(BackendGetReq {
             key: req.key.clone(),
             version_id: req.version_id,
             // Cap is enforced inside the backend BEFORE the body is buffered,
@@ -122,7 +122,7 @@ mod tests {
             offset: 0,
             headers: None,
         })));
-        let resp = super::handle(&st, req(json!({"bucket":"uploads","key":"k"})))
+        let resp = super::handle_get(&st, req(json!({"bucket":"uploads","key":"k"})))
             .await
             .unwrap();
         assert_eq!(B64.decode(&resp.body_base64).unwrap(), b"hello");
@@ -132,7 +132,7 @@ mod tests {
     #[tokio::test]
     async fn not_found_maps_to_object_not_found() {
         let (st, _m) = state_with(Some(Err(BackendError::NotFound)));
-        let err = super::handle(&st, req(json!({"bucket":"uploads","key":"k"})))
+        let err = super::handle_get(&st, req(json!({"bucket":"uploads","key":"k"})))
             .await
             .unwrap_err();
         assert!(err.contains("OBJECT_NOT_FOUND"), "got: {err}");
@@ -149,7 +149,7 @@ mod tests {
             offset: 0,
             headers: None,
         })));
-        let err = super::handle(&st, req(json!({"bucket":"uploads","key":"k"})))
+        let err = super::handle_get(&st, req(json!({"bucket":"uploads","key":"k"})))
             .await
             .unwrap_err();
         assert!(err.contains("OBJECT_TOO_LARGE"), "got: {err}");
@@ -170,7 +170,7 @@ mod tests {
     #[tokio::test]
     async fn ranged_reads_return_the_span_its_offset_and_length() {
         let (st, _m) = state_with(ten_bytes());
-        let resp = super::handle(
+        let resp = super::handle_get(
             &st,
             req(json!({"bucket":"uploads","key":"k","offset":3,"length":4})),
         )
@@ -179,23 +179,23 @@ mod tests {
         assert_eq!(B64.decode(&resp.body_base64).unwrap(), b"3456");
         assert_eq!((resp.offset, resp.length, resp.size), (3, 4, 10));
         // Clamped to the end; to the end without a length.
-        let resp = super::handle(
+        let resp = super::handle_get(
             &st,
             req(json!({"bucket":"uploads","key":"k","offset":8,"length":100})),
         )
         .await
         .unwrap();
         assert_eq!(B64.decode(&resp.body_base64).unwrap(), b"89");
-        let resp = super::handle(&st, req(json!({"bucket":"uploads","key":"k","offset":7})))
+        let resp = super::handle_get(&st, req(json!({"bucket":"uploads","key":"k","offset":7})))
             .await
             .unwrap();
         assert_eq!((resp.offset, resp.length), (7, 3));
         // At the end: empty; past it: INVALID_RANGE.
-        let resp = super::handle(&st, req(json!({"bucket":"uploads","key":"k","offset":10})))
+        let resp = super::handle_get(&st, req(json!({"bucket":"uploads","key":"k","offset":10})))
             .await
             .unwrap();
         assert_eq!((resp.length, resp.size), (0, 10));
-        let err = super::handle(&st, req(json!({"bucket":"uploads","key":"k","offset":11})))
+        let err = super::handle_get(&st, req(json!({"bucket":"uploads","key":"k","offset":11})))
             .await
             .unwrap_err();
         assert!(
@@ -203,7 +203,7 @@ mod tests {
             "{err}"
         );
         // A whole read reports offset 0 and the full length.
-        let resp = super::handle(&st, req(json!({"bucket":"uploads","key":"k"})))
+        let resp = super::handle_get(&st, req(json!({"bucket":"uploads","key":"k"})))
             .await
             .unwrap();
         assert_eq!((resp.offset, resp.length), (0, 10));
@@ -221,7 +221,7 @@ mod tests {
             offset: 0,
             headers: None,
         })));
-        let resp = super::handle(
+        let resp = super::handle_get(
             &st,
             req(json!({"bucket":"uploads","key":"k","offset":INLINE_BODY_CAP,"length":2097152})),
         )
@@ -229,7 +229,7 @@ mod tests {
         .unwrap();
         assert_eq!(resp.length, 2_097_152);
         assert_eq!(resp.size, big);
-        let err = super::handle(&st, req(json!({"bucket":"uploads","key":"k","offset":1})))
+        let err = super::handle_get(&st, req(json!({"bucket":"uploads","key":"k","offset":1})))
             .await
             .unwrap_err();
         assert!(err.contains("OBJECT_TOO_LARGE"), "{err}");
@@ -238,7 +238,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_bucket_errors() {
         let (st, _m) = state_with(None);
-        let err = super::handle(&st, req(json!({"bucket":"missing","key":"k"})))
+        let err = super::handle_get(&st, req(json!({"bucket":"missing","key":"k"})))
             .await
             .unwrap_err();
         assert!(err.contains("UNKNOWN_BUCKET"), "got: {err}");

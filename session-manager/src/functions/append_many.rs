@@ -27,7 +27,7 @@ pub struct AppendManyResponse {
     pub last_entry_id: String,
 }
 
-pub async fn handle(
+pub async fn handle_append_many(
     deps: &Deps,
     req: AppendManyRequest,
 ) -> Result<AppendManyResponse, SessionError> {

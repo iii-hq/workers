@@ -19,8 +19,8 @@ use storage::config::WorkerConfig;
 use storage::configuration::StorageRuntime;
 use storage::events::dispatcher::EngineDispatcher;
 use storage::handlers::{
-    AppState, copy_object, delete_object, delete_objects, get_object, head_object, list_buckets,
-    list_objects, move_object, presign_url, put_object, test_bucket, upload,
+    AppState, bucket_probe, copy_object, delete_object, delete_objects, get_object, head_object,
+    list_buckets, list_objects, move_object, presign_url, put_object, upload,
 };
 use tokio::sync::RwLock;
 
@@ -35,7 +35,7 @@ struct Engine {
 
 #[async_trait]
 impl FunctionCaller for Engine {
-    async fn call(
+    async fn call_function(
         &self,
         function_id: &str,
         payload: Value,
@@ -46,6 +46,7 @@ impl FunctionCaller for Engine {
             // The engine's own wording (iii 0.27).
             message: format!("Function {function_id} not found in namespace default."),
             stacktrace: None,
+            details: None,
         };
         let Some(operation) = function_id
             .strip_prefix(self.worker)
@@ -106,7 +107,7 @@ async fn objects_round_trip_through_a_worker_bucket() {
     .await;
 
     let body = b"hello from a worker bucket";
-    let put = put_object::handle(
+    let put = put_object::handle_put(
         &state,
         req(json!({
             "bucket": "drive", "key": "notes/hello.txt",
@@ -127,7 +128,7 @@ async fn objects_round_trip_through_a_worker_bucket() {
         "{sent}"
     );
 
-    let got = get_object::handle(
+    let got = get_object::handle_get(
         &state,
         req(json!({ "bucket": "drive", "key": "notes/hello.txt" })),
     )
@@ -137,7 +138,7 @@ async fn objects_round_trip_through_a_worker_bucket() {
     assert_eq!(got.content_type, "text/plain");
     assert_eq!(got.etag, put.etag);
 
-    let ranged = get_object::handle(
+    let ranged = get_object::handle_get(
         &state,
         req(json!({ "bucket": "drive", "key": "notes/hello.txt", "offset": 6, "length": 4 })),
     )
@@ -145,7 +146,7 @@ async fn objects_round_trip_through_a_worker_bucket() {
     .unwrap();
     assert_eq!(B64.decode(ranged.body_base64).unwrap(), b"from");
     assert_eq!((ranged.offset, ranged.length, ranged.size), (6, 4, 26));
-    let past_the_end = get_object::handle(
+    let past_the_end = get_object::handle_get(
         &state,
         req(json!({ "bucket": "drive", "key": "notes/hello.txt", "offset": 99 })),
     )
@@ -153,7 +154,7 @@ async fn objects_round_trip_through_a_worker_bucket() {
     .unwrap_err();
     assert_eq!(code(&past_the_end), "INVALID_RANGE");
 
-    let head = head_object::handle(
+    let head = head_object::handle_head(
         &state,
         req(json!({ "bucket": "drive", "key": "notes/hello.txt" })),
     )
@@ -162,15 +163,18 @@ async fn objects_round_trip_through_a_worker_bucket() {
     assert_eq!(head.size, body.len() as u64);
     assert_eq!(head.metadata.unwrap()["owner"], "tests");
 
-    put_object::handle(
+    put_object::handle_put(
         &state,
         req(json!({ "bucket": "drive", "key": "top.txt", "body_base64": B64.encode(b"t") })),
     )
     .await
     .unwrap();
-    let listed = list_objects::handle(&state, req(json!({ "bucket": "drive", "delimiter": "/" })))
-        .await
-        .unwrap();
+    let listed = list_objects::handle_list_objects(
+        &state,
+        req(json!({ "bucket": "drive", "delimiter": "/" })),
+    )
+    .await
+    .unwrap();
     assert_eq!(listed.common_prefixes, vec!["notes/".to_string()]);
     assert_eq!(
         listed
@@ -180,15 +184,16 @@ async fn objects_round_trip_through_a_worker_bucket() {
             .collect::<Vec<_>>(),
         vec!["top.txt"]
     );
-    let page = list_objects::handle(&state, req(json!({ "bucket": "drive", "limit": 1 })))
-        .await
-        .unwrap();
+    let page =
+        list_objects::handle_list_objects(&state, req(json!({ "bucket": "drive", "limit": 1 })))
+            .await
+            .unwrap();
     assert_eq!(page.objects.len(), 1);
     // The provider's cursor reaches the caller exactly as it was given.
     assert_eq!(page.next_cursor.as_deref(), Some("k:notes/hello.txt"));
 
     // Two buckets of one worker copy inside it.
-    let copied = copy_object::handle(
+    let copied = copy_object::handle_copy(
         &state,
         req(json!({
             "source_bucket": "drive", "source_key": "notes/hello.txt",
@@ -210,7 +215,7 @@ async fn objects_round_trip_through_a_worker_bucket() {
         .unwrap();
     assert_eq!(copy_call["source_bucket"], "My Files");
     assert_eq!(copy_call["bucket"], "archive");
-    let archived = get_object::handle(
+    let archived = get_object::handle_get(
         &state,
         req(json!({ "bucket": "archive", "key": "2026/hello.txt" })),
     )
@@ -218,21 +223,21 @@ async fn objects_round_trip_through_a_worker_bucket() {
     .unwrap();
     assert_eq!(B64.decode(archived.body_base64).unwrap(), body);
 
-    let deleted = delete_object::handle(
+    let deleted = delete_object::handle_delete(
         &state,
         req(json!({ "bucket": "drive", "key": "notes/hello.txt" })),
     )
     .await
     .unwrap();
     assert!(deleted.deleted);
-    let again = delete_object::handle(
+    let again = delete_object::handle_delete(
         &state,
         req(json!({ "bucket": "drive", "key": "notes/hello.txt" })),
     )
     .await
     .unwrap();
     assert!(!again.deleted);
-    let gone = get_object::handle(
+    let gone = get_object::handle_get(
         &state,
         req(json!({ "bucket": "drive", "key": "notes/hello.txt" })),
     )
@@ -240,7 +245,7 @@ async fn objects_round_trip_through_a_worker_bucket() {
     .unwrap_err();
     assert_eq!(code(&gone), "OBJECT_NOT_FOUND");
 
-    let presign = presign_url::handle(
+    let presign = presign_url::handle_presign_url(
         &state,
         req(json!({ "bucket": "drive", "key": "top.txt", "method": "GET", "expires_in_seconds": 60 })),
     )
@@ -248,7 +253,7 @@ async fn objects_round_trip_through_a_worker_bucket() {
     .unwrap_err();
     assert_eq!(code(&presign), "PRESIGN_UNSUPPORTED");
 
-    let buckets = list_buckets::handle(&state, Default::default())
+    let buckets = list_buckets::handle_list_buckets(&state, Default::default())
         .await
         .unwrap();
     let drive = buckets.buckets.iter().find(|b| b.name == "drive").unwrap();
@@ -273,7 +278,7 @@ async fn a_worker_without_copy_object_is_copied_through_storage() {
         },
     )
     .await;
-    put_object::handle(
+    put_object::handle_put(
         &state,
         req(
             json!({ "bucket": "a", "key": "k", "body_base64": B64.encode(b"bytes"),
@@ -282,7 +287,7 @@ async fn a_worker_without_copy_object_is_copied_through_storage() {
     )
     .await
     .unwrap();
-    let copied = copy_object::handle(
+    let copied = copy_object::handle_copy(
         &state,
         req(json!({ "source_bucket": "a", "source_key": "k", "bucket": "b", "key": "k2" })),
     )
@@ -324,7 +329,7 @@ async fn a_move_and_a_batch_delete_go_through_the_provider_contract() {
         &["a", "b", "c"],
     )
     .await;
-    let moved = move_object::handle(
+    let moved = move_object::handle_move_object(
         &state,
         req(json!({ "bucket": "drive", "source_key": "a", "key": "moved/a" })),
     )
@@ -341,12 +346,13 @@ async fn a_move_and_a_batch_delete_go_through_the_provider_contract() {
             "deleteObject"
         ]
     );
-    let head = head_object::handle(&state, req(json!({ "bucket": "drive", "key": "moved/a" })))
-        .await
-        .unwrap();
+    let head =
+        head_object::handle_head(&state, req(json!({ "bucket": "drive", "key": "moved/a" })))
+            .await
+            .unwrap();
     assert_eq!(head.metadata.unwrap()["from"], "a");
 
-    let deleted = delete_objects::handle(
+    let deleted = delete_objects::handle_delete_objects(
         &state,
         req(json!({ "bucket": "drive", "keys": ["b", "c", "moved/a"] })),
     )
@@ -354,7 +360,7 @@ async fn a_move_and_a_batch_delete_go_through_the_provider_contract() {
     .unwrap();
     assert_eq!(deleted.deleted, ["b", "c", "moved/a"]);
     assert!(deleted.errors.is_empty());
-    let left = list_objects::handle(&state, req(json!({ "bucket": "drive" })))
+    let left = list_objects::handle_list_objects(&state, req(json!({ "bucket": "drive" })))
         .await
         .unwrap();
     assert!(left.objects.is_empty());
@@ -370,7 +376,7 @@ async fn create_only_writes_are_refused_before_the_provider_writes() {
     )
     .await;
     let put = |key: &str| {
-        put_object::handle(
+        put_object::handle_put(
             &state,
             req(
                 json!({ "bucket": "drive", "key": key, "body_base64": B64.encode(b"x"),
@@ -379,7 +385,7 @@ async fn create_only_writes_are_refused_before_the_provider_writes() {
         )
     };
     let copy = |key: &str| {
-        copy_object::handle(
+        copy_object::handle_copy(
             &state,
             req(
                 json!({ "source_bucket": "drive", "source_key": "a", "bucket": "drive",
@@ -388,7 +394,7 @@ async fn create_only_writes_are_refused_before_the_provider_writes() {
         )
     };
     let rename = |key: &str| {
-        move_object::handle(
+        move_object::handle_move_object(
             &state,
             req(json!({ "bucket": "drive", "source_key": "a", "key": key,
                         "if_none_match": "*" })),
@@ -429,32 +435,35 @@ async fn a_read_only_worker_bucket_refuses_writes_and_serves_reads() {
     )
     .await;
     let errors = [
-        put_object::handle(
+        put_object::handle_put(
             &state,
             req(json!({ "bucket": "drive", "key": "k", "body_base64": B64.encode(b"x") })),
         )
         .await
         .unwrap_err(),
-        copy_object::handle(
+        copy_object::handle_copy(
             &state,
             req(json!({ "source_bucket": "drive", "source_key": "a",
                         "bucket": "drive", "key": "k" })),
         )
         .await
         .unwrap_err(),
-        move_object::handle(
+        move_object::handle_move_object(
             &state,
             req(json!({ "bucket": "drive", "source_key": "a", "key": "k" })),
         )
         .await
         .unwrap_err(),
-        delete_object::handle(&state, req(json!({ "bucket": "drive", "key": "a" })))
+        delete_object::handle_delete(&state, req(json!({ "bucket": "drive", "key": "a" })))
             .await
             .unwrap_err(),
-        delete_objects::handle(&state, req(json!({ "bucket": "drive", "keys": ["a"] })))
-            .await
-            .unwrap_err(),
-        upload::start(
+        delete_objects::handle_delete_objects(
+            &state,
+            req(json!({ "bucket": "drive", "keys": ["a"] })),
+        )
+        .await
+        .unwrap_err(),
+        upload::upload_start(
             &state,
             req(json!({ "bucket": "drive", "key": "k", "size": 1 })),
         )
@@ -466,11 +475,11 @@ async fn a_read_only_worker_bucket_refuses_writes_and_serves_reads() {
     }
     assert!(provider.operations().is_empty());
 
-    let got = get_object::handle(&state, req(json!({ "bucket": "drive", "key": "a" })))
+    let got = get_object::handle_get(&state, req(json!({ "bucket": "drive", "key": "a" })))
         .await
         .unwrap();
     assert_eq!(B64.decode(got.body_base64).unwrap(), b"a");
-    let buckets = list_buckets::handle(&state, Default::default())
+    let buckets = list_buckets::handle_list_buckets(&state, Default::default())
         .await
         .unwrap();
     assert!(buckets.buckets[0].read_only);
@@ -480,7 +489,7 @@ async fn a_read_only_worker_bucket_refuses_writes_and_serves_reads() {
 async fn a_relay_upload_to_a_worker_bucket_is_unsupported() {
     let (state, provider) =
         drive_with(json!({ "provider": "worker", "worker": "drive" }), &[]).await;
-    let error = upload::start(
+    let error = upload::upload_start(
         &state,
         req(json!({ "bucket": "drive", "key": "k", "size": 1 })),
     )
@@ -508,7 +517,7 @@ async fn pages_never_repeat_a_rolled_up_prefix() {
     // that starts like the reference provider's own cursor (`k:`) must not be
     // read as one.
     for key in ["a/1", "a/2", "a/\u{10FFFF}x", "b", "k:c", "k:k:d"] {
-        put_object::handle(
+        put_object::handle_put(
             &state,
             req(json!({ "bucket": "drive", "key": key, "body_base64": B64.encode(b"x") })),
         )
@@ -518,7 +527,7 @@ async fn pages_never_repeat_a_rolled_up_prefix() {
     let mut cursor: Option<String> = None;
     let mut seen = Vec::new();
     loop {
-        let page = list_objects::handle(
+        let page = list_objects::handle_list_objects(
             &state,
             req(json!({ "bucket": "drive", "delimiter": "/", "limit": 1, "cursor": cursor })),
         )
@@ -545,13 +554,13 @@ async fn a_range_to_the_end_of_u64_reads_to_the_end_of_the_object() {
         },
     )
     .await;
-    put_object::handle(
+    put_object::handle_put(
         &state,
         req(json!({ "bucket": "drive", "key": "k", "body_base64": B64.encode(b"ab") })),
     )
     .await
     .unwrap();
-    let got = get_object::handle(
+    let got = get_object::handle_get(
         &state,
         req(json!({ "bucket": "drive", "key": "k", "offset": 1, "length": u64::MAX })),
     )
@@ -575,7 +584,7 @@ async fn a_bucket_whose_worker_is_not_running_is_unavailable() {
         },
     )
     .await;
-    let error = put_object::handle(
+    let error = put_object::handle_put(
         &state,
         req(json!({ "bucket": "drive", "key": "k", "body_base64": B64.encode(b"x") })),
     )
@@ -594,7 +603,7 @@ async fn a_bucket_whose_worker_is_not_running_is_unavailable() {
     );
 
     // A copy out of it names the bucket that is down, not the destination.
-    let error = copy_object::handle(
+    let error = copy_object::handle_copy(
         &state,
         req(json!({ "source_bucket": "drive", "source_key": "k", "bucket": "served", "key": "k" })),
     )
@@ -608,7 +617,7 @@ async fn a_bucket_whose_worker_is_not_running_is_unavailable() {
     );
 
     // storage::testBucket says so too.
-    let tested = test_bucket::handle(
+    let tested = bucket_probe::handle_test(
         &state,
         &runtime,
         req(json!({ "bucket": { "provider": "worker", "worker": "drive", "bucket": "drive" } })),
@@ -622,7 +631,7 @@ async fn a_bucket_whose_worker_is_not_running_is_unavailable() {
         json!("endpoint")
     );
     // The bucket listing does not: availability is checked per call.
-    let buckets = list_buckets::handle(&state, Default::default())
+    let buckets = list_buckets::handle_list_buckets(&state, Default::default())
         .await
         .unwrap();
     assert!(buckets.buckets.iter().all(|b| b.error.is_none()));

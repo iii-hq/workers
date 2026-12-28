@@ -39,6 +39,8 @@
 
 mod catalog;
 
+use crate::fx::Registry;
+use iii_sdk::fx::{Fx, Get};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -287,7 +289,7 @@ impl RegistryCache {
         }
     }
 
-    pub async fn get<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+    pub async fn cached<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
         let map = self.inner.read().await;
         let entry = map.get(key)?;
         let ttl = Duration::from_millis(self.ttl_ms.load(Ordering::Relaxed));
@@ -298,9 +300,7 @@ impl RegistryCache {
     }
 
     pub async fn put<T: Serialize>(&self, key: String, value: &T) {
-        let Ok(v) = serde_json::to_value(value) else {
-            return;
-        };
+        let v = serde_json::to_value(value).expect("registry answers are plain data");
         let mut map = self.inner.write().await;
         let now = Instant::now();
         let ttl = Duration::from_millis(self.ttl_ms.load(Ordering::Relaxed));
@@ -472,7 +472,7 @@ pub async fn worker_list(
         search.as_deref().unwrap_or(""),
         cursor.as_deref().unwrap_or("")
     );
-    if let Some(cached) = cache.get::<WorkerListOutput>(&cache_key).await {
+    if let Some(cached) = cache.cached::<WorkerListOutput>(&cache_key).await {
         return Ok(cached);
     }
 
@@ -492,7 +492,7 @@ pub async fn worker_list(
 
     // Clean errors only — never leak the internal registry URL or the
     // raw response body into a handler error an agent has to read.
-    let response = request.send().await.map_err(|_| {
+    let response = request.send().await.fx::<Get<Registry>>().map_err(|_| {
         "D320 registry_error: could not reach the registry. Next: retry shortly.".to_string()
     })?;
     let status = response.status();
@@ -519,7 +519,7 @@ pub async fn worker_info(
 ) -> Result<WorkerInfoOutput, String> {
     let (name, spec) = classify_worker_info_input(input)?;
     let cache_key = format!("worker-info:{name}:{}={}", spec.label(), spec.query_value());
-    if let Some(cached) = cache.get::<WorkerInfoOutput>(&cache_key).await {
+    if let Some(cached) = cache.cached::<WorkerInfoOutput>(&cache_key).await {
         return Ok(cached);
     }
 
@@ -575,6 +575,7 @@ async fn fetch_json(
         .query(&[("version", version_value)])
         .send()
         .await
+        .fx::<Get<Registry>>()
         .map_err(|_| FetchError::Other("could not reach the registry".into()))?;
     let status = response.status();
     if status == reqwest::StatusCode::NOT_FOUND {
@@ -1058,7 +1059,7 @@ mod tests {
     async fn registry_cache_returns_within_ttl() {
         let cache = RegistryCache::new(Duration::from_millis(500));
         cache.put("k".into(), &json!({"x": 1})).await;
-        let v: serde_json::Value = cache.get("k").await.unwrap();
+        let v: serde_json::Value = cache.cached("k").await.unwrap();
         assert_eq!(v["x"], 1);
     }
 
@@ -1067,7 +1068,7 @@ mod tests {
         let cache = RegistryCache::new(Duration::from_millis(20));
         cache.put("k".into(), &json!({"x": 1})).await;
         tokio::time::sleep(Duration::from_millis(60)).await;
-        let v: Option<serde_json::Value> = cache.get("k").await;
+        let v: Option<serde_json::Value> = cache.cached("k").await;
         assert!(v.is_none());
     }
 
@@ -1086,8 +1087,8 @@ mod tests {
 
         cache.put("new".into(), &3).await;
         assert!(!cache.inner.read().await.contains_key("old"));
-        assert_eq!(cache.get::<u32>("fresh").await, Some(2));
-        assert_eq!(cache.get::<u32>("new").await, Some(3));
+        assert_eq!(cache.cached::<u32>("fresh").await, Some(2));
+        assert_eq!(cache.cached::<u32>("new").await, Some(3));
     }
 
     #[tokio::test]
@@ -1095,7 +1096,7 @@ mod tests {
         let cache = RegistryCache::new(Duration::from_millis(500));
         cache.put("k".into(), &json!({"x": 1})).await;
         cache.clear().await;
-        let v: Option<serde_json::Value> = cache.get("k").await;
+        let v: Option<serde_json::Value> = cache.cached("k").await;
         assert!(v.is_none());
     }
 
@@ -1107,13 +1108,13 @@ mod tests {
         let ttl = Arc::new(AtomicU64::new(60_000));
         let cache = RegistryCache::new_shared(ttl.clone());
         cache.put("k".into(), &json!({ "x": 1 })).await;
-        let fresh: Option<serde_json::Value> = cache.get("k").await;
+        let fresh: Option<serde_json::Value> = cache.cached("k").await;
         assert!(fresh.is_some(), "entry should be fresh under the 60s TTL");
 
         // Shrink the shared TTL to 0 → the same entry is now stale.
         ttl.store(0, Ordering::Relaxed);
         tokio::time::sleep(Duration::from_millis(2)).await;
-        let stale: Option<serde_json::Value> = cache.get("k").await;
+        let stale: Option<serde_json::Value> = cache.cached("k").await;
         assert!(
             stale.is_none(),
             "entry should be stale after TTL shrinks to 0"

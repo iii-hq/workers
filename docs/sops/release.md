@@ -19,7 +19,9 @@ then `manifest_version.py sync-tags`), deploy that commit with the exact
 version `X.Y.Z`, and discard a failed deployment before deploying a fixed
 commit at the same version: a new bump while it is live claims the next one.
 `sync-tags` writes the version into every `Cargo.lock` and `uv.lock` that
-records the worker, including those of workers that depend on it by path, and
+records the worker, including those of workers that depend on it by path,
+replaces the sha256 of each file that it rewrites in every `interface.json`
+(`bump` and `sync-lock` do the same), and
 also moves any other manifest still behind its published tag. `sync-lock` only
 updates the worker's own `Cargo.lock`, which leaves `cargo --locked` failing in
 its dependents.
@@ -62,6 +64,25 @@ deployment it belongs to:
    digest, descriptor, interface, evidence), attests it with
    `actions/attest-build-provenance`, and uploads it as the `build-manifest`
    artifact with 90-day retention.
+
+A worker with `interface.json` (iii fx) gets one more job, `fx-check`, between
+`resolve` and `build` (`ubuntu-24.04` with KVM, through
+[`_fx-check.yml`](../../.github/workflows/_fx-check.yml)). It runs `fx::check`
+on the source commit, and the file that the check writes is the one that
+ships: `build` packs it beside the binary in each archive (at the root of a
+bundle), with the same bytes; `assemble` checks the archives and gives it to
+the capture as `III_INTERFACE`; `manifest` records in `fx` whether the check
+ran, the file's sha256, whether it is the file of git, and the warnings. When
+the check cannot run, the package ships the file of git with each grade
+lowered to `self-declared` (`unknown` stays), and the run warns. Nothing in
+this step fails the build. A source whose `deployment_train.py` has no
+`--interface` builds archives without the file, with a warning. `resolve`
+skips the check, with a warning, in two cases: a rerun, when the release
+`build-<worker>-<sha>` already holds archives (the package ships their
+`interface.json`, or none, so the bytes stay the same), and a committed
+`interface.json` that is not usable (the package ships none). Every other
+worker skips `fx-check`; the jobs after it run unless a job before them
+failed.
 
 A worker with `screenshots/screenshots.yaml` has its images in the descriptor's
 top-level `screenshots`. `assemble` copies them from the source SHA, checked

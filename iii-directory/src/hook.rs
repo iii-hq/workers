@@ -7,10 +7,12 @@
 //! on guided tasks (double discovery, up to +110% tokens), so every gate
 //! below earns its place.
 
+use iii_sdk::fx::{Fx, Write};
 use serde_json::Value;
 
 use crate::functions::search::{Deps, HintRecord, catalog_loaded};
 use crate::functions::search_index::ToolSchema;
+use crate::fx::HintSessions;
 
 /// Text-extraction for guided-task detection: mirrors the message shape the
 /// harness sends (content blocks of `{type: "text", text}`).
@@ -453,7 +455,8 @@ pub async fn pre_generate(deps: &Deps, request: PreGenerateHookRequest) -> PreGe
                 functions_generation,
                 expose,
             },
-        );
+        )
+        .fx::<Write<HintSessions>>();
     if !send {
         return skipped(
             DiscoveryReason::HintAlreadySent,

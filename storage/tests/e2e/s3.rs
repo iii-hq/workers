@@ -71,7 +71,7 @@ async fn s3_round_trip() {
         .await
         .expect("put");
     let got = backend
-        .get(GetReq {
+        .read_object(GetReq {
             key: key.clone(),
             ..Default::default()
         })
@@ -168,7 +168,7 @@ async fn s3_copy_between_buckets_server_side() {
         .expect("same endpoint and key copy server-side");
     assert_eq!(copied.size, body.len() as u64);
     let got = cdn
-        .get(GetReq {
+        .read_object(GetReq {
             key: "workers/app/1/app.dmg".into(),
             ..Default::default()
         })
@@ -177,7 +177,7 @@ async fn s3_copy_between_buckets_server_side() {
     assert_eq!(got.body, body);
     assert_eq!(got.content_type, "application/x-apple-diskimage");
     let head = cdn
-        .head(HeadReq {
+        .head_object(HeadReq {
             key: "workers/app/1/app.dmg".into(),
             ..Default::default()
         })
@@ -205,7 +205,7 @@ async fn s3_copy_between_buckets_server_side() {
         .expect("server-side");
     assert_eq!(kept.size, body.len() as u64);
     let head = cdn
-        .head(HeadReq {
+        .head_object(HeadReq {
             key: "kept.dmg".into(),
             ..Default::default()
         })

@@ -116,7 +116,8 @@ enum AssetKind {
 
 impl AssetKind {
     /// The `kind` arg of the asset's `ade::ui::asset` observer.
-    fn as_str(self) -> &'static str {
+    // Not `as_str`: the fx scan joins functions by name, so every `String::as_str` would reach this one.
+    fn observer_kind(self) -> &'static str {
         match self {
             AssetKind::Script => "script",
             AssetKind::Style => "style",
@@ -422,7 +423,7 @@ fn validate_path(path: &str, kind: AssetKind) {
         path.ends_with(kind.extension()),
         "ui asset path '{path}' must end with '{}' for a {} asset",
         kind.extension(),
-        kind.as_str()
+        kind.observer_kind()
     );
 }
 
@@ -518,7 +519,7 @@ fn observe_asset(
 
 /// The args of an asset's `ade::ui::asset` observer.
 fn asset_args(kind: AssetKind, path: &str) -> serde_json::Value {
-    serde_json::json!({ "kind": kind.as_str(), "path": path })
+    serde_json::json!({ "kind": kind.observer_kind(), "path": path })
 }
 
 fn watch_target(env: &str, default_dir: &Path) -> Option<PathBuf> {
@@ -640,9 +641,9 @@ mod tests {
     fn assets_record_kind_and_watch_file() {
         let ui = two_assets();
         assert_eq!(ui.assets.len(), 2);
-        assert_eq!(ui.assets[0].kind.as_str(), "script");
+        assert_eq!(ui.assets[0].kind.observer_kind(), "script");
         assert_eq!(ui.assets[0].file, "page.js");
-        assert_eq!(ui.assets[1].kind.as_str(), "style");
+        assert_eq!(ui.assets[1].kind.observer_kind(), "style");
         assert_eq!(ui.assets[1].file, "styles.css");
     }
 
@@ -736,7 +737,7 @@ mod tests {
     #[tokio::test]
     async fn modules_observe_with_their_own_kind_and_serve_as_javascript() {
         let ui = two_assets().module("demo/heavy.js", "export const x = 1");
-        assert_eq!(ui.assets[2].kind.as_str(), "module");
+        assert_eq!(ui.assets[2].kind.observer_kind(), "module");
         assert_eq!(ui.assets[2].file, "heavy.js");
         let served = Served::new(&ui.assets);
         let heavy = served.content_for("demo/heavy.js").await.unwrap();

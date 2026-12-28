@@ -11,8 +11,11 @@ repository = "https://github.com/iii-hq/workers"
 publish = false
 
 [dependencies]
-# The same exact pin as every worker: one iii-sdk per build graph.
-iii-sdk = "=0.27.0"
+# One iii-sdk per build graph. The range takes the exact pin every worker
+# carries and, on `feat/effects`, the iii alpha of the workers with effects
+# (iii fx), as crates/console-ui does. The exact pin comes back when they move
+# to the official release. Update iii-sdk with `--precise`.
+iii-sdk = ">=0.27.0, <=0.28.1-alpha.3"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 serde_json = "1"
 tokio = { version = "1", features = ["net", "rt", "time"] }

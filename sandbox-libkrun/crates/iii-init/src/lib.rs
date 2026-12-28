@@ -12,6 +12,8 @@ pub mod export;
 pub mod mount;
 #[cfg(target_os = "linux")]
 pub mod root_pivot;
+#[cfg(target_os = "linux")]
+pub mod sealed;
 
 // Pure parsers — compiled on every platform so they can be unit-tested
 // on the build host (iii-init itself is a Linux-guest binary).
@@ -35,6 +37,8 @@ pub mod supervisor;
 // Keeping it behind cfg(linux) also keeps macOS unit test builds clean.
 #[cfg(target_os = "linux")]
 pub mod fs_handler;
+#[cfg(target_os = "linux")]
+pub mod jail;
 #[cfg(target_os = "linux")]
 pub mod worker_env;
 

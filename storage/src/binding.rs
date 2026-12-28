@@ -25,6 +25,8 @@
 
 use std::collections::HashMap;
 
+use crate::fx::GcsKeyFile;
+use iii_sdk::fx::{Fx, Read};
 use serde_json::{Map, Value};
 
 /// Every field that carries a credential, as a dotted path.
@@ -97,6 +99,7 @@ fn binding_key(field: &str, value: &str) -> Option<String> {
     if field == "credentials_file" {
         let path = std::path::Path::new(value.trim());
         let canonical = std::fs::canonicalize(path)
+            .fx::<Read<GcsKeyFile>>()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|_| lexical(path));
         return Some(format!("file:{canonical}"));

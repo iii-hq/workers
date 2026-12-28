@@ -6,6 +6,8 @@
 
 #![cfg(feature = "rabbitmq")]
 
+use crate::fx::RabbitMq;
+use iii_sdk::fx::{Connect, Fx};
 use std::sync::Arc;
 
 use lapin::{
@@ -61,7 +63,8 @@ impl TopologyManager {
                 },
                 FieldTable::default(),
             )
-            .await?;
+            .await
+            .fx::<Connect<RabbitMq>>()?;
 
         tracing::debug!(topic = %topic, "RabbitMQ fanout exchange setup complete");
         Ok(())
@@ -87,7 +90,8 @@ impl TopologyManager {
                 },
                 FieldTable::default(),
             )
-            .await?;
+            .await
+            .fx::<Connect<RabbitMq>>()?;
 
         let mut retry_args = FieldTable::default();
         retry_args.insert(
@@ -107,7 +111,8 @@ impl TopologyManager {
                 },
                 retry_args,
             )
-            .await?;
+            .await
+            .fx::<Connect<RabbitMq>>()?;
 
         let mut queue_args = FieldTable::default();
         with_max_priority(&mut queue_args, max_priority);
@@ -121,7 +126,8 @@ impl TopologyManager {
                 },
                 queue_args,
             )
-            .await?;
+            .await
+            .fx::<Connect<RabbitMq>>()?;
 
         self.channel
             .queue_bind(
@@ -131,7 +137,8 @@ impl TopologyManager {
                 QueueBindOptions::default(),
                 FieldTable::default(),
             )
-            .await?;
+            .await
+            .fx::<Connect<RabbitMq>>()?;
 
         tracing::debug!(
             topic = %topic,
@@ -161,7 +168,8 @@ impl TopologyManager {
                 },
                 FieldTable::default(),
             )
-            .await?;
+            .await
+            .fx::<Connect<RabbitMq>>()?;
 
         // DLX points to DLQ exchange: nack(requeue=false) sends exhausted
         // messages to DLQ automatically. Retry is handled explicitly by
@@ -185,7 +193,8 @@ impl TopologyManager {
                 },
                 main_queue_args,
             )
-            .await?;
+            .await
+            .fx::<Connect<RabbitMq>>()?;
 
         self.channel
             .queue_bind(
@@ -195,7 +204,8 @@ impl TopologyManager {
                 QueueBindOptions::default(),
                 FieldTable::default(),
             )
-            .await?;
+            .await
+            .fx::<Connect<RabbitMq>>()?;
 
         // Retry exchange + queue (TTL -> back to main)
         self.channel
@@ -208,7 +218,8 @@ impl TopologyManager {
                 },
                 FieldTable::default(),
             )
-            .await?;
+            .await
+            .fx::<Connect<RabbitMq>>()?;
 
         let mut retry_queue_args = FieldTable::default();
         // Each retry publish supplies a per-message expiration so the delay
@@ -232,7 +243,8 @@ impl TopologyManager {
                 },
                 retry_queue_args,
             )
-            .await?;
+            .await
+            .fx::<Connect<RabbitMq>>()?;
 
         self.channel
             .queue_bind(
@@ -242,7 +254,8 @@ impl TopologyManager {
                 QueueBindOptions::default(),
                 FieldTable::default(),
             )
-            .await?;
+            .await
+            .fx::<Connect<RabbitMq>>()?;
 
         // DLQ exchange + queue
         self.channel
@@ -255,7 +268,8 @@ impl TopologyManager {
                 },
                 FieldTable::default(),
             )
-            .await?;
+            .await
+            .fx::<Connect<RabbitMq>>()?;
 
         self.channel
             .queue_declare(
@@ -266,7 +280,8 @@ impl TopologyManager {
                 },
                 FieldTable::default(),
             )
-            .await?;
+            .await
+            .fx::<Connect<RabbitMq>>()?;
 
         self.channel
             .queue_bind(
@@ -276,7 +291,8 @@ impl TopologyManager {
                 QueueBindOptions::default(),
                 FieldTable::default(),
             )
-            .await?;
+            .await
+            .fx::<Connect<RabbitMq>>()?;
 
         tracing::debug!(queue = %queue_name, "Function queue RabbitMQ topology setup complete");
         Ok(())

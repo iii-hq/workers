@@ -36,6 +36,13 @@ databases:
   #   tls: { mode: disable }
   #   capture: native
 
+  # A sqlite file in a sealed run (`fx: { sealed: true }`): the seal gives files
+  # by name, so name the journal that sqlite writes beside the database. The
+  # value is the path of the database plus `-journal`.
+  # notes:
+  #   url: sqlite:./data/notes.db
+  #   journal: ./data/notes.db-journal
+
   # The structured form (what connection editors write), mutually exclusive
   # with `url`. Sensitive values may be literals or references resolved
   # through the secrets worker: secret://NAME (vault) or env://NAME; each

@@ -2,7 +2,7 @@
 //!
 //! Thin convenience form of `database::transaction`: each statement may be a
 //! bare SQL string or a full `{ sql, params }` object. Delegates to
-//! `transaction::handle`, so semantics (atomicity, isolation, guards,
+//! `transaction::handle_transaction`, so semantics (atomicity, isolation, guards,
 //! response envelope) are identical.
 
 use super::AppState;
@@ -50,7 +50,10 @@ where
     serde_json::from_value(v).map_err(D::Error::custom)
 }
 
-pub async fn handle(state: &AppState, req: ExecuteBatchReq) -> Result<TxResp, String> {
+pub async fn handle_execute_batch(
+    state: &AppState,
+    req: ExecuteBatchReq,
+) -> Result<TxResp, String> {
     let statements = req
         .statements
         .into_iter()
@@ -62,7 +65,7 @@ pub async fn handle(state: &AppState, req: ExecuteBatchReq) -> Result<TxResp, St
             BatchStatement::Full(stmt) => stmt,
         })
         .collect();
-    transaction::handle(
+    transaction::handle_transaction(
         state,
         TxReq {
             db: req.db,
@@ -96,7 +99,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn commits_bare_string_statements() {
         let st = state();
-        crate::handlers::execute::handle(
+        crate::handlers::execute::handle_execute(
             &st,
             serde_json::from_value(json!({"db": "primary", "sql": "CREATE TABLE t (n INT)"}))
                 .unwrap(),
@@ -104,7 +107,7 @@ mod tests {
         .await
         .unwrap();
 
-        let resp = handle(
+        let resp = handle_execute_batch(
             &st,
             batch_req(json!({
                 "db": "primary",
@@ -125,7 +128,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn mixed_forms_support_bound_params() {
         let st = state();
-        crate::handlers::execute::handle(
+        crate::handlers::execute::handle_execute(
             &st,
             serde_json::from_value(json!({"db": "primary", "sql": "CREATE TABLE t (s TEXT)"}))
                 .unwrap(),
@@ -135,7 +138,7 @@ mod tests {
 
         // The bound param carries a semicolon — impossible to inline on
         // sqlite (multi-statement guard), fine as a param.
-        let resp = handle(
+        let resp = handle_execute_batch(
             &st,
             batch_req(json!({
                 "db": "primary",
@@ -149,7 +152,7 @@ mod tests {
         .unwrap();
         assert!(resp.committed);
 
-        let rows = crate::handlers::query::handle(
+        let rows = crate::handlers::query::handle_query(
             &st,
             serde_json::from_value(json!({"db": "primary", "sql": "SELECT s FROM t ORDER BY s"}))
                 .unwrap(),
@@ -163,7 +166,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn rolls_back_and_reports_failed_index_on_error() {
         let st = state();
-        crate::handlers::execute::handle(
+        crate::handlers::execute::handle_execute(
             &st,
             serde_json::from_value(json!({
                 "db": "primary",
@@ -174,7 +177,7 @@ mod tests {
         .await
         .unwrap();
 
-        let resp = handle(
+        let resp = handle_execute_batch(
             &st,
             batch_req(json!({
                 "db": "primary",
@@ -189,7 +192,7 @@ mod tests {
         assert!(resp.error.is_some());
         assert!(resp.results.is_none());
 
-        let rows = crate::handlers::query::handle(
+        let rows = crate::handlers::query::handle_query(
             &st,
             serde_json::from_value(json!({"db": "primary", "sql": "SELECT COUNT(*) AS c FROM t"}))
                 .unwrap(),
@@ -202,7 +205,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn rejects_embedded_transaction_control_sql() {
         let st = state();
-        let err = handle(
+        let err = handle_execute_batch(
             &st,
             batch_req(json!({
                 "db": "primary",
@@ -218,9 +221,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn rejects_empty_statement() {
         let st = state();
-        let err = handle(&st, batch_req(json!({"db": "primary", "statements": [""]})))
-            .await
-            .unwrap_err();
+        let err =
+            handle_execute_batch(&st, batch_req(json!({"db": "primary", "statements": [""]})))
+                .await
+                .unwrap_err();
         assert!(err.contains("INVALID_PARAM"), "got: {err}");
         assert!(err.contains("empty SQL"), "got: {err}");
     }
@@ -228,7 +232,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn isolation_field_is_honored_not_dropped() {
         let st = state();
-        let err = handle(
+        let err = handle_execute_batch(
             &st,
             batch_req(json!({
                 "db": "primary",
@@ -244,7 +248,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn empty_statements_commits_as_no_op() {
         let st = state();
-        let resp = handle(&st, batch_req(json!({"db": "primary", "statements": []})))
+        let resp = handle_execute_batch(&st, batch_req(json!({"db": "primary", "statements": []})))
             .await
             .unwrap();
         assert!(resp.committed);

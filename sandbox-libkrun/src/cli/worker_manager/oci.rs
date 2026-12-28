@@ -11,6 +11,7 @@ use colored::Colorize;
 use std::path::Component;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// Maximum total extracted size (10 GiB).
 const MAX_TOTAL_SIZE: u64 = 10 * 1024 * 1024 * 1024;
@@ -665,53 +666,181 @@ fn insecure_registries(reference: &oci_client::Reference) -> Vec<String> {
     registries
 }
 
-/// Pull an OCI image and extract it as a rootfs directory.
+/// Time limits on the registry requests of an image pull, so a registry that
+/// stops answering fails the pull instead of holding it.
 ///
-/// **Atomicity contract:** `dest` is produced via rename(2) from a sibling
-/// temp directory, so observers either see the fully-extracted rootfs or
-/// nothing at all. A SIGTERM / network failure / disk-full partway through
-/// extraction leaves an orphaned `.tmp-*` sibling that the next pull
-/// cleans up. The cache-hit check (`rootfs_cache::is_populated`) can
-/// therefore trust that `dest` existing with `bin/` means the rootfs is
-/// complete.
-///
-/// Atomicity scope is `dest` ONLY — callers can rely on
-/// `dest` either existing with the full rootfs or not existing. Sibling
-/// metadata (the rootfs cache's digest sidecar) is written by the caller
-/// AFTER this function returns and is not covered by the same rename; a
-/// missing sidecar beside a valid rootfs makes a digest-pinned ref miss
-/// upstream instead of trusting the rootfs.
-///
-/// Returns the manifest digests that name the pulled image: the one `image`
-/// resolved to, then the platform manifest's when that was an image index.
-pub async fn pull_and_extract_rootfs(image: &str, dest: &std::path::Path) -> Result<Vec<String>> {
-    use oci_client::client::{ClientConfig, ClientProtocol};
+/// No limit covers a whole request: a large blob that keeps sending bytes is
+/// never cut off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegistryLimits {
+    /// Setup of one connection: DNS, TCP connect and TLS handshake.
+    pub connect: Duration,
+    /// Silence on a request: from its send (connect included) to the
+    /// response head, then between two body chunks. Keep it above `connect`,
+    /// or a slow connect reports as a read timeout.
+    pub read: Duration,
+    /// Pull attempts in all, a timed-out manifest pre-fetch included. Each
+    /// retry uses a new client, so no connection of a failed attempt is used
+    /// again; the first attempt uses the pre-fetch's client.
+    pub attempts: u32,
+    /// Wait before the first retry; each later retry waits three times longer.
+    pub first_retry_delay: Duration,
+}
+
+impl RegistryLimits {
+    /// The limits of [`pull_and_extract_rootfs`]. The read limit is cargo's
+    /// `http.timeout` (30 s), so a slow mirror that fetches a cold blob
+    /// before it answers has time.
+    pub const DEFAULT: Self = Self {
+        connect: Duration::from_secs(15),
+        read: Duration::from_secs(30),
+        attempts: 3,
+        first_retry_delay: Duration::from_secs(1),
+    };
+}
+
+/// The step of a registry request that ran out of time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegistryPhase {
+    /// DNS, TCP connect or TLS handshake.
+    Connect,
+    /// Waiting for the response head or for more body bytes.
+    Read,
+}
+
+impl std::fmt::Display for RegistryPhase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Connect => "connect",
+            Self::Read => "read",
+        })
+    }
+}
+
+/// A pull that failed because a registry did not answer within a
+/// [`RegistryLimits`] limit. The pull error carries it as context:
+/// `err.downcast_ref::<RegistryTimeout>()` finds it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("registry {host} did not answer: {phase} timeout after {limit:?}")]
+pub struct RegistryTimeout {
+    /// The host (and port, when not the default) of the URL that reqwest
+    /// gives the error, the first URL of a redirect chain; the image's
+    /// registry when the error has no URL (a body chunk). A stall on a blob
+    /// CDN that the registry redirects to names the registry.
+    pub host: String,
+    pub phase: RegistryPhase,
+    pub limit: Duration,
+}
+
+/// The [`RegistryTimeout`] behind a registry request error, if it is one.
+fn registry_timeout(
+    err: &anyhow::Error,
+    registry: &str,
+    limits: &RegistryLimits,
+) -> Option<RegistryTimeout> {
+    err.chain().find_map(|cause| {
+        let req = reqwest_error(cause)?;
+        if !req.is_timeout() {
+            return None;
+        }
+        let (phase, limit) = if req.is_connect() {
+            (RegistryPhase::Connect, limits.connect)
+        } else {
+            (RegistryPhase::Read, limits.read)
+        };
+        let host = req
+            .url()
+            .and_then(|u| {
+                let host = u.host_str()?;
+                Some(match u.port() {
+                    Some(port) => format!("{host}:{port}"),
+                    None => host.to_string(),
+                })
+            })
+            .unwrap_or_else(|| registry.to_string());
+        Some(RegistryTimeout { host, phase, limit })
+    })
+}
+
+/// The reqwest error that `cause` is or wraps. The chain of an error never
+/// holds it as a link of its own: oci-client wraps it with
+/// `#[error(transparent)]` and a body chunk error wraps it in an io::Error,
+/// and both make `source()` skip it.
+fn reqwest_error<'a>(cause: &'a (dyn std::error::Error + 'static)) -> Option<&'a reqwest::Error> {
+    use oci_client::errors::OciDistributionError;
+
+    fn in_io(io: &std::io::Error) -> Option<&reqwest::Error> {
+        io.get_ref()?.downcast_ref::<reqwest::Error>()
+    }
+
+    if let Some(req) = cause.downcast_ref::<reqwest::Error>() {
+        return Some(req);
+    }
+    match cause.downcast_ref::<OciDistributionError>() {
+        Some(OciDistributionError::RequestError(req)) => Some(req),
+        Some(OciDistributionError::IoError(io)) => in_io(io),
+        Some(_) => None,
+        None => cause.downcast_ref::<std::io::Error>().and_then(in_io),
+    }
+}
+
+/// `err` with its [`RegistryTimeout`] as context when it is a registry timeout.
+fn with_registry_timeout(
+    err: anyhow::Error,
+    registry: &str,
+    limits: &RegistryLimits,
+) -> anyhow::Error {
+    match registry_timeout(&err, registry, limits) {
+        Some(timeout) => err.context(timeout),
+        None => err,
+    }
+}
+
+/// Fetch the client's pull token for `reference` before its first request.
+/// oci-client drops an error of the token step it makes on its own and goes
+/// on without a token, which turns a token server that does not answer into
+/// a wait on every request and then "not authorized". Here a timeout fails
+/// the attempt; any other error goes on without a token, as before.
+async fn authenticate(
+    client: &oci_client::Client,
+    reference: &oci_client::Reference,
+    registry: &str,
+    limits: &RegistryLimits,
+) -> Result<()> {
+    use oci_client::RegistryOperation;
     use oci_client::secrets::RegistryAuth;
-    use oci_client::{Client, Reference};
 
-    let reference: Reference = image
-        .parse()
-        .map_err(|e| anyhow::anyhow!("Invalid image reference '{}': {}", image, e))?;
+    match client
+        .auth(reference, &RegistryAuth::Anonymous, RegistryOperation::Pull)
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            let e = anyhow::Error::new(e).context("failed to get a pull token");
+            if registry_timeout(&e, registry, limits).is_some() {
+                Err(e)
+            } else {
+                tracing::debug!(error = %format!("{e:#}"), "registry token step failed; going on without a token");
+                Ok(())
+            }
+        }
+    }
+}
 
-    let host_arch = match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        other => other,
-    };
-
-    let available_platforms = Arc::new(Mutex::new(Vec::<String>::new()));
-    let platforms_capture = Arc::clone(&available_platforms);
+/// A registry client with the `limits` timeouts. Fails instead of falling
+/// back to a client without them, as `oci_client::Client::new` would.
+fn registry_client(
+    protocol: oci_client::client::ClientProtocol,
+    limits: &RegistryLimits,
+    available_platforms: &Arc<Mutex<Vec<String>>>,
+    host_arch: &str,
+) -> Result<oci_client::Client> {
+    let platforms_capture = Arc::clone(available_platforms);
     let target_arch_str = host_arch.to_string();
-
-    let http_exceptions = insecure_registries(&reference);
-    let protocol = if http_exceptions.is_empty() {
-        ClientProtocol::Https
-    } else {
-        ClientProtocol::HttpsExcept(http_exceptions)
-    };
-
-    let config = ClientConfig {
+    let config = oci_client::client::ClientConfig {
         protocol,
+        connect_timeout: Some(limits.connect),
+        read_timeout: Some(limits.read),
         platform_resolver: Some(Box::new(move |manifests| {
             let mut platforms = platforms_capture.lock().unwrap();
             for m in manifests {
@@ -738,7 +867,85 @@ pub async fn pull_and_extract_rootfs(image: &str, dest: &std::path::Path) -> Res
         })),
         ..Default::default()
     };
-    let client = Client::new(config);
+    oci_client::Client::try_from(config).context("could not set up the registry client")
+}
+
+/// Pull an OCI image and extract it as a rootfs directory, with
+/// [`RegistryLimits::DEFAULT`].
+///
+/// **Atomicity contract:** `dest` is produced via rename(2) from a sibling
+/// temp directory, so observers either see the fully-extracted rootfs or
+/// nothing at all. A SIGTERM / network failure / disk-full partway through
+/// extraction leaves an orphaned `.tmp-*` sibling that the next pull
+/// cleans up. The cache-hit check (`rootfs_cache::is_populated`) can
+/// therefore trust that `dest` existing with `bin/` means the rootfs is
+/// complete.
+///
+/// Atomicity scope is `dest` ONLY — callers can rely on
+/// `dest` either existing with the full rootfs or not existing. Sibling
+/// metadata (the rootfs cache's digest sidecar) is written by the caller
+/// AFTER this function returns and is not covered by the same rename; a
+/// missing sidecar beside a valid rootfs makes a digest-pinned ref miss
+/// upstream instead of trusting the rootfs.
+///
+/// Returns the manifest digests that name the pulled image: the one `image`
+/// resolved to, then the platform manifest's when that was an image index.
+pub async fn pull_and_extract_rootfs(image: &str, dest: &std::path::Path) -> Result<Vec<String>> {
+    pull_and_extract_rootfs_with(image, dest, &RegistryLimits::DEFAULT).await
+}
+
+/// [`pull_and_extract_rootfs`] with the given registry limits. A pull whose
+/// last attempt timed out fails with a [`RegistryTimeout`] in its context.
+pub async fn pull_and_extract_rootfs_with(
+    image: &str,
+    dest: &std::path::Path,
+    limits: &RegistryLimits,
+) -> Result<Vec<String>> {
+    let pulled = pull_rootfs_image(image, limits).await?;
+    let dest = dest.to_path_buf();
+    tokio::task::spawn_blocking(move || pulled.extract(&dest))
+        .await
+        .context("the rootfs extraction task panicked")?
+}
+
+/// A pulled image, in memory: [`PulledImage::extract`] writes it.
+pub struct PulledImage {
+    data: oci_client::client::ImageData,
+    digests: Vec<String>,
+}
+
+/// The network half of [`pull_and_extract_rootfs_with`].
+pub async fn pull_rootfs_image(image: &str, limits: &RegistryLimits) -> Result<PulledImage> {
+    use oci_client::Reference;
+    use oci_client::client::ClientProtocol;
+    use oci_client::secrets::RegistryAuth;
+
+    let reference: Reference = image
+        .parse()
+        .map_err(|e| anyhow::anyhow!("Invalid image reference '{}': {}", image, e))?;
+    let registry = reference.resolve_registry().to_string();
+
+    let host_arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+
+    let available_platforms = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let http_exceptions = insecure_registries(&reference);
+    let protocol = if http_exceptions.is_empty() {
+        ClientProtocol::Https
+    } else {
+        ClientProtocol::HttpsExcept(http_exceptions)
+    };
+    let new_client = || registry_client(protocol.clone(), limits, &available_platforms, host_arch);
+    let attempts = limits.attempts.max(1);
+    // The pre-fetch's client also serves the first attempt, so a pull that
+    // works authenticates once.
+    let mut client = new_client()?;
+    let mut prefetch_timeout = None;
+    let mut last_err = None;
 
     // Pre-fetch the manifest so we can tell the user UP FRONT what they're
     // about to wait for (layer count + total compressed bytes). The
@@ -748,11 +955,16 @@ pub async fn pull_and_extract_rootfs(image: &str, dest: &std::path::Path) -> Res
     // the pull will realistically take. Best-effort: if the registry
     // returns an Image Index (multi-platform manifest) we skip the
     // summary rather than do the full platform resolution dance — the
-    // pull below handles that path natively.
-    let manifest_summary: String = match client
-        .pull_manifest(&reference, &RegistryAuth::Anonymous)
-        .await
-    {
+    // pull below handles that path natively. A timeout here counts as the
+    // first attempt, so a registry that does not answer costs no extra wait.
+    let prefetch = match authenticate(&client, &reference, &registry, limits).await {
+        Ok(()) => client
+            .pull_manifest(&reference, &RegistryAuth::Anonymous)
+            .await
+            .map_err(|e| anyhow::Error::new(e).context("failed to pull image manifest")),
+        Err(e) => Err(e),
+    };
+    let manifest_summary: String = match prefetch {
         Ok((oci_client::manifest::OciManifest::Image(m), _)) => {
             let bytes = m
                 .layers
@@ -765,27 +977,44 @@ pub async fn pull_and_extract_rootfs(image: &str, dest: &std::path::Path) -> Res
                 bytes as f64 / (1024.0 * 1024.0),
             )
         }
-        _ => String::new(),
+        Ok(_) => String::new(),
+        Err(e) => {
+            if let Some(timeout) = registry_timeout(&e, &registry, limits) {
+                last_err = Some(e.context(timeout.clone()));
+                prefetch_timeout = Some(timeout);
+            }
+            String::new()
+        }
     };
 
     eprintln!("  Pulling {}{}...", image, manifest_summary);
     let _ = manifest_summary; // consumed inside pull_with_progress now
+    let first_attempt = match prefetch_timeout {
+        Some(timeout) => {
+            eprintln!("  Pull attempt 1 failed: {timeout}");
+            1
+        }
+        None => 0,
+    };
 
-    const MAX_PULL_ATTEMPTS: u32 = 3;
     let mut image_data = None;
     let mut image_digests = Vec::new();
-    let mut last_err = None;
 
-    for attempt in 0..MAX_PULL_ATTEMPTS {
+    for attempt in first_attempt..attempts {
         if attempt > 0 {
-            let delay = std::time::Duration::from_secs(3u64.pow(attempt - 1));
+            let delay = limits
+                .first_retry_delay
+                .saturating_mul(3u32.saturating_pow(attempt - 1));
             eprintln!(
-                "  Retrying in {}s (attempt {}/{})...",
-                delay.as_secs(),
+                "  Retrying in {:?} (attempt {}/{})...",
+                delay,
                 attempt + 1,
-                MAX_PULL_ATTEMPTS
+                attempts
             );
             tokio::time::sleep(delay).await;
+            // A new client for a retry: no connection of a failed attempt,
+            // which may be the one that stalled, is used again.
+            client = new_client()?;
         }
 
         // Streaming pull: fetch manifest, then pull each layer via
@@ -794,7 +1023,15 @@ pub async fn pull_and_extract_rootfs(image: &str, dest: &std::path::Path) -> Res
         // real progress line:
         //   "Pulling <image>: 412.6/1247.3 MiB (33%, 41.2 MiB/s, 10s)"
         // so the adapter's log shows genuine download progress.
-        let pull_result = pull_with_progress(&client, &reference, image, host_arch).await;
+        let pull_result = if attempt > 0 {
+            authenticate(&client, &reference, &registry, limits).await
+        } else {
+            Ok(())
+        };
+        let pull_result = match pull_result {
+            Ok(()) => pull_with_progress(&client, &reference, image, host_arch).await,
+            Err(e) => Err(e),
+        };
 
         match pull_result {
             Ok((data, digests)) => {
@@ -803,6 +1040,7 @@ pub async fn pull_and_extract_rootfs(image: &str, dest: &std::path::Path) -> Res
                 break;
             }
             Err(e) => {
+                let e = with_registry_timeout(e, &registry, limits);
                 eprintln!("  Pull attempt {} failed: {}", attempt + 1, e);
                 last_err = Some(e);
             }
@@ -839,7 +1077,27 @@ pub async fn pull_and_extract_rootfs(image: &str, dest: &std::path::Path) -> Res
         image_data.layers.len(),
         total_layer_bytes as f64 / (1024.0 * 1024.0)
     );
+    Ok(PulledImage {
+        data: image_data,
+        digests: image_digests,
+    })
+}
 
+impl PulledImage {
+    /// Extracts the layers into `dest` and returns the digests of the pull. It blocks for as long
+    /// as the disk needs, minutes on a slow one, so call it on a blocking thread: the SDK runs
+    /// the handlers and the keepalive of the adapter on one thread, and the engine drops a worker
+    /// that sends nothing for 60 s.
+    pub fn extract(self, dest: &std::path::Path) -> Result<Vec<String>> {
+        extract_rootfs(self.data, self.digests, dest)
+    }
+}
+
+fn extract_rootfs(
+    image_data: oci_client::client::ImageData,
+    image_digests: Vec<String>,
+    dest: &std::path::Path,
+) -> Result<Vec<String>> {
     let layer_count = image_data.layers.len();
 
     // Set up the atomic-extract staging dir AFTER pull succeeds. Doing this

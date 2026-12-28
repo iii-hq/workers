@@ -35,6 +35,7 @@ pub mod dispatch;
 pub mod events;
 pub mod for_you;
 pub mod functions;
+pub mod fx;
 pub mod limits;
 pub mod mentions;
 pub mod milestones;

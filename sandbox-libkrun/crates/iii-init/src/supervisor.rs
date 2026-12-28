@@ -202,10 +202,28 @@ fn hold_port(path: &Path) -> std::io::Result<()> {
 /// (`export`) whose script succeeded writes its root there first, and exits 1
 /// if that fails.
 fn run_worker(cmd: &str, workdir: &str, export: Option<&Path>) -> Result<(), InitError> {
-    let child = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(cmd)
-        .current_dir(workdir)
+    let mut child = Command::new("/bin/sh");
+    child.arg("-c").arg(cmd).current_dir(workdir);
+    spawn_and_reap(child, export, true)
+}
+
+/// How long a sealed VM's PID 1 waits, after its workload ends, before the VM
+/// ends (see `spawn_and_reap`).
+const SEALED_OUTPUT_SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// A prepared sealed command has its own environment and credentials. It has
+/// inherited limits already and never enters the ordinary dispatcher/export path.
+pub(crate) fn run_released(command: Command) -> Result<(), InitError> {
+    install_signal_handlers();
+    spawn_and_reap(command, None, false)
+}
+
+fn spawn_and_reap(
+    mut command: Command,
+    export: Option<&Path>,
+    legacy: bool,
+) -> Result<(), InitError> {
+    let child = command
         .stdin(Stdio::null())
         // Its own process group, apart from PID 1 and the exec sessions.
         .process_group(0)
@@ -215,7 +233,9 @@ fn run_worker(cmd: &str, workdir: &str, export: Option<&Path>) -> Result<(), Ini
     let child_pid = child.id() as i32;
     CHILD_PID.store(child_pid, Ordering::SeqCst);
 
-    attach_to_worker_cgroup(child_pid);
+    if legacy {
+        attach_to_worker_cgroup(child_pid);
+    }
 
     // PID 1 supervisor loop: wait for children, reap orphans (INIT-07).
     // Before applying our own termination logic, consult the shell
@@ -246,6 +266,12 @@ fn run_worker(cmd: &str, workdir: &str, export: Option<&Path>) -> Result<(), Ini
         }
     };
 
+    if !legacy {
+        // A sealed VM: the workload's last bytes on the output port are only
+        // queued for the host, and the VMM drops what it has not taken when it
+        // exits. Give its console worker a moment before the end.
+        std::thread::sleep(SEALED_OUTPUT_SETTLE);
+    }
     let status = match export {
         Some(dest) if status == 0 => export_root(dest),
         Some(_) => {

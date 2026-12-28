@@ -65,7 +65,7 @@ impl InFlight {
         let sender = self
             .response
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         sender.is_some_and(|sender| sender.send(reader).is_ok())
     }

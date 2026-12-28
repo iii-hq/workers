@@ -14,6 +14,9 @@ pub struct UploadRequest {
     pub upload_id: String,
 }
 
-pub async fn handle(deps: &Deps, req: UploadRequest) -> Result<UploadProgress, SessionError> {
+pub async fn handle_upload_status(
+    deps: &Deps,
+    req: UploadRequest,
+) -> Result<UploadProgress, SessionError> {
     deps.service.upload_status(req).await
 }

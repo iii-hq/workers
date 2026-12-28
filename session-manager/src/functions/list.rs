@@ -103,7 +103,7 @@ pub struct ListResponse {
     pub totals: Option<ListTotals>,
 }
 
-pub async fn handle(deps: &Deps, req: ListRequest) -> Result<ListResponse, SessionError> {
+pub async fn handle_list(deps: &Deps, req: ListRequest) -> Result<ListResponse, SessionError> {
     let (resp, _) = deps.service.list(req).await?;
     Ok(resp)
 }

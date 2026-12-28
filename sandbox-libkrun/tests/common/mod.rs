@@ -5,4 +5,5 @@
 // See LICENSE and PATENTS files for details.
 
 pub mod assertions;
+pub mod home;
 pub mod sandbox_fakes;

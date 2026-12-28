@@ -74,7 +74,7 @@ fn mutations_for(base: &str) -> PreGenerateMutations {
 /// `pre_generate` hook entrypoint: return a `system_prompt` mutation that appends the
 /// web guidance to a non-empty base. Observed `fail_open`, so an error here never blocks
 /// a turn.
-pub async fn handle(
+pub async fn add_guidance(
     event: PreGenerateEvent,
 ) -> Result<PreGenerateResponse, iii_sdk::errors::Error> {
     Ok(PreGenerateResponse {

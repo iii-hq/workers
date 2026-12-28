@@ -360,7 +360,7 @@ impl SessionService {
     // Lifecycle
     // -----------------------------------------------------------------
 
-    pub async fn create(&self, req: CreateRequest) -> ServiceResult<CreateResponse> {
+    pub async fn create_session(&self, req: CreateRequest) -> ServiceResult<CreateResponse> {
         let harness = checked_harness(req.harness)?;
         archive::refuse_archived_at_write(
             req.metadata
@@ -859,7 +859,7 @@ impl SessionService {
 
     /// `session::archive`: mark a root conversation archived, at `at` (an
     /// import's date, at most now) or now.
-    pub async fn archive(
+    pub async fn archive_root(
         &self,
         session_id: &str,
         at: Option<i64>,
@@ -3011,7 +3011,7 @@ mod tests {
         let store = Arc::new(UpdateBeforeRead::new(inner.clone()));
         let service = SessionService::new(store.clone(), &WorkerConfig::default());
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: Some("race".into()),
                 description: None,
                 kind: None,
@@ -3063,7 +3063,7 @@ mod tests {
         let store = Arc::new(UpdateBeforeRead::new(inner.clone()));
         let service = Arc::new(SessionService::new(store.clone(), &WorkerConfig::default()));
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: Some("race".into()),
                 description: None,
                 kind: None,
@@ -3104,7 +3104,7 @@ mod tests {
         let store = Arc::new(UpdateBeforeRead::new(inner.clone()));
         let service = SessionService::new(store.clone(), &WorkerConfig::default());
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: Some("race".into()),
                 description: None,
                 kind: None,
@@ -3225,7 +3225,7 @@ mod tests {
         let service = SessionService::with_config_cell(store, cell.clone());
         for text in ["walrus one", "walrus two"] {
             let (created, _) = service
-                .create(serde_json::from_value(serde_json::json!({})).unwrap())
+                .create_session(serde_json::from_value(serde_json::json!({})).unwrap())
                 .await
                 .expect("create");
             service
@@ -3289,7 +3289,7 @@ mod tests {
             &WorkerConfig::default(),
         );
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: Some("notes".into()),
                 description: None,
                 kind: None,
@@ -3353,7 +3353,7 @@ mod tests {
         let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
         let service = SessionService::new(store, &WorkerConfig::default());
         let (created, _) = service
-            .create(serde_json::from_value(serde_json::json!({})).unwrap())
+            .create_session(serde_json::from_value(serde_json::json!({})).unwrap())
             .await
             .expect("create");
         let result: AgentMessage = serde_json::from_value(serde_json::json!({
@@ -3397,7 +3397,7 @@ mod tests {
         let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
         let service = SessionService::new(store, &WorkerConfig::default());
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: None,
                 description: None,
                 kind: None,
@@ -3497,7 +3497,7 @@ mod tests {
         let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
         let service = SessionService::new(store, &WorkerConfig::default());
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: None,
                 description: None,
                 kind: None,
@@ -3640,7 +3640,7 @@ mod tests {
         exchanges: &[(&str, &str, &str)],
     ) -> String {
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: Some(title.into()),
                 description: None,
                 kind: None,
@@ -3788,7 +3788,7 @@ mod tests {
         texts: &[&str],
     ) -> String {
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: Some(title.into()),
                 description: None,
                 kind: None,
@@ -4107,7 +4107,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let service = ticking_service(&dir);
         let (created, _) = service
-            .create(CreateRequest {
+            .create_session(CreateRequest {
                 title: Some("notes".into()),
                 description: None,
                 kind: None,
@@ -4249,7 +4249,7 @@ mod tests {
         let (root, ..) = conversation_tree(&service).await;
         let before = service.get_meta(&root).await.unwrap().unwrap();
 
-        let ((meta, changed), events) = service.archive(&root, None).await.expect("archive");
+        let ((meta, changed), events) = service.archive_root(&root, None).await.expect("archive");
         assert!(changed);
         assert_eq!(events.len(), 1);
         assert_eq!(
@@ -4266,7 +4266,7 @@ mod tests {
         );
 
         // Again: the first date stays, nothing is written or emitted.
-        let ((again, changed), events) = service.archive(&root, None).await.expect("archive");
+        let ((again, changed), events) = service.archive_root(&root, None).await.expect("archive");
         assert!(!changed);
         assert!(events.is_empty());
         assert_eq!(archive::archived_at(&again), Some(at));
@@ -4299,7 +4299,7 @@ mod tests {
             let guard = service.lock_session(&root).await;
             let write = async {
                 if archiving {
-                    service.archive(&root, None).await
+                    service.archive_root(&root, None).await
                 } else {
                     service.unarchive(&root).await
                 }
@@ -4332,7 +4332,7 @@ mod tests {
         let (_, sub, _, side, _) = conversation_tree(&service).await;
         for child in [&sub, &side] {
             for result in [
-                service.archive(child, None).await,
+                service.archive_root(child, None).await,
                 service.unarchive(child).await,
             ] {
                 let err = result.expect_err("a child is refused");
@@ -4344,7 +4344,7 @@ mod tests {
             }
         }
         let err = service
-            .archive("s_missing", None)
+            .archive_root("s_missing", None)
             .await
             .expect_err("unknown");
         assert!(matches!(err, SessionError::NotFound(_)), "{err}");
@@ -4355,7 +4355,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let service = ticking_service(&dir);
         let (root, sub, subsub, side, other) = conversation_tree(&service).await;
-        service.archive(&root, None).await.expect("archive");
+        service.archive_root(&root, None).await.expect("archive");
 
         let mut only = list_ids(&service, serde_json::json!({ "archived": "only" })).await;
         only.sort();
@@ -4443,7 +4443,7 @@ mod tests {
             (&ids[3], 200),
         ] {
             service
-                .archive(id, Some(at))
+                .archive_root(id, Some(at))
                 .await
                 .expect("archive at a past date");
         }
@@ -4484,8 +4484,8 @@ mod tests {
         put_bytes(&service, &sub, 20_000).await;
         put_bytes(&service, &side, 1_000).await;
         put_bytes(&service, &other, 40_000).await;
-        service.archive(&root, None).await.expect("archive");
-        service.archive(&other, None).await.expect("archive");
+        service.archive_root(&root, None).await.expect("archive");
+        service.archive_root(&other, None).await.expect("archive");
 
         let sizes = service
             .sizes(SizesRequest {
@@ -4576,8 +4576,8 @@ mod tests {
         let service = ticking_service(&dir);
         let (root, ..) = conversation_tree(&service).await;
         let lone = session_with(&service, "lone", serde_json::json!({}), &[]).await;
-        service.archive(&root, None).await.expect("archive");
-        service.archive(&lone, None).await.expect("archive");
+        service.archive_root(&root, None).await.expect("archive");
+        service.archive_root(&lone, None).await.expect("archive");
         let (resp, _) = service
             .list(list_req(serde_json::json!({
                 "archived": "only", "roots": true, "limit": 0, "include_totals": true
@@ -4621,7 +4621,7 @@ mod tests {
         )
         .await;
         let live = session_with(&service, "live", serde_json::json!({}), &["walrus live"]).await;
-        service.archive(&root, None).await.expect("archive");
+        service.archive_root(&root, None).await.expect("archive");
         let search = |archived: Option<ArchivedFilter>| {
             let service = &service;
             async move {
@@ -4661,7 +4661,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let service = ticking_service(&dir);
         let id = session_with(&service, "c", serde_json::json!({ "model": "a" }), &[]).await;
-        let ((archived, _), _) = service.archive(&id, None).await.expect("archive");
+        let ((archived, _), _) = service.archive_root(&id, None).await.expect("archive");
         let at = archive::archived_at(&archived).expect("archived");
         let set = |metadata: serde_json::Value| SetMetaRequest {
             session_id: id.clone(),
@@ -4695,7 +4695,7 @@ mod tests {
             &["hi"],
         )
         .await;
-        service.archive(&id, None).await.expect("archive");
+        service.archive_root(&id, None).await.expect("archive");
         let entry_id = service
             .store
             .get_active_leaf(&id)
@@ -4814,7 +4814,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "metadata": { "archived_at": 5 } }))
                 .expect("create request");
         assert!(matches!(
-            service.create(create).await,
+            service.create_session(create).await,
             Err(SessionError::InvalidRequest(_))
         ));
         let ensure = |session_id: &str| -> EnsureRequest {
@@ -4835,17 +4835,17 @@ mod tests {
 
         // archive { at }: the past is recorded, the future refused.
         assert!(matches!(
-            service.archive(&id, Some(i64::MAX)).await,
+            service.archive_root(&id, Some(i64::MAX)).await,
             Err(SessionError::InvalidRequest(_))
         ));
         assert!(matches!(
-            service.archive(&id, Some(-1)).await,
+            service.archive_root(&id, Some(-1)).await,
             Err(SessionError::InvalidRequest(_))
         ));
-        let ((meta, changed), _) = service.archive(&id, Some(42)).await.expect("archive");
+        let ((meta, changed), _) = service.archive_root(&id, Some(42)).await.expect("archive");
         assert!(changed);
         assert_eq!(archive::archived_at(&meta), Some(42));
-        let ((meta, changed), _) = service.archive(&id, Some(7)).await.expect("again");
+        let ((meta, changed), _) = service.archive_root(&id, Some(7)).await.expect("again");
         assert!(!changed);
         assert_eq!(archive::archived_at(&meta), Some(42));
     }
@@ -4897,7 +4897,7 @@ mod tests {
 
     async fn fs_session(service: &SessionService) -> String {
         let (created, _) = service
-            .create(serde_json::from_value(serde_json::json!({})).unwrap())
+            .create_session(serde_json::from_value(serde_json::json!({})).unwrap())
             .await
             .expect("create");
         created.session_id

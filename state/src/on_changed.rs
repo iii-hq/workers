@@ -113,7 +113,20 @@ where
 /// The event as JSON. Every field already holds JSON or a string: move them
 /// rather than serializing `old_value` / `new_value` into a second identical
 /// tree.
-pub(crate) fn event_json(event: StateEventData) -> Value {
+pub(crate) fn event_json(mut event: StateEventData) -> Value {
+    let (writer, order) = (event.writer.take(), event.order);
+    let mut object = change_json(event);
+    if let Some(writer) = writer {
+        object.insert("writer".into(), serde_json::json!(writer));
+    }
+    if let Some(order) = order {
+        object.insert("order".into(), order.into());
+    }
+    Value::Object(object)
+}
+
+/// The fields of an event that say what changed, without who wrote it and when.
+pub(crate) fn change_json(event: StateEventData) -> serde_json::Map<String, Value> {
     let kind = match event.event_type {
         StateEventType::Created => "state:created",
         StateEventType::Updated => "state:updated",
@@ -126,13 +139,7 @@ pub(crate) fn event_json(event: StateEventData) -> Value {
     object.insert("key".into(), Value::String(event.key));
     object.insert("old_value".into(), event.old_value.unwrap_or(Value::Null));
     object.insert("new_value".into(), event.new_value);
-    if let Some(writer) = event.writer {
-        object.insert("writer".into(), serde_json::json!(writer));
-    }
-    if let Some(order) = event.order {
-        object.insert("order".into(), order.into());
-    }
-    Value::Object(object)
+    object
 }
 
 #[cfg(test)]
@@ -232,7 +239,12 @@ mod tests {
                 order,
             };
             let expected = serde_json::to_value(&e).unwrap();
-            assert_eq!(event_json(e), expected);
+            let mut change = expected.clone();
+            let fields = change.as_object_mut().unwrap();
+            fields.remove("writer");
+            fields.remove("order");
+            assert_eq!(Value::Object(change_json(e.clone())), change);
+            assert_eq!(event_json(e).to_string(), expected.to_string());
         }
     }
 

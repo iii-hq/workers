@@ -24,6 +24,8 @@
 //! 6. `kits.lock`, last; then the skill folders' markers are confirmed or
 //!    released.
 
+use crate::fx::{AgentsFolder, SkillsFolder};
+use iii_sdk::fx::{Delete, Fx, Read, Write};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -235,7 +237,7 @@ pub fn revalidate(
             .iter()
             .any(|f| FileTarget::of(&f.path) == Some(target));
         let root = env.target_root(target).map(|p| p.display().to_string());
-        if touched && root != targets.get(target).folder {
+        if touched && root != targets.of_target(target).folder {
             return Err(ApplyError::Stale(format!(
                 "the skills folder of {} changed after the plan was made",
                 target.readers()
@@ -551,7 +553,7 @@ pub async fn apply_plan(
     let mut bodies: BTreeMap<String, String> = BTreeMap::new();
     let mut downloaded: BTreeMap<String, String> = BTreeMap::new();
     if let Some(to) = &plan.to {
-        let files = registry.download(&plan.kit, to, env.ci).await?;
+        let files = registry.download_kit_files(&plan.kit, to, env.ci).await?;
         let (index, _) = super::plan::index_files(&plan.kit, &files, &plan.targets());
         for (path, (_, sha, _)) in index {
             downloaded.insert(path, sha);
@@ -765,7 +767,10 @@ pub async fn apply_plan(
         } else if action.delete {
             if abs.exists() {
                 crate::sources::mark_self_write(&abs);
-                if let Err(e) = std::fs::remove_file(&abs) {
+                if let Err(e) = std::fs::remove_file(&abs)
+                    .fx::<Delete<AgentsFolder>>()
+                    .fx::<Delete<SkillsFolder>>()
+                {
                     let e = format!("delete {}: {e}", abs.display());
                     set_step(&mut progress, "files", StepState::Failed, Some(e.clone()));
                     progress.error = Some(e.clone());
@@ -947,7 +952,7 @@ pub async fn apply_plan(
             }
         }
     }
-    if let Err(e) = lock.write(&env.lock_path) {
+    if let Err(e) = lock.write_lock_file(&env.lock_path) {
         set_step(&mut progress, "lock", StepState::Failed, Some(e.clone()));
         progress.error = Some(e.clone());
         save_progress(env, &mut record, &progress, on_progress);
@@ -965,7 +970,7 @@ pub async fn apply_plan(
     report.warnings.extend(warnings);
     on_progress(&progress);
     report.steps = progress.steps.clone();
-    let _ = store::delete(&env.plans_dir, &plan.plan_id);
+    let _ = store::delete_plan(&env.plans_dir, &plan.plan_id);
     Ok(report)
 }
 
@@ -1015,7 +1020,7 @@ async fn run_workers(
                 .unwrap_or("0")
         );
         let op = compose
-            .add(to_add.to_vec(), &op)
+            .add_workers(to_add.to_vec(), &op)
             .await
             .map_err(|e| format!("D515 compose_error: compose::add failed: {e}"))?;
         let header = format!("compose::add {}", names.join(", "));
@@ -1050,7 +1055,7 @@ async fn run_workers(
         save_progress(env, record, progress, on_progress);
         let op = format!("kits-remove-{suffix}");
         let op = compose
-            .remove(to_remove.to_vec(), &op)
+            .remove_workers(to_remove.to_vec(), &op)
             .await
             .map_err(|e| format!("D515 compose_error: compose::remove failed: {e}"))?;
         let outcome = wait_operation(compose, &op, timing.poll, timing.deadline, |_| {}).await?;
@@ -1070,7 +1075,7 @@ fn save_progress(
     on_progress: &(dyn Fn(&ApplyProgress) + Send + Sync),
 ) {
     record.progress = Some(progress.clone());
-    if let Err(e) = store::save(&env.plans_dir, record) {
+    if let Err(e) = store::save_plan(&env.plans_dir, record) {
         tracing::warn!(error = %e, "could not journal kit apply progress");
     }
     on_progress(progress);
@@ -1163,7 +1168,10 @@ fn write_project_file(
     journaled: Option<&str>,
     text: &str,
 ) -> Result<(), String> {
-    let now = match std::fs::read(abs) {
+    let now = match std::fs::read(abs)
+        .fx::<Read<AgentsFolder>>()
+        .fx::<Read<SkillsFolder>>()
+    {
         Ok(bytes) => Some(sha256_hex(&bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => {
@@ -1178,9 +1186,14 @@ fn write_project_file(
         return Ok(()); // already there: writing it again could only undo an edit
     }
     if now.is_some() {
-        return crate::sources::write_file_atomic(abs, text.as_bytes());
+        return crate::sources::write_file_atomic(abs, text.as_bytes())
+            .fx::<Write<AgentsFolder>>()
+            .fx::<Write<SkillsFolder>>();
     }
-    if crate::sources::create_file_atomic(abs, text.as_bytes())? {
+    if crate::sources::create_file_atomic(abs, text.as_bytes())
+        .fx::<Write<AgentsFolder>>()
+        .fx::<Write<SkillsFolder>>()?
+    {
         return Ok(());
     }
     Err(left_alone(file))
@@ -1286,7 +1299,7 @@ fn back_up_replaced(
     if file.base.as_deref() == Some(sha.as_str()) || pristine_other {
         return Ok((None, Some(sha)));
     }
-    let copy = claude::back_up(backup_root, &file.path, &current)?;
+    let copy = claude::back_up_skill(backup_root, &file.path, &current)?;
     Ok((Some(copy.display().to_string()), Some(sha)))
 }
 
@@ -1522,7 +1535,7 @@ async fn update_claude_markers(
     for skill in skills {
         // A target that is off keeps its markers as they are.
         let (true, Some(root)) = (
-            targets.get(skill.target).enabled,
+            targets.of_target(skill.target).enabled,
             env.target_root(skill.target),
         ) else {
             continue;
@@ -1579,7 +1592,7 @@ fn prune_empty_dirs(file: &std::path::Path, skills_folder: &std::path::Path) {
         if !d.starts_with(skills_folder) || d == skills_folder {
             break;
         }
-        if std::fs::remove_dir(d).is_err() {
+        if std::fs::remove_dir(d).fx::<Delete<SkillsFolder>>().is_err() {
             break;
         }
         dir = d.parent();

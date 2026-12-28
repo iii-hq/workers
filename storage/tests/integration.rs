@@ -555,7 +555,7 @@ async fn multipart_controls_contract() {
     let endpoint = std::env::var("S3_TEST_ENDPOINT").unwrap();
     let bucket = std::env::var("S3_TEST_BUCKET").unwrap();
     let region = std::env::var("S3_TEST_REGION").unwrap();
-    let backend = S3Backend::build(
+    let backend = S3Backend::from_opts(
         S3BackendOpts {
             region: &region,
             credentials: Some(S3StaticCreds {
@@ -671,7 +671,7 @@ async fn multipart_controls_contract() {
         },
     )
     .await;
-    let head = head_object::handle(
+    let head = head_object::handle_head(
         &state,
         head_object::HeadReq {
             bucket: "test".into(),

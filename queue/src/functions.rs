@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
+use iii_sdk::fx::{Commutative, Delete, Fx, Idempotent, Read, Write};
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,7 @@ use tokio::time::Instant;
 use crate::adapter::{Found, FunctionQueueConfig, LOOK, LookedAt, QueueAdapter, SwappableAdapter};
 use crate::adapters::builtin::is_envelope;
 use crate::cut::{Cut, shorten};
+use crate::fx::Jobs;
 use crate::runtime::{DefineQueueInput, EnqueueInput, FunctionQueueRuntime};
 use crate::steps::Steps;
 use crate::store::{Job, Look, Waiting};
@@ -138,8 +140,8 @@ pub struct DiscardMessagesResult {
     pub not_found_yet: Option<NotFoundYet>,
 }
 
-/// Acknowledgement type for `iii::durable::publish`. The function always
-/// returns `null` on the wire (engine parity — the builtin returns
+/// Acknowledgement type for `iii::durable::publish`. A message the transport
+/// took returns `null` on the wire (engine parity — the builtin returns
 /// `Success(None)`); this type exists so the registered response schema is
 /// typed instead of `AnyValue`, which the registry publish gate rejects.
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
@@ -500,93 +502,90 @@ pub fn register_all(
         .metadata(json!({ "title": "Send a message to a topic" })),
     );
 
-    for (id, scope, description) in [
-        (
-            REDRIVE_FN_ID,
-            Scope::Listened,
-            "Redrive all DLQ messages back to the main queue",
-        ),
-        (
-            QUEUE_REDRIVE_FN_ID,
-            Scope::All,
+    // The three older ids reach no more than the listeners, and refuse no step.
+    let own_adapter = adapter.clone();
+    project_iii.register_function(
+        REDRIVE_FN_ID,
+        RegisterFunction::new_async(move |input: RedriveInput| {
+            let adapter = own_adapter.clone();
+            async move { redrive(adapter, Scope::Listened, input).await }
+        })
+        .description("Redrive all DLQ messages back to the main queue")
+        .metadata(json!({ "title": "Put back all that gave up in a queue" })),
+    );
+
+    let (own_adapter, own_steps) = (adapter.clone(), steps.clone());
+    project_iii.register_function(
+        QUEUE_REDRIVE_FN_ID,
+        RegisterFunction::new_async(move |input: RedriveInput| {
+            let (adapter, steps) = (own_adapter.clone(), own_steps.clone());
+            async move {
+                steps.refuse(QUEUE_REDRIVE_FN_ID).await?;
+                redrive(adapter, Scope::All, input).await
+            }
+        })
+        .description(
             "Put back every message of a queue that gave up. Writes: each is tried again from \
              the first try",
-        ),
-    ] {
-        let (adapter, steps) = (adapter.clone(), steps.clone());
-        project_iii.register_function(
-            id,
-            RegisterFunction::new_async(move |input: RedriveInput| {
-                let (adapter, steps) = (adapter.clone(), steps.clone());
-                async move {
-                    if scope == Scope::All {
-                        steps.refuse(id).await?;
-                    }
-                    redrive(adapter, scope, input).await
-                }
-            })
-            .description(description)
-            .metadata(json!({ "title": "Put back all that gave up in a queue" })),
-        );
-    }
+        )
+        .metadata(json!({ "title": "Put back all that gave up in a queue" })),
+    );
 
-    for (id, scope, description) in [
-        (
-            REDRIVE_MESSAGE_FN_ID,
-            Scope::Listened,
-            "Redrive a single DLQ message by ID back to the main queue",
-        ),
-        (
-            QUEUE_REDRIVE_MESSAGE_FN_ID,
-            Scope::All,
+    let own_adapter = adapter.clone();
+    project_iii.register_function(
+        REDRIVE_MESSAGE_FN_ID,
+        RegisterFunction::new_async(move |input: RedriveSingleInput| {
+            let adapter = own_adapter.clone();
+            async move { redrive_message(adapter, Scope::Listened, input).await }
+        })
+        .description("Redrive a single DLQ message by ID back to the main queue")
+        .metadata(json!({ "title": "Put back one message that gave up" })),
+    );
+
+    let (own_adapter, own_steps) = (adapter.clone(), steps.clone());
+    project_iii.register_function(
+        QUEUE_REDRIVE_MESSAGE_FN_ID,
+        RegisterFunction::new_async(move |input: RedriveSingleInput| {
+            let (adapter, steps) = (own_adapter.clone(), own_steps.clone());
+            async move {
+                steps.refuse(QUEUE_REDRIVE_MESSAGE_FN_ID).await?;
+                redrive_message(adapter, Scope::All, input).await
+            }
+        })
+        .description(
             "Put back one message that gave up. Writes: it is tried again from the first try",
-        ),
-    ] {
-        let (adapter, steps) = (adapter.clone(), steps.clone());
-        project_iii.register_function(
-            id,
-            RegisterFunction::new_async(move |input: RedriveSingleInput| {
-                let (adapter, steps) = (adapter.clone(), steps.clone());
-                async move {
-                    if scope == Scope::All {
-                        steps.refuse(id).await?;
-                    }
-                    redrive_message(adapter, scope, input).await
-                }
-            })
-            .description(description)
-            .metadata(json!({ "title": "Put back one message that gave up" })),
-        );
-    }
+        )
+        .metadata(json!({ "title": "Put back one message that gave up" })),
+    );
 
-    for (id, scope, description) in [
-        (
-            DISCARD_MESSAGE_FN_ID,
-            Scope::Listened,
-            "Discard (purge) a single DLQ message by ID",
-        ),
-        (
-            QUEUE_DISCARD_FN_ID,
-            Scope::All,
+    let own_adapter = adapter.clone();
+    project_iii.register_function(
+        DISCARD_MESSAGE_FN_ID,
+        RegisterFunction::new_async(move |input: RedriveSingleInput| {
+            let adapter = own_adapter.clone();
+            async move { discard_message(adapter, Scope::Listened, input).await }
+        })
+        // No law, here and in `queue::discard`: on RabbitMQ a second call
+        // removes the copy of the job in the DLQ of another subscription.
+        .description("Discard (purge) a single DLQ message by ID")
+        .metadata(json!({ "title": "Throw away one message that gave up" })),
+    );
+
+    let (own_adapter, own_steps) = (adapter.clone(), steps.clone());
+    project_iii.register_function(
+        QUEUE_DISCARD_FN_ID,
+        RegisterFunction::new_async(move |input: RedriveSingleInput| {
+            let (adapter, steps) = (own_adapter.clone(), own_steps.clone());
+            async move {
+                steps.refuse(QUEUE_DISCARD_FN_ID).await?;
+                discard_message(adapter, Scope::All, input).await
+            }
+        })
+        .description(
             "Throw away one message that gave up, for good. Writes: it cannot be brought back",
-        ),
-    ] {
-        let (adapter, steps) = (adapter.clone(), steps.clone());
-        project_iii.register_function(
-            id,
-            RegisterFunction::new_async(move |input: RedriveSingleInput| {
-                let (adapter, steps) = (adapter.clone(), steps.clone());
-                async move {
-                    if scope == Scope::All {
-                        steps.refuse(id).await?;
-                    }
-                    discard_message(adapter, scope, input).await
-                }
-            })
-            .description(description)
-            .metadata(json!({ "title": "Throw away one message that gave up" })),
-        );
-    }
+        )
+        .metadata(json!({ "title": "Throw away one message that gave up" })),
+    );
 
     let (many_adapter, many_steps) = (adapter.clone(), steps.clone());
     project_iii.register_function(
@@ -642,52 +641,64 @@ pub fn register_all(
         .metadata(json!({ "title": "Fix a message and put it back" })),
     );
 
-    for (id, description) in [
-        (
-            LIST_TOPICS_FN_ID,
-            "List all queue topics with their broker type",
-        ),
-        (
-            QUEUE_TOPICS_FN_ID,
-            "The queues and topics there are, with their broker type. Read-only",
-        ),
-    ] {
-        let adapter = adapter.clone();
-        project_iii.register_function(
-            id,
-            RegisterFunction::new_async(move |_input: ListTopicsInput| {
-                let adapter = adapter.clone();
-                async move { list_topics(adapter).await }
-            })
-            .description(description)
-            .metadata(json!({ "title": "List the queues and topics" })),
-        );
-    }
+    // One statement for each id: a law goes on the registration of one function.
+    let list_adapter = adapter.clone();
+    project_iii.register_function(
+        LIST_TOPICS_FN_ID,
+        RegisterFunction::new_async(move |_input: ListTopicsInput| {
+            let adapter = list_adapter.clone();
+            async move { list_topics(adapter).await }
+        })
+        .description("List all queue topics with their broker type")
+        .metadata(json!({ "title": "List the queues and topics" }))
+        .fx::<Idempotent>()
+        .fx::<Commutative>(),
+    );
+    let topics_adapter = adapter.clone();
+    project_iii.register_function(
+        QUEUE_TOPICS_FN_ID,
+        RegisterFunction::new_async(move |_input: ListTopicsInput| {
+            let adapter = topics_adapter.clone();
+            async move { list_topics(adapter).await }
+        })
+        .description("The queues and topics there are, with their broker type. Read-only")
+        .metadata(json!({ "title": "List the queues and topics" }))
+        .fx::<Idempotent>()
+        .fx::<Commutative>(),
+    );
 
-    for (id, description) in [
-        (
-            TOPIC_STATS_FN_ID,
-            "Get queue depth, delivered and failed counts for a topic",
-        ),
-        (
-            QUEUE_STATS_FN_ID,
+    let (topic_stats_adapter, topic_stats_runtime) = (adapter.clone(), runtime.clone());
+    project_iii.register_function(
+        TOPIC_STATS_FN_ID,
+        RegisterFunction::new_async(move |input: TopicStatsInput| {
+            let (adapter, runtime) = (topic_stats_adapter.clone(), topic_stats_runtime.clone());
+            async move {
+                let config = runtime.config_snapshot().await;
+                topic_stats(adapter, config.queue_configs.get(&input.topic), input).await
+            }
+        })
+        .description("Get queue depth, delivered and failed counts for a topic")
+        .metadata(json!({ "title": "See what waits and gave up in a queue" }))
+        .fx::<Idempotent>()
+        .fx::<Commutative>(),
+    );
+    let (stats_adapter, stats_runtime) = (adapter.clone(), runtime.clone());
+    project_iii.register_function(
+        QUEUE_STATS_FN_ID,
+        RegisterFunction::new_async(move |input: TopicStatsInput| {
+            let (adapter, runtime) = (stats_adapter.clone(), stats_runtime.clone());
+            async move {
+                let config = runtime.config_snapshot().await;
+                topic_stats(adapter, config.queue_configs.get(&input.topic), input).await
+            }
+        })
+        .description(
             "What waits in a queue, what gave up, what it did so far and its rules. Read-only",
-        ),
-    ] {
-        let (adapter, runtime) = (adapter.clone(), runtime.clone());
-        project_iii.register_function(
-            id,
-            RegisterFunction::new_async(move |input: TopicStatsInput| {
-                let (adapter, runtime) = (adapter.clone(), runtime.clone());
-                async move {
-                    let config = runtime.config_snapshot().await;
-                    topic_stats(adapter, config.queue_configs.get(&input.topic), input).await
-                }
-            })
-            .description(description)
-            .metadata(json!({ "title": "See what waits and gave up in a queue" })),
-        );
-    }
+        )
+        .metadata(json!({ "title": "See what waits and gave up in a queue" }))
+        .fx::<Idempotent>()
+        .fx::<Commutative>(),
+    );
 
     let dlq_topics_adapter = adapter.clone();
     project_iii.register_function(
@@ -697,7 +708,9 @@ pub fn register_all(
             async move { dlq_topics(adapter).await }
         })
         .description("List dead-letter (DLQ) topics with their message counts")
-        .metadata(json!({ "title": "List the queues where messages gave up" })),
+        .metadata(json!({ "title": "List the queues where messages gave up" }))
+        .fx::<Idempotent>()
+        .fx::<Commutative>(),
     );
 
     let dlq_messages_adapter = adapter.clone();
@@ -707,6 +720,7 @@ pub fn register_all(
             let adapter = dlq_messages_adapter.clone();
             async move { dlq_messages(adapter, input).await }
         })
+        // No law: a look at a quorum DLQ puts what it saw behind the others.
         .description("Browse the dead-lettered (DLQ) messages of a queue")
         .metadata(json!({ "title": "See the messages that gave up, and why" })),
     );
@@ -718,6 +732,7 @@ pub fn register_all(
             let adapter = dead_adapter.clone();
             async move { dead(adapter, input).await }
         })
+        // No law, as for `engine::queue::dlq_messages`.
         .description(
             "The messages of a queue that gave up, whole, with why each try failed. Read-only, \
              and it can hold customers' data",
@@ -732,6 +747,7 @@ pub fn register_all(
             let adapter = find_adapter.clone();
             async move { find(adapter, input).await }
         })
+        // No law, as for `engine::queue::dlq_messages`.
         .description(
             "The messages with these ids among the ones that gave up, wherever they are in the \
              list. Read-only, and it can hold customers' data",
@@ -752,7 +768,9 @@ pub fn register_all(
             "Which messages wait in a queue, when each is tried next, and how many run now. \
              Read-only; with `payloads` it can hold customers' data",
         )
-        .metadata(json!({ "title": "See which messages wait in a queue" })),
+        .metadata(json!({ "title": "See which messages wait in a queue" }))
+        .fx::<Idempotent>()
+        .fx::<Commutative>(),
     );
 }
 
@@ -778,7 +796,11 @@ pub async fn publish(
         return Err(not_a_topic(&input.topic));
     }
     check_depth(&input.data).map_err(handler_error)?;
-    adapter.enqueue(&input.topic, input.data, None, None).await;
+    adapter
+        .enqueue(&input.topic, input.data, None, None)
+        .fx::<Write<Jobs>>()
+        .await
+        .map_err(|e| Error::Handler(format!("{e:#}")))?;
     // Always `None` → `null` on the wire, matching the engine builtin's
     // `Success(None)`. The `PublishAck` type only exists to keep the
     // registered response schema typed.
@@ -795,21 +817,17 @@ pub enum Scope {
 }
 
 /// The names the adapter's calls take for `topic`: itself first.
-async fn places(
-    adapter: &SwappableAdapter,
-    scope: Scope,
-    topic: &str,
-) -> Result<Vec<String>, Error> {
+async fn places(adapter: &SwappableAdapter, scope: Scope, topic: &str) -> Vec<String> {
     let mut places = vec![topic.to_string()];
     if scope == Scope::All {
-        let left = adapter.left_behind().await.map_err(handler_error)?;
+        let left = adapter.left_behind().await.fx::<Read<Jobs>>();
         places.extend(
             left.into_iter()
                 .filter(|left| left.topic == topic && left.queue != topic)
                 .map(|left| left.queue),
         );
     }
-    Ok(places)
+    places
 }
 
 /// How deep a job's data can be nested. The store file, the delivery and the
@@ -874,8 +892,13 @@ pub async fn redrive(
         return Err(Error::Handler("Queue name is required".to_string()));
     }
     let mut redriven = 0;
-    for place in places(&adapter, scope, &input.queue).await? {
-        redriven += adapter.redrive_dlq(&place).await.map_err(handler_error)?;
+    for place in places(&adapter, scope, &input.queue).await {
+        redriven += adapter
+            .redrive_dlq(&place)
+            .await
+            .fx::<Read<Jobs>>()
+            .fx::<Write<Jobs>>()
+            .map_err(handler_error)?;
     }
     Ok(RedriveResult {
         queue: input.queue,
@@ -890,10 +913,12 @@ pub async fn redrive_message(
 ) -> Result<RedriveSingleResult, Error> {
     validate_single_input(&input)?;
     let mut found = false;
-    for place in places(&adapter, scope, &input.queue).await? {
+    for place in places(&adapter, scope, &input.queue).await {
         found = adapter
             .redrive_dlq_message(&place, &input.message_id)
             .await
+            .fx::<Read<Jobs>>()
+            .fx::<Write<Jobs>>()
             .map_err(handler_error)?;
         if found {
             break;
@@ -913,10 +938,13 @@ pub async fn discard_message(
 ) -> Result<RedriveSingleResult, Error> {
     validate_single_input(&input)?;
     let mut found = false;
-    for place in places(&adapter, scope, &input.queue).await? {
+    for place in places(&adapter, scope, &input.queue).await {
         found = adapter
             .discard_dlq_message(&place, &input.message_id)
             .await
+            .fx::<Read<Jobs>>()
+            .fx::<Delete<Jobs>>()
+            .fx::<Write<Jobs>>() // the builtin store journals the discard
             .map_err(handler_error)?;
         if found {
             break;
@@ -936,12 +964,16 @@ pub async fn redrive_messages(
 ) -> Result<RedriveMessagesResult, Error> {
     let mut search = Search::new(message_ids(&input.queue, &input.message_ids)?, input.max_ms);
     let mut redriven = Vec::new();
-    for place in places(&adapter, Scope::All, &input.queue).await? {
+    for place in places(&adapter, Scope::All, &input.queue).await {
         if search.left.is_empty() {
             break;
         }
-        let went = adapter.redrive_dlq_messages(&place, &search.left, search.time_left());
-        let went = went.await.map_err(handler_error)?;
+        let went = adapter
+            .redrive_dlq_messages(&place, &search.left, search.time_left())
+            .await
+            .fx::<Read<Jobs>>()
+            .fx::<Write<Jobs>>()
+            .map_err(handler_error)?;
         redriven.extend(search.found(went, |id| id));
     }
     let (gone, not_found_yet) = search.end();
@@ -960,12 +992,17 @@ pub async fn discard_messages(
 ) -> Result<DiscardMessagesResult, Error> {
     let mut search = Search::new(message_ids(&input.queue, &input.message_ids)?, input.max_ms);
     let mut discarded = Vec::new();
-    for place in places(&adapter, Scope::All, &input.queue).await? {
+    for place in places(&adapter, Scope::All, &input.queue).await {
         if search.left.is_empty() {
             break;
         }
-        let went = adapter.discard_dlq_messages(&place, &search.left, search.time_left());
-        let went = went.await.map_err(handler_error)?;
+        let went = adapter
+            .discard_dlq_messages(&place, &search.left, search.time_left())
+            .await
+            .fx::<Read<Jobs>>()
+            .fx::<Delete<Jobs>>()
+            .fx::<Write<Jobs>>() // the builtin store journals the discard
+            .map_err(handler_error)?;
         discarded.extend(search.found(went, |id| id));
     }
     let (gone, not_found_yet) = search.end();
@@ -1061,6 +1098,7 @@ pub async fn list_topics(adapter: Arc<SwappableAdapter>) -> Result<Vec<TopicInfo
     let topics = adapter
         .list_topics()
         .await
+        .fx::<Read<Jobs>>()
         .map_err(|e| Error::Handler(e.to_string()))?;
     Ok(topics
         .into_iter()
@@ -1084,6 +1122,7 @@ pub async fn topic_stats(
     let stats = adapter
         .topic_stats(&input.topic)
         .await
+        .fx::<Read<Jobs>>()
         .map_err(|e| Error::Handler(e.to_string()))?;
     let dlq_depth = stats.known_dlq_depth().ok_or_else(|| {
         Error::Handler(
@@ -1137,10 +1176,12 @@ pub async fn replace(
         Ok(data)
     };
     let mut replaced = false;
-    for place in places(&adapter, Scope::All, &queue).await? {
+    for place in places(&adapter, Scope::All, &queue).await {
         replaced = adapter
             .replace_dlq_message(&place, &message_id, &fixed)
             .await
+            .fx::<Read<Jobs>>()
+            .fx::<Write<Jobs>>()
             .map_err(handler_error)?;
         if replaced {
             break;
@@ -1218,8 +1259,9 @@ pub async fn waiting(
         false => Look::First(input.limit.min(MAX_WAITING) as usize),
     };
     let mut waiting = Waiting::default();
-    for place in places(&adapter, Scope::All, &input.queue).await? {
-        let Some(one) = adapter.waiting(&place, look).await.map_err(handler_error)? else {
+    for place in places(&adapter, Scope::All, &input.queue).await {
+        let one = adapter.waiting(&place, look).await.fx::<Read<Jobs>>();
+        let Some(one) = one else {
             let name = adapter.current_name().await;
             return Err(Error::Handler(format!(
                 "the {name} adapter cannot say which messages wait without taking them"
@@ -1271,11 +1313,16 @@ pub async fn dlq_topics(adapter: Arc<SwappableAdapter>) -> Result<Vec<DlqTopicIn
     let topics = adapter
         .list_topics()
         .await
+        .fx::<Read<Jobs>>()
         .map_err(|e| Error::Handler(e.to_string()))?;
 
     let mut dlq_topics = Vec::new();
     for topic in topics {
-        let dlq_count = adapter.dlq_count(&topic.name).await.unwrap_or(0);
+        let dlq_count = adapter
+            .dlq_count(&topic.name)
+            .await
+            .fx::<Read<Jobs>>()
+            .unwrap_or(0);
         if dlq_count > 0 {
             dlq_topics.push(DlqTopicInfo {
                 topic: topic.name,
@@ -1294,10 +1341,11 @@ pub async fn dlq_messages(
     if input.topic.is_empty() {
         return Err(Error::Handler("topic is required".to_string()));
     }
-    let count = input.offset.saturating_add(input.limit) as usize;
+    let count = input.offset.saturating_add(input.limit);
     let values = adapter
-        .dlq_messages(&input.topic, count)
+        .dlq_peek(&input.topic, 0, count)
         .await
+        .fx::<Read<Jobs>>()
         .map_err(|e| Error::Handler(e.to_string()))?;
     Ok(values
         .into_iter()
@@ -1323,10 +1371,15 @@ pub async fn dead(
     }
     let count = input.offset.saturating_add(input.limit) as usize;
     let mut values = Vec::new();
-    for place in places(&adapter, Scope::All, &input.topic).await? {
+    for place in places(&adapter, Scope::All, &input.topic).await {
         if values.len() < count {
-            let more = adapter.dlq_messages(&place, count - values.len()).await;
-            values.extend(more.map_err(handler_error)?);
+            let left = (count - values.len()) as u64;
+            let more = adapter
+                .dlq_peek(&place, 0, left)
+                .await
+                .fx::<Read<Jobs>>()
+                .map_err(handler_error)?;
+            values.extend(more);
         }
     }
     let page = values
@@ -1345,12 +1398,15 @@ pub async fn dead(
 pub async fn find(adapter: Arc<SwappableAdapter>, input: FindInput) -> Result<FindResult, Error> {
     let mut search = Search::new(message_ids(&input.topic, &input.message_ids)?, input.max_ms);
     let mut values = Vec::new();
-    for place in places(&adapter, Scope::All, &input.topic).await? {
+    for place in places(&adapter, Scope::All, &input.topic).await {
         if search.left.is_empty() {
             break;
         }
-        let there = adapter.dlq_find(&place, &search.left, search.time_left());
-        let there = there.await.map_err(handler_error)?;
+        let there = adapter
+            .dlq_find(&place, &search.left, search.time_left())
+            .await
+            .fx::<Read<Jobs>>()
+            .map_err(handler_error)?;
         values.extend(search.found(there, |value| value["id"].as_str().unwrap_or_default()));
     }
     let (gone, not_found_yet) = search.end();
@@ -1437,7 +1493,9 @@ mod tests {
     use crate::adapter::TopicInfo as AdapterTopicInfo;
     use crate::store::{Counted, TopicStats};
     use crate::subscriber_config::SubscriberQueueConfig;
+    use crate::test_invoker::{TestInvoker, test_invoker};
     use serde_json::json;
+    use std::cmp::Reverse;
     use std::sync::Mutex as StdMutex;
     use std::time::Duration;
 
@@ -1459,6 +1517,7 @@ mod tests {
     /// propagate it 1:1).
     #[derive(Default)]
     struct MockAdapter {
+        enqueue_error: Option<&'static str>,
         calls: StdMutex<Vec<Call>>,
         redrive_dlq_result: StdMutex<Option<anyhow::Result<u64>>>,
         redrive_dlq_message_result: StdMutex<Option<anyhow::Result<bool>>>,
@@ -1477,17 +1536,27 @@ mod tests {
 
     #[async_trait::async_trait]
     impl QueueAdapter for MockAdapter {
+        fn function_queues(
+            self: std::sync::Arc<Self>,
+        ) -> Option<std::sync::Arc<dyn crate::adapter::FunctionQueues>> {
+            Some(self)
+        }
+
         async fn enqueue(
             &self,
             topic: &str,
             data: Value,
             _traceparent: Option<String>,
             _baggage: Option<String>,
-        ) {
+        ) -> anyhow::Result<()> {
             self.calls.lock().unwrap().push(Call::Enqueue {
                 topic: topic.to_string(),
                 data,
             });
+            match self.enqueue_error {
+                Some(error) => Err(anyhow::anyhow!(error).context("the message was not stored")),
+                None => Ok(()),
+            }
         }
 
         async fn subscribe(
@@ -1536,6 +1605,47 @@ mod tests {
                 .unwrap_or(Ok(false))
         }
 
+        async fn redrive_dlq_messages(
+            &self,
+            topic: &str,
+            message_ids: &[String],
+            _within: Duration,
+        ) -> anyhow::Result<Found<String>> {
+            let mut found = Vec::new();
+            for message_id in message_ids {
+                if self.redrive_dlq_message(topic, message_id).await? {
+                    found.push(message_id.clone());
+                }
+            }
+            Ok(found.into())
+        }
+
+        async fn discard_dlq_messages(
+            &self,
+            topic: &str,
+            message_ids: &[String],
+            _within: Duration,
+        ) -> anyhow::Result<Found<String>> {
+            let mut found = Vec::new();
+            for message_id in message_ids {
+                if self.discard_dlq_message(topic, message_id).await? {
+                    found.push(message_id.clone());
+                }
+            }
+            Ok(found.into())
+        }
+
+        async fn dlq_find(
+            &self,
+            topic: &str,
+            message_ids: &[String],
+            _within: Duration,
+        ) -> anyhow::Result<Found<Value>> {
+            let mut all = self.dlq_peek(topic, 0, u64::MAX).await?;
+            all.retain(|message| message_ids.iter().any(|id| message["id"] == **id));
+            Ok(all.into())
+        }
+
         async fn dlq_count(&self, topic: &str) -> anyhow::Result<u64> {
             self.calls.lock().unwrap().push(Call::DlqCount {
                 topic: topic.to_string(),
@@ -1547,10 +1657,15 @@ mod tests {
                 .unwrap_or(Ok(0))
         }
 
-        async fn dlq_messages(&self, topic: &str, count: usize) -> anyhow::Result<Vec<Value>> {
+        async fn dlq_peek(
+            &self,
+            topic: &str,
+            _offset: u64,
+            count: u64,
+        ) -> anyhow::Result<Vec<Value>> {
             self.calls.lock().unwrap().push(Call::DlqMessages {
                 topic: topic.to_string(),
-                count,
+                count: count as usize,
             });
             self.dlq_messages_result
                 .lock()
@@ -1580,6 +1695,61 @@ mod tests {
         }
 
         async fn shutdown(&self) {}
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[async_trait::async_trait]
+    impl crate::adapter::FunctionQueues for MockAdapter {
+        async fn note_stage(&self, _: &str, _: u64, _: crate::adapter::Stage) {}
+
+        #[allow(clippy::too_many_arguments)]
+        async fn publish_to_function_queue(
+            &self,
+            _: &str,
+            _: &str,
+            _: serde_json::Value,
+            _: &str,
+            _: u32,
+            _: u64,
+            _: Option<String>,
+            _: Option<String>,
+            _: Option<String>,
+            _: Option<u8>,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("function queue publishing is not supported by this adapter")
+        }
+
+        async fn setup_function_queue(
+            &self,
+            _: &str,
+            _: &crate::adapter::FunctionQueueConfig,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn consume_function_queue(
+            &self,
+            _: &str,
+            _: u32,
+        ) -> anyhow::Result<tokio::sync::mpsc::Receiver<crate::adapter::QueueMessage>> {
+            anyhow::bail!("function queue consumption is not supported by this adapter")
+        }
+
+        async fn stop_function_queue_consumer(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn forget_function_queue(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn ack_function_queue(&self, _: &str, _: u64) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn nack_function_queue(&self, _: &str, _: u64, _: u32, _: u32) -> anyhow::Result<()> {
+            Ok(())
+        }
     }
 
     fn adapter() -> (Arc<SwappableAdapter>, Arc<MockAdapter>) {
@@ -1625,11 +1795,12 @@ mod tests {
     struct NoInvoker;
 
     #[async_trait::async_trait]
-    impl crate::subscribers::Invoker for NoInvoker {
+    impl TestInvoker for NoInvoker {
         async fn call(&self, function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
             panic!("{function_id} was called")
         }
     }
+    test_invoker!(NoInvoker);
 
     #[tokio::test]
     async fn publish_refuses_a_name_that_is_only_a_queue() {
@@ -1639,7 +1810,8 @@ mod tests {
         let adapters: [Arc<dyn QueueAdapter>; 2] = [Arc::new(builtin), Arc::new(memory)];
         for adapter in adapters {
             let adapter = Arc::new(SwappableAdapter::new(adapter, "builtin"));
-            adapter
+            let queues = adapter.current().await.function_queues().unwrap();
+            queues
                 .setup_function_queue("emails", &FunctionQueueConfig::default())
                 .await
                 .unwrap();
@@ -1660,6 +1832,29 @@ mod tests {
             assert!(send("orders.created").await.is_ok());
             assert_eq!(depth("orders.created").await, 1);
         }
+    }
+
+    #[tokio::test]
+    async fn publish_fails_when_the_message_was_not_stored() {
+        let mock = Arc::new(MockAdapter {
+            enqueue_error: Some("no space left on device"),
+            ..MockAdapter::default()
+        });
+        let adapter = Arc::new(SwappableAdapter::new(mock.clone(), "mock"));
+        let err = publish(
+            adapter,
+            PublishInput {
+                topic: "demo".to_string(),
+                data: Value::Null,
+            },
+        )
+        .await
+        .unwrap_err();
+        // The whole chain: what did not happen, and why.
+        let message = err.to_string();
+        assert!(message.contains("was not stored"), "{message}");
+        assert!(message.contains("no space left on device"), "{message}");
+        assert_eq!(mock.calls().len(), 1);
     }
 
     #[tokio::test]
@@ -1812,7 +2007,7 @@ mod tests {
                 ..TopicStats::default()
             }))
         };
-        *_mock.topic_stats_result.lock().unwrap() = counted(Counted::At(1_000));
+        *_mock.topic_stats_result.lock().unwrap() = counted(Counted::At(Reverse(1_000)));
         let stats = topic_stats(adapter.clone(), None, demo()).await.unwrap();
         assert_eq!((stats.dlq_depth, stats.dlq_counted_at), (7, Some(1_000)));
         *_mock.topic_stats_result.lock().unwrap() = counted(Counted::Never);
@@ -2042,7 +2237,7 @@ mod tests {
                 let payload = json!({"n": ids.len(), "body": "x".repeat(100)});
                 ids.push(store.enqueue(queue, payload).await.unwrap());
                 let job = store.dequeue(queue).await.unwrap().unwrap();
-                store.nack(queue, job, 1, 1).await.unwrap();
+                store.nack_job(queue, job, 1, 1).await.unwrap();
             }
         }
         let builtin = BuiltinAdapter::new(store.clone(), Arc::new(Quiet));
@@ -2062,11 +2257,12 @@ mod tests {
     struct Quiet;
 
     #[async_trait::async_trait]
-    impl crate::subscribers::Invoker for Quiet {
+    impl TestInvoker for Quiet {
         async fn call(&self, _: &str, _: Value) -> Result<Option<Value>, String> {
             Ok(None)
         }
     }
+    test_invoker!(Quiet);
 
     fn dead_input(input: Value) -> DeadInput {
         serde_json::from_value(input).unwrap()
@@ -2271,7 +2467,7 @@ mod tests {
         assert!(line(short).await.unwrap().messages[0].cut.is_empty());
 
         let job = store.dequeue(queue).await.unwrap().unwrap();
-        store.nack(queue, job, 1, 1).await.unwrap();
+        store.nack_job(queue, job, 1, 1).await.unwrap();
         let ask = json!({"topic": "orders", "message_ids": [id]});
         let whole = list(ask.clone()).await;
         assert_eq!(whole[0].payload, Some(long.clone()));
@@ -2313,7 +2509,7 @@ mod tests {
             .await
             .unwrap();
         let job = store.dequeue("emails").await.unwrap().unwrap();
-        store.nack("emails", job, 1, 1).await.unwrap();
+        store.nack_job("emails", job, 1, 1).await.unwrap();
         let builtin = BuiltinAdapter::new(store.clone(), Arc::new(Quiet));
         let adapter = Arc::new(SwappableAdapter::new(Arc::new(builtin), "builtin"));
         let rules = FunctionQueueConfig {
@@ -2389,7 +2585,7 @@ mod tests {
             .await
             .unwrap();
         let job = store.dequeue("emails").await.unwrap().unwrap();
-        store.nack("emails", job, 1, 1).await.unwrap();
+        store.nack_job("emails", job, 1, 1).await.unwrap();
         store.enqueue_call("emails", envelope).await.unwrap();
         let builtin = BuiltinAdapter::new(store, Arc::new(Quiet));
         Arc::new(SwappableAdapter::new(Arc::new(builtin), "builtin"))
@@ -2485,7 +2681,7 @@ mod tests {
         let job = store.dequeue(queue).await.unwrap().unwrap();
         assert!(store.dequeue(queue).await.unwrap().is_none());
         let id = job.id.clone();
-        store.nack(queue, job, 1, 1).await.unwrap();
+        store.nack_job(queue, job, 1, 1).await.unwrap();
         let input = serde_json::from_value(json!({
             "queue": "orders", "message_id": id,
             "changes": [{"path": [0], "value": nested(MAX_DATA_DEPTH)}],

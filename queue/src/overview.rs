@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
+use iii_sdk::fx::{Commutative, Fx, Idempotent, Read};
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,7 @@ use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
 use crate::adapter::{Abilities, QueueAdapter, SwappableAdapter};
+use crate::fx::Jobs;
 use crate::insiders::Insiders;
 use crate::runtime::FunctionQueueRuntime;
 use crate::store::{Look, TopicStats};
@@ -162,8 +164,10 @@ impl Recorder {
         // Without totals there is no pace to keep, and reading them would
         // cost the broker a round trip per queue.
         if adapter.abilities().await.totals {
-            for topic in adapter.list_topics().await.unwrap_or_default() {
-                let Ok(stats) = adapter.topic_stats(&topic.name).await else {
+            let topics = adapter.list_topics().await.fx::<Read<Jobs>>();
+            for topic in topics.unwrap_or_default() {
+                let stats = adapter.topic_stats(&topic.name).await.fx::<Read<Jobs>>();
+                let Ok(stats) = stats else {
                     continue;
                 };
                 let running = running(adapter.as_ref(), &topic.name).await;
@@ -196,7 +200,10 @@ fn reading(stats: &TopicStats, running: u64) -> Reading {
 
 /// How many run, and since when the oldest of them does.
 async fn running(adapter: &dyn QueueAdapter, topic: &str) -> Option<(u64, Option<u64>)> {
-    let all = adapter.waiting(topic, Look::First(0)).await.ok()??;
+    let all = adapter
+        .waiting(topic, Look::First(0))
+        .await
+        .fx::<Read<Jobs>>()?;
     Some((all.running.len() as u64, all.running_since))
 }
 
@@ -330,8 +337,8 @@ async fn left_behind(
     adapter: &dyn QueueAdapter,
 ) -> anyhow::Result<BTreeMap<String, (LeftCounts, bool)>> {
     let mut topics: BTreeMap<String, (LeftCounts, bool)> = BTreeMap::new();
-    for left in adapter.left_behind().await? {
-        let stats = adapter.topic_stats(&left.queue).await?;
+    for left in adapter.left_behind().await.fx::<Read<Jobs>>() {
+        let stats = adapter.topic_stats(&left.queue).await.fx::<Read<Jobs>>()?;
         let engines = left.queue[left.topic.len()..]
             .strip_prefix(LEFT_OBSERVER)
             .is_some_and(|id| id.starts_with(ENGINE_OBSERVERS));
@@ -379,6 +386,7 @@ pub async fn overview(
     let topics = adapter
         .list_topics()
         .await
+        .fx::<Read<Jobs>>()
         .map_err(|e| Error::Handler(e.to_string()))?;
     let mut left = left_behind(adapter.as_ref())
         .await
@@ -389,7 +397,7 @@ pub async fn overview(
         let config = runtime_queues.get(&topic.name);
         // Redis tells nothing: its zeros are not the same as nothing waiting.
         let stats = if can.totals || can.dead {
-            let stats = adapter.topic_stats(&topic.name).await;
+            let stats = adapter.topic_stats(&topic.name).await.fx::<Read<Jobs>>();
             Some(stats.map_err(|e| Error::Handler(e.to_string()))?)
         } else {
             None
@@ -526,7 +534,9 @@ pub fn register(
             async move { Ok::<_, Error>(options(answer.await.map_or_else(|_| vec![], |a| a.queues))) }
         })
         .description("The queues a widget of the iii app can show. Read-only")
-        .metadata(serde_json::json!({ "internal": true, "trace_hidden": true })),
+        .metadata(serde_json::json!({ "internal": true, "trace_hidden": true }))
+        .fx::<Idempotent>()
+        .fx::<Commutative>(),
     );
     iii.register_function(
         OVERVIEW_FN_ID,
@@ -538,17 +548,20 @@ pub fn register(
             // A screen asks every few seconds: its spans would bury the others'.
             .metadata(
                 serde_json::json!({ "title": "See every queue at once", "trace_hidden": true }),
-            ),
+            )
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
     );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapter::FunctionQueueConfig;
+    use crate::adapter::{FunctionQueueConfig, FunctionQueues};
     use crate::adapters::builtin::BuiltinAdapter;
     use crate::store::{InMemoryStore, QueueStore};
-    use crate::subscribers::{Invoker, RegisteredSubscriber};
+    use crate::subscribers::RegisteredSubscriber;
+    use crate::test_invoker::{TestInvoker, test_invoker};
     use serde_json::json;
     use std::collections::BTreeMap;
 
@@ -774,11 +787,12 @@ mod tests {
     struct Quiet;
 
     #[async_trait::async_trait]
-    impl Invoker for Quiet {
+    impl TestInvoker for Quiet {
         async fn call(&self, _: &str, _: Value) -> Result<Option<Value>, String> {
             Ok(None)
         }
     }
+    test_invoker!(Quiet);
 
     #[tokio::test]
     async fn a_topic_only_the_engine_listens_to_is_marked() {
@@ -841,7 +855,7 @@ mod tests {
             store.enqueue(queue, json!(1)).await.unwrap();
             if dead {
                 let job = store.dequeue(queue).await.unwrap().unwrap();
-                store.nack(queue, job, 1, 1).await.unwrap();
+                store.nack_job(queue, job, 1, 1).await.unwrap();
             }
         }
         let builtin = BuiltinAdapter::new(store, Arc::new(Quiet));
@@ -888,11 +902,11 @@ mod tests {
             .setup_function_queue("emails", &config)
             .await
             .unwrap();
-        let adapter = Arc::new(SwappableAdapter::new(builtin, "builtin"));
+        let adapter = Arc::new(SwappableAdapter::new(builtin.clone(), "builtin"));
         let queues = BTreeMap::from([("emails".to_string(), config)]);
         let recorder = Recorder::default();
         recorder.read(&adapter, 1_000).await;
-        adapter
+        builtin
             .publish_to_function_queue(
                 "emails",
                 "mailer::send",

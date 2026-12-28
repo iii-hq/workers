@@ -70,7 +70,7 @@ fn server_entry(url: &str) -> Value {
 }
 
 async fn call(st: &AppState, req: Value) -> Result<query::QueryResp, String> {
-    query::handle(st, serde_json::from_value(req).unwrap()).await
+    query::handle_query(st, serde_json::from_value(req).unwrap()).await
 }
 
 async fn q(st: &AppState, sql: &str) -> Result<query::QueryResp, String> {
@@ -79,7 +79,7 @@ async fn q(st: &AppState, sql: &str) -> Result<query::QueryResp, String> {
 }
 
 async fn exec(st: &AppState, sql: &str) -> Result<(), String> {
-    execute::handle(st, serde_json::from_value(json!({ "sql": sql })).unwrap())
+    execute::handle_execute(st, serde_json::from_value(json!({ "sql": sql })).unwrap())
         .await
         .map(|_| ())
 }
@@ -223,10 +223,14 @@ async fn other_call(st: &AppState, function: &str, req: &str) -> Result<query::Q
         serde_json::from_str(req).unwrap_or_else(|e| panic!("{req}: {e}"))
     }
     match function {
-        "explain" => explain::handle(st, arg(req)).await.map(|_| ()),
-        "browse" => browse::handle(st, arg(req)).await.map(|_| ()),
-        "distinct" => distinct_values::handle(st, arg(req)).await.map(|_| ()),
-        _ => column_stats::handle(st, arg(req)).await.map(|_| ()),
+        "explain" => explain::handle_explain(st, arg(req)).await.map(|_| ()),
+        "browse" => browse::handle_browse(st, arg(req)).await.map(|_| ()),
+        "distinct" => distinct_values::handle_distinct_values(st, arg(req))
+            .await
+            .map(|_| ()),
+        _ => column_stats::handle_column_stats(st, arg(req))
+            .await
+            .map(|_| ()),
     }?;
     q(st, "SELECT 1").await
 }
@@ -573,11 +577,11 @@ async fn my_reads(backend: &str, url: String) {
 
     // The rows of a refused statement. It keeps the pool's one connection.
     let call = json!({ "sql": "CALL p_read()" });
-    let prepared = prepare::handle(&st, serde_json::from_value(call).unwrap())
+    let prepared = prepare::handle_prepare(&st, serde_json::from_value(call).unwrap())
         .await
         .unwrap();
     let run = json!({ "handle_id": prepared.handle.id });
-    let resp = run_statement::handle(&st, serde_json::from_value(run).unwrap())
+    let resp = run_statement::handle_run_statement(&st, serde_json::from_value(run).unwrap())
         .await
         .unwrap();
     assert_eq!(one(&resp), json!(10));
@@ -614,7 +618,7 @@ async fn mariadb_reads_still_work() {
 /// What the pool's one connection looks like to the next caller, read
 /// through a function that changes no session setting.
 async fn my_session(st: &AppState) -> Vec<String> {
-    let resp = transaction::handle(
+    let resp = transaction::handle_transaction(
         st,
         serde_json::from_value(json!({ "statements": [{ "sql":
             "SELECT @@session.transaction_read_only, @@session.sql_select_limit, \
@@ -1450,7 +1454,7 @@ async fn batch_stays_atomic(backend: &str, st: &AppState) {
             { "sql": "INSERT INTO t VALUES (51, 1)" },
             { "sql": "INSERT INTO nosuch VALUES (1)" },
         ] });
-        let _ = transaction::handle(st, serde_json::from_value(batch).unwrap()).await;
+        let _ = transaction::handle_transaction(st, serde_json::from_value(batch).unwrap()).await;
         let left = q(st, "SELECT id FROM t WHERE id IN (50, 51)")
             .await
             .unwrap();

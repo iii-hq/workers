@@ -1,0 +1,32 @@
+{
+  "users": [
+    {
+      "name": "fx",
+      "password_hash": "ZngwMAC7cRgtgIbg915kENTlYCAFjLro1IGpttzrdtobdplv",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    }
+  ],
+  "permissions": [
+    {
+      "user": "fx",
+      "vhost": "/",
+      "configure": ".*",
+      "write": ".*",
+      "read": ".*"
+    }
+  ],
+  "policies": [
+    {
+      "vhost": "/",
+      "name": "fx-no-retry",
+      "pattern": "^iii\\.__fn_queue::fxnoretry::retry\\.queue$",
+      "apply-to": "queues",
+      "priority": 0,
+      "definition": {
+        "max-length": 0,
+        "overflow": "reject-publish"
+      }
+    }
+  ]
+}

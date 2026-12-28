@@ -68,12 +68,7 @@ pub async fn refused(iii: &IIIClient) -> iii_sdk::Error {
 pub fn start(iii: Arc<IIIClient>) -> BootHandle {
     let scheduler = Arc::new(Scheduler::new(Arc::new(OnTickCaller::new(iii.clone()))));
     let keeper = Keeper::start(Arc::new(EngineBus::new(iii.clone())));
-    let changed = keeper.clone();
-    let on_tick = on_tick::register(
-        &iii,
-        scheduler.clone(),
-        Arc::new(move |id, added| changed.observer_changed(id, added)),
-    );
+    let on_tick = on_tick::register(&iii, scheduler.clone(), keeper.clone());
     let schedules = Arc::new(Schedules::new(
         iii.clone(),
         scheduler.clone(),

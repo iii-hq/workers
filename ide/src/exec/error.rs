@@ -55,10 +55,10 @@ mod tests {
 
     #[test]
     fn to_json_emits_code_and_message() {
-        let e = ExecError::new("S300", "VM boot failed");
+        let e = ExecError::new("S300", "boot failed: no /dev/kvm");
         let j = e.to_json();
         assert!(j.contains("\"code\":\"S300\""));
-        assert!(j.contains("\"message\":\"VM boot failed\""));
+        assert!(j.contains("\"message\":\"boot failed: no /dev/kvm\""));
     }
 
     #[test]

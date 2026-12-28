@@ -1,3 +1,5 @@
+use crate::fx::{ModelHub, SearchModel};
+use iii_sdk::fx::{self as fxt, Fx};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
@@ -917,7 +919,9 @@ pub(crate) fn weighted_rrf(
 }
 
 fn sha256(path: &Path) -> Result<String, SemanticUnavailable> {
-    let mut file = File::open(path).map_err(|error| unavailable(error.to_string()))?;
+    let mut file = File::open(path)
+        .fx::<fxt::Read<SearchModel>>()
+        .map_err(|error| unavailable(error.to_string()))?;
     let mut hash = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
@@ -1021,9 +1025,11 @@ async fn download_bundle_inner(root: &Path) -> Result<(), SemanticUnavailable> {
                 continue;
             }
             if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| {
-                    unavailable(format!("create {}: {error}", parent.display()))
-                })?;
+                std::fs::create_dir_all(parent)
+                    .fx::<fxt::Write<SearchModel>>()
+                    .map_err(|error| {
+                        unavailable(format!("create {}: {error}", parent.display()))
+                    })?;
             }
             let url = bundle_url(repository, revision, name);
             tracing::info!(%url, bytes = expected_size, "downloading search model artifact");
@@ -1031,10 +1037,11 @@ async fn download_bundle_inner(root: &Path) -> Result<(), SemanticUnavailable> {
             let result =
                 stream_verified(&client, &url, &partial, *expected_size, expected_sha256).await;
             if let Err(error) = result {
-                let _ = std::fs::remove_file(&partial);
+                let _ = std::fs::remove_file(&partial).fx::<fxt::Delete<SearchModel>>();
                 return Err(error);
             }
             std::fs::rename(&partial, &target)
+                .fx::<fxt::Write<SearchModel>>()
                 .map_err(|error| unavailable(format!("publish {}: {error}", target.display())))?;
         }
     }
@@ -1069,9 +1076,11 @@ async fn stream_verified(
         .get(url)
         .send()
         .await
+        .fx::<fxt::Get<ModelHub>>()
         .and_then(reqwest::Response::error_for_status)
         .map_err(|error| unavailable(format!("fetch {url}: {error}")))?;
     let mut file = std::fs::File::create(partial)
+        .fx::<fxt::Write<SearchModel>>()
         .map_err(|error| unavailable(format!("create {}: {error}", partial.display())))?;
     let mut hasher = Sha256::new();
     let mut received: u64 = 0;
@@ -1151,6 +1160,7 @@ fn tokenizer_files(root: &Path) -> Result<TokenizerFiles, SemanticUnavailable> {
     let read = |name: &str| {
         let path = root.join(name);
         std::fs::read(&path)
+            .fx::<fxt::Read<SearchModel>>()
             .map_err(|error| unavailable(format!("read {}: {error}", path.display())))
     };
     Ok(TokenizerFiles {
@@ -1165,6 +1175,7 @@ fn tokenizer_files(root: &Path) -> Result<TokenizerFiles, SemanticUnavailable> {
 fn load_verified_minilm(path: &Path) -> Result<LoadedModel, SemanticUnavailable> {
     verify_artifacts(path, &MINILM_FILES)?;
     let onnx = std::fs::read(path.join("onnx/model.onnx"))
+        .fx::<fxt::Read<SearchModel>>()
         .map_err(|error| unavailable(format!("read MiniLM model: {error}")))?;
     let user_model =
         UserDefinedEmbeddingModel::new(onnx, tokenizer_files(path)?).with_pooling(Pooling::Mean);
@@ -1190,6 +1201,7 @@ fn load_verified_minilm(_path: &Path) -> Result<LoadedModel, SemanticUnavailable
 fn load_verified_reranker(path: &Path) -> Result<TextRerank, SemanticUnavailable> {
     verify_artifacts(path, &RERANKER_FILES)?;
     let onnx = std::fs::read(path.join("onnx/model.onnx"))
+        .fx::<fxt::Read<SearchModel>>()
         .map_err(|error| unavailable(format!("read reranker model: {error}")))?;
     let user_model =
         UserDefinedRerankingModel::new(OnnxSource::Memory(onnx), tokenizer_files(path)?);

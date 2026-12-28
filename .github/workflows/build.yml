@@ -37,7 +37,9 @@ on:
 
 env:
   # Interface collection boots the built worker and needs atomic configuration initialization.
-  III_RELEASE_TAG: 'iii/v0.27.0'
+  # iii fx, feat/effects only: the alpha whose engine takes the effects of each
+  # registration. Back to the stable release before this branch goes to main.
+  III_RELEASE_TAG: 'iii-alpha/v0.28.1-alpha.3'
   WORKER: ${{ inputs.worker }}
   SOURCE_SHA: ${{ inputs.source_sha }}
   DESCRIPTOR_RUN_ID: ${{ inputs.descriptor_run_id }}
@@ -68,6 +70,11 @@ jobs:
       frontend_artifact: ${{ steps.descriptor.outputs.frontend_artifact }}
       artifact_kind: ${{ steps.descriptor.outputs.artifact_kind }}
       package_manifest_version: ${{ steps.descriptor.outputs.package_manifest_version }}
+      fx_mode: ${{ steps.fx.outputs.fx_mode }}
+      fx_interface: ${{ steps.fx.outputs.fx_interface }}
+      fx_path: ${{ steps.fx.outputs.fx_path }}
+      door_sign: ${{ steps.door.outputs.sign }}
+      door_matrix: ${{ steps.door.outputs.matrix }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -155,6 +162,66 @@ jobs:
             echo "frontend_artifact=build-frontend-$WORKER"
           } >> "$GITHUB_OUTPUT"
 
+      # Signed door: a sandbox-libkrun source that carries the door
+      # (crates/iii-door/EPOCH) gets the sign job for each Linux unit. Every
+      # other worker, and an older source, skips it.
+      - name: Select the units the door's sign job signs
+        id: door
+        env:
+          MATRIX: ${{ steps.descriptor.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          units='[]'
+          if [[ "$WORKER" == sandbox-libkrun && -f sandbox-libkrun/crates/iii-door/EPOCH ]]; then
+            # The release key signs only bytes built on the GitHub-hosted pool,
+            # whatever the source's deployment_train.py put in the matrix.
+            if ! jq -e 'all(.include[] | select(.target | endswith("-unknown-linux-gnu")); .runner == "workers-release-linux-8core")' <<<"$MATRIX" >/dev/null; then
+              echo "::error::a door unit builds off workers-release-linux-8core; the release key signs only GitHub-hosted builds"
+              exit 1
+            fi
+            units=$(jq -c '[.include[] | select(.target | endswith("-unknown-linux-gnu")) | {unit, target}]' <<<"$MATRIX")
+          fi
+          {
+            echo "matrix=$(jq -c '{include: .}' <<<"$units")"
+            echo "sign=$(jq -r 'if length > 0 then "true" else "false" end' <<<"$units")"
+          } >> "$GITHUB_OUTPUT"
+
+      # iii fx: a worker with interface.json and an archive package gets the
+      # fx-check job (fx_mode check); every other worker skips it. A rerun
+      # (the release already holds archives) reuses their interface.json, and
+      # a file of git that is not usable ships none: both without the check,
+      # with a warning (fx_mode reuse, skip). The tooling follows the
+      # workflow implementation selected by this run, checked out after the
+      # frontend build so that nothing of it reaches the source tree before.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: run-tooling
+          sparse-checkout: .github/scripts
+
+      - name: Find interface.json of the worker
+        id: fx
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 run-tooling/.github/scripts/fx_publish.py detect
+          --descriptor deployment-input/deployment-descriptor.json
+          --source-root .
+          --release-tag "$RELEASE_TAG"
+          --repository "$GITHUB_REPOSITORY"
+          --out "$RUNNER_TEMP/fx-out"
+          --github-output "$GITHUB_OUTPUT"
+
+      - name: Upload interface.json of a rerun, or why there is none
+        if: steps.fx.outputs.fx_mode == 'reuse' || steps.fx.outputs.fx_mode == 'skip'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: build-fx-${{ inputs.worker }}
+          path: ${{ runner.temp }}/fx-out/
+          if-no-files-found: error
+          retention-days: 7
+
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: build-descriptor-${{ inputs.worker }}
@@ -170,8 +237,26 @@ jobs:
           include-hidden-files: true
           retention-days: 7
 
-  build:
+  # iii fx: fx::check on the source commit (ubuntu-24.04, KVM). Its
+  # interface.json goes beside the binary in each archive and into the capture;
+  # when the check cannot run, the file of git with each grade self-declared.
+  fx-check:
     needs: resolve
+    if: needs.resolve.outputs.fx_mode == 'check'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_fx-check.yml
+    with:
+      ref: ${{ inputs.source_sha }}
+      publish: ${{ needs.resolve.outputs.fx_path }}
+      artifact: build-fx-${{ inputs.worker }}
+
+  # fx-check is skipped for a worker without interface.json, and a skip passes
+  # down the needs chain: from here on each job runs unless a job before it
+  # failed or the run was cancelled.
+  build:
+    needs: [resolve, fx-check]
+    if: ${{ !cancelled() && !failure() }}
     permissions:
       actions: read
       contents: read
@@ -192,9 +277,251 @@ jobs:
       kind: ${{ matrix.kind }}
       runner: ${{ matrix.runner }}
       container: ${{ matrix.container }}
+      interface_artifact: ${{ needs.resolve.outputs.fx_interface == 'true' && format('build-fx-{0}', inputs.worker) || '' }}
+      door_payloads: ${{ needs.resolve.outputs.door_sign == 'true' && endsWith(matrix.target, '-unknown-linux-gnu') }}
+
+  # Signed door (design §7, §12), sandbox-libkrun only. Per Linux unit, the
+  # release key signs the adapter (role vmm, x86_64 only) and the launcher it
+  # embeds (role jail), and the unit's archive is rebuilt from the raw adapter
+  # with the .iii-sig files beside it. This job runs no repository code: only
+  # stock runner tools (jq, gh, tar, gzip, sha256sum, openssl), inline. It
+  # never extracts the build's archive and never runs a built binary. The
+  # environment's required reviewer (the owner) approves each run; its
+  # branch policy (main only) and "no admin bypass" are owner settings.
+  sign:
+    needs: [resolve, build]
+    if: ${{ !cancelled() && !failure() && needs.resolve.outputs.door_sign == 'true' }}
+    # A fresh standard hosted VM: no runner pool shared with build jobs.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: iii-door-signing
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix: ${{ fromJSON(needs.resolve.outputs.door_matrix) }}
+    env:
+      UNIT: ${{ matrix.unit }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      # Only a commit on main is signed, with the EPOCH and the one release
+      # key of keys/ at that commit, read through the API (no checkout). The
+      # descriptor run that chose the build commands must be main's
+      # deploy-descriptor-index run of that commit.
+      - name: Check the source commit and read its epoch and release key
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$WORKER" == sandbox-libkrun ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$UNIT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+          [[ "$DESCRIPTOR_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::the release key signs only from a run of main"; exit 1; }
+          main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          [[ "$main" =~ ^[0-9a-f]{40}$ ]]
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$main...$SOURCE_SHA" --jq .status)
+          [[ "$status" == behind || "$status" == identical ]] \
+            || { echo "::error::$SOURCE_SHA is not on main (compare: $status)"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DESCRIPTOR_RUN_ID" | jq -e --arg repo "$GITHUB_REPOSITORY" \
+            --arg sha "$SOURCE_SHA" --arg path .github/workflows/deploy-descriptor-index.yml '
+              (.path | split("@")[0]) == $path and (.event == "push" or .event == "workflow_dispatch")
+              and .head_branch == "main" and .head_sha == $sha and .conclusion == "success"
+              and .repository.full_name == $repo and .head_repository.full_name == $repo' >/dev/null \
+            || { echo "::error::descriptor run $DESCRIPTOR_RUN_ID is not main's deploy-descriptor-index run of $SOURCE_SHA"; exit 1; }
+          door=sandbox-libkrun/crates/iii-door
+          raw() { gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/$1?ref=$SOURCE_SHA"; }
+          epoch=$(raw "$door/EPOCH")
+          if [[ ! "$epoch" =~ ^[1-9][0-9]{0,9}$ ]] || (( epoch > 4294967295 )); then
+            echo "::error::$door/EPOCH is not a decimal u32 >= 1"
+            exit 1
+          fi
+          # keys/ holds .gitkeep and exactly one release key, named by its id.
+          names=$(gh api "repos/$GITHUB_REPOSITORY/contents/$door/keys?ref=$SOURCE_SHA" \
+            --jq '.[] | select(.name != ".gitkeep" or .type != "file") | "\(.type) \(.name)"')
+          [[ "$names" =~ ^file\ release-([0-9a-f]{16})\.pub$ ]] \
+            || { echo "::error::$door/keys must hold exactly one release-<id>.pub"; exit 1; }
+          key_id=${BASH_REMATCH[1]}
+          public=$(raw "$door/keys/release-$key_id.pub")
+          [[ "$public" =~ ^[0-9a-f]{64}$ ]]
+          bin() { local i; for (( i = 0; i < ${#1}; i += 2 )); do printf '%b' "\\x${1:i:2}"; done; }
+          actual=$(bin "$public" | sha256sum | cut -c1-16)
+          [[ "$actual" == "$key_id" ]] || { echo "::error::keys/release-$key_id.pub is not the key of that id"; exit 1; }
+          {
+            echo "epoch=$epoch"
+            echo "key_id=$key_id"
+            echo "public=$public"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release-unsigned-${{ inputs.worker }}-${{ matrix.unit }}
+          path: ${{ runner.temp }}/build
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release-door-${{ inputs.worker }}-${{ matrix.unit }}
+          path: ${{ runner.temp }}/door
+
+      # The build job ran the source's build scripts: its outputs are checked,
+      # never trusted. The archive is listed and its one member streamed to
+      # sha256sum; nothing of it is written to disk. Nothing built runs here.
+      - name: Check the build's outputs
+        id: unit
+        env:
+          DESCRIPTOR_SHA256: ${{ needs.resolve.outputs.descriptor_sha256 }}
+          EPOCH: ${{ steps.source.outputs.epoch }}
+          KEY_ID: ${{ steps.source.outputs.key_id }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            x86_64-unknown-linux-gnu) arch=x86_64 machine=3e00 ;;
+            aarch64-unknown-linux-gnu) arch=aarch64 machine=b700 ;;
+            *) echo "::error::the door has no signed payload for $TARGET"; exit 1 ;;
+          esac
+          build=$RUNNER_TEMP/build door=$RUNNER_TEMP/door
+          archive=sandbox-libkrun-$TARGET.tar.gz
+          jq -e --arg worker "$WORKER" --arg sha "$SOURCE_SHA" --arg descriptor "$DESCRIPTOR_SHA256" \
+            --arg unit "$UNIT" --arg archive "$archive" --arg sidecar "sandbox-libkrun-$TARGET.sha256" '
+              .contract == "release-build-result" and .worker == $worker and .source_sha == $sha
+              and .descriptor_sha256 == $descriptor and .unit == $unit and (.artifacts | length) == 2
+              and .artifacts[0].name == $archive and .artifacts[0].role == "binary"
+              and .artifacts[1].name == $sidecar and .artifacts[1].role == "checksum"' \
+            "$build/build-result.json" >/dev/null || { echo "::error::unexpected build-result.json"; exit 1; }
+          for f in "$build/$archive" "$door/sandbox-libkrun" "$door/iii-jail" "$door/iii-door"; do
+            [[ -f "$f" && ! -L "$f" ]] || { echo "::error::$f is not a regular file"; exit 1; }
+          done
+          digest() { sha256sum | cut -d' ' -f1; }
+          [[ "$(digest <"$build/$archive")" == "$(jq -r '.artifacts[0].sha256' "$build/build-result.json")" ]]
+          [[ "$(tar -tzf "$build/$archive")" == sandbox-libkrun && "$(tar -tvzf "$build/$archive")" == -* ]] \
+            || { echo "::error::$archive must hold exactly the regular file sandbox-libkrun"; exit 1; }
+          [[ "$(tar -xzOf "$build/$archive" sandbox-libkrun | digest)" == "$(digest <"$door/sandbox-libkrun")" ]] \
+            || { echo "::error::the raw adapter differs from the adapter in $archive"; exit 1; }
+          # Native ELF64 LSB executables of the unit's arch, within the door's 256 MiB.
+          for f in sandbox-libkrun iii-jail iii-door; do
+            header=$(od -An -v -tx1 -N20 "$door/$f" | tr -d ' \n')
+            [[ "${header:0:14}" == 7f454c46020101 && "${header:32:4}" =~ ^0[23]00$ && "${header:36:4}" == "$machine" ]] \
+              || { echo "::error::$f is not an ELF executable for $arch"; exit 1; }
+            size=$(stat -c %s "$door/$f")
+            (( size <= 268435456 ))
+          done
+          # The door this release embeds compiles exactly the production key and
+          # EPOCH. Its --abi line comes from the build job (only a native build
+          # can run it); the key id must appear in every door.
+          grep -qaF "$KEY_ID" "$door/iii-door" || { echo "::error::the built door lacks key $KEY_ID"; exit 1; }
+          # The raw launcher and door are the bytes the adapter embeds, once each.
+          python3 -I -c '
+          import sys
+          adapter = open(sys.argv[1], "rb").read()
+          for path in sys.argv[2:]:
+              if adapter.count(open(path, "rb").read()) != 1:
+                  print(f"::error::{path} is not embedded exactly once in the adapter")
+                  sys.exit(1)
+          ' "$door/sandbox-libkrun" "$door/iii-jail" "$door/iii-door"
+          # A release adapter leaves out the dev self-sign (III_RELEASE_BUILD=1
+          # unsets cfg door_dev_sign): its build-kind marker must say release.
+          if ! grep -qaF 'iii-door-build:release:v1' "$door/sandbox-libkrun" \
+            || grep -qaF 'iii-door-build:dev-self-sign:v1' "$door/sandbox-libkrun"; then
+            echo "::error::the adapter is not a release build: it could self-sign with a dev key"
+            exit 1
+          fi
+          if [[ -f "$door/iii-door.abi" || "$arch" == x86_64 ]]; then
+            expected="iii-door 1 rev [1-9][0-9]* epoch-min $EPOCH keys $KEY_ID"
+            [[ "$(wc -l <"$door/iii-door.abi")" == 1 && "$(<"$door/iii-door.abi")" =~ ^$expected$ ]] \
+              || { echo "::error::the built door's --abi is not '$expected'"; exit 1; }
+          fi
+          echo "arch=$arch" >> "$GITHUB_OUTPUT"
+
+      # The secret is the Ed25519 seed as 64 lowercase hex on one line. Ed25519
+      # is deterministic: a rerun gives the same bytes. Each signature is
+      # verified with the committed public key before it is kept.
+      - name: Sign the payloads with the release key
+        env:
+          IIIDOOR_SIGNING_KEY: ${{ secrets.IIIDOOR_SIGNING_KEY }}
+          EPOCH: ${{ steps.source.outputs.epoch }}
+          KEY_ID: ${{ steps.source.outputs.key_id }}
+          PUBLIC: ${{ steps.source.outputs.public }}
+          ARCH: ${{ steps.unit.outputs.arch }}
+          PAYLOADS: ${{ runner.temp }}/door
+          SIGNED: ${{ runner.temp }}/stage
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          bin() { local i; for (( i = 0; i < ${#1}; i += 2 )); do printf '%b' "\\x${1:i:2}"; done; }
+          key=$(mktemp -d "$RUNNER_TEMP/door-key.XXXXXX")
+          trap 'rm -rf "$key"' EXIT
+          [[ "$IIIDOOR_SIGNING_KEY" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::IIIDOOR_SIGNING_KEY is not 64 lowercase hex"; exit 1; }
+          # PKCS#8 DER of an Ed25519 private key: a fixed prefix, then the seed.
+          bin "302e020100300506032b657004220420$IIIDOOR_SIGNING_KEY" >"$key/private.der"
+          unset IIIDOOR_SIGNING_KEY
+          openssl pkey -inform DER -in "$key/private.der" -pubout -outform DER -out "$key/public.der"
+          [[ "$(tail -c 32 "$key/public.der" | od -An -v -tx1 | tr -d ' \n')" == "$PUBLIC" ]] \
+            || { echo "::error::the signing key is not keys/release-$KEY_ID.pub"; exit 1; }
+          case "$ARCH" in x86_64) roles='vmm jail' ;; aarch64) roles='jail' ;; *) exit 1 ;; esac
+          mkdir -p "$SIGNED"
+          for role in $roles; do
+            case "$role" in vmm) payload=sandbox-libkrun ;; jail) payload=iii-jail ;; esac
+            # "iii-door/v1\0" role "\0" arch "\0" epoch (u32 big-endian) sha256(payload)
+            {
+              printf 'iii-door/v1\0%s\0%s\0' "$role" "$ARCH"
+              bin "$(printf '%08x' "$EPOCH")"
+              bin "$(sha256sum <"$PAYLOADS/$payload" | cut -d' ' -f1)"
+            } >"$key/message"
+            openssl pkeyutl -sign -rawin -keyform DER -inkey "$key/private.der" -in "$key/message" -out "$key/signature"
+            [[ "$(stat -c %s "$key/signature")" == 64 ]]
+            openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$key/public.der" \
+              -in "$key/message" -sigfile "$key/signature" >/dev/null
+            printf 'iii-sig v1\nrole %s\narch %s\nepoch %s\nkey %s\nsig %s\n' \
+              "$role" "$ARCH" "$EPOCH" "$KEY_ID" "$(base64 -w0 "$key/signature")" >"$SIGNED/$payload.iii-sig"
+            chmod 0644 "$SIGNED/$payload.iii-sig"
+          done
+
+      # The repository's normalized tar (deployment_train.py normalized_tar):
+      # PAX, sorted names, uid/gid 0 with no names, mtime 0, 0755 for the
+      # binary and 0644 for the rest; gzip without name or time.
+      - name: Rebuild the archive with the signatures beside the binary
+        env:
+          DESCRIPTOR_SHA256: ${{ needs.resolve.outputs.descriptor_sha256 }}
+        run: |
+          set -euo pipefail
+          stage=$RUNNER_TEMP/stage out=$RUNNER_TEMP/signed
+          archive=sandbox-libkrun-$TARGET.tar.gz sidecar=sandbox-libkrun-$TARGET.sha256
+          install -m 0755 "$RUNNER_TEMP/door/sandbox-libkrun" "$stage/sandbox-libkrun"
+          mapfile -t members < <(cd "$stage" && find . -mindepth 1 -maxdepth 1 -printf '%P\n' | LC_ALL=C sort)
+          expected='iii-jail.iii-sig sandbox-libkrun'
+          if [[ "$TARGET" == x86_64-* ]]; then expected+=' sandbox-libkrun.iii-sig'; fi
+          [[ "${members[*]}" == "$expected" ]] || { echo "::error::unexpected files to pack: ${members[*]}"; exit 1; }
+          mkdir "$out"
+          tar --create --format=pax --pax-option=delete=atime,delete=ctime --owner=0 --group=0 --numeric-owner \
+            --mtime=@0 --no-recursion -C "$stage" -f - "${members[@]}" | gzip -9 -n >"$out/$archive"
+          tar -tvzf "$out/$archive"
+          sha256=$(sha256sum <"$out/$archive" | cut -d' ' -f1)
+          printf '%s  %s\n' "$sha256" "$archive" >"$out/$sidecar"
+          jq -n --arg worker "$WORKER" --arg sha "$SOURCE_SHA" --arg descriptor "$DESCRIPTOR_SHA256" --arg unit "$UNIT" \
+            --arg archive "$archive" --arg archive_sha256 "$sha256" --argjson archive_size "$(stat -c %s "$out/$archive")" \
+            --arg sidecar "$sidecar" --arg sidecar_sha256 "$(sha256sum <"$out/$sidecar" | cut -d' ' -f1)" \
+            --argjson sidecar_size "$(stat -c %s "$out/$sidecar")" '
+              {contract: "release-build-result", worker: $worker, source_sha: $sha, descriptor_sha256: $descriptor,
+               unit: $unit, artifacts: [
+                 {name: $archive, role: "binary", sha256: $archive_sha256, size: $archive_size},
+                 {name: $sidecar, role: "checksum", sha256: $sidecar_sha256, size: $sidecar_size}]}' \
+            >"$out/build-result.json"
+
+      # The only release-build artifact of this unit (the build named its
+      # archive release-unsigned-*): without this job assemble misses the unit.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-build-${{ inputs.worker }}-${{ matrix.unit }}
+          path: ${{ runner.temp }}/signed/
+          if-no-files-found: error
+          retention-days: 7
 
   assemble:
-    needs: [resolve, build]
+    needs: [resolve, build, sign]
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ${{ vars.RELEASE_LINUX_RUNNER || 'workers-release-linux-8core' }}
     timeout-minutes: 20
     permissions:
@@ -227,6 +554,12 @@ jobs:
           pattern: release-build-${{ inputs.worker }}-*
           path: release-builds
 
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: needs.resolve.outputs.fx_interface == 'true'
+        with:
+          name: build-fx-${{ inputs.worker }}
+          path: build-fx
+
       # This step runs the source SHA's own tooling, so it takes no option an
       # older source would not know. A descriptor that lists screenshots has its
       # images copied from this checkout into deploy-prepared/screenshots/,
@@ -240,15 +573,30 @@ jobs:
             --artifacts-dir release-builds \
             --out deploy-prepared
 
+      # iii fx: each archive holds the fx-check job's interface.json with the
+      # same bytes, or none does (an older source: a warning).
+      - name: Check interface.json in each archive
+        if: needs.resolve.outputs.fx_interface == 'true'
+        run: >-
+          python3 run-tooling/.github/scripts/fx_publish.py archives
+          --prepared deploy-prepared/prepared-artifacts.json
+          --interface build-fx/interface.json
+
+      # iii fx: the capture gives the worker the fx-check job's interface.json
+      # (III_INTERFACE); without fx-check, the committed file.
       - name: Stage immutable bytes for interface capture
         id: interface
-        run: >-
-          python3 run-tooling/.github/scripts/deployment_interface.py stage
-          --descriptor deploy-prepared/deployment-descriptor.json
-          --prepared deploy-prepared/prepared-artifacts.json
-          --source-root .
-          --out interface-work/stage.json
-          --github-output "$GITHUB_OUTPUT"
+        env:
+          FX_INTERFACE: ${{ needs.resolve.outputs.fx_interface == 'true' && 'build-fx/interface.json' || '' }}
+        run: |
+          set -euo pipefail
+          python3 run-tooling/.github/scripts/deployment_interface.py stage \
+            --descriptor deploy-prepared/deployment-descriptor.json \
+            --prepared deploy-prepared/prepared-artifacts.json \
+            --source-root . \
+            --out interface-work/stage.json \
+            --github-output "$GITHUB_OUTPUT" \
+            ${FX_INTERFACE:+--interface "$FX_INTERFACE"}
 
       - name: Install current iii runtime
         if: steps.interface.outputs.interface_capture == 'required'
@@ -380,6 +728,7 @@ jobs:
 
   upload:
     needs: [resolve, assemble]
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ${{ vars.RELEASE_LINUX_RUNNER || 'workers-release-linux-8core' }}
     timeout-minutes: 20
     permissions:
@@ -614,6 +963,7 @@ jobs:
 
   manifest:
     needs: [resolve, assemble, upload]
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ${{ vars.RELEASE_LINUX_RUNNER || 'workers-release-linux-8core' }}
     timeout-minutes: 20
     permissions:
@@ -638,10 +988,18 @@ jobs:
           name: build-upload-receipt-${{ inputs.worker }}
           path: upload-receipt
 
+      # iii fx: from the fx-check job, or from resolve (a rerun, or no usable file).
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: needs.resolve.outputs.fx_mode != ''
+        with:
+          name: build-fx-${{ inputs.worker }}
+          path: build-fx
+
       - name: Write the build manifest
         env:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
+          FX_DIR: ${{ needs.resolve.outputs.fx_mode != '' && 'build-fx' || '' }}
         run: |
           set -euo pipefail
           python3 .github/scripts/deployment_train.py verify-prepared \
@@ -660,7 +1018,8 @@ jobs:
             --run-attempt "$RUN_ATTEMPT" \
             --prepared-dir deploy-prepared \
             --receipt upload-receipt/upload-receipt.json \
-            --out manifest.json
+            --out manifest.json \
+            ${FX_DIR:+--fx-dir "$FX_DIR"}
           {
             echo "### Build manifest"
             echo
@@ -669,6 +1028,7 @@ jobs:
             echo "- assets: $(jq '.artifacts | length' manifest.json)"
             echo "- screenshots: $(jq -r 'if has("screenshots") then (.screenshots | length | tostring) else "not listed (inherits the previous version)" end' manifest.json)"
             echo "- image: \`$(jq -r '.image.digest // "none"' manifest.json)\`"
+            echo "- iii fx: $(jq -r 'if has("fx") then "check \(.fx.check), the file of git: \(.fx.same_as_git), in each archive: \(.fx.packed), \(.fx.warnings | length) warnings" else "no interface.json" end' manifest.json)"
             echo "- correlation: \`${CORRELATION_ID:-none}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 

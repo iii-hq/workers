@@ -29,6 +29,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::keeper::Keeper;
 use crate::scheduler::{Scheduler, Ticker};
 use crate::titles;
 
@@ -71,10 +72,9 @@ pub struct CronTick {
 /// Sets the hooks of [`ON_TICK_FN`] over `scheduler` by id, then registers
 /// it, so the hooks run for every observer.
 ///
-/// `changed` hears of each observer, by its id, once it is added (`true`) or
-/// removed.
-pub fn register(iii: &IIIClient, scheduler: Arc<Scheduler>, changed: Changed) -> FunctionRef {
-    let hooks = OnTickHooks { scheduler, changed };
+/// `keeper` hears of each observer, by its id, once it is added or removed.
+pub fn register(iii: &IIIClient, scheduler: Arc<Scheduler>, keeper: Arc<Keeper>) -> FunctionRef {
+    let hooks = OnTickHooks { scheduler, keeper };
     iii.on_observer_added_for(ON_TICK_FN, hooks.clone());
     iii.on_observer_removed_for(ON_TICK_FN, hooks);
     // Each tick goes to the observers of its expression.
@@ -115,14 +115,11 @@ fn same_expression(args: &Value, input: &Value) -> bool {
     expression(args).is_some_and(|wanted| expression(input) == Some(wanted))
 }
 
-/// Hears of an observer added (`true`) or removed.
-pub type Changed = Arc<dyn Fn(&str, bool) + Send + Sync>;
-
 /// The hooks of [`ON_TICK_FN`]: one retained job per observer's expression.
 #[derive(Clone)]
 pub struct OnTickHooks {
     scheduler: Arc<Scheduler>,
-    changed: Changed,
+    keeper: Arc<Keeper>,
 }
 
 impl AddedHook for OnTickHooks {
@@ -133,7 +130,7 @@ impl AddedHook for OnTickHooks {
         // active reaches it.
         admit(&self.scheduler, obs.id(), &expression).await?;
         tracing::info!(observer = %obs.id(), target = %obs.target(), expression = %expression, "cron::on-tick observer added");
-        (self.changed)(obs.id(), true);
+        self.keeper.observer_changed(obs.id(), true);
         Ok(())
     }
 }
@@ -142,7 +139,7 @@ impl RemovedHook for OnTickHooks {
     async fn on_removed(&self, obs: Observer) {
         self.scheduler.release(obs.id()).await;
         tracing::info!(observer = %obs.id(), "cron::on-tick observer removed");
-        (self.changed)(obs.id(), false);
+        self.keeper.observer_changed(obs.id(), false);
     }
 }
 
@@ -154,7 +151,7 @@ async fn admit(
     expression: &str,
 ) -> Result<(), ObserveRejection> {
     scheduler
-        .retain(observer_id, expression)
+        .retain_job(observer_id, expression)
         .await
         .map_err(|e| ObserveRejection::new(codes::INVALID_CRON_EXPRESSION, e.to_string()))
 }

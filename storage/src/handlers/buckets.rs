@@ -13,6 +13,7 @@
 //! as `"__redacted__"`, and a save keeps the stored value wherever the
 //! request still holds the placeholder (see `crate::redaction`).
 
+use iii_sdk::fx::{Fx, Read};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -24,6 +25,7 @@ use crate::config::{
 };
 use crate::configuration::{ConfigStore, StorageRuntime};
 use crate::error::StorageError;
+use crate::fx::LiveBuckets;
 use crate::material::{self, Stage};
 use crate::redaction;
 use crate::secrets::Refetch;
@@ -124,7 +126,7 @@ pub(crate) async fn stored_entry(
     name: &str,
 ) -> Result<Option<Value>, String> {
     let raw = store(runtime)?
-        .get(true)
+        .read_entry(true)
         .await
         .map_err(|e| config_error(format!("reading the stored configuration failed: {e}")))?;
     Ok(stored_buckets(&raw)
@@ -143,13 +145,13 @@ pub(crate) async fn stored_buckets_both(
         return (Map::new(), None);
     };
     let raw = store
-        .get(true)
+        .read_entry(true)
         .await
         .ok()
         .and_then(|value| stored_buckets(&value).ok())
         .unwrap_or_default();
     let expanded = store
-        .get(false)
+        .read_entry(false)
         .await
         .ok()
         .and_then(|value| stored_buckets(&value).ok());
@@ -463,7 +465,7 @@ pub async fn save(
     let _saving = runtime.saves().lock().await;
 
     let raw = store
-        .get(true)
+        .read_entry(true)
         .await
         .map_err(|e| config_error(format!("reading the stored configuration failed: {e}")))?;
     let plan = plan_save(raw.clone(), &req).map_err(config_error)?;
@@ -529,7 +531,7 @@ pub async fn delete(
     let store = store(runtime)?;
     let _saving = runtime.saves().lock().await;
     let raw = store
-        .get(true)
+        .read_entry(true)
         .await
         .map_err(|e| config_error(format!("reading the stored configuration failed: {e}")))?;
     let Some(value) = plan_delete(raw.clone(), &req.name).map_err(config_error)? else {
@@ -577,7 +579,7 @@ pub(crate) async fn write_with_retry<P: Planned>(
     let mut plan = plan;
     for attempt in 0..3 {
         let replaced = store
-            .set(plan.value().clone())
+            .write_entry(plan.value().clone())
             .await
             .map_err(|e| config_error(format!("configuration::set refused the value: {e}")))?;
         match replaced {
@@ -589,7 +591,7 @@ pub(crate) async fn write_with_retry<P: Planned>(
                 plan = match replan(other.clone()) {
                     Ok(plan) => plan,
                     Err(error) => {
-                        let _ = store.set(other).await;
+                        let _ = store.write_entry(other).await;
                         return Err(error);
                     }
                 };
@@ -609,7 +611,14 @@ async fn reload(
     name: &str,
 ) -> (Option<String>, Option<Stage>) {
     match runtime.reload(state).await {
-        Ok(()) => match state.catalog.read().await.errors.get(name) {
+        Ok(()) => match state
+            .catalog
+            .read()
+            .await
+            .errors
+            .get(name)
+            .fx::<Read<LiveBuckets>>()
+        {
             Some(e) => (Some(e.message.clone()), Some(e.stage)),
             None => (None, None),
         },
@@ -644,17 +653,23 @@ pub(crate) mod tests {
         /// What `get(raw: false)` answers when set (the configuration
         /// worker's expansion); else the stored value.
         pub expanded: Mutex<Option<Value>>,
+        /// Each read answers after this.
+        pub delay: Mutex<Option<std::time::Duration>>,
     }
 
     #[async_trait]
     impl ConfigStore for MemoryStore {
-        async fn get(&self, raw: bool) -> Result<Value, String> {
+        async fn read_entry(&self, raw: bool) -> Result<Value, String> {
+            let delay = *self.delay.lock().unwrap();
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
             if !raw && let Some(expanded) = self.expanded.lock().unwrap().clone() {
                 return Ok(expanded);
             }
             Ok(self.value.lock().unwrap().clone())
         }
-        async fn set(&self, value: Value) -> Result<Option<Value>, String> {
+        async fn write_entry(&self, value: Value) -> Result<Option<Value>, String> {
             let mut current = self.value.lock().unwrap();
             // A concurrent writer, scripted by a test: it lands right before
             // this write.
@@ -694,6 +709,7 @@ pub(crate) mod tests {
             sets: Mutex::new(Vec::new()),
             interleave: Mutex::new(None),
             expanded: Mutex::new(None),
+            delay: Mutex::new(None),
         });
         let runtime = StorageRuntime::with_store(
             Arc::new(EngineDispatcher::new(iii_sdk::IIIClient::new(

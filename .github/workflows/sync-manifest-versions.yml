@@ -9,6 +9,12 @@ name: Sync Manifest Versions
 # A release event runs this file as it exists at the tagged commit, so a
 # release of a commit that predates this workflow does not trigger it; the
 # next release (or a manual dispatch) catches up.
+#
+# A `<worker>/v<version>` release whose version is outside the release grammar
+# of main (a test version `X.Y.Z-fx.N` of a feat/effects commit) writes nothing
+# into main: the gate job skips the sync job. The sync job, not the workflow,
+# holds the concurrency group, so a skipped release never replaces a pending
+# valid sync in it.
 
 on:
   release:
@@ -17,13 +23,42 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: sync-manifest-versions
-  cancel-in-progress: false
-
 jobs:
-  sync:
+  gate:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      skip: ${{ steps.gate.outputs.skip }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      # main's own grammar decides (manifest_version.py of the checkout). Tags
+      # of another shape (build-<worker>-<sha>) and dispatches go on.
+      - name: Skip a release outside the version grammar
+        id: gate
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$TAG" == */v* ]] && ! python3 .github/scripts/manifest_version.py maturity "${TAG#*/v}" >/dev/null 2>&1; then
+            echo "::notice title=Sync skipped::$TAG is outside the release grammar of main (a test version): nothing to write into main"
+            echo 'skip=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  sync:
+    needs: gate
+    if: needs.gate.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    # A skipped run takes a group of its own, in case a skipped job still
+    # enters its group.
+    concurrency:
+      group: ${{ needs.gate.outputs.skip == 'true' && format('sync-manifest-versions-skipped-{0}', github.run_id) || 'sync-manifest-versions' }}
+      cancel-in-progress: false
     permissions:
       actions: write
       contents: write

@@ -1,0 +1,21 @@
+{
+  "users": [],
+  "permissions": [],
+  "queues": [],
+  "exchanges": [],
+  "bindings": [],
+  "policies": [
+    {
+      "vhost": "/",
+      "name": "fx-little",
+      "pattern": "^iii\\.__fn_queue::fxl[1-4]::dlq\\.queue$",
+      "apply-to": "queues",
+      "priority": 0,
+      "definition": {
+        "max-length": 1,
+        "overflow": "reject-publish",
+        "delivery-limit": 0
+      }
+    }
+  ]
+}

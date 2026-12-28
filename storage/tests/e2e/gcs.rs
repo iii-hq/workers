@@ -53,7 +53,7 @@ async fn gcs_round_trip() {
         .await
         .expect("put");
     let got = backend
-        .get(GetReq {
+        .read_object(GetReq {
             key: key.clone(),
             ..Default::default()
         })

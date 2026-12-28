@@ -26,6 +26,9 @@ pub struct UploadProgress {
     pub expires_at: i64,
 }
 
-pub async fn handle(deps: &Deps, req: UploadChunkRequest) -> Result<UploadProgress, SessionError> {
+pub async fn handle_upload_chunk(
+    deps: &Deps,
+    req: UploadChunkRequest,
+) -> Result<UploadProgress, SessionError> {
     deps.service.upload_chunk(req).await
 }

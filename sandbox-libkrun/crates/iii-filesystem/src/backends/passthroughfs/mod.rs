@@ -95,6 +95,10 @@ pub struct PassthroughFs {
     /// Open file descriptor for the root directory.
     pub(crate) root_fd: File,
 
+    /// Serve the virtual init.krun at the root when init is embedded (the
+    /// builder's `virtual_init`).
+    pub(crate) virtual_init: bool,
+
     /// Inode table with dual-key lookup (FUSE inode + host identity).
     pub(crate) inodes: RwLock<MultikeyBTreeMap<u64, InodeAltKey, Arc<InodeData>>>,
 
@@ -140,6 +144,12 @@ impl PassthroughFs {
         builder::PassthroughFsBuilder::new()
     }
 
+    /// Whether this share serves the virtual init.krun: init is embedded, and
+    /// the builder left `virtual_init` on.
+    pub fn serves_init(&self) -> bool {
+        init_binary::has_init() && self.virtual_init
+    }
+
     /// Create a new passthrough filesystem backend.
     ///
     /// Opens the root directory and prepares init binary injection.
@@ -164,6 +174,25 @@ impl PassthroughFs {
         }
         let root_fd = unsafe { File::from_raw_fd(root_fd_raw) };
 
+        Self::with_root(cfg, root_fd, true)
+    }
+
+    /// Serve the directory held by `root` without reopening its path or injecting init.
+    /// The serving process owns the raw directory. `mode` controls guest writes;
+    /// it does not hide `.iii` or reserved identities. Do not use this constructor
+    /// to give a sealed VMM a raw project directory, even in read-only mode.
+    pub fn from_directory(root: File, mode: crate::GrantMode) -> io::Result<Self> {
+        if !root.metadata()?.is_dir() {
+            return Err(platform::enotdir());
+        }
+        let cfg = PassthroughConfig {
+            read_only: mode == crate::GrantMode::ReadOnly,
+            ..Default::default()
+        };
+        Self::with_root(cfg, root, false)
+    }
+
+    fn with_root(cfg: PassthroughConfig, root_fd: File, virtual_init: bool) -> io::Result<Self> {
         // Create the init binary file.
         let init_file = init_binary::create_init_file()?;
 
@@ -182,7 +211,7 @@ impl PassthroughFs {
             unsafe { File::from_raw_fd(fd) }
         };
 
-        let (start_inode, start_handle) = if init_binary::has_init() {
+        let (start_inode, start_handle) = if virtual_init && init_binary::has_init() {
             (3u64, 1u64)
         } else {
             (2u64, 0u64)
@@ -191,6 +220,7 @@ impl PassthroughFs {
         Ok(Self {
             cfg,
             root_fd,
+            virtual_init,
             inodes: RwLock::new(MultikeyBTreeMap::new()),
             next_inode: AtomicU64::new(start_inode),
             handles: DashMap::new(),
@@ -370,7 +400,7 @@ impl DynFileSystem for PassthroughFs {
 
     fn lookup(&self, _ctx: Context, parent: u64, name: &CStr) -> io::Result<Entry> {
         // Handle init.krun lookup in root directory (only when init is embedded).
-        if init_binary::has_init() && parent == 1 && init_binary::is_init_name(name.to_bytes()) {
+        if self.serves_init() && parent == 1 && init_binary::is_init_name(name.to_bytes()) {
             return Ok(init_binary::init_entry(
                 self.cfg.entry_timeout,
                 self.cfg.attr_timeout,
@@ -380,7 +410,7 @@ impl DynFileSystem for PassthroughFs {
     }
 
     fn forget(&self, _ctx: Context, ino: u64, count: u64) {
-        if init_binary::has_init() && ino == init_binary::INIT_INODE {
+        if self.serves_init() && ino == init_binary::INIT_INODE {
             return;
         }
         inode::forget_one(self, ino, count);
@@ -391,7 +421,7 @@ impl DynFileSystem for PassthroughFs {
         // batch_forget is called with hundreds of entries after directory traversals.
         let mut inodes = self.inodes.write().unwrap();
         for (ino, count) in requests {
-            if init_binary::has_init() && ino == init_binary::INIT_INODE {
+            if self.serves_init() && ino == init_binary::INIT_INODE {
                 continue;
             }
             inode::forget_one_locked(&mut inodes, ino, count);
@@ -590,7 +620,7 @@ impl DynFileSystem for PassthroughFs {
     }
 
     fn readlink(&self, _ctx: Context, ino: u64) -> io::Result<Vec<u8>> {
-        if init_binary::has_init() && ino == init_binary::INIT_INODE {
+        if self.serves_init() && ino == init_binary::INIT_INODE {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
 

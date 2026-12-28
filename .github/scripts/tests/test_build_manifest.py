@@ -81,11 +81,13 @@ def descriptor(worker: str, kind: str, *, interface_capture: str = "required") -
 
 def prepared_release(
     tmp_path: Path, selected: dict, files: dict[str, tuple[str, str]], images: dict[str, bytes] | None = None,
+    contents: dict[str, bytes] | None = None,
 ) -> Path:
     """Write a deploy-prepared directory; `files` maps prepared name -> (unit, role).
 
     `images` are the descriptor's screenshots by name, written to `screenshots/`
-    the way `deployment_train.py assemble` copies them.
+    the way `deployment_train.py assemble` copies them. `contents` gives the
+    bytes of a prepared file (default: a placeholder).
     """
     root = tmp_path / "deploy-prepared"
     root.mkdir()
@@ -97,7 +99,7 @@ def prepared_release(
     entries = []
     for name, (unit, role) in files.items():
         path = root / name
-        path.write_bytes(f"bytes of {name}".encode())
+        path.write_bytes((contents or {}).get(name, f"bytes of {name}".encode()))
         entries.append({"unit": unit, "name": name, "role": role, "sha256": deployment_train.sha256(path), "size": path.stat().st_size})
     identity = {"worker": selected["worker"], "source_sha": SOURCE_SHA, "descriptor_sha256": selected["descriptor_sha256"]}
     prepared = {"contract": "prepared-artifacts", **identity, "artifacts": sorted(entries, key=lambda e: (e["unit"], e["name"]))}
@@ -507,3 +509,123 @@ def test_manifest_rejects_screenshots_that_differ_from_the_descriptor(tmp_path: 
     (root / "screenshots" / "mac-1.jpg").write_bytes(jpeg(2880, 1800, 4))
     with pytest.raises(SystemExit, match="prepared screenshot bytes differ from the deployment descriptor"):
         build_manifest.write(write_args(root, path, "web"))
+
+
+# ── iii fx: the publication of interface.json ───────────────────────────────
+
+FX_INTERFACE = b'{\n  "worker": "web",\n  "functions": []\n}\n'
+
+
+def tar_with(tmp_path: Path, name: str, members: dict[str, bytes]) -> bytes:
+    entries = []
+    for member, data in members.items():
+        path = tmp_path / "members" / name / member
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        entries.append((path, member))
+    archive = tmp_path / "archives" / name
+    deployment_train.normalized_tar(entries, archive)
+    return archive.read_bytes()
+
+
+def fx_release(tmp_path: Path, packed: bool) -> Path:
+    contents = {}
+    for name, (_, role) in RUST_FILES.items():
+        if role == "binary":
+            members = {"tool": b"bin"} | ({"interface.json": FX_INTERFACE} if packed else {})
+            contents[name] = tar_with(tmp_path, name, members)
+    return prepared_release(tmp_path, descriptor("web", "rust-binary"), RUST_FILES, contents=contents)
+
+
+def fx_dir(tmp_path: Path, **overrides) -> Path:
+    folder = tmp_path / "build-fx"
+    folder.mkdir()
+    (folder / "interface.json").write_bytes(FX_INTERFACE)
+    status = {
+        "contract": "fx-publication", "path": "web", "source_sha": SOURCE_SHA, "check": "ran",
+        "interface_sha256": hashlib.sha256(FX_INTERFACE).hexdigest(), "same_as_git": False,
+        "warnings": ["interface.json of the check differs from git: the package ships the bytes of the check"],
+    }
+    status.update(overrides)
+    (folder / "fx-check.json").write_text(json.dumps(status), encoding="utf-8")
+    return folder
+
+
+def test_manifest_records_the_fx_check_and_its_warnings(tmp_path: Path) -> None:
+    root = fx_release(tmp_path, packed=True)
+    manifest = written(write_args(root, receipt(root, "web"), "web", fx_dir=fx_dir(tmp_path)))
+
+    assert manifest["fx"] == {
+        "check": "ran",
+        "interface_sha256": hashlib.sha256(FX_INTERFACE).hexdigest(),
+        "same_as_git": False,
+        "packed": True,
+        "warnings": ["interface.json of the check differs from git: the package ships the bytes of the check"],
+    }
+
+
+def test_manifest_warns_when_the_archives_carry_no_interface(tmp_path: Path) -> None:
+    root = fx_release(tmp_path, packed=False)
+    manifest = written(write_args(root, receipt(root, "web"), "web", fx_dir=fx_dir(tmp_path, warnings=[])))
+
+    assert manifest["fx"]["packed"] is False
+    assert manifest["fx"]["warnings"] == [
+        "the archives carry no interface.json: the deployment_train.py of the source has no --interface"
+    ]
+
+
+def test_manifest_of_a_worker_without_fx_has_no_fx_key(tmp_path: Path) -> None:
+    root = prepared_release(tmp_path, descriptor("web", "rust-binary"), RUST_FILES)
+    assert "fx" not in written(write_args(root, receipt(root, "web"), "web"))
+    assert "fx" not in written(write_args(root, receipt(root, "web"), "web", fx_dir=None))
+
+
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"source_sha": "b" * 40}, "another commit"),
+        ({"interface_sha256": "0" * 64}, "sha256"),
+        ({"contract": "other"}, "contract"),
+        ({"check": "maybe"}, "check"),
+    ],
+)
+def test_manifest_refuses_an_fx_status_that_is_not_this_build(tmp_path: Path, overrides: dict, match: str) -> None:
+    root = fx_release(tmp_path, packed=True)
+    with pytest.raises(SystemExit, match=match):
+        build_manifest.write(write_args(root, receipt(root, "web"), "web", fx_dir=fx_dir(tmp_path, **overrides)))
+
+
+def test_manifest_records_a_rerun_that_reused_the_published_interface(tmp_path: Path) -> None:
+    root = fx_release(tmp_path, packed=True)
+    warning = "a rerun of build-web-x: the package ships the interface.json of its published archives"
+    folder = fx_dir(tmp_path, check="reused", same_as_git=True, warnings=[warning])
+
+    manifest = written(write_args(root, receipt(root, "web"), "web", fx_dir=folder))
+
+    assert manifest["fx"] == {
+        "check": "reused",
+        "interface_sha256": hashlib.sha256(FX_INTERFACE).hexdigest(),
+        "same_as_git": True,
+        "packed": True,
+        "warnings": [warning],
+    }
+
+
+def test_manifest_says_why_the_package_has_no_interface(tmp_path: Path) -> None:
+    root = fx_release(tmp_path, packed=False)
+    why = "web/interface.json is not usable (it is not JSON): the package ships no interface.json"
+    folder = fx_dir(tmp_path, check="skipped", interface_sha256=None, same_as_git=None, warnings=[why])
+    (folder / "interface.json").unlink()
+
+    manifest = written(write_args(root, receipt(root, "web"), "web", fx_dir=folder))
+
+    assert manifest["fx"] == {
+        "check": "skipped", "interface_sha256": None, "same_as_git": None, "packed": False, "warnings": [why],
+    }
+
+
+def test_manifest_refuses_a_skipped_status_with_a_file(tmp_path: Path) -> None:
+    root = fx_release(tmp_path, packed=False)
+    folder = fx_dir(tmp_path, check="skipped", interface_sha256=None, same_as_git=None)
+    with pytest.raises(SystemExit, match="a skipped fx publication has no interface.json"):
+        build_manifest.write(write_args(root, receipt(root, "web"), "web", fx_dir=folder))

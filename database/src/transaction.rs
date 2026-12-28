@@ -55,7 +55,7 @@ pub struct TxLock {
     pub guard: OwnedMutexGuard<PinnedConn>,
 }
 
-/// Return shape for `TxRegistry::take`. The caller has exclusive ownership
+/// Return shape for `TxRegistry::take_tx`. The caller has exclusive ownership
 /// of the conn Arc; locking it and running COMMIT/ROLLBACK on the variant
 /// is the caller's job.
 pub struct TakenTx {
@@ -140,7 +140,7 @@ impl TxRegistry {
     /// Arc plus metadata. Subsequent `lock()` and `take()` calls against
     /// the id return `TRANSACTION_NOT_FOUND`. Used by `commitTransaction`
     /// and `rollbackTransaction` to finalize the txn.
-    pub async fn take(&self, id: &str) -> Result<TakenTx, DbError> {
+    pub async fn take_tx(&self, id: &str) -> Result<TakenTx, DbError> {
         let entry =
             self.inner
                 .write()
@@ -324,7 +324,7 @@ mod tests {
                 Duration::from_secs(30),
             )
             .await;
-        let _taken = reg.take(&h.id).await.unwrap();
+        let _taken = reg.take_tx(&h.id).await.unwrap();
         match reg.lock(&h.id).await {
             Err(DbError::TransactionNotFound { transaction_id }) => {
                 assert_eq!(transaction_id, h.id);
@@ -346,9 +346,9 @@ mod tests {
                 Duration::from_secs(30),
             )
             .await;
-        let _first = reg.take(&h.id).await.unwrap();
+        let _first = reg.take_tx(&h.id).await.unwrap();
         assert!(matches!(
-            reg.take(&h.id).await,
+            reg.take_tx(&h.id).await,
             Err(DbError::TransactionNotFound { .. })
         ));
     }

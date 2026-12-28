@@ -125,7 +125,7 @@ async fn main() -> Result<()> {
     configuration::register_listener_status(
         &iii,
         boot.config.clone(),
-        boot.hot_router.clone(),
+        boot.webhook.clone(),
         boot.apply_lock.clone(),
     );
     configuration::register_status(&iii, boot.control.clone(), boot.apply_lock.clone());

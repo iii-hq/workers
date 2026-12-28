@@ -38,11 +38,11 @@ async fn put(state: &AppState, key: &str, body: &[u8], if_none_match: bool) -> R
     if if_none_match {
         req["if_none_match"] = json!("*");
     }
-    put_object::handle(state, from(req)).await.map(|_| ())
+    put_object::handle_put(state, from(req)).await.map(|_| ())
 }
 
 async fn body(state: &AppState, key: &str) -> Result<Vec<u8>, String> {
-    let got = get_object::handle(state, from(json!({"bucket": BUCKET, "key": key}))).await?;
+    let got = get_object::handle_get(state, from(json!({"bucket": BUCKET, "key": key}))).await?;
     Ok(B64.decode(got.body_base64).unwrap())
 }
 
@@ -67,14 +67,14 @@ async fn common(provider: &str, state: &AppState) {
 
     // W1: copyObject.
     put(state, "w1/src.txt", b"copied", false).await.unwrap();
-    let error = copy_object::handle(
+    let error = copy_object::handle_copy(
         state,
         from(json!({"source_bucket": BUCKET, "source_key": "w1/src.txt", "bucket": BUCKET, "key": "w1/a.txt", "if_none_match": "*"})),
     )
     .await
     .unwrap_err();
     assert_eq!(code(&error), "OBJECT_EXISTS", "{p}: {error}");
-    let copied = copy_object::handle(
+    let copied = copy_object::handle_copy(
         state,
         from(json!({"source_bucket": BUCKET, "source_key": "w1/src.txt", "bucket": BUCKET, "key": "w1/copy.txt", "if_none_match": "*"})),
     )
@@ -88,7 +88,7 @@ async fn common(provider: &str, state: &AppState) {
 
     // W3: moveObject.
     put(state, "w3/from.txt", b"moving", false).await.unwrap();
-    let error = move_object::handle(
+    let error = move_object::handle_move_object(
         state,
         from(json!({"bucket": BUCKET, "source_key": "w3/from.txt", "key": "w1/a.txt", "if_none_match": "*"})),
     )
@@ -96,7 +96,7 @@ async fn common(provider: &str, state: &AppState) {
     .unwrap_err();
     assert_eq!(code(&error), "OBJECT_EXISTS", "{p}: {error}");
     assert_eq!(body(state, "w3/from.txt").await.unwrap(), b"moving", "{p}");
-    let moved = move_object::handle(
+    let moved = move_object::handle_move_object(
         state,
         from(json!({"bucket": BUCKET, "source_key": "w3/from.txt", "key": "w3/to.txt", "if_none_match": "*"})),
     )
@@ -115,7 +115,7 @@ async fn common(provider: &str, state: &AppState) {
     assert_eq!(body(state, "w3/to.txt").await.unwrap(), b"moving", "{p}");
     let error = body(state, "w3/from.txt").await.unwrap_err();
     assert_eq!(code(&error), "OBJECT_NOT_FOUND", "{p}: {error}");
-    let error = move_object::handle(
+    let error = move_object::handle_move_object(
         state,
         from(json!({"bucket": BUCKET, "source_key": "w3/missing", "key": "w3/x"})),
     )
@@ -127,7 +127,7 @@ async fn common(provider: &str, state: &AppState) {
     // W4: deleteObjects.
     put(state, "w4/1", b"1", false).await.unwrap();
     put(state, "w4/2", b"2", false).await.unwrap();
-    let deleted = delete_objects::handle(
+    let deleted = delete_objects::handle_delete_objects(
         state,
         from(json!({"bucket": BUCKET, "keys": ["w4/1", "w4/missing", "w4/../x", "w4/2"]})),
     )
@@ -148,7 +148,7 @@ async fn common(provider: &str, state: &AppState) {
     let size = 2 * upload::CHUNK_BYTES as usize + 1024 * 1024 + 5;
     let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
     let digest = B64.encode(Sha256::digest(&data));
-    let started = upload::start(
+    let started = upload::upload_start(
         state,
         from(json!({"bucket": BUCKET, "key": "w2/big.bin", "content_type": "application/octet-stream", "size": size, "if_none_match": "*"})),
     )
@@ -157,7 +157,7 @@ async fn common(provider: &str, state: &AppState) {
     assert_eq!(started.chunk_bytes, upload::CHUNK_BYTES, "{p}");
     let mut offset = 0;
     for chunk in data.chunks(upload::CHUNK_BYTES as usize) {
-        let sent = upload::chunk(
+        let sent = upload::upload_chunk(
             state,
             from(json!({"upload_id": started.upload_id, "offset": offset, "body_base64": B64.encode(chunk)})),
         )
@@ -166,10 +166,12 @@ async fn common(provider: &str, state: &AppState) {
         offset += chunk.len();
         assert_eq!(sent.received, offset as u64, "{p}");
         if offset < size {
-            let error =
-                head_object::handle(state, from(json!({"bucket": BUCKET, "key": "w2/big.bin"})))
-                    .await
-                    .unwrap_err();
+            let error = head_object::handle_head(
+                state,
+                from(json!({"bucket": BUCKET, "key": "w2/big.bin"})),
+            )
+            .await
+            .unwrap_err();
             assert_eq!(
                 code(&error),
                 "OBJECT_NOT_FOUND",
@@ -177,19 +179,20 @@ async fn common(provider: &str, state: &AppState) {
             );
         }
     }
-    let done = upload::finish(
+    let done = upload::upload_finish(
         state,
         from(json!({"upload_id": started.upload_id, "sha256": digest})),
     )
     .await
     .unwrap();
     assert_eq!(done.size, size as u64, "{p}");
-    let head = head_object::handle(state, from(json!({"bucket": BUCKET, "key": "w2/big.bin"})))
-        .await
-        .unwrap();
+    let head =
+        head_object::handle_head(state, from(json!({"bucket": BUCKET, "key": "w2/big.bin"})))
+            .await
+            .unwrap();
     assert_eq!(head.size, size as u64, "{p}");
     assert_eq!(head.content_type, "application/octet-stream", "{p}");
-    let tail = get_object::handle(
+    let tail = get_object::handle_get(
         state,
         from(json!({"bucket": BUCKET, "key": "w2/big.bin", "offset": size - 1000, "length": 1000})),
     )
@@ -202,46 +205,46 @@ async fn common(provider: &str, state: &AppState) {
     );
 
     // Taken at the start; taken between the start and the finish.
-    let error = upload::start(
+    let error = upload::upload_start(
         state,
         from(json!({"bucket": BUCKET, "key": "w2/big.bin", "size": 1, "if_none_match": "*"})),
     )
     .await
     .unwrap_err();
     assert_eq!(code(&error), "OBJECT_EXISTS", "{p}: {error}");
-    let raced = upload::start(
+    let raced = upload::upload_start(
         state,
         from(json!({"bucket": BUCKET, "key": "w2/raced.txt", "size": 3, "if_none_match": "*"})),
     )
     .await
     .unwrap();
-    upload::chunk(
+    upload::upload_chunk(
         state,
         from(json!({"upload_id": raced.upload_id, "offset": 0, "body_base64": B64.encode(b"new")})),
     )
     .await
     .unwrap();
     put(state, "w2/raced.txt", b"won", false).await.unwrap();
-    let error = upload::finish(state, from(json!({"upload_id": raced.upload_id})))
+    let error = upload::upload_finish(state, from(json!({"upload_id": raced.upload_id})))
         .await
         .unwrap_err();
     assert_eq!(code(&error), "OBJECT_EXISTS", "{p}: {error}");
     assert_eq!(body(state, "w2/raced.txt").await.unwrap(), b"won", "{p}");
 
     // A wrong checksum commits nothing; an abort leaves nothing.
-    let bad = upload::start(
+    let bad = upload::upload_start(
         state,
         from(json!({"bucket": BUCKET, "key": "w2/bad.txt", "size": 3})),
     )
     .await
     .unwrap();
-    upload::chunk(
+    upload::upload_chunk(
         state,
         from(json!({"upload_id": bad.upload_id, "offset": 0, "body_base64": B64.encode(b"abc")})),
     )
     .await
     .unwrap();
-    let error = upload::finish(
+    let error = upload::upload_finish(
         state,
         from(json!({"upload_id": bad.upload_id, "sha256": B64.encode(Sha256::digest(b"xyz"))})),
     )
@@ -253,20 +256,20 @@ async fn common(provider: &str, state: &AppState) {
         "OBJECT_NOT_FOUND",
         "{p}"
     );
-    let aborted = upload::start(
+    let aborted = upload::upload_start(
         state,
         from(json!({"bucket": BUCKET, "key": "w2/aborted.txt", "size": upload::CHUNK_BYTES + 1})),
     )
     .await
     .unwrap();
-    upload::chunk(
+    upload::upload_chunk(
         state,
         from(json!({"upload_id": aborted.upload_id, "offset": 0, "body_base64": B64.encode(vec![1_u8; upload::CHUNK_BYTES as usize])})),
     )
     .await
     .unwrap();
     assert!(
-        upload::abort(state, from(json!({"upload_id": aborted.upload_id})))
+        upload::upload_abort(state, from(json!({"upload_id": aborted.upload_id})))
             .await
             .unwrap()
             .aborted,
@@ -327,7 +330,7 @@ async fn copy_and_move_refused(p: &str, state: &AppState, backend: &dyn Backend)
 
 async fn relay_refused(p: &str, state: &AppState) {
     let size = upload::CHUNK_BYTES as usize + 10;
-    let raced = upload::start(
+    let raced = upload::upload_start(
         state,
         from(json!({"bucket": BUCKET, "key": "atomic/relay", "size": size, "if_none_match": "*"})),
     )
@@ -335,20 +338,20 @@ async fn relay_refused(p: &str, state: &AppState) {
     .unwrap();
     let data = vec![3_u8; size];
     let (first, rest) = data.split_at(upload::CHUNK_BYTES as usize);
-    upload::chunk(
+    upload::upload_chunk(
         state,
         from(json!({"upload_id": raced.upload_id, "offset": 0, "body_base64": B64.encode(first)})),
     )
     .await
     .unwrap();
     put(state, "atomic/relay", b"won", false).await.unwrap();
-    upload::chunk(
+    upload::upload_chunk(
         state,
         from(json!({"upload_id": raced.upload_id, "offset": first.len(), "body_base64": B64.encode(rest)})),
     )
     .await
     .unwrap();
-    let error = upload::finish(state, from(json!({"upload_id": raced.upload_id})))
+    let error = upload::upload_finish(state, from(json!({"upload_id": raced.upload_id})))
         .await
         .unwrap_err();
     assert_eq!(code(&error), "OBJECT_EXISTS", "{p}: {error}");
@@ -359,16 +362,16 @@ async fn relay_refused(p: &str, state: &AppState) {
 async fn s3_extras(state: &AppState) {
     // A relay part is at most 64 MiB: an object past 10,000 of them is
     // refused at the start, before anything is opened on the provider.
-    let error = upload::start(
+    let error = upload::upload_start(
         state,
         from(json!({"bucket": BUCKET, "key": "w2/huge.bin", "size": 10_000_u64 * 64 * 1024 * 1024 + 1})),
     )
     .await
     .unwrap_err();
     assert_eq!(code(&error), "OBJECT_TOO_LARGE", "{error}");
-    assert!(state.uploads.is_empty());
+    assert_eq!(state.uploads.open_count(), 0);
 
-    let signed = presign_url::handle(
+    let signed = presign_url::handle_presign_url(
         state,
         from(json!({"bucket": BUCKET, "key": "w1/signed.txt", "method": "PUT", "content_type": "text/plain", "if_none_match": "*"})),
     )
@@ -459,7 +462,16 @@ async fn write_controls_on_local() {
     struct Ack;
     #[async_trait::async_trait]
     impl storage::events::dispatcher::EventDispatcher for Ack {
-        async fn dispatch(&self, _: storage::events::normalize::ObjectEventNormalized) -> bool {
+        async fn dispatch_created(
+            &self,
+            _: storage::events::normalize::ObjectEventNormalized,
+        ) -> bool {
+            true
+        }
+        async fn dispatch_deleted(
+            &self,
+            _: storage::events::normalize::ObjectEventNormalized,
+        ) -> bool {
             true
         }
     }
@@ -501,7 +513,7 @@ async fn write_controls_on_s3() {
         "w-e2e-{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
     );
-    let backend = storage::backend::s3::S3Backend::build(
+    let backend = storage::backend::s3::S3Backend::from_opts(
         storage::backend::s3::S3BackendOpts {
             region: "us-east-1",
             credentials: Some(storage::backend::s3::S3StaticCreds {
@@ -553,7 +565,7 @@ async fn s3_versioned_bucket_moves() {
         return;
     };
     let key = |name: &str| std::env::var(name).unwrap_or_else(|_| "minioadmin".into());
-    let backend = storage::backend::s3::S3Backend::build(
+    let backend = storage::backend::s3::S3Backend::from_opts(
         storage::backend::s3::S3BackendOpts {
             region: "us-east-1",
             credentials: Some(storage::backend::s3::S3StaticCreds {
@@ -589,7 +601,7 @@ async fn s3_versioned_bucket_moves() {
         .expect("versioning on the e2e MinIO");
     let state = state(Arc::new(backend));
     put(&state, "v/from.txt", b"one", false).await.unwrap();
-    let moved = move_object::handle(
+    let moved = move_object::handle_move_object(
         &state,
         from(json!({"bucket": BUCKET, "source_key": "v/from.txt", "key": "v/to.txt"})),
     )
@@ -644,9 +656,13 @@ async fn racing_copies(state: &AppState) {
             if moves {
                 let mut request = request;
                 request.as_object_mut().unwrap().remove("source_bucket");
-                move_object::handle(state, from(request)).await.map(|_| ())
+                move_object::handle_move_object(state, from(request))
+                    .await
+                    .map(|_| ())
             } else {
-                copy_object::handle(state, from(request)).await.map(|_| ())
+                copy_object::handle_copy(state, from(request))
+                    .await
+                    .map(|_| ())
             }
         });
         let results = futures_util::future::join_all(attempts).await;
@@ -692,7 +708,7 @@ async fn s3_multipart_copy_in_parts() {
         return;
     };
     let key = |name: &str| std::env::var(name).unwrap_or_else(|_| "minioadmin".into());
-    let backend = storage::backend::s3::S3Backend::build(
+    let backend = storage::backend::s3::S3Backend::from_opts(
         storage::backend::s3::S3BackendOpts {
             region: "us-east-1",
             credentials: Some(storage::backend::s3::S3StaticCreds {
@@ -717,7 +733,7 @@ async fn s3_multipart_copy_in_parts() {
     let state = state(Arc::new(backend));
     let size = 12 * 1024 * 1024 + 7;
     let data: Vec<u8> = (0..size).map(|i| (i % 253) as u8).collect();
-    let started = upload::start(
+    let started = upload::upload_start(
         &state,
         from(json!({"bucket": BUCKET, "key": "parts/src.bin", "content_type": "application/x-test", "size": size})),
     )
@@ -725,7 +741,7 @@ async fn s3_multipart_copy_in_parts() {
     .unwrap();
     let mut offset = 0;
     for chunk in data.chunks(upload::CHUNK_BYTES as usize) {
-        upload::chunk(
+        upload::upload_chunk(
             &state,
             from(json!({"upload_id": started.upload_id, "offset": offset, "body_base64": B64.encode(chunk)})),
         )
@@ -733,7 +749,7 @@ async fn s3_multipart_copy_in_parts() {
         .unwrap();
         offset += chunk.len();
     }
-    upload::finish(&state, from(json!({"upload_id": started.upload_id})))
+    upload::upload_finish(&state, from(json!({"upload_id": started.upload_id})))
         .await
         .unwrap();
     for (function, request) in [
@@ -747,13 +763,17 @@ async fn s3_multipart_copy_in_parts() {
         ),
     ] {
         if function == "copy" {
-            copy_object::handle(&state, from(request)).await.unwrap();
+            copy_object::handle_copy(&state, from(request))
+                .await
+                .unwrap();
         } else {
-            let moved = move_object::handle(&state, from(request)).await.unwrap();
+            let moved = move_object::handle_move_object(&state, from(request))
+                .await
+                .unwrap();
             assert!(moved.source_deleted);
         }
     }
-    let head = head_object::handle(
+    let head = head_object::handle_head(
         &state,
         from(json!({"bucket": BUCKET, "key": "parts/moved.bin"})),
     )
@@ -763,7 +783,7 @@ async fn s3_multipart_copy_in_parts() {
     assert_eq!(head.content_type, "application/x-test");
     assert!(head.etag.ends_with("-3\""), "three parts: {}", head.etag);
     for at in [0, 5 * 1024 * 1024 - 3, 10 * 1024 * 1024 - 3, size - 100] {
-        let got = get_object::handle(
+        let got = get_object::handle_get(
             &state,
             from(json!({"bucket": BUCKET, "key": "parts/moved.bin", "offset": at, "length": 100})),
         )

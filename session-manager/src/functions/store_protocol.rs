@@ -17,6 +17,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use iii_sdk::errors::Error;
+use iii_sdk::fx::{Fx, Write};
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -27,6 +28,7 @@ use crate::configuration::AppState;
 use crate::error::SessionError;
 use crate::events::{Emitter, EventEnvelope};
 use crate::functions::get_attachment::MAX_WHOLE_BYTES;
+use crate::fx::SessionEvents;
 use crate::runtime::AdapterMode;
 use crate::store::{
     AppendedUpload, CommitAppendResult, EntrySummary, FinishedUpload, SessionStore, StagedUpload,
@@ -962,7 +964,10 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
             let st = st.clone();
             async move {
                 let emitter = fs_emitter(&st).await?;
-                let published = emitter.emit_envelopes(&req.events).await;
+                let published = emitter
+                    .emit_envelopes(&req.events)
+                    .fx::<Write<SessionEvents>>()
+                    .await;
                 Ok::<_, Error>(PublishEventsResponse { published })
             }
         })

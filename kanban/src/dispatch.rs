@@ -533,7 +533,7 @@ impl Dispatcher {
             let me = &ctx.dispatch;
             loop {
                 me.dirty.store(false, Ordering::SeqCst);
-                reconcile(&ctx).await;
+                reconcile_board(&ctx).await;
                 if me.dirty.load(Ordering::SeqCst) {
                     continue;
                 }
@@ -546,7 +546,7 @@ impl Dispatcher {
     }
 }
 
-async fn reconcile(ctx: &Arc<Ctx>) {
+async fn reconcile_board(ctx: &Arc<Ctx>) {
     let rules = config_snapshot(&ctx.config).dispatch;
     let board = match ctx.store.read().await {
         Ok(board) => board,

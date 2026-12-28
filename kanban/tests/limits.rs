@@ -27,7 +27,7 @@ fn change(
     project: &str,
     agents: u32,
 ) -> Result<AgentsChange, String> {
-    limits::change(board, &read(stored), stored, project, agents)
+    limits::change_agents(board, &read(stored), stored, project, agents)
 }
 
 /// Backend 2, frontend 1 and QA 1 on Webhooks v2, as a person wrote them.

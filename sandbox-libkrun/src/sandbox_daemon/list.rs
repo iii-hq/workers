@@ -27,6 +27,9 @@ pub struct SandboxSummary {
     /// Execs this sandbox would admit before returning S003.
     pub exec_slots_free: u32,
     pub stopped: bool,
+    /// The boundary the sandbox runs in. Since contract 1.7.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub boundary: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -50,6 +53,7 @@ pub async fn handle_list(_req: ListRequest, registry: &SandboxRegistry) -> ListR
             name: s.name,
             image: s.image,
             stopped: s.stopped,
+            boundary: Some(s.boundary.to_string()),
         })
         .collect();
     ListResponse { sandboxes }

@@ -38,7 +38,10 @@ pub struct DeleteObjectsError {
     pub message: String,
 }
 
-pub async fn handle(state: &AppState, req: DeleteObjectsReq) -> Result<DeleteObjectsResp, String> {
+pub async fn handle_delete_objects(
+    state: &AppState,
+    req: DeleteObjectsReq,
+) -> Result<DeleteObjectsResp, String> {
     // Each key once, in request order: the limit is on keys to delete.
     let mut seen = HashSet::new();
     let order: Vec<String> = req
@@ -151,7 +154,7 @@ mod tests {
     #[tokio::test]
     async fn deletes_each_key_once_and_reports_bad_keys() {
         let (state, mock) = state();
-        let resp = handle(
+        let resp = handle_delete_objects(
             &state,
             req(json!({"bucket": "files", "keys": ["a", "dir/../x", "b", "a"]})),
         )
@@ -179,7 +182,7 @@ mod tests {
         let (state, mock) = state();
         mock.responses.lock().unwrap().delete =
             Some(Err(BackendError::AuthFailed("denied".into())));
-        let resp = handle(&state, req(json!({"bucket": "files", "keys": ["a"]})))
+        let resp = handle_delete_objects(&state, req(json!({"bucket": "files", "keys": ["a"]})))
             .await
             .unwrap();
         assert!(resp.deleted.is_empty());
@@ -191,7 +194,7 @@ mod tests {
     async fn more_than_a_thousand_keys_is_refused() {
         let (state, mock) = state();
         let keys: Vec<String> = (0..1001).map(|i| format!("k{i}")).collect();
-        let error = handle(&state, req(json!({"bucket": "files", "keys": keys})))
+        let error = handle_delete_objects(&state, req(json!({"bucket": "files", "keys": keys})))
             .await
             .unwrap_err();
         assert!(
@@ -201,11 +204,11 @@ mod tests {
         assert!(mock.calls.lock().unwrap().is_empty());
         // Keys given twice count once.
         let keys: Vec<String> = (0..2000).map(|i| format!("k{}", i % 1000)).collect();
-        let resp = handle(&state, req(json!({"bucket": "files", "keys": keys})))
+        let resp = handle_delete_objects(&state, req(json!({"bucket": "files", "keys": keys})))
             .await
             .unwrap();
         assert_eq!(resp.deleted.len(), 1000);
-        let empty = handle(&state, req(json!({"bucket": "files", "keys": []})))
+        let empty = handle_delete_objects(&state, req(json!({"bucket": "files", "keys": []})))
             .await
             .unwrap();
         assert!(empty.deleted.is_empty() && empty.errors.is_empty());
@@ -216,7 +219,7 @@ mod tests {
         let (state, mock) = state();
         mock.responses.lock().unwrap().delete_many =
             Some(BackendError::AuthFailed("denied".into()));
-        let resp = handle(
+        let resp = handle_delete_objects(
             &state,
             req(json!({"bucket": "files", "keys": ["a", "../bad", "b"]})),
         )

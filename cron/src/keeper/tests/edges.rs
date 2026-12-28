@@ -364,7 +364,7 @@ async fn only_a_state_that_is_not_there_changed_nothing_for_sure() {
             let refused = match asked {
                 "update" => code(keeper.update(&id, None, name).await),
                 "pause" => code(keeper.pause(&id).await),
-                "skip" => code(keeper.skip(&id, &next).await),
+                "skip" => code(keeper.skip_fire(&id, &next).await),
                 "delete" => code(keeper.delete(&id).await),
                 _ => {
                     let again = keeper.create(None, wanted(HOURLY), "Acme".to_string());
@@ -848,7 +848,7 @@ async fn a_late_run_behind_another_is_not_made_after_a_change() {
         let world = World::new();
         let (keeper, id, at) = late_behind_a_long_run(&world).await;
         if skips {
-            keeper.skip(&id, &skip_at(at)).await.unwrap();
+            keeper.skip_fire(&id, &skip_at(at)).await.unwrap();
         }
         passed_by(at).await;
         let yearly = Wanted {
@@ -921,7 +921,7 @@ async fn a_change_while_a_late_run_waits_tells_only_what_was_missed() {
                 skip: Some(outdated),
                 ..Log::clone(&entry.log())
             };
-            Entry::write(&entry.log, log, Value::Null);
+            Entry::put_held(&entry.log, log, Value::Null);
         }
         keeper.pause(id).await.unwrap();
         drop(turn);
@@ -938,10 +938,10 @@ async fn a_change_while_a_late_run_waits_tells_only_what_was_missed() {
 async fn a_late_run_behind_another_leaves_a_skip_as_asked() {
     let world = World::new();
     let (keeper, id, at) = late_behind_a_long_run(&world).await;
-    keeper.skip(&id, &skip_at(at)).await.unwrap();
+    keeper.skip_fire(&id, &skip_at(at)).await.unwrap();
     passed_by(at).await;
     let next = skip_at(at + 3_600_000);
-    let refused = keeper.skip(&id, &next).await.err().unwrap();
+    let refused = keeper.skip_fire(&id, &next).await.err().unwrap();
     assert_eq!(refused.code, codes::INVALID_SKIP);
     assert!(refused.message.contains("waits for a late run"));
     until("both ran", || log(&keeper, &id).totals.ok == 2).await;
@@ -950,7 +950,7 @@ async fn a_late_run_behind_another_leaves_a_skip_as_asked() {
     assert!(log.skip.is_none(), "another time can be skipped");
     let late = log.runs.iter().find(|run| run.late).unwrap();
     assert_eq!(late.scheduled_at, Some(at - 3_600_000));
-    keeper.skip(&id, &next).await.unwrap();
+    keeper.skip_fire(&id, &next).await.unwrap();
     keeper.shutdown();
 }
 
@@ -1105,7 +1105,9 @@ async fn a_change_before_the_late_claim_is_written_tells_what_it_was_for() {
             _ => drop(keeper.update(&id, None, yearly).await.unwrap()),
         }
         let give_up = Utc::now() + TimeDelta::seconds(4);
-        keeper.run(&entry, Cause::Late(due.at), give_up, due).await;
+        keeper
+            .run_due(&entry, Cause::Late(due.at), give_up, due)
+            .await;
         drop(turn);
         let log = log(&keeper, &id);
         let missed = with_status(&log, RunStatus::Missed);
@@ -1150,7 +1152,9 @@ async fn a_fire_the_late_run_is_made_for_is_not_skipped_by_its_own() {
 
     world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
     let give_up = Utc::now() + TimeDelta::seconds(4);
-    keeper.run(&entry, Cause::Late(due.at), give_up, due).await;
+    keeper
+        .run_due(&entry, Cause::Late(due.at), give_up, due)
+        .await;
     own.await.unwrap();
     drop(turn);
     until("it ran", || log(&keeper, &id).totals.ok == 1).await;

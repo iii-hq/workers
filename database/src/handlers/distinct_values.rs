@@ -103,7 +103,7 @@ pub(crate) fn build_sql(
     )
 }
 
-pub async fn handle(
+pub async fn handle_distinct_values(
     state: &AppState,
     req: DistinctValuesReq,
 ) -> Result<DistinctValuesResp, String> {
@@ -147,7 +147,7 @@ pub async fn handle(
     let params = search
         .map(|s| vec![Value::String(format!("%{}%", escape_like(s)))])
         .unwrap_or_default();
-    let resp = query::handle(
+    let resp = query::run_query(
         state,
         QueryReq {
             db: Some(db),
@@ -232,7 +232,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn most_frequent_first_with_null_and_truncation() {
         let st = state().await;
-        let resp = handle(
+        let resp = handle_distinct_values(
             &st,
             req(json!({"table": "t", "column": "status", "limit": 2})),
         )
@@ -243,7 +243,7 @@ mod tests {
         assert_eq!(resp.values.len(), 2);
         assert!(resp.truncated);
 
-        let all = handle(&st, req(json!({"table": "t", "column": "status"})))
+        let all = handle_distinct_values(&st, req(json!({"table": "t", "column": "status"})))
             .await
             .unwrap();
         assert!(!all.truncated);
@@ -253,7 +253,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn search_is_case_insensitive_and_literal() {
         let st = state().await;
-        let resp = handle(
+        let resp = handle_distinct_values(
             &st,
             req(json!({"table": "t", "column": "status", "search": "OPEN"})),
         )
@@ -265,7 +265,7 @@ mod tests {
             "{got:?}"
         );
         // `%` matches literally, not as a wildcard.
-        let resp = handle(
+        let resp = handle_distinct_values(
             &st,
             req(json!({"table": "t", "column": "status", "search": "%"})),
         )
@@ -278,14 +278,14 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_zero_limit_is_refused_and_a_huge_one_is_capped() {
         let st = state().await;
-        let err = handle(
+        let err = handle_distinct_values(
             &st,
             req(json!({"table": "t", "column": "status", "limit": 0})),
         )
         .await
         .unwrap_err();
         assert!(err.contains("limit must be 1-500"), "{err}");
-        let resp = handle(
+        let resp = handle_distinct_values(
             &st,
             req(json!({"table": "t", "column": "status", "limit": 100000})),
         )

@@ -492,7 +492,8 @@ def test_harness_integration_downloads_latest_rc_engine_without_building_it() ->
 def test_other_engine_installers_use_the_observe_v2_release() -> None:
     covered = set()
     for path in sorted(WORKFLOWS.glob("*.yml")):
-        if path.name == "_harness-integration.yml":
+        # The fx check pins the iii alpha of fx::check (test_fx_check.py).
+        if path.name in ("_harness-integration.yml", "_fx-check.yml"):
             continue
         doc = workflow(path.name)
         for job_name, job in doc.get("jobs", {}).items():
@@ -514,6 +515,10 @@ def test_other_engine_installers_use_the_observe_v2_release() -> None:
                     assert "iii/v0.27.0" in engines, (
                         path.name, job_name, step.get("name"), engines
                     )
+                elif path.name == "build.yml":
+                    # iii fx, feat/effects only: the capture's engine takes the
+                    # effects of each registration. Back before main.
+                    assert tag == "iii-alpha/v0.28.1-alpha.3", (path.name, job_name, tag)
                 elif "'harness'" in str(tag):
                     # The harness's tests need an iii 0.28 engine
                     # (isolated_engine_028); iii-cloud keeps the release.
@@ -646,6 +651,21 @@ def test_sandbox_libkrun_vm_linux_is_a_required_shaped_kvm_job() -> None:
                    "iii-sandbox-contract/tests/fixtures", "diff -u"):
         assert needle in body
     assert "sandbox-libkrun-macos" in workflow("ci.yml")["jobs"]
+
+
+def test_the_jail_boundary_runs_live_with_and_without_kvm() -> None:
+    jobs = workflow("ci.yml")["jobs"]
+    arm = jobs["sandbox-libkrun-jail-arm"]
+    assert arm["runs-on"] == "ubuntu-24.04-arm" and "continue-on-error" not in arm
+    steps = str(arm["steps"])
+    for needle in ("BUILD_TARGET=aarch64-unknown-linux-gnu scripts/build-init.sh",
+                   "door_ci.sh install target/aarch64-unknown-linux-musl/release",
+                   "features=embed-init,integration-jail", "III_SANDBOX_BOUNDARY"):
+        assert needle in steps
+    assert steps.index("door_ci.sh install") < steps.index("--test sandbox_boundary_live")
+    vm = str(jobs["sandbox-libkrun-vm-linux"]["steps"])
+    assert "door_ci.sh install target/x86_64-unknown-linux-musl/release" in vm
+    assert "for boundary in jail vm" in vm
 
 
 def test_ide_is_tested_on_macos_because_it_ships_darwin_builds() -> None:

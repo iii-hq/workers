@@ -14,6 +14,7 @@
 //! connection is down are lost. Observers that cannot tolerate a gap must
 //! reconcile on their own schedule; this is a doorbell, not a ledger.
 
+use crate::fx::PostgresHost;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,6 +27,8 @@ use super::bus::{KEY_CAP, RowChangeBus, RowChangedEvent, now_ms};
 use super::sql::Op;
 use crate::config::{CaptureMode, WorkerConfig};
 use crate::connector::Connector;
+use crate::fx::{Postgres, SshServer};
+use iii_sdk::fx::{Connect, Fx};
 
 /// The NOTIFY channel the `iii_row_changed_notify()` database trigger
 /// function raises on.
@@ -347,8 +350,21 @@ impl NativeListeners {
                 };
                 // Where the watcher starts is read here, before the spawn
                 // returns: a write committed once capture is installed is
-                // past it, however late the thread runs.
-                let start = super::sqlite_watch::open_watch(name, &path)?;
+                // past it, however late the thread runs. Not for a locked
+                // database: the thread reads it when the lock is gone, and a
+                // write before that gives no event.
+                let journal = connector.sqlite_journal();
+                let mut start = super::sqlite_watch::open_watch(&path, journal);
+                match &start {
+                    Err(e) if super::sqlite_watch::is_locked(e) => {
+                        tracing::warn!(db = %name, "database is locked; sqlite capture starts when it is free");
+                    }
+                    Err(e) => {
+                        tracing::warn!(db = %name, error = %e, "sqlite capture could not start");
+                        return None;
+                    }
+                    Ok(_) => {}
+                }
                 let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let (wake_tx, wake_rx) = std::sync::mpsc::channel::<()>();
                 let bus = Arc::clone(&self.bus);
@@ -359,6 +375,21 @@ impl NativeListeners {
                 if let Err(e) = std::thread::Builder::new()
                     .name(format!("sqlite-capture-{name}"))
                     .spawn(move || {
+                        while matches!(&start, Err(e) if super::sqlite_watch::is_locked(e)) {
+                            // The wake is the stop: nothing else sends it yet.
+                            let _ = wake_rx.recv_timeout(std::time::Duration::from_millis(500));
+                            if thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                                return;
+                            }
+                            start = super::sqlite_watch::open_watch(&path, journal);
+                        }
+                        let start = match start {
+                            Ok(start) => start,
+                            Err(e) => {
+                                tracing::warn!(db = %db_name, error = %e, "sqlite capture could not start");
+                                return;
+                            }
+                        };
                         super::sqlite_watch::watch(
                             &db_name,
                             &path,
@@ -429,11 +460,20 @@ async fn listen_once(db: &str, connector: &Connector, bus: &RowChangeBus) -> Res
             let (client, conn) = config
                 .connect(tls.clone())
                 .await
+                .fx::<Connect<Postgres>>()
+                .fx::<Connect<PostgresHost>>()
+                .fx::<Connect<SshServer>>()
                 .map_err(|e| e.to_string())?;
             session(db, client, conn, bus).await
         }
         None => {
-            let (client, conn) = config.connect(NoTls).await.map_err(|e| e.to_string())?;
+            let (client, conn) = config
+                .connect(NoTls)
+                .await
+                .fx::<Connect<Postgres>>()
+                .fx::<Connect<PostgresHost>>()
+                .fx::<Connect<SshServer>>()
+                .map_err(|e| e.to_string())?;
             session(db, client, conn, bus).await
         }
     }
@@ -481,6 +521,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// [`install_sql`] for `table` in one transaction that takes
     /// [`INSTALL_LOCK_SQL`] first, as the worker's install does. Every
@@ -642,6 +683,61 @@ mod tests {
         assert_eq!(listeners.task_count(), 1);
         listeners.sync(&crate::config::WorkerConfig::default());
         assert_eq!(listeners.task_count(), 0);
+    }
+
+    /// The watcher writes its changelog: with the `journal` of its entry it
+    /// keeps that file, without the key sqlite removes it.
+    #[tokio::test]
+    async fn a_watcher_keeps_the_journal_of_its_entry() {
+        let bus = Arc::new(RowChangeBus::new(
+            Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9")),
+            100,
+        ));
+        let listeners = NativeListeners::new(bus);
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).display().to_string();
+        let entry =
+            |db: &str| json!({ "url": format!("sqlite:{}", path(db)), "capture": "native" });
+        let mut kept = entry("kept.db");
+        kept["journal"] = json!(path("kept.db-journal"));
+        let config = json!({ "databases": { "plain": entry("plain.db"), "kept": kept } });
+        listeners.sync(&crate::config::WorkerConfig::from_json(&config).unwrap());
+        assert_eq!(listeners.task_count(), 2);
+        assert!(dir.path().join("kept.db-journal").exists());
+        assert!(!dir.path().join("plain.db-journal").exists());
+        listeners.sync(&crate::config::WorkerConfig::default());
+    }
+
+    /// The pool of such an entry connects later, and so does its watcher.
+    #[tokio::test]
+    async fn a_watcher_starts_when_a_locked_database_is_free() {
+        let bus = Arc::new(RowChangeBus::new(
+            Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9")),
+            100,
+        ));
+        let listeners = NativeListeners::new(bus);
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("app.db");
+        let other = rusqlite::Connection::open(&db).unwrap();
+        other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let entry = json!({ "url": format!("sqlite:{}", db.display()), "capture": "native" });
+        let config = json!({ "databases": { "p": entry } });
+        listeners.sync(&crate::config::WorkerConfig::from_json(&config).unwrap());
+        assert_eq!(listeners.task_count(), 1);
+        other.execute_batch("COMMIT").unwrap();
+        // It creates its changelog when it opens the database.
+        let started = || {
+            let sql = "SELECT count(*) FROM _iii_row_changes";
+            other.query_row(sql, [], |r| r.get::<_, i64>(0)).is_ok()
+        };
+        for _ in 0..200 {
+            if started() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(started());
+        listeners.sync(&crate::config::WorkerConfig::default());
     }
 
     /// The claim this feature exists for: a write from a *different

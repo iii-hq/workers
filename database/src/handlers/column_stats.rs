@@ -125,7 +125,7 @@ async fn run(
     params: Vec<Value>,
     timeout_ms: u64,
 ) -> Result<Vec<serde_json::Map<String, Value>>, String> {
-    Ok(query::handle(
+    Ok(query::run_query(
         state,
         QueryReq {
             db: Some(db.to_string()),
@@ -152,7 +152,10 @@ fn i64_at(row: &serde_json::Map<String, Value>, key: &str) -> Option<i64> {
     f64_at(row, key).map(|f| f as i64)
 }
 
-pub async fn handle(state: &AppState, req: ColumnStatsReq) -> Result<ColumnStatsResp, String> {
+pub async fn handle_column_stats(
+    state: &AppState,
+    req: ColumnStatsReq,
+) -> Result<ColumnStatsResp, String> {
     if req.table.trim().is_empty() {
         return Err(err_to_str(DbError::InvalidParam {
             index: 0,

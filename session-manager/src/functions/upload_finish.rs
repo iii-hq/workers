@@ -18,7 +18,7 @@ pub struct UploadFinishRequest {
     pub sha256: Option<String>,
 }
 
-pub async fn handle(
+pub async fn handle_upload_finish(
     deps: &Deps,
     req: UploadFinishRequest,
 ) -> Result<PutAttachmentResponse, SessionError> {

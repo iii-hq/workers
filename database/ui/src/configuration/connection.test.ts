@@ -193,6 +193,17 @@ describe('driver changes', () => {
     expect(back.stash).toEqual({})
   })
 
+  it('sets the journal aside for a server and restores it on the way back', () => {
+    const file = { driver: 'sqlite', database: 'a.db', journal: 'a.db-journal' }
+    const pg = switchDriver(file, 'postgres')
+    expect(pg.entry).toEqual({ driver: 'postgres', database: 'a.db', host: 'localhost' })
+    const mysql = switchDriver(pg.entry, 'mysql', pg.stash)
+    expect(mysql.entry).not.toHaveProperty('journal')
+    const back = switchDriver(mysql.entry, 'sqlite', mysql.stash)
+    expect(back.entry).toEqual(file)
+    expect(back.stash).toEqual({ host: 'localhost' })
+  })
+
   it('drops a port that was only the old driver’s default', () => {
     expect(switchDriver({ driver: 'postgres', host: 'db', port: 5432 }, 'mysql').entry).toEqual({
       driver: 'mysql',

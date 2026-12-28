@@ -118,7 +118,7 @@ impl World {
         let board = self.board.clone();
         self.configure(|stored| {
             let read = stored.clone();
-            limits::change(&board, &read, stored, project, agents).unwrap();
+            limits::change_agents(&board, &read, stored, project, agents).unwrap();
         });
     }
 

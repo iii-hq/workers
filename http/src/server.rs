@@ -101,6 +101,8 @@ pub struct ServerHandle {
     pub local_addr: SocketAddr,
     pub router: RouterCell,
     pub hot_router: HotRouter,
+    /// The restricted webhook server of `hot_router`, also while it is off.
+    pub webhook: Arc<WebhookServer>,
     pub control: ServerControlCell,
 }
 
@@ -431,6 +433,10 @@ pub async fn serve(
     };
     let webhook_control =
         webhook_listener.map(|listener| spawn_server(listener, webhook_router.clone()));
+    let webhook = Arc::new(WebhookServer {
+        hot_router: webhook_router,
+        control: Arc::new(Mutex::new(webhook_control)),
+    });
     let hot_router = HotRouter {
         inner: router.clone(),
         state: Arc::new(AppState {
@@ -440,10 +446,7 @@ pub async fn serve(
             config,
             public_webhooks_only: false,
         }),
-        webhook: Some(Arc::new(WebhookServer {
-            hot_router: webhook_router,
-            control: Arc::new(Mutex::new(webhook_control)),
-        })),
+        webhook: Some(webhook.clone()),
     };
 
     let control = spawn_server(listener, hot_router.clone());
@@ -452,6 +455,7 @@ pub async fn serve(
         local_addr,
         router,
         hot_router,
+        webhook,
         control: Arc::new(Mutex::new(Some(control))),
     })
 }

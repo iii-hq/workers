@@ -1,0 +1,12 @@
+(version 1)
+; The sealed VMM on macOS (R8, spike S0: all PASS on the owner's Mac).
+; HVF (hv_vm_create, map, vcpu run), msb_krun's threads and event loop,
+; virtio-fs from memory, unixstream net, console ports on held fds and a
+; static kernel need NO allowance under deny default, when the VMM opens
+; every input and calls VmBuilder::build() before sandbox_init, then enter().
+(deny default)
+; deny default leaves process-info open for same-user processes (listpids,
+; pidinfo, pidpath, PIDLISTFDS, rusage of the parent). Close it (P33).
+(deny process-info*)
+; The wildcard does not cover csops on other processes; name it.
+(deny process-info-codesignature)

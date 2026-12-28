@@ -7,10 +7,12 @@ use std::sync::Arc;
 
 use iii_config_client::{EntrySpec, Reload};
 use iii_sdk::IIIClient;
+use iii_sdk::fx::{Call, Fx};
 use serde_json::Value;
 
 use crate::config::{self, CONFIG_DESCRIPTION, CONFIG_ID, CONFIG_NAME, KanbanConfig};
 use crate::functions::Ctx;
+use crate::fx::{ConfigurationEnsure, ConfigurationGet, ConfigurationRegister};
 use crate::store::config_snapshot;
 use crate::{events, limits};
 
@@ -45,13 +47,18 @@ fn entry_spec() -> EntrySpec {
 /// default becomes `initial_value` only when nothing is stored yet.
 pub async fn register(iii: &IIIClient, seed: Option<Value>) -> Result<(), String> {
     let seed = seed.map(|value| config::normalize(&value).to_json());
-    iii_config_client::ensure(iii, &entry_spec(), seed).await
+    iii_config_client::ensure(iii, &entry_spec(), seed)
+        .fx::<Call<ConfigurationEnsure>>()
+        .fx::<Call<ConfigurationGet>>()
+        .fx::<Call<ConfigurationRegister>>()
+        .await
 }
 
 /// The live value, repaired by [`config::normalize`]; the built-in default
 /// when nothing is stored.
 pub async fn fetch(iii: &IIIClient) -> Result<KanbanConfig, String> {
     Ok(iii_config_client::fetch(iii, config_id())
+        .fx::<Call<ConfigurationGet>>()
         .await?
         .map(|value| config::normalize(&value))
         .unwrap_or_default())
@@ -64,7 +71,7 @@ pub async fn refresh(ctx: &Ctx) -> Result<(), String> {
     static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = ONE_AT_A_TIME.lock().await;
     let next = fetch(&ctx.iii).await?;
-    limits::keep(ctx, &config_snapshot(&ctx.config), &next).await;
+    limits::keep_noted(ctx, &config_snapshot(&ctx.config), &next).await;
     *ctx.config.write().unwrap_or_else(|p| p.into_inner()) = next;
     Ok(())
 }

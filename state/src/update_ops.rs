@@ -186,7 +186,11 @@ fn checked_depth(value: &Value) -> anyhow::Result<usize> {
     Ok(1 + inside)
 }
 
-fn validate_merge_value(op_index: usize, value: &Value, errors: &mut Vec<UpdateOpError>) -> bool {
+fn validate_merge_value<'a>(
+    op_index: usize,
+    value: &'a Value,
+    errors: &mut Vec<UpdateOpError>,
+) -> Option<&'a Map<String, Value>> {
     let map = match value {
         Value::Object(map) => map,
         _ => {
@@ -195,7 +199,7 @@ fn validate_merge_value(op_index: usize, value: &Value, errors: &mut Vec<UpdateO
                 ERR_VALUE_NOT_OBJECT,
                 "Merge value must be a JSON object".to_string(),
             ));
-            return false;
+            return None;
         }
     };
     if map.len() > MAX_VALUE_KEYS {
@@ -208,7 +212,7 @@ fn validate_merge_value(op_index: usize, value: &Value, errors: &mut Vec<UpdateO
                 MAX_VALUE_KEYS
             ),
         ));
-        return false;
+        return None;
     }
     for k in map.keys() {
         if PROTO_POLLUTION_KEYS.contains(&k.as_str()) {
@@ -220,7 +224,7 @@ fn validate_merge_value(op_index: usize, value: &Value, errors: &mut Vec<UpdateO
                     k
                 ),
             ));
-            return false;
+            return None;
         }
     }
     let depth = json_depth(value);
@@ -233,45 +237,32 @@ fn validate_merge_value(op_index: usize, value: &Value, errors: &mut Vec<UpdateO
                 depth, MAX_VALUE_DEPTH
             ),
         ));
-        return false;
+        return None;
     }
-    true
+    Some(map)
 }
 
 /// Walk the segment path within `current`, replacing or auto-creating
-/// non-object intermediates along the way (RFC 7396-style). Returns a
-/// mutable reference to the target object's map, ready for shallow
-/// merging. Caller must ensure `current` is itself an object before
-/// calling (root case is the only place where this matters).
-fn walk_or_create<'a>(
-    current: &'a mut Value,
-    segments: &[String],
-) -> Option<&'a mut Map<String, Value>> {
-    // Make sure the root is an object before we descend.
-    if !matches!(current, Value::Object(_)) {
-        *current = Value::Object(Map::new());
-    }
-    let mut node = current;
+/// non-object intermediates along the way (RFC 7396-style), the root and the
+/// target included. Returns the target object's map, ready for shallow
+/// merging.
+fn walk_or_create<'a>(current: &'a mut Value, segments: &[String]) -> &'a mut Map<String, Value> {
+    let mut map = as_object(current);
     for seg in segments {
-        let map = match node {
-            Value::Object(m) => m,
-            // Should not happen — we replace non-object nodes below
-            // before recursing into them. Defensive bail-out.
-            _ => return None,
-        };
-        // Replace any non-object intermediate with a fresh object.
         let entry = map
             .entry(seg.clone())
             .or_insert_with(|| Value::Object(Map::new()));
-        if !matches!(entry, Value::Object(_)) {
-            *entry = Value::Object(Map::new());
-        }
-        node = entry;
+        map = as_object(entry);
     }
-    match node {
-        Value::Object(m) => Some(m),
-        _ => None,
+    map
+}
+
+/// The map of `value`, which becomes an empty object first when it is none.
+fn as_object(value: &mut Value) -> &mut Map<String, Value> {
+    if !value.is_object() {
+        *value = Value::Object(Map::new());
     }
+    value.as_object_mut().expect("made an object above")
 }
 
 fn json_type_name(value: &Value) -> &'static str {
@@ -290,13 +281,9 @@ fn path_label(path: &str) -> &str {
 }
 
 fn path_label_segments(segments: &[String]) -> String {
-    if segments.is_empty() {
-        "root".to_string()
-    } else {
-        // Bracketed form to keep the literal-segment contract visible —
-        // never a dot-joined form, since dots are not separators in iii.
-        format!("[{}]", segments.join(", "))
-    }
+    // Bracketed form to keep the literal-segment contract visible —
+    // never a dot-joined form, since dots are not separators in iii.
+    format!("[{}]", segments.join(", "))
 }
 
 fn increment_number(value: &Value, by: i64) -> Option<Value> {
@@ -392,13 +379,8 @@ pub fn apply_update_ops(old_value: Option<Value>, ops: &[UpdateOp]) -> (Value, V
                 if !validate_merge_path(op_index, segments, &mut errors) {
                     continue;
                 }
-                if !validate_merge_value(op_index, value, &mut errors) {
+                let Some(new_map) = validate_merge_value(op_index, value, &mut errors) else {
                     continue;
-                }
-                let new_map = match value {
-                    Value::Object(m) => m,
-                    // Already rejected by validate_merge_value above.
-                    _ => continue,
                 };
                 if segments.is_empty() {
                     // Root merge — preserve existing semantics.
@@ -412,16 +394,12 @@ pub fn apply_update_ops(old_value: Option<Value>, ops: &[UpdateOp]) -> (Value, V
                             "Merge operation requires existing root to be a JSON object"
                         );
                     }
-                } else if let Some(target) = walk_or_create(&mut current, segments) {
+                } else {
+                    let target = walk_or_create(&mut current, segments);
                     for (k, v) in new_map {
                         target.insert(k.clone(), v.clone());
                     }
                     using_missing_default = false;
-                } else {
-                    tracing::warn!(
-                        path = ?segments,
-                        "Merge operation could not resolve target path"
-                    );
                 }
             }
             UpdateOp::Increment { path, by } => {
@@ -584,20 +562,14 @@ pub fn apply_update_ops(old_value: Option<Value>, ops: &[UpdateOp]) -> (Value, V
                     // then operate on the leaf key. FR-11 nested-path rule:
                     // missing leaf → ALWAYS array (no string-concat tier).
                     let (leaf_key, parent_segments) = segments.split_last().unwrap();
-                    if let Some(parent_map) = walk_or_create(&mut current, parent_segments) {
-                        if let Some(existing_val) = parent_map.get_mut(leaf_key) {
-                            append_to_target(existing_val, value, leaf_key, op_index, &mut errors);
-                        } else {
-                            // FR-11: nested-path missing leaf is always an array.
-                            parent_map.insert(leaf_key.clone(), Value::Array(vec![value.clone()]));
-                        }
-                        using_missing_default = false;
+                    let parent_map = walk_or_create(&mut current, parent_segments);
+                    if let Some(existing_val) = parent_map.get_mut(leaf_key) {
+                        append_to_target(existing_val, value, leaf_key, op_index, &mut errors);
                     } else {
-                        tracing::warn!(
-                            path = ?segments,
-                            "Append operation could not resolve parent path"
-                        );
+                        // FR-11: nested-path missing leaf is always an array.
+                        parent_map.insert(leaf_key.clone(), Value::Array(vec![value.clone()]));
                     }
+                    using_missing_default = false;
                 }
             }
             UpdateOp::Remove { path } => {

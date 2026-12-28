@@ -268,7 +268,7 @@ pub(crate) fn handle_read_start(
         return Ok(());
     }
 
-    let mut file = match std::fs::File::open(p) {
+    let mut file = match super::ops::open_read(p) {
         Ok(f) => f,
         Err(e) => {
             let fe = FsError::from_io(&path, e);

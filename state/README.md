@@ -20,6 +20,9 @@ Workers can reserve private scopes with `state::claim-namespace`. Their internal
 the scope before acknowledging the operation. It also persists on an unmatched
 retry, so a cleanup that previously changed memory but failed to persist can be
 retried safely. The default is `false`; the public state API is unchanged.
+The `<worker>::state::*` accessors belong to `state`, which registers them for
+each worker that claims a namespace, so the function list of `state` can show
+another worker's name, such as `cron::state::get`.
 The namespace has no delete accessor: a swap to `null` removes the key, where
 the public `state::compare-and-set` stores a `null`. `expected` and `get` do not
 tell the two apart. The nulls older versions left in a scope are removed when it
@@ -90,6 +93,10 @@ other character three for each of its bytes in UTF-8.
   once, whatever is written or deleted between two pages.
 - A page ends at `limit` entries or at about 1 MB of JSON, never inside a
   value. A value larger than that comes alone, whole.
+- With `redis`, `state::entries` runs a Lua script, so the Redis user needs
+  the right to run scripts. A user with read-only rights on the keys
+  (`%R~…`) cannot use it, even with that right. `state::get`, `state::list`
+  and `state::scopes` need neither.
 - A value over 8 MB is not sent, because a reply over the engine's 16 MiB
   frame closes the worker's connection. Its entry is
   `{ key, value: null, omitted_bytes }`.
@@ -368,6 +375,10 @@ The target receives the `Observed` envelope; its `output` is the event:
 | `events_enabled` | `true` | Call `state::on-changed` after every committed write. Applied live. |
 | `max_value_bytes` | unset (no limit) | Reject `state::set` writes whose JSON-serialized value exceeds this many bytes (`VALUE_TOO_LARGE`). Minimum `1`. Applied live. |
 | `save_interval_ms` | `5000` | Persistence flush cadence (ms) for the file-backed `kv` adapter: a rest of this long between two saves. `100`–`3600000`. Applied live by respawning the adapter's save loop (hot-retune; no-op for in-memory/redis). |
+
+In a sealed run, make the folder `data/state` beside the compose file before the
+first start (`mkdir -p data/state`), or set `adapter.config.file_path` in
+`config_override` to a folder that exists.
 
 A save writes each changed scope to a temporary file, syncs it to the disk and
 only then renames it over the old one, and at the end syncs the directory: a

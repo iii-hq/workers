@@ -3,7 +3,10 @@
 use crate::config::{PoolConfig, TlsConfig};
 use crate::connector::Connector;
 use crate::error::DbError;
+use crate::fx::PostgresHost;
+use crate::fx::{Postgres, SshServer};
 use deadpool_postgres::{Manager, ManagerConfig, Pool as DpPool, RecyclingMethod};
+use iii_sdk::fx::{Connect, Fx};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_postgres::NoTls;
@@ -136,7 +139,14 @@ impl PostgresPool {
     pub async fn acquire(&self) -> Result<PgClient, DbError> {
         let db_name = self.db_name.to_string();
         let waited_ms = self.acquire_timeout.as_millis() as u64;
-        self.inner.get().await.map_err(|e| match e {
+        let got = self
+            .inner
+            .get()
+            .await
+            .fx::<Connect<Postgres>>()
+            .fx::<Connect<PostgresHost>>()
+            .fx::<Connect<SshServer>>();
+        got.map_err(|e| match e {
             deadpool_postgres::PoolError::Timeout(_) => DbError::PoolTimeout {
                 db: db_name.clone(),
                 waited_ms,
