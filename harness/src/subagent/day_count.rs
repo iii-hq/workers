@@ -933,17 +933,10 @@ pub(crate) async fn heal(deps: &Deps, records: &[TurnRecord]) {
         if record.status != TurnStatus::AwaitingFunctions {
             continue;
         }
+        if record.calls.values().any(crate::deferred::is_let_go) {
+            crate::deferred::end_interrupted(deps, &record.session_id, &record.turn_id);
+        }
         for (call_id, call) in &record.calls {
-            if call.state == CallState::Dispatched && call.function_id.as_deref() == Some(SPAWN_ID)
-            {
-                crate::deferred::end_interrupted(
-                    deps,
-                    &record.session_id,
-                    &record.turn_id,
-                    call_id,
-                );
-                continue;
-            }
             if call.state != CallState::Pending || !call.held_by.as_deref().is_some_and(holds) {
                 continue;
             }

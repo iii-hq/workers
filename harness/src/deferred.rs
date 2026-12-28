@@ -85,24 +85,29 @@ pub(crate) fn decide(
     });
 }
 
-/// End a call that was let go in a parked turn and left there: the harness died
-/// before its result was stored, or storing it failed. It is not run again.
-pub(crate) fn end_interrupted(deps: &Deps, session_id: &str, turn_id: &str, call_id: &str) {
+/// End the spawns that were let go in a parked turn and left there: the harness
+/// died before their results were stored, or storing them failed. None is run
+/// again.
+pub(crate) fn end_interrupted(deps: &Deps, session_id: &str, turn_id: &str) {
     let deps = deps.clone();
-    let [session_id, turn_id, call_id] = [session_id, turn_id, call_id].map(str::to_string);
+    let (session_id, turn_id) = (session_id.to_string(), turn_id.to_string());
     tokio::spawn(async move {
-        let ended = settle_interrupted(&deps, &session_id, &turn_id, &call_id).await;
-        if let Err(error) = ended {
+        if let Err(error) = settle_interrupted(&deps, &session_id, &turn_id).await {
             tracing::warn!(session_id, %error, "a spawn that was interrupted still holds up its turn");
         }
     });
+}
+
+/// Whether a spawn was let go and has no result yet.
+pub(crate) fn is_let_go(call: &CallCheckpoint) -> bool {
+    call.state == CallState::Dispatched
+        && call.function_id.as_deref() == Some(crate::functions::SPAWN_ID)
 }
 
 async fn settle_interrupted(
     deps: &Deps,
     session_id: &str,
     turn_id: &str,
-    call_id: &str,
 ) -> Result<(), HarnessError> {
     // A release holds this lock until the result is stored.
     let _guard = deps.locks.guard(session_id).await;
@@ -114,41 +119,45 @@ async fn settle_interrupted(
     }
     let cfg = deps.cfg().await;
     let turn = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
-    let Some(mut record) = turn.filter(|turn| {
-        let left = |call: &CallCheckpoint| call.state == CallState::Dispatched;
-        turn.turn_id == turn_id
-            && turn.status == TurnStatus::AwaitingFunctions
-            && turn.calls.get(call_id).is_some_and(left)
-    }) else {
+    let Some(mut record) =
+        turn.filter(|turn| turn.turn_id == turn_id && turn.status == TurnStatus::AwaitingFunctions)
+    else {
         return Ok(());
     };
-    let data = crate::turn_loop::interrupted_result();
-    let entry_id = ids::function_result_entry_id(turn_id, call_id);
-    let function_id = record.calls[call_id].function_id.clone();
-    let message = AgentMessage::FunctionResult(FunctionResultMessage {
-        role: FunctionResultRoleTag::FunctionResult,
-        function_call_id: call_id.into(),
-        function_id: function_id.unwrap_or_default(),
-        content: data.content,
-        details: data.details,
-        is_error: data.is_error,
-        timestamp: AgentMessage::now_ms(),
-    });
-    let origin = json!({ "turn_id": turn_id });
-    // The result that was stored before the turn could be stays: its id is this one.
+    let left = record.calls.iter().filter(|(_, call)| is_let_go(call));
+    let left: Vec<String> = left.map(|(id, _)| id.clone()).collect();
+    if left.is_empty() {
+        return Ok(());
+    }
     let session = deps.session().await;
-    session
-        .append(session_id, &message, Some(&entry_id), None, Some(&origin))
-        .await?;
-    apply_deferred_contract_updates_after_append(
-        &mut record.function_contract_ledger,
-        call_id,
-        Vec::new(),
-    );
-    if let Some(cp) = record.calls.get_mut(call_id) {
-        cp.state = CallState::Done;
-        cp.entry_id = Some(entry_id);
-        cp.held_by = None;
+    let origin = json!({ "turn_id": turn_id });
+    // All of them before the turn goes on: it is parked no more after that.
+    for call_id in left {
+        let data = crate::turn_loop::interrupted_result();
+        let entry_id = ids::function_result_entry_id(turn_id, &call_id);
+        let message = AgentMessage::FunctionResult(FunctionResultMessage {
+            role: FunctionResultRoleTag::FunctionResult,
+            function_call_id: call_id.clone(),
+            function_id: crate::functions::SPAWN_ID.into(),
+            content: data.content,
+            details: data.details,
+            is_error: data.is_error,
+            timestamp: AgentMessage::now_ms(),
+        });
+        // A result that was stored before the turn could be stays: it has this id.
+        session
+            .append(session_id, &message, Some(&entry_id), None, Some(&origin))
+            .await?;
+        apply_deferred_contract_updates_after_append(
+            &mut record.function_contract_ledger,
+            &call_id,
+            Vec::new(),
+        );
+        if let Some(cp) = record.calls.get_mut(&call_id) {
+            cp.state = CallState::Done;
+            cp.entry_id = Some(entry_id);
+            cp.held_by = None;
+        }
     }
     persist_and_maybe_resume(deps, &cfg, &mut record).await?;
     Ok(())

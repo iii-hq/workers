@@ -468,18 +468,20 @@ async fn an_answer_that_comes_again_gives_no_place_back() {
     assert_eq!(children(&fake), 2);
 }
 
-// Prevents: a turn that waits for good on a spawn that was let go when the
-// harness died, or a second sub-agent for it.
+// Prevents: a turn that waits for good on spawns that were let go when the
+// harness died, or second sub-agents for them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_spawn_that_was_interrupted_ends_and_its_turn_goes_on() {
+async fn spawns_that_were_interrupted_end_and_their_turn_goes_on() {
     let (fake, mut top) = chat(1).await;
-    hold(&fake, &mut top, "fc_1", HOLDER, task()).await;
-    top.calls.get_mut("fc_1").unwrap().state = CallState::Dispatched;
+    for id in ["fc_1", "fc_2"] {
+        hold(&fake, &mut top, id, HOLDER, task()).await;
+        top.calls.get_mut(id).unwrap().state = CallState::Dispatched;
+    }
     fake.put_turn(&top).await;
     heal(&fake.deps, std::slice::from_ref(&top)).await;
-    let turn = settled(&fake, MAIN, &["fc_1"]).await;
+    let turn = settled(&fake, MAIN, &["fc_1", "fc_2"]).await;
     assert_ne!(turn.status, TurnStatus::AwaitingFunctions);
-    assert_eq!(told(&fake, MAIN, "interrupted: executed at most once"), 1);
+    assert_eq!(told(&fake, MAIN, "interrupted: executed at most once"), 2);
     assert_eq!(children(&fake), 0);
 }
 
