@@ -5718,6 +5718,7 @@ async fn assemble_context(
         compaction_budget,
         compaction_instructions,
         provider_options,
+        notice_indices: crate::window::notice_indices(entries, candidate),
     };
 
     let mut out = match context.assemble(params).await {
