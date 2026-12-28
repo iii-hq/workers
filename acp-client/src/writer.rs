@@ -69,7 +69,7 @@ impl TranscriptWriter {
     /// The answer closed with `error` from here on failed because of `end`: its
     /// last text says why, and `error_message` that this text is no answer. One
     /// that ends otherwise says nothing.
-    pub fn closing_with(&mut self, end: &End) {
+    pub fn ending_as(&mut self, end: &End) {
         self.failure = match end {
             End::Error(why) => Some(why.clone()),
             End::Stop(_) => None,

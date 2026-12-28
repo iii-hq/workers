@@ -725,7 +725,7 @@ impl Subagents {
             .retain(|(on, _), m| on != id && !mine(&m.sender) && !mine(&m.recipient));
         if let Some(t) = &mut child.transcript {
             let end = outcome.end();
-            t.writer.closing_with(&end);
+            t.writer.ending_as(&end);
             let writes = t.mapper.finish(end);
             t.writer.apply(writes).await;
             t.writer.flush().await;

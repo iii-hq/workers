@@ -1069,7 +1069,7 @@ impl Manager {
             content,
             stop_reason: StopReason::Error,
         };
-        writer.closing_with(&End::Error(RESTARTED.into()));
+        writer.ending_as(&End::Error(RESTARTED.into()));
         writer.apply(vec![close]).await;
     }
 }

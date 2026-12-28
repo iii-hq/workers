@@ -2369,7 +2369,7 @@ impl Turn {
                 kind,
             }) => (End::Error(message), Failed, Some(reason), Some(kind)),
         };
-        self.writer.closing_with(&end);
+        self.writer.ending_as(&end);
         let writes = self.mapper.finish(end);
         self.writer.apply(writes).await;
         // Set only when the agent ended its prompt with no stop sent to it,
