@@ -346,12 +346,14 @@ harness::handoff::render  asks
 harness::harnesses::commands  asks
 harness::harnesses::list  asks
 harness::harnesses::models  asks
+harness::harnesses::on-changed  asks
 harness::hook::on-post-call  asks
 harness::hook::on-post-generate  asks
 harness::hook::on-post-turn  asks
 harness::hook::on-pre-call  asks
 harness::hook::on-pre-generate  asks
 harness::hook::on-pre-turn  asks
+harness::hooks::list  asks
 harness::limits::always  asks
 harness::limits::check  asks
 harness::limits::forget  asks
@@ -399,6 +401,9 @@ harness::todo  asks
 harness::turn  each time
 harness::turn::report  each time
 harness::unobserve  act
+harness::usage-limits::carry-on  each time
+harness::usage-limits::dont-wait  asks
+harness::usage-limits::list  asks
 iii-cloud::agent::answer  each time
 iii-cloud::agent::feed  each time
 iii-cloud::agent::send  each time
