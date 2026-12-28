@@ -301,7 +301,7 @@
     },
     "properties": {
       "complete": {
-        "description": "False when the window starts before the ledger's first day (usage from before this harness version is not in it), a provider left a cost unreported (counted 0), or a ledger row could not be read.",
+        "description": "False when the window starts before the ledger's first day (usage from before this harness version is not in it), a provider or another harness left a cost or tokens unreported (counted 0), or a ledger row could not be read.",
         "type": "boolean"
       },
       "conversations": {

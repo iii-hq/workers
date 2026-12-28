@@ -9,7 +9,7 @@
   harness, and could still answer `complete: true`. A turn there is now added to
   the daily ledger when it ends, with what its worker says it used (`usage` of
   `harness::turn::report`), under `<harness>::<model>`. A turn whose worker names
-  no cost counts as a cost not reported, so the answer is not `complete`. What
+  no cost or no tokens counts as not reported, so the answer is not `complete`. What
   the harness reports to iii stays the same: such a session's tokens and cost are
   left out of it.
 - **A conversation can ask the person first** (chat-harnesses Part 9).

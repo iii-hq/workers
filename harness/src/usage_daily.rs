@@ -21,7 +21,8 @@
 //! * A root turn (a conversation's or a side chat's) adds one `turns` when it
 //!   ends, under the model it ran on: `turns` count root turns.
 //! * A generation whose cost the provider did not report adds 0 and is
-//!   counted in the model's `cost_unreported`; the answer is then not
+//!   counted in the model's `cost_unreported`, one whose input or output
+//!   tokens it did not report in `tokens_unreported`; the answer is then not
 //!   `complete`. A failed generation with no usage at all adds nothing.
 //! * A turn another harness runs (Codex, say) is added when it ends, with what
 //!   its worker reported, under `<harness>::<model>`.
@@ -63,7 +64,7 @@ pub const USAGE_DESC: &str = "Internal control-plane: tokens and cost over a win
      count, cost_usd }), conversations_truncated, side_chats { count, cost_usd }, projects: [{ project_id \
      (null: no project), name, conversations, cost_usd }] }. Every counter row is { turns (root turns), \
      input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd }. `complete` is false \
-     when the window starts before the ledger's first day or a provider left a cost unreported (counted 0). \
+     when the window starts before the ledger's first day or a provider left a cost or tokens unreported (counted 0). \
      A window over 366 days is refused (invalid_request).";
 
 /// The daily ledger's state scope.
@@ -120,6 +121,10 @@ pub struct Counters {
     /// Generations whose cost the provider did not report (counted 0).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cost_unreported: u64,
+    /// Generations, or another harness's turns, whose input or output tokens
+    /// were not reported (counted 0).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tokens_unreported: u64,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -163,6 +168,7 @@ impl Counters {
         self.cache_write_tokens += other.cache_write_tokens;
         self.cost_usd += other.cost_usd;
         self.cost_unreported += other.cost_unreported;
+        self.tokens_unreported += other.tokens_unreported;
     }
 
     /// One generation's usage: no turn (root turns are counted apart).
@@ -176,6 +182,7 @@ impl Counters {
             cache_write_tokens: usage.cache_write.unwrap_or(0),
             cost_usd: usage.cost_usd.unwrap_or(0.0),
             cost_unreported: u64::from(usage.cost_usd.is_none()),
+            tokens_unreported: u64::from(usage.input.is_none() || usage.output.is_none()),
         }
     }
 
@@ -592,8 +599,9 @@ pub struct UsageResponseV1 {
     pub from_ms: i64,
     pub to_ms: i64,
     /// False when the window starts before the ledger's first day (usage
-    /// from before this harness version is not in it), a provider left a
-    /// cost unreported (counted 0), or a ledger row could not be read.
+    /// from before this harness version is not in it), a provider or another
+    /// harness left a cost or tokens unreported (counted 0), or a ledger row
+    /// could not be read.
     pub complete: bool,
     pub totals: UsageCountersV1,
     /// Highest cost first.
@@ -806,7 +814,7 @@ impl RootUsage {
 
 /// The answer from the window's rows (`(day, root, row)`), the root
 /// sessions as they are now, and the project names. `complete` is the
-/// caller's (window and reads); an unreported cost also clears it.
+/// caller's (window and reads); a cost or tokens not reported also clear it.
 fn aggregate(
     from_ms: i64,
     to_ms: i64,
@@ -928,7 +936,7 @@ fn aggregate(
     UsageResponseV1 {
         from_ms,
         to_ms,
-        complete: complete && totals.cost_unreported == 0,
+        complete: complete && totals.cost_unreported == 0 && totals.tokens_unreported == 0,
         totals: totals.public(),
         providers,
         conversations,

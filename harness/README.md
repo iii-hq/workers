@@ -2475,11 +2475,10 @@ one is refused with `invalid_request`.
   keeps those of the ledger, with `title: null`.
 - `complete` is false when the window starts before the ledger's first day
   (usage from before harness 1.15 is not in it, nor rows dropped after 400
-  days), a provider or another harness left a cost unreported (counted 0), or a
-  ledger row could not be read. It says nothing of tokens another harness
-  doesn't report: that turn has a cost and 0 tokens, nor of what its agent used
-  after a conversation's last turn. Turns other harnesses ran
-  before the harness version that counts them are not in it either.
+  days), a provider or another harness left a cost or tokens unreported
+  (counted 0), or a ledger row could not be read. It says nothing of what another
+  harness's agent used after a conversation's last turn, nor of the turns other
+  harnesses ran before the harness version that counts them.
 - Titles are read with one `session::list` of the newest root sessions (up to
   500); a conversation not among them, deleted or older, has `title: null`.
 
@@ -2487,14 +2486,16 @@ one is refused with `invalid_request`.
 `state` scope `harness_usage_daily`, one row per UTC day and root
 conversation (`<yyyy-mm-dd>/<root session id>`): `{ side_chat, project_id?,
 models: { "<provider>::<model>": { turns, input_tokens, output_tokens,
-cache_read_tokens, cache_write_tokens, cost_usd, cost_unreported? } },
+cache_read_tokens, cache_write_tokens, cost_usd, cost_unreported?,
+tokens_unreported? } },
 subagents: { sessions, count?, cost_usd } }`. A sub-agent's generation goes
 to its root's row and to `subagents`, which lists the first 50 sub-agent
 sessions (each once) and past them counts one per turn of a sub-agent not
 listed; a root turn adds one `turns` when it ends, under the model it ran on;
 a failed generation with no usage adds nothing. A turn another harness runs is
 added when it ends, with what its worker reported, under `<harness>::<model>`;
-one with no reported cost counts in `cost_unreported`. A model name over 200
+one with no reported cost counts in `cost_unreported`, one with no reported
+input or output tokens in `tokens_unreported`. A model name over 200
 characters or with control characters counts as `unknown`, and past 20 models of
 one harness in a row the rest as `other`. A row takes its root's
 side-chat mark and project when it is made. Rows older than 400 days are

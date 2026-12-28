@@ -2535,9 +2535,11 @@ impl Turn {
             // The harness counts nothing for a turn its agent never got: what
             // was used before it is the next turn's.
             (false, Failed) => None,
-            // Stopped before its prompt went out, it cost nothing.
+            // Stopped before its prompt went out, it used nothing.
             (false, _) => Some(Usage {
                 model,
+                input: Some(0),
+                output: Some(0),
                 cost_usd: Some(0.0),
                 ..Usage::default()
             }),

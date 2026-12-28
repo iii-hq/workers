@@ -308,6 +308,24 @@ fn usage_incomplete_before_first_day() {
     assert!(!answer.complete);
     assert_eq!(answer.totals.input_tokens, 200);
     assert!(close(answer.totals.cost_usd, 0.01));
+    // So do tokens: OpenCode names a cost and no tokens.
+    for (input, output, known) in [
+        (None, None, false),
+        (Some(5), None, false),
+        (Some(0), Some(0), true),
+    ] {
+        let mut row = DailyRow::default();
+        let usage = Usage {
+            input,
+            output,
+            cost_usd: Some(0.5),
+            ..Usage::default()
+        };
+        row.add_generation("acp-opencode::m", Some(&usage), None);
+        let unreported = row.models["acp-opencode::m"].tokens_unreported;
+        assert_eq!(unreported, u64::from(!known));
+        assert_eq!(run(vec![(0, "s_a", row)]).complete, known);
+    }
     // Read with `complete: false` from the caller (window, reads): false.
     let answer = aggregate(
         0,
