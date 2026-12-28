@@ -175,7 +175,7 @@ export function write(summary: Summary, kind: WriteKind = {}): void {
 /** The card of a ticket (a write answers with the whole ticket). */
 export function summaryOf(t: Ticket): Summary {
   const { description, created_by, comments, activity, parent, children, progress, activity_total, ...rest } = t
-  const { criteria, steps, waited_by, ...card } = rest
+  const { criteria, steps, waited_by, waited_more, ...card } = rest
   return card
 }
 

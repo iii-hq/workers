@@ -55,6 +55,7 @@ type After = Pick<Summary, 'after' | 'after_ids'>
 
 /** A ticket with what it comes after as `now` says each of them is; the very same one when that is nothing new. */
 export function withAfter<T extends After>(t: T, now: (id: string, said: Tie | undefined) => Tie | undefined): T {
+  if (!t.after_ids.length) return t
   const said = new Map(t.after.map((x) => [x.id, x]))
   const after = t.after_ids.flatMap((id) => now(id, said.get(id)) ?? [])
   return alike(after, t.after) ? t : { ...t, after }

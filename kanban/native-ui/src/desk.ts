@@ -176,6 +176,12 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
     setError(null)
   }
 
+  /** A write's answer, which doesn't say who waits for the ticket: only one that is read does. */
+  const showWritten = (next: Ticket): void => {
+    const { waited_by = null, waited_more = 0 } = ticket() ?? {}
+    show(next.waited_by ? next : { ...next, waited_by, waited_more })
+  }
+
   /** What is heard while a ticket is read, with whether it was late: the worker may have answered before it. */
   let meanwhile: [event: ChangeEvent, late: boolean][] = []
   let reading = 0
@@ -490,7 +496,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
       const next = await work()
       if (next) {
         wrote(next, kind)
-        show(next)
+        showWritten(next)
       }
       return !!next
     } catch (err) {
@@ -540,7 +546,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
   const move = async (status: string) => {
     const t = ticket()
     const next = t && (await moveTicket(t.id, status, undefined, t.status))
-    if (next) show(next)
+    if (next) showWritten(next)
   }
 
   const changeStatus = async (anchor: NodeRef | null) => {
@@ -932,7 +938,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
       const next = await kanban.comment(t.id, body, parent)
       settled()
       wrote(next)
-      show(next)
+      showWritten(next)
     } catch (err) {
       if (!unsure(err)) {
         field.doubt = earlier

@@ -192,24 +192,27 @@ export interface Write {
 
 /**
  * A board read: its lanes, without the tickets this app saw deleted after the
- * version the read holds, then the writes that arrived while it was in flight
- * replayed over it (the ones stamped after the newest write the read holds;
- * the rest it has). Its counts are the worker's: nothing is placed any more.
+ * version the read holds (nor does a card come after one of those), then the
+ * writes that arrived while it was in flight replayed over it (the ones
+ * stamped after the newest write the read holds; the rest it has). Its counts
+ * are the worker's: nothing is placed any more.
  */
 export function applyRead(read: BoardRead, journal: readonly Write[], memo: Memo): Lane[] {
   memo.placed.clear()
   memo.stages = stagesOf({ columns: read.columns, done: read.done_status, canceled: read.canceled_status })
+  const readAt = time(read.as_of)
   let lanes: Lane[] = read.columns.map((column) => {
     const rows = memo.tombstones.size
-      ? column.rows.filter((row) => {
-          const deletedAt = memo.tombstones.get(row.id)
-          return deletedAt === undefined || time(row.updated_at) > deletedAt
-        })
+      ? column.rows
+          .filter((row) => {
+            const deletedAt = memo.tombstones.get(row.id)
+            return deletedAt === undefined || time(row.updated_at) > deletedAt
+          })
+          .map((row) => withAfter(row, (id, said) => ((memo.tombstones.get(id) ?? 0) > readAt ? undefined : said)))
       : column.rows
     return { id: column.id, label: column.label, rows, total: column.total - (column.rows.length - rows.length) }
   })
   for (const lane of lanes) for (const row of lane.rows) memo.versions.set(row.id, movedAt(row) || 0)
-  const readAt = time(read.as_of)
   for (const { summary, kind } of journal) {
     if (time(summary.updated_at) <= readAt) continue
     // The read replaced the lanes: a write this app already applied must be applied again over it.
@@ -248,7 +251,8 @@ export function appendPage(
       memo.placed.delete(row.id)
       return true
     })
-    const next = [...lane.rows, ...added]
+    // One of those before them may have changed while the page was on its way.
+    const next = [...lane.rows, ...added.map((row) => asHeard(lanes, row, memo))]
     return { ...lane, rows: next, total: Math.max(touched ? lane.total : total, next.length) }
   })
 }

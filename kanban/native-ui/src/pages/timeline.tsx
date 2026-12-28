@@ -419,7 +419,8 @@ interface Told {
 const toldOf = (t: Piece): Told => {
   const [work, need] = [workOf(t.id), needOf(t.id)]
   const row = boardRows().find((s) => s.id === t.id)
-  const calm = need || work ? '' : afterWords((row ?? t).after)
+  // The overview lists only so many of those who wait or work: the piece knows it is one.
+  const calm = t.ask || t.live || need || work ? '' : afterWords((row ?? t).after)
   return {
     who: work?.who || need?.ticket.assignee || row?.assignee || null,
     words: need?.ask ? need.title : (work?.doing ?? calm),

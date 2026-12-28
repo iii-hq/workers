@@ -4,7 +4,8 @@
  */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { applyWrite, newMemo } from '../src/board'
+import { boardOf, type Summary } from '../src/api'
+import { appendPage, applyRead, applyWrite, newMemo } from '../src/board'
 import { stagesOf } from '../src/stages'
 import { afterWords, type Tie } from '../src/ties'
 import {
@@ -78,6 +79,11 @@ const ties = () => ticketList(host, onTop(host, 'conversation')).filter((i) => i
 const words = () => ties().map((i) => `${i.heading}: ${i.text}`)
 const touchTie = async (key: string, node: 'tie' | 'tie-away') => {
   await host.itemEmit(onTop(host, 'conversation'), key, node, 'press', [])
+  await host.settle()
+}
+const say = async (body: string) => {
+  await host.type(onTop(host, 'composer'), body)
+  await host.press(onTop(host, 'send'))
   await host.settle()
 }
 const updates = () => callsOf(host, 'ticket::update').map(({ actor, ...p }) => p)
@@ -224,6 +230,27 @@ describe('what is heard of the other ticket', () => {
     })
   })
 
+  it('a read or a page that was answered before the other was deleted, or done, says how it is now', () => {
+    const lane = (id: string, ...rows: Summary[]) => ({ id, label: id, tickets: rows, total: rows.length })
+    const waits = card('t1', 'todo', 1, { after: [tie('t9'), tie('t8')] })
+    const gone = card('t9', 'doing', 1, { updated_at: at(30), deleted_at: at(30) })
+    const read = (asOf: number) =>
+      boardOf({ columns: [lane('todo', waits), lane('done', card('t8', 'done', 1))], updated_at: at(asOf) })
+    const memo = newMemo()
+    applyWrite([], gone, memo)
+    const [todo] = applyRead(read(20), [{ summary: gone, kind: {} }], memo)
+    expect(todo.rows[0].after.map((t) => t.id)).toEqual(['t8'])
+    // Restored while nothing was heard: the read is the newer one.
+    expect(applyRead(read(40), [], memo)[0].rows[0].after).toHaveLength(2)
+
+    const lanes = [
+      { id: 'todo', label: 'To do', rows: [], total: 1 },
+      { id: 'done', label: 'Done', rows: [card('t8', 'done', 1)], total: 1 },
+    ]
+    const [paged] = appendPage(lanes, 'todo', [waits], 1, memo, false)
+    expect(paged.rows[0].after.map((t) => [t.id, t.done])).toEqual([['t8', true]])
+  })
+
   it('what it says nothing new to is the very same card, in the very same lane', () => {
     const memo = newMemo()
     memo.stages = stagesOf(BOARD)
@@ -341,6 +368,71 @@ describe('on the page of a ticket', () => {
     await fake.elsewhere('ticket::delete', { id: fake.tickets.at(-2)?.key })
     await host.tick(1000)
     expect([last()?.note, reads()]).toEqual(['and 11 more', before + 2])
+    // One of the fifty goes: the next one takes its place.
+    await fake.elsewhere('ticket::update', { id: first, after: [] })
+    await host.tick(1000)
+    expect([ties().length, last()?.note, reads()]).toEqual([50, 'and 10 more', before + 3])
+    // A write's answer has none of them.
+    await say('Nearly there')
+    expect([ties().length, last()?.note, reads()]).toEqual([50, 'and 10 more', before + 3])
+  })
+
+  it('stays as it is, both ways, whatever the person writes on the ticket', async () => {
+    const fake = await openTicket('KAN-58', after(programme(), 58, 75, 76))
+    const reads = callsOf(host, 'ticket::get').length
+    const stands = (...others: string[]) => {
+      expect(ties().map((i) => i.heading)).toEqual([...others.map((k) => `After ${k}`), 'KAN-67 waits for this one'])
+      expect(host.prop(onTop(host, 'add-after'), 'visible')).not.toBe(false)
+      expect(callsOf(host, 'ticket::get')).toHaveLength(reads)
+    }
+    stands('KAN-75', 'KAN-76')
+    await say('Thirty days it is')
+    expect(fake.get('KAN-58')?.comments.at(-1)?.body).toBe('Thirty days it is')
+    stands('KAN-75', 'KAN-76')
+    answers.menus.push('In progress')
+    await host.select('state', 'status')
+    await host.settle()
+    expect(fake.get('KAN-58')?.status).toBe('in_progress')
+    stands('KAN-75', 'KAN-76')
+    answers.menus.push('Urgent')
+    await host.select('state', 'priority')
+    await host.settle()
+    expect(fake.get('KAN-58')?.priority).toBe('urgent')
+    stands('KAN-75', 'KAN-76')
+    answers.menus.push('Remove “After KAN-75”')
+    await touchTie(ties()[0].key, 'tie-away')
+    stands('KAN-76')
+    await host.press('add-after')
+    await host.settle()
+    await host.itemPress(onTop(host, 'pick-list'), 'ticket-71')
+    fake.hold('ticket::get')
+    await host.press(onTop(host, 'pick-save'))
+    await host.settle()
+    expect(ties().map((i) => i.heading)).toEqual(['After KAN-76', 'After KAN-71', 'KAN-67 waits for this one'])
+    fake.release('ticket::get')
+    await host.settle()
+    expect(ties()).toHaveLength(3)
+  })
+
+  it('goes once the ticket is read from a worker without it', async () => {
+    const fake = await openTicket('KAN-58')
+    fake.ties = false
+    // A gap in what was heard: it is read again.
+    fake.later(() => fake.answer('kanban::ticket::update', { id: 'KAN-58', title: 'Sign the payloads' }))
+    await fake.elsewhere('ticket::update', { id: 'KAN-58', priority: 'low' })
+    await host.tick(1000)
+    expect(ties()).toEqual([])
+    expect(host.prop(onTop(host, 'add-after'), 'visible')).toBe(false)
+  })
+
+  it('one deleted before the ticket’s own change is heard doesn’t come back with it', async () => {
+    const fake = await openTicket('KAN-73')
+    const heard = fake.later(() => fake.answer('kanban::ticket::update', { id: 'KAN-73', priority: 'high' }))
+    await fake.elsewhere('ticket::delete', { id: 'KAN-70' })
+    expect(ties().map((i) => i.heading)).toEqual(['After KAN-72'])
+    await heard()
+    await host.tick(1000)
+    expect(ties().map((i) => i.heading)).toEqual(['After KAN-72'])
   })
 
   it('on a wide screen the side has them, and not the list', async () => {
@@ -594,6 +686,28 @@ describe('the picker', () => {
     expect(ties().map((i) => i.heading)).toEqual(['After KAN-70', 'After KAN-72', 'After KAN-71'])
   })
 
+  it('one that is deleted takes no place among the ten, and doesn’t come back once it was taken away', async () => {
+    const fake = programme()
+    const ten = [70, 72, 74, 76, 77, 78, 79, 80, 81, 82].filter((n) => fake.get(`KAN-${n}`))
+    for (let n = 900; ten.length < 10; n++) {
+      fake.add({ id: `ticket-${n}`, key: `KAN-${n}`, title: `Late ${n}`, status: 'todo' })
+      ten.push(n)
+    }
+    after(fake, 73, ...ten)
+    fake.answer('kanban::ticket::delete', { id: `KAN-${ten[9]}` })
+    await pick('KAN-73', fake)
+    await touch(71)
+    await touch(70)
+    await touch(75)
+    await fake.elsewhere('ticket::delete', { id: 'KAN-70' })
+    await save()
+    expect(topCard(host)?.name).toBe('ticket')
+    expect(fake.get('KAN-73')?.after_ids).toHaveLength(11)
+    await fake.elsewhere('ticket::restore', { id: 'KAN-70' })
+    expect(ties()).toHaveLength(10)
+    expect(ties().map((i) => i.heading)).not.toContain('After KAN-70')
+  })
+
   it('a refusal through others, for a deleted one and for too many is the worker’s own sentence', async () => {
     const fake = programme()
     after(fake, 71, 67)
@@ -660,6 +774,21 @@ describe('where a milestone’s tickets are listed', () => {
     await fake.elsewhere('ticket::move', { id: 'KAN-58', status: 'done' })
     await host.tick(2000)
     expect(said('KAN-67').join()).not.toContain('After')
+  })
+
+  it('and not on one that asks or is worked on, though the overview had no room to say so', async () => {
+    const fake = programme()
+    for (const key of [58, 62]) after(fake, key, 71)
+    const { overview } = fake
+    fake.overview = (p) => ({ ...(overview?.(p) as Payload), for_you: [], working: [] })
+    await begin(fake, { storage: { ...ONE, view: 'timeline' }, env: WIDE })
+    await host.tick(50)
+    const texts = (key: string) =>
+      host.findAll({ type: 'Text' }, { within: host.find(`piece-${key}`).id }).map((n) => String(n.props?.text ?? ''))
+    if (!host.findAll('piece-KAN-67').length) await host.select('milestones', 'sp')
+    await host.settle()
+    expect(texts('KAN-67')).toContain('After KAN-58')
+    for (const key of ['KAN-58', 'KAN-62']) expect(texts(key).join()).not.toContain('After')
   })
 
   it('so does the milestone on Home, the large one, but for what asks, is worked on or waits', async () => {

@@ -71,7 +71,8 @@ function ties(before: Ticket, s: Summary, { activity: a }: ChangeEvent, { stages
   const others = t.waited_by.filter((w) => w.id !== s.id)
   const said = t.waited_by.find((w) => w.id === s.id)
   const waited_by = waits ? [...others, tieOf(s, stages, said)].sort(byNumber) : others
-  return { ticket: { ...t, waited_by }, missing: waits && unknown }
+  // One less of the ones it listed: the next one takes its place.
+  return { ticket: { ...t, waited_by }, missing: waits ? unknown : t.waited_more > 0 }
 }
 const COMES_OR_GOES = new Set(['ticket.created', 'ticket.deleted', 'ticket.restored'])
 
@@ -91,15 +92,18 @@ function itself(t: Ticket, s: Summary, event: ChangeEvent, around: Around): Foll
   const { activity: a, comment } = event
   // A card doesn't say what became of the ones it comes after, only whether they are over; and one of them may have
   // been heard of before this.
+  let missing = false
   const own = withAfter(s, (id, said) => {
     const card = around.card(id)
     if (card) return tieOf(card, around.stages)
     const was = t.after.find((a) => a.id === id)
+    // Set just now, or deleted since this was written: nothing here says which.
+    if (said && !was) missing = true
     return said && was?.done === said.done ? { ...said, stage: said.stage ?? was.stage } : said
   })
   const next: Ticket = { ...t, ...own }
   // One is over, and it isn't known how.
-  let missing = own.after.some((x) => x.done && !x.stage)
+  if (own.after.some((x) => x.done && !x.stage)) missing = true
   // An activity the ticket already has: a card put higher in its column, or a write this screen made.
   if (a && a.seq <= t.activity_total) return { ticket: next, missing }
   if (!a || a.seq !== t.activity_total + 1) return { ticket: next, missing: true }

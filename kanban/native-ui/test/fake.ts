@@ -193,19 +193,14 @@ export class FakeKanban {
     })
   }
 
-  /** `add_after` and `remove_after` as the whole list they make. */
-  private listed({ after, add_after = [], remove_after = [] }: Payload, t: FakeTicket): Payload {
-    const off = remove_after.map((ref: string) => this.get(ref)?.id)
-    return { after: after ?? [...t.after_ids.filter((id) => !off.includes(id)), ...add_after] }
-  }
-
-  /** What `after` asks for, as ids; refused in the worker's own words. A deleted one that isn't named stays. */
-  private afterOf(p: Payload, own?: FakeTicket): string[] {
+  /** What a write makes of the ones before a ticket, as ids; refused in the worker's own words (kanban/src/after.rs `set`). */
+  private afterOf({ after, remove_after = [], add_after = [] }: Payload, own?: FakeTicket): string[] {
     const who = own?.key ?? 'the new ticket'
     const fail = (why: string): never => {
       throw new HostError('invocation_failed', `handler error: ${who} can't come after ${why}`)
     }
     const had = own?.after_ids ?? []
+    const isSeen = (id: string) => this.get(id)?.deleted_at === null
     /** The keys between `t` and this ticket, the nearest way; null when it doesn't come after it. */
     const between = (t: FakeTicket): string[] | null => {
       const ways: [FakeTicket, string[]][] = [[t, []]]
@@ -219,25 +214,43 @@ export class FakeKanban {
         }
       return null
     }
-    const ids: string[] = []
-    for (const ref of p.after as string[]) {
-      if (!ref.trim()) return fail('a ticket without a key')
-      const t = this.get(ref)
-      if (!t) return fail(`${ref}: there is no such ticket`)
-      if (ids.includes(t.id)) continue
-      if (!had.includes(t.id)) {
-        if (t === own) return fail('itself')
-        if (t.deleted_at) return fail(`${t.key}: it is deleted`)
-        const way = own ? between(t) : null
-        if (way)
-          return fail(`${t.key}: ${t.key} already comes after ${who}${way.length ? `, through ${way.join(', ')}` : ''}`)
+    /** `ids`, and at their end the ones `wanted` names. The ones the ticket has already aren't checked again. */
+    const enter = (ids: string[], wanted: string[]): string[] => {
+      let added = false
+      for (const ref of wanted) {
+        if (!ref.trim()) return fail('a ticket without a key')
+        const t = this.get(ref)
+        if (!t) return fail(`${ref}: there is no such ticket`)
+        if (ids.includes(t.id)) continue
+        if (!had.includes(t.id)) {
+          if (t === own) return fail('itself')
+          if (t.deleted_at) return fail(`${t.key}: it is deleted`)
+          const way = own ? between(t) : null
+          if (way)
+            return fail(
+              `${t.key}: ${t.key} already comes after ${who}${way.length ? `, through ${way.join(', ')}` : ''}`,
+            )
+          added = true
+        }
+        ids.push(t.id)
+        // A deleted one takes no place.
+        if (added && ids.filter(isSeen).length > 10) return fail('more than 10 tickets')
       }
-      ids.push(t.id)
-      if (ids.length > 10) return fail('more than 10 tickets')
+      return ids
     }
-    const unseen = had.filter((id) => this.get(id)?.deleted_at && !ids.includes(id))
-    if (!ids.length || had.filter((id) => !unseen.includes(id)).join() === ids.join()) return ids.length ? had : ids
-    return [...unseen, ...ids]
+    let ids = [...had]
+    if (after) {
+      ids = enter([], after)
+      // Nobody saw the deleted ones to leave them out: only an empty list takes them away.
+      const unseen = had.filter((id) => !isSeen(id) && !ids.includes(id))
+      const same = had.filter((id) => !unseen.includes(id)).join() === ids.join()
+      if (ids.length) ids = same ? [...had] : [...unseen, ...ids]
+    }
+    const gone = remove_after.map((ref: string) => this.get(ref)?.id)
+    return enter(
+      ids.filter((id) => !gone.includes(id)),
+      add_after,
+    )
   }
 
   summary(t: FakeTicket): Payload {
@@ -692,7 +705,7 @@ export class FakeKanban {
         if ('due_at' in p) set('due_at', p.due_at)
         if (p.after || p.add_after || p.remove_after) {
           const keys = (ids: string[]) => this.tied(ids).map((x) => x.key)
-          const [was, now] = [t.after_ids, this.afterOf(this.listed(p, t), t)]
+          const [was, now] = [t.after_ids, this.afterOf(p, t)]
           if (was.join() !== now.join()) changes.push({ field: 'after', from: keys(was), to: keys(now) })
           t.after_ids = now
         }
