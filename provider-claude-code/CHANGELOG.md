@@ -314,6 +314,13 @@
   piece that fails is asked for twice more, and one file mentioned twice in a
   message is fetched once. When the disk is full, the notice in the Chat says so
   and no part of the file stays. An empty file is delivered too.
+- **Claude Code reads a file's name where the message has it.** The app shows
+  an attachment as its name in the sentence, and Claude Code got the token
+  behind it (`@attachment(id="…")`). Now it reads `compare report.pdf with
+  login.png`, in the terminal too, and the list below says which path each name
+  is. A picture sent with its file is saved and listed once, and a file from
+  earlier in the conversation is fetched when a message names it. The prompt of
+  a message without such a file is the same as before.
 - **Old copies of attachments are removed.** They stayed for good, in `/tmp`
   or in the state folder. A message with attachments now has those of more than
   7 days removed, and the oldest past 1 GiB in all, never one of the last 24

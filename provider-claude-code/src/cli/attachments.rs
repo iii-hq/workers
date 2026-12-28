@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
 use base64::Engine as _;
-use iii_attachment_download::{GET_ATTACHMENT, Limit, NotSaved, TIMEOUT_MS, download, save};
+use iii_attachment_download::{GET_ATTACHMENT, Limit, NotSaved, TIMEOUT_MS, download, names, save};
 use regex::Regex;
 use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
@@ -15,6 +15,7 @@ use crate::cli::util::{now_ms, random_hex};
 use crate::cli::worker::{Worker, slug_for};
 
 mod copies;
+mod named;
 pub use copies::SavedCopy;
 
 /// The extension a saved attachment gets, from its type.
@@ -84,7 +85,7 @@ fn missing_name(name: String, why: &NotSaved) -> String {
         NotSaved::NoSpace => {
             format!("{name} (no free space to save it on the computer Claude Code runs on)")
         }
-        NotSaved::Failed(_) => name,
+        NotSaved::Unknown | NotSaved::Failed(_) => name,
     }
 }
 
@@ -101,10 +102,10 @@ fn not_delivered_notice(missing: &[String]) -> String {
     )
 }
 
-/// The text to paste: the words, the paths of the saved attachments, and the
+/// The text to paste: the words, the saved attachments as listed, and the
 /// attachments that could not be saved, so Claude Code does not answer as if
 /// it had read them.
-fn prompt_text(words: &[String], files: &[PathBuf], missing: &[String]) -> String {
+fn prompt_text(words: &[String], files: &[String], missing: &[String]) -> String {
     let mut text = words.join("\n");
     let mut section = |title: &str, items: Vec<String>| {
         if items.is_empty() {
@@ -121,7 +122,7 @@ fn prompt_text(words: &[String], files: &[PathBuf], missing: &[String]) -> Strin
     };
     section(
         "Attachments sent from the Chat (open them with Read):",
-        files.iter().map(|f| f.display().to_string()).collect(),
+        files.to_vec(),
     );
     section(
         "Attachments sent from the Chat that could not be delivered (the person was told to send them again):",
@@ -132,7 +133,8 @@ fn prompt_text(words: &[String], files: &[PathBuf], missing: &[String]) -> Strin
 
 /// A Chat message as text.
 pub struct MessageText {
-    /// The person's own words: the message's text blocks.
+    /// The person's own words: the message's text blocks, with the name of
+    /// each file they hold.
     pub words: String,
     /// What the message attached, as the prompt names it (empty without attachments).
     pub attached: String,
@@ -140,12 +142,24 @@ pub struct MessageText {
     pub prompt: String,
 }
 
+/// The blocks of a Chat message, whichever way it is written.
+fn blocks(message: &Value) -> Vec<Value> {
+    match message.get("content").unwrap_or(message) {
+        Value::String(text) => vec![json!({ "type": "text", "text": text })],
+        Value::Array(blocks) => blocks.clone(),
+        _ => Vec::new(),
+    }
+}
+
 /// Whether a Chat message has files to save.
 pub(crate) fn attaches(message: &Value) -> bool {
-    let blocks = message["content"].as_array().into_iter().flatten();
-    blocks
-        .filter_map(|b| b["type"].as_str())
-        .any(|kind| matches!(kind, "image" | "file"))
+    blocks(message).iter().any(|b| match b["type"].as_str() {
+        Some("text") => {
+            let mut tokens = b["text"].as_str().into_iter().flat_map(names::mentioned);
+            tokens.next().is_some()
+        }
+        kind => matches!(kind, Some("image" | "file")),
+    })
 }
 
 struct Attachment<'a> {
@@ -192,21 +206,22 @@ impl Worker {
         Ok(dir)
     }
 
-    /// Saves a file attached in the Chat ([`Self::attachments_dir`]) and
-    /// answers its path: an inline image's own bytes, else the stored original.
+    /// Saves a file attached in the Chat ([`Self::attachments_dir`]): an
+    /// inline image's own bytes, else the stored original. Answers its path,
+    /// and what session-manager says of a stored one.
     async fn save_attachment(
         self: &Arc<Self>,
         id: &str,
         a: Attachment<'_>,
         limit: &mut Limit,
-    ) -> Result<PathBuf, NotSaved> {
+    ) -> Result<(PathBuf, Value), NotSaved> {
         let dir = self.attachments_dir(id)?;
         let temp = dir.join(format!(".{}-{}.part", now_ms(), random_hex(8)));
         let inline = a
             .data
             .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
             .filter(|b| !b.is_empty());
-        let saved = match (inline, a.attachment_id) {
+        let mut saved = match (inline, a.attachment_id) {
             (Some(bytes), _) => save(temp, bytes).await?,
             (None, Some(attachment_id)) => {
                 let call = |payload| self.call(GET_ATTACHMENT, payload, TIMEOUT_MS);
@@ -214,7 +229,8 @@ impl Worker {
             }
             (None, None) => return Err(NotSaved::Failed("the message has no bytes of it".into())),
         };
-        let stored = |key: &str| saved.attachment[key].as_str().map(str::to_string);
+        let attachment = std::mem::take(&mut saved.attachment);
+        let stored = |key: &str| attachment[key].as_str().map(str::to_string);
         let mime = a.mime.map(str::to_string).or_else(|| stored("mime"));
         let given = a
             .name
@@ -230,7 +246,7 @@ impl Worker {
         let file = dir.join(format!("{}-{}-{}", now_ms(), random_hex(2), base));
         saved.rename(&file)?;
         self.record_copy(id, &file);
-        Ok(file)
+        Ok((file, attachment))
     }
 
     /// [`Self::save_attachment`], which fetches a stored original once for a
@@ -250,6 +266,7 @@ impl Worker {
             return known.clone();
         }
         let saved = self.save_attachment(id, a, limit).await;
+        let saved = saved.map(|(file, _)| file);
         if let Err(error) = &saved {
             tracing::warn!(%error, "saving an attachment failed");
         }
@@ -267,26 +284,22 @@ impl Worker {
     /// A Chat message as text, its attachments saved (and the person told
     /// about the ones that could not be).
     pub async fn message_text(self: &Arc<Self>, id: &str, message: &Value) -> MessageText {
-        let content: Vec<Value> = match message {
-            Value::String(s) => vec![json!({ "type": "text", "text": s })],
-            _ => match &message["content"] {
-                Value::String(s) => vec![json!({ "type": "text", "text": s })],
-                Value::Array(blocks) => blocks.clone(),
-                _ => Vec::new(),
-            },
-        };
-        let mut words = Vec::new();
+        let content = blocks(message);
+        let words: Vec<String> = content
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str().filter(|t| !t.is_empty()))
+            .map(str::to_string)
+            .collect();
+        if let Some(text) = self.named_text(id, &content, &words).await {
+            return text;
+        }
         let mut files = Vec::new();
         let mut missing = Vec::new();
         let mut fetched = HashMap::new();
         let mut limit = Limit::new();
         for b in &content {
             match b["type"].as_str() {
-                Some("text") => {
-                    if let Some(t) = b["text"].as_str().filter(|t| !t.is_empty()) {
-                        words.push(t.to_string());
-                    }
-                }
                 Some("image") => {
                     let a = Attachment {
                         data: b["data"].as_str(),
@@ -318,21 +331,35 @@ impl Worker {
                 _ => {}
             }
         }
+        let listed: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+        self.delivered(id, &words, files, &listed, &missing).await
+    }
+
+    /// The message once `files` are saved and `missing` could not be, which
+    /// the person is told; `listed` is how the prompt has the files.
+    async fn delivered(
+        self: &Arc<Self>,
+        id: &str,
+        words: &[String],
+        files: Vec<PathBuf>,
+        listed: &[String],
+        missing: &[String],
+    ) -> MessageText {
         // After a full disk too: it may make the room the file needs.
         if !(files.is_empty() && missing.is_empty()) {
-            self.sweep_copies(files.clone());
+            self.sweep_copies(files);
         }
         if !missing.is_empty() {
             tracing::warn!(
                 count = missing.len(),
                 "attachments not delivered to Claude Code"
             );
-            self.notice(id, &not_delivered_notice(&missing)).await;
+            self.notice(id, &not_delivered_notice(missing)).await;
         }
         MessageText {
             words: words.join("\n"),
-            attached: prompt_text(&[], &files, &missing),
-            prompt: prompt_text(&words, &files, &missing),
+            attached: prompt_text(&[], listed, missing),
+            prompt: prompt_text(words, listed, missing),
         }
     }
 }
@@ -418,7 +445,7 @@ mod tests {
     #[test]
     fn the_prompt_names_what_was_saved_and_what_was_not() {
         let words = vec!["Look at these".to_string()];
-        let files = vec![PathBuf::from("/tmp/a.png")];
+        let files = vec!["/tmp/a.png".to_string()];
         assert_eq!(
             prompt_text(&words, &files, &[]),
             "Look at these\n\nAttachments sent from the Chat (open them with Read):\n- /tmp/a.png"

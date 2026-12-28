@@ -200,6 +200,12 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Changed
 
+- **The agent reads a file's name where the message has it.** The sentence had
+  the file's path in that place. Now it has the name, as the person sees it
+  (`compare report.pdf with login.png`), and the list below says which path each
+  name is. With more than one picture, each comes behind its name, for agents
+  that take pictures. The prompt of a message without such a file is the same as
+  before.
 - **Attached files of up to 200 MiB.** A file comes from session-manager in
   pieces of 8 MiB, straight to the disk, and is checked against its size and
   SHA-256; it was asked for whole, which one message carries up to 47 MiB. A

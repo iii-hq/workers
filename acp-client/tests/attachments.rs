@@ -58,33 +58,40 @@ fn text(block: &Value) -> &str {
     block["text"].as_str().unwrap()
 }
 
+/// The prompt for `content`, with `<uploads>` for the turn's folder.
+async fn prompted(s: &Started, content: Value) -> Value {
+    s.turn("s1", "t1", message(content)).await.unwrap();
+    s.completed("s1", "t1").await;
+    let root = s.uploads.path().join("iii/acp/uploads");
+    let mut prompt = json!(prompt(s)).to_string();
+    for turn in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        prompt = prompt.replace(turn.path().to_str().unwrap(), "<uploads>");
+    }
+    serde_json::from_str(&prompt).unwrap()
+}
+
 #[tokio::test]
-async fn a_token_is_the_files_path_and_one_that_cannot_be_fetched_stays() {
+async fn a_token_is_the_files_name_and_the_list_has_its_path() {
     let s = boot(json!({}), json!({}), fast_run()).await;
     attachments(
         &s,
-        &[("a1", "plan.md", "YWJj"), ("a9", "older.txt", "eHl6")],
+        &[
+            ("a1", "plan.md", "YWJj"),
+            ("a9", "older notes.txt", "eHl6"),
+            ("a8", " ", "eHl6"),
+        ],
     );
-    let typed = r#"see @attachment(id="a1"), @attachment(id="a9") and @attachment(id="zz")"#;
+    let typed = r#"see @attachment(id="a1"), @attachment(id="a9"), @attachment(id="a8") and @attachment(id="zz")"#;
     let content = json!([{"type": "text", "text": typed}, file("a1", "plan.md")]);
-    s.turn("s1", "t1", message(content)).await.unwrap();
-    s.completed("s1", "t1").await;
-    let prompt = prompt(&s);
-    assert_eq!(prompt.len(), 2, "{prompt:?}");
-    let listing = text(&prompt[1]).strip_prefix("Attached files:\n").unwrap();
-    let plan = PathBuf::from(listing);
-    assert_eq!(plan.file_name().unwrap(), "plan.md");
-    let typed_out = text(&prompt[0]);
-    let older = plan.parent().unwrap().join("older.txt");
+    let listing = "Attached files:\nplan.md: <uploads>/plan.md\n\
+                   \"older notes.txt\": <uploads>/older notes.txt\n\"file\": <uploads>/file";
     assert_eq!(
-        typed_out,
-        format!(
-            r#"see {}, {} and @attachment(id="zz")"#,
-            plan.display(),
-            older.display()
-        )
+        prompted(&s, content).await,
+        json!([
+            {"type": "text", "text": r#"see plan.md, "older notes.txt", "file" and @attachment(id="zz")"#},
+            {"type": "text", "text": listing},
+        ])
     );
-    assert_eq!(std::fs::read(&older).unwrap(), b"xyz");
     // The transcript keeps the message as sent: acp-client writes no user
     // entry of its own.
     assert!(
@@ -102,13 +109,163 @@ async fn a_token_inside_code_stays_as_written() {
     let token = r#"@attachment(id="a1")"#;
     let typed = format!("read {token}, not `{token}`:\n```\n{token}\n```");
     let content = json!([{"type": "text", "text": typed}, file("a1", "plan.md")]);
-    s.turn("s1", "t1", message(content)).await.unwrap();
-    s.completed("s1", "t1").await;
-    let prompt = prompt(&s);
-    let listing = text(&prompt[1]).strip_prefix("Attached files:\n").unwrap();
     assert_eq!(
-        text(&prompt[0]),
-        format!("read {listing}, not `{token}`:\n```\n{token}\n```")
+        prompted(&s, content).await[0]["text"],
+        format!("read plan.md, not `{token}`:\n```\n{token}\n```")
+    );
+}
+
+const PNG: &str = "iVBORw0KGgo=";
+const OTHER_PNG: &str = "iVBORw0KGgp4";
+
+fn picture(id: &str, data: &str) -> Value {
+    json!({"type": "image", "mime": "image/png", "data": data, "attachment_id": id})
+}
+
+#[tokio::test]
+async fn each_picture_comes_behind_its_name() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    attachments(
+        &s,
+        &[
+            ("a1", "before.png", PNG),
+            ("a2", "after.png", OTHER_PNG),
+            ("a3", "report.pdf", "cGRm"),
+        ],
+    );
+    let typed = r#"why is @attachment(id="a2") not @attachment(id="a1")? see @attachment(id="a3")"#;
+    let content = json!([
+        {"type": "text", "text": typed},
+        file("a1", "before.png"),
+        file("a2", "after.png"),
+        file("a3", "report.pdf"),
+        picture("a1", PNG),
+        picture("a2", OTHER_PNG),
+    ]);
+    let listing = "Attached files:\nbefore.png: <uploads>/before.png\n\
+                   after.png: <uploads>/after.png\nreport.pdf: <uploads>/report.pdf";
+    assert_eq!(
+        prompted(&s, content).await,
+        json!([
+            {"type": "text", "text": "why is after.png not before.png? see report.pdf"},
+            {"type": "text", "text": listing},
+            {"type": "text", "text": "before.png:"},
+            {"type": "image", "mimeType": "image/png", "data": PNG},
+            {"type": "text", "text": "after.png:"},
+            {"type": "image", "mimeType": "image/png", "data": OTHER_PNG},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn one_picture_needs_no_name_and_an_agent_without_pictures_gets_none() {
+    for (agent, pictures) in [(json!({}), 1), (json!({"prompt_image": false}), 0)] {
+        let s = boot(agent, json!({}), fast_run()).await;
+        attachments(&s, &[("a1", "before.png", PNG)]);
+        let content = json!([
+            {"type": "text", "text": "look at @attachment(id=\"a1\")"},
+            file("a1", "before.png"),
+            picture("a1", PNG),
+        ]);
+        let prompt = prompted(&s, content).await;
+        assert_eq!(prompt.as_array().unwrap().len(), 2 + pictures, "{prompt}");
+        assert_eq!(prompt[0]["text"], "look at before.png");
+    }
+}
+
+// Prevents: another prompt for the messages that hold no token.
+#[tokio::test]
+async fn a_message_without_tokens_is_as_it_was() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    attachments(&s, &[("a1", "a @b.png", PNG), ("a2", "a.png", OTHER_PNG)]);
+    let content = json!([
+        {"type": "text", "text": "`@attachment(id=\"a1\")`"},
+        file("a1", "a @b.png"),
+        file("a2", "a.png"),
+        picture("a1", PNG),
+        picture("a2", OTHER_PNG),
+        file("gone", "lost.pdf"),
+    ]);
+    let listing = "Attached files:\n<uploads>/a @b.png\n<uploads>/a.png\n\
+                   lost.pdf (couldn't be read)";
+    assert_eq!(
+        prompted(&s, content).await,
+        json!([
+            {"type": "text", "text": "`@attachment(id=\"a1\")`"},
+            {"type": "text", "text": listing},
+            {"type": "image", "mimeType": "image/png", "data": PNG},
+            {"type": "image", "mimeType": "image/png", "data": OTHER_PNG},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn files_of_one_name_are_told_apart() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    attachments(
+        &s,
+        &[("a1", "image.png", PNG), ("a2", "image.png", OTHER_PNG)],
+    );
+    let content = json!([
+        {"type": "text", "text": r#"@attachment(id="a2") or @attachment(id="a1")?"#},
+        file("a1", "image.png"),
+        file("a2", "image.png"),
+    ]);
+    let prompt = prompted(&s, content).await;
+    assert_eq!(prompt[0]["text"], "image.png (a2) or image.png (a1)?");
+    assert_eq!(
+        prompt[1]["text"],
+        "Attached files:\nimage.png (a1): <uploads>/image.png\n\
+         image.png (a2): <uploads>/image (2).png"
+    );
+}
+
+#[tokio::test]
+async fn an_odd_name_is_only_a_name_and_a_command_stays_one() {
+    for (typed, name, first, file_name) in [
+        (
+            r#"@attachment(id="a1")"#,
+            "/exit @~/x\n`ls`\u{202e}<b>.md",
+            r#""\u002fexit \u0040~\u002fx\n\u0060ls\u0060\u202e\u003cb\u003e.md""#,
+            "-exit -~-x--ls---b-.md",
+        ),
+        (
+            r#"/review @attachment(id="a1")"#,
+            "Q3 plan.md",
+            r#"/review "Q3 plan.md""#,
+            "Q3 plan.md",
+        ),
+    ] {
+        let s = boot(json!({}), json!({}), fast_run()).await;
+        attachments(&s, &[("a1", "plan.md", "YWJj")]);
+        let content = json!([{"type": "text", "text": typed}, file("a1", name)]);
+        let prompt = prompted(&s, content).await;
+        assert_eq!(prompt[0]["text"], first);
+        let written = first.trim_start_matches("/review ");
+        assert_eq!(
+            prompt[1]["text"],
+            format!("Attached files:\n{written}: <uploads>/{file_name}")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_mentioned_file_that_cannot_be_fetched_has_its_name() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    s.host.answer_with("session::get-attachment", |payload| {
+        if payload["include_data"] == false {
+            return Ok(json!({"attachment": {"name": "plan.md"}, "data": null}));
+        }
+        // Not the size it has.
+        Ok(json!({"attachment": {"name": "plan.md", "size": 2}, "data": "YWJj"}))
+    });
+    let content = json!([{"type": "text", "text": "see @attachment(id=\"a1\")"}]);
+    assert_eq!(
+        prompted(&s, content).await,
+        json!([
+            {"type": "text", "text": "see plan.md"},
+            {"type": "text", "text": "Attached files:\nplan.md (couldn't be read)"},
+        ])
     );
 }
 
@@ -348,11 +505,13 @@ async fn a_large_file_comes_in_pieces_and_once_however_often_it_is_mentioned() {
     s.turn("s1", "t1", message(content)).await.unwrap();
     s.completed("s1", "t1").await;
     let prompt = prompt(&s);
-    let first = text(&prompt[1]).strip_prefix("Attached files:\n").unwrap();
-    let first = PathBuf::from(first);
     // Two files with one name: both are there, each under its own.
-    let second = first.with_file_name("clip (2).mp4");
-    let (a, b) = (first.display(), second.display());
+    let names = ["clip.mp4 (a1)", "clip.mp4 (a2)"];
+    let lines = text(&prompt[1]).lines().skip(1).zip(names);
+    let path = |(line, name): (&str, &str)| line.strip_prefix(&format!("{name}: ")).unwrap().into();
+    let files: Vec<PathBuf> = lines.map(path).collect();
+    let [first, second] = files.try_into().unwrap();
+    let [a, b] = names;
     assert_eq!(text(&prompt[0]), format!("cut {a} like {b}, {b}"));
     assert!(std::fs::read(&first).unwrap() == clip("a1"));
     assert!(std::fs::read(&second).unwrap() == clip("a2"));
@@ -383,10 +542,11 @@ async fn a_file_that_fails_halfway_leaves_nothing_and_the_turn_goes_on() {
     s.turn("s1", "t1", message(content)).await.unwrap();
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     let prompt = prompt(&s);
-    assert_eq!(text(&prompt[0]), r#"see @attachment(id="a1")"#);
+    assert_eq!(text(&prompt[0]), "see clip.mp4");
     let lines: Vec<&str> = text(&prompt[1]).lines().collect();
     assert_eq!(lines[1], "clip.mp4 (couldn't be read)");
-    let folder = PathBuf::from(lines[2]).parent().unwrap().to_path_buf();
+    let notes = lines[2].strip_prefix("notes.txt: ").unwrap();
+    let folder = PathBuf::from(notes).parent().unwrap().to_path_buf();
     let left = std::fs::read_dir(folder).unwrap().flatten();
     let left: Vec<_> = left.map(|f| f.file_name()).collect();
     assert_eq!(left, ["notes.txt"]);

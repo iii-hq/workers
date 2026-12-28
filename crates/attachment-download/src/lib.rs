@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
+pub mod names;
+
 pub const GET_ATTACHMENT: &str = "session::get-attachment";
 
 /// How long to wait for one answer of [`GET_ATTACHMENT`].
@@ -79,6 +81,8 @@ impl Limit {
 pub enum NotSaved {
     /// The disk, or the user's share of it, is full.
     NoSpace,
+    /// The conversation has no such attachment.
+    Unknown,
     Failed(String),
 }
 
@@ -86,6 +90,7 @@ impl Display for NotSaved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             NotSaved::NoSpace => f.write_str("the disk is full"),
+            NotSaved::Unknown => f.write_str("session-manager does not have it"),
             NotSaved::Failed(why) => f.write_str(why),
         }
     }
@@ -223,7 +228,7 @@ where
     loop {
         let answer = read(offset).await.map_err(|error| error.to_string());
         if answer == Ok(Value::Null) {
-            return Err(NotSaved::Failed("session-manager does not have it".into()));
+            return Err(NotSaved::Unknown);
         }
         match answer.and_then(|answer| Piece::of(answer, offset)) {
             Ok(piece) => return Ok(piece),

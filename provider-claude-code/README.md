@@ -292,7 +292,7 @@ What the Chat gets:
   from the Chat; a command that only opens a screen (such as `/status`) comes
   back as that screen's text.
 - **Attachments** are saved where Claude Code reads them without asking (the
-  session's scratchpad) and named in the prompt. A stored one is fetched once a
+  session's scratchpad) and listed in the prompt. A stored one is fetched once a
   message, 8 MiB at a time, straight to the disk, and checked against
   session-manager's size and SHA-256. One that could not be saved is named in
   the prompt and in a notice in the Chat, with the reason when the disk is full.
@@ -300,6 +300,18 @@ What the Chat gets:
   minute, and after 15 minutes in all (a file of 200 MiB at the slowest its
   pieces may come takes 12.5). A Stop ends the download too: the message does not
   go to Claude Code.
+- **A file's name in the sentence.** Where the message's text has a file
+  (`@attachment(id="…")`, which the apps show as its name), Claude Code reads the
+  name, and the list below says which path each name is
+  (`- report.pdf: /tmp/…/1798…-report.pdf`). A file from earlier in the
+  conversation is fetched and listed too, and a picture that the message has in
+  two blocks is listed once. A name that is more than letters, digits, `.`, `_`
+  and `-` is in quotes, written as JSON writes it, with an escape for what Claude
+  Code would act on (`<`, `` ` ``, `@`, `/`) or nobody would see. Two files with
+  one name have their ids behind it. In a message that runs in the shell (`!`)
+  the file's path is there instead. A token inside code, or of a file the
+  conversation doesn't have, stays as written. A message without tokens has the
+  list of paths alone.
 - **Old copies of attachments** are removed when a message with attachments
   comes: those of more than 7 days, then the oldest past 1 GiB in all, never one
   of the last 24 hours. A copy goes only as it was saved, by the worker's own

@@ -36,7 +36,7 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 # Linux and macOS only (Unix sockets, PTYs); elsewhere the worker is the
 # provider alone.
 [target.'cfg(unix)'.dependencies]
-# Saves a stored attachment to a file, in pieces.
+# Saves a stored attachment to a file, in pieces, and names it in a prompt.
 iii-attachment-download = { path = "../crates/attachment-download" }
 serde_yaml_ng = "0.10"
 anyhow = "1"
