@@ -885,6 +885,7 @@ mod tests {
             let options = Options {
                 iii_url: Some("ws://localhost:49134".into()),
                 host,
+                ..Options::default()
             };
             let (rpc, inbound) = serve(peer, events, options);
             Lab {
