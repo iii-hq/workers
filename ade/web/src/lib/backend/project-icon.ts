@@ -92,6 +92,8 @@ const PICTURE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/
 /** A settled picture; null when the harness has none that can be shown. */
 const pictures = new Map<string, string | null>()
 const asker = createAsker()
+/** How many places show a picture now. */
+const shown = new Map<string, number>()
 
 const keyOf = (projectId: string, version: string) => `${projectId}/${version}`
 
@@ -105,6 +107,24 @@ export function projectPicture(
   return pictures.get(keyOf(projectId, version))
 }
 
+/**
+ * A place shows this picture until it calls what this returns. It is asked
+ * for, and again, ever more slowly, until it is there or no place shows it.
+ */
+export function showProjectPicture(
+  projectId: string,
+  version: string,
+): () => void {
+  const key = keyOf(projectId, version)
+  shown.set(key, (shown.get(key) ?? 0) + 1)
+  void loadProjectPicture(projectId, version)
+  return () => {
+    const left = (shown.get(key) ?? 1) - 1
+    if (left > 0) shown.set(key, left)
+    else shown.delete(key)
+  }
+}
+
 /** Ask for a picture, unless it is there or on its way. */
 export async function loadProjectPicture(
   projectId: string,
@@ -112,18 +132,16 @@ export async function loadProjectPicture(
 ): Promise<void> {
   const key = keyOf(projectId, version)
   if (pictures.has(key)) return
-  await asker.ask(key, async () => {
+  const call = async () => {
     const client = await getIiiClient()
-    const answer = await client
-      .call<{
-        version?: unknown
-        data?: unknown
-      } | null>(PROJECTS_ICON_FUNCTION_ID, { id: projectId })
-      .catch((err: unknown) => {
-        // The project is gone: asking again won't bring it back.
-        if (errorCode(err) === 'not_found') return null
-        throw err
-      })
+    let answer: { version?: unknown; data?: unknown } | null
+    try {
+      answer = await client.call(PROJECTS_ICON_FUNCTION_ID, { id: projectId })
+    } catch (err) {
+      // The project is gone: asking again won't bring it back.
+      if (errorCode(err) === 'not_found') return
+      throw err
+    }
     const data = text(answer?.data)
     // The answer is the picture of now: changed since the list was read, it
     // belongs to the version the next list names. Taken away, it says nothing
@@ -134,11 +152,14 @@ export async function loadProjectPicture(
         keyOf(projectId, now),
         data && PICTURE.test(data) ? data : null,
       )
-  })
+    return pictures.has(key)
+  }
+  await asker.ask(key, call, () => shown.has(key))
 }
 
 /** Tests: forget every picture. */
 export function resetProjectPicturesForTests(): void {
   pictures.clear()
   asker.reset()
+  shown.clear()
 }

@@ -308,9 +308,9 @@ function PicturePane({
   readonly read: (file: File) => Promise<string>
 }) {
   const input = useRef<HTMLInputElement>(null)
-  // Only the file picked last counts, however long an earlier one takes.
+  // Only the file picked last counts, however long an earlier one takes, and
+  // none once the tab is left.
   const latest = useRef(0)
-  // Nor one that is still read when another tab is open.
   useEffect(
     () => () => {
       latest.current += 1
