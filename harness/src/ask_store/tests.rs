@@ -731,7 +731,13 @@ async fn a_dismissal_under_way_is_seen_by_the_first_answer() {
         let deps = deps.clone();
         async move { answer(&deps, req).await }
     });
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while deps.locks.users("s") < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the answer waits for the lock");
     assert!(all(&deps).await.unwrap().is_empty(), "nothing is reserved");
     db.lock().unwrap().rows.insert(
         "s".into(),
