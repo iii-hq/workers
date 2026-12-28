@@ -261,6 +261,16 @@ pub fn encode_session_id(id: &str) -> String {
     out
 }
 
+/// The name of a folder of a session's own: [`encode_session_id`], but `.`
+/// and `..`, which as a folder are another one, are encoded whole. Deleting
+/// the session removes the folder.
+fn session_folder(id: &str) -> String {
+    match id {
+        "." | ".." => id.replace('.', "%2E"),
+        _ => encode_session_id(id),
+    }
+}
+
 /// Inverse of [`encode_session_id`]. `None` for malformed escapes.
 pub fn decode_session_id(stem: &str) -> Option<String> {
     let bytes = stem.as_bytes();
@@ -1318,7 +1328,7 @@ impl FsStore {
     fn attachments_dir(&self, session_id: &str) -> PathBuf {
         self.dir
             .join("attachments")
-            .join(encode_session_id(session_id))
+            .join(session_folder(session_id))
     }
 
     /// `(metadata, bytes)` paths of one attachment. Ids are store-generated,
@@ -1927,9 +1937,51 @@ mod tests {
 
         // Safe ids pass through unchanged.
         assert_eq!(encode_session_id("s_abc-123.x"), "s_abc-123.x");
+        // A folder's name too, but for the two that are another folder.
+        for (id, folder) in [
+            (".", "%2E"),
+            ("..", "%2E%2E"),
+            ("...", "..."),
+            ("s_1", "s_1"),
+        ] {
+            assert_eq!(session_folder(id), folder);
+            assert_eq!(decode_session_id(folder).as_deref(), Some(id));
+        }
         // Malformed escapes are rejected, not mangled.
         assert_eq!(decode_session_id("%ZZ"), None);
         assert_eq!(decode_session_id("%4"), None);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_session_named_dot_or_dot_dot_leaves_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        for id in ["s_1", ".", ".."] {
+            store.put_meta(&meta(id, "t")).await.unwrap();
+            let file = attachment(id, "a_1", "notes.txt", id.as_bytes());
+            store.put_attachment(&file, id.as_bytes()).await.unwrap();
+        }
+
+        // Their transcripts are where they always were.
+        for log in ["..jsonl", "...jsonl"] {
+            assert!(dir.path().join(log).is_file(), "{log}");
+        }
+
+        for id in [".", ".."] {
+            store.delete_attachments(id).await.unwrap();
+            store.delete_meta(id).await.unwrap();
+            assert!(store.get_attachment(id, "a_1").await.unwrap().is_none());
+        }
+
+        let restarted = FsStore::new(dir.path()).unwrap();
+        assert!(restarted.get_meta("s_1").await.unwrap().is_some());
+        let (_, bytes) = restarted
+            .get_attachment("s_1", "a_1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(bytes, b"s_1");
+        assert_eq!(restarted.attachment_owners("a_1").await.unwrap(), ["s_1"]);
     }
 
     #[tokio::test]
