@@ -600,6 +600,14 @@ export function MessageList({
    *  writes, not glided to: a jump to the latest message lands at once and
    *  stays down while the rows it landed on mount and measure. */
   const landingUntilRef = useRef(0)
+  // The queue's buttons stand still for whoever is about to press one: a glide
+  // moves them by a line or two, all the time while a reply streams. A finger
+  // is not there before it presses, so on a touch screen they always do.
+  const coarsePointer = useMediaQuery('(pointer: coarse)')
+  const queueHoveredRef = useRef(false)
+  const queueStillRef = useRef(false)
+  queueStillRef.current =
+    Boolean(queue) && (coarsePointer || queueHoveredRef.current)
   const lastScrollTopRef = useRef(0)
   const lastTouchYRef = useRef<number | null>(null)
   // A mouse button held on the list: a scrollbar drag or a selection
@@ -1049,6 +1057,7 @@ export function MessageList({
     if (
       reducedMotionRef.current ||
       glideOverriddenRef.current ||
+      queueStillRef.current ||
       performance.now() < landingUntilRef.current
     ) {
       cancelTailAnimation()
@@ -1116,6 +1125,20 @@ export function MessageList({
     lastGlideWriteRef.current = null
     animationFrameRef.current = requestAnimationFrame(step)
   }, [cancelTailAnimation, writeScrollTop])
+
+  const holdQueue = useCallback(
+    (hovered: boolean) => {
+      queueHoveredRef.current = hovered
+      queueStillRef.current = hovered || coarsePointer
+      if (hovered) scheduleTailFollow()
+    },
+    [coarsePointer, scheduleTailFollow],
+  )
+  const hasQueue = Boolean(queue)
+  // It can go from under the pointer, which then never leaves it.
+  useEffect(() => {
+    if (!hasQueue) queueHoveredRef.current = false
+  }, [hasQueue])
 
   /* Opening veil. From mount until the first page has landed AND its layout
  has gone quiet, the list is laid out and scrolled to the tail behind a
@@ -1958,7 +1981,14 @@ export function MessageList({
               </div>
             </div>
           ) : null}
-          {queue}
+          {queue ? (
+            <div
+              onPointerEnter={() => holdQueue(true)}
+              onPointerLeave={() => holdQueue(false)}
+            >
+              {queue}
+            </div>
+          ) : null}
         </div>
       </section>
       {opening ? (
