@@ -210,6 +210,7 @@ const READ: &[&str] = &[
     "tailscale::dns::status",
     "tailscale::serve::list",
     "tailscale::exit-node::list",
+    "tailscale::egress::status",
     "tailscale::accounts::list",
     // Values in, values out.
     "fp::get",
@@ -417,6 +418,8 @@ const EACH_TIME: &[&str] = &[
     "tailscale::devices::rename",
     "tailscale::disconnect",
     "tailscale::drive::share",
+    "tailscale::egress::routes::set",
+    "tailscale::egress::use",
     "tailscale::exit-node::set",
     "tailscale::file::send",
     "tailscale::log*",
