@@ -1,6 +1,6 @@
 ---
 title: feature-planning
-description: Turn a feature conversation into kanban tickets whose descriptions stay the source of truth — interview first, write acceptance criteria as observable checks, and edit the ticket in the same turn the plan changes.
+description: Turn a feature conversation into kanban tickets that stay the source of truth — interview first, write acceptance criteria as observable checks on the ticket, file them in milestones with a date, and edit the ticket in the same turn the plan changes.
 type: how-to
 ---
 
@@ -10,7 +10,7 @@ type: how-to
 
 - The `kanban-tickets` skill owns the write mechanics — actor, keys, columns, priorities, the comment loop. If it is not in your context: `directory::skills::get { "id": "kanban/tickets/kanban-tickets" }`.
 - `kanban::config::info {}` — the live column ids, priorities and key prefix. Never assume a column id; read it.
-- `kanban::board::get {}` — what is already planned, plus the board's projects and releases. A ticket you cannot see is a ticket you will duplicate.
+- `kanban::board::get {}` — what is already planned, plus the board's projects, milestones and releases. A ticket you cannot see is a ticket you will duplicate.
 
 The board is the authoritative record. The chat is a scratchpad that is thrown away when the session ends.
 
@@ -30,9 +30,9 @@ Ask until you can answer all five in one sentence each. Those sentences become t
 
 If the user says "just write the tickets", answer 1–4 yourself, mark each answer `Assumed:` in the description, and say the assumption out loud. Never ask a question you can answer by reading the board or the code.
 
-## The ticket description template
+## The ticket: a description and its criteria
 
-Every description is this, headings verbatim, in this order:
+Every description is this, headings verbatim, in this order. The acceptance criteria are not in it: they go in the ticket's `criteria`, where each is marked met by itself, with its proof.
 
 ```markdown
 ## Problem
@@ -41,16 +41,19 @@ Every description is this, headings verbatim, in this order:
 ## Outcome
 <what is true after this ships, from the user's side>
 
-## Acceptance criteria
-1. <subject> <action> → <observable expected result>. Verify: <URL, command, or screen>.
-2. ...
-
 ## Out of scope
 - <the thing a reasonable reader would assume is included, and is not>
 
 ## Notes
 - Depends on: KAN-4
 - Assumed: <anything you decided without confirmation>
+```
+
+```json
+"criteria": [
+  "<subject> <action> → <observable expected result>. Verify: <URL, command, or screen>.",
+  "…"
+]
 ```
 
 The rules that make criteria usable:
@@ -69,6 +72,22 @@ A ticket is a slice that can ship and be checked on its own.
 - If two tickets must land together before either is checkable, they are one ticket.
 - Ordering is a `Depends on:` line in Notes, not a tenth criterion.
 - Infrastructure with no observable outcome is a `Notes` line inside the ticket that needs it — not a ticket.
+
+## Milestones: the steps of a project, with a date
+
+A project is planned in milestones, in order. A milestone's name says what is true when it is over ("Signed payloads", not "Phase 1"), and `target_at` is the day it is due. You create them, change them and put tickets in them; a person completes them.
+
+```json
+kanban::milestone::list { "project": "Webhooks v2" }
+kanban::milestone::create { "project": "Webhooks v2", "name": "Signed payloads", "description": "Every delivery can be verified by who receives it.", "target_at": "2026-12-20" }
+kanban::ticket::create { "title": "…", "description": "…", "criteria": ["…"], "project": "Webhooks v2", "milestones": ["Signed payloads"], "actor": "product-manager" }
+```
+
+- **Ask for the date.** It is the user's to give. Without one leave `target_at` out and say so: the project then has nothing to be late against.
+- **A few per project, each worth a look.** Two to six. One that no person would check by itself is a parent ticket.
+- **A ticket goes in the milestone it is needed for**, and may be in two. A ticket nobody needs for any stays in none; it doesn't move their dates.
+- **A subtask counts only in the milestones it is in itself**: pass `milestones` on it, or `add_subtasks: true` on the parent's `kanban::ticket::update`.
+- **When the date and the work disagree**, `kanban::overview::get { "project": "…" }` says when each lands at the pace of the last weeks. Tell the user and let them choose: fewer tickets in it, or another date. Never move the date by yourself.
 
 ## Group outcomes under a parent; file them under a project and release
 
@@ -94,6 +113,8 @@ kanban::ticket::create {
 
 ## The edit loop — the part that must not slip
 
+A criterion that changes goes in `criteria` on the same call: the whole list, the untouched ones word for word, so they keep whether they are met. One with other words is a new one, not met.
+
 The plan changes every few turns. Each change lands in the ticket **in the same turn it is agreed**:
 
 ```json
@@ -114,6 +135,7 @@ Creating a new one:
 kanban::ticket::create {
   "title": "Search filters persist across sessions",
   "description": "<the template above>",
+  "criteria": ["A reload keeps the filters. Verify: /tickets?priority=high, reload", "…"],
   "status": "backlog",
   "priority": "medium",
   "labels": ["feature"],
@@ -138,9 +160,10 @@ Assigning is a **separate decision**. Leave `assignee` null unless the user name
 
 - [ ] `kanban::board::get {}` read this session before any planning.
 - [ ] Every created or edited ticket read back with `kanban::ticket::get` and matches what you told the user.
-- [ ] Every ticket has ≥3 acceptance criteria, each with an observable result and a `Verify:` line.
+- [ ] Every ticket has ≥3 acceptance criteria in `criteria` (not in the description), each with an observable result and a `Verify:` line.
 - [ ] `Out of scope` is non-empty on every ticket.
 - [ ] Every `Depends on:` key exists on the board.
 - [ ] A multi-outcome feature has one feature ticket, and each outcome is a subtask created with `parent` (one level only).
+- [ ] Each ticket of a project with milestones is in the one it is needed for, or in none on purpose; every milestone's date came from the user.
 - [ ] `project` / `release` are set only to ids or names `kanban::project::list` / `kanban::release::list` returned, and passed on each subtask explicitly.
 - [ ] `actor: "product-manager"` on every write; `assignee` only set to an id `kanban::agent::list` actually returned.
