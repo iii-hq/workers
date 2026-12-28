@@ -184,7 +184,7 @@ async fn a_page_gets_a_snapshot_and_nobody_who_calls_for_others() {
         .await
         .unwrap();
     let direct = told.recv().await.unwrap();
-    assert_eq!(direct.unwrap().ids, [id.clone()]);
+    assert_eq!(direct.unwrap().ids, [id.as_str()]);
     let observer = page.observe_with(
         "computer-test::happened",
         "computer-test::waiting",
