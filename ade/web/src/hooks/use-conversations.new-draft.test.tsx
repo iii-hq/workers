@@ -797,6 +797,37 @@ describe('unsent chats', () => {
     expect(putAttachment).not.toHaveBeenCalled()
   })
 
+  it.each(['image.png', 'image-2.png'])(
+    'loses neither of two files of one name when only one was stored, as %s',
+    async (name) => {
+      const picked = ['first', 'second'].map((id) => ({
+        ...chipOf(id),
+        name: 'image.png',
+      }))
+      files.set(
+        'console-listed',
+        new Map(picked.map((chip) => [chip.id, chip.file])),
+      )
+      const id = await listed(
+        { files: picked.map(({ file: _file, ...chip }) => chip) },
+        {
+          draft_attachments: [
+            { attachment_id: 'at-one', name, size: 1, mime: 'x' },
+          ],
+        },
+      )
+      await settle()
+      // Nobody can tell whose copy it is, so both are stored again.
+      const sent = vi.mocked(putAttachment).mock.calls.map(([a]) => a.data)
+      expect(sent).toEqual([btoa('first'), btoa('second')])
+      expect(api.getDraftAttachments(id)?.map((a) => a.id)).toEqual([
+        'at-one',
+        'first',
+        'second',
+      ])
+    },
+  )
+
   it("leaves a file's stored copy to it when another one was picked under its name", async () => {
     const { file, ...shot } = { ...chipOf('new'), name: 'image.png' }
     files.set('console-listed', new Map([['new', file]]))

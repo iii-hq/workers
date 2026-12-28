@@ -1,20 +1,20 @@
-/**
- * Whether the store may keep a file picked as `name` under `stored`. A second
- * file of one name gets a number before its extension there (`image-2.png`),
- * and names are kept trimmed and in NFC, so `café.png` from a Mac's disk comes
- * back as other characters. See `session-manager/src/names.rs`.
- */
-export type NameKept = 'same' | 'numbered' | null
+/** The number the store puts behind a taken name, before the extension
+ *  (`image-2.png`, `backup-2.tar.gz`). */
+const NUMBER = /-([2-9]|[1-9]\d+)(?=(\.tar)?(\.[^.\s/\\]{1,12})?$)/i
 
-export function nameKept(name: string, stored: string): NameKept {
+/**
+ * Whether the store may keep a file picked as `name` under `stored`: a second
+ * file of one name gets a number there, and names are kept trimmed and in NFC,
+ * so `café.png` from a Mac's disk comes back as other characters. See
+ * `session-manager/src/names.rs`. A numbered name the store had to shorten, one
+ * of about 255 bytes, is not known again.
+ */
+export function nameKept(
+  name: string,
+  stored: string,
+): 'same' | 'numbered' | null {
   const picked = name.trim().normalize('NFC')
   const kept = stored.normalize('NFC')
   if (picked === kept) return 'same'
-  // Which dot its extension starts at is the store's to say: any will do.
-  for (const number of kept.matchAll(/-([2-9]|[1-9]\d+)(?=\.|$)/g)) {
-    const end = number.index + number[0].length
-    if (kept.slice(0, number.index) + kept.slice(end) === picked)
-      return 'numbered'
-  }
-  return null
+  return kept.replace(NUMBER, '') === picked ? 'numbered' : null
 }

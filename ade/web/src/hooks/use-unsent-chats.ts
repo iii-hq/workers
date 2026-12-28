@@ -57,33 +57,41 @@ const HAND_AGAIN_MS = 30_000
 
 type IsCopy = (chip: Attachment, stored: Attachment) => boolean
 
-/** What tells a chip's stored copy, the surest first. It goes by another id,
- *  and a chip that was never told of it has only its name and size to go by. */
-const COPIES: IsCopy[] = [
+const isSureCopy: IsCopy = (chip, a) =>
+  a.id === chip.id ||
+  (!!chip.attachmentId && a.attachmentId === chip.attachmentId)
+
+const isCopyNamed =
+  (kept: ReturnType<typeof nameKept>): IsCopy =>
   (chip, a) =>
-    a.id === chip.id ||
-    (!!chip.attachmentId && a.attachmentId === chip.attachmentId),
-  ...(['same', 'numbered'] as const).map(
-    (kept): IsCopy =>
-      (chip, a) =>
-        !chip.attachmentId &&
-        a.size === chip.size &&
-        nameKept(chip.name, a.name) === kept,
-  ),
-]
+    a.size === chip.size && nameKept(chip.name, a.name) === kept
 
 /** The chips of this tab with the copies the session has of them, after what
- *  only the session has. */
+ *  only the session has. A stored copy goes by another id, and a chip that was
+ *  never told of it has only its name and size to go by. */
 function withStored(chips: Attachment[], stored: readonly Attachment[]) {
   const left = [...stored]
   const copies = new Map<Attachment, Attachment>()
-  // A sure copy is taken before another chip can claim it by its name.
-  for (const isCopy of COPIES)
-    for (const chip of chips) {
+  const match = (some: Attachment[], isCopy: IsCopy) => {
+    for (const chip of some) {
       if (copies.has(chip)) continue
       const at = left.findIndex((a) => isCopy(chip, a))
       if (at >= 0) copies.set(chip, left.splice(at, 1)[0])
     }
+  }
+  const [same, numbered] = [isCopyNamed('same'), isCopyNamed('numbered')]
+  // First, so that no other chip claims a sure copy by its name.
+  match(chips, isSureCopy)
+  const untold = chips.filter((c) => !copies.has(c) && !c.attachmentId)
+  // With fewer copies than chips of one name, one of them was never stored.
+  // Which one, nobody knows, and the bytes of a chip with a copy are let go of.
+  const allStored = untold.filter(
+    (chip) =>
+      untold.filter((other) => same(chip, other)).length <=
+      left.filter((a) => same(chip, a) || numbered(chip, a)).length,
+  )
+  match(allStored, same)
+  match(allStored, numbered)
   const known = chips.map((chip) => {
     const copy = copies.get(chip)
     if (!copy) return chip

@@ -12,7 +12,11 @@ it.each([
   ['v1.2 final notes', 'v1.2 final notes-2', 'numbered'],
   ['.env', '.env-2', 'numbered'],
   ['a-2.png', 'a-2-2.png', 'numbered'],
+  ['Backup.TAR.zst', 'Backup-2.TAR.zst', 'numbered'],
+  ['notes', 'notes-2', 'numbered'],
   ['image.png', 'image-1.png', null],
+  // The number stands before the extension, nowhere else.
+  ['report.final.pdf', 'report-2.final.pdf', null],
   ['image.png', 'image-02.png', null],
   ['image.png', 'image-2.jpg', null],
   ['image.png', 'image-2b.png', null],
