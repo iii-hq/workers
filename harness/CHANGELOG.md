@@ -36,6 +36,8 @@
   messages with an `idempotency_key`: the next one sends what is held. A parent that
   stopped its sub-agent sends a task again that is still wanted; what a caller wants
   to run after a stop, it sends after the stop.
+- **Taking a message out of the queue rings `harness::on-message-queued`**, as editing
+  or moving one does, so that every view of a chat stops showing it.
 - **`/clear` starts a fresh session in the same chat.** The history stays on
   screen, and the agent starts with nothing from before. It works from every
   client, in iii's own loop and in the harnesses that declare `clear`. Before,
@@ -147,6 +149,19 @@
   project's file checked and a clean answer, and the agent delivered a file that
   starts nothing. A call that names another file is refused
   (`compose_validate_file_not_read`) and says the file was not read.
+- **A read that fails while the harness starts no longer costs a session its
+  observers.** The startup sweep gave up on it, and nothing observed those
+  bindings again: a parent then heard of its sub-agent's end only at the
+  report's deadline, six hours later. The sweep now runs again, and a list of
+  bindings it cannot read never makes it wait for a worker to connect. A start
+  that finds an observer's id still held reads the binding again before it takes
+  the id over, and leaves alone an observer that a spawn put there meanwhile.
+
+- **A state change missed while the harness was away is delivered after a failed
+  read too.** A one-shot observer of a state key reads that key once it observes
+  again. When that read failed, or the store did, or the session's own harness
+  had not connected yet, the session heard nothing before the observer's
+  deadline. The harness now tries again until then.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one

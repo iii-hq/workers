@@ -3705,7 +3705,12 @@ async fn drain_rows(
     .await
 }
 
-/// [`drain_rows`] for `rows` alone, as they were read.
+/// How often a row that was edited since it was read is read again before the drain
+/// stops at it.
+const DRAIN_TRIES: usize = 3;
+
+/// [`drain_rows`] for `rows` alone, as they were read. One edited since keeps its place:
+/// it is read again, and those behind it wait for the next drain when it does not settle.
 pub(crate) fn drain_these<'a>(
     deps: &'a Deps,
     session: &'a SessionClient,
@@ -3717,11 +3722,26 @@ pub(crate) fn drain_these<'a>(
 ) -> BoxFuture<'a, Result<(), HarnessError>> {
     Box::pin(async move {
         let cfg = deps.cfg().await;
-        for row in rows {
-            let Some(_guard) =
-                crate::state::claim_queued(&deps.iii, &row, cfg.session_timeout_ms).await?
-            else {
-                continue;
+        'rows: for mut row in rows {
+            let mut tries = 0;
+            let _guard = loop {
+                let claimed =
+                    crate::state::claim_queued(&deps.iii, &row, cfg.session_timeout_ms).await?;
+                if let Some(guard) = claimed {
+                    break guard;
+                }
+                let now = crate::state::queued_now(&deps.iii, &row, cfg.session_timeout_ms).await?;
+                // Taken out, held, or moved to another place meanwhile.
+                let Some(now) = now.filter(|now| !now.held && now.queued_at == row.queued_at)
+                else {
+                    continue 'rows;
+                };
+                tries += 1;
+                // Edited into one that stands alone: no turn reads past it.
+                if now.alone.is_some() || tries == DRAIN_TRIES {
+                    return Ok(());
+                }
+                row = now;
             };
             session
                 .append(
