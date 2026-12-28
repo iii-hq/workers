@@ -1,0 +1,331 @@
+//! Every rule of [`super::next`], on a clock of its own.
+use super::*;
+use serde_json::json;
+
+const NOW: i64 = 1_800_000_000_000;
+const HOUR: i64 = 60 * MINUTE_MS;
+
+fn at_limit(resets_at_ms: Option<i64>) -> How {
+    How::Limit(Limit {
+        window: Some("five_hour".into()),
+        resets_at_ms,
+    })
+}
+
+fn ended(how: How) -> Ended {
+    Ended {
+        session_id: "s".into(),
+        turn_id: "t_next".into(),
+        harness: None,
+        provider: Some("p".into()),
+        model: Some("m".into()),
+        account: Some("work".into()),
+        can_carry_on: true,
+        worked: false,
+        how,
+    }
+}
+
+/// A chat that hit its limit an hour ago, the setting on.
+fn waiting(resets_at_ms: Option<i64>) -> Wait {
+    next(None, &ended(at_limit(resets_at_ms)), true, NOW - HOUR).unwrap()
+}
+
+fn tried_by(mut wait: Wait, by: Trier) -> Wait {
+    wait.shown.trying = Some(by);
+    wait
+}
+
+/// The wait, its limit met again `now`.
+fn again(wait: &Wait, resets_at_ms: Option<i64>, now: i64) -> Wait {
+    next(Some(wait), &ended(at_limit(resets_at_ms)), true, now).unwrap()
+}
+
+fn stands(wait: &Wait) -> (WaitState, Option<i64>, Option<u8>) {
+    (wait.shown.state, wait.shown.due_at_ms, wait.shown.step)
+}
+
+#[test]
+fn the_first_hit_waits_for_the_named_time_when_the_setting_is_on() {
+    let at = NOW + HOUR;
+    let wait = next(None, &ended(at_limit(Some(at))), true, NOW).unwrap();
+    assert_eq!(stands(&wait), (WaitState::Waiting, Some(at), None));
+    assert_eq!(wait.shown.by, AskedBy::Setting);
+    assert_eq!(wait.shown.since_ms, NOW);
+    assert_eq!(wait.shown.resets_at_ms, Some(at));
+    assert_eq!(wait.shown.turn_id, "t_next");
+    assert_eq!(wait.shown.account.as_deref(), Some("work"));
+    assert_eq!((wait.refused, wait.shown.trying), (0, None));
+}
+
+#[test]
+fn the_first_hit_only_says_when_the_limit_is_back_when_the_setting_is_off() {
+    let at = NOW + HOUR;
+    let wait = next(None, &ended(at_limit(Some(at))), false, NOW).unwrap();
+    assert_eq!(stands(&wait), (WaitState::Off, None, None));
+    assert_eq!(wait.shown.resets_at_ms, Some(at));
+    assert!(wait.shown.can_carry_on);
+}
+
+/// It never says it will carry on and then doesn't.
+#[test]
+fn a_harness_that_cannot_run_the_answer_again_never_waits() {
+    let mut turn = ended(at_limit(Some(NOW + HOUR)));
+    turn.can_carry_on = false;
+    let wait = next(None, &turn, true, NOW).unwrap();
+    assert_eq!(stands(&wait), (WaitState::Off, None, None));
+    assert!(!wait.shown.can_carry_on);
+}
+
+/// A time that is past, or as good as past, counts as none: no circles.
+#[test]
+fn a_named_time_counts_only_from_two_minutes_ahead() {
+    for named in [None, Some(NOW - HOUR), Some(NOW + MIN_AHEAD_MS - 1)] {
+        let wait = next(None, &ended(at_limit(named)), true, NOW).unwrap();
+        let step = (WaitState::Waiting, Some(NOW + STEPS_MS[0]), Some(0));
+        assert_eq!(stands(&wait), step, "{named:?}");
+    }
+    let past = next(None, &ended(at_limit(Some(NOW - 1))), true, NOW).unwrap();
+    assert_eq!(past.shown.resets_at_ms, None, "a past time was wrong");
+    let just = Some(NOW + MIN_AHEAD_MS);
+    let wait = next(None, &ended(at_limit(just)), true, NOW).unwrap();
+    assert_eq!(stands(&wait), (WaitState::Waiting, just, None));
+}
+
+#[test]
+fn a_refused_try_waits_for_the_newly_named_time() {
+    let wait = tried_by(waiting(None), Trier::Harness);
+    let at = NOW + 5 * HOUR;
+    let wait = again(&wait, Some(at), NOW);
+    assert_eq!(stands(&wait), (WaitState::Waiting, Some(at), None));
+    assert_eq!(wait.shown.resets_at_ms, Some(at));
+    assert_eq!(wait.shown.since_ms, NOW - HOUR, "still the same limit");
+    assert_eq!(wait.shown.last_tried_at_ms, Some(NOW));
+    assert_eq!((wait.refused, wait.shown.trying), (1, None));
+}
+
+/// After the named time: 2, 5 and 15 minutes, then it gives up.
+#[test]
+fn refused_without_a_time_it_tries_three_times_and_gives_up() {
+    let mut wait = waiting(Some(NOW));
+    for (step, pause) in STEPS_MS.into_iter().enumerate() {
+        wait = again(&tried_by(wait, Trier::Harness), None, NOW);
+        let expected = (WaitState::Waiting, Some(NOW + pause), Some(step as u8));
+        assert_eq!(stands(&wait), expected);
+    }
+    wait = again(&tried_by(wait, Trier::Harness), None, NOW);
+    assert_eq!(stands(&wait), (WaitState::GaveUp, None, None));
+    assert_eq!(wait.shown.last_tried_at_ms, Some(NOW));
+}
+
+/// A provider that names a new time every time is not believed for ever.
+#[test]
+fn it_gives_up_after_twenty_refusals_whatever_times_are_named() {
+    let mut wait = waiting(None);
+    let at = Some(NOW + HOUR);
+    for _ in 1..MAX_REFUSED {
+        wait = again(&tried_by(wait, Trier::Harness), at, NOW);
+        assert_eq!(wait.shown.state, WaitState::Waiting);
+    }
+    wait = again(&tried_by(wait, Trier::Harness), at, NOW);
+    assert_eq!(wait.shown.state, WaitState::GaveUp);
+}
+
+/// Work between two limits is what waiting is for: nothing counts on.
+#[test]
+fn a_limit_after_real_work_is_a_new_one() {
+    let mut wait = tried_by(waiting(None), Trier::Harness);
+    wait.refused = MAX_REFUSED;
+    wait.shown.step = Some(2);
+    wait.shown.by = AskedBy::Person;
+    let mut turn = ended(at_limit(None));
+    turn.worked = true;
+    let anew = next(Some(&wait), &turn, true, NOW).unwrap();
+    let first = (WaitState::Waiting, Some(NOW + STEPS_MS[0]), Some(0));
+    assert_eq!(stands(&anew), first);
+    assert_eq!((anew.refused, anew.shown.since_ms), (0, NOW));
+    assert_eq!(anew.shown.by, AskedBy::Setting);
+    // What the person asked for was the limit before: this one is up to the
+    // setting again.
+    let off = next(Some(&wait), &turn, false, NOW).unwrap();
+    assert_eq!(off.shown.state, WaitState::Off);
+}
+
+// Prevents: "Don't wait" pressed while the chat works, and a start hours later;
+// and a "Carry on" of that moment lost.
+#[test]
+fn what_the_person_says_during_the_work_counts_for_the_limit_it_meets() {
+    let mut turn = ended(at_limit(Some(NOW + HOUR)));
+    turn.worked = true;
+    let mut no = tried_by(waiting(None), Trier::Harness);
+    end_wait(&mut no, WaitState::Off);
+    no.person_said_no = true;
+    let left = next(Some(&no), &turn, true, NOW).unwrap();
+    assert_eq!(left.shown.state, WaitState::Off);
+
+    let mut asked = tried_by(waiting(Some(NOW + HOUR)), Trier::Person);
+    asked.shown.by = AskedBy::Person;
+    asked.asked_meanwhile = true;
+    let waits = next(Some(&asked), &turn, false, NOW).unwrap();
+    assert_eq!(stands(&waits), (WaitState::Waiting, Some(NOW + HOUR), None));
+}
+
+#[test]
+fn a_persons_refused_try_uses_up_none_of_the_chats_own() {
+    // The time from before still counts.
+    let due = Some(NOW + HOUR);
+    let wait = again(&tried_by(waiting(due), Trier::Person), None, NOW);
+    assert_eq!(stands(&wait), (WaitState::Waiting, due, None));
+    // A newly named one goes before it.
+    let new = Some(NOW + 3 * HOUR);
+    let wait = again(&tried_by(wait, Trier::Person), new, NOW);
+    assert_eq!(stands(&wait), (WaitState::Waiting, new, None));
+    // On a step whose time has passed meanwhile: the same step again.
+    let mut wait = waiting(None);
+    wait_step(&mut wait, 1, NOW - HOUR);
+    let wait = again(&tried_by(wait, Trier::Person), None, NOW);
+    let same = (WaitState::Waiting, Some(NOW + STEPS_MS[1]), Some(1));
+    assert_eq!(stands(&wait), same);
+    // Whoever tried, the refusals count.
+    assert_eq!(wait.refused, 1);
+}
+
+#[test]
+fn a_persons_refused_try_starts_no_waiting_they_did_not_ask_for() {
+    for state in [WaitState::Off, WaitState::GaveUp, WaitState::Late] {
+        let mut wait = waiting(None);
+        end_wait(&mut wait, state);
+        let at = Some(NOW + HOUR);
+        let wait = again(&tried_by(wait, Trier::Person), at, NOW);
+        assert_eq!(stands(&wait), (WaitState::Off, None, None), "{state:?}");
+        assert_eq!(wait.shown.resets_at_ms, at, "but it says when");
+    }
+    // Also when they said so while the harness was trying.
+    let mut wait = tried_by(waiting(None), Trier::Harness);
+    end_wait(&mut wait, WaitState::Off);
+    assert_eq!(again(&wait, None, NOW).shown.state, WaitState::Off);
+}
+
+/// Completed, stopped, or failed for a reason of its own.
+#[test]
+fn any_other_end_is_the_end_of_the_wait() {
+    let over = ended(How::Over);
+    for by in [Trier::Harness, Trier::Person] {
+        let wait = tried_by(waiting(None), by);
+        assert_eq!(next(Some(&wait), &over, true, NOW), None);
+    }
+    assert_eq!(next(None, &over, true, NOW), None);
+}
+
+#[test]
+fn a_try_that_never_got_through_is_none() {
+    let unreached = ended(How::Unreached);
+    let mut wait = tried_by(waiting(None), Trier::Harness);
+    wait_step(&mut wait, 1, NOW - STEPS_MS[1]);
+    let kept = next(Some(&wait), &unreached, true, NOW).unwrap();
+    assert_eq!(stands(&kept), stands(&wait), "no step used");
+    assert_eq!((kept.refused, kept.shown.trying), (0, None));
+    assert_eq!(kept.shown.turn_id, "t_next");
+    assert_eq!(kept.met_at_ms(), NOW - HOUR, "nor the limit met");
+    assert_eq!(again(&kept, None, NOW).met_at_ms(), NOW);
+    assert_eq!(look_at(&kept, NOW), Some(NOW + LOOK_AGAIN_MS));
+    // For a day, then the chat says so instead.
+    let day_later = NOW + MAX_LATE_MS + 1;
+    let late = next(Some(&wait), &unreached, true, day_later).unwrap();
+    assert_eq!(stands(&late), (WaitState::Late, None, None));
+    // A person sees their own try fail, and a chat that never waited fails too.
+    let person = tried_by(wait.clone(), Trier::Person);
+    assert_eq!(next(Some(&person), &unreached, true, NOW), None);
+    assert_eq!(next(None, &unreached, true, NOW), None);
+    end_wait(&mut wait, WaitState::Off);
+    assert_eq!(next(Some(&wait), &unreached, true, NOW), None);
+}
+
+// Prevents: a model held back by the time of the one the chat ran on before.
+#[test]
+fn a_time_is_kept_only_for_the_limit_it_was_said_of() {
+    let week = NOW + 72 * HOUR;
+    let wait = waiting(Some(week));
+    assert_eq!(again(&wait, None, NOW).shown.resets_at_ms, Some(week));
+    let changes: [fn(&mut Ended); 4] = [
+        |ended| ended.model = Some("other".into()),
+        |ended| ended.provider = Some("other".into()),
+        |ended| ended.account = Some("other".into()),
+        |ended| ended.harness = Some("other".into()),
+    ];
+    for change in changes {
+        let mut ended = ended(at_limit(None));
+        change(&mut ended);
+        let next = next(Some(&wait), &ended, true, NOW).unwrap();
+        assert_eq!(next.shown.resets_at_ms, None, "{ended:?}");
+    }
+}
+
+/// Three tries as for a limit without a time, then it is a failure like any
+/// other: a sign-in that expired is not tried every minute for a day.
+#[test]
+fn a_failure_nobody_can_place_is_tried_three_times() {
+    let unclear = ended(How::Unclear);
+    let mut wait = waiting(Some(NOW));
+    for (step, pause) in STEPS_MS.into_iter().enumerate() {
+        let tried = tried_by(wait, Trier::Harness);
+        wait = next(Some(&tried), &unclear, true, NOW).unwrap();
+        let expected = (WaitState::Waiting, Some(NOW + pause), Some(step as u8));
+        assert_eq!(stands(&wait), expected);
+        assert_eq!((wait.refused, wait.shown.trying), (0, None));
+        assert_eq!(wait.shown.turn_id, "t_next");
+    }
+    let tried = tried_by(wait.clone(), Trier::Harness);
+    assert_eq!(next(Some(&tried), &unclear, true, NOW), None);
+    // A person sees their own try fail.
+    let person = tried_by(wait, Trier::Person);
+    assert_eq!(next(Some(&person), &unclear, true, NOW), None);
+    assert_eq!(next(None, &unclear, true, NOW), None);
+}
+
+#[test]
+fn a_compaction_neither_starts_nor_changes_a_wait() {
+    let compact = ended(How::Compact);
+    assert_eq!(next(None, &compact, true, NOW), None);
+    let before = waiting(Some(NOW + HOUR));
+    let tried = tried_by(before.clone(), Trier::Person);
+    let mut after = next(Some(&tried), &compact, true, NOW).unwrap();
+    // The chat's last failed turn is another one now: that one is run again.
+    assert_eq!(after.shown.turn_id, "t_next");
+    after.shown.turn_id = before.shown.turn_id.clone();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn it_looks_when_due_but_not_within_a_minute_of_the_last_try() {
+    let due = NOW + HOUR;
+    let mut wait = waiting(Some(due));
+    assert_eq!(look_at(&wait, NOW), Some(due));
+    assert!(!is_due(&wait, due - 1) && is_due(&wait, due));
+    wait.shown.last_tried_at_ms = Some(due - 1);
+    assert!(!is_due(&wait, due));
+    assert!(is_due(&wait, due - 1 + LOOK_AGAIN_MS));
+    // A clock that was set back does not hold it for ever.
+    wait.shown.last_tried_at_ms = Some(due + 10 * HOUR);
+    assert!(is_due(&wait, due));
+    assert!(!is_late(&wait, due + MAX_LATE_MS) && is_late(&wait, due + MAX_LATE_MS + 1));
+    end_wait(&mut wait, WaitState::Off);
+    assert_eq!(look_at(&wait, due), None);
+}
+
+/// What a chat waits for is said without what only the harness needs.
+#[test]
+fn the_stored_record_reads_back_and_the_shown_one_keeps_its_own_counsel() {
+    let wait = tried_by(waiting(Some(NOW + HOUR)), Trier::Harness);
+    let stored = serde_json::to_value(&wait).unwrap();
+    assert_eq!(stored["state"], "waiting");
+    assert_eq!(stored["refused"], 0);
+    assert_eq!(serde_json::from_value::<Wait>(stored).unwrap(), wait);
+    let shown = serde_json::to_value(&wait.shown).unwrap();
+    assert_eq!(shown["by"], "setting");
+    assert_eq!(shown["trying"], "harness");
+    assert_eq!(shown["window"], json!("five_hour"));
+    for internal in ["refused", "person_said_no", "asked_meanwhile", "picked"] {
+        assert!(shown.get(internal).is_none(), "{internal}");
+    }
+}

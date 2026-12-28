@@ -625,6 +625,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             // What a conversation asks the person about, and what the person
             // always allows in it.
             "harness::limits::",
+            // What a chat does at its usage limit is the person's call.
+            "harness::usage-limits::",
             // What the gate asks the person, and how. It refuses these to
             // agents too, but a call typed in a shell doesn't pass there.
             "approval::",
@@ -3563,6 +3565,9 @@ pub(crate) mod tests {
             "voice::talk::push",
             "approval::let-through",
             "approval::set-mode",
+            "harness::usage-limits::carry-on",
+            "harness::usage-limits::list",
+            "harness::usage-limits::check",
         ] {
             assert!(agent_call_forbidden(id), "{id} must be forbidden");
         }

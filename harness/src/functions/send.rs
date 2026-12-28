@@ -3354,6 +3354,8 @@ pub(crate) struct Opening {
     /// The send that opens it, for [`TurnRecord::sends`]: the turn has its id
     /// only once it is seeded.
     pub send: Option<IdemRecord>,
+    /// Who starts it, for a chat that waits for its usage limit.
+    pub by: crate::limit_wait::Trier,
 }
 
 impl Opening {
@@ -3363,6 +3365,7 @@ impl Opening {
             written_at: d.written_at,
             // Whoever takes a queued message off the queue notes its key.
             send: d.idem_record(session_id, "").filter(|_| !queued),
+            by: Default::default(),
         }
     }
 }
@@ -3514,6 +3517,7 @@ pub(crate) async fn seed_new(
         let timeout = cfg.session_timeout_ms;
         Box::pin(crate::state::note_sends(&deps.iii, prior.taken(), timeout)).await;
     }
+    Box::pin(crate::limit_wait::starting(deps, session_id, opening.by)).await?;
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     // One that comes just now reads the record after it noted itself, so it
     // finds this turn or is found here.

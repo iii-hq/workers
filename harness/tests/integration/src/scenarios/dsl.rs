@@ -1087,6 +1087,7 @@ pub(super) struct Generation {
     failure: Option<String>,
     captures: Vec<(String, String)>,
     gate: Option<String>,
+    limit_resets_in_ms: Option<u64>,
 }
 
 impl Generation {
@@ -1099,6 +1100,7 @@ impl Generation {
             failure: None,
             captures: Vec::new(),
             gate: None,
+            limit_resets_in_ms: None,
         }
     }
 
@@ -1157,6 +1159,12 @@ impl Generation {
         self
     }
 
+    /// The [`Response::usage_limit`] it fails at ends `after_ms` after it was served.
+    pub(super) fn limit_resets_in_ms(mut self, after_ms: u64) -> Self {
+        self.limit_resets_in_ms = Some(after_ms);
+        self
+    }
+
     fn compile(self, model: &ModelFixtureV1) -> ScriptedGenerationV1 {
         let (frames, response) = match (self.response, &self.failure) {
             (Some(response), None) => response.compile(model, self.ordinal),
@@ -1176,6 +1184,7 @@ impl Generation {
                 .collect(),
             frames,
             response,
+            limit_resets_in_ms: self.limit_resets_in_ms,
             on_serve: self.parked_message.map(|message| ServeEffectV1 {
                 steer: SteerSendV1 {
                     session_id: "{{session_id}}".to_string(),
