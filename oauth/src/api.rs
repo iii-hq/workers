@@ -10,6 +10,8 @@ use crate::sign_in::SignInState;
 pub mod ids {
     pub const GET_TOKEN: &str = "auth::get_token";
     pub const GET_ID_TOKEN: &str = "auth::get_id_token";
+    pub const SIGN_IN_FOR: &str = "auth::sign_in_for";
+    pub const SIGN_IN_RESULT: &str = "auth::sign_in_result";
     pub const LIST: &str = "oauth::tokens::list";
     pub const REMOVE: &str = "oauth::tokens::remove";
     pub const START: &str = "oauth::sign_in::start";
@@ -20,9 +22,11 @@ pub mod ids {
     pub const START_PAGE: &str = "oauth::pages::start";
     pub const CALLBACK_PAGE: &str = "oauth::pages::callback";
     /// What nobody may observe: everything but the event.
-    pub const UNOBSERVABLE: [&str; 9] = [
+    pub const UNOBSERVABLE: [&str; 11] = [
         GET_TOKEN,
         GET_ID_TOKEN,
+        SIGN_IN_FOR,
+        SIGN_IN_RESULT,
         LIST,
         REMOVE,
         START,
@@ -56,8 +60,20 @@ pub struct TokenAnswer {
 pub struct IdTokenAnswer {
     #[schemars(with = "String")]
     pub id_token: Secret,
-    /// The ID token's own end, in Unix seconds.
+    /// The end of `id_token`, in Unix seconds.
     pub expires_at: i64,
+    /// The ID token of the sign-in with a `bind_key`, which carries that key. It may have ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub first_id_token: Option<Secret>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct SignInForRequest {
+    /// The token's name in oauth's settings.
+    pub provider: String,
+    /// A public key as text, 32 to 2048 characters. The ID token will carry it.
+    pub bind_key: String,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
@@ -77,7 +93,7 @@ pub struct TokenRequest {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct LoginRequest {
-    /// From `oauth::sign_in::start`.
+    /// From `oauth::sign_in::start` or `auth::sign_in_for`.
     pub login_id: String,
 }
 

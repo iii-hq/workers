@@ -19,6 +19,7 @@ fn held(refresh: bool, expires_at: i64) -> Held {
         rights: vec!["a".into()],
         worked_at: 50,
         id_token: None,
+        first_id_token: None,
         gives_no_id_token: false,
     }
 }

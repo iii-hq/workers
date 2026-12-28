@@ -1,17 +1,22 @@
-//! ID tokens: who gets one, how long one counts, and that the access token goes its own way.
+//! ID tokens: who gets one, how long one counts, the key a sign-in ties one to, and that the access token goes its own
+//! way.
 mod support;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use oauth::bound::Bound;
 use oauth::error::codes;
 use oauth::secret::Secret;
+use oauth::sign_in::SignInState;
 use oauth::store::{Held, Record, secret_name};
 use oauth::tokens::unix_now;
 use serde_json::{Value, json};
-use support::{World, answer, tokens};
+use support::{Browser, World, answer, part, tokens};
 
 const TEAM: &str = "identity-oidc::team.example:8443";
 const READER: &str = "identity-oidc";
+const KEY: &str = "MCowBQYDK2VwAyEAmade-up-public-key";
+const HERE: &str = "http://127.0.0.1:3111";
 
 /// One that ends in so many seconds. `who` tells them apart.
 fn id_token(who: &str, ends_in: i64) -> String {
@@ -65,7 +70,7 @@ fn signed_in(world: &World, refresh: Option<&str>, id_token: Option<&str>) {
 /// The ID token its reader gets, or the code it is refused with.
 async fn get(world: &World) -> Result<String, &'static str> {
     match world.worker.id_token_for(READER, TEAM).await {
-        Ok(id_token) => Ok(id_token.token.expose().to_owned()),
+        Ok(own) => Ok(own.newest.token.expose().to_owned()),
         Err(error) => Err(error.code),
     }
 }
@@ -83,8 +88,9 @@ async fn one_that_counts_is_handed_out_with_its_own_end() {
     let own = id_token("ana", 900);
     signed_in(&world, Some("refresh"), Some(&own));
     let got = world.worker.id_token_for(READER, TEAM).await.unwrap();
-    assert_eq!(got.token.expose(), own);
-    let left = got.expires_at - unix_now();
+    assert_eq!(got.newest.token.expose(), own);
+    assert_eq!(got.first, None, "no key, no first one");
+    let left = got.newest.expires_at - unix_now();
     assert!((880..=900).contains(&left), "{left}");
     assert!(world.provider.asked().is_empty(), "nothing to renew");
 }
@@ -172,6 +178,8 @@ async fn only_its_readers_and_only_with_openid() {
     ] {
         let refused = world.worker.id_token_for(reader, name).await;
         assert_eq!(refused.unwrap_err().code, code, "{reader} {name}");
+        let refused = world.worker.start_bound(reader, name, KEY, HERE).await;
+        assert_eq!(refused.err().unwrap().code, code, "{reader} {name}");
     }
 }
 
@@ -183,4 +191,145 @@ async fn one_nobody_asked_for_is_not_kept() {
     world.provider.next(answer(200, with_id("access-2", &sent)));
     assert_eq!(world.mail().await.unwrap(), "access-2");
     assert!(world.stored().unwrap()["held"].get("id_token").is_none());
+}
+
+/// Signs in with `key`. The provider's ID token carries what `claims` makes of the `nonce` it was sent. The page at the
+/// end, and that token.
+async fn sign_in(world: &World, key: &str, claims: impl Fn(&str) -> Value) -> (String, String) {
+    let begun = world.worker.start_bound(READER, TEAM, key, HERE).await;
+    let mut browser = Browser::default();
+    let address = browser.open(&world.worker, &begun.unwrap().url).unwrap();
+    let mut all = json!({
+        "iss": world.provider.uri(), "aud": "team-app", "sub": "ana",
+        "exp": unix_now() + 3_600,
+    });
+    let more = claims(&part(&address, "nonce"));
+    all.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    let sent = format!("e30.{}.c2ln", URL_SAFE_NO_PAD.encode(all.to_string()));
+    let given = with_id("access-1", &sent);
+    world.provider.next(answer(200, given));
+    let query = [("state", part(&address, "state")), ("code", "c".into())];
+    let query = query
+        .each_ref()
+        .map(|(name, value)| (*name, value.as_str()));
+    let page = browser.come_back_to(&world.worker, "team", &query).await;
+    (page, sent)
+}
+
+#[tokio::test]
+async fn the_first_one_carries_the_key_and_stays_as_long_as_the_sign_in() {
+    let world = world().await;
+    // With a minute left it is renewed at the next call.
+    let short = |nonce: &str| json!({ "nonce": nonce, "exp": unix_now() + 60 });
+    let (page, first) = sign_in(&world, KEY, short).await;
+    assert!(page.contains("Signed in"), "{page}");
+    assert_eq!(world.changed(), [TEAM]);
+
+    // A renewal without a nonce, and then one without an ID token.
+    let new = id_token("ana", 100);
+    world.provider.next(answer(200, with_id("access-2", &new)));
+    for _ in 0..2 {
+        let got = world.worker.id_token_for(READER, TEAM).await.unwrap();
+        assert_eq!(got.newest.token.expose(), new);
+        assert_eq!(got.first.unwrap().expose(), first);
+    }
+
+    // Another key: the old tie is gone.
+    let bound = |nonce: &str| json!({ "nonce": nonce });
+    let (_, second) = sign_in(&world, &format!("{KEY}2"), bound).await;
+    let got = world.worker.id_token_for(READER, TEAM).await.unwrap();
+    assert_eq!(got.first.unwrap().expose(), second);
+    assert_eq!(got.newest.token.expose(), second);
+}
+
+#[tokio::test]
+async fn the_first_one_stays_after_its_own_end() {
+    let world = world().await;
+    let ends_now = |nonce: &str| json!({ "nonce": nonce, "exp": unix_now() + 2 });
+    let (_, first) = sign_in(&world, KEY, ends_now).await;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let new = id_token("ana", 3_600);
+    world.provider.next(answer(200, with_id("access-2", &new)));
+    let got = world.worker.id_token_for(READER, TEAM).await.unwrap();
+    assert_eq!(got.first.unwrap().expose(), first);
+    assert_eq!(got.newest.token.expose(), new);
+}
+
+#[tokio::test]
+async fn one_with_another_nonce_or_none_changes_nothing() {
+    let world = world().await;
+    let (_, first) = sign_in(&world, KEY, |nonce| json!({ "nonce": nonce })).await;
+    let of_another_key = Bound::new(READER, &format!("{KEY}2")).unwrap().nonce;
+    let stored = world.vault.has(&secret_name(TEAM));
+    for claims in [
+        json!({ "nonce": "another" }),
+        json!({}),
+        json!({ "nonce": KEY }),
+        json!({ "nonce": of_another_key }),
+    ] {
+        let (page, _) = sign_in(&world, KEY, |_| claims.clone()).await;
+        assert!(page.contains("The sign-in did not work"), "{claims}");
+        let got = world.worker.id_token_for(READER, TEAM).await.unwrap();
+        assert_eq!(got.first.unwrap().expose(), first, "{claims}");
+        assert_eq!(
+            world.vault.has(&secret_name(TEAM)),
+            stored,
+            "nothing is kept"
+        );
+    }
+    let foreign = |nonce: &str| json!({ "nonce": nonce, "aud": "another-app" });
+    let (page, _) = sign_in(&world, KEY, foreign).await;
+    assert!(page.contains("The sign-in did not work"));
+}
+
+#[tokio::test]
+async fn a_sign_in_the_person_starts_has_no_key() {
+    let world = world().await;
+    sign_in(&world, KEY, |nonce| json!({ "nonce": nonce })).await;
+    let begun = world.worker.start(TEAM, HERE).await.unwrap();
+    let mut browser = Browser::default();
+    let address = browser.open(&world.worker, &begun.url).unwrap();
+    assert!(!address.query().unwrap().contains("nonce="));
+    let sent = id_token("ana", 3_600);
+    world.provider.next(answer(200, with_id("access-2", &sent)));
+    let state = part(&address, "state");
+    let query = [("state", state.as_str()), ("code", "c")];
+    browser.come_back_to(&world.worker, "team", &query).await;
+    let got = world.worker.id_token_for(READER, TEAM).await.unwrap();
+    assert_eq!(
+        (got.newest.token.expose(), got.first),
+        (sent.as_str(), None)
+    );
+}
+
+#[tokio::test]
+async fn a_worker_gives_a_key_as_text() {
+    let world = world().await;
+    let refused = world.worker.start_bound(READER, TEAM, "short", HERE).await;
+    assert_eq!(refused.err().unwrap().code, codes::INVALID_REQUEST);
+}
+
+#[tokio::test]
+async fn only_the_worker_that_started_it_learns_how_it_stands() {
+    let world = world().await;
+    let begin = async || world.worker.start_bound(READER, TEAM, KEY, HERE).await;
+    let first = begin().await.unwrap().id;
+    let state = |reader: &str, id: &str| {
+        let standing = world.worker.standing_for(reader, id);
+        standing.map(|standing| standing.state)
+    };
+    assert_eq!(state(READER, &first), Ok(SignInState::Waiting));
+    let other = state("email", &first).unwrap_err();
+    assert_eq!(other.code, codes::UNKNOWN_SIGN_IN);
+    // One at a time.
+    let second = begin().await.unwrap().id;
+    assert_eq!(state(READER, &first), Ok(SignInState::Replaced));
+    assert_eq!(state(READER, &second), Ok(SignInState::Waiting));
+    // The person's own is no worker's.
+    let persons = world.worker.start("mail", HERE).await.unwrap().id;
+    let none = state(READER, &persons).unwrap_err();
+    assert_eq!(none.code, codes::UNKNOWN_SIGN_IN);
+    assert_eq!(state(READER, &second), Ok(SignInState::Waiting));
 }

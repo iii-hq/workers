@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use url::Url;
 
+use crate::bound::Bound;
 use crate::config::Token;
 use crate::error::Trouble;
 use crate::provider::{Endpoints, random};
@@ -46,6 +47,8 @@ pub struct Handshake {
     pub redirect: RedirectUrl,
     pub state: Secret,
     pub verifier: Secret,
+    /// For a worker that gave a key.
+    pub bound: Option<Bound>,
 }
 
 struct SignIn {
@@ -63,6 +66,8 @@ struct SignIn {
     handshake: Option<Handshake>,
     missing: Vec<String>,
     trouble: Option<Trouble>,
+    /// The worker that started it; `None`: the person did.
+    reader: Option<String>,
 }
 
 /// A started sign-in: `link` is the last part of the address to open.
@@ -78,6 +83,8 @@ pub struct Opened {
     pub provider: String,
     pub cookie_name: String,
     pub cookie: Secret,
+    /// The worker that asked for it, if the person did not start it.
+    pub asked_by: Option<String>,
 }
 
 /// How a sign-in stands.
@@ -138,7 +145,7 @@ impl SignIns {
         work(&mut all)
     }
 
-    /// Starts one that goes to `url`, and ends another one for the same token.
+    /// Starts one that goes to `url`, and ends another one for the same token or of the same worker.
     pub fn begin(&self, now: Instant, url: Url, handshake: Handshake) -> Started {
         // Its own randomness: it is shown, and says nothing of the link or the cookie.
         let id = random().expose()[..16].to_owned();
@@ -154,13 +161,15 @@ impl SignIns {
             link: Some(link.clone()),
             url,
             cookie: random(),
+            reader: handshake.bound.as_ref().map(|bound| bound.reader.clone()),
             handshake: Some(handshake),
             missing: Vec::new(),
             trouble: None,
         };
         self.at(now, |all| {
             for other in all.iter_mut() {
-                if other.token == sign_in.token && other.is_open() {
+                let same_worker = other.reader.is_some() && other.reader == sign_in.reader;
+                if (other.token == sign_in.token || same_worker) && other.is_open() {
                     other.end(SignInState::Replaced);
                 }
             }
@@ -190,6 +199,7 @@ impl SignIns {
                 provider,
                 cookie_name: cookie_name(&sign_in.id),
                 cookie: sign_in.cookie.clone(),
+                asked_by: sign_in.reader.clone(),
             })
         })
     }
@@ -270,6 +280,17 @@ impl SignIns {
                 }
             }
         });
+    }
+
+    /// For the worker that started it, until ten minutes after its time was up. `None`: there is none, or it is somebody
+    /// else's.
+    pub fn standing_for(&self, now: Instant, id: &str, reader: &str) -> Option<Standing> {
+        self.at(now, |all| {
+            all.iter()
+                .find(|sign_in| sign_in.id == id && sign_in.reader.as_deref() == Some(reader))
+                .filter(|sign_in| now.saturating_duration_since(sign_in.started) < LIFE * 2)
+                .map(SignIn::standing)
+        })
     }
 
     pub fn standing(&self, now: Instant, id: &str) -> Option<Standing> {

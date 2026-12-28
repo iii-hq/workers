@@ -6,6 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -130,24 +131,22 @@ pub struct IdToken {
 
 impl IdToken {
     /// Reads its end. Nothing else in it is read or checked: whoever gets it does that. `None`: it isn't one.
-    fn read(token: Secret) -> Option<Self> {
+    pub fn read(token: Secret) -> Option<Self> {
         #[derive(Deserialize)]
         struct Claims {
             /// May have a fraction (RFC 7519).
             exp: f64,
         }
-        let mut parts = token.expose().split('.');
-        let (Some(_), Some(claims), Some(_), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            return None;
-        };
-        let claims = URL_SAFE_NO_PAD.decode(claims).ok()?;
-        let Claims { exp } = serde_json::from_slice(&claims).ok()?;
+        let Claims { exp } = claims(&token)?;
         Some(Self {
             expires_at: exp as i64,
             token,
         })
+    }
+
+    /// What it says, unchecked.
+    pub fn claims<T: DeserializeOwned>(&self) -> Option<T> {
+        claims(&self.token)
     }
 
     pub fn is_due(&self, now: i64) -> bool {
@@ -157,6 +156,24 @@ impl IdToken {
     pub fn is_alive(&self, now: i64) -> bool {
         self.expires_at > now
     }
+}
+
+/// What a worker gets of a sign-in's ID tokens.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IdTokens {
+    pub newest: IdToken,
+    /// The one that carries the key of the sign-in, whatever its end.
+    pub first: Option<Secret>,
+}
+
+fn claims<T: DeserializeOwned>(token: &Secret) -> Option<T> {
+    let mut parts = token.expose().split('.');
+    let (Some(_), Some(claims), Some(_), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims).ok()?).ok()
 }
 
 /// The tokens of a sign-in.
@@ -173,6 +190,9 @@ pub struct Held {
     /// Only where the settings ask for `openid`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id_token: Option<IdToken>,
+    /// The one a sign-in with a key brought ([`crate::bound`]). It stays as long as the sign-in, also past its own end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_id_token: Option<Secret>,
     /// The last renewal brought no ID token, so another one is not tried for it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gives_no_id_token: bool,
@@ -190,6 +210,7 @@ impl Held {
             rights: answer.scopes.unwrap_or_else(|| rights.to_vec()),
             worked_at: now,
             id_token: answer.id_token.and_then(IdToken::read),
+            first_id_token: None,
             gives_no_id_token: false,
         }
     }
@@ -199,7 +220,10 @@ impl Held {
     pub fn for_token(mut self, token: &Token, before: Option<&Self>) -> Self {
         if !token.has_identity() {
             self.id_token = None;
-        } else if self.id_token.is_none() {
+            return self;
+        }
+        self.first_id_token = before.and_then(|before| before.first_id_token.clone());
+        if self.id_token.is_none() {
             self.id_token = before.and_then(|before| before.id_token.clone());
             self.gives_no_id_token = true;
         }

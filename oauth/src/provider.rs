@@ -97,8 +97,13 @@ pub fn random() -> Secret {
     Secret::new(CsrfToken::new_random_len(32).into_secret())
 }
 
-/// The address to sign in at for `token`. `None`: this provider has none.
-pub fn hand_off(token: &Token, endpoints: &Endpoints, redirect: &RedirectUrl) -> Option<Handoff> {
+/// The address to sign in at for `token`, with a `nonce` for its ID token. `None`: this provider has none.
+pub fn hand_off(
+    token: &Token,
+    endpoints: &Endpoints,
+    redirect: &RedirectUrl,
+    nonce: Option<&str>,
+) -> Option<Handoff> {
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
     let client = BasicClient::new(ClientId::new(token.provider.client_id.clone()))
         .set_auth_uri(AuthUrl::from_url(endpoints.authorize.clone()?))
@@ -109,6 +114,9 @@ pub fn hand_off(token: &Token, endpoints: &Endpoints, redirect: &RedirectUrl) ->
         .add_scopes(token.scopes.iter().cloned().map(Scope::new));
     for (name, value) in &token.provider.authorize_params {
         request = request.add_extra_param(name.clone(), value.clone());
+    }
+    if let Some(nonce) = nonce {
+        request = request.add_extra_param("nonce", nonce.to_owned());
     }
     let (url, state) = request.url();
     Some(Handoff {

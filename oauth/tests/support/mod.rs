@@ -309,6 +309,7 @@ impl World {
             rights: vec!["mail".into(), "files".into()],
             worked_at: unix_now(),
             id_token: None,
+            first_id_token: None,
             gives_no_id_token: false,
         };
         let text = Record::new(token, held).text();
@@ -357,22 +358,35 @@ impl Browser {
         Secret::new(pairs.join("; "))
     }
 
-    /// Opens the address of a sign-in. The provider's address it leads to, if it does.
+    /// Opens the address of a sign-in. The provider's address it leads to, if it does: at once, or by the page's link.
     pub fn open(&mut self, worker: &Worker, url: &str) -> Option<Url> {
         let link = url.rsplit('/').next().unwrap();
         let reply = worker.open(link);
         self.keep(&reply);
-        let place = reply.headers.get("location")?;
-        Some(Url::parse(place).unwrap())
+        if let Some(place) = reply.headers.get("location") {
+            return Some(Url::parse(place).unwrap());
+        }
+        let link = reply.body.split("href=\"").nth(1)?.split('"').next()?;
+        Some(Url::parse(&link.replace("&amp;", "&")).unwrap())
     }
 
     /// Comes back from the provider at `google`'s address with this query. The page.
     pub async fn come_back(&mut self, worker: &Arc<Worker>, query: &[(&str, &str)]) -> String {
+        self.come_back_to(worker, "google", query).await
+    }
+
+    /// The same for another provider of the settings.
+    pub async fn come_back_to(
+        &mut self,
+        worker: &Arc<Worker>,
+        provider: &str,
+        query: &[(&str, &str)],
+    ) -> String {
         let query = query
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect();
-        let reply = worker.come_back("google", query, &self.header()).await;
+        let reply = worker.come_back(provider, query, &self.header()).await;
         self.keep(&reply);
         assert_eq!(reply.status_code, 200);
         reply.body

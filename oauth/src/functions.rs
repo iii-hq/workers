@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 
 use crate::api::{
     ChangedEvent, EmptyRequest, GetTokenRequest, IdTokenAnswer, ListResponse, LoginRequest,
-    PageRequest, RemoveResponse, SignInStatus, StartResponse, TokenAnswer, TokenKind, TokenRequest,
-    TokenRow, TokenState, ids,
+    PageRequest, RemoveResponse, SignInForRequest, SignInStatus, StartResponse, TokenAnswer,
+    TokenKind, TokenRequest, TokenRow, TokenState, ids,
 };
 use crate::callers::{Call, Callers};
 use crate::config::{Grant, Token};
@@ -23,7 +23,7 @@ use crate::pages::{CALLBACK_PATH, HttpReply, START_PATH};
 use crate::secret::Secret;
 use crate::sign_in::Standing;
 use crate::tokens::{Look, unix_now};
-use crate::worker::Worker;
+use crate::worker::{Begun, Worker};
 
 pub struct Ctx {
     pub worker: Arc<Worker>,
@@ -39,6 +39,15 @@ impl Ctx {
             callers,
             routes: OnceLock::new(),
         })
+    }
+
+    /// Where a browser reaches iii's http worker.
+    async fn front(&self) -> Res<String> {
+        let public_url = self.worker.live.get().public_url.clone();
+        match public_url {
+            Some(url) => Ok(url),
+            None => self.callers.http_here().await,
+        }
     }
 
     /// A page is for a browser: only what the http worker calls through this worker's own routes counts.
@@ -76,9 +85,29 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
         About {
             id: ids::GET_ID_TOKEN,
             title: Some("Get an ID token"),
-            description: "The provider's ID token for the person who is signed in: {id_token, expires_at}, expires_at its own end in Unix seconds. It shows that this person is still there, and carries nothing that ties it to a server, so never let anybody join with it. `provider` is the token's name in oauth's settings, with `openid` among its scopes. oauth doesn't check the signature: check it, the issuer, the client id and the end. Only the workers that token's `readers` name get it (TOKEN_FORBIDDEN otherwise), never an agent. NEEDS_SIGN_IN: a person has to sign in, also when the provider renews no ID token.",
+            description: "The provider's ID token for the person who is signed in: {id_token, expires_at, first_id_token}, expires_at the end of id_token in Unix seconds. id_token is the newest and shows that this person is still there. first_id_token is the one of the sign-in with auth::sign_in_for and carries that key in its nonce, also after its own end; without such a sign-in there is none. An ID token alone proves nothing about who sends it: ask for the key. `provider` is the token's name in oauth's settings, with `openid` among its scopes. oauth doesn't check the signature: check it, the issuer, the client id and the end. Only the workers that token's `readers` name get it (TOKEN_FORBIDDEN otherwise), never an agent. NEEDS_SIGN_IN: a person has to sign in, also when the provider renews no ID token.",
         },
         get_id_token,
+    );
+    register_fn::<SignInForRequest, StartResponse, _, _>(
+        iii,
+        ctx,
+        About {
+            id: ids::SIGN_IN_FOR,
+            title: Some("Start a sign-in with a key"),
+            description: "Start a sign-in whose ID token carries a public key of the calling worker: {login_id, url, expires_at}. The person opens the url, sees the provider and which worker asks, and signs in. auth::sign_in_result says when, and then auth::get_id_token has the token. Its nonce is base64url(SHA-256(\"iii-oauth-key-v1\\n\" + bind_key)) without padding. The sign-in fails, and the stored one stays, when the provider doesn't return the nonce. It takes the place of the stored sign-in with its key, and ends one under way for this token or by this worker. Only for the workers that token's `readers` name, never an agent.",
+        },
+        sign_in_for,
+    );
+    register_fn::<LoginRequest, SignInStatus, _, _>(
+        iii,
+        ctx,
+        About {
+            id: ids::SIGN_IN_RESULT,
+            title: Some("See how a sign-in with a key stands"),
+            description: "How a sign-in of auth::sign_in_for stands, for the worker that started it: waiting, finishing, done, declined, cancelled, replaced, expired or failed (with the reason; not_bound: the provider doesn't return the nonce). No token is in it. Forgotten ten minutes after the sign-in's time is up.",
+        },
+        sign_in_result,
     );
     register_fn::<EmptyRequest, ListResponse, _, _>(
         iii,
@@ -278,11 +307,29 @@ async fn get_token(ctx: Arc<Ctx>, request: GetTokenRequest) -> Res<Option<TokenA
 
 async fn get_id_token(ctx: Arc<Ctx>, request: GetTokenRequest) -> Res<IdTokenAnswer> {
     let reader = ctx.callers.reader(&Call::now()).await?;
-    let id_token = ctx.worker.id_token_for(&reader, &request.provider).await?;
+    let own = ctx.worker.id_token_for(&reader, &request.provider).await?;
     Ok(IdTokenAnswer {
-        id_token: id_token.token,
-        expires_at: id_token.expires_at,
+        id_token: own.newest.token,
+        expires_at: own.newest.expires_at,
+        first_id_token: own.first,
     })
+}
+
+async fn sign_in_for(ctx: Arc<Ctx>, request: SignInForRequest) -> Res<StartResponse> {
+    let reader = ctx.callers.reader(&Call::now()).await?;
+    let front = ctx.front().await?;
+    let SignInForRequest { provider, bind_key } = request;
+    let begun = ctx
+        .worker
+        .start_bound(&reader, &provider, &bind_key, &front)
+        .await?;
+    Ok(begun.into())
+}
+
+async fn sign_in_result(ctx: Arc<Ctx>, request: LoginRequest) -> Res<SignInStatus> {
+    let reader = ctx.callers.reader(&Call::now()).await?;
+    let standing = ctx.worker.standing_for(&reader, &request.login_id)?;
+    Ok(told(standing))
 }
 
 async fn list(ctx: Arc<Ctx>, _: EmptyRequest) -> Res<ListResponse> {
@@ -342,16 +389,19 @@ async fn remove(ctx: Arc<Ctx>, request: TokenRequest) -> Res<RemoveResponse> {
 
 async fn start(ctx: Arc<Ctx>, request: TokenRequest) -> Res<StartResponse> {
     ctx.callers.person(&Call::now()).await?;
-    let front = match &ctx.worker.live.get().public_url {
-        Some(url) => url.clone(),
-        None => ctx.callers.http_here().await?,
-    };
+    let front = ctx.front().await?;
     let begun = ctx.worker.start(&request.token, &front).await?;
-    Ok(StartResponse {
-        login_id: begun.id,
-        url: begun.url,
-        expires_at: begun.expires_at,
-    })
+    Ok(begun.into())
+}
+
+impl From<Begun> for StartResponse {
+    fn from(begun: Begun) -> Self {
+        Self {
+            login_id: begun.id,
+            url: begun.url,
+            expires_at: begun.expires_at,
+        }
+    }
 }
 
 async fn status(ctx: Arc<Ctx>, request: LoginRequest) -> Res<SignInStatus> {

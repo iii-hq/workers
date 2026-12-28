@@ -168,7 +168,7 @@ impl Settings {
 
 /// What the address of a sign-in is made of. A setting that replaced one could send the code elsewhere, or switch a
 /// check off.
-const RESERVED_PARAMS: [&str; 11] = [
+const RESERVED_PARAMS: [&str; 12] = [
     "response_type",
     "response_mode",
     "client_id",
@@ -176,6 +176,7 @@ const RESERVED_PARAMS: [&str; 11] = [
     "redirect_uri",
     "scope",
     "state",
+    "nonce",
     "code_challenge",
     "code_challenge_method",
     "request",

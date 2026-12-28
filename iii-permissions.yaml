@@ -86,6 +86,8 @@ rules:
   # the http worker's.
   - '!auth::get_token'
   - '!auth::get_id_token'
+  - '!auth::sign_in_for'
+  - '!auth::sign_in_result'
   - '!oauth::*'
   # identity: who comes into a team and who goes is the person's to say, and an
   # invite or a token opens the team to whoever reads it. The two reads name

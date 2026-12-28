@@ -107,7 +107,7 @@ fn o10_the_address_to_sign_in_at_always_has_a_challenge() {
     .unwrap();
     let redirect = RedirectUrl::new("http://127.0.0.1:3111/oauth/callback/p".into()).unwrap();
     let endpoints = described(json!({})).unwrap();
-    let handoff = hand_off(settings.token("t").unwrap(), &endpoints, &redirect).unwrap();
+    let handoff = hand_off(settings.token("t").unwrap(), &endpoints, &redirect, None).unwrap();
     let query: HashMap<String, String> = handoff.url.query_pairs().into_owned().collect();
     assert_eq!(query["code_challenge_method"], "S256");
     let challenge = PkceCodeChallenge::from_code_verifier_sha256(&PkceCodeVerifier::new(

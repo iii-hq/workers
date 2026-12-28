@@ -15,7 +15,7 @@ use crate::error::{Res, Trouble, codes};
 use crate::flight::Board;
 use crate::provider::{Answer, ProviderClient};
 use crate::secret::Secret;
-use crate::store::{Access, Held, IdToken, Record, Vault, secret_name};
+use crate::store::{Access, Held, IdTokens, Record, Vault, secret_name};
 
 /// The waits between tries to save, while somebody waits for the result.
 const SAVE_WAITS: [Duration; 3] = [
@@ -44,7 +44,7 @@ struct Cell {
     /// Whoever asks for the token comes through here.
     board: Arc<Board<Access>>,
     /// And whoever asks for its ID token here.
-    id_board: Arc<Board<IdToken>>,
+    id_board: Arc<Board<IdTokens>>,
     /// Held by whoever works on the token.
     memory: Turn<Memory>,
     /// What went wrong last; `None` once something worked.
@@ -171,8 +171,8 @@ impl Tokens {
         }
     }
 
-    /// The ID token of a sign-in that asks for one, with some life left.
-    pub async fn get_id(self: &Arc<Self>, token: &Arc<Token>) -> Res<IdToken> {
+    /// The ID tokens of a sign-in that asks for one: the newest with some life left.
+    pub async fn get_id(self: &Arc<Self>, token: &Arc<Token>) -> Res<IdTokens> {
         let cell = self.cell(&token.name);
         let (tokens, wanted, own) = (self.clone(), token.clone(), cell.clone());
         let work = async move {
@@ -186,7 +186,10 @@ impl Tokens {
                 Err(trouble) => Some(*trouble),
             };
             let (held, _) = result?;
-            held.id_token.ok_or_else(|| Trouble::NoIdToken.into())
+            Ok(IdTokens {
+                newest: held.id_token.ok_or(Trouble::NoIdToken)?,
+                first: held.first_id_token,
+            })
         };
         cell.id_board.join(&token.key, work).await
     }
@@ -426,12 +429,21 @@ impl Tokens {
     }
 
     /// Puts a new sign-in in the place of the old one, and answers the rights it lacks. On trouble the old one stays.
-    pub async fn replace(&self, token: &Token, answer: Answer) -> Result<Vec<String>, Trouble> {
+    /// `is_bound`: its ID token carries a key, and is kept as the first one.
+    pub async fn replace(
+        &self,
+        token: &Token,
+        answer: Answer,
+        is_bound: bool,
+    ) -> Result<Vec<String>, Trouble> {
         let cell = self.cell(&token.name);
         let mut memory = cell.memory.lock().await;
         let mut held = Held::new(answer, &token.scopes, None, unix_now()).for_token(token, None);
         // Only a renewal tells whether renewals bring one.
         held.gives_no_id_token = false;
+        if is_bound {
+            held.first_id_token = held.id_token.as_ref().map(|own| own.token.clone());
+        }
         let missing = held.missing(&token.scopes);
         let text = Record::new(token, held).text();
         let name = secret_name(&token.name);

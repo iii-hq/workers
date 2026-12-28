@@ -111,6 +111,8 @@ pub enum Trouble {
     WrongIssuer,
     NoPkce,
     NotBearer,
+    /// A sign-in with a key brought no ID token that carries it.
+    NotBound,
     /// `secrets` has no such value, or does not let `oauth` read it.
     AppSecretMissing,
     SecretsUnavailable,
@@ -133,7 +135,8 @@ impl Trouble {
             | Self::OtherIssuer
             | Self::WrongIssuer
             | Self::NoPkce
-            | Self::NotBearer => codes::PROVIDER_REFUSED,
+            | Self::NotBearer
+            | Self::NotBound => codes::PROVIDER_REFUSED,
         }
     }
 
@@ -150,6 +153,7 @@ impl Trouble {
             Self::WrongIssuer => "wrong_issuer",
             Self::NoPkce => "no_pkce",
             Self::NotBearer => "not_a_bearer_token",
+            Self::NotBound => "not_bound",
             Self::AppSecretMissing => "app_secret_missing",
             Self::SecretsUnavailable => "secrets_unavailable",
             Self::SecretTaken => "secret_taken",
@@ -179,6 +183,9 @@ impl Trouble {
             }
             Self::NoPkce => "the provider does not support PKCE with S256",
             Self::NotBearer => "the provider's answer is not a bearer token",
+            Self::NotBound => {
+                "the provider's ID token doesn't carry the key of this sign-in, so it can't be used here"
+            }
             Self::AppSecretMissing => {
                 "client_secret can't be read: store it with secrets and name oauth as its consumer"
             }

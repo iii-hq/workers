@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 pub struct Engine {
     child: Child,
     url: String,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
 }
 
 impl Engine {
@@ -33,6 +33,7 @@ impl Engine {
             ),
         )
         .unwrap();
+        let log = std::fs::File::create(root.path().join("engine.log")).unwrap();
         let child = Command::new(binary)
             .args(["--no-update-check", "--config"])
             .arg(&config)
@@ -42,14 +43,15 @@ impl Engine {
             .env("III_TELEMETRY_ENABLED", "false")
             .env("OTEL_ENABLED", "true")
             .env("OTEL_EXPORTER_TYPE", "memory")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
             .spawn()
             .unwrap();
         let engine = Self {
             child,
             url: format!("ws://127.0.0.1:{port}"),
-            _root: root,
+            root,
         };
         let probe = engine.client("probe", None).await;
         wait_for(&probe, "engine::functions::list").await;
@@ -69,13 +71,19 @@ impl Engine {
                 ..InitOptions::default()
             },
         );
-        tokio::time::timeout(Duration::from_secs(60), async {
+        let connected = tokio::time::timeout(Duration::from_secs(60), async {
             while iii.get_connection_state() != IIIConnectionState::Connected {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        })
-        .await
-        .expect("connected to the engine");
+        });
+        if connected.await.is_err() {
+            let log = std::fs::read_to_string(self.root.path().join("engine.log"));
+            panic!(
+                "{name} never reached the engine at {}\n{}",
+                self.url,
+                log.unwrap_or_default()
+            );
+        }
         Arc::new(iii)
     }
 }

@@ -172,8 +172,20 @@ word for who signed in. The workers in its `readers` get it from
 and doesn't check its signature. Whoever takes it checks that, the issuer, the
 client id and the end.
 
-**Such a token shows that somebody is still there. It never lets anybody join:**
-nothing in it says which server it was meant for.
+**An ID token alone doesn't show who sends it.** So such a worker can start the
+sign-in itself with `auth::sign_in_for`, and give a public key along. The person
+sees which worker asks and where they sign in, and goes on from there. The
+provider puts the key into the ID token, as the `nonce`:
+
+```text
+base64url(SHA-256("iii-oauth-key-v1\n" + bind_key))
+```
+
+`auth::sign_in_result` says how the sign-in stands. `auth::get_id_token` answers
+that token as `first_id_token` for as long as the sign-in lasts, also after its
+end, and the newest one beside it. Whoever takes them asks for a signature with
+that key. If the provider doesn't return the `nonce`, the sign-in fails. With
+another key, or without one, somebody signs in again and the old tie is gone.
 
 If a provider sends no new ID token with a renewal, the old one counts until its
 end. Then the answer is `NEEDS_SIGN_IN`, and the access token goes on.

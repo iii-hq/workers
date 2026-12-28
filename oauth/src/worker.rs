@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use oauth2::RedirectUrl;
 
+use crate::bound::Bound;
 use crate::callers::forbidden;
 use crate::config::{Grant, Live, Settings, Token};
 use crate::error::{OauthError, Res, Trouble, codes};
@@ -12,7 +13,7 @@ use crate::pages::{self, CALLBACK_PATH, Ending, HttpReply, START_PATH};
 use crate::provider::{ProviderClient, hand_off};
 use crate::secret::Secret;
 use crate::sign_in::{Handshake, SignInState, SignIns, Standing};
-use crate::store::{Access, IdToken, Vault};
+use crate::store::{Access, IdTokens, Vault};
 use crate::tokens::{Changed, Tokens};
 
 pub struct Worker {
@@ -53,13 +54,11 @@ impl Worker {
         .await
     }
 
-    /// The ID token of `name`'s sign-in, for the worker `reader`.
-    pub async fn id_token_for(&self, reader: &str, name: &str) -> Res<IdToken> {
+    /// The ID tokens of `name`'s sign-in, for the worker `reader`.
+    pub async fn id_token_for(&self, reader: &str, name: &str) -> Res<IdTokens> {
         self.hand_out(reader, name, |tokens, token| async move {
             if !token.has_identity() {
-                return Err(OauthError::invalid(
-                    "this token has no ID token: its provider needs a person to sign in, and its `scopes` need `openid`",
-                ));
+                return Err(no_identity());
             }
             tokens.get_id(&token).await
         })
@@ -111,6 +110,38 @@ impl Worker {
     pub async fn start(&self, name: &str, front: &str) -> Res<Begun> {
         let settings = self.live.get();
         let token = settings.token(name).ok_or_else(OauthError::unknown_token)?;
+        self.begin(token, front, None).await
+    }
+
+    /// The same for a worker that may have the token `name`, with a key of its own that the ID token has to carry
+    /// ([`crate::bound`]).
+    pub async fn start_bound(
+        &self,
+        reader: &str,
+        name: &str,
+        bind_key: &str,
+        front: &str,
+    ) -> Res<Begun> {
+        let settings = self.live.get();
+        let token = settings.token(name).ok_or_else(OauthError::unknown_token)?;
+        if !token.readers.iter().any(|own| own == reader) {
+            return Err(forbidden());
+        }
+        if !token.has_identity() {
+            return Err(no_identity());
+        }
+        let bound = Bound::new(reader, bind_key)?;
+        self.begin(token, front, Some(bound)).await
+    }
+
+    /// How a sign-in stands that `reader` started with [`Self::start_bound`].
+    pub fn standing_for(&self, reader: &str, id: &str) -> Res<Standing> {
+        self.sign_ins
+            .standing_for(Instant::now(), id, reader)
+            .ok_or_else(unknown_sign_in)
+    }
+
+    async fn begin(&self, token: &Arc<Token>, front: &str, bound: Option<Bound>) -> Res<Begun> {
         if token.provider.grant == Grant::ClientCredentials {
             return Err(OauthError::invalid(
                 "nobody signs in for this token: its provider has grant `client_credentials`",
@@ -120,11 +151,17 @@ impl Worker {
         if endpoints.no_pkce {
             return Err(Trouble::NoPkce.into());
         }
+        if bound.is_some() && endpoints.issuer.is_none() {
+            return Err(OauthError::invalid(
+                "this provider has no `issuer` in oauth's settings, so its ID token can't be told from another's",
+            ));
+        }
         // Better now than after the person has been at the provider.
         self.tokens.app_secret(&token.provider).await?;
         let redirect = RedirectUrl::new(format!("{front}{CALLBACK_PATH}/{}", token.provider.name))
             .map_err(|_| OauthError::internal())?;
-        let handoff = hand_off(token, &endpoints, &redirect).ok_or(Trouble::Unreadable)?;
+        let nonce = bound.as_ref().map(|bound| bound.nonce.as_str());
+        let handoff = hand_off(token, &endpoints, &redirect, nonce).ok_or(Trouble::Unreadable)?;
         let started = self.sign_ins.begin(
             Instant::now(),
             handoff.url,
@@ -134,6 +171,7 @@ impl Worker {
                 redirect,
                 state: handoff.state,
                 verifier: handoff.verifier,
+                bound,
             },
         );
         Ok(Begun {
@@ -253,10 +291,19 @@ impl Worker {
                 trouble => trouble,
             })?;
         self.unchanged(token)?;
+        // Before anything is kept.
+        if let Some(bound) = &handshake.bound {
+            bound.check(
+                answer.id_token.as_ref(),
+                handshake.endpoints.issuer.as_deref().unwrap_or_default(),
+                &token.provider.client_id,
+            )?;
+        }
         if !self.sign_ins.commit(id) {
             return Err(End::Stopped);
         }
-        Ok(self.tokens.replace(token, answer).await?)
+        let is_bound = handshake.bound.is_some();
+        Ok(self.tokens.replace(token, answer, is_bound).await?)
     }
 
     /// The settings still have this token, for the same addresses and client id.
@@ -281,9 +328,15 @@ impl From<Trouble> for End {
     }
 }
 
+fn no_identity() -> OauthError {
+    OauthError::invalid(
+        "this token has no ID token: its provider needs a person to sign in, and its `scopes` need `openid`",
+    )
+}
+
 fn unknown_sign_in() -> OauthError {
     OauthError::new(
         codes::UNKNOWN_SIGN_IN,
-        "no sign-in of this id: it ended more than an hour ago, or oauth was started again",
+        "no sign-in of this id: it ended some time ago, or oauth was started again",
     )
 }

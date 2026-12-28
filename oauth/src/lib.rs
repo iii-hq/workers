@@ -4,6 +4,7 @@
 //! Workers ask `auth::get_token`. A person signs in and out on a page of iii or in the terminal. The settings say which
 //! providers and tokens there are and who may read each; the `secrets` worker keeps one secret for each token.
 pub mod api;
+pub mod bound;
 pub mod callers;
 pub mod config;
 pub mod configuration;
