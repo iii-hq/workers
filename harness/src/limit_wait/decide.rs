@@ -12,7 +12,7 @@ const STEPS_MS: [i64; 3] = [2 * MINUTE_MS, 5 * MINUTE_MS, 15 * MINUTE_MS];
 /// goes on every hour after the last, for [`SEND_WAITS_MS`].
 const SEND_STEPS_MS: [i64; 4] = [2 * MINUTE_MS, 5 * MINUTE_MS, 15 * MINUTE_MS, 30 * MINUTE_MS];
 const SEND_EVERY_MS: i64 = 60 * MINUTE_MS;
-/// How long after the first failure such a chat still tries.
+/// How long such a chat tries without a time from the provider.
 const SEND_WAITS_MS: i64 = 24 * 60 * MINUTE_MS;
 /// A time the provider names counts only from this far ahead: one that is
 /// past, or as good as past, would send the chat round in circles.
@@ -40,12 +40,23 @@ pub(super) fn next(
 ) -> Option<Wait> {
     let waits_for_send =
         |wait: &&Wait| wait.shown.state == WaitState::Waiting && wait.shown.by == AskedBy::Send;
+    // Somebody ended the wait while the harness was trying: that holds for this try.
+    let ended_meanwhile = previous
+        .is_some_and(|wait| wait.person_said_no && wait.shown.trying == Some(Trier::Harness));
+    let ended = &Ended {
+        asked_by_send: ended.asked_by_send && !ended_meanwhile,
+        ..ended.clone()
+    };
     // What the chat did about an earlier message is not what this one's send asked for.
     let previous = previous.filter(|wait| !ended.asked_by_send || waits_for_send(wait));
-    if let Some(reason) = away(&ended.how)
-        && (ended.asked_by_send || previous.is_some_and(|wait| waits_for_send(&wait)))
-    {
-        return without_provider(previous, ended, reason, now);
+    if ended.asked_by_send || previous.is_some_and(|wait| waits_for_send(&wait)) {
+        if let Some(reason) = away(&ended.how) {
+            return without_provider(previous, ended, reason, now);
+        }
+        // Nobody is there to see that it never passes.
+        if ended.how == How::Unexplained {
+            return None;
+        }
     }
     match &ended.how {
         How::Limit(limit) => Some(match previous {
@@ -55,7 +66,7 @@ pub(super) fn next(
             _ => first_hit(ended, limit, carry_on, now),
         }),
         How::Unreached => unreached(previous?.clone(), ended, now),
-        How::Unclear => unclear(previous?.clone(), ended, now),
+        How::Unclear | How::Unexplained => unclear(previous?.clone(), ended, now),
         How::Compact => {
             let mut wait = previous?.clone();
             wait.shown.turn_id = ended.turn_id.clone();
@@ -71,7 +82,7 @@ fn away(how: &How) -> Option<NotReady> {
     match how {
         How::Unreached | How::Unclear => Some(NotReady::ProviderAway),
         How::SignedOut => Some(NotReady::SignedOut),
-        How::Limit(_) | How::Compact | How::Over => None,
+        How::Limit(_) | How::Unexplained | How::Compact | How::Over => None,
     }
 }
 
@@ -135,6 +146,7 @@ fn new_wait(ended: &Ended, now: i64) -> Wait {
         asked_meanwhile: false,
         picked: None,
         met_at_ms: None,
+        untimed_since_ms: None,
     }
 }
 
@@ -263,9 +275,14 @@ fn wait_until(wait: &mut Wait, at: i64, step: Option<u8>) {
 
 /// Wait `step` (from 0) out, or give up when there is no such step.
 fn wait_step(wait: &mut Wait, step: usize, now: i64) {
+    // The day begins anew behind a time the provider named: that can be days ahead.
+    let since = match (step, wait.untimed_since_ms) {
+        (1.., Some(since)) => since,
+        _ => *wait.untimed_since_ms.insert(now),
+    };
     let at = match wait.shown.by {
         AskedBy::Send => Some(now + SEND_STEPS_MS.get(step).copied().unwrap_or(SEND_EVERY_MS))
-            .filter(|at| at - wait.shown.since_ms <= SEND_WAITS_MS),
+            .filter(|at| at - since <= SEND_WAITS_MS),
         AskedBy::Setting | AskedBy::Person => STEPS_MS.get(step).map(|pause| now + pause),
     };
     match (at, u8::try_from(step)) {

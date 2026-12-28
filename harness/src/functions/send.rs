@@ -153,9 +153,9 @@ pub struct SendOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consult: Option<crate::side_chat::consult::ConsultOptions>,
     /// Nobody sits in front of this message, as with a schedule's: a turn that
-    /// answers it and fails at the provider's usage limit, because the provider
-    /// is away or because it wants a new sign-in runs again by itself, unless it
-    /// had written something. `harness::status` says so meanwhile
+    /// answers it and fails at the provider's usage limit goes on by itself, and so
+    /// does one that got no answer because the provider is away or wants a new
+    /// sign-in, unless it had written something. `harness::status` says so meanwhile
     /// (`waiting_for_limit`, `waiting_for_provider`). Not for a later message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carry_on: Option<bool>,
@@ -3509,6 +3509,8 @@ pub(crate) async fn seed_new(
         // Finalize it as failed so the error is visible and the session
         // accepts new sends.
         let mut record = record;
+        // Whoever sent it hears the error, and sends it again or not.
+        record.options.carry_on &= opening.by == crate::limit_wait::Trier::Harness;
         Box::pin(turn_loop::fail_unenqueued_turn(deps, &mut record, &error)).await;
         return Err(error);
     }

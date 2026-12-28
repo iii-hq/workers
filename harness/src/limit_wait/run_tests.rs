@@ -850,3 +850,46 @@ async fn a_send_carries_on_after_a_provider_that_was_away() {
     end(&stack, "s1", &turn, away).await;
     assert!(report(&stack).await.waiting_for_provider.is_none());
 }
+
+// Prevents: an agent's sentence on why it failed taken for its work, so that a schedule
+// never waits for a sign-in, and real work done twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_an_agent_says_of_its_failure_is_no_work() {
+    for (text, waits) in [("Sign in first.", true), ("I changed two files.", false)] {
+        let stack = agent().await;
+        let sent = json!({ "session_id": "s1", "message": "every morning",
+            "options": { "carry_on": true } });
+        let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
+        let turn = sent.unwrap().turn_id;
+        let reply = json!({ "entry_id": "e_said", "origin": { "turn_id": turn },
+            "message": { "role": "assistant", "stop_reason": "error", "model": "m",
+                "provider": "acp-fake", "timestamp": AgentMessage::now_ms(),
+                "content": [{ "type": "text", "text": text }] } });
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.messages.entry("s1".into()).or_default().push(reply);
+        }
+        let signed_out = json!({ "status": "failed", "reason": "Sign in first.",
+            "error_kind": "auth_required" });
+        end(&stack, "s1", &turn, signed_out).await;
+        let provider = report(&stack).await.waiting_for_provider;
+        assert_eq!(provider.is_some(), waits, "{text}");
+
+        // A person's own try is one for the send too, and changes nothing about it.
+        if waits {
+            let due = provider.unwrap().until_ms;
+            let retry = RetryRequest {
+                session_id: "s1".into(),
+                report_to_parent: None,
+            };
+            crate::accounts::retry(&stack.deps, retry).await.unwrap();
+            let last = stack.record("s1").await;
+            assert!(last.carry_on);
+            let away = json!({ "status": "failed", "reason": "down",
+                "failure": { "code": "llm.transient", "retryable": true } });
+            end(&stack, "s1", &last.turn_id, away).await;
+            let provider = report(&stack).await.waiting_for_provider.unwrap();
+            assert_eq!((provider.until_ms, provider.tries), (due, 0));
+        }
+    }
+}

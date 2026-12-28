@@ -1011,8 +1011,10 @@ pub(crate) async fn retry_locked(
     // them; the account resolves anew when the turn starts (a sub-agent's
     // from its parent's current turn).
     let mut options = crate::functions::send::next_turn_options(deps, &cfg, &failed).await?;
-    // Somebody who starts it themselves is there.
-    options.carry_on = failed.options.carry_on && by == crate::limit_wait::Trier::Harness;
+    // Somebody who starts it themselves is there, unless it still waits for its send.
+    options.carry_on = failed.options.carry_on
+        && (by == crate::limit_wait::Trier::Harness
+            || Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await);
     let lineage = crate::functions::send::TurnLineage::continuing(&failed);
     // A sub-agent's parent heard the failure: it hears the retried end too.
     let readded = match req.report_to_parent {

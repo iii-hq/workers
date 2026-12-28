@@ -10,7 +10,9 @@ use crate::child_report::ChildTurn;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::{ExtTurnRecord, TURN_START_TIMEOUT_MS};
-use crate::types::message::AgentMessage;
+use crate::types::content::ContentBlock;
+use crate::types::event::StopReason;
+use crate::types::message::{AgentMessage, AssistantMessage};
 use crate::types::turn::{TurnFailure, TurnRecord, TurnStatus};
 
 /// Read which chats have a record, before turns are recovered. A failed read
@@ -77,6 +79,7 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
             account: record.account.as_ref().map(|account| account.id.clone()),
             can_carry_on: concerns && !consults(deps, &record.session_id).await,
             asked_by_send: asked,
+            why: record.result_error.clone(),
             worked: false,
             how,
         },
@@ -120,13 +123,11 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord) {
     // started its agent all the same.
     let ended_at = record.ended_at.unwrap_or_else(AgentMessage::now_ms);
     let unanswered = not_started && ended_at - record.started_at >= TURN_START_TIMEOUT_MS as i64;
-    if matches!(how, How::Unreached | How::Unclear) {
-        how = if taken || unanswered {
-            How::Unclear
-        } else {
-            How::Unreached
-        };
-    }
+    how = match how {
+        How::Unreached | How::Unclear | How::Unexplained if !taken && !unanswered => How::Unreached,
+        How::Unreached => How::Unclear,
+        how => how,
+    };
     let known = deps.limit_waits.has(session_id);
     if !known && !record.carry_on && !matches!(how, How::Limit(_)) {
         return;
@@ -156,6 +157,7 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord) {
             account: record.account.as_ref().map(|account| account.id.clone()),
             can_carry_on: record.retry,
             asked_by_send: record.carry_on,
+            why: record.reason.clone(),
             worked: false,
             how,
         },
@@ -167,6 +169,10 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord) {
 
 /// The provider, or an agent, wants a new sign-in.
 const SIGN_IN_CODES: [&str; 2] = ["llm.auth_expired", "router/provider_auth_expired"];
+
+/// Any error of the provider's or an agent's that nobody has told apart: a prompt that
+/// is too long as well as a server that is down.
+const UNEXPLAINED_CODE: &str = "llm.generation_failed";
 
 fn how(status: TurnStatus, stopped: bool, failure: Option<&TurnFailure>, not_started: bool) -> How {
     if status != TurnStatus::Failed || stopped {
@@ -195,6 +201,7 @@ fn how(status: TurnStatus, stopped: bool, failure: Option<&TurnFailure>, not_sta
         Some(failure) if SIGN_IN_CODES.contains(&failure.code.as_str()) => How::SignedOut,
         // A provider that is busy or answered too late may have been asked,
         // and paid.
+        Some(failure) if failure.retryable && failure.code == UNEXPLAINED_CODE => How::Unexplained,
         Some(failure) if failure.retryable => How::Unclear,
         None if not_started => How::Unreached,
         _ => How::Over,
@@ -227,8 +234,8 @@ async fn tried_by_harness(deps: &Deps, session_id: &str) -> bool {
     wait.is_some_and(|wait| wait.shown.trying == Some(Trier::Harness))
 }
 
-/// Whether the turn, started at `since`, wrote anything. Then it got through,
-/// and its failure is one of its own, however passing: run again and again, it
+/// Whether the turn, started at `since`, wrote anything but why it failed. Then it got
+/// through, and its failure is one of its own, however passing: run again and again, it
 /// would do its work again and again. `None` when the conversation can't be
 /// read: nobody can tell.
 async fn wrote(deps: &Deps, ended: &Ended, since: i64) -> Option<bool> {
@@ -245,11 +252,24 @@ async fn wrote(deps: &Deps, ended: &Ended, since: i64) -> Option<bool> {
         let own = origin.is_some_and(|origin| origin["turn_id"] == ended.turn_id.as_str());
         match &entry.message {
             Some(AgentMessage::Assistant(reply)) => {
-                (own || reply.timestamp >= since) && reply.has_content()
+                (own || reply.timestamp >= since)
+                    && reply.has_content()
+                    && !only_says_why(reply, ended.why.as_deref())
             }
             _ => false,
         }
     }))
+}
+
+/// An agent's worker writes why it failed as its answer's text.
+fn only_says_why(reply: &AssistantMessage, why: Option<&str>) -> bool {
+    let whys = [why, reply.error_message.as_deref()];
+    let is_why = |text: &str| whys.iter().flatten().any(|why| why.trim() == text.trim());
+    reply.stop_reason == StopReason::Error
+        && reply.content.iter().all(|block| match block {
+            ContentBlock::Text { text } => text.trim().is_empty() || is_why(text),
+            _ => false,
+        })
 }
 
 /// `since` and `until`: when the turn started and ended, which can be long ago
@@ -261,7 +281,10 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64, until: i64) {
         return;
     }
     let now = AgentMessage::now_ms();
-    let passing = matches!(ended.how, How::Unreached | How::Unclear | How::SignedOut);
+    let passing = matches!(
+        ended.how,
+        How::Unreached | How::Unclear | How::Unexplained | How::SignedOut
+    );
     let long = known && until - since >= decide::WORKED_MS;
     let met_again = matches!(ended.how, How::Limit(_)) && long;
     // Unknown counts against going on: a passing failure is the end then, and a

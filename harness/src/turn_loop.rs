@@ -3860,7 +3860,11 @@ async fn reseed_after_finalize_drain(
         deps,
         &cfg,
         &record.session_id,
-        record.options.clone(),
+        crate::types::turn::TurnOptions {
+            // Not what a Stop has ended.
+            carry_on: record.options.carry_on && record.stopped_at.is_none(),
+            ..record.options.clone()
+        },
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,

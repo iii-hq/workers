@@ -22,6 +22,7 @@ fn ended(how: How) -> Ended {
         account: Some("work".into()),
         can_carry_on: true,
         asked_by_send: false,
+        why: None,
         worked: false,
         how,
     }
@@ -412,4 +413,53 @@ fn only_a_send_can_ask_for_more_than_a_limit() {
     let wait = next(Some(&no), &sent(How::Unclear), false, NOW).unwrap();
     assert_eq!(wait.shown.state, WaitState::Waiting);
     assert!(!wait.person_said_no);
+}
+
+// Prevents: a wait that somebody ended going on for another day, because the harness was
+// trying just then.
+#[test]
+fn a_no_during_a_try_holds_when_that_try_fails() {
+    for how in [How::Unclear, How::SignedOut, at_limit(Some(NOW + HOUR))] {
+        let wait = next(None, &sent(How::Unclear), false, NOW).unwrap();
+        let mut tried = tried_by(wait, Trier::Harness);
+        end_wait(&mut tried, WaitState::Off);
+        tried.person_said_no = true;
+        let after = next(Some(&tried), &sent(how), true, NOW);
+        assert!(after.is_none_or(|wait| wait.shown.state == WaitState::Off));
+    }
+}
+
+// Prevents: a chat that waited three days for its week to begin, and gives up at the first
+// hiccup after it.
+#[test]
+fn the_day_of_tries_begins_behind_the_time_a_provider_named() {
+    let back = NOW + 72 * HOUR;
+    let wait = next(None, &sent(at_limit(Some(back))), false, NOW).unwrap();
+    let tried = tried_by(wait, Trier::Harness);
+    let mut wait = next(Some(&tried), &sent(How::Unclear), false, back).unwrap();
+    assert_eq!(wait.shown.due_at_ms, Some(back + 2 * MINUTE_MS));
+    assert_eq!(wait.shown.since_ms, NOW);
+    let last = loop {
+        let due = wait.shown.due_at_ms.unwrap();
+        let tried = tried_by(wait, Trier::Harness);
+        match next(Some(&tried), &sent(How::Unclear), false, due) {
+            Some(next) => wait = next,
+            None => break due,
+        }
+    };
+    assert!(last - back <= 24 * HOUR && last - back > 23 * HOUR);
+}
+
+// Prevents: a prompt that is too long sent again every hour for a day.
+#[test]
+fn a_failure_nobody_explains_is_final_for_a_send() {
+    let unexplained = How::Unexplained;
+    assert_eq!(next(None, &sent(unexplained.clone()), true, NOW), None);
+    let wait = next(None, &sent(How::Unclear), false, NOW).unwrap();
+    let tried = tried_by(wait, Trier::Harness);
+    let after = next(Some(&tried), &sent(unexplained.clone()), false, NOW);
+    assert_eq!(after, None);
+    // A chat that waits for its limit takes it for a try, as ever.
+    let limited = tried_by(waiting(None), Trier::Harness);
+    assert!(next(Some(&limited), &ended(unexplained), true, NOW).is_some());
 }

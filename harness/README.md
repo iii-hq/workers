@@ -2291,17 +2291,21 @@ setting says, and not only at a usage limit:
 
 The same wait goes from one to the other as the tries meet them; `since_ms` stays.
 Without a time from the provider it tries after 2, 5, 15 and 30 minutes and then every
-hour, the last time at most 24 hours after the first failure. Then the turn's failure
-stands. A chat that waits for a sign-in looks again at once when llm-router says that
-the provider changed. A new sign-in is a person's to do, so tell them at the first
+hour, for 24 hours at most. Then the turn's failure stands. A chat that waits for a
+sign-in looks again at once when llm-router says that its provider was registered, found
+or is there again. A new sign-in is a person's to do, so tell them at the first
 `signed_out`, not at the last.
 
-Each try is `harness::retry`: no second message. A turn that wrote something before it
-failed is not run again, so no work is done twice. "Run now" is `harness::retry` too:
+Each try is `harness::retry`: no second message. At a usage limit the chat goes on from
+what it has. A turn that wrote something and then lost its provider is not run again, so
+no work is done twice. Nor is one whose failure names no reason
+(`llm.generation_failed`): a prompt that is too long never passes. "Run now" is `harness::retry` too:
 should it fail, the wait goes on, its time unchanged. An account the person picks
 meanwhile is the one it goes on with. `dont-wait { by: "send" }` ends only such a wait.
-What a send asked for counts for the turn that takes its message in, not for the
-chat's next message, a notification, or a retry somebody else starts.
+What a send asked for counts for the turn that takes its message in. A person's message or
+a notification that comes while the chat waits is answered together with it, so the wait
+goes on should that turn fail too; once there was an answer, or `dont-wait`, they start
+none. A `harness::send` that itself answers with an error leaves no wait behind.
 
 `harness::status` and `harness::on-turn-completed` carry `waiting_for_provider: {
 reason, until_ms, since_ms, tries }` while the chat waits for its provider or a

@@ -38,7 +38,8 @@ pub use control::{
     WaitingForProvider, WaitsFor, carry_on, dont_wait, list,
 };
 pub(crate) use control::{
-    EndNoted, end_noted, setting_changed, sign_in_changed, stopped, waiting, waiting_after,
+    EndNoted, end_noted, for_a_send, setting_changed, sign_in_changed, stopped, waiting,
+    waiting_after,
 };
 pub use run::run;
 pub use store::SCOPE;
@@ -191,6 +192,9 @@ struct Wait {
     /// When a turn last ended at the limit ([`Wait::met_at_ms`]).
     #[serde(default)]
     met_at_ms: Option<i64>,
+    /// Since when it tries without a time from the provider.
+    #[serde(default)]
+    untimed_since_ms: Option<i64>,
 }
 
 impl Wait {
@@ -211,6 +215,8 @@ enum How {
     /// It wrote nothing, and nobody can say whether it got through: a try, but
     /// not one the limit refused.
     Unclear,
+    /// As [`How::Unclear`], and the failure names no reason: it may never pass.
+    Unexplained,
     /// The provider or the agent wants a new sign-in.
     SignedOut,
     /// A `/compact` that failed: the answer still waits as it did.
@@ -237,6 +243,8 @@ struct Ended {
     can_carry_on: bool,
     /// The send of the message it answers asked for it (`options.carry_on`).
     asked_by_send: bool,
+    /// What it said of its failure, which an agent also writes into its answer.
+    why: Option<String>,
     /// It got real work done before it ended ([`decide::WORKED_MS`]).
     worked: bool,
     how: How,

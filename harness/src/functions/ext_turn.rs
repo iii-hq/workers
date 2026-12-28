@@ -869,6 +869,11 @@ pub async fn send(
         let had = record.limits.is_some();
         keep_now(deps, record, &mut opts).await?;
         limits_begin = !had && record.limits.is_some();
+        // The refused message failed again before it had what this one asks for: it
+        // goes first, so this one gets its answer only if that is carried on.
+        if opts.carry_on && record.status == TurnStatus::Failed {
+            Box::pin(crate::limit_wait::foreign_turn_ended(deps, record)).await;
+        }
     }
     let steered = match last
         .as_ref()
@@ -2234,10 +2239,13 @@ async fn relaunch_locked(
     by: Trier,
 ) -> Result<String, HarnessError> {
     let message = message.map(|(message, entry_id)| (message, entry_id.as_str()));
+    // Somebody who starts it themselves is there, unless it still waits for its send.
+    let carry_on = failed.carry_on
+        && (by == Trier::Harness
+            || Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await);
     let opts = TurnOpts {
         person: failed.person,
-        // Somebody who starts it themselves is there.
-        carry_on: failed.carry_on && by == Trier::Harness,
+        carry_on,
         ..failed.opts()
     };
     let (turn_id, refused) = launch(deps, target, session_id, message, opts, by).await?;

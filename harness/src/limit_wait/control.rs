@@ -320,9 +320,21 @@ pub(crate) async fn setting_changed(deps: &Deps, carry_on: bool) -> Result<(), H
     all
 }
 
-/// llm-router says that `provider` changed, or (`None`) that some did: a key was
-/// entered, say. The chats that wait for a sign-in there look again now.
-pub(crate) async fn sign_in_changed(deps: &Deps, provider: Option<&str>) {
+/// Whether the chat waits because a send asked for it: whoever starts the answer
+/// meanwhile starts it for that send too.
+pub(crate) async fn for_a_send(deps: &Deps, session_id: &str) -> bool {
+    if !deps.limit_waits.has(session_id) {
+        return false;
+    }
+    let wait = store::get(deps, session_id).await.ok().flatten();
+    wait.is_some_and(|wait| {
+        wait.shown.state == WaitState::Waiting && wait.shown.by == AskedBy::Send
+    })
+}
+
+/// llm-router says that `provider` was registered, found or is there again. The
+/// chats that wait for a sign-in there look again now.
+pub(crate) async fn sign_in_changed(deps: &Deps, provider: &str) {
     if !deps.limit_waits.any() {
         return;
     }
@@ -336,8 +348,7 @@ pub(crate) async fn sign_in_changed(deps: &Deps, provider: Option<&str>) {
     let now = AgentMessage::now_ms();
     for wait in waits {
         let shown = &wait.shown;
-        let of_it = |own: &str| provider.is_none_or(|provider| provider == own);
-        if shown.reason != NotReady::SignedOut || !shown.provider.as_deref().is_none_or(of_it) {
+        if shown.reason != NotReady::SignedOut || shown.provider.as_deref() != Some(provider) {
             continue;
         }
         let looked = store::update(deps, &shown.session_id, |wait| {
