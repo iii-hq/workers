@@ -165,16 +165,6 @@ pub fn latest_notice_text<'a>(
     latest_notice(entries, window, kind).map(|(_, text)| text)
 }
 
-/// The latest [`MODEL_NOTICE`] text of `kind` in `entries`, also one that a
-/// compaction took out of the window.
-pub fn last_notice<'a>(entries: &'a [LoadedEntry], kind: &str) -> Option<&'a str> {
-    let mut notices = entries.iter().rev().filter_map(|e| e.custom.as_ref());
-    let last = notices.find(|c| {
-        c.custom_type == MODEL_NOTICE && c.data.get("kind").and_then(Value::as_str) == Some(kind)
-    });
-    last?.data.get("text")?.as_str()
-}
-
 /// [`latest_notice_text`] with where it stands in the window.
 pub fn latest_notice<'a>(
     entries: &'a [LoadedEntry],

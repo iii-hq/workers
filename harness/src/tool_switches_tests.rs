@@ -431,7 +431,7 @@ async fn a_loaded_skill_that_is_switched_off_is_said_once() {
             })
             .into_iter()
             .collect();
-        loaded_skills_notice(policy, prompt, &entries, w)
+        loaded_skills_notice(policy, prompt, &entries, w, told)
     };
     let block = "<skill id=\"kits/review\">\nReview so.\n</skill>";
     let by_agent = window(json!([
@@ -498,7 +498,7 @@ async fn a_skill_picked_by_hand_counts_until_the_person_writes_again() {
     let notice = |origin: Value| {
         let last = json!({ "entry_id": "e2", "origin": origin });
         let entries: Vec<LoadedEntry> = vec![serde_json::from_value(last).unwrap()];
-        loaded_skills_notice(&review, None, &entries, &later)
+        loaded_skills_notice(&review, None, &entries, &later, None)
     };
     assert_eq!(notice(json!({ "notification": true })), None);
     assert!(notice(Value::Null).is_some(), "the person wrote it");
@@ -507,7 +507,7 @@ async fn a_skill_picked_by_hand_counts_until_the_person_writes_again() {
     let by_machine = json!({ "entry_id": "e0", "origin": { "notification": true } });
     let entries: Vec<LoadedEntry> = vec![serde_json::from_value(by_machine).unwrap()];
     let after = window(json!([said("user", block), said("user", "Go on")]));
-    assert!(loaded_skills_notice(&review, None, &entries, &after).is_some());
+    assert!(loaded_skills_notice(&review, None, &entries, &after, None).is_some());
 }
 
 /// Prevents: a skill picked for one message, a second time, that the agent goes
@@ -526,25 +526,29 @@ async fn a_skill_picked_again_is_taken_back_again() {
         .unwrap()
     };
     let once = window(json!([picked, answer, words]));
-    let text = loaded_skills_notice(&review, None, &[], &once).expect("it was for one message");
+    let text =
+        loaded_skills_notice(&review, None, &[], &once, None).expect("it was for one message");
 
     // Told at e1, picked again at e3.
     let told = said("user", &text);
     let twice = json!([picked, told, answer, picked]);
     let entries = [entry("e1", &text)];
     assert_eq!(
-        loaded_skills_notice(&review, None, &entries, &window(twice)),
+        loaded_skills_notice(&review, None, &entries, &window(twice), None),
         None,
         "this message is what it was picked for"
     );
     let later = window(json!([picked, told, answer, picked, answer, words]));
     assert_eq!(
-        loaded_skills_notice(&review, None, &entries, &later),
+        loaded_skills_notice(&review, None, &entries, &later, None),
         Some(text.clone())
     );
     // In two messages in a row, before anything was said: the second one counts.
     let in_a_row = window(json!([picked, answer, picked]));
-    assert_eq!(loaded_skills_notice(&review, None, &[], &in_a_row), None);
+    assert_eq!(
+        loaded_skills_notice(&review, None, &[], &in_a_row, None),
+        None
+    );
     // Another one that is off is named, and not the one in use.
     let both = json!({ "skills": { "review": false, "release": false } });
     let both = policy_off(&deps, off(both)).await;
@@ -553,6 +557,7 @@ async fn a_skill_picked_again_is_taken_back_again() {
         None,
         &entries,
         &window(json!([picked, told, answer, picked])),
+        None,
     );
     let said_now = said_now.expect("the agent loaded the other one after it was told");
     assert!(
@@ -565,7 +570,7 @@ async fn a_skill_picked_again_is_taken_back_again() {
         picked, told, answer, picked, answer, told, answer, words
     ]));
     assert_eq!(
-        loaded_skills_notice(&review, None, &entries, &told_again),
+        loaded_skills_notice(&review, None, &entries, &told_again, None),
         None
     );
 }

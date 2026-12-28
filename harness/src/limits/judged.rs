@@ -275,17 +275,15 @@ fn inside(call: Called) -> Vec<Inside> {
     match bare(function_id) {
         "fp::pipe" => {
             let list = &payload["through"];
-            let mut inner = steps(list);
-            let into = list
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|step| &step["into"]);
-            // The first step gets no other's result.
-            for (step, into) in inner.iter_mut().zip(into).skip(1) {
-                step.landing = Some(into.as_str().unwrap_or("/value").to_string());
-            }
-            all(list, inner)
+            let steps = list.as_array().into_iter().flatten().enumerate();
+            let steps = steps.filter_map(|(at, step)| {
+                let mut inner = named(step, "function", "payload")?;
+                // The first step gets no other's result.
+                let into = step["into"].as_str().unwrap_or("/value");
+                inner.landing = (at > 0).then(|| into.to_string());
+                Some(inner)
+            });
+            all(list, steps.collect())
         }
         "fp::batch" => all(&payload["calls"], steps(&payload["calls"])),
         "cron::schedules::create" | "cron::schedules::update" => match &payload["target"] {

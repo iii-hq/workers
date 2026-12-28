@@ -473,6 +473,11 @@ impl SwitchedOff {
         find(&self.off.skills, self.catalog.name_of(id))
     }
 
+    /// Whether the skill called `name` is off.
+    pub fn name_is_off(&self, name: &str) -> bool {
+        find(&self.off.skills, name).is_some()
+    }
+
     pub fn skill_is_off(&self, id: &str) -> bool {
         self.skill(id).is_some()
     }
@@ -577,22 +582,20 @@ pub(crate) const SKILLS_OFF_NOTICE_KIND: &str = "skills-switched-off";
 /// the list without them is not enough. Told once while it stays true and in the
 /// window, and again when the text of one came after it (the person picked it
 /// for one message). A name it holds stays in it while it is off, also when a
-/// compaction took the skill's text away. Nothing is said of those the person
+/// compaction took the skill's text away; `cut` is the last notice when a
+/// compaction may have taken that too. Nothing is said of those the person
 /// picked for the message being answered.
 pub(crate) fn loaded_skills_notice(
     policy: &CompiledPolicy,
     system_prompt: Option<&str>,
     entries: &[LoadedEntry],
     window: &Window,
+    cut: Option<&str>,
 ) -> Option<String> {
     let (told_at, told) =
         crate::window::latest_notice(entries, window, SKILLS_OFF_NOTICE_KIND).unzip();
     let told_of: BTreeSet<&str> = told.into_iter().flat_map(names_told).collect();
-    // A notice that a compaction cut away still says which skills were loaded.
-    let cut = match told {
-        Some(_) => None,
-        None => crate::window::last_notice(entries, SKILLS_OFF_NOTICE_KIND),
-    };
+    let cut = cut.filter(|_| told.is_none());
     let Loaded { ids, picked } = loaded_ids(system_prompt, entries, window);
     let mut off = BTreeMap::new();
     let mut is_news = false;

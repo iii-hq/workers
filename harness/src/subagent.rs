@@ -622,13 +622,19 @@ async fn seed_child(
     );
 
     // What the child's root conversation has off, for what its prompt is made
-    // of; its first step works it out again.
+    // of; its first step works it out again. A session that is there already
+    // stays where it is, whoever sends it a task.
+    let stored = match req.session_id.as_deref() {
+        Some(id) => session.exists(id).await?.then_some(id),
+        None => None,
+    };
     let parent_id = parent
         .map(|p| p.session_id.as_str())
         .or(req.parent_session_id.as_deref());
-    let tools_off = match parent_id.or(req.session_id.as_deref()) {
+    let tools_off = match stored.or(parent_id) {
         Some(id) => {
-            let before = parent_record.and_then(|p| p.tools_off.as_deref());
+            let before = parent_record.filter(|_| stored.is_none());
+            let before = before.and_then(|p| p.tools_off.as_deref());
             Box::pin(tool_switches::resolve(deps, id, None, before)).await
         }
         None => Box::pin(tool_switches::resolve_new(deps, None, None)).await,
@@ -1046,6 +1052,7 @@ async fn seed_child(
     let lineage = TurnLineage {
         depth,
         dispatch_only_functions: dispatch_only,
+        tools_off: (!tools_off.is_empty()).then(|| Box::new(tools_off)),
         parent: parent.cloned(),
         // Self-parent is dropped: a reaction delivered INTO session X (e.g. a
         // reporter posting into the chat) must not carry X as its display
@@ -1670,6 +1677,7 @@ mod tests {
             account: None,
             autocompact: None,
             tools_off: None,
+            skills_off_told: None,
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,
