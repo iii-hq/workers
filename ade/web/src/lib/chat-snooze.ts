@@ -121,7 +121,12 @@ export function asleepChats(
 ): ReadonlyMap<string, ChatSnooze> {
   const asleep = new Map<string, ChatSnooze>()
   for (const chat of conversations)
-    if (snoozeHolds(chat.snoozed, now) && !failedSince(chat, chat.snoozed.at))
+    if (
+      snoozeHolds(chat.snoozed, now) &&
+      !failedSince(chat, chat.snoozed.at) &&
+      // Settled since: the engine ends the snooze with it, and says so later.
+      !(chat.settled && chat.settled.at > chat.snoozed.at)
+    )
       asleep.set(chat.id, chat.snoozed)
   if (asleep.size === 0) return asleep
   const byId = new Map(conversations.map((c) => [c.id, c]))

@@ -9,6 +9,7 @@
  * | `patchMeta`      | `session::patch-meta`       | read-modify-write through `session::set-meta` |
  * | `archive`        | `session::archive`          | chats are archived per browser                |
  * | `snooze`         | `session::snooze`           | no Snooze anywhere                            |
+ * | `settle`         | `session::settle`           | no Settle anywhere                            |
  * | `chatGroups`     | `session::groups::save`     | no groups of chats anywhere                   |
  * | `needsYou`       | `harness::needs-you::list`  | no Working section and no Snooze              |
  * | `folders`        | `harness::folders::list`    | the old `harness::projects::*` folder catalogue |
@@ -61,6 +62,8 @@ export interface ChatCapabilities {
   archive: boolean
   /** `session::snooze`: chats can be put to sleep, for every device. */
   snooze: boolean
+  /** `session::settle`: chats can be settled, for every device. */
+  settle: boolean
   /** `session::groups::save`: groups of chats, for every device. */
   chatGroups: boolean
   /** `harness::needs-you::list`: which chats wait on the person. */
@@ -130,6 +133,7 @@ export const CAPABILITY_FUNCTIONS = {
   patchMeta: 'session::patch-meta',
   archive: 'session::archive',
   snooze: 'session::snooze',
+  settle: 'session::settle',
   chatGroups: 'session::groups::save',
   needsYou: 'harness::needs-you::list',
   folders: 'harness::folders::list',
@@ -154,6 +158,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   patchMeta: false,
   archive: false,
   snooze: false,
+  settle: false,
   chatGroups: false,
   needsYou: false,
   folders: false,
@@ -249,6 +254,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     patchMeta: ids.has(CAPABILITY_FUNCTIONS.patchMeta),
     archive: ids.has(CAPABILITY_FUNCTIONS.archive),
     snooze: ids.has(CAPABILITY_FUNCTIONS.snooze),
+    settle: ids.has(CAPABILITY_FUNCTIONS.settle),
     chatGroups: ids.has(CAPABILITY_FUNCTIONS.chatGroups),
     needsYou: ids.has(CAPABILITY_FUNCTIONS.needsYou),
     folders: ids.has(CAPABILITY_FUNCTIONS.folders),

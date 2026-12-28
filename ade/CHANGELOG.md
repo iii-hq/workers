@@ -68,6 +68,13 @@
   a sleeping chat you open says how long is left, with "Wake now", and does not ring when its turn
   ends. "Woke" stays on a row until you open the chat. Needs a session-manager with `session::snooze`
   and a harness that wakes a snoozed chat when it needs you; with older ones nothing changes.
+- **Settle a chat.** The check on its row, its menu or the command palette says that it is done. It goes to
+  "Settled" at the end of the list, folded, the last one on top, on every device; its files and its
+  history stay. Writing in it opens it again. One that still works stands in its place, "Settles when
+  it’s done" with "Keep open", and folds away after its turn. An open one says "Settled · Reopen" above
+  the message; looking at it changes nothing. Undo takes it back. A pinned chat has to be unpinned
+  first, and one that needs you dealt with. Archiving is in the menu now. Needs a session-manager with
+  `session::settle`; with an older one nothing changes.
 - **A Working section, if you want one.** "Working section" in the list's view options moves the chats
   at work into a folded section below the others, the one you wrote to last on top. A chat comes back
   two seconds after its turn, so the list stays still between two turns, and at once when it needs you

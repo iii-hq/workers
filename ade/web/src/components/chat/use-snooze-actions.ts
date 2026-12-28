@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { ChatSnoozing, SnoozeWish } from '@/hooks/use-chat-placement'
 import { isChildSession } from '@/lib/archive-calls'
+import { settledChats } from '@/lib/chat-settled'
 import {
   approvalHolds,
   asksAfter,
@@ -184,8 +185,13 @@ export function useSnoozeActions({
       // Woken in the same moment, or it asks by now: it stays open.
       if (!slept.has(id) || !snooze || asksAfter(chats, id, snooze.at)) return
       const asleep = asleepChats(chats, Date.now())
+      const settled = settledChats(chats)
       onLeave(
-        nextAwakeChat(list, slept, (id) => byId.has(id) && !asleep.has(id)),
+        nextAwakeChat(
+          list,
+          slept,
+          (id) => byId.has(id) && !asleep.has(id) && !settled.has(id),
+        ),
       )
     },
     [change, now],

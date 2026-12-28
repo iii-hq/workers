@@ -73,7 +73,7 @@ export interface ConversationGroup {
   /** Filed under Archived: the Archived section itself, or a project in it. */
   archived?: boolean
   /** What stands aside below the others, folded at first (`list-sections`). */
-  shelf?: 'working' | 'snoozed'
+  shelf?: 'working' | 'snoozed' | 'settled'
   /** A group of the person's (`chat-groups`). */
   chatGroup?: ChatGroup
   /** One of its chats is pinned, so the group stands under Pinned. */

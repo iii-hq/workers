@@ -37,6 +37,7 @@ let refuses: boolean
 let answer: Promise<void> | undefined
 let left: (string | undefined)[]
 let failure: string | null
+let actions: ReturnType<typeof useSnoozeActions>
 
 const set = async (id: string, to: SnoozeWish) => {
   calls.push([id, to])
@@ -77,6 +78,7 @@ function List({
     openId,
     onLeave: (next) => left.push(next),
   })
+  actions = snooze
   return (
     <>
       <CustomSnoozeDialogHost />
@@ -319,6 +321,17 @@ describe('the open chat', () => {
       show(shown.map((c) => (c.id === 'b' ? { ...c, snoozed: { at: 1 } } : c))),
     )
     await act(async () => done())
+    expect(left).toEqual(['c'])
+  })
+
+  it('goes past what is settled, also without the list’s order', async () => {
+    const done = chat('b', { settled: { at: 1 }, updatedAt: 9 })
+    render([chat('a'), done, chat('c')], { openId: 'a' })
+    // As the command palette asks for it.
+    await act(async () => {
+      actions.snooze(['a'], {})
+      await vi.advanceTimersByTimeAsync(0)
+    })
     expect(left).toEqual(['c'])
   })
 

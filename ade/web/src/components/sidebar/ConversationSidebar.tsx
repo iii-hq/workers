@@ -45,6 +45,7 @@ import { hideSideChats, sideChatOf } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { type ChatGroup, chatGroupKey } from '@/lib/chat-groups'
 import { moveBeside, useChatListArrangement } from '@/lib/chat-list-arrangement'
+import { settledChats, settledRows, settleViews } from '@/lib/chat-settled'
 import { approvalHolds, asleepChats, asleepRows } from '@/lib/chat-snooze'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import {
@@ -90,6 +91,7 @@ import { useSidebarRowLayout } from '@/lib/sidebar-row-layout-store'
 import { cn } from '@/lib/utils'
 import type { Conversation, ModelOption } from '@/types/chat'
 import type { GroupActions } from '../chat/use-group-actions'
+import type { SettleActions } from '../chat/use-settle-actions'
 import type { SnoozeActions } from '../chat/use-snooze-actions'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
@@ -134,6 +136,8 @@ interface ConversationSidebarProps {
   archive?: ArchivedConversations
   /** Putting chats to sleep and waking them (`Conversation.snoozed`). */
   snooze?: SnoozeActions
+  /** Settling chats and opening them again (`Conversation.settled`). */
+  settle?: SettleActions
   /** The person's groups (`Conversation.chatGroup`). */
   groups?: GroupActions
   /** Start a chat that joins a group once it is sent. */
@@ -353,6 +357,7 @@ export function ConversationSidebar({
   older,
   archive,
   snooze,
+  settle,
   groups,
   onCreateInGroup,
   woken,
@@ -472,7 +477,7 @@ export function ConversationSidebar({
   const filing = useChatListArrangement()
   const { arrangement, archivedChats, archivedGroups, moveRow, moveGroup } =
     filing
-  const undoable = useUndoableList(pins, filing, archive)
+  const undoable = useUndoableList(pins, filing, archive, settle)
   /* The Archived section holds the engine's archive and what this browser
      filed by itself. */
   const inArchive = archive?.available ? archive.chats : NO_CHATS
@@ -752,12 +757,19 @@ export function ConversationSidebar({
   /* The chats asleep now. One that needs the person is awake at once, however
      long the engine takes to say so. */
   const canSnooze = snooze?.available === true
+  const canSettle = settle?.available === true
   const canGroup = groups?.available === true
   const wakeTime = useWakeTime(held)
   const asleep = useMemo(
     () => asleepRows(roots, asleepChats(held, wakeTime), byId),
     [roots, held, wakeTime, byId],
   )
+  /* The settled ones, as long as nothing in them goes on. */
+  const settled = useMemo(
+    () => settledRows(roots, settledChats(held), byId, pinned),
+    [roots, held, byId, pinned],
+  )
+  const settleOf = useMemo(() => settleViews(held, pinned), [held, pinned])
   /* The chats at work, off the list's own order until they are done. One that
      waits for an approval works too by its status, so not before that is read. */
   const workingOn = view.workingSection && knowsWhoWaits && needsKnown
@@ -889,6 +901,7 @@ export function ConversationSidebar({
           shownArrangement,
           {
             asleep,
+            settled,
             working,
             groupOrder: preview?.scope.startsWith(CHAT_GROUPS_SCOPE)
               ? preview.order
@@ -960,6 +973,7 @@ export function ConversationSidebar({
       archivedCount,
       archiveFailed,
       asleep,
+      settled,
       working,
       preview,
       collapsedNodes,
@@ -1296,7 +1310,12 @@ export function ConversationSidebar({
   /** The chats a person goes on to from one that they put aside. */
   const awakeOrder = () =>
     sections
-      .filter(({ group }) => !group.archived && group.shelf !== 'snoozed')
+      .filter(
+        ({ group }) =>
+          !group.archived &&
+          group.shelf !== 'snoozed' &&
+          group.shelf !== 'settled',
+      )
       .flatMap(({ group }) => group.roots.map((n) => n.conversation.id))
 
   const rowActions = useStableActions<ConversationRowActions>({
@@ -1313,6 +1332,10 @@ export function ConversationSidebar({
     snooze: (id, to, keyboard) =>
       snooze?.snooze([id], to, { order: awakeOrder(), keyboard }),
     wake: (id, keyboard) => snooze?.wake([id], { keyboard }),
+    settle: (id, to, keyboard) =>
+      to
+        ? settle?.settle([id], { order: awakeOrder(), keyboard })
+        : settle?.reopen([id], { keyboard }),
     askGroup: listGroups.askAdd,
     leaveGroup: listGroups.leave,
     dragStart: listGroups.drag.start,
@@ -1350,6 +1373,7 @@ export function ConversationSidebar({
       discardDraft,
       dropFiles,
       snooze: canSnooze,
+      settle: canSettle,
       group: canGroup,
       dragToGroup: hasGroups && !touch,
     }),
@@ -1359,6 +1383,7 @@ export function ConversationSidebar({
       discardDraft,
       dropFiles,
       canSnooze,
+      canSettle,
       canGroup,
       hasGroups,
       touch,
@@ -1428,10 +1453,13 @@ export function ConversationSidebar({
                 ? 'Needs your approval first'
                 : undefined
         }
+        settleState={canSettle && depth === 0 ? settleOf(c).state : 'open'}
+        settleNote={canSettle && depth === 0 ? settleOf(c).note : undefined}
         groupable={
           depth === 0 &&
           !group.archived &&
           group.shelf !== 'snoozed' &&
+          group.shelf !== 'settled' &&
           !isChildSession(c)
         }
         grouped={c.chatGroup !== undefined}

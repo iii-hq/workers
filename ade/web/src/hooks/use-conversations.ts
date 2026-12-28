@@ -190,6 +190,7 @@ import {
 } from './use-archived-conversations'
 import type { ChatGrouping } from './use-chat-grouping'
 import {
+  type ChatSettling,
   type ChatSnoozing,
   useChatPlacement,
   useChatPlaces,
@@ -1943,6 +1944,8 @@ export interface ConversationsApi {
   conversationRecords: Conversation[]
   /** The archive the engine keeps, and moving chats in and out of it. */
   archivedConversations: ArchivedConversations
+  /** Settling chats; `Conversation.settled` says which are. */
+  settling: ChatSettling
   /** Putting chats to sleep; `Conversation.snoozed` says which are. */
   snoozing: ChatSnoozing
   /** Groups of chats; `Conversation.chatGroup` says who is in which. */
@@ -4168,17 +4171,18 @@ export function useConversations(
   archiveOutweighsRef.current = archiveOutweighs
   archiveReadFromTopRef.current = archiveReadFromTop
 
-  const { snoozing, grouping, placed, sleepsThrough } = useChatPlacement({
-    places,
-    enabled: serverEnabled === true,
-    listReads,
-    isArchived: useCallback(
-      (id: string) => archiveRef.current.roots.has(id),
-      [],
-    ),
-    beginRead: beginSessionRead,
-    readAgain: lookupSessionMeta,
-  })
+  const { settling, snoozing, grouping, placed, sleepsThrough } =
+    useChatPlacement({
+      places,
+      enabled: serverEnabled === true,
+      listReads,
+      isArchived: useCallback(
+        (id: string) => archiveRef.current.roots.has(id),
+        [],
+      ),
+      beginRead: beginSessionRead,
+      readAgain: lookupSessionMeta,
+    })
   sleepsThroughRef.current = sleepsThrough
   const draftGroups = useDraftGroups(conversations, grouping.assign)
   const { set: setDraftGroup } = draftGroups
@@ -5556,6 +5560,7 @@ export function useConversations(
     conversations: placedConversations,
     conversationRecords: placedRecords,
     archivedConversations: placedArchive,
+    settling,
     snoozing,
     grouping,
     draftGroups,

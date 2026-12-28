@@ -2,9 +2,9 @@
  * Where each chat of the list stands: what the person put aside comes out of
  * the grouping they chose, and stands in sections of its own below it.
  *
- * The first that fits wins: archived, snoozed, in a group (which stands under
- * Pinned with one pinned chat in it), pinned, at work, then today's grouping
- * (`conversation-groups`).
+ * The first that fits wins: archived, snoozed, settled, in a group (which
+ * stands under Pinned with one pinned chat in it), pinned, at work, then
+ * today's grouping (`conversation-groups`).
  */
 import type { ChatProject } from './backend/projects'
 import { chatGroupKey, chatGroupsOf } from './chat-groups'
@@ -29,6 +29,7 @@ import {
 } from './conversation-tree'
 
 export const SNOOZED_GROUP_KEY = 'snoozed'
+export const SETTLED_GROUP_KEY = 'settled'
 export const WORKING_GROUP_KEY = 'working'
 
 /** Sections that stand aside start folded; the rest starts open. */
@@ -62,6 +63,8 @@ export function openRows(
 export interface ListPlaces {
   /** The snooze of each main row that is asleep, or whose main chat is. */
   asleep: ReadonlyMap<string, ChatSnooze>
+  /** Since when each main row is settled, or its main chat. */
+  settled?: ReadonlyMap<string, number>
   /** The chats of the Working section, each with its place, the newest on top.
    *  None that stands elsewhere is in it; empty while it is off. */
   working: ReadonlyMap<string, number>
@@ -91,6 +94,8 @@ function groupSections(
   return applySavedOrder(sections, (section) => section.key, order)
 }
 
+const NONE_SETTLED: ReadonlyMap<string, number> = new Map()
+
 export const NO_PLACES: ListPlaces = { asleep: new Map(), working: new Map() }
 
 /** The first to wake first, those without a time last, then the newest. */
@@ -108,10 +113,16 @@ export function listSections(
   pinned: ReadonlySet<string>,
   chatProjects: readonly ChatProject[] | undefined,
   arrangement: ChatListArrangement,
-  { asleep, working, groupOrder }: ListPlaces = NO_PLACES,
+  {
+    asleep,
+    settled = NONE_SETTLED,
+    working,
+    groupOrder,
+  }: ListPlaces = NO_PLACES,
 ): ConversationGroup[] {
   const filedAway = isFiledAway(arrangement, chatProjects)
   const snoozed: ConvNode[] = []
+  const done: ConvNode[] = []
   const atWork: ConvNode[] = []
   const inGroups: ConvNode[] = []
   const rest: ConvNode[] = []
@@ -119,6 +130,7 @@ export function listSections(
     const { id } = node.conversation
     if (filedAway(node)) rest.push(node)
     else if (asleep.has(id)) snoozed.push(node)
+    else if (settled.has(id)) done.push(node)
     else if (node.conversation.chatGroup) inGroups.push(node)
     else if (working.has(id)) atWork.push(node)
     else rest.push(node)
@@ -145,6 +157,17 @@ export function listSections(
       label: 'Snoozed',
       roots: snoozed.sort(byWakeTime(asleep)),
       shelf: 'snoozed',
+    },
+    {
+      key: SETTLED_GROUP_KEY,
+      label: 'Settled',
+      // The last settled on top.
+      roots: done.sort(
+        (a, b) =>
+          (settled.get(b.conversation.id) ?? 0) -
+          (settled.get(a.conversation.id) ?? 0),
+      ),
+      shelf: 'settled',
     },
   ]
   const shelves = all.filter((shelf) => shelf.roots.length > 0)
