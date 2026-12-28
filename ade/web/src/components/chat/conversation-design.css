@@ -357,6 +357,15 @@
   left: 0;
   bottom: 1px;
 }
+/* How the checks of a linked pull request stand, behind its link: read, never
+   copied with the text. */
+.chat-link-checks {
+  display: inline-block;
+  margin-left: 5px;
+  font-size: var(--text-xs);
+  color: var(--color-ink-faint);
+  user-select: none;
+}
 /* The ↗ after a web link: it leaves the app (a new tab). Quiet until the
    link is hovered, and never underlined with the text. */
 .chat-prose .chat-link-arrow {

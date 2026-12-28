@@ -439,6 +439,7 @@ function LinkTarget({
     >
       {item.mark}
       <InsideLink.Provider value>{children}</InsideLink.Provider>
+      {item.checks}
       <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
     </a>
   )
@@ -515,6 +516,7 @@ function InlineCode({
         <code className={cn(INLINE_CODE_CLASS, className)} {...rest}>
           {children}
         </code>
+        {item.checks}
         <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
       </a>
     )

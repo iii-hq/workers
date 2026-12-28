@@ -299,6 +299,7 @@ import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
+import { FollowLinkedChecks } from './FollowLinkedChecks'
 import { LinkedItemsContext } from './linked-item-look'
 import { MessageList, resolveEmptyState } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
@@ -4911,6 +4912,16 @@ export function ChatView({
         className="chat-conversation-body flex min-h-0 flex-1 flex-col"
         data-welcome={welcome || undefined}
       >
+        {conversationsCtx ? (
+          <FollowLinkedChecks
+            linked={linked}
+            status={conversation.status}
+            chatRef={conversationBodyRef}
+            githubAvailable={conversationsCtx.githubAvailable}
+            shellAvailable={conversationsCtx.shellAvailable}
+            workingDir={conversation.workingDir ?? null}
+          />
+        ) : null}
         <WelcomeHandoff
           bodyRef={conversationBodyRef}
           welcome={welcome}

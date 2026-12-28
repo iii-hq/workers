@@ -81,6 +81,7 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
+import { useGhRunner } from '@/hooks/use-gh-runner'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import { useLiveChecks } from '@/hooks/use-live-checks'
@@ -106,12 +107,9 @@ import {
   collectChatTickets,
   createPullRequestPrompt,
   dismissedPullRequests,
-  folderGh,
-  type GhRunner,
   type GitFileChange,
   type GitSummary,
   ghSource,
-  githubWorkerGh,
   isDefaultBranch,
   type KanbanBoard,
   keepUnread,
@@ -638,24 +636,11 @@ export function ChatContextPanel({
   const mentionedKey = mentioned.map((pr) => `${pr.repo}#${pr.number}`).join()
   const repo = summary?.repo ?? null
   const branch = summary?.branch ?? null
-  // `gh` for reads and actions: the github worker when it is there,
-  // otherwise `gh` in the folder.
-  const ghVia = githubAvailable
-    ? 'worker'
-    : shellAvailable && workingDir
-      ? 'folder'
-      : null
-  const withGh = useCallback(async (): Promise<GhRunner | null> => {
-    if (!ghVia) return null
-    const client = await getIiiClient()
-    const call = client.call.bind(client)
-    return ghVia === 'worker' || !workingDir
-      ? githubWorkerGh(call)
-      : folderGh(call, workingDir)
-  }, [ghVia, workingDir])
+  // `gh` for reads and actions.
+  const withGh = useGhRunner({ githubAvailable, shellAvailable, workingDir })
   const readPullRequest = useCallback<ReadPullRequest>(
     async ({ repo, number }) => {
-      const gh = await withGh()
+      const gh = await withGh?.()
       return gh && ghSource(gh).view(repo, number)
     },
     [withGh],
@@ -669,13 +654,13 @@ export function ChatContextPanel({
   // biome-ignore lint/correctness/useExhaustiveDependencies: mentionedKey stands for `mentioned`; status and prTick re-read
   useEffect(() => {
     if (!active) return
-    if (!ghVia || (!(repo && branch) && mentioned.length === 0)) {
+    if (!withGh || (!(repo && branch) && mentioned.length === 0)) {
       setPullRequests([])
       return
     }
     let alive = true
     void (async () => {
-      const gh = await withGh()
+      const gh = await withGh?.()
       const read = gh
         ? await readPullRequests(ghSource(gh), {
             repo,
@@ -703,7 +688,7 @@ export function ChatContextPanel({
     }
   }, [
     active,
-    ghVia,
+    withGh,
     workingDir,
     repo,
     branch,
@@ -760,10 +745,10 @@ export function ChatContextPanel({
     rows: pullRequests.filter(shown),
     since: `${repo}@${branch} ${conversation.status} ${focusTick}`,
     read:
-      active && ghVia
+      active && withGh
         ? (pr) =>
             readSharedChecks(pr, async () => {
-              const gh = await withGh()
+              const gh = await withGh?.()
               return gh && ghSource(gh).checks(pr.repo, pr.number)
             })
         : null,
@@ -808,7 +793,7 @@ export function ChatContextPanel({
     setPrBusy((current) => ({ ...current, [pullRequestKey(pr)]: on }))
   const [prError, setPrError] = useState<string | null>(null)
   const actOnPr = async (pr: PullRequestRow, action: PullRequestAction) => {
-    const gh = await withGh()
+    const gh = await withGh?.()
     if (!gh) return
     busy(pr, true)
     setPrError(null)
@@ -833,7 +818,7 @@ export function ChatContextPanel({
       onAutoFixChange(pullRequestKey(pr), null)
       return
     }
-    const gh = await withGh()
+    const gh = await withGh?.()
     if (!gh) return
     busy(pr, true)
     try {
@@ -1493,7 +1478,7 @@ export function ChatContextPanel({
               <LinkItemButton
                 sessionId={conversation.id}
                 repo={repo}
-                readPullRequest={ghVia ? readPullRequest : undefined}
+                readPullRequest={withGh ? readPullRequest : undefined}
               />
             ) : undefined
           }
@@ -1580,10 +1565,10 @@ export function ChatContextPanel({
                         : undefined
                     }
                     busy={!!prBusy[pullRequestKey(pr)]}
-                    canWrite={ghVia !== null}
+                    canWrite={withGh !== null}
                     autoFix={pullRequestKey(pr) in autoFixing}
                     autoFixAvailable={
-                      ghVia !== null && Boolean(onAutoFixChange && onAskAgent)
+                      withGh !== null && Boolean(onAutoFixChange && onAskAgent)
                     }
                     onViewChanges={() =>
                       workingDir && pr.headRefName === branch
