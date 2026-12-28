@@ -35,7 +35,8 @@
   when anything came up, or at the worker's next start when it died. `sweep`
   does that for all of a repository's worktrees unused for `unused_days`,
   except those in the required list `in_use`. `dry_run` only says what would
-  happen. The checks follow T3 Code's (MIT).
+  happen. Where the system does not tell what runs in a folder (neither Linux
+  nor macOS), `remove` needs `nobody_there: true`. The checks follow T3 Code's (MIT).
 - **A new worktree shares its files' disk space.** On APFS, Btrfs and XFS,
   `shell::worktree::create` clones a checkout the worker keeps for that instead
   of writing every file again; other disks get an ordinary checkout. Up to
@@ -316,6 +317,18 @@
 
 ### Fixed
 
+- **A `worker:` written as a bare path, and a reserved `environment` name, get
+  their notice too.** The check of a written `worker-compose.yaml` passed on
+  one validator code, `INVALID_COMPOSE_FILE`. A `worker: ./workers/orders`,
+  which `compose::add` accepts and the file does not, and an
+  `environment: { III_NAMESPACE: ... }` came back with no notice, and the file
+  started nothing. `UNSUPPORTED_WORKER_SOURCE` and `RESERVED_ENV_OVERRIDE` are
+  passed on as well; their messages name the container and, for the second,
+  the reserved name. A file that names an `env_file` gets no notice for a
+  reserved name: the validator reads that file on the daemon's disk.
+- **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
+  console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
+  invisible, the others pale.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine

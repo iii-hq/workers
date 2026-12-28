@@ -7,6 +7,7 @@
 //! Engine-backed coverage: tests/integration.rs (reconcile, restart restore).
 use std::collections::HashMap;
 
+use crate::catalog::model_manifest::ModelManifest;
 use crate::state::{state_get, state_set};
 use crate::types::errors::is_function_not_found;
 use crate::types::model::Model;
@@ -77,22 +78,20 @@ impl CatalogStore {
         Ok(())
     }
 
+    /// Models as readers see them: the stored rows, with what the provider left
+    /// open filled in from the model file ([`ModelManifest`]).
     pub async fn slice(&self, provider: &str) -> Vec<Model> {
-        self.slices
-            .lock()
-            .await
+        let slices = self.slices.lock().await;
+        slices
             .get(provider)
-            .cloned()
-            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .map(filled)
+            .collect()
     }
     pub async fn all(&self) -> Vec<Model> {
-        self.slices
-            .lock()
-            .await
-            .values()
-            .flatten()
-            .cloned()
-            .collect()
+        let slices = self.slices.lock().await;
+        slices.values().flatten().map(filled).collect()
     }
     pub async fn model_ids(&self) -> Vec<(String, Vec<String>)> {
         self.slices
@@ -103,12 +102,11 @@ impl CatalogStore {
             .collect()
     }
     pub async fn get(&self, provider: &str, id: &str) -> Option<Model> {
-        self.slices
-            .lock()
-            .await
+        let slices = self.slices.lock().await;
+        slices
             .get(provider)
             .and_then(|s| s.iter().find(|m| m.id == id))
-            .cloned()
+            .map(filled)
     }
 
     async fn persist(&self, slices: &HashMap<String, Vec<Model>>) -> Result<(), Error> {
@@ -144,6 +142,12 @@ impl CatalogStore {
         self.prepare_slice(provider, models).await?.commit();
         Ok(())
     }
+}
+
+fn filled(model: &Model) -> Model {
+    let mut model = model.clone();
+    ModelManifest::bundled().fill(&mut model);
+    model
 }
 
 #[cfg(test)]
@@ -201,6 +205,22 @@ mod tests {
         );
         prepared.commit();
         assert_eq!(store.slice("anthropic").await, vec![model("new")]);
+    }
+
+    #[tokio::test]
+    async fn readers_see_the_file_and_the_stored_row_stays_the_providers() {
+        let store = store_with_persistence(Ok(()));
+        let row = model("claude-opus-5-6");
+        store
+            .set_slice("anthropic", vec![row.clone()])
+            .await
+            .expect("persists");
+        let read = store.get("anthropic", "claude-opus-5-6").await.unwrap();
+        let efforts = read.reasoning_efforts.as_ref().expect("efforts filled");
+        assert_eq!(efforts.last().unwrap().effort, "max");
+        assert_eq!(store.slice("anthropic").await, vec![read.clone()]);
+        assert_eq!(store.all().await, vec![read]);
+        assert_eq!(store.slices.lock().await["anthropic"], vec![row]);
     }
 
     #[tokio::test(start_paused = true)]

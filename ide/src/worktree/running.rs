@@ -21,13 +21,31 @@ pub async fn running(folder: &Path, place: &Path, order: &Order<'_>) -> Option<S
     {
         return Some("has a terminal open in it".into());
     }
-    match runs_in(place) {
+    said(runs_in(place), order.nobody_there)
+}
+
+fn said(runs: Runs, nobody_there: bool) -> Option<String> {
+    match runs {
         Runs::Nobody => None,
         Runs::In(process) => Some(format!("has a process running in it, {process}")),
-        // A person who asks for this very one knows; a rule does not.
-        Runs::Unknown if order.asked => None,
+        Runs::Unknown if nobody_there => None,
         Runs::Unknown => {
             Some("may still be worked in: this system does not tell what runs there".into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Also on the systems these tests run on, which do tell.
+    #[test]
+    fn not_knowing_keeps_it_unless_the_caller_says_nobody_is_there() {
+        let why = said(Runs::Unknown, false).unwrap();
+        assert!(why.starts_with("may still be worked in"), "{why}");
+        assert_eq!(said(Runs::Unknown, true), None);
+        // Saying so does not count against what is seen.
+        assert!(said(Runs::In("vite".into()), true).is_some());
     }
 }

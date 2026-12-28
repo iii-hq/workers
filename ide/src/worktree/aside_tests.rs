@@ -20,7 +20,7 @@ async fn delete_after(r: &Repos, folder: &Path, between: impl FnOnce()) -> Vec<S
     let order = Order {
         remotes: &Remotes::default(),
         terminals: None,
-        asked: true,
+        nobody_there: true,
         dry_run: false,
     };
     between();

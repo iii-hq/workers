@@ -708,7 +708,8 @@ export function useWorktreeOps(
           return [`created ${basename(wt.path)}`, wt.note].filter(Boolean).join('. ')
         }
         const { moved } = await page.moveIde(await pathIn(current, wt), true)
-        return moved ? wt.note : `created ${basename(wt.path)}; it stayed where it was`
+        if (moved) return wt.note
+        return [`created ${basename(wt.path)}; it stayed where it was`, wt.note].filter(Boolean).join('. ')
       }),
     prune: () =>
       perform('prune', async (current) => {
