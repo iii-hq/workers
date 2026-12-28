@@ -7,6 +7,23 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
+  harness says a conversation asks the person first (`limited`), the built-in
+  `codex` runs in `workspace-write` or `read-only`, where a command has no network;
+  a request to run one that calls iii goes to the harness, which allows it, refuses
+  it or has the person asked, `auto_allow` allows nothing, and no card has an
+  "always" of the agent's own. A turn whose commands would not know their engine, or
+  whose message is a command no person wrote, fails and says why. The description of
+  that built-in declares `limits`; no other agent's does. While a rule of the
+  person's own (`~/.codex/rules`, the project's, the machine's) lets `iii`, or a
+  program that runs anything, out of the sandbox with no request, it doesn't:
+  `limits_detail` names the rule and its file, and a turn fails with the same words
+  unless the person knows (`unheld`).
+- **What a client says of a conversation** (`instructions` of a turn) ends the note
+  on iii. The description declares `instructions` where the agent gets that note.
+- **What was said aloud in a conversation** (`said` of a turn and of a steer) is a
+  block of its own after the person's message, for every agent. The description
+  declares `said`.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
@@ -104,7 +121,7 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   Linux and macOS the agent's own sign-in command in a terminal that the app
   shows, and its sign-out. Both end in a probe. A chat's kept agent process
   from before a sign-in or sign-out is replaced at the next message. What a
-  signed-out agent's row and chat say points to Settings › Harnesses when the
+  signed-out agent's row and chat say points to that harness's settings when the
   sign-in can run there. See "Signing in and out from the app" in the README.
 - **ACP version 2 for the built-in Codex.** The worker offers version 2 to
   the `codex` built-in and speaks version 1 with every other agent and with
@@ -183,6 +200,19 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Changed
 
+- **The agent reads a file's name where the message has it.** The sentence had
+  the file's path in that place. Now it has the name, as the person sees it
+  (`compare report.pdf with login.png`), and the list below says which path each
+  name is. With more than one picture, each comes behind its name, for agents
+  that take pictures. The prompt of a message without such a file is the same as
+  before.
+- **Attached files of up to 200 MiB.** A file comes from session-manager in
+  pieces of 8 MiB, straight to the disk, and is checked against its size and
+  SHA-256; it was asked for whole, which one message carries up to 47 MiB. A
+  piece that fails is asked for twice more, and a session-manager that does not
+  answer holds a message up for a minute in all. When the disk is full, the list
+  of files says so and no part of the file stays. The uploads folder now keeps
+  1 GiB (it was 256 MiB) before the oldest go, room for five of the largest.
 - **A mode the agent left by itself stays left.** When an agent changes its
   mode on its own, the next message no longer sets the entry's `mode` again.
   One chat's mode no longer becomes the mode every other chat of the agent
@@ -216,6 +246,12 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- **A picture's file is the one that was attached.** The app also sends an image
+  to show, which may be a smaller copy, and that one was saved under the
+  picture's name. The agent's file is now the original. The image's own bytes are
+  saved when the original can't be fetched, or is a picture that agents don't
+  open, such as a phone's HEIC that the app converted: `IMG_1.HEIC` is then
+  `IMG_1.jpg` on the disk.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It
   may hold a secret, and `iii call` refuses it. As with a user name, a password
   or a query string, agents get no `III_URL` and no note: their `iii` tool then
@@ -228,6 +264,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   knows the field. A text field that is not one choice's own free text (required, extending
   no choice, or one of several that extend the same choice) is a question of its own; before,
   the whole form was not shown.
+- **A permission card takes only the agent's options.** It showed the "Something else" row,
+  and what the person typed there never reached the agent: it declined the request. The
+  card says `free_text: false`, and the row is gone, with a harness worker that knows the
+  field.
 - **A turn the agent stops itself no longer says "stopped by user."** An agent that ends its
   prompt as cancelled with no stop sent to it (omp after a declined or unanswered question)
   left the chat's "stopped by user." line. The chat now says "The agent stopped the turn
