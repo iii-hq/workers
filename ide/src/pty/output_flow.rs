@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 
 /// What may travel unanswered, up to the end of a read: two to three seconds at
 /// 50 KB/s. That is 64 to 96 KiB of output, and as much per round trip on a fast
-/// line: nothing to notice nearby, 640 KiB/s when the answer takes 100 ms.
+/// line: nothing to notice nearby, about 640 KiB/s when the answer takes 100 ms.
 const UNANSWERED_BYTES: usize = 96 * 1024;
 /// What travels between two questions. Several of them are open at a time, so
 /// on a fast line an answer is there before anything has to wait for it.
@@ -27,7 +27,7 @@ const ENVELOPE_BYTES: usize = 400;
 /// it.
 pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long nothing is asked of a page that didn't answer: a phone that sleeps
-/// must not hold up a build again and again.
+/// may hold a build up for 15 s in 75, not all the time.
 const LEFT_ALONE: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
