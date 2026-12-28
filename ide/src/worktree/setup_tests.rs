@@ -443,3 +443,22 @@ async fn work_in_a_worktree_a_second_call_was_given_outlives_a_cancel_of_the_fir
     assert_eq!(Path::new(&given.path), folder);
     assert!(work.exists(), "the cancel deleted the second call's work");
 }
+
+#[tokio::test]
+async fn a_cancel_after_a_worktree_was_handed_out_removes_nothing() {
+    let (_dir, repo) = cloned();
+    let all = Setups::new(None);
+    let made = make(&all, &repo, "first", "a").await.unwrap();
+    let given = make(&all, &repo, "second", "a").await.unwrap();
+    assert_eq!((given.created, &given.path), (false, &made.path));
+    let work = Path::new(&given.path).join("work.txt");
+    std::fs::write(&work, "an hour of work").unwrap();
+    for id in ["second", "first"] {
+        let answer = all.cancel(id).await;
+        assert!(!answer.cancelled);
+        assert_eq!(answer.setup.unwrap().phase, Phase::Done);
+    }
+    assert!(work.exists());
+    assert_eq!(sh(&repo, &["worktree", "list"]).lines().count(), 2);
+    assert!(!sh(&repo, &["branch", "--list", "a"]).is_empty());
+}
