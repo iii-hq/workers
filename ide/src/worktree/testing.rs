@@ -9,19 +9,20 @@ use super::remove::{RemoveRequest, Removed, remove};
 use crate::config::ShellConfig;
 
 pub fn sh(cwd: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
+    let mut git = std::process::Command::new("git");
+    // A hook that starts these tests has some, and they name its repository.
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            git.env_remove(name);
+        }
+    }
+    let out = git
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
         // Git tidies up in the background after a commit, and that would be a
         // process at work in the folder.
         .args(["-c", "commit.gpgsign=false", "-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(cwd)
-        // As a hook that starts these tests would have them.
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_OBJECT_DIRECTORY")
         .output()
         .unwrap();
     assert!(

@@ -24,18 +24,19 @@ fn cfg() -> ShellConfig {
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn git(cwd: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let mut git = Command::new("git");
+    // A hook that starts these tests has some, and they name its repository.
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            git.env_remove(name);
+        }
+    }
+    let out = git
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
         .args(["-c", "commit.gpgsign=false"])
         .args(args)
         // `status` must not put an index right before it was looked at.
         .env("GIT_OPTIONAL_LOCKS", "0")
-        // As a hook that starts these tests would have them.
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_OBJECT_DIRECTORY")
         .current_dir(cwd)
         .output()
         .unwrap();

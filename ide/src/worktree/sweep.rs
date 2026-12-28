@@ -135,10 +135,11 @@ async fn look_at(
     let (Some(wt), Some(marked)) = (found, mark::of(common, folder)) else {
         return Ok(None);
     };
-    if rule.dry_run && is_under_way(&marked.admin) {
+    if !rule.dry_run {
+        set_right(folder, &marked)?;
+    } else if is_under_way(&marked.admin) {
         return Ok(Some(Fate::Stays(UNDER_WAY.into())));
     }
-    set_right(folder, &marked)?;
     let here = comparable(folder);
     // Not the other way round: one chat in the home folder would keep them all.
     // What it did in a worktree left its traces there, or changes.

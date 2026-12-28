@@ -93,11 +93,12 @@ pub async fn remove(
             "{shown} was not made by this worker's shell::worktree::create; remove it with git worktree remove"
         )));
     };
-    if req.dry_run && is_under_way(&marked.admin) {
+    if !req.dry_run {
+        set_right(&folder, &marked)?;
+    } else if is_under_way(&marked.admin) {
         let why = format!("{shown} stays: {UNDER_WAY}");
         return Err(FsError::new("S224", why));
     }
-    set_right(&folder, &marked)?;
     let order = Order {
         remotes: &Remotes::default(),
         terminals: terminals.as_ref(),
