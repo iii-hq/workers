@@ -6,7 +6,6 @@ import {
 } from '@/components/shadcn/tooltip'
 import { Pressable } from '@/components/ui/Pressable'
 import { type SentFrom, sentFromText } from '@/lib/sent-from'
-import { actionClassName } from './CopyMessageButton'
 
 const HAND_HELD = ['phone', 'tablet']
 
@@ -26,7 +25,7 @@ export function SentFromMark({ from }: { from: SentFrom }) {
           <Pressable
             aria-label={text}
             data-message-action="sent-from"
-            className={actionClassName}
+            className="chat-message-action relative flex size-12 shrink-0 cursor-default items-center justify-center text-ink-ghost hover:text-ink sm:size-5"
           />
         }
       >
