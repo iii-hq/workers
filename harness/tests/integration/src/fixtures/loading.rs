@@ -117,7 +117,7 @@ pub enum ScenarioIntervention {
     OtherHarness { steps: Vec<OtherHarnessStep> },
 }
 
-/// One step of a schedule whose agent runs in a stand-in harness.
+/// One step taken after the send, for schedules and stand-in harnesses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OtherHarnessStep {
     /// Call `function_id` and keep its answer as `label`.
@@ -125,6 +125,14 @@ pub enum OtherHarnessStep {
         label: String,
         function_id: String,
         payload: serde_json::Value,
+    },
+    /// Call `function_id` until its answer contains `expected`, and keep that
+    /// answer as `label`.
+    CallUntil {
+        label: String,
+        function_id: String,
+        payload: serde_json::Value,
+        expected: serde_json::Value,
     },
     /// Run the schedule now and wait until `harness` is given the turn.
     RunReaches {
@@ -350,6 +358,7 @@ impl ScenarioFixture {
                     for step in steps {
                         match step {
                             OtherHarnessStep::Call { label, .. }
+                            | OtherHarnessStep::CallUntil { label, .. }
                             | OtherHarnessStep::RunEnds { label, .. } => anyhow::ensure!(
                                 labels.insert(label),
                                 "other-harness label {label:?} is used twice"

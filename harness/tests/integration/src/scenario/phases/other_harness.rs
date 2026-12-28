@@ -1,14 +1,19 @@
+use std::sync::Mutex;
 use std::time::Duration;
 
+use anyhow::Context;
 use serde_json::{Map, Value, json};
 
 use crate::client::DEFAULT_CALL_TIMEOUT_MS;
 use crate::deadline::Deadline;
 use crate::discovery;
+use crate::expand::Placeholders;
 use crate::fixtures::OtherHarnessStep;
+use crate::matcher;
 use crate::runtime::{RunError, RunErrorKind, RunPhase};
 use crate::services::RunServices;
 use crate::stand_in_harness::StandInHarness;
+use crate::types::script::JsonMatcherV1;
 
 use super::super::runner::ScenarioRunner;
 use super::super::state::ActiveTurn;
@@ -32,15 +37,18 @@ impl ScenarioRunner<'_> {
             .map_err(|error| {
                 RunError::runner(RunPhase::Intervene, "wait for cron to find State", error)
             })?;
+        let placeholders = Placeholders::new(&self.run_id, &self.session_id);
         for step in steps {
-            let answer = take_step(services, step, deadline).await.map_err(|error| {
-                RunError::with_source(
-                    RunPhase::Intervene,
-                    RunErrorKind::Contract,
-                    format!("other-harness step {step:?}"),
-                    error,
-                )
-            })?;
+            let answer = take_step(services, step, &placeholders, deadline)
+                .await
+                .map_err(|error| {
+                    RunError::with_source(
+                        RunPhase::Intervene,
+                        RunErrorKind::Contract,
+                        format!("other-harness step {step:?}"),
+                        error,
+                    )
+                })?;
             if let Some((label, answer)) = answer {
                 control.insert(label.clone(), answer);
             }
@@ -59,6 +67,7 @@ impl ScenarioRunner<'_> {
 async fn take_step<'a>(
     services: &RunServices,
     step: &'a OtherHarnessStep,
+    placeholders: &Placeholders,
     deadline: Deadline,
 ) -> anyhow::Result<Option<(&'a String, Value)>> {
     match step {
@@ -67,7 +76,37 @@ async fn take_step<'a>(
             function_id,
             payload,
         } => {
-            let answer = call(services, function_id, payload.clone(), deadline).await?;
+            let mut payload = payload.clone();
+            placeholders.expand_value(&mut payload)?;
+            let answer = call(services, function_id, payload, deadline).await?;
+            Ok(Some((label, answer)))
+        }
+        OtherHarnessStep::CallUntil {
+            label,
+            function_id,
+            payload,
+            expected,
+        } => {
+            let mut payload = payload.clone();
+            placeholders.expand_value(&mut payload)?;
+            let expected = JsonMatcherV1::Subset {
+                expected: expected.clone(),
+                normalize: None,
+            };
+            let seen = Mutex::new(String::from("no answer"));
+            let answer = deadline
+                .poll_until("the answer a step waits for", POLL_INTERVAL, || async {
+                    let answer = call(services, function_id, payload.clone(), deadline).await?;
+                    let matched = matcher::evaluate(label, &expected, Some(&answer));
+                    if matched.passed {
+                        return Ok(Some(answer));
+                    }
+                    *seen.lock().expect("last answer") = format!("{}: {answer}", matched.detail);
+                    Ok(None)
+                })
+                .await;
+            let answer =
+                answer.with_context(|| format!("at last {}", seen.lock().expect("last answer")))?;
             Ok(Some((label, answer)))
         }
         OtherHarnessStep::RunReaches {

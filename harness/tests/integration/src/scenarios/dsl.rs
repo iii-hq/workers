@@ -528,7 +528,8 @@ impl Scenario {
     }
 
     /// Take `steps` in order after the send. `run.control` holds their answers
-    /// by label, and under `turns` what each stand-in harness was given.
+    /// by label, and under `turns` what each stand-in harness was given. Their
+    /// payloads may name `{{session_id}}`, the chat of the send.
     pub(super) fn other_harness_steps(
         mut self,
         steps: impl IntoIterator<Item = OtherHarnessStep>,
@@ -619,6 +620,20 @@ impl OtherHarnessStep {
             label: label.to_string(),
             function_id: function_id.to_string(),
             payload,
+        }
+    }
+
+    pub(super) fn call_until(
+        label: &str,
+        function_id: &str,
+        payload: Value,
+        expected: Value,
+    ) -> Self {
+        Self::CallUntil {
+            label: label.to_string(),
+            function_id: function_id.to_string(),
+            payload,
+            expected,
         }
     }
 
