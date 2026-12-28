@@ -1505,7 +1505,8 @@ tools }` changes only the names it holds, so two clients that switch different
 names both count, and `null` takes a name's switch away; in the settings `true`
 does that too. Any other shape is `bad_setting` with `field: "tools"`. A stored
 value that is not `true` or `false` counts as off. Only a person changes the
-switches: an agent's call with `tools` in it is refused (`person_only`).
+switches: an agent's call with `tools` in it is refused (`person_only`), also
+as a call that another one makes (below), and an observer's.
 
 What is off is worked out at the start of each turn from the root
 conversation's project, for sub-agents and side chats too, as for
@@ -1515,7 +1516,9 @@ stays off, beside what is off in general, and the turn runs. For iii's own agent
 
 - A skill that is off is not in the list a conversation starts with.
   `directory::skills::list`, `::index` and `directory::search_functions` leave
-  it out, and `directory::skills::get` answers `skill_switched_off`. An agent
+  it out, and `directory::skills::get` answers `skill_switched_off`. While any
+  skill is off, it is refused as a call that another one makes: nobody looks
+  through that one's answer. An agent
   profile that
   names it says that it is switched off in place of its text. When a turn
   starts, the agent is told what joined and left the list, and not to follow a
@@ -1530,7 +1533,8 @@ stays off, beside what is off in general, and the turn runs. For iii's own agent
   them in its payload, as a step of `fp::pipe` or `fp::batch`, a schedule's
   target, a queued message's function or an `iii call` in a shell command. What a
   program, a saved schedule or a workflow calls is not in the payload, and a step
-  that can't be read doesn't stop the call. The server itself goes on running for
+  that can't be read doesn't stop the call; calls more than four deep inside one
+  another do. The server itself goes on running for
   the other projects.
 
 This is no lock on a skill's file: an agent that may read files can read it.

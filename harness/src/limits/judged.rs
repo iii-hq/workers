@@ -167,32 +167,53 @@ fn at_depth(
     }
 }
 
-/// Every function that `call` runs on this engine, as far as its payload says:
-/// its own, then those of the calls it makes. What can't be read is left out.
-pub(super) fn functions(call: Called) -> Vec<String> {
-    fn into(found: &mut Vec<String>, call: Called, depth: usize) {
-        found.push(call.function_id.to_string());
-        // On the machine an old mesh writes before it, its calls run there.
-        let machine = call.function_id.strip_suffix(bare(call.function_id));
-        if depth == DEEPEST || !matches!(machine, Some("" | "engine::")) {
-            return;
+/// Calls inside one another, deeper than anybody looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TooDeep;
+
+/// The first thing `look` finds in what `call` runs on this engine, as far as
+/// its payload says: the call itself, then each one it makes, with where another
+/// step's result lands in its payload. What can't be read is left out.
+pub(super) fn find<T>(
+    call: Called,
+    look: &mut dyn FnMut(Called, Option<&str>) -> Option<T>,
+) -> Result<Option<T>, TooDeep> {
+    find_at_depth(call, None, 0, look)
+}
+
+fn find_at_depth<T>(
+    call: Called,
+    landing: Option<&str>,
+    depth: usize,
+    look: &mut dyn FnMut(Called, Option<&str>) -> Option<T>,
+) -> Result<Option<T>, TooDeep> {
+    if let Some(found) = look(call, landing) {
+        return Ok(Some(found));
+    }
+    // On the machine an old mesh writes before it, its calls run there.
+    let machine = call.function_id.strip_suffix(bare(call.function_id));
+    if !matches!(machine, Some("" | "engine::")) {
+        return Ok(None);
+    }
+    for inner in inside(call) {
+        let Inside::Call(inner) = inner else { continue };
+        if inner.elsewhere {
+            continue;
         }
-        for inner in inside(call) {
-            if let Inside::Call(inner) = inner
-                && !inner.elsewhere
-            {
-                let call = Called {
-                    function_id: &inner.function_id,
-                    namespace: &inner.namespace,
-                    payload: &inner.payload,
-                };
-                into(found, call, depth + 1);
-            }
+        if depth == DEEPEST {
+            return Err(TooDeep);
+        }
+        let call = Called {
+            function_id: &inner.function_id,
+            namespace: &inner.namespace,
+            payload: &inner.payload,
+        };
+        let found = find_at_depth(call, inner.landing.as_deref(), depth + 1, look)?;
+        if found.is_some() {
+            return Ok(found);
         }
     }
-    let mut found = Vec::new();
-    into(&mut found, call, 0);
-    found
+    Ok(None)
 }
 
 enum Inside {

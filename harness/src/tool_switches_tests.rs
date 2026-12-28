@@ -130,6 +130,11 @@ fn a_patch_changes_only_the_names_it_holds() {
             "servers": { "linear": false }, "later": { "x": 1 } })
     );
     assert_eq!(merged(stored.clone(), json!({})), stored);
+    let later = json!({ "skills": { "review": false }, "servers": ["from a later harness"] });
+    assert_eq!(
+        merged(later.clone(), json!({ "skills": { "review": null } })),
+        json!({ "servers": ["from a later harness"] })
+    );
     let one = json!({ "skills": { "review": false } });
     assert_eq!(
         merged(one.clone(), json!({ "skills": { "REVIEW": null } })),
@@ -468,6 +473,14 @@ async fn a_loaded_skill_that_is_switched_off_is_said_once() {
     assert_eq!(notice(&review, None, &fresh, Some(&text)), None);
     let again = notice(&none, None, &fresh, Some(&text)).expect("it is on again");
     assert!(again.contains("follow them again"), "{again}");
+
+    // It took both away.
+    let empty = window(json!([]));
+    assert_eq!(
+        notice(&review, None, &empty, Some(&text)),
+        Some(text.clone())
+    );
+    assert_eq!(notice(&none, None, &empty, Some(&text)), None);
 }
 
 /// Prevents: a skill taken back in the middle of the work the person picked it
@@ -489,6 +502,12 @@ async fn a_skill_picked_by_hand_counts_until_the_person_writes_again() {
     };
     assert_eq!(notice(json!({ "notification": true })), None);
     assert!(notice(Value::Null).is_some(), "the person wrote it");
+
+    // The skill came with the notification, not with the person's words after it.
+    let by_machine = json!({ "entry_id": "e0", "origin": { "notification": true } });
+    let entries: Vec<LoadedEntry> = vec![serde_json::from_value(by_machine).unwrap()];
+    let after = window(json!([said("user", block), said("user", "Go on")]));
+    assert!(loaded_skills_notice(&review, None, &entries, &after).is_some());
 }
 
 /// Prevents: a skill picked for one message, a second time, that the agent goes
@@ -609,6 +628,91 @@ async fn only_a_person_changes_the_switches() {
         ),
         ("state::set", json!({ "tools": tools })),
     ] {
-        assert_eq!(agent_refusal(id, &arguments), None, "{id}: {arguments}");
+        let said = agent_refusal(id, "default", &arguments);
+        assert_eq!(said, None, "{id}: {arguments}");
     }
+}
+
+/// Prevents: a switch changed by a call that the agent's call makes, also by
+/// an observer's.
+#[tokio::test]
+async fn only_a_person_changes_the_switches_in_a_call_inside_another() {
+    let (deps, _dir) = offline(Value::Null).await;
+    let tools = json!({ "servers": { "linear": true } });
+    let general = json!({ "patch": { "tools": tools } });
+    let set = chat_settings::SET_ID;
+    let batch =
+        |id: &str, payload: &Value| json!({ "calls": [{ "function": id, "payload": payload }] });
+    let pipe = |id: &str, into: &str| {
+        json!({ "through": [
+            { "function": "state::get", "payload": {} },
+            { "function": id, "payload": { "id": "prj_a" }, "into": into },
+        ] })
+    };
+    let mut deep = json!({ "function_id": set, "data": { "patch": {} } });
+    for _ in 0..5 {
+        deep = json!({ "function_id": "engine::queue::enqueue", "data": deep });
+    }
+    for (id, payload) in [
+        ("fp::batch", batch(set, &general)),
+        (
+            "fp::batch",
+            batch(
+                "fp::batch",
+                &batch(projects::UPDATE_ID, &json!({ "tools": tools })),
+            ),
+        ),
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": set, "data": general }),
+        ),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": set, "input": general } }),
+        ),
+        ("fp::pipe", pipe(projects::UPDATE_ID, "/tools/servers")),
+        ("fp::pipe", pipe(set, "/patch")),
+        ("fp::pipe", pipe(set, "")),
+        ("engine::queue::enqueue", deep),
+    ] {
+        assert!(
+            agent_refusal(id, "default", &payload).is_some(),
+            "{id}: {payload}"
+        );
+        let unattended = unattended_refusal(&deps, "s", id, &payload).await;
+        assert!(unattended.is_some(), "{id}: {payload}");
+    }
+    for (id, payload) in [
+        (
+            "fp::batch",
+            batch(projects::UPDATE_ID, &json!({ "name": "b" })),
+        ),
+        ("fp::pipe", pipe(projects::UPDATE_ID, "/name")),
+        ("fp::pipe", pipe(set, "/patch/idle")),
+    ] {
+        let said = agent_refusal(id, "default", &payload);
+        assert_eq!(said, None, "{id}: {payload}");
+    }
+}
+
+/// Prevents: a skill that is off loaded inside another call, whose answer
+/// goes to the agent as it is.
+#[tokio::test]
+async fn a_skill_is_loaded_with_a_call_of_its_own_while_one_is_off() {
+    let (deps, _dir) = offline(Value::Null).await;
+    let review = policy_off(&deps, off(json!({ "skills": { "review": false } }))).await;
+    let linear = policy_off(&deps, off(json!({ "servers": { "linear": false } }))).await;
+    let payload = json!({ "id": "kits/review" });
+    let batch = json!({ "calls": [{ "function": SKILLS_GET_ID, "payload": payload }] });
+    let said = review.switch_refusal("default", "fp::batch", &batch);
+    let said = said.expect("nobody looks through a batch's answer");
+    assert!(
+        said.contains("load each skill with a call of its own"),
+        "{said}"
+    );
+    assert_eq!(
+        review.switch_refusal("default", SKILLS_GET_ID, &payload),
+        None
+    );
+    assert_eq!(linear.switch_refusal("default", "fp::batch", &batch), None);
 }
