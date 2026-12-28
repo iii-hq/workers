@@ -9,7 +9,7 @@
  */
 
 import { type ChildProcess, spawn } from 'node:child_process'
-import { openSync, rmSync } from 'node:fs'
+import { openSync, readFileSync, rmSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
@@ -18,6 +18,7 @@ import path from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { registerWorker } from 'iii-browser-sdk'
 import { registerWorker as registerProcess } from 'iii-sdk'
+import { fromJSONSchema } from 'zod'
 import { coldStartAssets } from './cold-start-fixture'
 
 /**
@@ -168,6 +169,21 @@ function recordingProxy(adePort: number) {
 }
 
 /**
+ * `answer`, if the real session-manager could give it: the file is the
+ * contract its own tests hold it to.
+ */
+function asSessionManager<T>(functionId: string, answer: T): T {
+  const file = path.join(
+    import.meta.dirname,
+    '../../../../session-manager/tests/golden/schemas',
+    `${functionId.replace('::', '.')}.json`,
+  )
+  const { response_schema } = JSON.parse(readFileSync(file, 'utf8'))
+  fromJSONSchema(response_schema).parse(answer)
+  return answer
+}
+
+/**
  * A question with an editor's selection, a call with its result, a reply that
  * was stopped, and the answer. PRIVATE marks what no browser may keep.
  */
@@ -229,7 +245,9 @@ function madeUpChat(title: string) {
       message: {
         ...reply,
         stop_reason: 'end',
-        content: text(`Tomatoes grow in ${title}.\n\n\`\`\`sh\nwater\n\`\`\``),
+        content: text(
+          `Tomatoes grow in ${title}.\n\n\`\`\`sh\nTOKEN=PRIVATE-0 water\n\`\`\``,
+        ),
         timestamp: 5,
       },
     },
@@ -362,6 +380,7 @@ export async function startColdStartStack(options: {
         status: 'idle',
         created_at: now - n * 60_000,
         updated_at: now - n * 60_000,
+        message_count: 5,
       }))
       // As a process: the engine lists no worker without a pid, and the
       // console asks for chats only where it finds this one in the list.
@@ -369,14 +388,18 @@ export async function startColdStartStack(options: {
         workerName: 'session-manager',
       })
       closers.push(() => manager.shutdown())
-      manager.registerFunction('session::list', async () => ({ sessions }))
+      const list = asSessionManager('session::list', { sessions })
+      manager.registerFunction('session::list', async () => list)
       manager.registerFunction(
         'session::messages-tail',
         async ({ session_id }: { session_id: string }) => {
           const title = sessions.find(
             (session) => session.session_id === session_id,
           )?.title
-          return { messages: title ? madeUpChat(title) : [], has_more: false }
+          return asSessionManager('session::messages-tail', {
+            messages: title ? madeUpChat(title) : [],
+            has_more: false,
+          })
         },
       )
       await until('the made-up session-manager to be listed', async () => {

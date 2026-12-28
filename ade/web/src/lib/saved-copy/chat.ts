@@ -6,12 +6,13 @@
  * thoughts, notices, files and pictures, and what a worker or an observer
  * wrote in the person's place or into their message. A reply that is still
  * being written, was stopped or failed is left out too: a copy must not look
- * like an answer that ended there.
+ * like an answer that ended there. Secrets with a known shape are masked.
  */
 
 import { isSummaryPrompt, SIDE_CHAT_QUESTION_KEY } from '@/lib/chat-aside'
 import { INJECTED_TAGS } from '@/lib/conversation-import'
 import type { Conversation, Message } from '@/types/chat'
+import { masked } from './mask'
 
 /** The last messages of a chat. */
 const MESSAGES = 30
@@ -90,7 +91,7 @@ export function savedMessages(messages: readonly Message[]): SavedMessage[] {
     saved.push({
       id: message.id,
       role: message.role,
-      text: text.replace(DATA_URL, ''),
+      text: masked(text.replace(DATA_URL, '')),
       at: message.createdAt,
     })
   }

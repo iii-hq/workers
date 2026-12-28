@@ -1,0 +1,104 @@
+/**
+ * Secrets with a known shape or name, masked before a chat's text is kept in
+ * the browser. A help, never a promise: a secret in another shape passes, and
+ * nothing on screen may say more than that.
+ *
+ * The rules and their cases are those of the harness's side chats
+ * (`harness/src/side_chat/consult/mask.rs`): a change there belongs here too.
+ * Every repeat has an end here, because these patterns try again from each
+ * letter where the harness's don't, and a long text must not hold up the page.
+ */
+
+const MASK = '[masked]'
+
+/** By shape: group 1, when there is one, stays. */
+const SHAPES = [
+  // A key file, also one that was cut before its end.
+  /-----BEGIN [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-----(?:[\s\S](?!-----END [A-Z ]{0,20}PRIVATE KEY))*(?:[\s\S]-----END [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-----)?/g,
+  // `https://token@host`, `https://user:password@host`: whoever is named
+  // there may be a token. Elsewhere (`ssh://git@host`) only a long one.
+  /(\bhttps?:\/\/)[^\s"'/@?\\#<>]{1,500}@/gi,
+  /(\b[a-z][a-z0-9+.-]{0,20}:\/\/)[^\s"'/@?\\#<>:]{20,500}@/gi,
+  // `scheme://user:password@host`, `user:password@tcp(host)`.
+  /(\b[a-z][a-z0-9+.-]{0,20}:\/\/[^:/@\s"']{0,200}:)[^\s"'/@]{1,500}@/gi,
+  /(?<![^\s:/@"'])[^\s:/@"']{1,200}:[^\s@"']{1,200}@(?:tcp|unix)\(/g,
+  // A signed address, and one that is a key itself.
+  /((?:[?&]|&amp;)(?:x-(?:amz|goog)-)?(?:sig|signature)=)[^&\s"'`<>()[\]]+/gi,
+  /(\b(?:hooks\.slack\.com\/(?:services|workflows|triggers)|discord(?:app)?\.com\/api\/webhooks)\/)[^\s"'`<>()[\]]+/gi,
+  /(\bbearer\s{1,20})[a-z0-9\-._~+/]{6,}=*/gi,
+  /(\bbasic\s{1,20})[a-z0-9+/]{8,}={0,2}/gi,
+  /\beyJ[\w-]{4,2000}\.[\w-]{4,}\.[\w-]{4,}/g,
+  /\b(?:sk-[\w-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_\w{16,}|glpat-[\w-]{16,}|xox[abeprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,})/g,
+  /\b(?:A(?:KI|SI)A[0-9A-Z]{16}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{8,}|[sr]k_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{16,})/g,
+  /\b(?:AIza[\w-]{16,}|ya29\.[\w-]{16,}|GOCSPX-[\w-]{16,}|npm_[A-Za-z0-9]{24,}|hf_[A-Za-z0-9]{20,}|SG\.[\w-]{16,100}\.[\w-]{16,})/g,
+  /\b(?:do[opr]_v1_[A-Za-z0-9]{16,}|shp(?:at|ca|pa|ss)_[A-Za-z0-9]{16,}|SK[0-9a-f]{32}|AGE-SECRET-KEY-[0-9A-Z]{20,})/g,
+  /\b[0-9]{8,10}:[\w-]{32,}/g,
+  // `curl -u user:password`, `mysql -ppassword`.
+  /(\bcurl\b[^\r\n]{0,300}?\s(?:-u|--user)[\s=]{0,9}["']?[^\s:"']{1,200}:)[^\s"']+/gi,
+  /(\bmysql[a-z]{0,10}\b[^\r\n]{0,300}?\s-p)["']?[^\s"']+/gi,
+]
+
+const VALUE = String.raw`(\\?"[^"\r\n]{4,500}"|\\?'[^'\r\n]{4,500}'|[^\s"'\x60,;()<>{}]{6,})`
+const GIVEN_A_VALUE = String.raw`\\?["'\x60]?\]?\s{0,20}(?:=>|:=|[:=])\s{0,20}`
+const named = (name: string, flags: string) =>
+  new RegExp(`(${name})${VALUE}`, flags)
+
+/** By name, in front of its value. */
+const NAMED = [
+  // `API_TOKEN=…`, `"password": "…"`, `--token …`, `password …`, `Cookie: …`.
+  named(
+    String.raw`(?<![\w-])[\w-]{0,60}?(?:password|passwd|passphrase|passcode|senha|secret|token|api[_\- ]?key|access[_-]?key|private[_-]?key|authorization|cookie)[\w-]{0,60}(?:${GIVEN_A_VALUE}|\\?["'\x60]?\]?\s{1,20}(?:(?:is|é)\s{1,20})?)`,
+    'gi',
+  ),
+  // Names that are words too ("tests pass", "a sort key"): only with a value
+  // given to them (`DB_PWD=…`, `"pass": "…"`, `encryptionKey: …`, `--pass …`).
+  named(
+    String.raw`(?<![a-z0-9])(?:[a-z0-9]{1,30}[_-]){0,5}(?:pg|my|db)?(?:pass|pwd|creds|credentials?)(?:_?[0-9]{1,9})?${GIVEN_A_VALUE}`,
+    'gi',
+  ),
+  named(
+    String.raw`\b[a-z][A-Za-z0-9]{0,60}(?:Pass|Pwd|Creds|Credentials?)(?:_?[0-9]{1,9})?${GIVEN_A_VALUE}`,
+    'g',
+  ),
+  named(
+    String.raw`(?<!\w)(?:[A-Z][A-Z0-9]{0,30}_){0,5}KEY(?:_?[0-9]{1,9})?${GIVEN_A_VALUE}`,
+    'g',
+  ),
+  named(
+    String.raw`(?<![\w-])[\w-]{0,60}?(?:encryption|signing|master|stripe|session|client|service|license|shared|webhook|storage|account|deploy|ssh|aes|hmac|jwt|auth|app|bot)[_-]?key(?:_?[0-9]{1,9})?${GIVEN_A_VALUE}`,
+    'gi',
+  ),
+  named(String.raw`\s--?(?:[a-z0-9]{1,30}-){0,5}(?:pass|pwd)\s{1,20}`, 'gi'),
+]
+
+/**
+ * Whether a value under a secret's name is one: not a type, a call, another
+ * name or a word of prose. "secret garden" stays; `password = "correct horse"`
+ * and `DB_PASSWORD=horses` do not.
+ */
+function isSecret(value: string, name: string): boolean {
+  const inner = value.replace(/^[\\"']+|[\\"']+$/g, '')
+  if (!inner || inner.includes(MASK)) return false
+  if (/^[$%/.&*]/.test(inner) || inner.includes('::')) return false
+  const quoted = /^\\*["']/.test(value)
+  return (
+    (/[0-9]/.test(inner) && (/[a-z]/i.test(inner) || inner.length >= 6)) ||
+    (quoted && /[:=]/.test(name)) ||
+    // As a shell or an `.env` file gives a value, never code.
+    /^[A-Z0-9_]+=$/.test(name)
+  )
+}
+
+/** `text` without the secrets that show. */
+export function masked(text: string): string {
+  let out = text
+  for (const shape of SHAPES)
+    out = out.replace(shape, (_found, ...rest: unknown[]) =>
+      typeof rest[0] === 'string' ? `${rest[0]}${MASK}` : MASK,
+    )
+  for (const pattern of NAMED)
+    out = out.replace(pattern, (found, name: string, value: string) =>
+      isSecret(value, name) ? `${name}${MASK}` : found,
+    )
+  return out
+}

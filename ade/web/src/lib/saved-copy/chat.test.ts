@@ -156,6 +156,14 @@ describe('what is kept of a chat', () => {
     ).toBe(false)
   })
 
+  it('keeps no secret with a known shape, whoever wrote it', () => {
+    const texts = savedMessages([
+      message({ role: 'user', content: 'use password hunter2-PASTED' }),
+      message({ role: 'assistant', content: 'Set `KEY=a1b2c3d4e5f6`.' }),
+    ]).map(({ text }) => text)
+    expect(texts).toEqual(['use password [masked]', 'Set `KEY=[masked]`.'])
+  })
+
   it('is the last thirty, in order', () => {
     const all = Array.from({ length: 40 }, (_, n) =>
       message({ role: 'user', content: `line ${n}` }),
