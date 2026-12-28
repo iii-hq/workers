@@ -554,31 +554,32 @@ async fn a_folder_is_set_up_once() {
     turn_in("/work/b").await;
     assert_eq!(asked()[2..], ["/work/b"]);
 
-    let store = stack.store.lock().unwrap();
-    let broken = store.calls.iter().filter(|(f, _)| f == "test::broken");
-    assert_eq!(broken.count(), 4, "asked by every turn");
-    // By folder, not by conversation.
-    let rows = store
-        .state
-        .iter()
-        .filter(|((scope, _), _)| scope == "harness_folder_opened");
-    let rows: Vec<&Value> = rows.map(|(_, row)| row).collect();
-    assert_eq!(rows.len(), 2);
-    for row in rows {
-        assert!(
-            row["folder"].as_str().unwrap().starts_with("/work/"),
-            "{row}"
-        );
-        assert!(row["ran"]["test::set-up"].is_i64(), "{row}");
-        assert!(row["ran"].get("test::broken").is_none(), "{row}");
+    {
+        let store = stack.store.lock().unwrap();
+        let broken = store.calls.iter().filter(|(f, _)| f == "test::broken");
+        assert_eq!(broken.count(), 4, "asked by every turn");
+        // By folder, not by conversation.
+        let rows = store
+            .state
+            .iter()
+            .filter(|((scope, _), _)| scope == "harness_folder_opened");
+        let rows: Vec<&Value> = rows.map(|(_, row)| row).collect();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert!(
+                row["folder"].as_str().unwrap().starts_with("/work/"),
+                "{row}"
+            );
+            assert!(row["ran"]["test::set-up"].is_i64(), "{row}");
+            assert!(row["ran"].get("test::broken").is_none(), "{row}");
+        }
+        let told = store.messages.iter().filter(|entry| {
+            entry["custom"]["data"]["kind"] == harness::window::FOLDER_OPENED_NOTICE_KIND
+        });
+        let told: Vec<&Value> = told.map(|n| &n["custom"]["data"]["text"]).collect();
+        let note = "NOTE from a hook that set this folder up, not from the person:\nInstalled.";
+        assert_eq!(told, [note, note]);
     }
-    let told = store.messages.iter().filter(|entry| {
-        entry["custom"]["data"]["kind"] == harness::window::FOLDER_OPENED_NOTICE_KIND
-    });
-    let told: Vec<&Value> = told.map(|n| &n["custom"]["data"]["text"]).collect();
-    let note = "NOTE from a hook that set this folder up, not from the person:\nInstalled.";
-    assert_eq!(told, [note, note]);
-    drop(store);
 
     // A note nobody can read says nothing about what ran: none runs, and it stays.
     let damaged = json!({"folder": "/work/b", "ran": "yes"});
