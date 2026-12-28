@@ -352,6 +352,7 @@ harness::hook::on-post-turn  asks
 harness::hook::on-pre-call  asks
 harness::hook::on-pre-generate  asks
 harness::hook::on-pre-turn  asks
+harness::hooks::list  asks
 harness::limits::always  asks
 harness::limits::check  asks
 harness::limits::forget  asks
@@ -690,6 +691,10 @@ session::fork  asks
 session::get  asks
 session::get-attachment  asks
 session::get-message  asks
+session::groups::assign  asks
+session::groups::delete  each time
+session::groups::list  asks
+session::groups::save  asks
 session::list  asks
 session::list-attachments  asks
 session::mention::get  read
@@ -714,6 +719,7 @@ session::set-harness  asks
 session::set-meta  never
 session::set-status  asks
 session::sizes  read
+session::snooze  asks
 session::store::add-attachment  never
 session::store::append-upload  never
 session::store::commit-append  never
@@ -745,6 +751,7 @@ session::store::read-attachment  never
 session::store::set-active-leaf  never
 session::store::stored-sizes  never
 session::unarchive  asks
+session::unsnooze  asks
 session::update-message  never
 session::upload-abort  asks
 session::upload-chunk  asks
