@@ -127,8 +127,10 @@ impl Watch {
     }
 
     /// The words and the report of a prompt that failed, from the `answer` it
-    /// got. `agy` refuses a prompt only when the quota is used up, and ends one
-    /// whose request failed like any other, with an error as its last step.
+    /// got. `agy` answers `refusal` for nothing but a used-up quota, as T3 Code
+    /// found, so that alone says so, unless the error kept with it names
+    /// something else. It ends a prompt whose request failed like any other,
+    /// with an error as its last step.
     pub(crate) async fn failure(&self, answer: &Value) -> Option<(String, Option<Failure>)> {
         let stop = answer["stopReason"].as_str();
         let refused = stop == Some("refusal");
@@ -139,9 +141,7 @@ impl Watch {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let now_ms = now.map_or(0, |now| now.as_millis() as u64);
         let resets = match error {
-            Some(text) if refused || errors::is_limit(&text, now_ms) => {
-                errors::reset(&text, now_ms)
-            }
+            Some(text) if errors::is_limit(&text, refused, now_ms) => errors::reset(&text, now_ms),
             Some(text) => {
                 let says = errors::sentence(&text).map(|says| format!(": {says}"));
                 let says = says.unwrap_or_else(|| ".".into());
@@ -296,6 +296,22 @@ mod tests {
         // What the model wrote is no error, whatever it says.
         write(home.path(), "antigravity-cli", &[(14, b"hi"), (15, QUOTA)]);
         assert_eq!(resets(watch.failure(&refusal()).await), None);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_whose_error_is_another_one_is_not_the_limit() {
+        let home = tempfile::tempdir().unwrap();
+        let entry = agent(home.path(), &["acp"]);
+        let watch = Watch::begin(&entry, SESSION, READ, &mut None).await;
+        let blocked = b"Error 403, Message: Not allowed here., Status: PERMISSION_DENIED";
+        write(
+            home.path(),
+            "antigravity-cli",
+            &[(14, b"hi"), (17, blocked)],
+        );
+        let words = "Antigravity stopped because of an error: Not allowed here.";
+        let failure = watch.failure(&refusal()).await;
+        assert_eq!(failure, Some((words.into(), None)));
     }
 
     #[tokio::test]

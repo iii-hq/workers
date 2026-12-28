@@ -37,12 +37,13 @@ pub(super) fn reset(text: &str, now_ms: u64) -> Option<u64> {
 }
 
 /// Whether the quota is used up: the error says so, or is of a spent resource
-/// that names its reset and no other reason, such as too many at once.
-pub(super) fn is_limit(text: &str, now_ms: u64) -> bool {
+/// and no other reason, such as too many at once. That needs its reset beside
+/// it, or the prompt `refused`.
+pub(super) fn is_limit(text: &str, refused: bool, now_ms: u64) -> bool {
     let mut reasons = values(text, "reason").peekable();
     match reasons.peek() {
         Some(_) => reasons.any(|reason| reason == "QUOTA_EXHAUSTED"),
-        None => text.contains("RESOURCE_EXHAUSTED") && reset(text, now_ms).is_some(),
+        None => text.contains("RESOURCE_EXHAUSTED") && (refused || reset(text, now_ms).is_some()),
     }
 }
 
@@ -138,7 +139,8 @@ mod tests {
 
     #[test]
     fn only_a_used_up_quota_is_the_limit() {
-        let limit = |text: &str| is_limit(text, NOW);
+        let limit = |text: &str| is_limit(text, false, NOW);
+        let refused = |text: &str| is_limit(text, true, NOW);
         assert!(limit(&go("")));
         assert!(limit("{\"reason\": \"QUOTA_EXHAUSTED\"}"));
         assert!(limit(
@@ -147,11 +149,11 @@ mod tests {
         // Too many at once, and nothing that says when it is over.
         let often = go("quotaResetDelay:3s")
             .replace("reason:QUOTA_EXHAUSTED", "reason:RATE_LIMIT_EXCEEDED");
-        assert!(!limit(&often));
-        assert!(!limit(
-            "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted."
-        ));
-        assert!(!limit("INVALID_ARGUMENT (code 400): Resets in 4m42s."));
+        assert!(!limit(&often) && !refused(&often));
+        let spent = "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted.";
+        assert!(!limit(spent) && refused(spent));
+        let invalid = "INVALID_ARGUMENT (code 400): Resets in 4m42s.";
+        assert!(!limit(invalid) && !refused(invalid));
     }
 
     #[test]
