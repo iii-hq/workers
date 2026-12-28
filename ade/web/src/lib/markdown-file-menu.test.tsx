@@ -9,12 +9,23 @@ import { Markdown } from './markdown'
 import { resetPanelContextForTests, subscribePanelOpen } from './panel-context'
 import { registerExtPage } from './ui-slots'
 
-const { downloadFile, copyTextToClipboard } = vi.hoisted(() => ({
+const { downloadFile, readFileBlob, saveBlob, copyTextToClipboard } = vi.hoisted(
+  () => ({
+  readFileBlob:
+    vi.fn<
+      (
+        path: string,
+        type: string,
+        options?: DownloadOptions,
+      ) => Promise<Blob | null>
+    >(),
+  saveBlob: vi.fn<(blob: Blob, name: string) => void>(),
   downloadFile:
     vi.fn<(path: string, options?: DownloadOptions) => Promise<void>>(),
   copyTextToClipboard: vi.fn<(text: string) => Promise<boolean>>(),
 }))
-vi.mock('./download-file', () => ({ downloadFile }))
+vi.mock('./save-blob', () => ({ saveBlob }))
+vi.mock('./download-file', () => ({ downloadFile, readFileBlob }))
 vi.mock('./clipboard', () => ({ copyTextToClipboard }))
 
 let container: HTMLDivElement
@@ -96,12 +107,78 @@ async function choose(label: string) {
   await act(async () => row.click())
 }
 
+describe('a link to a picture', () => {
+  const viewer = () => document.querySelector('[data-image-viewer-root]')
+  const control = (label: string) =>
+    document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)
+  const createObjectURL = vi.fn(() => 'blob:picture')
+  const revokeObjectURL = vi.fn()
+
+  beforeEach(() => {
+    readFileBlob.mockReset()
+    saveBlob.mockReset()
+    revokeObjectURL.mockReset()
+    vi.stubGlobal(
+      'URL',
+      Object.assign(URL, { createObjectURL, revokeObjectURL }),
+    )
+    vi.stubGlobal('matchMedia', () => ({ matches: false }))
+  })
+
+  it.each(['[the picture](out/senders.png)', '![Senders](/work/out/senders.PNG)'])(
+    'opens over the chat at a click: %s',
+    async (link) => {
+      const bytes = new Blob(['picture'])
+      let arrive: (blob: Blob) => void = () => {}
+      readFileBlob.mockReturnValue(new Promise((resolve) => (arrive = resolve)))
+      const button = await reply(link)
+      await act(async () => button.click())
+      expect(opened).not.toHaveBeenCalled()
+      expect(readFileBlob.mock.calls[0][0].toLowerCase()).toBe(
+        '/work/out/senders.png',
+      )
+      expect(readFileBlob.mock.calls[0][1]).toBe('image/png')
+      expect(viewer()?.textContent).toContain('Loading image')
+      expect(control('Download')?.disabled).toBe(true)
+      await act(async () => arrive(bytes))
+      expect(viewer()?.querySelector('img')?.src).toBe('blob:picture')
+      await act(async () => control('Download')?.click())
+      expect(saveBlob.mock.calls[0][0]).toBe(bytes)
+      await act(async () => control('Close')?.click())
+      expect(viewer()).toBeNull()
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:picture')
+    },
+  )
+
+  it('can go to the IDE from there', async () => {
+    readFileBlob.mockResolvedValue(new Blob(['picture']))
+    const button = await reply('[the picture](out/senders.png)')
+    await act(async () => button.click())
+    await act(async () => control('Show in IDE')?.click())
+    expect(viewer()).toBeNull()
+    expect(opened).toHaveBeenCalledTimes(1)
+  })
+
+  it('says why it can’t be shown, and stops reading when it is closed', async () => {
+    readFileBlob.mockRejectedValueOnce(new Error('It is gone.'))
+    const button = await reply('[the picture](out/senders.png)')
+    await act(async () => button.click())
+    expect(viewer()?.textContent).toContain('It is gone.')
+    await act(async () => control('Close')?.click())
+    readFileBlob.mockReturnValue(new Promise(() => {}))
+    await act(async () => button.click())
+    await act(async () => control('Close')?.click())
+    expect(readFileBlob.mock.calls[1][2]?.signal?.aborted).toBe(true)
+  })
+})
+
 describe('the menu of a file link', () => {
   it('opens at a right click, instead of the browser’s', async () => {
     const button = await reply('See [the picture](/work/out/senders.png).')
     const event = await rightClick(button)
     expect(event.defaultPrevented).toBe(true)
     expect(labels()).toEqual([
+      'Show in IDE',
       'Download',
       'Copy relative path',
       'Copy full path',
@@ -112,7 +189,7 @@ describe('the menu of a file link', () => {
   })
 
   it('leaves a click on a file the IDE can show as it was', async () => {
-    const button = await reply('See [the picture](out/senders.png).')
+    const button = await reply('See [the notes](out/senders.md).')
     await act(async () => button.click())
     expect(opened).toHaveBeenCalledTimes(1)
     expect(rows()).toEqual([])
@@ -134,7 +211,7 @@ describe('the menu of a file link', () => {
   it('is there for a picture the page can’t load itself', async () => {
     const button = await reply('![Senders](/home/me/out/senders.png)')
     await rightClick(button)
-    expect(labels()).toEqual(['Download', 'Copy full path'])
+    expect(labels()).toEqual(['Show in IDE', 'Download', 'Copy full path'])
   })
 
   it('copies the path with its line', async () => {

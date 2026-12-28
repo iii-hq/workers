@@ -16,6 +16,8 @@ import {
 import { copyTextToClipboard } from '@/lib/clipboard'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import { useFileLinkActions, useOpenMessageFile } from '@/lib/file-navigation'
+import { pictureType } from '@/lib/picture-type'
+import { PictureOverChat } from './PictureOverChat'
 
 /** Archives, disk images and installers: the IDE has nothing to show of them. */
 const NOTHING_TO_SHOW =
@@ -32,7 +34,9 @@ interface FileLinkMenu {
   /** A plain click opens the menu, not the file. */
   insteadOfOpening: boolean
   openAtButton: () => void
-  /** The menu, and what is to say about a download. */
+  /** Set for a picture, which a click opens over the chat. */
+  openPicture?: () => void
+  /** The menu, the picture, and what is to say about a download. */
   content: ReactNode
 }
 
@@ -55,9 +59,11 @@ export function useFileLinkMenu(
   const [menu, setMenu] = useState<{ open: boolean; anchor: Anchor }>()
   const [saving, setSaving] = useState<{ percent?: number }>()
   const [error, setError] = useState<string>()
+  const [picture, setPicture] = useState(false)
   const download = useRef<AbortController>(null)
   if (!actions || !reference) return null
 
+  const isPicture = pictureType(reference.path) !== null
   const insteadOfOpening = NOTHING_TO_SHOW.test(reference.path)
   const attempt = async (action: () => void | Promise<void>) => {
     setError(undefined)
@@ -99,8 +105,13 @@ export function useFileLinkMenu(
       throw new Error('Could not copy the path.')
   }
 
+  const showInIde = openFile
+    ? () => void attempt(() => openFile(reference))
+    : undefined
+
   return {
     insteadOfOpening,
+    openPicture: isPicture ? () => setPicture(true) : undefined,
     openAtButton: () => setMenu({ open: true, anchor: button }),
     trigger: {
       ...(insteadOfOpening ? { 'aria-haspopup': 'menu' } : {}),
@@ -128,10 +139,8 @@ export function useFileLinkMenu(
               finalFocus={button}
               aria-label={`${reference.path.split('/').pop()}: file options`}
             >
-              {insteadOfOpening && openFile ? (
-                <DropdownMenuItem
-                  onSelect={() => void attempt(() => openFile(reference))}
-                >
+              {(insteadOfOpening || isPicture) && showInIde ? (
+                <DropdownMenuItem onSelect={showInIde}>
                   <FolderOpen aria-hidden />
                   Show in IDE
                 </DropdownMenuItem>
@@ -163,6 +172,13 @@ export function useFileLinkMenu(
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+        ) : null}
+        {picture ? (
+          <PictureOverChat
+            reference={reference}
+            onClose={() => setPicture(false)}
+            onShowInIde={showInIde}
+          />
         ) : null}
         {/* A file that came in one piece has nothing to say. */}
         {saving?.percent !== undefined ? (

@@ -35,6 +35,8 @@ export interface ImageViewerProps {
   description?: string
   /** Why the source is unavailable, when it is. */
   unavailableReason?: string
+  /** The source is still being fetched: without one it says so. */
+  loading?: boolean
   /** Extra controls rendered in the toolbar before Close. */
   actions?: React.ReactNode
 }
@@ -101,6 +103,7 @@ export function ImageViewer({
   title,
   description,
   unavailableReason,
+  loading,
   actions,
 }: ImageViewerProps) {
   const openerRef = React.useRef<HTMLElement | null>(null)
@@ -146,6 +149,7 @@ export function ImageViewer({
               title={title}
               description={description}
               unavailableReason={unavailableReason}
+              loading={loading}
               actions={actions}
               onClose={() => onOpenChange(false)}
             />
@@ -162,6 +166,7 @@ interface StageProps {
   title?: string
   description?: string
   unavailableReason?: string
+  loading?: boolean
   actions?: React.ReactNode
   onClose: () => void
 }
@@ -172,6 +177,7 @@ function Stage({
   title,
   description,
   unavailableReason,
+  loading,
   actions,
   onClose,
 }: StageProps) {
@@ -183,7 +189,7 @@ function Stage({
   const gestureRef = React.useRef<Gesture | null>(null)
   const loadGenerationRef = React.useRef(0)
   const [phase, setPhase] = React.useState<Phase>(() =>
-    initialPhase(src, unavailableReason),
+    initialPhase(src, unavailableReason, loading),
   )
   const [stageSize, setStageSize] = React.useState<Size>({
     width: 0,
@@ -204,8 +210,8 @@ function Stage({
       return
     }
     loadGenerationRef.current += 1
-    setPhase(initialPhase(src, unavailableReason))
-  }, [src, unavailableReason])
+    setPhase(initialPhase(src, unavailableReason, loading))
+  }, [src, unavailableReason, loading])
 
   React.useLayoutEffect(() => {
     const stage = stageRef.current
@@ -690,7 +696,12 @@ function Stage({
   )
 }
 
-function initialPhase(src: string | null, unavailableReason?: string): Phase {
+function initialPhase(
+  src: string | null,
+  unavailableReason?: string,
+  loading?: boolean,
+): Phase {
+  if (!src && loading) return { kind: 'loading' }
   if (!src) {
     return {
       kind: 'unavailable',

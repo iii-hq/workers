@@ -1,7 +1,7 @@
 /**
- * A file of the machine iii runs on, saved on the computer the browser runs
- * on. They can be two machines, so the bytes come over the engine, one bounded
- * piece after the other, and become a download once they are all here.
+ * A file of the machine iii runs on, for the computer the browser runs on.
+ * They can be two machines, so the bytes come over the engine, one bounded
+ * piece after the other, and are a download or a picture once all are here.
  */
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { getIiiClient, type IiiClient } from './iii-client'
@@ -44,11 +44,12 @@ async function withHome(client: IiiClient, path: string): Promise<string> {
   return home.replace(/\/$/, '') + path.slice(1)
 }
 
-/** Rejects when the file can't be read; resolves without saving when aborted. */
-export async function downloadFile(
+/** Rejects when the file can't be read; null when aborted. */
+export async function readFileBlob(
   path: string,
+  type: string,
   { onProgress, signal }: DownloadOptions = {},
-): Promise<void> {
+): Promise<Blob | null> {
   const client = await getIiiClient()
   const absolute = await withHome(client, path)
   const read = (offset: number) =>
@@ -67,12 +68,12 @@ export async function downloadFile(
       })
   const first = await read(0)
   if (first.size > DOWNLOAD_MAX_BYTES) {
-    throw new Error('This file is larger than 512 MB, too large to download.')
+    throw new Error('This file is larger than 512 MB, too large to load.')
   }
   const parts = [decode(first.content)]
   let received = first.length
   while (received < first.size) {
-    if (signal?.aborted) return
+    if (signal?.aborted) return null
     onProgress?.(received, first.size)
     const piece = await read(received)
     if (
@@ -85,9 +86,14 @@ export async function downloadFile(
     parts.push(decode(piece.content))
     received += piece.length
   }
-  if (signal?.aborted) return
-  saveBlob(
-    new Blob(parts, { type: 'application/octet-stream' }),
-    path.slice(path.lastIndexOf('/') + 1),
-  )
+  return signal?.aborted ? null : new Blob(parts, { type })
+}
+
+/** Rejects when the file can't be read; resolves without saving when aborted. */
+export async function downloadFile(
+  path: string,
+  options?: DownloadOptions,
+): Promise<void> {
+  const blob = await readFileBlob(path, 'application/octet-stream', options)
+  if (blob) saveBlob(blob, path.slice(path.lastIndexOf('/') + 1))
 }

@@ -229,7 +229,8 @@ const linkClassName =
  * Open a validated local reference and announce recoverable failures beside
  * its label. `look` is what the button wears: a prose `link`, an
  * `inline-file` code chip, or a file `mention` pill. A right click opens its
- * menu, and so does a click when there's nothing to look at.
+ * menu, and so does a click when there's nothing to look at. A picture opens
+ * over the chat.
  */
 function FileReferenceButton({
   reference,
@@ -264,7 +265,11 @@ function FileReferenceButton({
           className,
         )}
         title={
-          menu?.insteadOfOpening ? `${reference?.path}: file options` : title
+          menu?.insteadOfOpening
+            ? `${reference?.path}: file options`
+            : menu?.openPicture
+              ? `view ${reference?.path}`
+              : title
         }
         aria-describedby={error ? id : undefined}
         {...menu?.trigger}
@@ -272,6 +277,10 @@ function FileReferenceButton({
           setError(null)
           if (menu?.insteadOfOpening) {
             menu.openAtButton()
+            return
+          }
+          if (menu?.openPicture) {
+            menu.openPicture()
             return
           }
           try {

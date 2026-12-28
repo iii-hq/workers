@@ -9,7 +9,7 @@ import {
 } from 'react'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import type { Message } from '@/types/chat'
-import { type DownloadOptions, downloadFile } from './download-file'
+import { type DownloadOptions, downloadFile, readFileBlob } from './download-file'
 import type { FileMentionRef } from './file-mention-token'
 import { requestPanelOpen } from './panel-context'
 import { getExtPage } from './ui-slots'
@@ -34,11 +34,13 @@ export interface FileLinkPlace {
 export interface FileLinkActions {
   /** Throws when the reference names no file, or its folder isn't known. */
   locate: (ref: FileMentionRef, messageId?: string) => FileLinkPlace
-  /** Saves the file on the computer the browser runs on. */
-  download: (
+  /** Hands the path to `take`, which reads the file, once it's sure that the
+      person means it. */
+  withFile: (
     ref: FileMentionRef,
-    messageId?: string,
-    options?: DownloadOptions,
+    messageId: string | undefined,
+    verb: string,
+    take: (path: string) => Promise<void>,
   ) => Promise<void>
 }
 
@@ -231,25 +233,25 @@ export function ChatFileNavigation({
     }
     return {
       locate,
-      download: async (ref, messageId, options) => {
+      withFile: async (ref, messageId, verb, take) => {
         if (!enabled)
           throw new Error('File navigation is disabled for this conversation.')
         // Its worker reads the bytes, with the same permissions as for opening.
         if (!getExtPage('ide')) {
           throw new Error(
-            'The IDE is not available. Enable or reconnect its worker, then try the download again.',
+            'The IDE is not available. Enable or reconnect its worker, then try again.',
           )
         }
         const { path } = locate(ref, messageId)
         if (!standsAlone(ref) && !directoryOf(messageId).recorded) {
           const accepted = await confirm({
             title: 'Confirm the folder for this reference',
-            description: `This message has no recorded working folder. Download ${path} using the conversation's current folder? The file is the current disk version, not a historical snapshot.`,
-            confirmLabel: 'Download file',
+            description: `This message has no recorded working folder. ${verb} ${path} using the conversation's current folder? The file is the current disk version, not a historical snapshot.`,
+            confirmLabel: `${verb} file`,
           })
           if (!accepted) return
         }
-        await downloadFile(path, options)
+        await take(path)
       },
     }
   }, [enabled, directoryOf, confirm])
@@ -278,8 +280,23 @@ export function useFileLinkActions() {
     () =>
       actions && {
         locate: (ref: FileMentionRef) => actions.locate(ref, messageId),
+        /** Saves the file on the computer the browser runs on. */
         download: (ref: FileMentionRef, options?: DownloadOptions) =>
-          actions.download(ref, messageId, options),
+          actions.withFile(ref, messageId, 'Download', (path) =>
+            downloadFile(path, options),
+          ),
+        /** The picture's bytes; null when the person said no, or left. */
+        picture: async (
+          ref: FileMentionRef,
+          type: string,
+          options?: DownloadOptions,
+        ) => {
+          let picture: Blob | null = null
+          await actions.withFile(ref, messageId, 'Open', async (path) => {
+            picture = await readFileBlob(path, type, options)
+          })
+          return picture as Blob | null
+        },
       },
     [actions, messageId],
   )
