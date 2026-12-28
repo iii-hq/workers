@@ -23,6 +23,7 @@ const MAX_SUMMARY_CHARS: usize = 300;
 /// How long after the wait's end the answer may take.
 const LAST_LOOK: Duration = Duration::from_millis(3_500);
 const SECOND_LOOK: Duration = Duration::from_millis(700);
+const TOO_SLOW: &str = "the chat could not be looked up in time: ask again";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,8 +36,15 @@ pub async fn wait<B: Bus + Observe>(env: &Env<'_, B>, args: WaitArgs) -> Result<
     let ms = within("wait_ms", args.wait_ms, 20_000, 0, MAX_WAIT_MS)?;
     let deadline = Instant::now() + Duration::from_millis(ms);
     let mut records = Records::new(env.bus);
-    let chat = records.open(&args.chat_id).await?;
-    let mut now = look_twice(env.bus, &mut records, &chat).await?;
+    // However many chats are above it and however slowly they are found.
+    let opening = Instant::now() + Duration::from_millis(MAX_WAIT_MS);
+    let first = async {
+        let chat = records.open(&args.chat_id).await?;
+        let now = look_twice(env.bus, &mut records, &chat).await?;
+        Ok::<_, String>((chat, now))
+    };
+    let first = tokio::time::timeout_at(opening, first).await;
+    let (chat, mut now) = first.map_err(|_| TOO_SLOW)??;
     if !is_over(&now) && Instant::now() < deadline {
         let sources = [
             (TURN_ENDED_FN, "session_id", chat.id.as_str()),
@@ -82,18 +90,18 @@ fn is_over(now: &Value) -> bool {
 
 /// Where the chat stands. Between two turns of a chat another harness runs,
 /// the first one's end shows for a moment with nothing in line, so an end has
-/// to be there twice.
+/// to be there twice. So does one nobody could say of whether a card for the
+/// person is still open.
 async fn look_twice<B: Bus>(
     bus: &B,
     records: &mut Records<'_, B>,
     chat: &Chat,
 ) -> Result<Value, String> {
     let now = look(bus, records, chat).await?;
-    if chat.foreign
-        && ["done", "stopped", "failed"]
-            .iter()
-            .any(|end| now["state"] == *end)
-    {
+    let ended = ["done", "stopped", "failed"]
+        .iter()
+        .any(|end| now["state"] == *end);
+    if chat.foreign && ended || !now["note"].is_null() && is_over(&now) {
         tokio::time::sleep(SECOND_LOOK).await;
         return look(bus, records, chat).await;
     }
