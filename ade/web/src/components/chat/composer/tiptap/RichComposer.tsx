@@ -20,6 +20,7 @@ import type { SkillEntry } from '@/lib/backend/directory-prompts'
 import { markComposerUsed } from '@/lib/composer-insert'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
 import { useSendKey } from '@/lib/send-key'
+import { readCommandsOf, useGoesToAgent } from '@/lib/slash-lists'
 import { useGoesToAgent } from '@/lib/slash-lists'
 import { skillName } from '@/lib/tool-switches'
 import { cn } from '@/lib/utils'
@@ -104,9 +105,20 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     }
   }, [editor])
   useSkillByMeaning(editor, chat.judge)
+  const { harness } = chat
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return
+    const read = () => readCommandsOf(harness)
+    // The chat can move to another harness under the caret.
+    if (editor.isFocused) read()
+    editor.on('focus', read)
+    return () => {
+      editor.off('focus', read)
+    }
+  }, [editor, harness])
   const chatSkills = host.commands.skills
   const goesToAgent = useGoesToAgent({
-    harness: chat.harness,
+    harness,
     compact: capabilities.compact,
     page: host.commands.slash,
   })
