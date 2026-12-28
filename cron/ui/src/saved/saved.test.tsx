@@ -433,6 +433,22 @@ describe('the editor', () => {
     expect(view.querySelector('[role="dialog"]')).toBeNull()
   })
 
+  it('says that a model was left out when it was moved to another harness', async () => {
+    schedules = [row('a')]
+    await render({ first: { id: 'a' } })
+    await type('Runs as', 'model:n')
+    refuse['cron::schedules::update'] = { code: 'REVISION_CONFLICT', message: 'revision 8' }
+    schedules = [row('a', { revision: 8, target: { agent: { harness: 'claude-code', model: 'opus' } } })]
+    await press('Save')
+    expect(view.querySelector('[role="alert"]')?.textContent).toContain('moved to another harness')
+    expect(view.querySelector('[role="dialog"]')?.textContent).toContain('Its agent is claude-code, on opus.')
+    // Nothing of it is left to save.
+    delete refuse['cron::schedules::update']
+    await press('Save')
+    expect(sent('cron::schedules::update')).toHaveLength(1)
+    expect(view.querySelector('[role="dialog"]')).toBeNull()
+  })
+
   it('can start a new chat for each run and stay quiet', async () => {
     await render({ first: { from: { name: 'A', prompt: 'Do it' } } })
     await type('Runs in', 'new')
