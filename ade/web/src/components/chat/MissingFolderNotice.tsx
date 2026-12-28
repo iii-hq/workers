@@ -18,7 +18,12 @@ export function MissingFolderNotice({
   checking: boolean
   onCheck: () => void
   /** The ways to go on in another folder. Absent: this chat can't. */
-  elsewhere?: { onChoose: () => void; onWithoutProject: () => void }
+  elsewhere?: {
+    /** Not now: a turn is running. */
+    locked: boolean
+    onChoose: () => void
+    onWithoutProject: () => void
+  }
 }) {
   return (
     <Tray data-missing-folder="" className="mb-1">
@@ -46,12 +51,18 @@ export function MissingFolderNotice({
           </Button>
           {elsewhere ? (
             <>
-              <Button size="sm" variant="outline" onClick={elsewhere.onChoose}>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={elsewhere.locked}
+                onClick={elsewhere.onChoose}
+              >
                 Choose folder
               </Button>
               <Button
                 size="sm"
                 variant="ghost"
+                disabled={elsewhere.locked}
                 onClick={elsewhere.onWithoutProject}
               >
                 Go on without a project

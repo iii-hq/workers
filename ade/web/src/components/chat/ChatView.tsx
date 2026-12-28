@@ -2462,6 +2462,18 @@ export function ChatView({
             workingDirRef.current = next
             onUpdateWorkingDir(conversation.id, next)
           }
+          // Only a new chat's first message gets here with a folder that is
+          // gone, and what showed the folder goes with that message.
+          if (result.status === 'recovered') {
+            onAppendMessage(
+              conversation.id,
+              makeWorkingDirNotice({
+                path: next,
+                previousPath: dir,
+                cause: next === null ? 'unavailable' : 'recovered',
+              }),
+            )
+          }
           return next
         })
         .finally(() => {
@@ -2477,7 +2489,12 @@ export function ChatView({
       }
       return promise
     },
-    [conversation.id, keepMissingWorkingDir, onUpdateWorkingDir],
+    [
+      conversation.id,
+      keepMissingWorkingDir,
+      onAppendMessage,
+      onUpdateWorkingDir,
+    ],
   )
 
   /** The folder a turn may start in, looked at first. A known gone one stays
@@ -5474,6 +5491,8 @@ export function ChatView({
                     sideLocked
                       ? undefined
                       : {
+                          // The running turn stays in the folder it began in.
+                          locked: streamingIndicator || harnessBlocked,
                           onChoose: () => setChoosingFolder(true),
                           onWithoutProject: () => void goOnWithoutProject(),
                         }
