@@ -379,6 +379,31 @@ async fn what_another_resume_is_releasing_goes_first() {
     }
 }
 
+// Prevents: a chat that waits for the orphan pass, because the message this send took
+// along that did get into the chat was one another Resume had released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_that_another_resume_released_gets_its_turn_when_the_rest_fails() {
+    let stack = restarted(TurnStatus::Completed).await;
+    let first = rows(&stack).await.remove(0);
+    let released = QueuedMessage {
+        held: false,
+        ..first.clone()
+    };
+    let swapped = crate::state::swap_queued(&stack.deps.iii, &first, Some(&released), 1000);
+    assert!(swapped.await.unwrap());
+    // Once the first is in the chat and leaves the queue.
+    let fails: Meanwhile = Box::new(|data| data.fail_appends = 1);
+    stack.data.lock().unwrap().meanwhile = Some(("state::delete", fails));
+    let mut req = request("s", "third", Some("k3"), None);
+    req.options.as_mut().unwrap().hold_on_restart = true;
+
+    assert!(handle_call(&stack.deps, req).await.is_err());
+
+    assert_eq!(transcript(&stack), ["e_idem_k1"]);
+    assert_eq!(held(&stack).await, ["e_idem_k2"]);
+    assert_ne!(turn(&stack).await.turn_id, "t-s");
+}
+
 // Prevents: a second answer to a message whose row had outlived its delivery, because the
 // next message could not be written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

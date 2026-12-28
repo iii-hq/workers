@@ -2341,7 +2341,7 @@ pub(crate) async fn deliver(
         None => held,
     };
     let delivered = append_and_seed(deps, cfg, session_id, options, &d, held_first).await;
-    if delivered.is_err() && !held.is_empty() {
+    if delivered.is_err() && held_first.is_some() {
         Box::pin(with_delivery_guard(
             &deps.locks,
             session_id,

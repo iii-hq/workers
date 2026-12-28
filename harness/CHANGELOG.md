@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **What a person queued doesn't start by itself after a worker's restart.** When
   the worker of another harness restarts or stays away in the middle of a turn,
   messages sent with `options.hold_on_restart` are held, as when the harness

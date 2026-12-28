@@ -420,11 +420,15 @@ it.each([
   },
 )
 
-it('a Stop leaves a message whose files it does not have in the queue', async () => {
+it.each([
+  ['found during the Stop', false],
+  ['known before', true],
+])('a Stop leaves a message whose files it does not have in the queue: %s', async (_when, known) => {
+  const withFiles = [{ ...PLUMS, plain: false }]
   await open()
-  await read('fail')
+  await read(known ? withFiles : 'fail')
   await stop()
-  await read([{ ...PLUMS, plain: false }])
+  if (!known) await read(withFiles)
   expect(removeQueued).not.toHaveBeenCalled()
   expect(mocks.draft).toBe('')
   expect(abortRun).toHaveBeenCalledOnce()
