@@ -96,6 +96,14 @@
             "description": "True when it stands under \"Before\" in a table: how it was.",
             "type": "boolean"
           },
+          "height": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "kind": {
             "$ref": "#/definitions/MediaKind"
           },
@@ -106,6 +114,15 @@
           "url": {
             "description": "Its address, as written.",
             "type": "string"
+          },
+          "width": {
+            "description": "How wide and how tall a picture is, in pixels, when it was read before.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -163,7 +180,7 @@
         "description": "Something GitHub kept from an answer that still came.",
         "properties": {
           "code": {
-            "description": "`missing_scope`, `saml` (the organization wants the token authorized) or `forbidden`.",
+            "description": "`missing_scope`, `saml` (the organization wants the token authorized), `forbidden`, or `not_answered` for a part GitHub failed to give this time.",
             "type": "string"
           },
           "message": {
@@ -236,6 +253,10 @@
         "description": "True when `body` is only the start of it.",
         "type": "boolean"
       },
+      "host": {
+        "description": "The GitHub host that answered, where `viewer` is signed in.",
+        "type": "string"
+      },
       "kind": {
         "$ref": "#/definitions/ArtifactKind"
       },
@@ -291,11 +312,20 @@
           "$ref": "#/definitions/Version"
         },
         "type": "array"
+      },
+      "viewer": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Person"
+          }
+        ],
+        "description": "Who gh is signed in as."
       }
     },
     "required": [
       "by",
       "cut",
+      "host",
       "kind",
       "media",
       "more_media",
@@ -304,7 +334,8 @@
       "read_at",
       "url",
       "version",
-      "versions"
+      "versions",
+      "viewer"
     ],
     "title": "ArtifactResponse",
     "type": "object"
