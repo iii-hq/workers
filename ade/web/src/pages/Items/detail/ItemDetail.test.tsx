@@ -802,6 +802,53 @@ it('starts from the host where nothing is said of uploads', async () => {
   )
 })
 
+it('marks a comment that not everybody can read, and doesn’t hide it', async () => {
+  const internal = said('for us', { hidden: 'internal' })
+  await open(answerWith({ talk: [internal, said('junk', { hidden: 'spam' })] }))
+  expect(text()).toContain('Words of for us')
+  expect(text()).toContain('Internal')
+  expect(text()).toContain('Hidden as spam')
+  expect(text()).not.toContain('Words of junk')
+})
+
+it('says so when a document is there but says nothing', async () => {
+  const value = JSON.stringify({
+    type: 'doc',
+    content: [{ type: 'paragraph' }],
+  })
+  await open(answerWith({ body: { markup: 'adf', value } }))
+  expect(text()).toContain('There is no description.')
+})
+
+it('goes on under the new name of an issue that was moved', async () => {
+  const moved = answerWith(
+    {},
+    { id: 'issue:code.example/new#7', key: '7', ref: '10' },
+  )
+  const onMoved = vi.fn()
+  answer = moved
+  await settle(async () =>
+    root.render(
+      <QueryClientProvider client={queries}>
+        <ItemDetail
+          worker="made-up"
+          id="issue:code.example/old#3"
+          visible
+          onMoved={onMoved}
+          onClose={() => {}}
+        />
+      </QueryClientProvider>,
+    ),
+  )
+  await wait()
+  expect(onMoved).toHaveBeenCalledTimes(1)
+  expect(onMoved).toHaveBeenCalledWith({ ...moved.item, worker: 'made-up' })
+  // Opened again under it, nothing has to be read first.
+  expect(
+    queries.getQueryData(['items', 'item', 'made-up', moved.item.id]),
+  ).toMatchObject({ item: { key: '7' } })
+})
+
 it('hears of a change where the item is now, whatever it was opened as', async () => {
   observed.length = 0
   answer = answerWith()

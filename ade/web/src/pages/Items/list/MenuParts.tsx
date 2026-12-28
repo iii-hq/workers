@@ -85,14 +85,15 @@ export function RadioRows<Value extends string>({
   sources,
   onChange,
 }: {
-  value: Value
+  /** `null`: none of them. */
+  value: Value | null
   options: readonly Option<Value>[]
   sources: readonly WorkerSource[]
   onChange: (value: Value) => void
 }) {
   return (
     <DropdownMenuRadioGroup
-      value={value}
+      value={value ?? ''}
       onValueChange={(next: Value) => {
         if (next !== value) onChange(next)
       }}
@@ -114,7 +115,7 @@ export function RadioSubmenu<Value extends string>({
   onChange,
 }: {
   label: string
-  value: Value
+  value: Value | null
   options: readonly Option<Value>[]
   sources: readonly WorkerSource[]
   needs?: Ability
@@ -135,7 +136,7 @@ export function RadioSubmenu<Value extends string>({
           Icon={current.Icon}
           label={label}
           note={note}
-          value={current.label}
+          value={value === null ? undefined : current.label}
         />
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent>

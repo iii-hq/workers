@@ -1,6 +1,6 @@
 import type { Item, ListAnswer, ListRequest, Problem, Source } from '../types'
 import { callWorker, problemOf } from './calls'
-import type { ListPage, WorkerPage } from './merge-lists'
+import { type ListPage, rowKey, type WorkerPage } from './merge-lists'
 import type { Asked } from './places'
 
 /**
@@ -58,10 +58,10 @@ function withKept(
 ): WorkerPage {
   const { items, problems } = answer
   if (!kept || problems.length === 0) return { worker, answer }
-  const known = new Set(items.map(({ id }) => id))
+  const known = new Set(items.map(rowKey))
   const unread = kept.items.filter(
     (item) =>
-      !known.has(item.id) &&
+      !known.has(rowKey(item)) &&
       problems.some((problem) =>
         isAbout(problem, item, (id) => sourceOf(worker, id)),
       ),

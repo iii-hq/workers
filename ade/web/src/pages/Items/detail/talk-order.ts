@@ -1,5 +1,5 @@
 // From T3 Code (MIT), see ade/NOTICE.
-import type { OnLines, Talk } from '../types'
+import type { OnLines, Talk, TalkReply } from '../types'
 
 /** What a review came to, in words; `null` when it only comments. */
 export function verdictOf({
@@ -19,10 +19,22 @@ export function verdictOf({
   }
 }
 
+type Hideable = Pick<Talk | TalkReply, 'hidden'>
+
+/** Not for everybody, but for the person who reads here: marked, not hidden. */
+export const isInternal = ({ hidden }: Hideable) => hidden === 'internal'
+
+/** What the service holds back, in words; `null` when it doesn't. */
+export const hiddenAs = (one: Hideable): string | null =>
+  one.hidden && !isInternal(one)
+    ? `Hidden as ${one.hidden.replaceAll(/[-_]/g, ' ')}`
+    : null
+
 /** Why it is folded, in words; `null` when it is open to read. */
 export function foldedWhy(entry: Talk): string | null {
   if (entry.resolved) return 'Resolved'
-  if (entry.hidden) return `Hidden as ${entry.hidden.replaceAll(/[-_]/g, ' ')}`
+  const hidden = hiddenAs(entry)
+  if (hidden) return hidden
   if (entry.name === 'dismissed') return 'Review dismissed'
   return null
 }
@@ -70,7 +82,7 @@ export function timelineRows(talk: readonly Talk[]): TimelineRow[] {
   const rows: TimelineRow[] = []
   for (const entry of talk) {
     const last = rows.at(-1)
-    if (entry.kind !== 'comment' || entry.hidden)
+    if (entry.kind !== 'comment' || hiddenAs(entry))
       rows.push({ kind: 'entry', entry })
     else if (last?.kind === 'comments') last.entries.push(entry)
     else rows.push({ kind: 'comments', entries: [entry] })

@@ -30,7 +30,7 @@ type Request = Omit<ListRequest, 'cursor' | 'fresh' | 'limit' | 'places'>
 /** The page can narrow the rows of one to the other while it waits. */
 function isNear(
   list: unknown,
-  { mine, sources }: Request,
+  { mine, sources, view }: Request,
   asked: readonly Asked[],
 ): boolean {
   if (typeof list !== 'string') return false
@@ -39,6 +39,7 @@ function isNear(
     of.map(({ worker }) => worker).join()
   return (
     before.mine === mine &&
+    before.view === view &&
     before.sources?.join('\n') === sources?.join('\n') &&
     // A source has its id from its worker: another one can have the same.
     (!sources || workers(askedBefore) === workers(asked))

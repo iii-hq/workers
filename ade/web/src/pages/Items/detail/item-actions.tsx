@@ -116,6 +116,11 @@ export function ItemActionsProvider({
   useEffect(() => {
     newest.current = latest
   }, [latest])
+  // The item can get another `id` while a write is on its way.
+  const reread = useRef(readAgain)
+  useEffect(() => {
+    reread.current = readAgain
+  }, [readAgain])
   const [question, setQuestion] = useState<Question | null>(null)
 
   const run: ItemActions['run'] = async (
@@ -160,7 +165,7 @@ export function ItemActionsProvider({
       } catch (error) {
         failure = error ?? new Error('No answer came.')
       }
-      const after = await readAgain()
+      const after = await reread.current()
       if (after) newest.current = after
       outcome = outcomeOf({ ...facts, failure, said, after, me })
       if (outcome.became === 'unsure') {
@@ -189,10 +194,6 @@ export function ItemActionsProvider({
   // One without an answer that this window doesn't wait for: another window
   // does, or nobody any more.
   const isElsewhere = !busy && open.some(({ failure }) => !failure)
-  const reread = useRef(readAgain)
-  useEffect(() => {
-    reread.current = readAgain
-  }, [readAgain])
   useEffect(() => {
     if (!isElsewhere) return
     const look = async () => {

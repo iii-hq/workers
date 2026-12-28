@@ -6,7 +6,19 @@ export interface OpenItem {
   worker: string
   id: string
   row?: ItemRow
+  /** The `id` it had when it was opened, once it was moved. */
+  openedAs?: string
 }
+
+/** One that was moved elsewhere has another `id`, but keeps its `ref`. */
+export const isSame = (row: ItemRow, open: OpenItem | null) =>
+  !!open &&
+  (row.id === open.id ||
+    // A `ref` counts on its own host only.
+    (!!row.ref &&
+      row.worker === open.worker &&
+      row.host === open.row?.host &&
+      row.ref === open.row.ref))
 
 /** Where a number stands in an address: GitLab's have `/-/`, GitHub's not. */
 const PATHS: readonly [RegExp, ItemKind][] = [

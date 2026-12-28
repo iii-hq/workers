@@ -88,3 +88,21 @@ it('asks every 15 seconds at most, whatever a worker says', () => {
   expect(mergeLists([page(120_000)]).refreshAfterMs).toBe(120_000)
   expect(mergeLists([]).refreshAfterMs).toBe(60_000)
 })
+
+it('shows an issue once that was moved between two pages', () => {
+  const old = { ...item('3'), ref: '10' }
+  const moved = { ...item('9', '2026-01-05T00:00:00Z'), ref: '10' }
+  const elsewhere = { ...item('4'), host: 'other.example.com', ref: '10' }
+  const pages = [
+    { parts: [{ worker: 'a', answer: answer([moved, elsewhere]) }] },
+    { parts: [{ worker: 'a', answer: answer([old]) }] },
+  ]
+  expect(keys(pages)).toEqual(['9', '4'])
+})
+
+it('shows what two workers have once, also when one knows no lasting id', () => {
+  const known = { worker: 'a', answer: answer([{ ...item('3'), ref: '10' }]) }
+  const plain = { worker: 'b', answer: answer([item('3')]) }
+  expect(keys([{ parts: [known, plain] }])).toEqual(['3'])
+  expect(keys([{ parts: [plain, known] }])).toEqual(['3'])
+})

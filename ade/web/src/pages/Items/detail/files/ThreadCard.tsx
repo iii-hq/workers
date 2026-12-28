@@ -6,8 +6,10 @@ import { Age, PersonLabel } from '../../list/presentation'
 import type { ItemAction, Talk, TalkReply } from '../../types'
 import { findAction } from '../allowed-actions'
 import { clearDraft, useDraft } from '../drafts'
+import { InternalMark } from '../InternalMark'
 import { useItemActions } from '../item-actions'
 import { SaidText } from '../SaidText'
+import { hiddenAs } from '../talk-order'
 import { STILL_SENDING, textField } from './actions'
 import { CommentForm } from './CommentForm'
 import { OpenThere } from './OpenThere'
@@ -76,6 +78,7 @@ export function ThreadCard({ thread }: { thread: Talk }) {
               <div className="flex items-center gap-2 text-xs text-ink-faint">
                 <PersonLabel person={one.who} />
                 <Age at={one.at} />
+                <InternalMark entry={one} />
               </div>
               <Said {...one} />
             </article>
@@ -117,7 +120,7 @@ export function ThreadCard({ thread }: { thread: Talk }) {
 }
 
 function Said({ body, hidden }: Pick<TalkReply, 'body' | 'hidden'>) {
-  if (hidden)
-    return <p className="mt-1 text-xs text-ink-faint">Hidden: {hidden}</p>
+  const why = hiddenAs({ hidden })
+  if (why) return <p className="mt-1 text-xs text-ink-faint">{why}</p>
   return body ? <SaidText text={body} className="mt-1 text-body" /> : null
 }

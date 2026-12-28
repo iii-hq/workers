@@ -15,13 +15,17 @@ import { Label } from '@/components/shadcn/label'
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/DropdownMenu'
+import type { WorkerSource } from '../api/queries'
 import type { ItemKind } from '../types'
 import { type SavedView, useSavedViews } from './use-saved-views'
-import { sameView, type View } from './view'
+import { sameView, type View, viewOfTheirs } from './view'
+import { sourceName } from './words'
 
 const LONGEST = 80
 
@@ -39,10 +43,13 @@ function nameError(name: string, views: readonly SavedView[], id?: string) {
 export function SavedViewsMenu({
   kind,
   view,
+  sources,
   onApply,
 }: {
   kind: ItemKind
   view: View
+  /** Those of a service with filters saved over there are listed too. */
+  sources: readonly WorkerSource[]
   onApply: (view: View) => void
 }) {
   const { views, ready, busy, unread, undone, refresh, save, change, remove } =
@@ -55,6 +62,13 @@ export function SavedViewsMenu({
     /** Another one each time it is opened: an old save doesn't close it. */
     opened: object
   } | null>(null)
+  const theirs = sources.flatMap((source) =>
+    source.views?.length ? [{ source, views: source.views }] : [],
+  )
+  const isTheirs = (source: WorkerSource, id: string) =>
+    view.theirs?.id === id &&
+    view.source?.worker === source.worker &&
+    view.source.id === source.id
   const inputId = useId()
   const errorId = useId()
 
@@ -97,12 +111,12 @@ export function SavedViewsMenu({
             aria-label={
               picked
                 ? `Saved views: ${picked.name}${changed ? ', changed' : ''}`
-                : 'Saved views'
+                : `Saved views${view.theirs ? `: ${view.theirs.name}` : ''}`
             }
           >
             <Bookmark aria-hidden />
             <span dir="auto" className="max-w-32 truncate">
-              {picked?.name ?? 'Views'}
+              {picked?.name ?? view.theirs?.name ?? 'Views'}
             </span>
             {changed ? <span title="Changed since it was saved">*</span> : null}
           </Button>
@@ -127,6 +141,32 @@ export function SavedViewsMenu({
             </DropdownMenuItem>
           ))}
           {views.length > 0 ? <DropdownMenuSeparator /> : null}
+          {theirs.map(({ source, views: all }) => (
+            <DropdownMenuGroup key={`${source.worker}\n${source.id}`}>
+              <DropdownMenuLabel>
+                Saved in {sourceName(source, sources)}
+              </DropdownMenuLabel>
+              {all.map((one) => (
+                <DropdownMenuItem
+                  key={one.id}
+                  onClick={() => {
+                    setPickedId(null)
+                    onApply(viewOfTheirs(kind, source, one, view))
+                  }}
+                >
+                  {isTheirs(source, one.id) ? (
+                    <Check aria-hidden />
+                  ) : (
+                    <Bookmark aria-hidden />
+                  )}
+                  <span dir="auto" className="truncate">
+                    {one.name}
+                  </span>
+                </DropdownMenuItem>
+              ))}
+              <DropdownMenuSeparator />
+            </DropdownMenuGroup>
+          ))}
           <DropdownMenuItem
             disabled={!ready}
             onClick={() => setEditor({ name: '', opened: {} })}

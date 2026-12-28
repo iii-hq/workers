@@ -109,7 +109,7 @@ async function show(
             sourceProblems={[]}
             readsSources={readsSources}
             visible={visible}
-            selectedId={null}
+            selected={null}
             onSelect={onSelect}
           />
         </TooltipProvider>
@@ -357,6 +357,36 @@ it('lets go of a service that is gone', async () => {
 it('asks nothing while nobody sees it', async () => {
   await show({ harbor: () => answer() }, undefined, false)
   expect(calls).toEqual([])
+})
+
+it('asks for a filter of the service by itself, until something else is set', async () => {
+  keep({
+    state: 'all',
+    source: { worker: 'harbor', id: 'harbor:1' },
+    theirs: { id: '10', name: 'Late ones' },
+  })
+  const lists = {
+    harbor: () => answer({ items: [item('1')] }),
+    pier: () => answer(),
+  }
+  await show(lists, [source('harbor', 'Harbor'), source('pier', 'Pier')])
+  const asked = () => calls.at(-1) as [string, string, ListRequest]
+  expect(new Set(calls.map(([worker]) => worker))).toEqual(new Set(['harbor']))
+  expect(asked()[2]).toMatchObject({ sources: ['harbor:1'], view: '10' })
+  for (const other of ['mine', 'state', 'places', 'filters', 'search'])
+    expect(asked()[2]).not.toHaveProperty(other)
+
+  const search = host.querySelector('input') as HTMLInputElement
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set?.call(search, 'tide')
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(() => new Promise((done) => setTimeout(done, 300)))
+  expect(asked()[2]).toMatchObject({ state: 'open', search: 'tide' })
+  expect(asked()[2]).not.toHaveProperty('view')
 })
 
 it('asks for places before it shows everyone’s', async () => {

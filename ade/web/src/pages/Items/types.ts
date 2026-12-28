@@ -156,6 +156,7 @@ export interface Source {
   /** The names of the filters it can apply. */
   filters: string[]
   sorts: string[]
+  /** The filters somebody has saved at the service itself. */
   views?: { id: string; name: string }[] | null
   problem?: Problem | null
 }
@@ -280,6 +281,8 @@ export interface TalkReply {
   at: string
   who?: Person | null
   body?: ItemText | null
+  /** Why the service holds it back. `internal`: only some people can read it,
+   * this account is one of them. */
   hidden?: string | null
   can?: ItemAction[] | null
 }

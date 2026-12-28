@@ -1079,6 +1079,18 @@ export function markdownTree(source: string, keep: boolean): ReactElement {
   return tree
 }
 
+/**
+ * Draws a text that never was Markdown, but comes as a tree: `root` is one of
+ * mdast's. Its words stay as they are, nothing in them is read as Markdown.
+ */
+export const drawTree = (root: object): ReactElement =>
+  renderMarkdownTree({
+    children: '',
+    urlTransform,
+    remarkPlugins: [() => () => root as never],
+    components,
+  })
+
 /** Render sanitized Markdown, routing local references through the enclosing chat when available. */
 export const Markdown = memo(function Markdown({
   children,
