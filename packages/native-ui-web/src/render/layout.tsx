@@ -65,7 +65,7 @@ function Column({ p, parent }: NodeProps): ReactNode {
 
 /** What keeps its own height in a Row that stretches, on every phone. */
 const NATURAL = new Set(
-  'Icon Badge StatusDot Spinner Image Spacer Button IconButton Chip Avatar Gauge Dial Pin'.split(' '),
+  'Icon Badge StatusDot Spinner Image Spacer Button IconButton Chip Avatar Gauge Dial Pin Ring'.split(' '),
 )
 const typeOf = (node: HostNode) => typesByTag.get(node.type)?.name ?? ''
 
