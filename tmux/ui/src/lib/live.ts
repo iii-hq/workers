@@ -1,101 +1,101 @@
-/**
- * The page's picture of tmux: both lists fetched once, then kept current by
- * observing the worker's `tmux::on-changed`, which sends the whole overview
- * to a new observer and again whenever anything in it changes. The observer's
- * target is a tab-scoped handler (`iii::` keeps per-event invocations out of
- * the traces) and is disposed with the tab. A transport that comes back
- * fetches again, since overviews sent while it was down are gone.
- */
-
 import type { ExtensionIii } from '@iii-dev/console-ui'
-import { errorMessage } from '@iii-dev/console-ui/format'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useWorkerLive } from '@iii-dev/console-ui/hooks'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { TmuxApi } from './api'
 import { newerSnapshot } from './model'
 import type { Overview, PortsSnapshot, SessionsSnapshot } from './types'
 
-const CHANGED_HANDLER = 'iii::tmux-ui::changed'
+let instance = 0
 
-export interface TmuxOverview {
-  sessions: SessionsSnapshot | null
-  ports: PortsSnapshot | null
-  /** The first fetch has not answered yet. */
-  loading: boolean
-  /** Why the last fetch failed; cleared by the next success or push. */
-  error: string | null
-  /** A `tmux::on-changed` overview has arrived since the page mounted. */
-  live: boolean
-  refresh(): void
+function sessionTree({ tmux, sessions, generated_at_ms }: SessionsSnapshot): SessionsSnapshot {
+  return {
+    tmux: { ...tmux, error: null },
+    generated_at_ms,
+    sessions: sessions.map((session) => ({
+      ...session,
+      windows: session.windows.map((window) => ({
+        ...window,
+        panes: window.panes.map(({ id, index, active, pid, command, cwd, width, height, dead, agent, compose, ports }) => ({
+          id, index, active, pid, command, cwd, width, height, dead, compose, ports,
+          title: '',
+          agent: agent && { ...agent, title: null },
+        })),
+      })),
+    })),
+  }
 }
 
-function isOverview(value: unknown): value is Overview {
-  const overview = value as Overview | null
-  return (
-    !!overview &&
-    typeof overview === 'object' &&
-    !!overview.sessions &&
-    Array.isArray(overview.sessions.sessions) &&
-    !!overview.ports &&
-    Array.isArray(overview.ports.listeners)
-  )
+// Each list must answer for itself before an overview can update it in place.
+function useSnapshot<T extends SessionsSnapshot | PortsSnapshot>(
+  iii: ExtensionIii,
+  name: 'sessions' | 'ports',
+  read: () => Promise<T>,
+  fromOverview: (overview: Overview) => T,
+  project: (snapshot: T) => T,
+) {
+  const [handlerId] = useState(() => `iii::tmux-ui::${name}-${++instance}`)
+  const state = useRef({ fresh: false, loading: true })
+  const pending = useRef<T | null>(null)
+  const live = useWorkerLive<T>({
+    iii,
+    handlerId,
+    sources: ['tmux::on-changed'],
+    remember: [`tmux::${name}::list`, {}],
+    fetch: async () => {
+      const answer = project(await read())
+      return newerSnapshot(pending.current, answer)
+    },
+    onEvent: (current, event) => {
+      if (!event) return
+      const next = fromOverview(event as Overview)
+      if (!Number.isFinite(next?.generated_at_ms)) return
+      if (!Array.isArray('sessions' in next ? next.sessions : next.listeners)) return
+      // During a read the hook replays the push on the answer. Between reads, ask for a retry too.
+      if (!state.current.fresh) {
+        pending.current = newerSnapshot(pending.current, project(next))
+        if (!state.current.loading) return
+        return newerSnapshot(current, pending.current)
+      }
+      return newerSnapshot(current, next) === current ? current : project(next)
+    },
+  })
+  useLayoutEffect(() => {
+    state.current = { fresh: live.fresh, loading: live.loading }
+    if (live.fresh || !live.data) pending.current = null
+  }, [live.fresh, live.loading, live.data])
+  return live
 }
 
-export function useTmuxOverview(iii: ExtensionIii, api: TmuxApi): TmuxOverview {
-  const [sessions, setSessions] = useState<SessionsSnapshot | null>(null)
-  const [ports, setPorts] = useState<PortsSnapshot | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [live, setLive] = useState(false)
-  const mounted = useRef(true)
-
+export function useTmuxOverview(iii: ExtensionIii, api: TmuxApi) {
+  // Only this visit can display a command's diagnostic.
+  const [errors] = useState(() => new WeakMap<object, string>())
+  const tree = useSnapshot(iii, 'sessions', api.listSessions, (event) => event.sessions, (snapshot) => {
+    const view = sessionTree(snapshot)
+    if (snapshot.tmux.error) errors.set(view, snapshot.tmux.error)
+    return view
+  })
+  const scan = useSnapshot(iii, 'ports', api.listPorts, (event) => event.ports, (snapshot) => {
+    const view = { ...snapshot, error: null }
+    if (snapshot.error) errors.set(view, snapshot.error)
+    return view
+  })
+  const { refresh: readTree } = tree
+  const { refresh: readPorts } = scan
   const refresh = useCallback(() => {
-    void Promise.allSettled([api.listSessions(), api.listPorts()]).then(([sessionsResult, portsResult]) => {
-      if (!mounted.current) return
-      setLoading(false)
-      if (sessionsResult.status === 'fulfilled') {
-        setSessions((current) => newerSnapshot(current, sessionsResult.value))
-      }
-      if (portsResult.status === 'fulfilled') {
-        setPorts((current) => newerSnapshot(current, portsResult.value))
-      }
-      if (sessionsResult.status === 'rejected') setError(errorMessage(sessionsResult.reason))
-      else setError(null)
-    })
-  }, [api])
-
-  useEffect(() => {
-    mounted.current = true
-    const offHandler = iii.on<Overview>(CHANGED_HANDLER, (payload) => {
-      if (!mounted.current || !isOverview(payload)) return
-      setSessions((current) => newerSnapshot(current, payload.sessions))
-      setPorts((current) => newerSnapshot(current, payload.ports))
-      setLoading(false)
-      setError(null)
-      setLive(true)
-    })
-    const offObserver = iii.observe(
-      { function_id: 'tmux::on-changed' },
-      `${CHANGED_HANDLER}::${iii.browserId}`,
-    )
-    refresh()
-    let interrupted = false
-    const offConnection = iii.addConnectionStateListener((state) => {
-      if (state === 'connected') {
-        if (interrupted) {
-          interrupted = false
-          refresh()
-        }
-        return
-      }
-      interrupted = true
-    })
-    return () => {
-      mounted.current = false
-      offConnection()
-      offObserver()
-      offHandler()
-    }
-  }, [iii, refresh])
-
-  return { sessions, ports, loading, error, live, refresh }
+    readTree()
+    readPorts()
+  }, [readTree, readPorts])
+  const sessions = tree.data
+  const ports = scan.data
+  return {
+    ...tree,
+    refresh,
+    sessions: sessions && errors.has(sessions)
+      ? { ...sessions, tmux: { ...sessions.tmux, error: errors.get(sessions) ?? null } }
+      : sessions,
+    ports: ports && errors.has(ports) ? { ...ports, error: errors.get(ports) ?? null } : ports,
+    portsLoading: scan.loading,
+    portsFresh: scan.fresh,
+    portsError: scan.error,
+  }
 }

@@ -30,13 +30,16 @@ import { Bell, CircleAlert, Info, Milestone, RotateCcw, Tag } from '@iii-workers
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
   useRef,
   useState,
 } from 'react'
+import { useBoardFresh } from './live-board'
 import { Crumbs, FolderGlyph, LeadPicker, PickerButton, PROJECT_TONES } from './plan/parts'
 import {
   allClosed,
@@ -67,10 +70,8 @@ import {
   type ColumnCounts,
   type ConvertResult,
   type GlyphTone,
-  PLAN_CHANGED_EVENT,
   type ProjectView,
   type ReleaseView,
-  subscribeChanges,
   type TicketSummary,
 } from './shared'
 import { Field } from './ui/feedback'
@@ -79,77 +80,6 @@ import { type PickerOption, SearchPicker } from './ui/search-picker'
 import { toneOf } from './ui/tone'
 
 /* ── data ─────────────────────────────────────────────────────────────── */
-
-/**
- * The board as the plan pages read it: columns, live tickets, releases and projects in one call. Every ticket
- * change (any pane, any agent) refetches it once the burst settles; `reload(true)` refetches without a spinner.
- */
-export function usePlanBoard(host: Host) {
-  const [data, setData] = useState<BoardData | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const seq = useRef(0)
-  // A quiet reload can supersede the first load: until a board has loaded, its failure must still show.
-  const loaded = useRef(false)
-
-  const reload = useCallback(
-    async (quiet = false) => {
-      const token = ++seq.current
-      if (!quiet) {
-        setLoading(true)
-        setError(null)
-      }
-      try {
-        const board = await api.board(host.iii)
-        if (token !== seq.current) return
-        setData(board)
-        loaded.current = true
-        setError(null)
-      } catch (caught) {
-        if (token !== seq.current) return
-        if (!quiet || !loaded.current) setError(errorMessage(caught))
-      } finally {
-        if (token === seq.current) setLoading(false)
-      }
-    },
-    [host],
-  )
-
-  useEffect(() => {
-    void reload()
-  }, [reload])
-
-  // Another pane changed a project or a release (those writes fire no ticket event), or another tab did: read the
-  // board again, quietly, when this tab comes back into view or gets the focus.
-  useEffect(() => {
-    const onPlanChange = () => void reload(true)
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') void reload(true)
-    }
-    window.addEventListener(PLAN_CHANGED_EVENT, onPlanChange)
-    window.addEventListener('focus', onPlanChange)
-    document.addEventListener('visibilitychange', onVisible)
-    return () => {
-      window.removeEventListener(PLAN_CHANGED_EVENT, onPlanChange)
-      window.removeEventListener('focus', onPlanChange)
-      document.removeEventListener('visibilitychange', onVisible)
-    }
-  }, [reload])
-
-  useEffect(() => {
-    let timer: number | undefined
-    const off = subscribeChanges(host.iii, () => {
-      window.clearTimeout(timer)
-      timer = window.setTimeout(() => void reload(true), 300)
-    })
-    return () => {
-      window.clearTimeout(timer)
-      off()
-    }
-  }, [host, reload])
-
-  return { data, loading, error, reload }
-}
 
 export function useAgents(host: Host): AgentProfile[] {
   const [agents, setAgents] = useState<AgentProfile[]>([])
@@ -262,12 +192,16 @@ export function DrillBar({ root, name, onBack }: { root: string; name: string; o
   return <Crumbs name={name} onBack={onBack} root={root} />
 }
 
+// Keep edits with the pane while its current plan is unavailable.
+export const PlanDrafts = createContext<Map<string, string> | null>(null)
+
 /**
  * Edit one field in place: the caller draws the value and a pencil, and swaps in `editor` while `editing`.
  * Enter or leaving the field saves a single line; a multi-line field has Save and Cancel (⌘↵ saves) so a stray
  * click never ships a half-written paragraph. Escape cancels. A refused save (a taken name) stays in the field.
  */
 export function useInlineEdit({
+  entityId,
   label,
   value,
   onSave,
@@ -277,6 +211,7 @@ export function useInlineEdit({
   validate,
   emptyAllowed = true,
 }: {
+  entityId: string
   label: string
   value: string
   onSave: (next: string) => Promise<void>
@@ -286,8 +221,21 @@ export function useInlineEdit({
   validate?: (next: string) => string | null
   emptyAllowed?: boolean
 }) {
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
+  const fresh = useBoardFresh()
+  const drafts = useContext(PlanDrafts)
+  const key = JSON.stringify([entityId, label])
+  const [editing, setEditing] = useState(() => drafts?.has(key) ?? false)
+  const opening = useRef(value)
+  const [draft, updateDraft] = useState(() => drafts?.get(key) ?? '')
+  const setDraft = useCallback((next: string) => {
+    if (next.trim() === opening.current.trim()) drafts?.delete(key)
+    else drafts?.set(key, next)
+    updateDraft(next)
+  }, [drafts, key])
+  const finish = () => {
+    if (drafts?.get(key) === draft) drafts.delete(key)
+    setEditing(false)
+  }
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
@@ -295,23 +243,25 @@ export function useInlineEdit({
   const errorId = useId()
 
   const start = useCallback(() => {
-    setDraft(value)
+    opening.current = value
+    updateDraft(value)
     setError(null)
     skipBlur.current = false
     setEditing(true)
   }, [value])
 
   const cancel = () => {
+    if (busyRef.current) return
     skipBlur.current = true
-    setEditing(false)
+    finish()
     setError(null)
   }
 
   const commit = async () => {
-    if (busyRef.current) return
+    if (!fresh || busyRef.current) return
     const next = draft.trim()
-    if (next === value.trim()) {
-      setEditing(false)
+    if (next === opening.current.trim() || next === value.trim()) {
+      finish()
       return
     }
     const problem =
@@ -325,7 +275,7 @@ export function useInlineEdit({
     setError(null)
     try {
       await onSave(next)
-      setEditing(false)
+      finish()
     } catch (caught) {
       setError(errorMessage(caught))
     } finally {
@@ -339,6 +289,7 @@ export function useInlineEdit({
     'aria-invalid': error ? (true as const) : undefined,
     'aria-label': titleCase(label),
     autoFocus: true,
+    readOnly: busy,
     placeholder,
   }
 
@@ -385,10 +336,10 @@ export function useInlineEdit({
       )}
       {multiline ? (
         <div className="kb-plan-edit__foot">
-          <ShadcnButton onClick={cancel} size="sm" type="button" variant="ghost">
+          <ShadcnButton disabled={busy} onClick={cancel} size="sm" type="button" variant="ghost">
             Cancel
           </ShadcnButton>
-          <ShadcnButton disabled={busy} onClick={() => void commit()} size="sm" type="button">
+          <ShadcnButton disabled={!fresh || busy} onClick={() => void commit()} size="sm" type="button">
             Save
           </ShadcnButton>
         </div>
@@ -474,7 +425,7 @@ export function NewReleaseDialog({
   }, [open])
 
   const targetProblem = target.trim() !== '' && !isIsoDay(target.trim()) ? 'Use the form YYYY-MM-DD' : null
-  const canSubmit = name.trim().length > 0 && !targetProblem && !busy
+  const canSubmit = useBoardFresh() && name.trim().length > 0 && !targetProblem && !busy
 
   const submit = async () => {
     if (!canSubmit) return
@@ -601,7 +552,7 @@ export function NewProjectDialog({
     setMove(true)
   }, [open])
 
-  const canSubmit = name.trim().length > 0 && !busy
+  const canSubmit = useBoardFresh() && name.trim().length > 0 && !busy
 
   const submit = async () => {
     if (!canSubmit) return
@@ -768,7 +719,7 @@ export function ShipDialog({
   const target = targets.find((candidate) => candidate.id === targetId) ?? null
   const to = unfinished > 0 && dest === 'move' ? target : null
   // "Move them" with nowhere to move to (the chosen release was released meanwhile) must not turn into "remove".
-  const blocked = unfinished > 0 && dest === 'move' && !target
+  const blocked = !useBoardFresh() || (unfinished > 0 && dest === 'move' && !target)
 
   const submit = async () => {
     if (busyRef.current || blocked) return
@@ -1146,7 +1097,7 @@ export function ConvertDialog({
             : !pending && sumAdd === 0
               ? 'Nothing to add'
               : null
-  const canRun = reason === null && !pending && !busy
+  const canRun = useBoardFresh() && reason === null && !pending && !busy
 
   const confirmLabel = !label
     ? `Create ${noun}`

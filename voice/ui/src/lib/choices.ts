@@ -9,7 +9,9 @@
  */
 
 import type { ExtensionIii, Host, JsonValue } from '@iii-dev/console-ui'
-import { useCallback, useEffect, useId, useState } from 'react'
+import { errorCode } from '@iii-dev/console-ui/format'
+import { useWorkerLive } from '@iii-dev/console-ui/hooks'
+import { useCallback, useId, useState } from 'react'
 import { patchConfig, setPath } from './config'
 import { problemOf } from './format'
 
@@ -155,44 +157,46 @@ export const problemMessage = (err: unknown) => problemOf(err).message
 
 /** The options a side shows, live: another tab, an app or a provider that came or went changes them. */
 export function useChoices(host: Host) {
-  const [choices, setChoices] = useState<Choices | null>(null)
-  const [error, setError] = useState<string | null>(null)
   const instance = useId().replace(/[^a-zA-Z0-9]/g, '')
-  const refresh = useCallback(async () => {
-    try {
-      setChoices(await choicesList(host.iii))
-      setError(null)
-    } catch (err) {
-      setError(problemMessage(err))
-    }
-  }, [host.iii])
-
-  useEffect(() => {
-    void refresh()
-    const localFn = `iii::voice-ui::choice::${instance}`
-    const offHandler = host.iii.on<ChoiceEvent>(localFn, (event) => {
-      if (event.state === 'getting') {
-        setChoices((current) => current && withProgress(current, event))
-        return
+  const [failure, setFailure] = useState<string | null>(null)
+  // A save needs an answer to a read started after it.
+  const [revision, setRevision] = useState(0)
+  // Choices can carry provider addresses and key references. Never remember them.
+  const { data, error, refresh: read, fresh } = useWorkerLive({
+    iii: host.iii,
+    handlerId: `iii::voice-ui::choice::${instance}`,
+    sources: ['voice::on-choice'],
+    fetch: async () => {
+      try {
+        return { choices: await choicesList(host.iii), revision }
+      } catch (err) {
+        throw Object.assign(new Error(problemMessage(err)), { code: errorCode(err) })
       }
-      if (event.state === 'failed' && event.problem) setError(event.problem.message)
-      void refresh().then(() => {
-        if (event.state === 'failed' && event.problem) setError(event.problem.message)
-      })
-    })
-    let offObserver: (() => void) | null = null
-    try {
-      offObserver = host.iii.observe('voice::on-choice', `${localFn}::${host.iii.browserId}`)
-    } catch {
-      offObserver = null
-    }
-    return () => {
-      offObserver?.()
-      offHandler()
-    }
-  }, [host.iii, instance, refresh])
-
-  return { choices, error, refresh }
+    },
+    onEvent: (current, payload) => {
+      const event = payload as ChoiceEvent | null
+      if (event?.state === 'getting') {
+        const getting = event.for && current.choices[event.for]?.getting
+        if (!getting || getting.option !== event.option) return
+        if (getting.received_bytes >= (event.received_bytes ?? 0)) return current
+        return { ...current, choices: withProgress(current.choices, event) }
+      }
+      // The reason for a failed choice is only in the event.
+      setFailure(event?.state === 'failed' ? (event.problem?.message ?? null) : null)
+      return undefined
+    },
+  })
+  const refresh = useCallback(() => {
+    setFailure(null)
+    setRevision((value) => value + 1)
+    read()
+  }, [read])
+  return {
+    choices: data?.choices ?? null,
+    error: failure ?? error,
+    refresh,
+    fresh: fresh && !error && data?.revision === revision,
+  }
 }
 
 export function withProgress(choices: Choices, event: ChoiceEvent): Choices {
@@ -290,7 +294,8 @@ export function setRequest(side: Side, option: Choice, draft: Draft, live: LiveS
 /** Whether the fields say something else than what works now. */
 export function isChanged(side: SideChoices, option: Choice, draft: Draft): boolean {
   if (side.chosen !== option.id) return true
-  if (draft.keyRef !== undefined && (draft.keyRef !== (option.key_ref ?? '') || option.key_kept)) return true
+  const savedKey = option.key_ref ?? (option.key_kept ? undefined : '')
+  if (draft.keyRef !== undefined && draft.keyRef !== savedKey) return true
   const now = draftOf(side, option)
   return (Object.keys(now) as (keyof Draft)[]).some((key) => (now[key] ?? '') !== (draft[key] ?? ''))
 }

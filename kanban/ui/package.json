@@ -6,6 +6,7 @@
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
     "watch": "node build.mjs --watch",
+    "test": "vitest run",
     "check": "node filters.check.ts && node board-state.check.ts && node ticket-links.check.ts && node subtasks.check.ts && node plan.check.ts && node tree.check.ts && node questions.check.ts"
   },
   "dependencies": {
@@ -18,10 +19,12 @@
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "esbuild": "catalog:",
+    "jsdom": "^30.0.1",
     "postcss": "^8.5.0",
     "react": "catalog:",
     "react-dom": "catalog:",
     "tailwindcss": "^4.3.0",
-    "typescript": "catalog:"
+    "typescript": "catalog:",
+    "vitest": "catalog:"
   }
 }

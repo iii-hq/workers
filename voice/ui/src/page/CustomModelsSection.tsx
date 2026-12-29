@@ -7,7 +7,7 @@ import { savedCustomModelPaths, useWhisperModelConfig } from '../lib/models'
 import type { CustomModelEntry } from '../lib/types'
 import { StatusBadge } from '../ui/status'
 import type { Notice } from './Overview'
-import { formatBytes, PanelBody, SectionCard, useBusyAction } from './shared'
+import { formatBytes, PanelBody, SectionCard, useBusyAction, useVoiceFresh } from './shared'
 
 const CUSTOM_PATHS = ['stt', 'whisper_cpp', 'custom_models']
 
@@ -20,6 +20,7 @@ export function CustomModelsSection({ host, models, activePath, onNotice, onChan
 }) {
   const inputId = useId()
   const [path, setModelPath] = useState('')
+  const fresh = useVoiceFresh()
   const [busy, run] = useBusyAction(onNotice, onChanged)
 
   const save = async (entered: string) => {
@@ -36,14 +37,14 @@ export function CustomModelsSection({ host, models, activePath, onNotice, onChan
       <PanelBody>
         <form className="voice-row-text" onSubmit={(event) => {
           event.preventDefault()
-          if (busy === null && path.trim()) run('save-path', save(path.trim()), 'Custom model saved.')
+          if (fresh && busy === null && path.trim()) run('save-path', save(path.trim()), 'Custom model saved.')
         }}>
           <label htmlFor={inputId} className="voice-row-label">Model file path</label>
           <div className="voice-inline-actions">
             <ShadcnInput id={inputId} className="voice-language-input" value={path}
               onChange={(event) => setModelPath(event.target.value)} placeholder="/models/ggml-custom.bin"
               disabled={busy !== null} autoComplete="off" />
-            <ShadcnButton type="submit" disabled={busy !== null || !path.trim()}><Plus /> Add custom model</ShadcnButton>
+            <ShadcnButton type="submit" disabled={!fresh || busy !== null || !path.trim()}><Plus /> Add custom model</ShadcnButton>
           </div>
         </form>
       </PanelBody>
@@ -59,13 +60,13 @@ export function CustomModelsSection({ host, models, activePath, onNotice, onChan
           </div>
           <div className="voice-model-actions">
             {activePath !== model.path ? <ShadcnButton size="sm" variant="secondary"
-              disabled={busy !== null || model.size_bytes === null}
+              disabled={!fresh || busy !== null || model.size_bytes === null}
               aria-label={`Use for transcription: ${model.name}`}
               onClick={() => run('select-path', patchConfig(host.iii, (current) => useWhisperModelConfig(current, model.path)),
                 `Transcripts use ${model.name}.`)}>
               <Check /> Use for transcription
             </ShadcnButton> : null}
-            <ShadcnButton size="sm" variant="ghost" disabled={busy !== null}
+            <ShadcnButton size="sm" variant="ghost" disabled={!fresh || busy !== null}
               aria-label={`Remove saved path: ${model.name}`}
               onClick={() => run('remove-path', patchConfig(host.iii, (current) =>
                 setPath(current, CUSTOM_PATHS, savedCustomModelPaths(current).filter((path) => path !== model.path))),

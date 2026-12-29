@@ -1,6 +1,7 @@
 import { ShadcnButton, ShadcnSkeleton } from '@iii-dev/console-ui'
 import { Plus } from '@iii-workers/icons'
 import type { DragEvent, ReactNode } from 'react'
+import { useBoardFresh } from '../live-board'
 import type { Column, BoardColumn as Lane, TicketSummary } from '../shared'
 import type { DropTarget } from '../swimlanes'
 import { ColumnStatusIcon } from '../ui/glyphs'
@@ -34,6 +35,7 @@ export function ColumnHeader({
   count: string
   onAdd: () => void
 }) {
+  const fresh = useBoardFresh()
   return (
     <header className="tw:flex tw:h-12 tw:shrink-0 tw:items-center tw:gap-2.5 tw:pr-2 tw:pl-3.5">
       <ColumnStatusIcon canceledStatus={canceledStatus} columns={columns} doneStatus={doneStatus} status={column.id} />
@@ -42,7 +44,7 @@ export function ColumnHeader({
       </h3>
       <span className={`tw:text-sm tw:font-medium tw:tabular-nums ${MUTED}`}>{count}</span>
       <span className="tw:flex-1" />
-      <IconAction label={`New ticket in ${column.label}`} onClick={onAdd} size="icon-xs">
+      <IconAction disabled={!fresh} label={`New ticket in ${column.label}`} onClick={onAdd} size="icon-xs">
         <Plus size={16} />
       </IconAction>
     </header>
@@ -98,6 +100,7 @@ export function BoardColumnView({
   onDragLeave: (event: DragEvent<HTMLElement>) => void
   onDrop: (event: DragEvent<HTMLElement>) => void
 }) {
+  const fresh = useBoardFresh()
   const isDropping = dropTarget?.lane === null && dropTarget.status === column.id && drag !== null
   // dropTarget.index counts the visible cards without the dragged one.
   const others = cards.filter((ticket) => ticket.id !== drag?.id)
@@ -129,6 +132,7 @@ export function BoardColumnView({
           ) : (
             <ShadcnButton
               className={`tw:h-[72px] tw:w-full tw:justify-center tw:rounded-lg tw:border tw:border-dashed tw:border-neutral-300 tw:text-xs tw:dark:border-neutral-800 ${MUTED}`}
+              disabled={!fresh}
               onClick={onAdd}
               type="button"
               variant="ghost"

@@ -8,7 +8,10 @@
 
 import { ShadcnCard, Skeleton } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { type ReactNode, useState } from 'react'
+import { createContext, type ReactNode, useContext, useState } from 'react'
+
+export const VoiceFresh = createContext(false)
+export const useVoiceFresh = () => useContext(VoiceFresh)
 
 export function SectionCard({
   title,

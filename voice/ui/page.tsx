@@ -33,6 +33,7 @@ export default function setup(host: Host) {
   host.pages.register({
     id: 'voice',
     title: 'voice',
+    resumable: true,
     configurationId: 'voice',
     render: (props) => <VoicePage host={host} controller={controller} {...props} />,
   })

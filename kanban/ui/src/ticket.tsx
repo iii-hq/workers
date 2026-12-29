@@ -64,6 +64,7 @@ import {
 import { statusStep } from './board-state'
 import { allLabels } from './filters'
 import { type LinkedTicket, linkTicketKeys, TICKET_HREF } from './links'
+import { noteOwnWrite, subscribeChanges } from './page-state'
 import {
   type Activity,
   type AgentProfile,
@@ -75,13 +76,11 @@ import {
   CONFIG_EVENT,
   type Column,
   NeedsYouMark,
-  noteOwnWrite,
   Pills,
   PLAN_CHANGED_EVENT,
   PROJECTS_PAGE_ID,
   RELEASES_PAGE_ID,
   statusLabel,
-  subscribeChanges,
   TICKET_PAGE_ID,
   type Ticket,
   type TicketLinks,
@@ -338,14 +337,15 @@ function Composer({ inputId, replyTo, busy, onSubmit, onCancelReply, onDraft }: 
   useEffect(() => {
     onDraft?.(hasDraft)
   }, [hasDraft, onDraft])
-  // A deleted ticket drops the box, and what it held with it.
-  useEffect(() => () => onDraft?.(false), [onDraft])
   // Another comment to reply to starts a fresh box. Not when the reply is sent: the target resets to null then,
   // and the box may already hold the next comment.
-  useEffect(() => {
+  const [previousReply, setPreviousReply] = useState(replyTo?.id)
+  if (previousReply !== replyTo?.id) {
+    setPreviousReply(replyTo?.id)
     if (replyTo) setBody('')
-  }, [replyTo?.id])
+  }
   const cancelReply = () => {
+    if (busy) return
     setBody('')
     onCancelReply()
   }
@@ -362,7 +362,7 @@ function Composer({ inputId, replyTo, busy, onSubmit, onCancelReply, onDraft }: 
           <span>
             Replying to <strong>{replyTo.author}</strong>
           </span>
-          <ShadcnButton onClick={cancelReply} size="xs" type="button" variant="ghost">
+          <ShadcnButton disabled={busy} onClick={cancelReply} size="xs" type="button" variant="ghost">
             Cancel
           </ShadcnButton>
         </div>
@@ -370,6 +370,7 @@ function Composer({ inputId, replyTo, busy, onSubmit, onCancelReply, onDraft }: 
       <ShadcnTextarea
         aria-label={replyTo ? 'Reply to comment' : 'Add a comment'}
         className="kb-composer__input"
+        readOnly={busy}
         id={inputId}
         onChange={(event) => setBody(event.target.value)}
         onKeyDown={(event) => {
@@ -505,7 +506,8 @@ export function TicketScreen({
   // The ticket on screen, for the callbacks that outlive a render. Callers key this screen by ticket id,
   // so one instance only ever shows one ticket.
   const ticketRef = useRef<Ticket | null>(null)
-  const busy = pending > 0
+  const updating = loading || Boolean(error)
+  const busy = updating || pending > 0
 
   /** Show `next` unless it is another ticket's or older than what is shown; true when it was shown. */
   const show = useCallback((next: Ticket): boolean => {
@@ -521,8 +523,12 @@ export function TicketScreen({
     setLoading(true)
     setError(null)
     try {
-      const result = await api.ticket(host.iii, ticketId)
+      const result = await api.ticket(host.iii, ticketRef.current?.id ?? ticketId)
       if (requestRef.current !== request) return
+      if (ticketRef.current && ticketRef.current.id !== result.id) {
+        setError('This ticket is no longer on the board.')
+        return
+      }
       show(result)
     } catch (caught) {
       if (requestRef.current !== request) return
@@ -534,6 +540,9 @@ export function TicketScreen({
 
   useEffect(() => {
     void load()
+    return () => {
+      requestRef.current++
+    }
   }, [load])
 
   // The board: label suggestions, the project, release and parent choices, the done column. Read once, and
@@ -617,8 +626,7 @@ export function TicketScreen({
     [],
   )
 
-  // A project or release written in another pane fires no change event: the options, and the project or
-  // release this ticket sits in (a shipped release moves its open tickets), are read again.
+  // Shipping a release can move open tickets. Refresh both the options and this ticket.
   useEffect(() => {
     const onPlanChanged = () => {
       refreshBoard()
@@ -709,6 +717,7 @@ export function TicketScreen({
     return () => {
       window.cancelAnimationFrame(frame)
       window.clearTimeout(done)
+      setRevealed(false)
     }
   }, [revealKey])
 
@@ -789,11 +798,11 @@ export function TicketScreen({
   const patch = useCallback(
     async (changes: Record<string, unknown>): Promise<boolean> => {
       const current = ticketRef.current
-      if (!current) return false
+      if (!current || updating) return false
       setPending((count) => count + 1)
       setActionError(null)
       try {
-        const updated = await api.update(host.iii, { id: current.key, ...changes, actor: 'user' })
+        const updated = await api.update(host.iii, { id: current.id, ...changes, actor: 'user' })
         noteOwnWrite(updated)
         show(updated)
         return true
@@ -805,7 +814,7 @@ export function TicketScreen({
         setPending((count) => count - 1)
       }
     },
-    [host, load, show],
+    [host, load, show, updating],
   )
 
   /**
@@ -814,6 +823,7 @@ export function TicketScreen({
    */
   const act = useCallback<Act>(
     async (work) => {
+      if (updating) return false
       setPending((count) => count + 1)
       setActionError(null)
       let ok = false
@@ -833,7 +843,7 @@ export function TicketScreen({
       setPending((count) => count - 1)
       return ok
     },
-    [host, ticketId, show],
+    [host, ticketId, show, updating],
   )
 
   const { confirm, dialog: confirmDialog } = useConfirm()
@@ -849,23 +859,24 @@ export function TicketScreen({
   }
 
   const saveDescription = async () => {
+    if (busy || ticket?.deleted_at) return
     if (await patch({ description: draft })) setEditingDescription(false)
   }
 
   const saveTitle = async () => {
     const next = titleDraft.trim()
-    if (!ticket || !next) return
+    if (!ticket || ticket.deleted_at || busy || !next) return
     if (next === ticket.title || (await patch({ title: next }))) setEditingTitle(false)
   }
 
   const submitComment = async (body: string): Promise<boolean> => {
     const current = ticketRef.current
-    if (!current) return false
+    if (!current || updating) return false
     setPending((count) => count + 1)
     setActionError(null)
     try {
       const result = await api.comment(host.iii, {
-        ticket_id: current.key,
+        ticket_id: current.id,
         body,
         parent_id: replyTo?.id ?? null,
         author: 'user',
@@ -884,13 +895,13 @@ export function TicketScreen({
 
   const toggleDeleted = async () => {
     const current = ticketRef.current
-    if (!current) return
+    if (!current || updating) return
     setPending((count) => count + 1)
     setActionError(null)
     try {
       const updated = current.deleted_at
-        ? await api.restore(host.iii, { id: current.key, actor: 'user' })
-        : await api.remove(host.iii, { id: current.key, actor: 'user' })
+        ? await api.restore(host.iii, { id: current.id, actor: 'user' })
+        : await api.remove(host.iii, { id: current.id, actor: 'user' })
       noteOwnWrite(updated)
       show(updated)
       onDeleted?.(Boolean(updated.deleted_at))
@@ -991,7 +1002,7 @@ export function TicketScreen({
     )
   }
 
-  if (error || !ticket) {
+  if (!ticket) {
     return (
       <Shell {...shell}>
         <Header
@@ -1109,6 +1120,7 @@ export function TicketScreen({
                 </ShadcnDropdownMenuGroup>
                 <ShadcnDropdownMenuSeparator />
                 <ShadcnDropdownMenuItem
+                  disabled={updating}
                   onClick={() => setConfirming(true)}
                   variant={deleted ? 'default' : 'destructive'}
                 >
@@ -1123,6 +1135,7 @@ export function TicketScreen({
           <span className="kb-ticket-heading">
             <span className="kb-header-key">{ticket.key}</span>
             <NeedsYouMark count={ticket.open_questions} />
+            {loading ? <small>Updating…</small> : null}
           </span>
         }
         icon={<TicketIcon size={16} />}
@@ -1199,6 +1212,9 @@ export function TicketScreen({
                   </div>
                 </div>
               ) : null}
+              {error ? (
+                <Notice actionLabel="Retry" detail={error} onAction={() => void load()} title="That ticket could not be opened" />
+              ) : null}
               {actionError ? (
                 <Notice
                   actionLabel="Dismiss"
@@ -1221,10 +1237,12 @@ export function TicketScreen({
                 <div className="kb-title-edit">
                   <input
                     aria-label="Ticket title"
+                    readOnly={busy || deleted}
                     autoFocus
                     className="kb-title-edit__input"
                     onChange={(event) => setTitleDraft(event.target.value)}
                     onKeyDown={(event) => {
+                      if (busy) return
                       if (event.key === 'Enter') {
                         event.preventDefault()
                         void saveTitle()
@@ -1238,11 +1256,11 @@ export function TicketScreen({
                     value={titleDraft}
                   />
                   <div className="kb-title-edit__actions">
-                    <ShadcnButton onClick={() => setEditingTitle(false)} size="sm" type="button" variant="ghost">
+                    <ShadcnButton disabled={busy} onClick={() => setEditingTitle(false)} size="sm" type="button" variant="ghost">
                       Cancel
                     </ShadcnButton>
                     <ShadcnButton
-                      disabled={busy || titleDraft.trim().length === 0}
+                      disabled={busy || deleted || titleDraft.trim().length === 0}
                       onClick={() => void saveTitle()}
                       size="sm"
                       type="button"
@@ -1276,6 +1294,7 @@ export function TicketScreen({
                   <div
                     className="kb-description__edit"
                     onKeyDown={(event) => {
+                      if (busy) return
                       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
                         event.preventDefault()
                         void saveDescription()
@@ -1289,6 +1308,7 @@ export function TicketScreen({
                   >
                     <ShadcnTextarea
                       aria-label="Ticket description"
+                      readOnly={busy || deleted}
                       autoFocus
                       className="kb-description__input"
                       onChange={(event) => setDraft(event.target.value)}
@@ -1299,6 +1319,7 @@ export function TicketScreen({
                     <div className="kb-description__actions">
                       <span className="kb-composer__hint">Markdown · ⌘↵ to save · Esc to cancel</span>
                       <ShadcnButton
+                        disabled={busy}
                         onClick={() => {
                           setEditingDescription(false)
                           setDraft(ticket.description)
@@ -1309,7 +1330,7 @@ export function TicketScreen({
                       >
                         Cancel
                       </ShadcnButton>
-                      <ShadcnButton disabled={busy} onClick={() => void saveDescription()} size="sm" type="button">
+                      <ShadcnButton disabled={busy || deleted} onClick={() => void saveDescription()} size="sm" type="button">
                         Save
                       </ShadcnButton>
                     </div>
@@ -1326,7 +1347,7 @@ export function TicketScreen({
                     )}
                   </div>
                 ) : (
-                  <button className="kb-description__empty" disabled={deleted} onClick={startEditing} type="button">
+                  <button className="kb-description__empty" disabled={deleted || updating} onClick={startEditing} type="button">
                     Add a description…
                   </button>
                 )}
@@ -1444,7 +1465,7 @@ export function TicketScreen({
                           <QuestionCard
                             agents={agents}
                             comment={comment}
-                            disabled={deleted}
+                            disabled={deleted || updating}
                             host={host}
                             onDraft={onQuestionDraft}
                             onRefresh={refreshSelf}
@@ -1475,7 +1496,7 @@ export function TicketScreen({
                             <span className="kb-section__spacer" />
                             <ShadcnButton
                               className="kb-comment__reply"
-                              disabled={deleted}
+                              disabled={deleted || busy}
                               onClick={() => setReplyTo({ id: comment.id, author: agentName(comment.author) })}
                               size="xs"
                               type="button"
@@ -1505,16 +1526,14 @@ export function TicketScreen({
                     )
                   })}
                 </ol>
-                {deleted ? null : (
-                  <Composer
-                    busy={busy}
-                    inputId={composerId}
-                    onCancelReply={() => setReplyTo(null)}
-                    onDraft={setCommentDraft}
-                    onSubmit={submitComment}
-                    replyTo={replyTo}
-                  />
-                )}
+                <Composer
+                  busy={busy || deleted}
+                  inputId={composerId}
+                  onCancelReply={() => setReplyTo(null)}
+                  onDraft={setCommentDraft}
+                  onSubmit={submitComment}
+                  replyTo={replyTo}
+                />
               </section>
             </div>
 
@@ -1530,6 +1549,7 @@ export function TicketScreen({
                     <StatusMenu
                       canceledStatus={canceledStatus}
                       columns={columns}
+                      disabled={updating}
                       doneStatus={doneStatus}
                       onChange={(next) => void patch({ status: next })}
                       quiet
@@ -1539,7 +1559,7 @@ export function TicketScreen({
                 </SideRow>
                 <SideRow label="Priority">
                   <PriorityMenu
-                    disabled={deleted}
+                    disabled={deleted || updating}
                     onChange={(next) => void patch({ priority: next })}
                     priorities={priorities.length > 0 ? priorities : ['low', 'medium', 'high', 'urgent']}
                     priority={ticket.priority}
@@ -1549,7 +1569,7 @@ export function TicketScreen({
                 <SideRow label="Assignee">
                   <AssigneePicker
                     agents={agents}
-                    disabled={deleted}
+                    disabled={deleted || updating}
                     onChange={(next) => void patch({ assignee: next })}
                     quiet
                     value={ticket.assignee}
@@ -1566,6 +1586,7 @@ export function TicketScreen({
                         <button
                           aria-label={`Remove label ${label}`}
                           className="tw:absolute tw:-top-1.5 tw:-right-1.5 tw:hidden tw:size-4 tw:items-center tw:justify-center tw:rounded-full tw:border tw:border-neutral-100 tw:bg-white tw:text-neutral-500 tw:group-hover/label:flex tw:focus-visible:flex tw:dark:border-neutral-700 tw:dark:bg-neutral-900 tw:dark:text-neutral-300 tw:[&>svg]:size-[10px]"
+                          disabled={updating}
                           onClick={() => removeLabel(label)}
                           type="button"
                         >
@@ -1575,7 +1596,7 @@ export function TicketScreen({
                     </span>
                   ))}
                   <LabelAdder
-                    disabled={deleted}
+                    disabled={deleted || updating}
                     id={addLabelId}
                     onAdd={addLabel}
                     own={ticket.labels}
@@ -1587,7 +1608,7 @@ export function TicketScreen({
               <SideSection title="Project">
                 <SideRow label="Project">
                   <ProjectPicker
-                    disabled={deleted}
+                    disabled={deleted || updating}
                     onChange={(next) => void patch({ project: next })}
                     projects={board?.projects ?? null}
                     quiet
@@ -1609,7 +1630,7 @@ export function TicketScreen({
                 {facetOffer('project')}
                 <SideRow label="Release">
                   <ReleasePicker
-                    disabled={deleted}
+                    disabled={deleted || updating}
                     onChange={(next) => void patch({ release: next })}
                     quiet
                     releases={board?.releases ?? null}
@@ -1632,7 +1653,7 @@ export function TicketScreen({
                 <SideRow label="Parent">
                   <ParentPicker
                     current={parentBrief}
-                    disabled={deleted || parentBlocked !== null}
+                    disabled={deleted || updating || parentBlocked !== null}
                     onChange={(next) => void patch({ parent: next })}
                     quiet
                     selfId={ticket.id}
