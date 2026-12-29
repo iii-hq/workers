@@ -51,7 +51,6 @@ export function ModelListRow(
   const starLabel = props.isFavorite ? 'Remove star' : 'Star'
   const star = model.isFixed ? null : (
     <span
-      data-line-end={props.isFavorite || undefined}
       className={cn(
         // Over the number, which takes the pointer.
         'z-10 flex shrink-0 rounded-sm',
