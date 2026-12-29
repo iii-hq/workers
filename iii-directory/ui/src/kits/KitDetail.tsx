@@ -23,7 +23,7 @@ import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { ArrowUpCircle, Cpu, FileText } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { ago } from '../lib/format'
-import { TokenIcon } from '../page/agent-fields'
+import { TokenIcon } from '../page/token-icon'
 import { errorText, KITS_ON_CHANGE, kitsApi } from './api'
 import { ContentRow } from './InstallReview'
 import {

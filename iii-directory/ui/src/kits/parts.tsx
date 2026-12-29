@@ -40,8 +40,8 @@ import {
   TriangleAlert,
 } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { TokenIcon } from '../page/agent-fields'
 import { frontmatterBody } from '../page/frontmatter'
+import { TokenIcon } from '../page/token-icon'
 import {
   type Choices,
   collisionHeadline,
