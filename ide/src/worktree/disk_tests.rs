@@ -44,6 +44,14 @@ fn a_disk_that_does_not_answer_is_named() {
 }
 
 #[test]
+fn a_size_nobody_can_tell_is_named() {
+    let note = room(Some(4 * GB), None, GB).unwrap().unwrap();
+    assert!(note.contains("not counted"), "{note}");
+    assert_eq!(room(Some(4 * GB), None, 0).unwrap(), None);
+    assert_eq!(room(Some(GB - 1), None, GB).unwrap_err().code, "S227");
+}
+
+#[test]
 fn ten_gigabytes_stay_free_unless_somebody_says_otherwise() {
     assert_eq!(ShellConfig::default().worktrees.keep_free_mb, 10_240);
     let set = serde_json::json!({ "worktrees": { "fast_checkout": false } });

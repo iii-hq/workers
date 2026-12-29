@@ -72,7 +72,8 @@ pub async fn checkout_bytes(at: At<'_>) -> Option<u64> {
 
 /// S227 when `need` more bytes in `beside` would leave less free than
 /// `worktrees.keep_free_mb`. A disk that does not say what is free is no
-/// reason to refuse, but the person is told: the answer is a note for them.
+/// reason to refuse, nor is a size nobody can tell, but the person is told: the
+/// answer is a note for them.
 pub fn check(
     beside: &Path,
     need: Option<u64>,
@@ -90,6 +91,11 @@ fn room(free: Option<u64>, need: Option<u64>, keep: u64) -> Result<Option<String
     };
     match no_room(free, need, keep) {
         Some(why) => Err(FsError::new("S227", why)),
+        None if need.is_none() && keep > 0 => {
+            let unknown = "Nobody could tell how much space the new worktree takes, so it was \
+                           not counted for worktrees.keep_free_mb.";
+            Ok(Some(unknown.into()))
+        }
         None => Ok(None),
     }
 }
