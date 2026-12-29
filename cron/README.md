@@ -132,7 +132,7 @@ The event, the function's input and what its observers observe:
 - **Missed fires.** Fires while the worker is stopped, or disconnected from
   the engine, are skipped; there is no catch-up replay. After a
   computer slept over a fire, its observers get that one within half a minute
-  of waking, with its own `scheduled_time`; the ones after it that passed
+  of its return, with its own `scheduled_time`; the ones after it that passed
   meanwhile are skipped. A saved schedule records what it missed, and may run
   once for it.
 - **Day of week.** Write it as a name (`Mon` ... `Sun`). Numerically the crate
