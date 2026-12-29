@@ -484,7 +484,7 @@
             "type": "integer"
           },
           "content": {
-            "description": "The result's `content`: a text over 320 characters is its first line, `…` and its last line; an image has no `data`.",
+            "description": "The result's `content`: a text over 320 characters is its first line, `…` and its last line. Pictures travel whole.",
             "items": true,
             "type": "array"
           },
