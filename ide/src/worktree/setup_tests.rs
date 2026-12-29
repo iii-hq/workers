@@ -705,6 +705,49 @@ async fn a_cancel_leaves_the_worktree_git_had_not_seen_yet() {
     assert_eq!(sh(&repo, &["branch", "--list", "a"]), "");
 }
 
+// Prevents: somebody told to delete by hand what another one has just put in the
+// place of the worktree that was taken back.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancel_says_nothing_of_what_comes_after_its_own_folder() {
+    let (_dir, repo) = cloned();
+    let folder = repo.with_file_name("repo.a");
+    let theirs = repo.with_file_name("theirs");
+    std::fs::create_dir(&theirs).unwrap();
+    std::fs::write(theirs.join("mine.txt"), "mine").unwrap();
+    let started = repo.with_file_name("started");
+    after_checkout(&repo, &format!("touch '{}'\nsleep 600", started.display()));
+    let all = Setups::new(None);
+    let made = {
+        let (all, repo) = (all.clone(), repo.clone());
+        tokio::spawn(async move { make(&all, &repo, "chat", "a").await })
+    };
+    for _ in 0..500 {
+        if started.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(started.exists());
+    // Without a pause: it has to be there before the worker looks again.
+    let moves = {
+        let (folder, theirs) = (folder.clone(), theirs.clone());
+        std::thread::spawn(move || {
+            let until = std::time::Instant::now() + Duration::from_secs(20);
+            while folder.symlink_metadata().is_ok() {
+                assert!(std::time::Instant::now() < until, "it was never removed");
+            }
+            std::fs::rename(&theirs, &folder).unwrap();
+        })
+    };
+    let answer = all.cancel("chat").await;
+    moves.join().unwrap();
+    assert!(folder.join("mine.txt").exists());
+    assert!(answer.cancelled, "told to delete theirs: {answer:?}");
+    assert_eq!(made.await.unwrap().unwrap_err().code, "S225");
+    assert_eq!(sh(&repo, &["branch", "--list", "a"]), "");
+}
+
 // Prevents: a folder deleted by guess when git lists it without a branch.
 #[cfg(unix)]
 #[tokio::test]

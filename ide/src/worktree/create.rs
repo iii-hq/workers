@@ -414,13 +414,16 @@ async fn add(
         };
         if !theirs {
             let args = ["worktree", "remove", "--force", "--force", "--", &path];
-            let _ = git(repo, &args, CHECKOUT_LIMIT).await;
-            // Said before anything else is asked: git can fail at that too, and
-            // then nobody would hear of the folder.
-            if folder.symlink_metadata().is_ok() {
+            let removed = git(repo, &args, CHECKOUT_LIMIT).await;
+            // Once git has removed ours, what is there is somebody else's. Said
+            // before anything else is asked: git can fail at that too, and then
+            // nobody would hear of the folder.
+            if !removed.is_ok_and(|out| out.ok()) && folder.symlink_metadata().is_ok() {
                 return Err(FsError::new(
                     LEFT,
-                    format!("{detail}, but {path} could not be removed; remove it by hand"),
+                    format!(
+                        "{detail}, but {path} could not be removed; look into it before you remove it by hand"
+                    ),
                 ));
             }
         }
