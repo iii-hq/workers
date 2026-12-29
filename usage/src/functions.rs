@@ -46,6 +46,9 @@ pub async fn forget(keeper: &Keeper, asked: &ForgetRequest, now: i64) -> Result<
         (None, None, true) => (0, i64::MAX),
         _ => return Err(bad_request("say `from` and `to`, or `all: true`")),
     };
+    if from > to {
+        return Err(bad_request("`from` is after `to`: say the first day first"));
+    }
     let days = keeper.throw_away(from, to, now).await?;
     Ok(Forgotten { days })
 }

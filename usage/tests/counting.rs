@@ -95,6 +95,7 @@ impl World {
                 Ok(json!({ "swapped": true, "durable": true }))
             }
             "harness::metrics::usage" => {
+                fits_the_harness("request_schema", payload);
                 let answer = self.harness.clone();
                 answer.ok_or_else(|| refused("function_not_found"))
             }
@@ -113,16 +114,28 @@ impl Engine for Wire {
     }
 }
 
-/// `answer`, if the harness could give it: its golden schema is made of the type
-/// it answers with, and its own tests hold the two together.
-fn from_the_harness(answer: Value) -> Value {
+/// The harness's golden schemas are made of the types it takes and answers
+/// with, and its own tests hold them together.
+fn fits_the_harness(schema: &str, value: &Value) {
     let golden = include_str!("../../harness/tests/golden/schemas/harness.metrics.usage.json");
     let golden: Value = serde_json::from_str(golden).unwrap();
-    let schema = jsonschema::JSONSchema::compile(&golden["response_schema"]).unwrap();
-    if let Err(errors) = schema.validate(&answer) {
+    let compiled = jsonschema::JSONSchema::compile(&golden[schema]).unwrap();
+    if let Err(errors) = compiled.validate(value) {
         let errors: Vec<_> = errors.map(|e| format!("{} {e}", e.instance_path)).collect();
-        panic!("the harness answers something else: {errors:#?}");
+        panic!("not the harness's {schema}: {errors:#?}");
     }
+    // A field it doesn't know, it ignores: a wrong name would go unnoticed.
+    if schema == "request_schema" {
+        for field in ["from_ms", "to_ms"] {
+            assert!(golden[schema]["properties"][field].is_object(), "{field}");
+            assert!(value[field].is_i64(), "{field}");
+        }
+    }
+}
+
+/// `answer`, if the harness could give it.
+fn from_the_harness(answer: Value) -> Value {
+    fits_the_harness("response_schema", &answer);
     answer
 }
 
@@ -350,7 +363,11 @@ async fn what_is_thrown_away_stays_away_and_counting_goes_on() {
         usage.called("a::b", 5);
         usage.read(NOON - day * DAY_MS).await;
     }
-    for (from, to) in [("2026-12-01", ""), ("yesterday", "2026-12-28")] {
+    for (from, to) in [
+        ("2026-12-01", ""),
+        ("yesterday", "2026-12-28"),
+        ("2026-12-28", "2026-12-27"),
+    ] {
         assert_eq!(
             code(usage.forget(from, to, NOON).await),
             "USAGE_BAD_REQUEST"
