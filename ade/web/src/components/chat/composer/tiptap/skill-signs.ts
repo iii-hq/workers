@@ -17,14 +17,15 @@ const SKILL_SIGN = signAt(String.raw`\p{Sc}`)
 const TEXT_SIGN = signAt(String.raw`:(?=[\p{L}\p{N}_-]|$)`)
 
 // The lookahead stops a long run of separators from being tried at every length.
-const AMOUNT = String.raw`\p{Nd}[\p{Nd},._\u066b\u066c]*(?![\p{Nd},._\u066b\u066c])(?:[kK]|[mMbBtT]n?|[eE]\p{Nd}+)?`
+const NUMBER = String.raw`\p{Nd}[\p{Nd},._\u066b\u066c]*(?![\p{Nd},._\u066b\u066c])`
+const AMOUNT = String.raw`${NUMBER}(?:[kK]|[mMbBtT]n?|[eE]\p{Nd}+)?`
 /**
  * `$5` and `€9.99` are money, as are prices as prose writes them (`$5-10`,
- * `$1,000+`, `$20/month`) with the marks behind one. Half-typed forms (`$5-`)
- * count too, or the menu would flash.
+ * `$1,000+`, `$20/month`, `$3/$15`) with the marks behind one. Half-typed forms
+ * (`$5-`) count too, or the menu would flash.
  */
 const MONEY = new RegExp(
-  String.raw`^[.\u066b]?${AMOUNT}(?:[-\u2013]\p{Sc}?(?:${AMOUNT})?)?(?:\+[\p{L}\p{M}]*|%)?(?:\/(?:\p{Nd}+(?:[.\u066b]\p{Nd}+)?)?[\p{L}\p{M}]*)*[.,;:!?\p{Pe}*~"'«“‘‹”’»›…]*$`,
+  String.raw`^[.\u066b]?${AMOUNT}(?:[-\u2013]\p{Sc}?(?:${AMOUNT})?)?(?:\+[\p{L}\p{M}]*|%)?(?:\/\p{Sc}?(?:${NUMBER})?[\p{L}\p{M}]*)*[.,;:!?\p{Pe}*~"'«“‘‹”’»›…]*$`,
   'u',
 )
 

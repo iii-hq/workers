@@ -3,6 +3,7 @@ import type { EditorState, Transaction } from '@tiptap/pm/state'
 import { useEffect, useRef, useState } from 'react'
 import { type AtMatch, useAtTrigger } from '@/lib/mentions/at-trigger'
 import { isDraftLoad } from './draft'
+import { isPasted } from './paste'
 import { atCaret, type ComposerTrigger, findTrigger } from './trigger'
 
 /**
@@ -32,6 +33,8 @@ export function useComposerTrigger(
   const trigger = caught?.kind === 'mention' && !at.trigger ? null : caught
   /** Where the signs stand that Escape was pressed on. */
   const dismissed = useRef<number[]>([])
+  /** Where the sign stands that the menu is open for. */
+  const followed = useRef<number | null>(null)
   // A draft that was put in whole asks for nothing until it is edited.
   const untouched = useRef<EditorState['doc'] | null>(null)
   // Also the one the editor opened with, such as an unsent message.
@@ -98,9 +101,19 @@ export function useComposerTrigger(
       dismissed.current = dismissed.current.filter(
         (from) => from === next?.from || from === searched,
       )
+      // Nobody typed the sign a pasted text ends in: it starts closed. Pasted
+      // into an open menu, the text is searched for.
+      if (transaction && isPasted(transaction)) {
+        for (const from of [next?.from, searched]) {
+          if (from != null && from !== followed.current) {
+            dismissed.current.push(from)
+          }
+        }
+      }
       // Without the caret the menu is only hidden: it comes back with it.
       const closed = !next || dismissed.current.includes(next.from)
       const shown = editor.isFocused && !closed ? next : null
+      followed.current = shown?.from ?? null
       setTrigger((current) =>
         current?.kind === shown?.kind &&
         current?.query === shown?.query &&
