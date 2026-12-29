@@ -294,7 +294,8 @@ export function setRequest(side: Side, option: Choice, draft: Draft, live: LiveS
 /** Whether the fields say something else than what works now. */
 export function isChanged(side: SideChoices, option: Choice, draft: Draft): boolean {
   if (side.chosen !== option.id) return true
-  if (draft.keyRef !== undefined && (draft.keyRef !== (option.key_ref ?? '') || option.key_kept)) return true
+  const savedKey = option.key_ref ?? (option.key_kept ? undefined : '')
+  if (draft.keyRef !== undefined && draft.keyRef !== savedKey) return true
   const now = draftOf(side, option)
   return (Object.keys(now) as (keyof Draft)[]).some((key) => (now[key] ?? '') !== (draft[key] ?? ''))
 }

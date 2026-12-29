@@ -101,6 +101,7 @@ describe('the choice of who listens and who reads', () => {
     expect(isChanged(chosen, hidden, at(hidden))).toBe(false)
     expect(isChanged(chosen, hidden, at(hidden, { keyRef: '' }))).toBe(true)
     expect(isChanged(chosen, server, at(server, { keyRef: '' }))).toBe(false)
+    expect(isChanged(chosen, known, at(known, { keyRef: known.key_ref }))).toBe(false)
     expect(isChanged(chosen, known, at(known, { keyRef: 'secret://OTHER' }))).toBe(true)
 
     expect(keyOf(hidden, at(hidden))).toEqual({ ref: undefined, kept: true, left: false })

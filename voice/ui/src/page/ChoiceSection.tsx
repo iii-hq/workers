@@ -432,7 +432,7 @@ function AddressFields({ host, side, option, draft, report, disabled, onChange }
   return (
     <>
       <Fact label={<label htmlFor={`${id}-address`}>Address</label>} hint="A server that speaks as OpenAI's does, like https://example.com/v1.">
-        <Input id={`${id}-address`} value={draft.address ?? ''} disabled={disabled} preserveCase onChange={(address) => onChange({ address })} />
+        <Input id={`${id}-address`} value={draft.address ?? ''} disabled={disabled} preserveCase onChange={(address) => onChange({ address, keyRef: undefined })} />
       </Fact>
       {Field ? (
         <Fact stack label="Key" hint={key.kept
@@ -441,7 +441,7 @@ function AddressFields({ host, side, option, draft, report, disabled, onChange }
             : 'Only if the server asks for one.'}>
           <div className="voice-key-field">
             <Field name={TITLES[side].key} value={key.ref} consumers={['voice']} environment disabled={disabled}
-              onChange={(keyRef) => onChange({ keyRef: keyRef ?? '' })} />
+              onChange={(keyRef) => onChange({ address: draft.address, keyRef: keyRef ?? '' })} />
             {key.kept ? (
               <ShadcnButton variant="ghost" size="sm" disabled={disabled} onClick={() => onChange({ keyRef: '' })}>
                 Use no key

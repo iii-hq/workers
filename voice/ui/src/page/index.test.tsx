@@ -63,7 +63,12 @@ function mount(panelContext?: PanelContextEvent) {
   const config = vi.fn(async () => ({ tts: { router: { model: 'b::one', voice: 'custom' } } }))
   const setConfig = vi.fn(async (_args: unknown) => ({}))
   const host = {
-    uiClasses: {}, components: {},
+    uiClasses: {},
+    components: {
+      SecretKeyField: ({ value, onChange }: { value?: string; onChange: (key: string) => void }) => (
+        <button type="button" onClick={() => onChange('secret://MINE')}>{value ?? 'Choose'}</button>
+      ),
+    },
     iii: {
       browserId: 'tab',
       call: async (id: string, args: unknown) => {
@@ -316,6 +321,30 @@ it('shows installed model actions after the final file completes', async () => {
     })
     act(() => page.progress({ ...file, received_bytes: 6, done: false }))
     expect(page.element.querySelector<HTMLButtonElement>('[aria-label="Remove English"]')?.disabled).toBe(false)
+  } finally {
+    page.close()
+  }
+})
+
+it('starts a new server address with an empty key selection', async () => {
+  const page = mount()
+  try {
+    page.options.mockResolvedValueOnce({
+      ...choices,
+      listening: {
+        chosen: 'address', ready: false,
+        options: [{
+          id: 'address', name: 'Server', kind: 'service', about: '', needs: [], ready: true,
+          address: 'https://a.example/v1', types_model: true, model: 'demo',
+        }],
+      },
+    })
+    await page.render('visible')
+    const key = () => page.element.querySelector<HTMLButtonElement>('.voice-key-field button')!
+    act(() => key().click())
+    expect(key().textContent).toBe('secret://MINE')
+    typeText(page.element.querySelector<HTMLInputElement>('input[id$="-address"]')!, 'https://b.example/v1')
+    expect(key().textContent).toBe('Choose')
   } finally {
     page.close()
   }
