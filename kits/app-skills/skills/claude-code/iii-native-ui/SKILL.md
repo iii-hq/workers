@@ -18,9 +18,9 @@ A worker can ship a small app that the iii app (iPhone, iPad, Mac, Android) draw
 - The app is there while the worker is connected to the engine. The device then remembers it ("Start", "Install").
 
 The app is TSX written with the SDK `@iii-dev/native-ui` (Solid signals, `createList`, components such as `Page`,
-`List`, `ListRow`, `TextField`, `Button`). The SDK lives in the public repository `github.com/iii-hq/workers`
-(`packages/native-ui`) and is not released on npm yet, so step 2 copies it into the worker. A worker **inside that
-repository** follows its `docs/sops/native-ui.md` instead (the Rust crate `iii-native-ui` and `build.rs`).
+`List`, `ListRow`, `TextField`, `Button`), a package on npm. A worker **inside the repository
+`github.com/iii-hq/workers`** links the SDK there and follows its `docs/sops/native-ui.md` instead (the Rust crate
+`iii-native-ui` and `build.rs`).
 
 Every command works in bash (3.2 or later) and zsh, on Linux and macOS. Copy each block whole and change only the
 lines at its top that say so; values go in single quotes (a `'` inside is written `'\''`).
@@ -29,7 +29,7 @@ lines at its top that say so; values go in single quotes (a `'` inside is writte
 
 ```bash
 # Check the tools.
-for tool in iii jq node pnpm git; do command -v "$tool" >/dev/null 2>&1 || echo "missing: $tool"; done
+for tool in iii jq node pnpm; do command -v "$tool" >/dev/null 2>&1 || echo "missing: $tool"; done
 v=$(node --version 2>/dev/null); case "$v" in (v[0-9].* | v1[0-9].* | v2[01].*) echo "old: node $v (22 or later)" ;; esac
 v=$(pnpm --version 2>/dev/null); case "$v" in ([1-9].*) echo "old: pnpm $v (10 or later)" ;; esac
 ```
@@ -41,7 +41,6 @@ If something is missing or old, tell the user what and how to install it, and in
   `sudo dnf install -y jq`.
 - `node` (22 or later): `brew install node`, or the installer from nodejs.org (Linux packages are often older).
 - `pnpm` (10 or later): `npm install -g pnpm`.
-- `git`: `xcode-select --install` on macOS, `sudo apt-get install -y git` or `sudo dnf install -y git` on Linux.
 
 ## 1. Find the engine
 
@@ -126,75 +125,65 @@ The worker folder holds the worker's own code and, for the app:
   package.json           the worker (iii-sdk); an existing worker keeps its own
   worker.mjs             the worker's functions; an existing worker keeps its own
   native-ui.mjs          serves the app: the <ns>::native-ui function (step 4)
-  pnpm-workspace.yaml    the worker, its app and the SDK
-  vendor/native-ui/      the SDK, copied by the block below
+  pnpm-workspace.yaml    the worker and its app (the block below)
+  pnpm-lock.yaml         the exact SDK the app is built with (committed)
   native-ui/             the app (step 3)
     package.json  tsconfig.json  tsconfig.test.json  build.mjs  src/app.tsx  test/app.test.ts
     dist/native.js       the bundle, built (not committed)
 ```
 
 ```bash
-# Copy the native UI SDK into the worker.
+# Make the worker a workspace with its app.
 WORKER='<the worker folder>'
-REPLACE=''    # 'yes' only after the user agreed to replace a vendor/native-ui that differs (the block says when)
-REF=a168bdecee46b49c3e9e9d5672f143fadbf2a677    # the SDK commit this skill's templates were built and tested with
 case "$WORKER" in (*'<'*) echo "stopped: fill in WORKER first"; exit 1 ;; esac
 mkdir -p -- "$WORKER" || exit 1
 ws="$WORKER/pnpm-workspace.yaml"
-vendor="$WORKER/vendor/native-ui"
-if [ -e "$ws" ] && ! grep -q 'vendor/native-ui' "$ws"; then
-  echo "stopped: $ws exists; add native-ui and vendor/native-ui to its packages, and the catalog of"
-  echo "  github.com/iii-hq/workers/blob/$REF/pnpm-workspace.yaml to its catalog, then run this block again"; exit 1
-fi
-src=$(mktemp -d "${TMPDIR:-/tmp}/iii-native-ui.XXXXXX") || exit 1
-trap 'rm -rf "$src"' EXIT
-git init -q "$src/workers" </dev/null &&
-  git -C "$src/workers" remote add origin https://github.com/iii-hq/workers </dev/null &&
-  git -C "$src/workers" sparse-checkout set packages/native-ui </dev/null &&
-  git -C "$src/workers" fetch -q --depth 1 --filter=blob:none origin "$REF" </dev/null &&
-  git -C "$src/workers" checkout -q FETCH_HEAD </dev/null ||
-  { echo "stopped: could not download the SDK ($REF) from github.com/iii-hq/workers"; exit 1; }
-[ "$(git -C "$src/workers" rev-parse HEAD)" = "$REF" ] || { echo "stopped: the download is not the SDK at $REF"; exit 1; }
-sdk="$src/workers/packages/native-ui"
-mkdir -p "$src/sdk" && cp -R "$sdk/package.json" "$sdk/README.md" "$sdk/catalog.json" "$sdk/src" "$sdk/scripts" \
-  "$sdk/conformance" "$sdk/tsconfig.app.json" "$sdk/tsconfig.test.json" "$src/workers/LICENSE" "$src/sdk/" || exit 1
-echo "github.com/iii-hq/workers packages/native-ui at $REF" > "$src/sdk/SOURCE"
-if [ ! -e "$vendor" ] && [ ! -L "$vendor" ]; then
-  mkdir -p -- "$WORKER/vendor" && cp -R "$src/sdk" "$vendor" || exit 1
-  echo "sdk: $vendor (the SDK at $REF)"
-elif diff -r -q -x node_modules -- "$vendor" "$src/sdk" >/dev/null 2>&1; then
-  echo "sdk: $vendor is already the SDK at $REF"
-elif [ "$REPLACE" = yes ]; then
-  rm -rf -- "$vendor" && cp -R "$src/sdk" "$vendor" || exit 1
-  echo "sdk: $vendor replaced by the SDK at $REF"
-else
-  echo "stopped: $vendor differs from the SDK at $REF (its SOURCE: $(head -1 "$vendor/SOURCE" 2>/dev/null || echo none))."
-  echo "  Replacing it loses those differences, local edits included: ask the user; set REPLACE='yes' only if they agree."
-  diff -r -q -x node_modules -- "$vendor" "$src/sdk" 2>&1 | head -10 | sed "s|$src/sdk|<the SDK>|; s|^|  |"
-  exit 1
+if [ -e "$WORKER/vendor/native-ui" ]; then
+  echo "copy: $WORKER/vendor/native-ui is a copy of the SDK, catalogue" \
+    "$(jq -r '.catalogVersion // "unknown"' "$WORKER/vendor/native-ui/catalog.json" 2>/dev/null || echo unknown): it never updates"
+  exit 0
 fi
 if [ ! -e "$ws" ]; then
-  { printf '%s\n' '# The worker, its native app and the SDK copied from github.com/iii-hq/workers.' 'packages:' \
-      '  - native-ui' '  - vendor/native-ui' ''
-    awk '/^catalog:/ { on = 1; print; next } on && /^[^ ]/ { on = 0 } on && NF' "$src/workers/pnpm-workspace.yaml"
-    printf '%s\n' '' '# esbuild installs its binary in a postinstall script.' 'allowBuilds:' '  esbuild: true' \
-      'onlyBuiltDependencies:' '  - esbuild'
-  } > "$ws" || exit 1
+  printf '%s\n' '# The worker and its native app.' 'packages:' '  - native-ui' '' \
+    '# pnpm holds back versions younger than a day and takes an older one without a word: not for the SDK.' \
+    'minimumReleaseAgeExclude:' "  - '@iii-dev/native-ui'" '' \
+    '# esbuild installs its binary in a postinstall script.' 'allowBuilds:' '  esbuild: true' \
+    'onlyBuiltDependencies:' '  - esbuild' > "$ws" || exit 1
+else
+  # pnpm says what the file means. The app may not be there yet: a copy of the file is asked about an empty one.
+  try=$(mktemp -d "${TMPDIR:-/tmp}/iii-native-ui.XXXXXX") || exit 1
+  trap 'rm -r -- "$try"' EXIT
+  mkdir "$try/native-ui" && echo '{"name": "the-app"}' > "$try/native-ui/package.json" && cp "$ws" "$try" || exit 1
+  app=$(cd "$try" && pnpm -r list --depth -1 --json 2>/dev/null | jq 'any(.name == "the-app")' 2>/dev/null)
+  sdk=$(cd "$try" && pnpm config get minimumReleaseAgeExclude --json 2>/dev/null |
+    jq 'any(. == "@iii-dev/native-ui" or . == "@iii-dev/*")' 2>/dev/null)
+  if [ "$app" != true ] || [ "$sdk" != true ]; then
+    echo "stopped: $ws exists; add native-ui to its packages, '@iii-dev/native-ui' to its minimumReleaseAgeExclude"
+    echo "  and esbuild to its allowBuilds (true), then run this block again"; exit 1
+  fi
 fi
 echo "workspace: $ws"
 ```
 
-The block fetches one fixed commit of the SDK (`REF`, the one this skill's templates were built and tested with) and
-checks that it got it. Commit `vendor/native-ui` with the worker (its `SOURCE` names the commit; keep its
-`LICENSE`), and ignore `node_modules/` and `native-ui/dist/` in git. Run again, the block leaves an identical folder
-alone (its `node_modules/` from `pnpm install` aside) and never replaces one that differs (an older SDK, or edits) unless the user agreed (`REPLACE='yes'`).
+The app takes the SDK from npm (`"latest"` in its `package.json`); `pnpm-lock.yaml` holds the version it got, so commit
+it, and ignore `node_modules/` and `native-ui/dist/` in git. A later `pnpm install` keeps that version. To take a newer
+one: `pnpm --dir native-ui update @iii-dev/native-ui --latest`, then build and test.
+
+**`copy: ...`**: an older version of this skill copied the SDK into this worker, and a copy has only the components of
+its day. Go on with it when they are enough: the worker keeps its `pnpm-workspace.yaml` and `native-ui/package.json`
+(`"@iii-dev/native-ui": "workspace:*"`), and step 3 doesn't write that file again. Else tell the user, and with their yes (edits made in the copy are lost):
+set `"@iii-dev/native-ui": "latest"` in `native-ui/package.json` and give its `catalog:` versions the ones of step 3,
+remove `vendor/native-ui` and `pnpm-workspace.yaml` (keep what the user added to it), and run the block again.
 
 ## 3. Write the app
 
-Before writing, read `vendor/native-ui/README.md`: its **Components** (every component and its props), **Lists**,
-**The capability object** (`iii.call`, `iii.on`, `iii.nav`, `iii.ui`, `iii.storage`…) and **Pitfalls**. The files
-below are a complete app: a list of notes, a field and a button. Write them with your file tools, then replace every
-`demo-notes` with the worker's namespace and the rest with what the user asked for.
+Before writing, install the SDK: write `native-ui/package.json` (in a worker that keeps its `copy:` of step 2, only if it
+isn't there, and with `"workspace:*"` for the SDK's version), then run `pnpm --dir <the worker folder> install`. Read
+`native-ui/node_modules/@iii-dev/native-ui/README.md`, which is of the version the app gets: its **Components** (every
+component and its props), **Lists**, **The capability object** (`iii.call`, `iii.on`, `iii.nav`, `iii.ui`,
+`iii.storage`…) and **Pitfalls**. The files below are a complete app: a list of notes, a field and a button. Write them
+with your file tools, then replace every `demo-notes` with the worker's namespace and the rest with what the user asked
+for.
 
 `native-ui/package.json`:
 
@@ -208,12 +197,12 @@ below are a complete app: a list of notes, a field and a button. Write them with
     "watch": "node build.mjs --watch",
     "test": "vitest run"
   },
-  "dependencies": { "@iii-dev/native-ui": "workspace:*" },
+  "dependencies": { "@iii-dev/native-ui": "latest" },
   "devDependencies": {
     "@types/node": "^25.8.0",
-    "solid-js": "catalog:",
-    "typescript": "catalog:",
-    "vitest": "catalog:"
+    "solid-js": "^1.9.17",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.10"
   }
 }
 ```
@@ -516,6 +505,9 @@ changes. The app itself is still built with Node (step 5).
 WORKER='<the worker folder>'
 case "$WORKER" in (*'<'*) echo "stopped: fill in WORKER first"; exit 1 ;; esac
 pnpm --dir "$WORKER" install || { echo "stopped: pnpm install failed in $WORKER"; exit 1; }
+sdk() { sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$WORKER/native-ui/node_modules/@iii-dev/native-ui/package.json" | head -n 1; }
+latest=$(npm view @iii-dev/native-ui version </dev/null 2>/dev/null)
+if [ -n "$latest" ] && [ "$latest" != "$(sdk)" ]; then echo "old SDK: $(sdk); npm's latest is $latest"; fi
 pnpm --dir "$WORKER/native-ui" build || { echo "stopped: the app does not build (above: the first error)"; exit 1; }
 pnpm --dir "$WORKER/native-ui" test || { echo "stopped: the app's tests fail"; exit 1; }
 echo "built: $WORKER/native-ui/dist/native.js"
@@ -687,10 +679,9 @@ terminal) is the user's choice: ask, and never change the engine's configuration
 | `ask: ...` | Ask the user which engine; never guess, even when only one of them answered. |
 | `none: no engine on this machine answers` | No engine runs here. Tell the user and stop. |
 | `error: could not list the engines` | Tell the user, with the reason, and ask for the engine's address. |
-| `stopped: ... pnpm-workspace.yaml exists` | The worker already is a pnpm workspace: add the two packages and the catalog to it as the message says. |
-| `stopped: could not download the SDK` | No network, or no `git`: tell the user. |
-| `stopped: the download is not the SDK at ...` | The commit fetched is not the pinned one: tell the user; do not copy anything by other means. |
-| `stopped: ... vendor/native-ui differs from the SDK` | Show the user the differences it lists and ask; set `REPLACE='yes'` only on their yes. |
+| `stopped: ... pnpm-workspace.yaml exists` | The worker already is a pnpm workspace: add what the message names. |
+| `copy: ...` | The worker holds a copy of the SDK: step 2 says when to keep it and how to replace it, with the user's yes. |
+| `old SDK: ...` | npm's latest SDK is newer than the one the app is built with: tell the user, and update it as step 2 says when the app needs a newer component. |
 | `taken: ...` | Something already registers that namespace: tell the user who, and let them decide (step 5). Never stop or replace it yourself. |
 | `stopped: the app does not build` | Read the first error above it (a type error, a size over 256 KiB, a smoke run that failed) and fix the app. |
 | `none: no <ns>::native-ui on this engine` | The worker is not running, runs against another engine, or failed at start (read its output: `no app to serve` means build first). |
