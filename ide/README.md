@@ -501,7 +501,7 @@ The repository is the person's own, so their templates, hooks and signing count 
 
 Nothing is made when git is missing (`S223`), when less than `worktrees.keep_free_mb` is free (`S227`) or when the folder may not go there. When it breaks off later, the folder this call made is deleted, unless something else is in it by then: a file, another README, a commit, a stash or a remote. Then it stays, and the error says so. A `parent` that was made stays too. A README that is there already is never written over.
 
-At the limit git and its hooks are asked to end, and killed a second later. What has left git's process group, such as a password window, is not ended. On Windows only git itself is killed, at once: a hook can run on, and a lock of git's can stay.
+At the limit git and its hooks are asked to end, and killed a second later. What has left git's process group, such as a password window, is not ended. On Windows they are killed at once, so a lock of git's can stay.
 
 One call at a time works with a `key`, also when two workers overlap: the next one waits up to 90 seconds (`S216` after that). When a worker was killed after it had noted the folder, the same `key` goes on in it. If that does not work, or something else is in it by then, the folder stays as it is and a new one is made.
 
