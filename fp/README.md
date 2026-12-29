@@ -174,7 +174,8 @@ fp::batch { calls: [
   agent policy hard-denies — session writes and `session::store::*`,
   `approval::*`, `configuration::*`/`oauth::*` and `secrets::*` except the
   metadata reads `list`/`get`/`status`/`detect` (credentials), a keeper's
-  `<worker>::secrets::*` (values, for the secrets worker alone), `identity::*`
+  `<worker>::secrets::*` (values, for the secrets worker alone; a machine's name in front, `laptop::secrets::list`,
+  reads the same, so ask another machine's `secrets` with a call of its own and not in a step), `identity::*`
   except `team::get` and `servers::list` (who is on a team is a person's to say),
   `router::*`/`provider::*` (model spend; the catalog reads
   `router::models::list`/`get`/`budget`/`supports` and `router::provider::list`
