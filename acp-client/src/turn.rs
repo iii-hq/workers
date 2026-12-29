@@ -2798,11 +2798,14 @@ impl Turn {
             .unwrap_or_default();
         let why = match permission::too_long(&params) {
             Some(chars) => format!(
-                "with {chars} characters it is too long for a card, and nobody should say yes to what they can't read, so it was declined. Ask for smaller steps, or for a file"
+                "with {chars} characters it is too long for a card, and nobody should say yes to what they can't read, so it was declined. Ask for smaller steps, or for a file."
             ),
-            None => "it could not be shown as a question, so it was declined. The agent's mode decides what it may do without asking".to_string(),
+            None => "it could not be shown as a question, so it was declined.".to_string(),
         };
-        let message = format!("{} asked for permission{what} and {why}.", self.entry.name);
+        let mut message = format!("{} asked for permission{what} and {why}", self.entry.name);
+        if permission::too_long(&params).is_none() && !permission::needs_person(&params) {
+            message.push_str(" The agent's mode decides what it may do without asking.");
+        }
         let data = json!({"reason": "permission_declined", "message": message, "tone": "warn"});
         let writes = self.mapper.notice(&format!("declined_{n}"), data);
         self.writer.apply(writes).await;
