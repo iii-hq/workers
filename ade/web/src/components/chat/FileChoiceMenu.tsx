@@ -72,7 +72,7 @@ export function FileChoiceMenu({
         ) : null}
         {choice.more === 'elsewhere' ? (
           <p id={moreId} className="px-2 py-1 text-xs text-ink-faint">
-            More files fit
+            More files may fit
           </p>
         ) : null}
       </DropdownMenuContent>

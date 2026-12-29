@@ -81,7 +81,10 @@ describe('findChatFile', () => {
     const away = vi.fn().mockRejectedValue(new Error('away'))
     expect(await findChatFile('gate.ts', '/repo', away)).toBe('/repo/gate.ts')
     const cut = worker(['/repo/a/gate.ts'], { truncated: true })
-    expect(await findChatFile('gate.ts', '/repo', cut)).toBe('/repo/gate.ts')
+    await expect(findChatFile('gate.ts', '/repo', cut)).rejects.toMatchObject({
+      files: ['/repo/a/gate.ts'],
+      more: 'here',
+    })
     const denied = vi.fn().mockResolvedValue({
       results: [{ success: false, error: { code: 'C218' } }],
     })
@@ -95,6 +98,10 @@ describe('findChatFile', () => {
       folders,
       complete: true,
     })
+  /** The file it opens, or those of its menu: one alone when it may not be
+      the only one. */
+  const orChoice = (found: Promise<string>) =>
+    found.catch((error) => error.files)
   /** A click on `path` in a chat in /repo. */
   const find = (path: string, files: string[], ...folders: string[]) =>
     findChatFile(path, '/repo', worker(files), all(...folders))
@@ -148,12 +155,16 @@ describe('findChatFile', () => {
     )
   })
 
-  it.each<[string, unknown]>([
-    ['fails', new Error('too slow')],
-    ['is cut off with nothing', { path_matches: [], truncated: true }],
+  it.each<[string, unknown, string | string[]]>([
+    ['fails', new Error('too slow'), '/repo/a.ts'],
+    [
+      'is cut off with nothing',
+      { path_matches: [], truncated: true },
+      ['/other/a.ts'],
+    ],
   ])(
     'opens nothing from elsewhere when the search in the chat’s folder %s',
-    async (_, answer) => {
+    async (_, answer, expected) => {
       const disk = worker(['/other/a.ts'])
       const call: typeof disk = vi.fn(async (id, payload) => {
         if (!payload.fs_scope) return disk(id, payload)
@@ -161,7 +172,7 @@ describe('findChatFile', () => {
         return answer as Awaited<ReturnType<typeof disk>>
       })
       const found = findChatFile('a.ts', '/repo', call, all('/other'))
-      expect(await found).toBe('/repo/a.ts')
+      expect(await orChoice(found)).toEqual(expected)
     },
   )
 
@@ -215,7 +226,7 @@ describe('findChatFile', () => {
 
   it.each([
     ['is in the chat’s folder', '/repo/src/a.ts', '/repo/src/a.ts'],
-    ['is elsewhere', '/old/a.ts', '/repo/a.ts'],
+    ['is elsewhere', '/old/a.ts', ['/old/a.ts']],
   ])(
     'is careful when the IDE may not read a folder and the file %s',
     async (_, file, expected) => {
@@ -225,21 +236,31 @@ describe('findChatFile', () => {
         throw new Error('handler error: {"code":"C215","message":"no"}')
       })
       const found = findChatFile('a.ts', '/repo', call, all('/shut', '/old'))
-      expect(await found).toBe(expected)
+      expect(await orChoice(found)).toEqual(expected)
     },
   )
 
   it.each([
     ['is in the chat’s folder', '/repo/src/a.ts', '/repo/src/a.ts'],
-    ['is elsewhere', '/old/a.ts', '/repo/a.ts'],
+    ['is elsewhere', '/old/a.ts', ['/old/a.ts']],
   ])(
     'is careful when not all folders are known and the file %s',
     async (_, file, expected) => {
       const some = async () => ({ folders: ['/old'], complete: false })
       const found = findChatFile('a.ts', '/repo', worker([file]), some)
-      expect(await found).toBe(expected)
+      expect(await orChoice(found)).toEqual(expected)
     },
   )
+
+  it('looks in the rest of the chat’s own checkout only when its folder has none', async () => {
+    const chat = (files: string[]) =>
+      findChatFile('a.ts', '/repo/web', worker(files), all('/repo'))
+    const files = ['/repo/.git', '/repo/ide/a.ts']
+    expect(await chat(files)).toBe('/repo/ide/a.ts')
+    expect(await chat([...files, '/repo/web/src/a.ts'])).toBe(
+      '/repo/web/src/a.ts',
+    )
+  })
 
   it('counts a file of another checkout beside one in the chat’s folder', async () => {
     const files = ['/repo/src/a.ts', '/other/.git', '/other/api/a.ts']
@@ -252,7 +273,7 @@ describe('findChatFile', () => {
   it.each([
     ['is in the chat’s folder', '/repo/src/a.ts', '/repo/src/a.ts'],
     // The latest folder could have it too, and nobody knows.
-    ['is elsewhere', '/old/a.ts', '/repo/a.ts'],
+    ['is elsewhere', '/old/a.ts', ['/old/a.ts']],
   ])(
     'is careful when a folder cannot be looked at and the file %s',
     async (_, file, expected) => {
@@ -267,7 +288,8 @@ describe('findChatFile', () => {
         return answer
       })
       const folders = all('/root', '/old')
-      expect(await findChatFile('a.ts', '/repo', call, folders)).toBe(expected)
+      const found = findChatFile('a.ts', '/repo', call, folders)
+      expect(await orChoice(found)).toEqual(expected)
     },
   )
 

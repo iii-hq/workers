@@ -23,8 +23,8 @@ export class SeveralFilesError extends Error {
     readonly files: string[],
     /** The chat's folder. */
     readonly root: string,
-    /** More than `files`: in the chat's folder, where the search finds them, or
-        only elsewhere. */
+    /** There can be more than `files`: in the chat's folder, where the search
+        finds them, or only elsewhere. */
     readonly more: false | 'here' | 'elsewhere',
     /** The path as the reply has it. */
     readonly path: string,
@@ -127,6 +127,7 @@ export async function findChatFile(
   }
   let found: string[] = []
   let cut = false
+  let doubt = false
   let inFolder: Awaited<ReturnType<typeof search>>
   // Whatever isn't clear is for the IDE to say, about the path as written. The
   // worker answers alike for a file that isn't there and one it protects.
@@ -139,9 +140,13 @@ export async function findChatFile(
     }
     const looked = await Promise.all(folders.map(lookWhereItWorked))
     inFolder = await search(root)
-    // Another checkout is worth a walk; `/tmp` or a home folder isn't.
+    // Another checkout is worth a walk; `/tmp` or a home folder isn't, nor the
+    // rest of the chat's own while its folder has one.
     const outside = looked.filter(
-      ({ where, checkout }) => checkout && !`${where}/`.startsWith(`${root}/`),
+      ({ where, checkout }) =>
+        checkout &&
+        !`${where}/`.startsWith(`${root}/`) &&
+        (inFolder.files.length === 0 || !`${root}/`.startsWith(`${where}/`)),
     )
     const others = await Promise.all(
       outside.map((at) =>
@@ -151,13 +156,10 @@ export async function findChatFile(
     const hits = looked.flatMap(({ hit }) => hit ?? [])
     const all = [hits, inFolder.files, ...others.map((at) => at.files)].flat()
     found = [...new Set(all)]
-    const cutElsewhere = others.some((at) => at.cut)
-    cut = inFolder.cut || cutElsewhere
-    const unclear = !complete || cutElsewhere || looked.some((at) => at.unclear)
-    // One alone may not be the only one then.
-    const alone = found.length <= 1
-    if (alone && (inFolder.cut || (inFolder.files.length === 0 && unclear)))
-      return written
+    cut = inFolder.cut || others.some((at) => at.cut)
+    const unclear = !complete || cut || looked.some((at) => at.unclear)
+    // One in the chat's folder is enough, unless even that isn't searched whole.
+    doubt = inFolder.cut || (inFolder.files.length === 0 && unclear)
     const place = (file: string) => {
       const at = folders.findIndex((folder) => file.startsWith(`${folder}/`))
       return at < 0 ? folders.length : at
@@ -170,13 +172,15 @@ export async function findChatFile(
     // An IDE from before one of the two, or a worker that is away.
     return written
   }
-  if (found.length <= 1) return found[0] ?? written
+  if (found.length === 0) return written
+  // The only one that was found, but maybe not the only one: the person says.
+  if (found.length === 1 && !doubt) return found[0]
   const shown = found.slice(0, SHOWN)
   const here = (files: string[]) =>
     files.filter((file) => inFolder.files.includes(file)).length
   const more =
     inFolder.cut || here(found) > here(shown)
       ? 'here'
-      : (cut || found.length > shown.length) && 'elsewhere'
+      : (cut || doubt || found.length > shown.length) && 'elsewhere'
   throw new SeveralFilesError(shown, root, more, path)
 }

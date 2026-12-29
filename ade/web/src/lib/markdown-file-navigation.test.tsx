@@ -555,7 +555,9 @@ describe('chat file navigation', () => {
       await ask('elsewhere')
       const menu = document.querySelector('[role="menu"]')
       const said = menu?.getAttribute('aria-describedby') ?? ''
-      expect(document.getElementById(said)?.textContent).toBe('More files fit')
+      expect(document.getElementById(said)?.textContent).toBe(
+        'More files may fit',
+      )
     })
 
     it('opens no menu under the hands of somebody who writes by now', async () => {
