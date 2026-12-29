@@ -1,6 +1,18 @@
 /** The filters (design §8.2, §8.5, §8.6): a whole read when they start, the facets, storage, and the releases and projects pages. */
 import { describe, expect, it } from 'vitest'
-import { callsOf, countOf, FakeKanban, fromMenu, keysOf, onTop, type Started, sample, start, topCard } from './fake'
+import {
+  boardReads,
+  callsOf,
+  countOf,
+  FakeKanban,
+  fromMenu,
+  keysOf,
+  onTop,
+  type Started,
+  sample,
+  start,
+  topCard,
+} from './fake'
 
 const openFilters = (started: Pick<Started, 'host' | 'answers'>) => fromMenu(started, 'Filters')
 
@@ -21,7 +33,7 @@ describe('filters', () => {
     for (let i = 0; i < 60; i++) fake.add({ title: `Done ${i}`, status: 'done', assignee: 'tech-lead' })
     const { host, answers } = await start({ fake })
     await openFilters({ host, answers })
-    expect(callsOf(host, 'board::get').at(-1)).toEqual({})
+    expect(boardReads(host).at(-1)).toEqual({ limit: 100 })
     expect(host.prop(onTop(host, 'filters-page'), 'subtitle')).toBe('65 of 65 tickets')
     const chip = (text: string) =>
       host.findAll({ type: 'Chip', text }, { within: host.roots.get(topCard(host)?.inst ?? -1) })
@@ -78,7 +90,7 @@ describe('filters', () => {
     expect(host.findAll({ type: 'EmptyState', title: 'None like that in To do' })).toHaveLength(1)
     // The next session opens filtered, and reads the whole board for it.
     const again = await start({ storage: { filters: { q: 'index' } } })
-    expect(callsOf(again.host, 'board::get')).toEqual([{}])
+    expect(boardReads(again.host)).toEqual([{ limit: 100 }])
     expect(keysOf(again.host, 'todo')).toEqual([])
   })
 
@@ -106,7 +118,7 @@ describe('filters', () => {
     const real = (p: Record<string, unknown>) => fake.answer('kanban::board::get', p)
     const { host, answers } = await start({ fake })
     fake.overrides['board::get'] = (p) => {
-      if (fail && !p.limit) throw new Error('board.json is being rewritten')
+      if (fail && p.limit !== 50) throw new Error('board.json is being rewritten')
       delete fake.overrides['board::get']
       return real(p)
     }
@@ -137,7 +149,7 @@ describe('filters', () => {
     const fake = new FakeKanban()
     for (let i = 0; i < 60; i++) fake.add({ title: `B${i}`, status: 'backlog', labels: ['x'] })
     const { host, answers } = await start({ fake, storage: { filters: { labels: ['x'] } } })
-    expect(callsOf(host, 'board::get')).toEqual([{}])
+    expect(boardReads(host)).toEqual([{ limit: 100 }])
     await openFilters({ host, answers })
     await host.press(onTop(host, 'clear-filters'))
     await host.back()
@@ -145,7 +157,7 @@ describe('filters', () => {
     const before = callsOf(host, 'board::get').length
     await host.emit('lane:backlog', 'refresh')
     await host.settle()
-    expect(callsOf(host, 'board::get').slice(before)).toEqual([{ limit: 50 }])
+    expect(boardReads(host).slice(before)).toEqual([{ limit: 50 }])
   })
 
   it('filters too big to keep are kept shorter, and the person is told', async () => {
@@ -200,5 +212,50 @@ describe('releases and projects', () => {
       ['Archived', '', false],
       ['Old site', 'No tickets', true],
     ])
+  })
+
+  it('keeps the runs of the agent kits apart from the projects', async () => {
+    const fake = sample()
+    fake.projects.splice(1, 0, {
+      id: 'dw',
+      name: 'Fix the flaky test',
+      color: null,
+      lead: 'deepwork',
+      archived_at: null,
+    })
+    const { host, answers } = await start({ fake })
+    await fromMenu({ host, answers }, 'Projects')
+    const titles = (host.items(onTop(host, 'plan-list')) as Record<string, unknown>[]).map((r) => r.title)
+    expect(titles).toEqual(['Webhooks v2', 'Agent runs', 'Fix the flaky test', 'Archived', 'Old site'])
+  })
+
+  it('keeps them apart in the filters too', async () => {
+    const fake = sample()
+    const run = { id: 'dw', name: 'Fix the flaky test', color: null, lead: 'deepwork', archived_at: null }
+    fake.projects.splice(1, 0, run)
+    fake.add({ title: 'One step of it', status: 'todo', project_id: 'dw' })
+    const started = await start({ fake })
+    await openFilters(started)
+    const { host } = started
+    const said = host
+      .findAll({}, { within: host.find(onTop(host, 'filters-page')).id })
+      .flatMap((n) => (n.type === 'Text' || n.type === 'Chip' ? [String(n.props?.text ?? '')] : []))
+    const from = said.indexOf('Project')
+    expect(said.slice(from, from + 6)).toEqual([
+      'Project',
+      expect.stringMatching(/^No project /),
+      expect.stringMatching(/^Webhooks v2 /),
+      'Agent runs',
+      'Fix the flaky test 1',
+      expect.anything(),
+    ])
+  })
+
+  it('counts one ticket as one', async () => {
+    const fake = new FakeKanban()
+    fake.add({ title: 'Alone', status: 'todo' })
+    const started = await start({ fake })
+    await openFilters(started)
+    expect(started.host.prop(onTop(started.host, 'filters-page'), 'subtitle')).toBe('1 of 1 ticket')
   })
 })

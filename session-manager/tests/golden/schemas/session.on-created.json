@@ -3,6 +3,26 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "EarlierHarness": {
+        "description": "A harness that ran a session earlier (`SessionMeta.earlier_harnesses`).",
+        "properties": {
+          "harness": {
+            "description": "The harness's id, as `SessionMeta.harness` had it.",
+            "type": "string"
+          },
+          "message_count": {
+            "description": "The session's `message_count` when it last left this harness.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "harness",
+          "message_count"
+        ],
+        "type": "object"
+      },
       "SessionStatus": {
         "description": "Coarse session lifecycle status, rendered directly by consumers.",
         "enum": [
@@ -22,6 +42,16 @@
       },
       "description": {
         "type": "string"
+      },
+      "earlier_harnesses": {
+        "description": "`SessionMeta.earlier_harnesses`: a fork starts with its source's.",
+        "items": {
+          "$ref": "#/definitions/EarlierHarness"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
       },
       "forked_from": {
         "description": "Source session id when created by fork.",
@@ -73,6 +103,26 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "EarlierHarness": {
+        "description": "A harness that ran a session earlier (`SessionMeta.earlier_harnesses`).",
+        "properties": {
+          "harness": {
+            "description": "The harness's id, as `SessionMeta.harness` had it.",
+            "type": "string"
+          },
+          "message_count": {
+            "description": "The session's `message_count` when it last left this harness.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "harness",
+          "message_count"
+        ],
+        "type": "object"
+      },
       "SessionStatus": {
         "description": "Coarse session lifecycle status, rendered directly by consumers.",
         "enum": [
@@ -92,6 +142,16 @@
       },
       "description": {
         "type": "string"
+      },
+      "earlier_harnesses": {
+        "description": "`SessionMeta.earlier_harnesses`: a fork starts with its source's.",
+        "items": {
+          "$ref": "#/definitions/EarlierHarness"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
       },
       "forked_from": {
         "description": "Source session id when created by fork.",

@@ -81,6 +81,14 @@ rules:
   - '!secrets::import'
   - '!secrets::on-config-change'
   - '!secrets::on-changed'
+  # identity: who comes into a team and who goes is the person's to say, and an
+  # invite or a token opens the team to whoever reads it. The two reads name
+  # people and servers, no token and no code.
+  - identity::team::get
+  - identity::servers::list
+  - '!identity::*'
+  - '!identity-*::token'
+  - '!identity-*::verify'
   # mcp-client. The approval gate never reads these lines at runtime. The MCP client
   # page writes its own allow rules, one per read function by exact id, into
   # the approval gate's entry (mcp-client/README.md, Agent access). These lines
@@ -423,6 +431,10 @@ rules:
   - '!kanban::mention::milestone::get'
   - '!kanban::working::on-status-changed'
   - '!kanban::working::on-turn-completed'
+  # What the form of a widget offers, for the iii app: an agent reads the same
+  # with kanban::project::list and kanban::milestone::list.
+  - '!kanban::project::options'
+  - '!kanban::milestone::options'
   # stories: console asset delivery, the /ui-files content function and the
   # configuration reload sink are engine plumbing. Reads, comparisons,
   # renders and line builds are allowlisted below.
@@ -797,6 +809,9 @@ rules:
   - home::apply
   - home::undo
   - home::show
+  # palette: what the person chose in a palette is theirs to say. Its search
+  # shows titles and lines of chats, and asks as session::search does.
+  - '!palette::picked'
   # canvas: agents draw and answer; a person deletes, sends the notes and
   # chooses who draws.
   # A person decides these: what is deleted for good, the engine's settings,
@@ -887,10 +902,12 @@ rules:
   - tailscale::lock::status
   - tailscale::accounts::list
   - tailscale::metrics
-  # tailscale::devices::* has no rule on purpose, reads included: with an admin
-  # API credential they read owners, hostnames and subnet routes across the
-  # credential's whole inventory, so they fall through to needs_approval
-  # unless an operator grants that inventory access.
+  # tailscale::devices::*, keys::*, dns::config::*, users::* and
+  # tailnet::settings::* have no rule on purpose, reads included: with an admin
+  # API credential they read every user's login, hostnames, subnet routes, what
+  # each auth key and OAuth client may do, internal domains and security
+  # settings across the credential's whole inventory, so they fall through to
+  # needs_approval unless an operator grants that access.
   # Read-only code surface (coder::*, now served by the shell worker).
   # Mutating ops (create/update/move/delete-file) stay approval-gated, and so
   # does coder::scaffold-worker: it writes a whole worker package, so it has
@@ -935,12 +952,14 @@ rules:
   - fp::max
   - fp::groupBy
   - fp::countBy
-  # github: read-only GitHub queries (list/view/diff/checks/attention/search)
-  # are safe reads. Mutations (create/edit/merge/comment/reply/review/close/
-  # rerun/cancel/workflow run/release create/branch create/commit create) and
-  # the escape hatches
-  # (github::exec — arbitrary gh commands; github::api — any REST endpoint
-  # including writes) stay at the needs_approval default.
+  # github: read-only GitHub queries (list/view/diff/checks/attention/search,
+  # and gist revisions/comments) are safe reads. Mutations (create/
+  # edit/merge/comment/reply/review/close/rerun/cancel/workflow run/release
+  # create/branch create/commit create, and every gist write) and the escape
+  # hatches (github::exec — arbitrary gh commands; github::api — any REST
+  # endpoint including writes) stay at the needs_approval default. So do
+  # github::gist::list, which returns the links of secret gists (they open
+  # without a login), and github::gist::view, which returns their contents.
   - github::info
   - github::pr::list
   - github::pr::view
@@ -965,6 +984,8 @@ rules:
   - github::search::issues
   - github::search::prs
   - github::search::code
+  - github::gist::revisions
+  - github::gist::comments
   # The reads behind its native UI; that UI's writes (issue::reopen,
   # pr::ready, pr::dismiss-review, pr::disable-auto-merge, pr::revert,
   # pr::viewed) keep needs_approval.
@@ -1133,4 +1154,6 @@ rules:
   - '!iii-cloud::state::reset::dismiss'
   - '!iii-cloud::on-log'
   - '!iii-cloud::on-stream'
+  # iii cloud as a provider of the identity worker: who the person is, as a token. That worker's alone.
+  - '!identity-iii-cloud::*'
   - 'iii-cloud::*'
