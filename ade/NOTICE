@@ -38,9 +38,10 @@ T3 Code's too, under the same license (commit 77834a41996): the ranges of the
 appearance settings and the two wider chat columns
 (web/src/lib/appearance-prefs.ts, web/src/index.css).
 
-And, under the same license (commits 65724f4a03d and, for the KaTeX parts, the
-one before 0fb6ac6e65c): how a formula is found, set and shown
-(web/src/lib/math, web/src/components/ui/Formula.tsx) and the changes to
+And, under the same license (commits 65724f4a03d, ce36e44cc90 for a lone
+operator on its line and, for the KaTeX parts, the one before 0fb6ac6e65c): how
+a formula is found, set and shown (web/src/lib/math,
+web/src/components/ui/Formula.tsx) and the changes to
 micromark-extension-llm-math in patches/.
 
 Formulas are set with KaTeX (https://katex.org), MIT License, Copyright (c)

@@ -40,6 +40,8 @@ export function Formula({
   const html = math?.typeset(tex.trim(), display) ?? null
   return (
     <span
+      // Also inside a text that runs from the right, which would turn it round.
+      dir="ltr"
       data-math={display ? 'display' : 'inline'}
       // One shown as written is text like any other: a part of it is a part.
       data-math-source={html === null ? undefined : source}

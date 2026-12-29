@@ -1,6 +1,7 @@
 import { mathFromMarkdown } from 'mdast-util-math'
 import { math } from 'micromark-extension-llm-math'
 import { MAX_LENGTH } from './typeset'
+import { withWholeDisplayMath } from './whole-display-math'
 
 interface Node {
   type: string
@@ -16,6 +17,27 @@ interface Node {
 
 interface Processor {
   data(): Record<string, unknown[] | undefined>
+  /** Set by remark-parse, which every other plugin comes after. */
+  parser?: (document: string, file: unknown) => Node
+}
+
+/** What holds no formula: its letters, and none of its marks, are the text. */
+const CODE = new Set(['code', 'inlineCode', 'html', 'thematicBreak'])
+
+/** `source` at the same length, with its code as spaces. */
+function withoutCode(source: string, tree: Node): string {
+  let blanked = ''
+  let copied = 0
+  const visit = (node: Node) => {
+    const start = node.position?.start.offset
+    const end = node.position?.end.offset
+    if (CODE.has(node.type) && start !== undefined && end !== undefined) {
+      blanked += source.slice(copied, start) + ' '.repeat(end - start)
+      copied = end
+    } else node.children?.forEach(visit)
+  }
+  visit(tree)
+  return blanked + source.slice(copied)
 }
 
 /**
@@ -27,7 +49,19 @@ interface Processor {
  * `math-display`, which `markdown.tsx` draws, and carries what was written.
  */
 export function remarkMath(this: unknown) {
-  const data = (this as Processor).data()
+  const processor = this as Processor
+  const { parser } = processor
+  if (parser) {
+    // The file keeps the text as it was written, which is what is copied.
+    processor.parser = (document, file) =>
+      parser(
+        withWholeDisplayMath(document, (text) =>
+          withoutCode(text, parser(text, file)),
+        ),
+        file,
+      )
+  }
+  const data = processor.data()
   data.micromarkExtensions = [
     ...(data.micromarkExtensions ?? []),
     math({ singleDollarTextMath: true }),

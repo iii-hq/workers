@@ -117,6 +117,62 @@ describe('with formulas on', () => {
     }
   })
 
+  it('reads a formula past a lone operator, which Markdown takes for a heading', () => {
+    for (const text of [
+      '\\[ x_a\n=\ny_b \\]',
+      'Where \\[ x\n-\ny \\] holds.',
+      '\\[ x\r\n=\r\ny \\]',
+      '- So:\n  \\[ x\n  =\n  y \\]',
+      '\\[ 50\\%\n=\ny \\]',
+      '\\[ x % note\n=\ny % note\n-\nz \\]',
+      '$$\nx\n=\ny\n$$',
+      '\\[\nx\n=\ny\n\\]',
+      'So \\[\nx\n=\ny\n\\] holds.',
+      '\\[\nx\n=\ny \\]',
+      '\\[\nx\n=\ny\n\\], where y is known.',
+    ]) {
+      const host = draw(text)
+      // Copying gives what was written, line breaks too.
+      const [written] = /(?:\\\[|\$\$)[\s\S]*(?:\\\]|\$\$)/.exec(text) ?? ['']
+      // An HTML document has no other line breaks.
+      expect(formulas(text), text).toEqual([
+        ['display', written.replace(/\r/g, '')],
+      ])
+      expect(host.querySelector('h1, h2'), text).toBeNull()
+      expect(host.querySelector('.katex'), text).not.toBeNull()
+    }
+    // What a comment hides stays hidden, and the rest is there.
+    expect(
+      draw('\\[ a % b\n=\nc \\]').querySelector('.katex-html')?.textContent,
+    ).toBe('a=c')
+  })
+
+  it('leaves headings, lists, quotes and code that only look like it', () => {
+    for (const text of [
+      '\\[Note] Identity\n=\nEnd with `\\]`.',
+      'Delimiters are \\[ and\n```txt\nx\n=\ny\n```\nthen \\]',
+      '    \\[ x\n    =\n    y \\]',
+      '\\[ x\n---\ny \\]',
+      '\\[ a\n1. Title\n=\nmore \\]',
+      '\\[ x\n=\ny',
+      'a \\\\[2pt]\n=\nb \\]',
+      '# Title \\[ x\n=\ny \\]',
+      '\\[Note] about `x`\n=\nsee \\]',
+    ]) {
+      expect(draw(text).innerHTML, text).toBe(
+        renderToStaticMarkup(markdownTree(text, false)),
+      )
+    }
+  })
+
+  it('runs from the left inside a text from the right', () => {
+    for (const element of draw('$a$\n\n$$\nb\n$$').querySelectorAll(
+      '[data-math]',
+    )) {
+      expect(element.getAttribute('dir')).toBe('ltr')
+    }
+  })
+
   it('leaves prices, variables, code, escapes and links alone', () => {
     for (const text of [
       'It costs $5 and $10.',
@@ -180,6 +236,7 @@ describe('with formulas on', () => {
     ],
     ['dollars that open nothing', '$$ in Bash\n\nis the PID.\n\n- a\n\nEnd.\n'],
     ['a math block', 'One.\n\n```math\nx\n\ny\n```\n\nTwo.\n\nThree.'],
+    ['a lone operator', 'One.\n\n\\[ x\n=\ny \\]\n\nTwo `a`.\n\nEnd.'],
     ['a list and a quote', '- $$\n  x\n  $$\n\n> $$\n> y\n> $$\n\nEnd.\n\nX'],
   ])('writes %s as one reading of the text does', (_, text) => {
     const read = createStreamingMarkdown((part) =>
