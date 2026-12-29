@@ -549,7 +549,14 @@ export function CommandPalette({
         .finally(settle)
       // A live search that fails leaves the local rows standing.
       const fromLive = askLive
-        ? liveSearch({ text, signal: controller.signal })
+        ? liveSearch({
+            text,
+            signal: controller.signal,
+            onRows: (entries) => {
+              if (!controller.signal.aborted)
+                setLiveAnswer({ text, entries, unread: 0 })
+            },
+          })
         : Promise.resolve(NO_LIVE_ANSWER)
       void fromLive
         .then(({ entries, unread }) => {

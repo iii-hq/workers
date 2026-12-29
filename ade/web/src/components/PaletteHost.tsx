@@ -56,6 +56,7 @@ import {
 } from '@/lib/onboarding/open'
 import { usePageCommands } from '@/lib/page-commands'
 import { chatSearchEntries } from '@/lib/palette/chat-search'
+import { keptReads } from '@/lib/palette/kept-reads'
 import { usePaletteSources } from '@/lib/palette/providers'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
 import { type HeldChats, withUnlistedChats } from '@/lib/palette/unlisted-chats'
@@ -252,8 +253,13 @@ export function PaletteHost({
   // each time would not answer until the chat was done.
   const conversationsRef = useRef(conversations)
   conversationsRef.current = conversations
+  // What was read about a chat holds while the palette is open.
+  const readsRef = useRef(keptReads(getSession))
+  useEffect(() => {
+    if (!open) readsRef.current = keptReads(getSession)
+  }, [open])
   const liveSearch = useCallback<PaletteLiveSearch>(
-    async ({ text, signal }) => {
+    async ({ text, signal, onRows }) => {
       if (!live) return { entries: [], unread: 0 }
       const hits = await searchSessions(text, { limit: CHAT_HITS })
       if (signal.aborted) return { entries: [], unread: 0 }
@@ -261,8 +267,12 @@ export function PaletteHost({
       const { chats, unread } = await withUnlistedChats(
         hits,
         held,
-        getSession,
-        signal,
+        readsRef.current,
+        {
+          signal,
+          onKnown: (chats) =>
+            onRows?.(chatSearchEntries(hits, chats, openChat)),
+        },
       )
       return { entries: chatSearchEntries(hits, chats, openChat), unread }
     },

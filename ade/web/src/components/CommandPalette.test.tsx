@@ -3,7 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { PaletteEntry } from '@/lib/palette/sources'
+import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
 import { CommandPalette } from './CommandPalette'
 import { RegistrySearch } from './RegistrySearch'
 
@@ -177,6 +177,46 @@ describe('CommandPalette row tags', () => {
     expect(rows[0].textContent).toContain('Setup notes')
     expect(rows[0].textContent).toContain('we streamlined the ADE setup')
     expect(rows[0].querySelector('mark')?.textContent).toBe('streamlined')
+  })
+
+  it('shows the chats that are known while the rest is still read', async () => {
+    const row = (id: string): PaletteEntry => ({
+      id: `chat:${id}`,
+      kind: 'chat',
+      title: `Chat ${id}`,
+      run: () => {},
+    })
+    let finish = () => {}
+    const liveSearch: PaletteLiveSearch = ({ onRows }) => {
+      onRows?.([row('known')])
+      return new Promise((resolve) => {
+        finish = () =>
+          resolve({ entries: [row('read'), row('known')], unread: 0 })
+      })
+    }
+    await act(async () => {
+      root.render(
+        <CommandPalette
+          open
+          onClose={() => {}}
+          localEntries={[]}
+          onOpenWorker={() => {}}
+          onOpenFunction={() => {}}
+          readInventory={readInventory}
+          liveSearch={liveSearch}
+          initialQuery="@chat"
+        />,
+      )
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    })
+    const count = () =>
+      document.querySelectorAll('[data-palette-index]').length
+    expect(document.body.textContent).toContain('Chat known')
+    expect(count()).toBe(1)
+    await act(async () => finish())
+    expect(count()).toBe(2)
   })
 
   it('does not ask the live search for a one-letter query', async () => {

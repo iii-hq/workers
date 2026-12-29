@@ -90,6 +90,9 @@
   opens like any other, among the best 100 matches (30 before). Conversations archived with
   `session::archive` and side chats stay out, as before. A search also no longer starts over with
   every token another chat streams.
+- **Chats found by search show at once.** Only a chat that has to be read first comes a moment
+  later; before, one slow read held all of them back for up to two seconds. The palette reads 8 at a
+  time at most, none for a query that was typed past, and each only once while it is open.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only

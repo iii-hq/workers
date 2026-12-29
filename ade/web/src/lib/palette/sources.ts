@@ -133,10 +133,12 @@ export interface PaletteEntry {
  * messages). A row that shares an id with a local row replaces it, so the
  * server's richer answer wins over the title-only one. `unread` counts the
  * matching chats that could not be loaded and have no row for that reason.
+ * `onRows` takes the rows that are known before the whole answer is.
  */
 export type PaletteLiveSearch = (input: {
   text: string
   signal: AbortSignal
+  onRows?: (entries: PaletteEntry[]) => void
 }) => Promise<{ entries: PaletteEntry[]; unread: number }>
 
 export interface EngineSnapshot {
