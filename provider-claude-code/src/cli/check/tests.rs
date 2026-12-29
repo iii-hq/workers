@@ -2371,9 +2371,16 @@ fn armed(bench: &Bench) {
 }
 
 /// Files that look changed and are not: git looks into them, and would write
-/// its index anew.
+/// its index anew. The size of `src/*.ts` tells that they did change, so only
+/// the one in `packages` is read through a filter, however old the index is.
 fn touch(bench: &Bench) {
-    for file in ["src/a.ts", "src/b.ts", ".gitattributes", "ripgrep"] {
+    for file in [
+        "src/a.ts",
+        "src/b.ts",
+        "packages/api/src/b.ts",
+        ".gitattributes",
+        "ripgrep",
+    ] {
         let file = std::fs::File::open(bench.at(&format!("home/web/{file}"))).unwrap();
         let now = std::time::SystemTime::now();
         file.set_modified(now - std::time::Duration::from_secs(5))

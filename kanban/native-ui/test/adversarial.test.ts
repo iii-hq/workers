@@ -7,17 +7,21 @@
 import { HostError } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
 import {
-  activityOf,
   callsOf,
   cards,
+  countOf,
   descriptionOf,
   FakeKanban,
+  fromMenu,
   itemOf,
   keysOf,
+  openCard,
   piecesOf,
   type Started,
   sample,
+  sentenceOf,
   start,
+  talkOf,
   tapLink,
 } from './fake'
 
@@ -90,14 +94,13 @@ describe('malformed worker data', () => {
     })
     fake.overrides['ticket::links'] = () => ({ mentions: 'no', mentioned_by: [null, { id: 'z' }] })
     const { host } = await start({ fake })
-    await host.itemPress('lane:in_review', 't4')
-    await host.settle()
+    await openCard(host, 'in_review', 't4')
     expect(host.failed).toBeNull()
     expect(host.prop('title', 'text')).toBe('KAN-4')
     expect(piecesOf(host)).toEqual([])
     expect(itemOf(host, '@d-none')).toMatchObject({ isNote: true, note: 'No description yet.' })
-    expect(activityOf(host).map((i) => [i.kind, i.text])).toEqual([
-      [0, 'You updated this'],
+    expect(talkOf(host).map((i) => [i.kind, i.text])).toEqual([
+      [3, 'You updated this'],
       [1, 'dup'],
     ])
   })
@@ -122,7 +125,7 @@ describe('malformed worker data', () => {
     expect(host.failed).toBeNull()
     expect(host.exceptions).toEqual([])
     expect(keysOf(host, 'in_progress')).toEqual(['KAN-1'])
-    expect(cards(host, 'in_progress')[0]).toMatchObject({ assigneeIcon: 'bot' })
+    expect(cards(host, 'in_progress')[0]).toMatchObject({ somebody: true, whoName: 'tech-lead' })
     // Something changed that the app could not read: one quiet read, 400 ms after the last.
     const reads = callsOf(host, 'board::get').length
     await host.tick(400)
@@ -138,16 +141,15 @@ describe('malformed worker data', () => {
       { id: 'self', ticket_id: 't4', parent_id: 'self', body: 'self-parent', author: 'user', created_at: at },
       { id: 'cx', ticket_id: 't4', parent_id: 'cy', body: 'cycle-x', author: 'user', created_at: at },
       { id: 'cy', ticket_id: 't4', parent_id: 'cx', body: 'cycle-y', author: 'user', created_at: at },
-      { id: 'deep', ticket_id: 't4', parent_id: 'c2', body: 'reply-to-a-reply', author: 'user', created_at: at },
+      { id: 'deep', ticket_id: 't4', parent_id: 'c7', body: 'reply-to-a-reply', author: 'user', created_at: at },
     )
     review.activity.push(
       { id: 'aself', ticket_id: 't4', seq: fake.seq++, type: 'comment.created', actor: 'user', at, comment_id: 'self' },
       { id: 'adeep', ticket_id: 't4', seq: fake.seq++, type: 'comment.created', actor: 'user', at, comment_id: 'deep' },
     )
     const { host } = await start({ fake })
-    await host.itemPress('lane:in_review', 't4')
-    await host.settle()
-    const rows = activityOf(host).filter((r) => r.kind === 1)
+    await openCard(host, 'in_review', 't4')
+    const rows = talkOf(host).filter((r) => r.kind === 1)
     expect(rows.map((r) => [r.text, r.isReply])).toEqual([
       ['Pushed the fix; ready for review.', false],
       ['Looks good, **merging**.', true],
@@ -157,7 +159,7 @@ describe('malformed worker data', () => {
       ['cycle-x', false],
       ['cycle-y', false],
     ])
-    expect(itemOf(host, 'c:deep')).toMatchObject({ root: 'c1' })
+    expect(itemOf(host, 'c:deep')).toMatchObject({ root: 'c6' })
   })
 
   it('a card that moves to a column the app does not have leaves the board and its count', async () => {
@@ -169,13 +171,26 @@ describe('malformed worker data', () => {
     await host.emitObserved('kanban::on-change', { event: 'ticket.updated', ticket: fake.summary(t), at: t.updated_at })
     await host.settle()
     expect(keysOf(host, 'backlog')).toEqual([])
-    expect(host.lanes('lanes').counts[0]).toBe('0')
+    expect(countOf(host, 'backlog')).toBe('0')
   })
 
   it('storage holding garbage reads as the defaults', async () => {
-    const { host } = await start({ storage: { filters: 'labels=x', lane: 42, 'visit:KAN': { when: 'yesterday' } } })
+    const { host } = await start({
+      storage: {
+        filters: 'labels=x',
+        lane: 42,
+        view: 7,
+        look: ['x'],
+        unfolded: 'backlog',
+        sides: null,
+        'visit:KAN': { when: 'yesterday' },
+      },
+    })
     expect(host.failed).toBeNull()
-    expect(host.prop('filters', 'active')).not.toBe(true)
+    expect(host.prop('board-menu', 'active')).not.toBe(true)
+    // The first view, and nothing narrowed in the others.
+    expect(host.prop('views', 'selected') ?? 0).toBe(0)
+    await host.select('views', 2)
     expect(host.lanes('lanes').selected).toBe(0)
     expect(cards(host, 'todo')[0]).toMatchObject({ changed: false })
   })
@@ -209,8 +224,7 @@ describe('calls that hang', () => {
 
   it('a comment that never lands gives the send button back and keeps the text', async () => {
     const { host, fake } = await start()
-    await host.itemPress('lane:in_review', 't4')
-    await host.settle()
+    await openCard(host, 'in_review', 't4')
     fake.hold('comment::create')
     await host.type('composer', 'Still there?')
     await host.press('send')
@@ -226,12 +240,14 @@ describe('calls that hang', () => {
 describe('offline', () => {
   it('turns off what calls the worker, and reads again when the engine is back', async () => {
     const { host } = await start()
-    await host.itemPress('lane:in_review', 't4')
-    await host.settle()
+    await openCard(host, 'in_review', 't4')
     await host.env({ online: false })
     expect(host.prop('new-ticket', 'enabled')).toBe(false)
-    expect(host.prop('status', 'enabled')).toBe(false)
-    expect(host.prop('edit-description', 'enabled')).toBe(false)
+    expect(host.prop('add-label', 'enabled')).toBe(false)
+    // A part of the sentence says why nothing opens.
+    await host.select('state', 'status')
+    expect(host.menus).toEqual([])
+    expect(host.toasts.at(-1)).toMatchObject({ kind: 'error' })
     await host.type('composer', 'queued?')
     expect(host.prop('send', 'enabled')).toBe(false)
     const reads = callsOf(host, 'board::get').length
@@ -261,14 +277,13 @@ describe('drops and links that make no sense', () => {
       review.description =
         'Bad: [run](javascript:alert(1)) [file](file:///etc/passwd) [ghost](#kanban-ticket/KAN-999) KAN-1'
     const { host } = await start({ fake })
-    await host.itemPress('lane:in_review', 't4')
-    await host.settle()
+    await openCard(host, 'in_review', 't4')
     for (const href of ['javascript:alert(1)', 'file:///etc/passwd', '#kanban-ticket/KAN-999']) {
       await tapLink(host, href)
       expect(host.toasts.at(-1)).toEqual({ text: "This link can't be opened here", kind: 'info' })
     }
     expect(host.opened).toEqual([])
-    expect(host.deck.map((c) => c.name)).toEqual(['root'])
+    expect(host.deck.map((c) => c.name)).toEqual(['root', 'ticket'])
   })
 })
 
@@ -279,8 +294,7 @@ describe('size', () => {
     const chunk = 'Line about KAN-1 and `code` and **bold** text, see https://x.example/y.\n'
     if (review) review.description = chunk.repeat(Math.floor(190_000 / chunk.length))
     const { host } = await start({ fake })
-    await host.itemPress('lane:in_review', 't4')
-    await host.settle()
+    await openCard(host, 'in_review', 't4')
     expect(host.failed).toBeNull()
     expect(descriptionOf(host).length).toBeGreaterThan(180_000)
     expect(piecesOf(host).length).toBeGreaterThan(100)
@@ -295,7 +309,7 @@ describe('size', () => {
       review.comments.push({
         id: `x${i}`,
         ticket_id: 't4',
-        parent_id: i % 3 ? 'c1' : null,
+        parent_id: i % 3 ? 'c6' : null,
         body: `Note ${i} on KAN-1`,
         author: 'tech-lead',
         created_at: at,
@@ -311,10 +325,9 @@ describe('size', () => {
       })
     }
     const { host } = await start({ fake })
-    await host.itemPress('lane:in_review', 't4')
-    await host.settle()
+    await openCard(host, 'in_review', 't4')
     expect(host.failed).toBeNull()
-    expect(activityOf(host)).toHaveLength(603)
+    expect(talkOf(host)).toHaveLength(603)
   })
 
   it('a board with 3 000 done tickets: the first page, then the whole of it under a filter', async () => {
@@ -326,16 +339,16 @@ describe('size', () => {
         labels: ['bulk', `l${i % 7}`],
         assignee: 'backend-engineer',
       })
-    const { host } = await start({ fake, storage: { 'visit:KAN': new Date(0).toISOString() } })
+    const { host, answers } = await start({ fake, storage: { 'visit:KAN': new Date(0).toISOString() } })
+    await host.tick(5)
     expect(cards(host, 'done')).toHaveLength(50)
     expect(cards(host, 'done')[0]).toMatchObject({ changed: true })
-    expect(host.lanes('lanes').counts[4]).toBe('3k')
-    await host.press('filters')
-    await host.settle()
+    expect(countOf(host, 'done')).toBe('3k')
+    await fromMenu({ host, answers }, 'Filters')
     expect(host.failed).toBeNull()
-    // The lane grows in steps of 300, a turn each (1 ms apart).
-    expect(cards(host, 'done')).toHaveLength(300)
-    await host.tick(20)
+    // The cards are read, and the lane grows, a few hundred at a time, a turn each (1 ms apart).
+    expect(cards(host, 'done')).toHaveLength(50)
+    await host.tick(80)
     await host.back()
     await host.settle()
     // A step that passes the VM's deadline inside a promise job stops it silently in the test host
@@ -366,17 +379,18 @@ describe('reads answered before a write and delivered after it', () => {
     for (let i = 0; i < 3; i++) fake.add({ title: `D${i}`, status: 'done' })
     const { host } = await start({ fake })
     await staleRead(fake, host, 'done', () => fake.elsewhere('ticket::create', { title: 'NEW', status: 'done' }))
-    expect(host.lanes('lanes').counts[4]).toBe('4')
+    expect(countOf(host, 'done')).toBe('4')
     expect(keysOf(host, 'done')).toEqual(fake.column('done').map((t) => t.key))
   })
 
   it('a ticket restored during the read is listed', async () => {
     const fake = new FakeKanban()
+    fake.add({ title: 'Elsewhere', status: 'backlog' })
     const gone = fake.add({ title: 'Gone then back', status: 'todo' })
     fake.answer('kanban::ticket::delete', { id: gone.id })
     const { host } = await start({ fake })
     await staleRead(fake, host, 'todo', () => fake.elsewhere('ticket::restore', { id: gone.id }))
-    expect(host.lanes('lanes').counts[1]).toBe('1')
+    expect(countOf(host, 'todo')).toBe('1')
     expect(keysOf(host, 'todo')).toEqual([gone.key])
   })
 
@@ -388,7 +402,7 @@ describe('reads answered before a write and delivered after it', () => {
     const { host } = await start({ fake })
     await staleRead(fake, host, 'done', () => fake.elsewhere('ticket::move', { id: far.id, status: 'done', index: 0 }))
     expect(keysOf(host, 'done')).toEqual(fake.column('done').map((t) => t.key))
-    expect(host.lanes('lanes').counts[4]).toBe('4')
+    expect(countOf(host, 'done')).toBe('4')
   })
 
   /** xorshift32: the same sequence on every run. */
@@ -418,7 +432,7 @@ describe('reads answered before a write and delivered after it', () => {
         for (const col of COLS) {
           const shown = cards(host, col).map((c) => c.key as string)
           const truth = fake.column(col).map((t) => t.id)
-          const count = host.lanes('lanes').counts[COLS.indexOf(col)]
+          const count = countOf(host, col)
           const ok =
             JSON.stringify(shown) === JSON.stringify(truth.slice(0, shown.length)) &&
             shown.length <= truth.length &&
@@ -475,22 +489,21 @@ describe('the worker refusing', () => {
       throw new HostError('invocation_failed', 'project Old site is archived; it takes no new tickets')
     }
     const { host, answers } = await start({ fake })
-    await host.itemPress('lane:in_review', 't4')
-    await host.settle()
+    await openCard(host, 'in_review', 't4')
     answers.menus.push('Low')
-    await host.press('priority')
+    await host.select('state', 'priority')
     await host.settle()
     expect(host.toasts.at(-1)).toEqual({
       text: "Couldn't save: project Old site is archived; it takes no new tickets",
       kind: 'error',
     })
     expect(callsOf(host, 'ticket::get')).toHaveLength(2)
-    expect(host.find('priority').props).toMatchObject({ text: 'Urgent' })
+    expect(sentenceOf(host, 'state')).toContain('urgent priority')
   })
 
   it('an empty board is a board', async () => {
     const { host } = await start({ fake: new FakeKanban() })
-    expect(host.tree()?.props).toMatchObject({ subtitle: '0 tickets' })
-    expect(host.findAll({ type: 'EmptyState', title: 'No tickets in Backlog' })).toHaveLength(1)
+    expect(host.findAll('board-error')).toHaveLength(0)
+    expect(host.find('nothing').props).toMatchObject({ title: 'No ticket yet' })
   })
 })
