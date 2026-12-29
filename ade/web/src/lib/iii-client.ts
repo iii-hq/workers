@@ -384,10 +384,15 @@ export function wrapSdk(
     if (connected) for (const call of waiting) call.sent = true
     else for (const call of waiting) if (call.sent) unanswerable.add(call)
   })
-  const offReturned = onEngineReturned(() => {
+  const giveUpLost = () => {
     const lost = [...unanswerable]
     unanswerable.clear()
     for (const { giveUp } of lost) giveUp(connectionLostError())
+  }
+  const offReturned = onEngineReturned(giveUpLost)
+  // Also before a reload, which waits for what is still being saved.
+  const offLost = watchConnectionGone(() => {
+    if (!isConnectionGone()) giveUpLost()
   })
 
   async function sdkCall<T>(
@@ -626,6 +631,7 @@ export function wrapSdk(
 
   async function dispose(): Promise<void> {
     offReturned()
+    offLost()
     offGone()
     release(({ fail }) => fail(notConnectedError()))
     for (const unregister of [...handlerUnregisters]) {

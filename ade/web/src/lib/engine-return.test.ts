@@ -12,6 +12,7 @@ import {
   onceSaved,
   onEngineReturned,
   setConnectionGone,
+  watchConnectionGone,
 } from './engine-return'
 
 const list = (...workers: [name: string | null, id: string][]) =>
@@ -98,6 +99,21 @@ it('onceSaved waits while the browser would ask', () => {
 it('knows a call that was never made', () => {
   expect(isNotConnected(notConnectedError())).toBe(true)
   expect(isNotConnected(connectionLostError())).toBe(false)
+})
+
+it('tells the others of the connection though one of them fails', () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const told = vi.fn()
+  const offs = [
+    watchConnectionGone(() => {
+      throw new Error('broken')
+    }),
+    watchConnectionGone(told),
+  ]
+  setConnectionGone(true)
+  setConnectionGone(false)
+  expect(told).toHaveBeenCalledTimes(2)
+  for (const off of offs) off()
 })
 
 describe('askOnReturn', () => {

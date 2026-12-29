@@ -46,7 +46,14 @@ const goneListeners = new Set<() => void>()
 export function setConnectionGone(isGone: boolean): void {
   if (gone === isGone) return
   gone = isGone
-  for (const listener of [...goneListeners]) listener()
+  for (const listener of [...goneListeners]) {
+    try {
+      listener()
+    } catch (error) {
+      // A worker's page may listen, too: it must not keep the page from coming back.
+      console.error('[engine] telling of the connection failed', error)
+    }
+  }
 }
 
 export const isConnectionGone = () => gone

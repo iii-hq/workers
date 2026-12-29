@@ -70,6 +70,7 @@ export class SerializedConfigWriter {
     this.pending.push(entry)
     this.options.cancelReads?.()
     this.tail = this.tail.then(() => this.commit(entry))
+    holdReload(this.tail)
     return optimistic
   }
 
@@ -96,9 +97,7 @@ export class SerializedConfigWriter {
   private async commit(entry: PendingConfigWrite): Promise<void> {
     try {
       // Changed without a connection: it counts once that is back.
-      const write = askOnReturn(() => this.write(entry.transform))
-      holdReload(write)
-      const committed = await write
+      const committed = await askOnReturn(() => this.write(entry.transform))
 
       this.removePending(entry.revision)
       this.settledRevision = entry.revision

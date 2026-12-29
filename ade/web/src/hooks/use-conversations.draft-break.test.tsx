@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { onDraftReplaced, useDraftUnclear } from '@/lib/draft-replaced'
+import { setConnectionGone } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 import { reloadReady } from '@/lib/reload-hold'
 import {
@@ -519,6 +520,20 @@ it('remembers over a second break what was there before the first', async () => 
   vi.mocked(getSession).mockImplementation(async () => session())
   await comes()
   expect(text()).toBe('')
+})
+
+it('shows no change of a chat that nobody can save', async () => {
+  await start()
+  const title = () => api.conversations.find((c) => c.id === 's_1')?.title
+  setConnectionGone(true)
+  await act(async () => api.rename('s_1', 'Orchard'))
+  expect(title()).toBe('Garden')
+  const details = { title: 'Orchard', description: '', projectId: 'none' }
+  await expect(api.saveDetails('s_1', details)).rejects.toMatchObject({
+    code: 'NOT_CONNECTED',
+  })
+  expect(title()).toBe('Garden')
+  setConnectionGone(false)
 })
 
 it('keeps a file that is not stored yet', async () => {

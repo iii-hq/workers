@@ -73,7 +73,7 @@ import {
 } from '@/lib/conversation-details'
 import type { DraftContent } from '@/lib/draft-after-break'
 import { draftReplaced } from '@/lib/draft-replaced'
-import { isConnectionGone } from '@/lib/engine-return'
+import { isConnectionGone, notConnectedError } from '@/lib/engine-return'
 import { errText, isFunctionNotFound } from '@/lib/errors'
 import {
   FILE_MENTION_RE,
@@ -4154,6 +4154,8 @@ export function useConversations(
     async (id: string, draft: ConversationDetailsDraft) => {
       const conv = conversationsRef.current.find((c) => c.id === id)
       if (!conv) return
+      // Before the page shows it: a second Save would find nothing to do.
+      if (isConnectionGone() && !conv.draft) throw notConnectedError()
       const patch = buildDetailsPatch(conv, draft, Date.now())
       if (patch) {
         const edit = (c: Conversation): Conversation => {
