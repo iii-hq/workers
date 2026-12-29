@@ -276,7 +276,7 @@ async fn github_is_asked_for_the_number_and_the_name_first() {
     );
 }
 
-/// What a log would have, for this thread.
+/// What the log has, of all tests that run meanwhile.
 #[derive(Clone, Default)]
 struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -291,8 +291,10 @@ impl std::io::Write for Log {
     }
 }
 
-/// On one thread, as the log is only this one's.
-#[tokio::test]
+/// It listens for the whole program and looks at its own relay's lines. For one
+/// thread alone it could miss some: whether anybody listens to a line is noted
+/// once, by whichever test comes to it first.
+#[tokio::test(flavor = "multi_thread")]
 async fn the_log_says_what_the_account_was_used_for_and_nothing_private() {
     let log = Log::default();
     let to = log.clone();
@@ -301,7 +303,7 @@ async fn the_log_says_what_the_account_was_used_for_and_nothing_private() {
         .with_max_level(tracing::Level::TRACE)
         .with_writer(move || to.clone())
         .finish();
-    let _here = tracing::subscriber::set_default(subscriber);
+    tracing::subscriber::set_global_default(subscriber).unwrap();
     let github = GitHub::new();
     let relays = github.relays();
     let relay = opened(&relays).await;
@@ -319,13 +321,10 @@ async fn the_log_says_what_the_account_was_used_for_and_nothing_private() {
     assert!(relays.close(&relay.id).await);
 
     let said = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
-    let ours: Vec<&str> = said
-        .lines()
-        .filter(|line| line.contains("relay{"))
-        .collect();
+    let own = format!("relay={}", relay.id);
+    let ours: Vec<&str> = said.lines().filter(|line| line.contains(&own)).collect();
     let times = |what: &str| ours.iter().filter(|line| line.contains(what)).count();
-    assert_eq!(times(&format!("relay={}", relay.id)), ours.len(), "{said}");
-    assert_eq!(times("repository_id=42"), ours.len(), "{said}");
+    assert_eq!(times("repository_id=42"), ours.len(), "{ours:?}");
     for (what, count) in [
         ("a relay is open", 1),
         ("turned away", 1),
@@ -333,7 +332,7 @@ async fn the_log_says_what_the_account_was_used_for_and_nothing_private() {
         ("status=404", 1),
         ("it was closed", 1),
     ] {
-        assert_eq!(times(what), count, "{what}: {said}");
+        assert_eq!(times(what), count, "{what}: {ours:?}");
     }
     let hash = hex::encode(hash());
     for private in [TOKEN, SECRET, &*hash, &*basic(), "octocat", "acme/web"] {
