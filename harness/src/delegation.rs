@@ -452,6 +452,7 @@ pub(crate) async fn spawn(
         provider,
         thinking_level: options.thinking_level,
         cwd: Some(cwd),
+        follow_folder: false,
         parent_session_id: Some(link.session_id.clone()),
         instructions: None,
         limits,

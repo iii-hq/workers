@@ -375,6 +375,11 @@ pub struct LastEnd {
 pub struct Sess {
     pub session_id: String,
     pub cwd: String,
+    /// Another folder the last turn named for it, where Claude Code goes on
+    /// once it can start there (`goes_to.rs`).
+    pub goes_to: Option<String>,
+    /// The Chat was told that it goes there later.
+    pub goes_to_told: bool,
     /// The background session's short id (`claude attach <bg>`), once started.
     pub bg: Option<String>,
     /// Claude Code's session UUID (its transcript's name).
@@ -628,6 +633,8 @@ impl Sess {
         Self {
             session_id: session_id.to_string(),
             cwd: cwd.to_string(),
+            goes_to: None,
+            goes_to_told: false,
             bg: None,
             claude_session_id: None,
             offset: 0,

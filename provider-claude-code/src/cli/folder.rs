@@ -524,23 +524,27 @@ pub fn share_transcript(
         .and_then(Path::file_name)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(slug_for(cwd)));
-    let folder = to_dir.join("projects").join(project);
-    let target = folder.join(format!("{uuid}.jsonl"));
-    if same_file(&source, &target) {
-        return Ok(Shared::Same);
-    }
-    let fail = |error: std::io::Error| {
+    carry_session(&source, &to_dir.join("projects").join(project), uuid).map_err(|error| {
         format!(
             "the conversation could not be copied to {} ({error})",
             to_dir.display()
         )
-    };
-    std::fs::create_dir_all(&folder).map_err(fail)?;
+    })
+}
+
+/// Has the project folder `folder` hold the transcript `source` of session
+/// `uuid` and the folder beside it, by the rules of [`share_transcript`].
+pub(crate) fn carry_session(source: &Path, folder: &Path, uuid: &str) -> std::io::Result<Shared> {
+    let target = folder.join(format!("{uuid}.jsonl"));
+    if same_file(source, &target) {
+        return Ok(Shared::Same);
+    }
+    std::fs::create_dir_all(folder)?;
     let mut set_aside = Vec::new();
-    let kept = carry(&source, &target, &mut set_aside).map_err(fail)?;
+    let kept = carry(source, &target, &mut set_aside)?;
     let sibling = source.with_extension("");
     if sibling.is_dir() {
-        carry_tree(&sibling, &folder.join(uuid), &mut set_aside).map_err(fail)?;
+        carry_tree(&sibling, &folder.join(uuid), &mut set_aside)?;
     }
     Ok(if kept {
         Shared::Kept { set_aside }

@@ -45,6 +45,11 @@
           "null"
         ]
       },
+      "follow_folder": {
+        "default": false,
+        "description": "Claude Code goes on in `cwd`, also when it started elsewhere. Without it the conversation stays where it is (`cli/goes_to.rs`).",
+        "type": "boolean"
+      },
       "harness": {
         "description": "The conversation's harness (`claude-code`).",
         "type": "string"

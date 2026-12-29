@@ -1,0 +1,108 @@
+//! A conversation goes on in another folder: its chat moved into a git
+//! worktree, say.
+//!
+//! Every turn names the chat's folder. Claude Code never leaves the one it
+//! started in, so the next turn that finds it idle ends it and starts it again
+//! in the new one, with the same session (`ensure_claude`). It looks a session up
+//! by the folder it starts in, so the transcript goes there first. Claude Code
+//! asks for a new folder's trust there as for any other.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use crate::cli::folder::{Shared, carry_session};
+use crate::cli::sess::Sess;
+use crate::cli::worker::{Worker, slug_for};
+
+/// Takes the folder a turn names, where the harness says that it is the
+/// conversation's own (`follow_folder`): an older one hands on whatever folder a
+/// message named, an agent's too. Not for an agent's sub-agent: it works where the
+/// harness checked. Any other turn changes nothing.
+pub(crate) fn from_turn(s: &mut Sess, payload: &Value) {
+    let follows = payload["follow_folder"] == true && !s.delegated;
+    let named = payload["cwd"].as_str().filter(|_| follows);
+    let Some(to) = named.filter(|to| Path::new(to).is_absolute()) else {
+        return;
+    };
+    let to = (!crate::cli::bg::same_dir(to, &s.cwd)).then(|| to.to_string());
+    if to != s.goes_to {
+        s.goes_to_told = false;
+    }
+    if to.is_some() && to != s.goes_to {
+        tracing::info!(session = %s.session_id, from = %s.cwd, ?to, "the conversation goes on in another folder");
+    }
+    s.goes_to = to;
+}
+
+pub(crate) fn gone(to: &str) -> String {
+    format!("this chat's folder {to} is not there")
+}
+
+impl Worker {
+    /// Says once in the Chat that Claude Code is at work and goes to `to` later.
+    pub(crate) async fn tell_goes_later(self: &Arc<Self>, id: &str, to: &str) {
+        let first = |s: &mut Sess| {
+            let told = std::mem::replace(&mut s.goes_to_told, true);
+            (!told).then(|| s.cwd.clone())
+        };
+        if let Some(Some(from)) = self.with(id, first) {
+            let said = format!(
+                "Claude Code is still at work in {from}, so this message goes to it there. It goes on in {to} with the first message that finds it idle."
+            );
+            self.notice(id, &said).await;
+        }
+    }
+
+    /// Makes `to` the folder of the conversation `id`, whose Claude Code ended:
+    /// carries its transcript there and has the daemon forget the session, which
+    /// it would start in the old folder again. `ran_in`: as for
+    /// [`Self::move_folder`]. On an error everything is as it was.
+    pub(crate) async fn goes_to(
+        self: &Arc<Self>,
+        id: &str,
+        to: &str,
+        ran_in: Option<&str>,
+    ) -> Result<(), String> {
+        let Some((bg_id, claude, from)) = self.with(id, |s| {
+            (s.bg.clone(), s.claude_session_id.clone(), s.cwd.clone())
+        }) else {
+            return Err("conversation gone".into());
+        };
+        let config = self.claude_config(id);
+        if let Some(bg_id) = &bg_id {
+            self.ended_in(&config, bg_id).await?;
+        }
+        if let (Some(uuid), Some(source)) = (claude, self.jsonl_path(id)) {
+            let folder = config.config_dir.join("projects").join(slug_for(to));
+            let carried =
+                tokio::task::spawn_blocking(move || carry_session(&source, &folder, &uuid)).await;
+            let carried = carried.map_err(|error| error.to_string());
+            let carried = carried.and_then(|carried| carried.map_err(|error| error.to_string()));
+            let shared = carried
+                .map_err(|why| format!("the conversation could not be taken to {to} ({why})"))?;
+            if let Shared::Copied { set_aside } | Shared::Kept { set_aside } = &shared
+                && !set_aside.is_empty()
+            {
+                tracing::warn!(session = %id, ?set_aside, "the new folder had another copy of the conversation, set aside");
+            }
+        }
+        if let Some(bg_id) = &bg_id {
+            // One that stays listed starts as a copy there (a new id).
+            self.forget_bg(id, &config, bg_id, ran_in).await;
+        }
+        self.with(id, |s| {
+            s.cwd = to.to_string();
+            // Another one may have been named meanwhile.
+            s.goes_to.take_if(|named| named == to);
+        });
+        self.save_state();
+        tracing::info!(session = %id, %from, %to, "Claude Code goes on in the conversation's new folder");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "goes_to_tests.rs"]
+mod tests;

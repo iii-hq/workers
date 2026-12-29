@@ -517,6 +517,8 @@ impl Worker {
                 instructions: !crate::cli::turns::has_prompt_file(&self.config.claude_args),
                 // Its gate asks `harness::limits::check` (`limited.rs`).
                 limits: self.hooks_on.load(Ordering::SeqCst),
+                // `goes_to.rs`.
+                follows_folder: true,
             },
         };
         serde_json::to_value(description).unwrap_or_default()
