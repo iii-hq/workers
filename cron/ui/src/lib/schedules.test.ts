@@ -177,6 +177,8 @@ describe('the second line', () => {
 describe('how it is doing', () => {
   it('says it in words, with the reason of a run that went wrong', () => {
     expect(runWords(one())).toBe('Has not run yet')
+    expect(runWords(one({ last: { status: 'ok', nothing_to_do: true } }))).toBe('Nothing to do')
+    expect(runWords(one({ last: { status: 'ok', check: 'Timed out' } }))).toContain('Check failed (Timed out)')
     expect(runWords(one({ last: { status: 'ok' } }))).toBe('Last run went well')
     expect(runWords(one({ last: { status: 'failed', error: 'no answer after 1 h' } }))).toBe(
       'Last run failed: no answer after 1 h',

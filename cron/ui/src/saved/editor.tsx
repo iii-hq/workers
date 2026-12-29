@@ -19,6 +19,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Field, TextArea } from '../components'
 import { readSchedules, viewerTimezone } from '../lib/schedules'
 import type { Editing } from '.'
+import { OnlyIf } from './only-if'
 import { asRecord, type Choices, PROFILES, useChatTitles, useChoices, withCurrent } from './choices'
 import {
   type Before,
@@ -239,7 +240,9 @@ export function ScheduleEditor({
         <ShadcnDialogTitle>{id === undefined ? 'New schedule' : 'Edit schedule'}</ShadcnDialogTitle>
         <ShadcnDialogDescription>
           {startsAgent
-            ? 'An agent starts on the prompt at each time, as long as this engine is running.'
+            ? draft?.onlyIf
+              ? 'The check runs first. If there’s work, the agent starts on the prompt.'
+              : 'An agent starts on the prompt at each time, as long as this engine is running.'
             : `Calls ${before?.schedule.functionId ?? 'a function'} at each time.`}
         </ShadcnDialogDescription>
         {draft ? (
@@ -336,7 +339,8 @@ function Fields({
       : []),
   ]
   // A profile only says how a chat is made, and its own has been since its first run.
-  const made = own !== undefined && !draft.newChat && (before?.schedule.fires ?? 0) > 0
+  const made =
+    own !== undefined && !draft.newChat && (before?.schedule.fires ?? 0) > 0 && !before?.schedule.last?.nothingToDo
   const offered = made ? choices.groups.filter((group) => group.label !== PROFILES) : choices.groups
   return (
     <>
@@ -386,6 +390,9 @@ function Fields({
               placeholder="What should the agent do each time this runs?"
             />
           </Field>
+          {choices.supportsOnlyIf || before?.draft.onlyIf ? (
+            <OnlyIf host={host} value={draft.onlyIf} onChange={(onlyIf) => change({ onlyIf })} />
+          ) : null}
           {draft.chat ? null : (
             <Field
               label="Only tell me when it finds something"

@@ -19,7 +19,8 @@ pub const AGENTS_FN: &str = "cron::schedules::agents";
 
 pub const AGENTS_DESCRIPTION: &str = "What a saved schedule that starts an agent in a chat of its own can \
      run as: { profiles: [{ id, name, description?, model }], models: [{ id, name, provider? }], \
-     harness, last? }. profiles are the agent profiles that name a model, models the router's \
+     harness, supports_only_if, last? }. supports_only_if means target.agent.only_if is available. \
+     profiles are the agent profiles that name a model, models the router's \
      that take tools; target.agent takes a profile's id as profile or a model's id as model. \
      harness is false when there is no harness::send to start an agent with. last \
      ({ profile? } or { model? }) is what the latest such schedule saved runs as, if it is still \
@@ -39,6 +40,9 @@ pub struct AgentsResponse {
     pub models: Vec<ModelChoice>,
     /// Whether an agent can be started at all: `harness::send` is there.
     pub harness: bool,
+    /// Older workers reject an agent with an only_if field.
+    #[serde(default)]
+    pub supports_only_if: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<AsWhat>,
 }
@@ -173,6 +177,7 @@ pub fn answer(
         profiles,
         models,
         harness,
+        supports_only_if: true,
         last,
     }
 }
@@ -261,6 +266,7 @@ mod tests {
                     { "id": "m-2", "name": "m-2", "provider": "acme-ai" },
                 ],
                 "harness": true,
+                "supports_only_if": true,
                 "last": { "profile": "ops" },
             })
         );
@@ -279,7 +285,7 @@ mod tests {
         let alone = answer(&Value::Null, &Value::Null, false, &[] as &[Arc<Definition>]);
         assert_eq!(
             json!(alone),
-            json!({ "profiles": [], "models": [], "harness": false })
+            json!({ "profiles": [], "models": [], "harness": false, "supports_only_if": true })
         );
         assert_eq!(gone.told_to(&Reader::Agent(Some("s".into()))).last, None);
     }

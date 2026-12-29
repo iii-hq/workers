@@ -222,6 +222,20 @@ describe('what is asked of the worker', () => {
     expect(change({ newChat: false })?.target).toEqual({ agent: { prompt: 'Do it', model: 'm' } })
   })
 
+  it('keeps the check with its input when changing chats or rebasing an edit', () => {
+    const only_if = { function_id: 'acme::pending', namespace: 'shop', input: { team: 3 } }
+    const { draft, change } = open({}, { prompt: 'Do it', model: 'm', only_if })
+    expect(change()).toBeNull()
+    expect(change({ chat: 'main' })?.target).toEqual({ agent: { prompt: 'Do it', session_id: 'main', only_if } })
+    const onlyIf = { functionId: 'acme::other', namespace: '', input: '' }
+    expect(change({ onlyIf })?.target).toEqual({
+      agent: { prompt: 'Do it', model: 'm', only_if: { function_id: 'acme::other' } },
+    })
+    const now = { ...draft, onlyIf }
+    expect(rebased({ ...draft, name: 'New' }, draft, now).onlyIf).toEqual(onlyIf)
+    expect(rebased({ ...draft, onlyIf: undefined }, draft, now).onlyIf).toBeUndefined()
+  })
+
   it('is quiet when asked, and never with a command or in a chosen chat', () => {
     expect(createRequest(filled({ quiet: true }), 'i').target).toEqual({
       agent: { prompt: 'Do it', model: 'm', quiet: true },

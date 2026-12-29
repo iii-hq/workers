@@ -214,15 +214,17 @@ function SavedRow({
     }
   }
   const { broken, last } = schedule
-  // Its own chat is there from its first run on.
+  // An empty run need not have made a chat at all.
   // With a new one for each run it is the latest run's, which is named after it.
   const current = schedule.functionId ? undefined : schedule.runningIds.at(-1)
   const latest = current ? `cron-${schedule.id}-${current}` : last?.chat
-  const chat = schedule.chatChosen || schedule.fires > 0 ? (schedule.chat ?? latest) : undefined
+  const hasChat = schedule.chatChosen || (schedule.fires > 0 && (!last?.nothingToDo || current))
+  const chat = hasChat ? (schedule.chat ?? latest) : undefined
   // While it waits, what went wrong before is no news: it goes on by itself.
   const working = works(schedule)
   const waits = schedule.waiting !== undefined && !working
   const status = working ? 'running' : waits && wentWrong(last?.status) ? undefined : last?.status
+  const result = last?.nothingToDo ? 'Nothing to do' : last?.quiet ? 'Nothing to report' : undefined
   const open = host.chat?.openConversation ?? host.chat?.selectConversation
   return (
     <li className="cron-saved-row" data-paused={schedule.enabled ? undefined : ''}>
@@ -237,8 +239,11 @@ function SavedRow({
             {waits ? <Badge variant="warn">Waiting</Badge> : null}
             {status && !broken ? (
               <Badge variant={wentWrong(status) ? 'alert' : status === 'ok' ? 'ok' : 'default'}>
-                {status === 'ok' && last?.quiet ? 'Nothing to report' : (RUN_LABELS[status] ?? status)}
+                {status === 'ok' && result ? result : (RUN_LABELS[status] ?? status)}
               </Badge>
+            ) : null}
+            {status && status !== 'running' && last?.check ? (
+              <Badge variant="warn">Check failed ({last.check})</Badge>
             ) : null}
             {chat && open ? (
               <button type="button" className="cron-saved-link" onClick={() => open(chat)}>
