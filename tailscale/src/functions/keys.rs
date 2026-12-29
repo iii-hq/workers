@@ -227,8 +227,9 @@ fn schema<T: JsonSchema>() -> Value {
 
 /// Registers a function whose input may hold a key pasted by mistake: an
 /// observer would get a copy of it, so nobody may observe the function.
+/// `needs_human` as in `register_fn`.
 macro_rules! register_key_fn {
-    ($iii:expr, $api:expr, $id:expr, $desc:expr, $input:ty, $output:ty, $handler:path) => {{
+    ($iii:expr, $api:expr, $id:expr, $desc:expr, $input:ty, $output:ty, $handler:path $(, needs_human: $needs_human:expr)?) => {{
         let api = $api.clone();
         $iii.register_function(
             $id,
@@ -242,7 +243,8 @@ macro_rules! register_key_fn {
             .description($desc)
             .request_format(schema::<$input>())
             .response_format(schema::<$output>())
-            .observable(false),
+            .observable(false)
+            $(.metadata(json!({ "needs_human": $needs_human })))?,
         );
     }};
 }
@@ -257,7 +259,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         CREATE_DESC,
         CreateInput,
         CreateOutput,
-        create
+        create,
+        needs_human: true
     );
     register_key_fn!(
         iii,
@@ -266,7 +269,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         DELETE_DESC,
         KeyInput,
         DeleteOutput,
-        delete
+        delete,
+        needs_human: true
     );
 }
 
