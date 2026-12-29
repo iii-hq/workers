@@ -1,6 +1,7 @@
 // From T3 Code (MIT), see ade/NOTICE.
 import { Button } from '@/components/shadcn/button'
 import { Input } from '@/components/shadcn/input'
+import { Also } from './Also'
 import { EditButton } from './EditButton'
 import { TITLE, useEdit } from './edits'
 import { editOf } from './files/actions'
@@ -8,7 +9,7 @@ import { useItemActions } from './item-actions'
 
 /** The title, which can be changed in its place where the service allows it. */
 export function TitleEditor() {
-  const { answer, busy, drafts, run, service } = useItemActions()
+  const { answer, busy, drafts, save: send, service } = useItemActions()
   const { title } = answer.item
   const { edit: typed, ...typing } = useEdit(drafts, TITLE)
   const edit = editOf(answer.can, 'title')
@@ -37,7 +38,7 @@ export function TitleEditor() {
   const save = () => {
     if (next === title) typing.cancel()
     else if (edit)
-      void run(edit, { title: next }, undefined, () => typing.saved(next))
+      void send(edit, { title: next }, undefined, () => typing.saved(next))
   }
   return (
     <form
@@ -76,6 +77,7 @@ export function TitleEditor() {
           {why}
         </p>
       ) : null}
+      <Also action={edit} className="w-full" />
       <Button
         size="sm"
         variant="ghost"

@@ -9,7 +9,7 @@ import { TextEditor } from './TextEditor'
 
 /** Can be changed only where `edit` names it: never after a cut text. */
 export function Description() {
-  const { answer, drafts, run } = useItemActions()
+  const { answer, drafts, save } = useItemActions()
   const { body, can } = answer
   const { edit: typed, ...typing } = useEdit(drafts, DESCRIPTION)
   const edit = editOf(can, 'text')
@@ -28,7 +28,7 @@ export function Description() {
           onCancel={typing.cancel}
           onSave={(edit, text) =>
             field &&
-            void run(edit, { [field]: text }, undefined, () =>
+            void save(edit, { [field]: text }, undefined, () =>
               typing.saved(text),
             )
           }

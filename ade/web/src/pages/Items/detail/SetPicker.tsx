@@ -28,7 +28,7 @@ export function SetPicker({
   icon: ReactNode
   held: readonly Choice[]
 }) {
-  const { answer, run } = useItemActions()
+  const { answer, save } = useItemActions()
   const [picks, setPicks] = useState<ReadonlyMap<string, boolean>>(new Map())
   const action = findAction(answer.can, name)
   if (!action) return null
@@ -49,9 +49,10 @@ export function SetPicker({
       ...(add && added.length > 0 ? { [add.field]: added } : {}),
       ...(remove && removed.length > 0 ? { [remove.field]: removed } : {}),
     }
-    void run(action, extra).then(({ became }) => {
+    const clear = () => setPicks(new Map())
+    void save(action, extra, undefined, clear).then((outcome) => {
       // Still chosen when somebody looks again, instead of chosen anew.
-      if (became === 'refused') setPicks(picks)
+      if (!outcome || outcome.became === 'refused') setPicks(picks)
     })
   }
   return (
@@ -59,7 +60,7 @@ export function SetPicker({
       label={label}
       field={FIELDS[name]}
       icon={icon}
-      blocked={action.blocked}
+      action={action}
       held={held}
       isPicked={isPicked}
       onPick={(choice) => {
@@ -76,7 +77,7 @@ export function SetPicker({
 
 /** One milestone, or none. */
 export function MilestonePicker() {
-  const { answer, run } = useItemActions()
+  const { answer, save } = useItemActions()
   const held = answer.milestone
   const [pick, setPick] = useState<string | null | undefined>()
   const action = findAction(answer.can, 'milestone')
@@ -88,7 +89,7 @@ export function MilestonePicker() {
     <ChoicePicker
       label="Change the milestone"
       field="milestone"
-      blocked={action.blocked}
+      action={action}
       held={held ? [{ id: held.id, name: held.title }] : []}
       isPicked={({ id }) => id === picked}
       onPick={({ id }) => {
@@ -100,7 +101,7 @@ export function MilestonePicker() {
         setPick(undefined)
         if (picked === (held?.id ?? null)) return
         const field = picked ? set?.field : remove?.field
-        if (field) void run(action, { [field]: picked ?? true })
+        if (field) void save(action, { [field]: picked ?? true })
       }}
     />
   )
