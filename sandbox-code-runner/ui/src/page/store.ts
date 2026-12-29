@@ -88,6 +88,7 @@ export interface FleetState {
   images: CatalogImage[]
   runtimes: RuntimeInfo[]
   tombstones: FleetTombstone[]
+  fresh: boolean
   loading: boolean
   error: string | null
   daemonAbsent: boolean
@@ -288,6 +289,7 @@ export function createFleetStore(
     images: [],
     runtimes: [],
     tombstones: [],
+    fresh: false,
     loading: true,
     error: null,
     daemonAbsent: false,
@@ -353,10 +355,12 @@ export function createFleetStore(
         runtimes = []
       }
 
+      if (gen !== generation) return
       let images = state.images
       if (withCatalog || !catalogLoaded) {
         try {
           images = parseCatalog(await call(CATALOG_FN, {}))
+          if (gen !== generation) return
           catalogLoaded = true
         } catch {
           /* keep the previous catalog */
@@ -366,6 +370,7 @@ export function createFleetStore(
 
       errors = 0
       set({
+        fresh: true,
         sandboxes,
         runtimes,
         images,
@@ -397,7 +402,7 @@ export function createFleetStore(
           const catalog = queued
           queued = null
           void fetchOnce(catalog)
-        } else if (errors > 0 && state.lastUpdatedAt === null) {
+        } else if (errors > 0 && !state.fresh) {
           // Bootstrap only: events own the steady state, so retry timers
           // exist solely until the first snapshot lands.
           schedule(backoffDelayMs(errors))
@@ -466,6 +471,8 @@ export function createFleetStore(
     start() {
       if (running) return
       running = true
+      errors = 0
+      set({ fresh: false })
       void fetchOnce(true)
     },
     stop() {

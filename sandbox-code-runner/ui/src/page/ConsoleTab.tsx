@@ -557,7 +557,7 @@ export function ConsoleTab({
   )
 
   return (
-    <div className="cr-page-console">
+    <div className="cr-page-console" data-unmount-when-left="">
       {sandbox.stopped ? (
         <StatusPanel
           variant="warn"

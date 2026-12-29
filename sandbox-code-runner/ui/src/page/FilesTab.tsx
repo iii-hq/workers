@@ -25,7 +25,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { ChevronRight, Download, File, Folder } from '@iii-workers/icons'
-import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { asRecord } from '../lib/payload'
 import { decodeBase64, parseExecResult, quoteShellArg } from './exec'
 import { basename, formatBytes } from './format'
@@ -114,9 +114,11 @@ const OP_FIELDS: Record<OpKind, { a: string; b: string | null }> = {
 }
 
 export function FilesTab({
+  fresh,
   host,
   sandbox,
 }: {
+  fresh: boolean
   host: Host
   sandbox: SandboxSummary
 }) {
@@ -139,23 +141,29 @@ export function FilesTab({
   const [opBusy, setOpBusy] = useState(false)
   const [opError, setOpError] = useState<string | null>(null)
 
+  const generation = useRef(0)
   const loadDir = useCallback(
     (path: string) => {
+      const current = generation.current
       host.iii
         .call('sandbox::fs::ls', { sandbox_id: sandboxId, path })
         .then((value) => {
+          if (current !== generation.current) return
           setDirs((prev) => ({ ...prev, [path]: parseEntries(value) }))
           setTreeError(null)
         })
-        .catch((err: unknown) =>
-          setTreeError(errorMessage(err)),
-        )
+        .catch((err: unknown) => {
+          if (current === generation.current) setTreeError(errorMessage(err))
+        })
     },
     [host, sandboxId],
   )
 
   useEffect(() => {
     if (!sandbox.stopped) loadDir('/')
+    return () => {
+      generation.current += 1
+    }
   }, [loadDir, sandbox.stopped])
 
   const toggleDir = (path: string) => {
@@ -211,7 +219,7 @@ export function FilesTab({
   }
 
   const runOp = () => {
-    if (!op) return
+    if (!fresh || !op) return
     const payloads: Record<OpKind, Record<string, unknown>> = {
       mkdir: { sandbox_id: sandboxId, path: opA, parents: true },
       rm: { sandbox_id: sandboxId, path: opA, recursive: opRecursive },
@@ -261,7 +269,7 @@ export function FilesTab({
   }
 
   const save = () => {
-    if (!file || file.kind !== 'text') return
+    if (!fresh || !file || file.kind !== 'text') return
     setSaving(true)
     host.iii
       .call('sandbox::fs::write', {
@@ -422,7 +430,7 @@ export function FilesTab({
             variant="ghost"
             size="sm"
             onClick={() => download(file.path)}
-            disabled={downloading}
+            disabled={!fresh || downloading}
             title="sandbox::exec sh -c 'base64 <path>' → decoded client-side. Exec output inlines up to 1 MiB, so larger files come back truncated."
           >
             <Download size={16} aria-hidden />{' '}
@@ -444,7 +452,7 @@ export function FilesTab({
               <Button variant="ghost" size="sm" onClick={() => setEditing(false)} disabled={saving}>
                 cancel
               </Button>
-              <Button variant="primary" size="sm" onClick={save} disabled={saving}>
+              <Button variant="primary" size="sm" onClick={save} disabled={!fresh || saving}>
                 {saving ? 'saving…' : 'save'}
               </Button>
             </>
@@ -464,7 +472,7 @@ export function FilesTab({
                 variant="ghost"
                 size="sm"
                 onClick={() => download(file.path)}
-                disabled={downloading}
+                disabled={!fresh || downloading}
                 title="download a byte-exact copy via base64 (≤ 1 MiB)"
               >
                 <Download size={16} aria-hidden />
@@ -508,6 +516,7 @@ export function FilesTab({
         {(['mkdir', 'rm', 'mv', 'chmod'] as OpKind[]).map((kind) => (
           <button
             key={kind}
+            disabled={!fresh}
             type="button"
             className="cr-page-linkish"
             onClick={() => {
@@ -617,7 +626,7 @@ export function FilesTab({
                 variant="primary"
                 size="sm"
                 onClick={runOp}
-                disabled={opBusy || !opA.trim() || (opField.b !== null && !opB.trim())}
+                disabled={!fresh || opBusy || !opA.trim() || (opField.b !== null && !opB.trim())}
               >
                 {opBusy ? 'running…' : op}
               </Button>

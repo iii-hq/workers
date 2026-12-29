@@ -106,6 +106,12 @@ export function useExecRecords(
 ): ExecRecords {
   const [records, setRecords] = useState<ExecRecord[]>([])
   const [loaded, setLoaded] = useState(false)
+  const [owner, setOwner] = useState(sandboxId)
+  if (owner !== sandboxId) {
+    setOwner(sandboxId)
+    setRecords([])
+    setLoaded(false)
+  }
   const recordsRef = useRef(records)
   // Synced post-commit, never during render (concurrent renders may be
   // thrown away); flush paths all run after commit, so the ref is current.
@@ -130,12 +136,8 @@ export function useExecRecords(
   )
 
   // Load on select; the cleanup flushes a pending debounce for the sandbox
-  // being left (recordsRef still holds ITS records at cleanup time — the
-  // reset in the next run's body has not happened yet), so switching away
-  // right after a run cannot lose the record or write into the wrong key.
+  // being left. On return, merge into the timeline still on screen.
   useEffect(() => {
-    setRecords([])
-    setLoaded(false)
     if (!sandboxId) return
     let cancelled = false
     host.iii
