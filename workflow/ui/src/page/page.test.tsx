@@ -22,20 +22,38 @@ vi.mock('@iii-dev/console-ui', () => ({
   PageHeader: ({ title }: { title: string }) => <h1>{title}</h1>,
   StatusDot: () => null,
   StatusPanel: ({ headline, action }: { headline: string; action: ReactNode }) => (
-    <div role="alert">{headline}{action}</div>
+    <div role="alert">
+      {headline}
+      {action}
+    </div>
   ),
   EmptyState: ({ title, description }: { title: string; description: string }) => (
-    <div>{title} {description}</div>
+    <div>
+      {title} {description}
+    </div>
   ),
 }))
 
 const live: Summary = {
-  run_id: 'r_live', title: 'Check the report', status: 'awaiting_nodes', caller_session_id: 'chat',
-  created_at: BATCH.created_at, done: 3, steps: 5, paused: false, waiting_approval: true,
+  run_id: 'r_live',
+  title: 'Check the report',
+  status: 'awaiting_nodes',
+  caller_session_id: 'chat',
+  created_at: BATCH.created_at,
+  done: 3,
+  steps: 5,
+  paused: false,
+  waiting_approval: true,
 }
 const ended: Summary = {
-  ...live, run_id: BATCH.run_id, title: 'Run tests', caller_session_id: null, waiting_approval: false,
-  status: 'completed', done: 2, steps: 2,
+  ...live,
+  run_id: BATCH.run_id,
+  title: 'Run tests',
+  caller_session_id: null,
+  waiting_approval: false,
+  status: 'completed',
+  done: 2,
+  steps: 2,
 }
 const list = vi.fn()
 const status = vi.fn()
@@ -69,12 +87,22 @@ beforeEach(() => {
   document.body.appendChild(container)
   root = createRoot(container)
   remove = setup({
-    pages: { register: (page: PageRegistration) => { registration = page; return removePage } },
+    pages: {
+      register: (page: PageRegistration) => {
+        registration = page
+        return removePage
+      },
+    },
     functionCalls: { register: () => () => {} },
     chat: { openConversation },
     iii: {
-      call, observe, browserId: 'tab',
-      on: (_: string, handler: typeof complete) => { complete = handler; return offHandler },
+      call,
+      observe,
+      browserId: 'tab',
+      on: (_: string, handler: typeof complete) => {
+        complete = handler
+        return offHandler
+      },
     },
   } as unknown as Host)
 })
@@ -93,7 +121,10 @@ async function render(visible = true) {
 }
 
 const text = () => container.textContent
-const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+const advance = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
 const click = async (label: string) => {
   const button = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes(label))
   expect(button, label).toBeDefined()
@@ -103,7 +134,11 @@ const click = async (label: string) => {
 it('registers and removes the page and shows loading before the empty chat prompt', async () => {
   expect(registration).toMatchObject({ id: 'workflow', title: 'Workflows' })
   let finish!: (page: unknown) => void
-  list.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+  list.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve
+    }),
+  )
   await render()
   expect(text()).toContain('Loading workflows')
   expect(text()).not.toContain('No workflow runs')
@@ -140,7 +175,8 @@ it('shows progress, times, chat, failure and paused and cancelled outcomes in wo
       { ...live, run_id: 'r2', waiting_approval: false, paused: true, title: 'Write' },
       { ...ended, status: 'failed', result_error: 'Out of time' },
       { ...ended, run_id: 'r3', status: 'cancelled', title: 'Old report' },
-    ], total: 4,
+    ],
+    total: 4,
   })
   await render()
   const rows = [...container.querySelectorAll('button[aria-expanded]')].map((b) => b.textContent)
@@ -157,7 +193,8 @@ it('shows progress, times, chat, failure and paused and cancelled outcomes in wo
 
 it('pages both ways without mixing pages or requesting folded details', async () => {
   list.mockImplementation(async ({ offset }: { offset: number }) => ({
-    runs: offset ? [ended] : [live], total: 2,
+    runs: offset ? [ended] : [live],
+    total: 2,
   }))
   await render()
   await click('Next')
@@ -171,7 +208,9 @@ it('pages both ways without mixing pages or requesting folded details', async ()
 
 it('opens shared steps read-only, including one step, and stops reading on collapse', async () => {
   status.mockResolvedValue({
-    run_id: live.run_id, status: 'running', nodes: { check: 'running' },
+    run_id: live.run_id,
+    status: 'running',
+    nodes: { check: 'running' },
     node_details: {
       check: { label: 'Review draft', state: 'running', started_at: 1, session_id: 'node', waiting_approval: true },
     },
@@ -193,7 +232,8 @@ it('opens shared steps read-only, including one step, and stops reading on colla
 })
 
 it('refreshes on completion and reads the final steps once', async () => {
-  list.mockResolvedValueOnce({ runs: [{ ...ended, status: 'running' }], total: 1 })
+  list
+    .mockResolvedValueOnce({ runs: [{ ...ended, status: 'running' }], total: 1 })
     .mockResolvedValue({ runs: [ended], total: 1 })
   status.mockResolvedValueOnce({ ...BATCH, status: 'running' })
   await render()
@@ -224,12 +264,16 @@ it('does no reads in a hidden pane or document, including on focus or a stale ev
   await render()
   expect(call.mock.calls.map(([id]) => id).sort()).toEqual(['workflow::list-all', 'workflow::status'])
   hidden = true
-  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
   call.mockClear()
   window.dispatchEvent(new Event('focus'))
   await advance(60_000)
   expect(call).not.toHaveBeenCalled()
   hidden = false
-  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
   expect(call.mock.calls.map(([id]) => id).sort()).toEqual(['workflow::list-all', 'workflow::status'])
 })

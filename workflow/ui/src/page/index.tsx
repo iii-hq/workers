@@ -117,7 +117,9 @@ function RunRow({ host, run, active, chatName }: RowProps & { chatName?: string 
             <Badge variant={variant}>{label}</Badge>
           </span>
           <span className="wf-run-line wf-faint">
-            <span>{run.done} of {run.steps} {run.steps === 1 ? 'step' : 'steps'} done</span>
+            <span>
+              {run.done} of {run.steps} {run.steps === 1 ? 'step' : 'steps'} done
+            </span>
             <span>Started {formatDateTime(run.created_at, {}, format)}</span>
           </span>
           {run.status === 'failed' && <span className="wf-alert">{run.result_error || 'No reason recorded.'}</span>}
@@ -127,7 +129,9 @@ function RunRow({ host, run, active, chatName }: RowProps & { chatName?: string 
         {session && openChat ? (
           <button type="button" onClick={() => openChat(session)} title={session}>
             <MessageSquare aria-hidden />
-            <span>{run.waiting_approval ? 'Review in chat' : 'Open chat'} · {chatName || session}</span>
+            <span>
+              {run.waiting_approval ? 'Review in chat' : 'Open chat'} · {chatName || session}
+            </span>
           </button>
         ) : (
           <span>{chatName || session || 'Started outside chat'}</span>
@@ -189,7 +193,9 @@ function RunList({
             Previous
           </Button>
           {page && page.runs.length > 0 && (
-            <span>{offset + 1}–{end} of {page.total}</span>
+            <span>
+              {offset + 1}–{end} of {page.total}
+            </span>
           )}
           <Button
             size="sm"

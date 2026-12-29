@@ -134,12 +134,7 @@ function readRun(iii: Iii, runId: string, details: boolean): Promise<boolean> {
 }
 
 /** An unfolded page row shares the panel's in-flight read and settled snapshot. */
-export async function readWorkflowDetails(
-  iii: Iii,
-  ref: WorkflowRunRef,
-  ended: boolean,
-  visible: () => boolean,
-) {
+export async function readWorkflowDetails(iii: Iii, ref: WorkflowRunRef, ended: boolean, visible: () => boolean) {
   // A chat's lightweight read can delay this upgrade past a tab switch.
   const pending = inFlight.get(ref.runId)
   if (pending && !pending.details) await pending.done
