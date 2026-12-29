@@ -56,7 +56,7 @@ function PartChoice({ kind }: { kind: PartKind }) {
       'configuration::on-updated',
       {
         filters: {
-          'input.id': entry,
+          'input.id': { $eq: entry },
           'input.event_type': {
             $in: ['configuration:registered', 'configuration:updated'],
           },
