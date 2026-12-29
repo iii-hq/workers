@@ -20,6 +20,8 @@
 
 ### Added
 
+- **A picture opened from a chat goes into the message with one click.** "Add to message" in the
+  viewer attaches it to the message of that chat, for you to send.
 - **A link to a picture opens the picture over the chat.** It has the viewer's zoom, "Download" and
   "Show in IDE", and is read from the disk each time. Before, a click opened it in the IDE beside
   the chat.

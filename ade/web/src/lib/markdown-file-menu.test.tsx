@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DownloadOptions } from './download-file'
+import { onComposerAttach, registerComposer } from './composer-insert'
 import { ChatFileNavigation } from './file-navigation'
 import { Markdown } from './markdown'
 import { resetPanelContextForTests, subscribePanelOpen } from './panel-context'
@@ -75,7 +76,7 @@ afterEach(async () => {
 async function reply(markdown: string) {
   await act(() =>
     root.render(
-      <ChatFileNavigation workingDir="/work" enabled>
+      <ChatFileNavigation chatId="chat" workingDir="/work" enabled>
         <Markdown>{markdown}</Markdown>
       </ChatFileNavigation>,
     ),
@@ -146,6 +147,34 @@ describe('a link to a picture', () => {
     await act(async () => control('Close')?.click())
     expect(viewer()).toBeNull()
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:picture')
+  })
+
+  it('goes into this chat’s message, not another’s, and only at a click', async () => {
+    const picture = new Blob(['picture'], { type: 'image/png' })
+    readFileBlob.mockResolvedValue(picture)
+    const taken = { own: vi.fn(), other: vi.fn() }
+    const leave = [
+      registerComposer('own', 'chat'),
+      registerComposer('other', 'another'),
+      onComposerAttach(taken.own, 'own'),
+      onComposerAttach(taken.other, 'other'),
+    ]
+    const button = await reply('[the picture](out/senders.png)')
+    await act(async () => button.click())
+    expect(taken.own).not.toHaveBeenCalled()
+    await act(async () => control('Add to message')?.click())
+    const [[[file]]] = taken.own.mock.calls
+    expect([file.name, file.type, await file.text()]).toEqual([
+      'out/senders.png',
+      'image/png',
+      'picture',
+    ])
+    expect(taken.other).not.toHaveBeenCalled()
+    expect(viewer()?.textContent).toContain('Added to the message')
+    for (const each of leave) each()
+    await act(async () => control('Add to message')?.click())
+    expect(viewer()?.textContent).toContain('Not added')
+    expect(taken.own).toHaveBeenCalledTimes(1)
   })
 
   it('can go to the IDE from there', async () => {
