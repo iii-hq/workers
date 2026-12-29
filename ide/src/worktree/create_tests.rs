@@ -265,7 +265,7 @@ async fn one_that_is_being_made_is_handed_out_when_it_is_whole() {
     let listed = sh(&r.repo, &["worktree", "list"]);
     assert_eq!(listed.lines().count(), 2, "git lists it already");
     let second = tokio::spawn(create(ask(&r.repo, Some("a")), cfg(), None));
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    super::super::git::somebody_waits(&r.repo.with_file_name("repo.a")).await;
     assert!(!second.is_finished());
     std::fs::write(&go, "").unwrap();
     let second = second.await.unwrap().unwrap();
@@ -282,7 +282,7 @@ async fn one_that_was_taken_back_is_made_again() {
     let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
     let held = super::super::git::hold(Path::new(&made.path)).await;
     let second = tokio::spawn(create(ask(&r.repo, Some("a")), cfg(), None));
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    super::super::git::somebody_waits(Path::new(&made.path)).await;
     assert!(!second.is_finished());
     sh(&r.repo, &["worktree", "remove", &made.path]);
     drop(held);
