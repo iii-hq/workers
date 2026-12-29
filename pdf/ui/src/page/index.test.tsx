@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 
-import type { Host } from '@iii-dev/console-ui'
+import type { Host, PageRegistration } from '@iii-dev/console-ui'
 import { act, Activity, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
-import { PdfPage } from './index'
+import setup from '../../page'
 
 vi.mock('@iii-dev/console-ui', () => {
   const box = ({ children }: { children?: ReactNode }) => <>{children}</>
@@ -22,7 +22,7 @@ vi.mock('@iii-dev/console-ui', () => {
   }
 })
 
-it('keeps a classified PDF and restores the file command without another read', async () => {
+function mount() {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const container = document.createElement('div')
   const root = createRoot(container)
@@ -34,7 +34,11 @@ it('keeps a classified PDF and restores the file command without another read', 
     ocr_reasons: [{ page: 1, reasons: ['scanned'] }],
     elapsed_ms: 10,
   }))
-  const host = { iii: { call } } as unknown as Host
+  const register = vi.fn<(page: PageRegistration) => void>()
+  const host = { iii: { call }, pages: { register }, functionCalls: { register: vi.fn() } } as unknown as Host
+  setup(host)
+  const page = register.mock.calls[0][0]
+  const Page = page.render
   let active = 0
   const commands = {
     register: () => {
@@ -48,11 +52,21 @@ it('keeps a classified PDF and restores the file command without another read', 
     act(async () => {
       root.render(
         <Activity mode={mode}>
-          <PdfPage host={host} commands={commands} />
+          <Page commands={commands} panelSide="left" tabId="one" />
         </Activity>,
       )
     })
+  const dispose = () => {
+    act(() => root.unmount())
+    vi.unstubAllGlobals()
+  }
+  return { container, page, call, show, active: () => active, dispose }
+}
+
+it('keeps the result, restores the file command and clears the drag highlight', async () => {
+  const { container, page, call, show, active, dispose } = mount()
   try {
+    expect(page.resumable).toBe(true)
     await show('visible')
     const file = { name: 'invoice.pdf', arrayBuffer: async () => new ArrayBuffer(1) }
     const input = container.querySelector('input')!
@@ -61,15 +75,47 @@ it('keeps a classified PDF and restores the file command without another read', 
       input.dispatchEvent(new Event('change', { bubbles: true }))
     })
     expect(container.textContent).toContain('a raster page')
+    const zone = container.querySelector('.pdf-ui__drop')!
+    act(() => {
+      zone.dispatchEvent(new Event('dragover', { bubbles: true }))
+    })
+    expect(zone.classList.contains('pdf-ui__drop--over')).toBe(true)
     await show('hidden')
-    expect(active).toBe(0)
+    expect(active()).toBe(0)
     await show('visible')
-    expect(active).toBe(1)
+    expect(active()).toBe(1)
+    expect(zone.classList.contains('pdf-ui__drop--over')).toBe(false)
     expect(container.textContent).toContain('invoice.pdf')
     expect(container.textContent).toContain('a raster page')
     expect(call).toHaveBeenCalledTimes(1)
   } finally {
-    act(() => root.unmount())
-    vi.unstubAllGlobals()
+    dispose()
+  }
+})
+
+it('shows the last dropped file when an earlier read finishes after returning', async () => {
+  const { container, show, dispose } = mount()
+  const drop = (name: string, arrayBuffer: () => Promise<ArrayBuffer>) =>
+    act(async () => {
+      const event = new Event('drop', { bubbles: true })
+      Object.defineProperty(event, 'dataTransfer', { value: { files: [{ name, arrayBuffer }] } })
+      container.querySelector('.pdf-ui__drop')!.dispatchEvent(event)
+    })
+  try {
+    await show('visible')
+    let finish!: (buffer: ArrayBuffer) => void
+    const first = new Promise<ArrayBuffer>((resolve) => {
+      finish = resolve
+    })
+    await drop('first.pdf', () => first)
+    await show('hidden')
+    await show('visible')
+    await drop('second.pdf', async () => new ArrayBuffer(1))
+    expect(container.textContent).toContain('second.pdf')
+    await act(async () => finish(new ArrayBuffer(1)))
+    expect(container.textContent).toContain('second.pdf')
+    expect(container.textContent).not.toContain('first.pdf')
+  } finally {
+    dispose()
   }
 })

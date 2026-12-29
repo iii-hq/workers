@@ -53,14 +53,18 @@ export function PdfPage({
   const [dragging, setDragging] = useState(false)
   useLayoutEffect(() => setDragging(false), [])
   const input = useRef<HTMLInputElement>(null)
+  const latest = useRef(0)
 
   const run = useCallback(
     async (file: File) => {
+      const request = ++latest.current
       setState({ status: 'reading', name: file.name })
       try {
         const result = await inspect(host.iii, file)
+        if (request !== latest.current) return
         setState({ status: 'done', name: file.name, result })
       } catch (error) {
+        if (request !== latest.current) return
         setState({
           status: 'failed',
           name: file.name,
