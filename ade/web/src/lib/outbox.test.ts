@@ -1,0 +1,90 @@
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import {
+  type KeptMessage,
+  keepMessage,
+  type OutboxStore,
+  setOutboxStoreForTests,
+  takeOverMessages,
+} from './outbox'
+
+const rows = new Map<string, KeptMessage>()
+const store: OutboxStore = {
+  all: async () => [...rows.values()],
+  put: async (message) => void rows.set(message.id, message),
+  patch: async (id, change) => {
+    const row = rows.get(id)
+    if (row) rows.set(id, { ...row, ...change })
+  },
+  remove: async (id) => void rows.delete(id),
+  claim: async (id, from, to) => {
+    const row = rows.get(id)
+    if (row?.tab !== from) return false
+    rows.set(id, { ...row, tab: to })
+    return true
+  },
+}
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0))
+const plums = {
+  id: 'e_1',
+  conversationId: 's-1',
+  text: 'And the plums',
+  attachments: [],
+}
+/** As a page that is gone left it. */
+const left = (change: Partial<KeptMessage>): KeptMessage => ({
+  ...plums,
+  state: 'preparing',
+  tab: 'gone',
+  at: Date.now(),
+  ...change,
+})
+
+beforeEach(() => {
+  rows.clear()
+  setOutboxStoreForTests(store)
+})
+afterEach(() => setOutboxStoreForTests(null))
+
+it('keeps a message until the harness has it, and says whether it was asked', async () => {
+  const kept = keepMessage(plums)
+  await settled()
+  expect(rows.get('e_1')).toMatchObject({ ...plums, state: 'preparing' })
+  kept.out()
+  await settled()
+  expect(rows.get('e_1')?.state).toBe('out')
+  kept.done()
+  // Late steps bring nothing back.
+  kept.out()
+  await settled()
+  expect(rows.size).toBe(0)
+})
+
+it('hands over what a page that is gone left in this chat, once and in order', async () => {
+  rows.set('e_2', left({ id: 'e_2', at: Date.now() - 5 }))
+  rows.set('e_1', left({ at: Date.now() - 9 }))
+  rows.set('e_3', left({ id: 'e_3', conversationId: 's-2' }))
+  const taken = await takeOverMessages('s-1')
+  expect(taken.map((message) => message.id)).toEqual(['e_1', 'e_2'])
+  expect(await takeOverMessages('s-1')).toEqual([])
+  await taken[0].done()
+  expect([...rows.keys()].sort()).toEqual(['e_2', 'e_3'])
+})
+
+it('leaves what this page still sends alone', async () => {
+  keepMessage(plums)
+  await settled()
+  expect(await takeOverMessages('s-1')).toEqual([])
+})
+
+it('finds the first message of a chat that never got its session', async () => {
+  rows.set('e_1', left({ conversationId: 'never', newChat: true }))
+  expect(await takeOverMessages('never')).toEqual([])
+  const taken = await takeOverMessages('another', true)
+  expect(taken.map((message) => message.text)).toEqual(['And the plums'])
+})
+
+it('forgets what nobody came back for in a month', async () => {
+  rows.set('e_1', left({ at: Date.now() - 31 * 24 * 60 * 60 * 1000 }))
+  expect(await takeOverMessages('s-1')).toEqual([])
+  expect(rows.size).toBe(0)
+})

@@ -175,6 +175,7 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
+import { type Kept, keepMessage } from '@/lib/outbox'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { holdReload } from '@/lib/reload-hold'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
@@ -354,6 +355,7 @@ import {
 } from './use-awaiting-questions'
 import { useHarnessSwitch } from './use-harness-switch'
 import { useHeldQueue } from './use-held-queue'
+import { useKeptMessages } from './use-kept-messages'
 import { useModelSwitch } from './use-model-switch'
 import {
   type KeptReason,
@@ -3036,8 +3038,8 @@ export function ChatView({
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
   const sideLockedModel = side?.locked?.model ?? null
-  const submit = useCallback(
-    async (payload: ComposerSubmitPayload) => {
+  const sendKept = useCallback(
+    async (payload: ComposerSubmitPayload, messageId: string, kept: Kept) => {
       if (submitBlockedRef.current || isStopGoingOut(conversation.id)) {
         await composerCleared()
         restoreDraft(payload)
@@ -3154,6 +3156,7 @@ export function ChatView({
       if (backend.id === 'real' && ensureSession) {
         try {
           await ensureSession(conversationId, payload.text)
+          kept.hasSession()
         } catch (err) {
           // Nothing was sent: the text goes back into the composer (and into
           // the new chat's saved draft) rather than being lost with the error.
@@ -3192,7 +3195,6 @@ export function ChatView({
       // appends the user message with the deterministic entry id
       // `e_idem_<messageId>`; using the same id here lets the
       // session::on-message-added snapshot reconcile this optimistic row in place.
-      const messageId = newMessageId()
       const trimmed = payload.text.trim()
       // `/compact` starts no turn (the harness runs it as a compaction), so
       // the row is flagged `command` and never marks the session working.
@@ -3287,7 +3289,9 @@ export function ChatView({
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         const answered = beginSend(conversationId, userMsg.id)
         try {
+          kept.out()
           await send()
+          kept.done()
           markQuoteSent()
         } catch (err) {
           if (await notSent(`could not queue the message — ${errText(err)}`)) {
@@ -3336,7 +3340,9 @@ export function ChatView({
             return
           }
           try {
+            kept.out()
             const { queued } = await sendIt()
+            kept.done()
             // The agent works after all: it stands in the queue, not in the chat.
             if (queued) {
               conversationsCtx?.settleUnsentMessage(
@@ -3652,6 +3658,7 @@ export function ChatView({
       let streamEndedNormally = false
 
       try {
+        kept.out()
         for await (const event of backend.stream(
           payload.text || '(attachments only)',
           model,
@@ -3873,6 +3880,8 @@ export function ChatView({
               break
             }
             case 'turn-status': {
+              // The harness has the message.
+              kept.done()
               // `queued` renders in the queued-messages strip, not the waiting indicator.
               setTurnPhase(event.phase === 'queued' ? null : event.phase)
               // The harness resolved a `lowest` request: show what it chose,
@@ -4040,6 +4049,70 @@ export function ChatView({
       harnessSwitch.followMove,
     ],
   )
+  const isNewChat = conversation.draft === true
+  const submit = useCallback(
+    async (payload: ComposerSubmitPayload) => {
+      const conversationId = conversation.id
+      const messageId = newMessageId()
+      // The composer is empty from here on, and files can upload for long: a reload
+      // meanwhile brings the message back.
+      const kept = keepMessage({
+        id: predictedUserEntryId(messageId),
+        conversationId,
+        text: payload.text,
+        attachments: payload.attachments,
+        newChat: isNewChat,
+      })
+      try {
+        await sendKept(payload, messageId, kept)
+      } finally {
+        if (kept.open) {
+          // It is back in the composer.
+          await conversationsCtx?.saveDraftNow(conversationId)
+          kept.done()
+        }
+      }
+    },
+    [sendKept, conversation.id, isNewChat, conversationsCtx],
+  )
+  useKeptMessages({
+    conversationId:
+      backend.id === 'real' &&
+      conversationsCtx &&
+      (isNewChat || conversation.hydrated !== false)
+        ? conversation.id
+        : null,
+    isNew: isNewChat,
+    hasMessage: backend.hasMessage,
+    draft: (id) => ({
+      text: conversationsCtx?.getDraftText(id) ?? '',
+      attachments: conversationsCtx?.getDraftAttachments(id) ?? [],
+    }),
+    putBack: (id, copy) => {
+      putBack(id, [copy])
+      refillComposers(id)
+    },
+    clearDraft: (id) => {
+      conversationsCtx?.setDraftText(id, '')
+      conversationsCtx?.setDraftAttachments(id, [], { reason: 'submit' })
+      refillComposers(id)
+    },
+    saveDraft: async (id) => conversationsCtx?.saveDraftNow(id),
+    tell: (id, copy, unsure) => {
+      if (unsure) rememberUnsure(copy)
+      // A chat with nothing in it has no place for a notice.
+      if (isNewChat) return
+      onAppendMessage(
+        id,
+        makeSystemNotice(
+          unsure
+            ? 'The page was closed while your message was being sent. It is back in the composer, but it may have arrived: look before you send it again.'
+            : 'The page was closed before your message was sent. It is back in the composer.',
+          'warn',
+        ),
+      )
+    },
+  })
 
   // Includes session creation, attachment preparation/uploads, queue sends
   // and /compact, before any server working/streaming event can arrive.

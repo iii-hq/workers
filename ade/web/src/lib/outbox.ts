@@ -1,0 +1,238 @@
+/**
+ * What the person sent, until the harness has it. The composer is empty by then, and the
+ * files may upload for a long time: a page that goes away meanwhile would take the words
+ * and the files with it.
+ *
+ * Kept in IndexedDB, files and all. Each tab holds a lock as long as it lives, and only
+ * what a tab that is gone left behind is taken over, so no two tabs bring the same message
+ * back. Without either, nothing is kept, and the chat works as it did.
+ */
+
+import type { Attachment } from '@/types/chat'
+
+export interface KeptMessage {
+  /** The entry id the message gets in the chat. */
+  id: string
+  conversationId: string
+  text: string
+  attachments: Attachment[]
+  /** `preparing`: the harness was not asked yet. `out`: it was, and may have it. */
+  state: 'preparing' | 'out'
+  /** Its chat has no session yet, so nothing else knows of that chat after a reload. */
+  newChat?: boolean
+  tab: string
+  at: number
+}
+
+/** Where they are kept. `claim` changes the tab of those that still are `from`'s. */
+export interface OutboxStore {
+  all(): Promise<KeptMessage[]>
+  put(message: KeptMessage): Promise<void>
+  patch(id: string, change: Partial<KeptMessage>): Promise<void>
+  remove(id: string): Promise<void>
+  claim(id: string, from: string, to: string): Promise<boolean>
+}
+
+const DATABASE = 'iii-console-outbox'
+const STORE = 'messages'
+const LOCK = 'iii-console-tab:'
+/** Nobody opened the chat for so long: it is not brought back out of the blue. */
+const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
+
+function openDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DATABASE, 1)
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore(STORE, { keyPath: 'id' })
+    }
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+    request.onblocked = () => reject(new Error('the outbox is blocked'))
+  })
+}
+
+/** Runs `work` in one transaction; its result once that is written. */
+async function within<T>(
+  mode: IDBTransactionMode,
+  work: (store: IDBObjectStore, done: (result: T) => void) => void,
+): Promise<T | undefined> {
+  const database = await openDatabase()
+  try {
+    return await new Promise<T | undefined>((resolve, reject) => {
+      const transaction = database.transaction(STORE, mode)
+      let result: T | undefined
+      transaction.oncomplete = () => resolve(result)
+      transaction.onabort = () => reject(transaction.error)
+      work(transaction.objectStore(STORE), (value) => {
+        result = value
+      })
+    })
+  } finally {
+    database.close()
+  }
+}
+
+/** Changes the message `id` when it is still there and `may` says so. */
+function change(
+  id: string,
+  next: Partial<KeptMessage>,
+  may: (message: KeptMessage) => boolean = () => true,
+): Promise<boolean | undefined> {
+  return within<boolean>('readwrite', (store, done) => {
+    const request = store.get(id)
+    request.onsuccess = () => {
+      const message = request.result as KeptMessage | undefined
+      if (!message || !may(message)) return
+      store.put({ ...message, ...next })
+      done(true)
+    }
+  })
+}
+
+const browserStore: OutboxStore = {
+  all: async () =>
+    (await within<KeptMessage[]>('readonly', (store, done) => {
+      const request = store.getAll()
+      request.onsuccess = () => done(request.result as KeptMessage[])
+    })) ?? [],
+  put: async (message) => {
+    await within('readwrite', (store) => store.put(message))
+  },
+  patch: async (id, next) => {
+    await change(id, next)
+  },
+  remove: async (id) => {
+    await within('readwrite', (store) => store.delete(id))
+  },
+  claim: async (id, from, to) =>
+    (await change(id, { tab: to }, (message) => message.tab === from)) === true,
+}
+
+let testStore: OutboxStore | null = null
+export function setOutboxStoreForTests(store: OutboxStore | null): void {
+  testStore = store
+}
+
+function store(): OutboxStore | null {
+  if (testStore) return testStore
+  const works =
+    typeof indexedDB !== 'undefined' &&
+    typeof navigator !== 'undefined' &&
+    !!navigator.locks
+  return works ? browserStore : null
+}
+
+const tab =
+  globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
+let alive: Promise<void> | null = null
+
+/** Resolves once this tab holds its lock, which it does until it is gone. */
+function saysItLives(): Promise<void> {
+  if (testStore) return Promise.resolve()
+  alive ??= new Promise((resolve) => {
+    void navigator.locks.request(`${LOCK}${tab}`, () => {
+      resolve()
+      return new Promise<never>(() => {})
+    })
+  })
+  return alive
+}
+
+async function livingTabs(): Promise<ReadonlySet<string>> {
+  const { held } = await navigator.locks.query()
+  const names = (held ?? []).map((lock) => lock.name ?? '')
+  return new Set(
+    names.flatMap((name) =>
+      name.startsWith(LOCK) ? [name.slice(LOCK.length)] : [],
+    ),
+  )
+}
+
+export interface Kept {
+  /** Nothing said yet that it is `done`. */
+  readonly open: boolean
+  /** The session of a new chat is there. */
+  hasSession(): void
+  /** The harness is asked now. */
+  out(): void
+  /** The harness has it, or the words are safe elsewhere. */
+  done(): void
+}
+
+const nothingKept: Kept = {
+  open: false,
+  hasSession() {},
+  out() {},
+  done() {},
+}
+
+/** Keeps the message from now on. Each step is written after the one before it. */
+export function keepMessage(
+  message: Pick<
+    KeptMessage,
+    'id' | 'conversationId' | 'text' | 'attachments' | 'newChat'
+  >,
+): Kept {
+  const at = store()
+  if (!at) return nothingKept
+  const { id } = message
+  let steps = saysItLives().then(() =>
+    at.put({ ...message, state: 'preparing', tab, at: Date.now() }),
+  )
+  let over = false
+  const then = (step: () => Promise<void>) => {
+    if (over) return
+    // A step that failed keeps none of the later ones from trying.
+    steps = steps.catch(() => {}).then(step)
+    steps.catch((error) => {
+      if (import.meta.env.DEV) console.warn('[outbox]', error)
+    })
+  }
+  steps.catch(() => {})
+  return {
+    get open() {
+      return !over
+    },
+    hasSession: () => then(() => at.patch(id, { newChat: false })),
+    out: () => then(() => at.patch(id, { state: 'out' })),
+    done: () => {
+      then(() => at.remove(id))
+      over = true
+    },
+  }
+}
+
+/**
+ * The messages that a page that is gone left behind in this chat, in the order they were
+ * sent, or, for a `newChat`, those of chats that never got a session. They are this tab's
+ * from now on: call `done` for each once it is settled.
+ */
+export async function takeOverMessages(
+  conversationId: string,
+  newChat = false,
+): Promise<(KeptMessage & { done: () => Promise<void> })[]> {
+  const at = store()
+  if (!at) return []
+  const mine = (message: KeptMessage) =>
+    newChat
+      ? message.newChat === true
+      : !message.newChat && message.conversationId === conversationId
+  const left = (await at.all()).filter((message) => message.tab !== tab)
+  const old = left.filter((message) => Date.now() - message.at > MAX_AGE_MS)
+  await Promise.all(old.map((message) => at.remove(message.id)))
+  const found = left.filter(
+    (message) => mine(message) && !old.includes(message),
+  )
+  if (found.length === 0) return []
+  await saysItLives()
+  const living = testStore ? new Set<string>() : await livingTabs()
+  const taken: KeptMessage[] = []
+  for (const message of found.sort((a, b) => a.at - b.at)) {
+    if (living.has(message.tab)) continue
+    if (await at.claim(message.id, message.tab, tab)) taken.push(message)
+  }
+  return taken.map((message) => ({
+    ...message,
+    done: () => at.remove(message.id),
+  }))
+}
