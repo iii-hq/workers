@@ -45,14 +45,15 @@ it('keeps the folder and selection, gating transfers until the lists return', as
     return () => handlers.delete(entry)
   }
   const folder = { objects: [{ key: 'docs/note', size: 3, last_modified: '2026-01-01' }], common_prefixes: [] }
-  const list = vi.fn().mockResolvedValue(folder)
+  const list = vi.fn().mockResolvedValue({ objects: [], common_prefixes: [], next_cursor: 'more' })
   const host = {
     iii: {
       browserId: 'tab',
       on,
-      call: async (id: string, request: { prefix: string }) => {
+      call: async (id: string, request: { prefix: string; cursor?: string }) => {
         if (id === 'storage::listBuckets') return { buckets: [{ name: 'photos', provider: 'local' }] }
         if (id === 'storage::listObjects') {
+          if (request.cursor === 'more') return folder
           return request.prefix ? list() : { objects: [], common_prefixes: ['docs/'] }
         }
         return { content_type: 'text/plain', size: 3, last_modified: '2026-01-01', etag: 'a' }
@@ -76,6 +77,7 @@ it('keeps the folder and selection, gating transfers until the lists return', as
       [...container.querySelectorAll('button')].find((item) => item.textContent?.trim() === label)!
     await act(async () => button('photos').click())
     await act(async () => button('docs').click())
+    await act(async () => button('load more').click())
     await act(async () => button('note').click())
     expect(button('delete').disabled).toBe(false)
     expect(handlers.size).toBe(2)
@@ -89,7 +91,8 @@ it('keeps the folder and selection, gating transfers until the lists return', as
     expect(button('note')).toBeTruthy()
     expect(button('upload').disabled).toBe(true)
     expect(button('delete').disabled).toBe(true)
-    await act(async () => next.resolve(folder))
+    await act(async () => next.resolve({ objects: [], common_prefixes: [], next_cursor: 'more' }))
+    expect(button('note')).toBeTruthy()
     expect(button('delete').disabled).toBe(false)
   } finally {
     act(() => root.unmount())
