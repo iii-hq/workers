@@ -48,6 +48,7 @@ use crate::functions::handoff::WaitingHandoff;
 use crate::functions::{doctor, resize};
 use crate::html_render::Renderer;
 use crate::pdf_render::{RenderGuard, RenderSlots};
+use crate::pull::Pulls;
 
 /// Truncation caps for values that end up in ring buffers and event
 /// payloads — a page can log megabytes; the model reads a summary.
@@ -337,7 +338,7 @@ pub fn read_ring<T: Clone>(
 /// owned copy of the base64 payload happens in the `browser::frame` handler,
 /// which a viewer calls once to seed its first paint. `seq` is the change
 /// cursor `browser::frame` compares against `since_frame`.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct LatestFrame {
     pub frame: Arc<ScreencastFrameEvent>,
     pub seq: u64,
@@ -1153,6 +1154,9 @@ pub struct Session {
     /// The newest frame for the `browser::on-frame-event` pusher (latest
     /// wins). Fed only by `Session::publish_frame`, with the slot above.
     frames: tokio::sync::watch::Sender<Option<LatestFrame>>,
+    /// The viewers that ask for each picture (`browser::frame` with a
+    /// `viewer_id`), fed with the slot above.
+    pub pulls: Pulls,
     /// Bumped by every `Sessions::expect_fresh_frame`, so only the latest
     /// pending check after a burst of restarts captures.
     fresh_epoch: AtomicU64,
@@ -1584,7 +1588,13 @@ impl Session {
         };
         *slot = Some(latest.clone());
         self.frames.send_replace(Some(latest.clone()));
+        self.pulls.offer(&latest);
         latest
+    }
+
+    /// The newest `frame_seq` this tab gave a frame.
+    pub fn latest_seq(&self) -> u64 {
+        self.tab.frame_seq.load(Ordering::Relaxed)
     }
 
     /// Whether a frame of the current viewport has gone out, newer than
@@ -1915,6 +1925,7 @@ impl Session {
             viewers.clear();
             count
         };
+        self.pulls.close();
         if leased > 0 {
             tracing::info!(session_id = %self.id, viewers = leased, "page closed; dropped its leased screencast viewers");
         }
@@ -2533,6 +2544,7 @@ impl Sessions {
             viewport_height: AtomicU32::new(cfg.viewport_height),
             latest_frame: Mutex::new(None),
             frames: tokio::sync::watch::channel(None).0,
+            pulls: Pulls::default(),
             fresh_epoch: AtomicU64::new(0),
             device_scale_factor: AtomicU64::new(1.0f64.to_bits()),
             emulation: tokio::sync::Mutex::new(()),
@@ -3029,6 +3041,7 @@ impl Sessions {
             viewport_height: AtomicU32::new(cfg.viewport_height),
             latest_frame: Mutex::new(None),
             frames: tokio::sync::watch::channel(None).0,
+            pulls: Pulls::default(),
             fresh_epoch: AtomicU64::new(0),
             device_scale_factor: AtomicU64::new(1.0f64.to_bits()),
             emulation: tokio::sync::Mutex::new(()),
@@ -3615,9 +3628,11 @@ impl Sessions {
                 // Counted before the acquire so a first start already
                 // streams at this viewer's density.
                 session.note_viewer_scale(&viewers);
+                session.pulls.join(&lease.viewer_id);
                 let started = match self.acquire_screencast(session).await {
                     Ok(started) => started,
                     Err(error) => {
+                        session.pulls.leave(&lease.viewer_id);
                         viewers.remove(&lease.viewer_id);
                         session.note_viewer_scale(&viewers);
                         return Err(error);
@@ -3657,6 +3672,7 @@ impl Sessions {
         let Some(viewer) = viewers.remove(viewer_id) else {
             return false;
         };
+        session.pulls.leave(viewer_id);
         session.note_viewer_scale(&viewers);
         self.release_viewer(session, &viewer).await;
         drop(viewers);
@@ -3686,6 +3702,7 @@ impl Sessions {
             .live_sessions()
             .into_iter()
             .map(|session| async move {
+                session.pulls.resend_lost();
                 let mut viewers = session.viewers.lock().await;
                 let lapsed: Vec<String> = viewers
                     .iter()
@@ -3697,6 +3714,7 @@ impl Sessions {
                 }
                 for viewer_id in lapsed {
                     if let Some(viewer) = viewers.remove(&viewer_id) {
+                        session.pulls.leave(&viewer_id);
                         self.release_viewer(&session, &viewer).await;
                         tracing::info!(session_id = %session.id, viewer_id, "screencast viewer lease expired");
                     }
@@ -5538,8 +5556,9 @@ async fn spawn_event_pumps(
     // keeps pushing. Delivery to the console (a call of
     // `browser::on-frame-event`, delivered to the tab's viewers) runs on its
     // own task fed by a watch channel — latest frame wins — so a slow bus
-    // never stalls the pump or builds a backlog of stale pictures; a viewer
-    // observes with `max_in_flight: 1` and skips the frames it cannot take.
+    // never stalls the pump. An observer skips nothing, whatever its
+    // `max_in_flight`: the engine queues what it cannot take (up to 1,024
+    // calls), so a viewer on a slow network pulls instead (`crate::pull`).
     // The worker's own captures (`Sessions::expect_fresh_frame`) go out on
     // the same channel.
     if let Ok(mut events) = page

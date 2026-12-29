@@ -1,0 +1,259 @@
+//! `browser::frame` as a pull: a viewer keeps a few calls waiting here, and
+//! each is room for one picture.
+//!
+//! An observer of `browser::on-frame-event` gets every frame, and what its
+//! network cannot take waits in the engine (up to 1,024 calls per observer,
+//! `max_in_flight` or not), so the picture falls further behind each second.
+//! A viewer that pulls (`viewer_id` with `wait_ms`) is never owed anything:
+//! a picture goes out only when one of its calls waits for it, and while none
+//! does the newest takes the place of the last.
+//!
+//! The state is the viewer's: it starts with its lease
+//! (`Sessions::join_viewer`) and goes with it, when the viewer stops, its
+//! lease lapses or the page closes; the calls still waiting are answered
+//! then, at once.
+//!
+//! Everything here is behind one plain lock that is never held across an
+//! await: the screencast pump hands its frame over and goes on.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+use tokio::sync::oneshot;
+use tokio::time::Instant;
+
+use crate::session::LatestFrame;
+
+/// Most a call may ask to wait (ms).
+pub const MAX_WAIT_MS: u64 = 25_000;
+/// Calls one viewer may have waiting. One more answers the oldest without a
+/// picture: a viewer whose connection dropped left calls behind that nobody
+/// hears.
+pub const MAX_WAITING: usize = 4;
+/// How long a call waits for its viewer's lease when it comes first: a viewer
+/// sends its start and its first calls together.
+const LEASE_GRACE: Duration = Duration::from_millis(1_500);
+/// A picture handed out this long ago that the viewer still does not have
+/// was lost with its connection: it may be handed out again.
+const LOST_AFTER: Duration = Duration::from_secs(2);
+
+/// The answer to a call.
+#[derive(Debug, Clone)]
+pub enum Answer {
+    /// A picture this viewer was not given yet.
+    Picture(LatestFrame),
+    /// None came in time; the viewer asks again.
+    Nothing,
+    /// The viewer holds no lease (it stopped or lapsed, or the page closed):
+    /// it starts again.
+    Gone,
+}
+
+/// The viewers of one page that pull its pictures.
+#[derive(Default)]
+pub struct Pulls {
+    inner: Mutex<Inner>,
+}
+
+#[derive(Default)]
+struct Inner {
+    newest: Option<LatestFrame>,
+    viewers: HashMap<String, Puller>,
+    /// The page closed: nobody will join any more.
+    closed: bool,
+    tickets: u64,
+}
+
+#[derive(Default)]
+struct Puller {
+    /// It holds a lease.
+    joined: bool,
+    /// Its calls, oldest first.
+    waiting: VecDeque<Waiting>,
+    /// `frame_seq` of the last picture handed to it.
+    handed: u64,
+    handed_at: Option<Instant>,
+    /// The newest picture it says it has (`since_frame`).
+    seen: u64,
+}
+
+struct Waiting {
+    ticket: u64,
+    answer: oneshot::Sender<Answer>,
+}
+
+impl Pulls {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// A viewer got its lease: its calls are answered from now on.
+    pub fn join(&self, viewer_id: &str) {
+        let mut inner = self.lock();
+        inner
+            .viewers
+            .entry(viewer_id.to_string())
+            .or_default()
+            .joined = true;
+        inner.serve(viewer_id, Instant::now());
+    }
+
+    /// A viewer's lease ended. Its calls are answered `Gone` (their senders
+    /// go with it).
+    pub fn leave(&self, viewer_id: &str) {
+        self.lock().viewers.remove(viewer_id);
+    }
+
+    /// The page closed.
+    pub fn close(&self) {
+        let mut inner = self.lock();
+        inner.closed = true;
+        inner.viewers.clear();
+        inner.newest = None;
+    }
+
+    /// The newest picture, for whoever has a call waiting.
+    pub fn offer(&self, picture: &LatestFrame) {
+        let mut inner = self.lock();
+        inner.newest = Some(picture.clone());
+        let now = Instant::now();
+        let ids: Vec<String> = inner
+            .viewers
+            .iter()
+            .filter(|(_, viewer)| !viewer.waiting.is_empty())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            inner.serve(&id, now);
+        }
+    }
+
+    /// One call of `viewer_id`: a picture newer than `since` and than every
+    /// one it was given, waiting up to `wait` for it. `issued` is the newest
+    /// `frame_seq` of the tab: a `since` past it is from before the worker
+    /// restarted, and says nothing.
+    pub async fn pull(
+        &self,
+        viewer_id: &str,
+        since: Option<u64>,
+        issued: u64,
+        wait: Duration,
+    ) -> Answer {
+        let asked = Instant::now();
+        let (ticket, mut answer) = {
+            let mut inner = self.lock();
+            if inner.closed {
+                return Answer::Gone;
+            }
+            let since = since.filter(|seq| *seq <= issued).unwrap_or(0);
+            inner.ask(viewer_id, since, asked)
+        };
+        let mut until = asked + wait.min(LEASE_GRACE);
+        loop {
+            match tokio::time::timeout_at(until, &mut answer).await {
+                Ok(Ok(answer)) => return answer,
+                // The viewer went, and its calls with it.
+                Ok(Err(_)) => return Answer::Gone,
+                Err(_) => {}
+            }
+            let mut inner = self.lock();
+            // Answered between the clock and this lock.
+            match answer.try_recv() {
+                Ok(answer) => return answer,
+                Err(oneshot::error::TryRecvError::Closed) => return Answer::Gone,
+                Err(oneshot::error::TryRecvError::Empty) => {}
+            }
+            let joined = inner
+                .viewers
+                .get(viewer_id)
+                .is_some_and(|viewer| viewer.joined);
+            if joined && until < asked + wait {
+                until = asked + wait;
+                continue;
+            }
+            inner.forget(viewer_id, ticket);
+            return if joined {
+                Answer::Nothing
+            } else {
+                Answer::Gone
+            };
+        }
+    }
+
+    /// Hand again what was lost on the way (see `LOST_AFTER`): on a page that
+    /// does not repaint nothing else would bring it. Called by the reaper.
+    pub fn resend_lost(&self) {
+        let mut inner = self.lock();
+        let now = Instant::now();
+        let lost: Vec<String> = inner
+            .viewers
+            .iter_mut()
+            .filter(|(_, viewer)| {
+                !viewer.waiting.is_empty()
+                    && viewer.seen < viewer.handed
+                    && viewer.handed_at.is_some_and(|at| now - at >= LOST_AFTER)
+            })
+            .map(|(id, viewer)| {
+                viewer.handed = viewer.seen;
+                id.clone()
+            })
+            .collect();
+        for id in lost {
+            inner.serve(&id, now);
+        }
+    }
+}
+
+impl Inner {
+    fn ask(
+        &mut self,
+        viewer_id: &str,
+        since: u64,
+        now: Instant,
+    ) -> (u64, oneshot::Receiver<Answer>) {
+        self.tickets += 1;
+        let ticket = self.tickets;
+        let (answer, receiver) = oneshot::channel();
+        let viewer = self.viewers.entry(viewer_id.to_string()).or_default();
+        viewer.seen = viewer.seen.max(since);
+        viewer.waiting.retain(|call| !call.answer.is_closed());
+        viewer.waiting.push_back(Waiting { ticket, answer });
+        if viewer.waiting.len() > MAX_WAITING
+            && let Some(oldest) = viewer.waiting.pop_front()
+        {
+            let _ = oldest.answer.send(Answer::Nothing);
+        }
+        self.serve(viewer_id, now);
+        (ticket, receiver)
+    }
+
+    /// The newest picture to the oldest call of this viewer, if it is news to
+    /// it. One picture, one call: the next waits for the next picture.
+    fn serve(&mut self, viewer_id: &str, now: Instant) {
+        let (Some(newest), Some(viewer)) = (&self.newest, self.viewers.get_mut(viewer_id)) else {
+            return;
+        };
+        if !viewer.joined || newest.seq <= viewer.handed.max(viewer.seen) {
+            return;
+        }
+        while let Some(call) = viewer.waiting.pop_front() {
+            // A call nobody listens to any more takes nothing.
+            if call.answer.send(Answer::Picture(newest.clone())).is_ok() {
+                viewer.handed = newest.seq;
+                viewer.handed_at = Some(now);
+                return;
+            }
+        }
+    }
+
+    fn forget(&mut self, viewer_id: &str, ticket: u64) {
+        let Some(viewer) = self.viewers.get_mut(viewer_id) else {
+            return;
+        };
+        viewer.waiting.retain(|call| call.ticket != ticket);
+        if !viewer.joined && viewer.waiting.is_empty() {
+            self.viewers.remove(viewer_id);
+        }
+    }
+}

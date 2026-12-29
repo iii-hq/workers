@@ -1176,8 +1176,11 @@ two exceptions:
 - `browser::on-frame-event` gives each frame to the observers of its tab
   (args `{ session_id }`) and to the observers without args, and the frame
   pump copies no frame for a tab nobody observes. Viewers observe with
-  `max_in_flight: 1`: one still painting a frame skips the frames that
-  arrive meanwhile.
+  `max_in_flight: 1`, which keeps the frames in order; it skips none: the
+  engine queues what arrives while one is out (up to 1,024 calls per
+  observer), so behind a slow network the picture falls behind the page.
+  A viewer that is not on the worker's machine pulls instead (see Live view
+  for native viewers).
 - `browser::on-crawl-item` calls each matching observer's target itself, with
   the event as its payload, and waits for the answer (5 s each). The caller
   gets `null` once every target answered or timed out. The crawl awaits each
@@ -1206,7 +1209,7 @@ iii.observe(
 iii.observe({ function_id: 'browser::on-session-started', capture: ['output'] }, 'my-worker::on-tab')
 iii.observe({ function_id: 'browser::on-session-stopped', capture: ['output'] }, 'my-worker::on-tab')
 
-// one tab's live frames
+// one tab's live frames, for a viewer on this machine
 iii.observe(
   { function_id: 'browser::on-frame-event', args: { session_id: sessionId }, capture: ['output'] },
   'my-viewer::paint',
@@ -1278,6 +1281,31 @@ so it names itself instead and holds a lease:
   is never published, or not at all), so when none has gone out 150 ms
   after the restart the worker captures the visible viewport, sized like
   the cast's frames, and publishes it.
+
+A named viewer has two ways to its frames. It observes
+`browser::on-frame-event`, or, over any network, it pulls: it keeps one to
+four calls of `browser::frame` waiting, each of them room for one picture.
+
+```json
+{ "session_id": "b1", "viewer_id": "android-7f3c-12-1", "since_frame": 41, "wait_ms": 10000 }
+```
+
+- With `wait_ms` (0 to 25000, held to that) the call is answered with the
+  newest picture as soon as there is one this viewer was not handed and that
+  is newer than `since_frame` (the newest it has painted), in the order the
+  calls came; no picture goes to two of them. Pictures nobody waits for are
+  left out, so a slow viewer sees fewer of them, never older ones.
+- No picture in `wait_ms`: the answer has no `frame`, and `frame_seq` is the
+  caller's own `since_frame`. A page at rest costs one empty answer per
+  `wait_ms`.
+- `active: false` means this viewer has no lease (it stopped or lapsed, the
+  tab sleeps or closed): calls still waiting are answered with it at once,
+  and the viewer starts the screencast again. A call that arrives a moment
+  before its viewer's `screencast::start` waits up to 1.5 s for it.
+- At most four calls wait per viewer; a fifth sends the oldest home without a
+  picture. A picture handed to a call whose connection died is handed out
+  again after 2 s.
+- Without `wait_ms`, `browser::frame` is the plain read it always was.
 
 `browser::resize` with `mobile: true` makes the tab a phone the page can
 see: the mobile viewport, touch input (`navigator.maxTouchPoints` 5,

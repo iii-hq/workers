@@ -235,7 +235,8 @@ pub const SCREENCAST_STOP_DESC: &str =
 pub const FRAME_ID: &str = "browser::frame";
 pub const FRAME_DESC: &str = "Internal: newest screencast frame, or nothing when since_frame is still current. No \
      capture round-trip: a viewer reads it once for its first paint, then frames arrive on \
-     browser::on-frame-event. Not an agent function.";
+     browser::on-frame-event. With viewer_id and wait_ms the call waits for the next picture \
+     that viewer was not given yet, so a slow network never queues them. Not an agent function.";
 pub const STREAM_START_ID: &str = "browser::stream::start";
 pub const STREAM_START_DESC: &str = "Internal: open a WebRTC live view of the tab for one viewer (live_video) and \
      return the offer. Chromium captures the tab and streams it peer-to-peer; the viewer's \
@@ -4186,6 +4187,40 @@ fn register_recording_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
+/// What a viewer's call for a picture answers. Without one, `frame_seq` stays
+/// the viewer's own: it must not take a picture it was not given for seen.
+fn pulled_output(
+    session: &Session,
+    answer: crate::pull::Answer,
+    since: Option<u64>,
+) -> frame::FrameOutput {
+    use crate::pull::Answer;
+    match answer {
+        Answer::Picture(picture) => {
+            let data: &str = picture.frame.data.as_ref();
+            frame::FrameOutput {
+                frame: Some(data.to_string()),
+                width: picture.width(),
+                height: picture.height(),
+                frame_seq: picture.seq,
+                timestamp: picture.timestamp,
+                active: true,
+            }
+        }
+        Answer::Nothing | Answer::Gone => {
+            let (width, height) = session.viewport();
+            frame::FrameOutput {
+                frame: None,
+                width,
+                height,
+                frame_seq: since.unwrap_or(0),
+                timestamp: crate::session::now_ms(),
+                active: matches!(answer, Answer::Nothing),
+            }
+        }
+    }
+}
+
 fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
@@ -4193,6 +4228,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: frame::FrameInput| {
             let sx = sx.clone();
             async move {
+                let pull = req.pull().map_err(handler_err)?;
                 let Some(session) = live_session(&sx, &req.session_id)? else {
                     return Ok::<_, Error>(frame::FrameOutput {
                         frame: None,
@@ -4203,6 +4239,14 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         active: false,
                     });
                 };
+                if let Some(pull) = pull {
+                    let issued = session.latest_seq();
+                    let answer = session
+                        .pulls
+                        .pull(&pull.viewer_id, req.since_frame, issued, pull.wait)
+                        .await;
+                    return Ok(pulled_output(&session, answer, req.since_frame));
+                }
                 let active = session.screencast_on();
                 // Clone the Arc under the lock and release it before copying
                 // the base64 payload, so the push-rate pump never waits
