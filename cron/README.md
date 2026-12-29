@@ -411,8 +411,9 @@ beside a call, on its way, is no answer.
 
 A scheduled message waits until its chat is free, including a chat you chose.
 While a question or approval is open, the run says `waiting.reason: "answer"`.
-Cron asks again every five seconds within the run's `timeout_ms`. With
-`overlap: "queue"` a newer run takes the place of one waiting for an answer.
+Cron asks again every five seconds within the run's `timeout_ms`, until 15
+seconds are left. With `overlap: "queue"` a newer run takes the place of one
+waiting for an answer.
 If you delete, pause or change the schedule while its message waits for a free
 chat, the run ends without sending it. A run by hand can start while paused.
 The message gives the time it goes through.

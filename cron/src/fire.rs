@@ -37,6 +37,9 @@ const HARNESS_REFUSAL: &str = "harness/invalid_request";
 /// for its answer about it.
 const HARNESS_MARGIN: Duration = Duration::from_secs(15);
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+/// A message that waited for a free chat is not tried again with less time than
+/// this: the answer could come too late to know that it was sent.
+const LAST_TRY: Duration = Duration::from_secs(15);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// For what is only asked to say better how a run ended, whose time may be up.
 const LAST_LOOK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -388,7 +391,8 @@ impl Firing<'_> {
                 return Outcome::Failed(why.into());
             }
             let patience = within(SEND_TIMEOUT);
-            if patience.as_millis() == 0 {
+            let too_late = waiting_for_answer.is_some() && patience < LAST_TRY;
+            if patience.as_millis() == 0 || too_late {
                 let why = match waiting_for_answer {
                     Some(true) => "a question in its chat was still open",
                     Some(false) => "its chat wasn't free (something ran or a message waited there)",
@@ -2030,7 +2034,7 @@ mod tests {
             (1, "a question in its chat was still open"),
         ] {
             let mut saved = in_claude_code(None);
-            saved.timeout_ms = 12_000;
+            saved.timeout_ms = 30_000;
             let harness = Harness {
                 sends: Ok(json!({"accepted":false,"busy":true,"open_asks":open})),
                 ..Harness::with(&[])
@@ -2038,15 +2042,16 @@ mod tests {
             let began = Instant::now();
             assert_eq!(
                 run(&harness, &saved).await,
-                Outcome::Failed(format!("the prompt was not sent: {why} after 12 s"))
+                Outcome::Failed(format!("the prompt was not sent: {why} after 30 s"))
             );
             assert!(
-                began.elapsed() >= Duration::from_secs(12)
-                    && began.elapsed() < Duration::from_secs(13)
+                began.elapsed() >= Duration::from_secs(20)
+                    && began.elapsed() < Duration::from_secs(21)
             );
             assert!(harness.taken_back().is_empty());
             let calls = harness.calls.lock().unwrap();
-            assert_eq!(calls.len(), 3);
+            // None with less than 15 seconds left.
+            assert_eq!(calls.len(), 4);
             assert!(
                 calls.iter().all(|c| c.function_id == HARNESS_SEND_FN
                     && c.payload["options"]["when_free"] == true)
