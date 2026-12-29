@@ -83,15 +83,12 @@ pub fn save(dir: &Path, record: &PlanRecord) -> Result<(), String> {
 
 /// A stored plan, as this version would have made it: an earlier one's still
 /// says to replace what a person wrote ([`replaces_own_words`]), and it lives
-/// on after the worker is updated. What its apply already wrote is done.
+/// on after the worker is updated. That holds for a file its interrupted
+/// apply already replaced: the person may have put theirs back since.
 fn read_record(bytes: &[u8]) -> serde_json::Result<PlanRecord> {
     let mut record: PlanRecord = serde_json::from_slice(bytes)?;
-    let written = record.progress.as_ref().map(|p| &p.written);
     let plan = &mut record.plan;
     for file in plan.files.iter_mut().filter(|f| replaces_own_words(f)) {
-        if written.is_some_and(|w| w.contains_key(&file.path)) {
-            continue;
-        }
         file.default = None;
         plan.counts.decisions_required += 1;
     }

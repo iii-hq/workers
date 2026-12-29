@@ -922,6 +922,13 @@ async fn a_plan_saved_by_an_earlier_version_asks_too() {
     let saved = |f: &&mut super::plan::PlanFile| f.path == "agents/planner.md";
     record.plan.files.iter_mut().find(saved).unwrap().default = Some(Decision::Overwrite);
     record.plan.counts.decisions_required = 0;
+    // Its apply replaced the profile and died; the person put theirs back.
+    let mut progress = super::store::ApplyProgress::default();
+    progress.written.insert(
+        "agents/planner.md".into(),
+        sha256_hex(PLANNER_V1.as_bytes()),
+    );
+    record.progress = Some(progress);
     store::save(&p.env.plans_dir, &record).unwrap();
 
     let listed = store::for_kit(&p.env.plans_dir, KIT, chrono::Utc::now());
