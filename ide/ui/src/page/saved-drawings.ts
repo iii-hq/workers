@@ -66,7 +66,7 @@ function iconParts(address: string): number | null {
   }
 }
 
-const ESCAPE = /\\(?:([0-9a-f]{1,6})\s?|([\s\S]))/gi
+const ESCAPE = /\\(?:([0-9a-f]{1,6})[\t\n ]?|([\s\S]))/gi
 const unescaped = (text: string) =>
   text.replace(ESCAPE, (_, code?: string, char?: string) => {
     const point = code === undefined ? 0 : Number.parseInt(code, 16)
@@ -75,7 +75,7 @@ const unescaped = (text: string) =>
 
 /** A comment, a string, a name with the `(` behind it, or any other character:
     each begins where the last one ends, as in a browser. */
-const STYLE_TOKEN = /\/\*[\s\S]*?(?:\*\/|$)|"((?:[^"\\\n\r\f]|\\[\s\S])*)"?|'((?:[^'\\\n\r\f]|\\[\s\S])*)'?|((?:[\w-]|[^\0-\x7f]|\\[^\n\r\f])+)(\(?)|[\s\S]/g
+const STYLE_TOKEN = /\/\*[\s\S]*?(?:\*\/|$)|"((?:[^"\\\n\r\f]|\\[\s\S])*)"?|'((?:[^'\\\n\r\f]|\\[\s\S])*)'?|((?:[\w-]|[^\0-\x7f]|\\(?:[0-9a-f]{1,6}[\t\n ]?|[^\n\r\f]))+)(\(?)|[\s\S]/gi
 /** An address without quotes. */
 const BARE = /\s*(?!["'\s])((?:[^)\\]|\\[\s\S])*)\)?/y
 
@@ -97,30 +97,43 @@ function* addressesIn(style: string): Generator<string> {
 }
 
 /** The addresses in a `srcset`, each with its size behind it. */
-const inSet = (value: string) => value.split(/[\t\n\f\r ]+/).map((word) => word.replace(/^[^d]*,(?=data:)/i, '').replace(/,+$/, ''))
+const inSet = (value: string) =>
+  value.split(/[\t\n\f\r ]+/).map((word) => {
+    let end = word.length
+    while (word[end - 1] === ',') end--
+    return word.slice(Math.max(0, word.search(/data:/i)), end)
+  })
+
+const IS_DRAWING = /^data:image\/svg/i
+/** The drawings that are written anywhere in a text. */
+const drawingsIn = (text: string) => text.replace(/[\0-\x20]/g, '').match(/data:image\/svg/gi)?.length ?? 0
 
 /** What the drawings in the pictures of a page come to that has none of its
     own, or null when one of them is no icon. */
 function iconsIn(elements: Element[]): number | null {
   let sum = 0
-  /** Whether what is at this address can be shown at once. */
-  const isFine = (address: string): boolean => {
-    // As a browser takes it: without blanks around it and line breaks in it.
-    const plain = address.replace(/^[\0-\x20]+/, '').replace(/[\t\n\r]/g, '')
-    if (!/^data:/i.test(plain) || TYPED.test(plain.slice(5)) || /^[;,]/.test(plain.slice(5))) return true
-    const parts = iconParts(plain)
-    sum += parts ?? 0
-    return parts !== null && sum <= COPIES
+  /** Whether the pictures at these addresses can be shown at once. `text` is what
+      they were read from: when it has more drawings than were found, a browser
+      may read it in another way. */
+  const areFine = (addresses: Iterable<string>, text: string): boolean => {
+    let looked = 0
+    for (const address of addresses) {
+      // As a browser takes it: without blanks around it and line breaks in it.
+      const plain = address.replace(/^[\0-\x20]+/, '').replace(/[\t\n\r]/g, '')
+      if (!/^data:/i.test(plain) || TYPED.test(plain.slice(5)) || /^[;,]/.test(plain.slice(5))) continue
+      const parts = iconParts(plain)
+      sum += parts ?? 0
+      if (parts === null || sum > COPIES) return false
+      if (IS_DRAWING.test(plain)) looked++
+    }
+    return drawingsIn(text) <= looked
   }
-  const styleIsFine = (style: string) => {
-    for (const address of addressesIn(style)) if (!isFine(address)) return false
-    return true
-  }
+  const styleIsFine = (style: string) => areFine(addressesIn(style), unescaped(style.replace(/\\(?:\r\n|[\n\r\f])/g, '')))
   for (const element of elements) {
     if (element.localName === 'style' && !styleIsFine(element.textContent ?? '')) return null
     for (const { localName: name, value } of element.attributes) {
       if (STYLES.has(name) && !styleIsFine(value)) return null
-      if (ADDRESSES.has(name) && !(name === 'srcset' ? inSet(value) : [value]).every(isFine)) return null
+      if (name === 'srcset' ? !areFine(inSet(value), value) : ADDRESSES.has(name) && !areFine([value], value)) return null
     }
   }
   return sum
