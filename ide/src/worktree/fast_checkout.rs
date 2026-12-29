@@ -438,18 +438,45 @@ async fn git<S: AsRef<OsStr>>(
     index: Option<&Path>,
     input: Option<&[u8]>,
 ) -> Option<Vec<u8>> {
-    let (code, answer) = run(at, args, index, input).await?;
-    (code == 0).then_some(answer)
+    let (code, answer, said) = run(at, args, index, input).await?;
+    if code != 0 {
+        let step = step(args);
+        tracing::warn!(code, said = %printable(&said), "fast checkout: git {step} failed");
+        return None;
+    }
+    Some(answer)
 }
 
 /// For a question that git may have no answer to, which it says with 1:
-/// `Some(None)`. `None` when it could not be asked.
+/// `Some(None)`. `None` when it could not be asked, as an older git does not
+/// know every question.
 async fn asked(at: At<'_>, args: &[&str]) -> Option<Option<Vec<u8>>> {
     match run(at, args, None, None).await? {
-        (0, answer) => Some(Some(answer)),
-        (1, _) => Some(None),
-        _ => None,
+        (0, answer, _) => Some(Some(answer)),
+        (1, ..) => Some(None),
+        (code, _, said) => {
+            let step = step(args);
+            tracing::debug!(code, said = %printable(&said), "fast checkout: git {step} has no answer");
+            None
+        }
     }
+}
+
+/// Git's own name for what it was told to do.
+fn step<S: AsRef<OsStr>>(args: &[S]) -> String {
+    let words = args.iter().map(|arg| arg.as_ref().to_string_lossy());
+    let mut words = words.filter(|word| !word.starts_with('-') && !word.contains('='));
+    words.next().unwrap_or_default().into_owned()
+}
+
+/// What git said, for the log. A line with an address stays out: that can hold
+/// a password, and a partial clone asks its remote for files.
+fn printable(said: &[u8]) -> String {
+    let said = String::from_utf8_lossy(said);
+    let lines = said.lines().map(str::trim);
+    let lines =
+        lines.filter(|line| !line.is_empty() && !line.contains("://") && !line.contains('@'));
+    lines.take(5).collect::<Vec<_>>().join("; ")
 }
 
 async fn run<S: AsRef<OsStr>>(
@@ -457,12 +484,12 @@ async fn run<S: AsRef<OsStr>>(
     args: &[S],
     index: Option<&Path>,
     input: Option<&[u8]>,
-) -> Option<(i32, Vec<u8>)> {
+) -> Option<(i32, Vec<u8>, Vec<u8>)> {
     let mut command = command(at).ok()?;
     command
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     if input.is_some() {
         command.stdin(Stdio::piped());
     }
@@ -478,8 +505,12 @@ async fn run<S: AsRef<OsStr>>(
         }
     };
     let ended = async { tokio::join!(feed, child.wait_with_output()).1 };
-    let out = tokio::time::timeout(GIT_LIMIT, ended).await.ok()?.ok()?;
-    Some((out.status.code()?, out.stdout))
+    let Ok(ended) = tokio::time::timeout(GIT_LIMIT, ended).await else {
+        tracing::warn!("fast checkout: git {} took too long", step(args));
+        return None;
+    };
+    let out = ended.ok()?;
+    Some((out.status.code()?, out.stdout, out.stderr))
 }
 
 #[cfg(test)]
@@ -498,6 +529,16 @@ mod tests {
         ] {
             assert_eq!(new_enough(version), enough, "{version}");
         }
+    }
+
+    #[test]
+    fn a_failure_is_named_without_any_address() {
+        let args = ["-c", "core.hooksPath=/dev/null", "read-tree", "-m", "-u"];
+        assert_eq!(step(&args), "read-tree");
+        let said = b"warning: one\n\nfatal: unable to access 'https://me:secret@example.com/r.git/': no\ngit@example.com: denied\nerror: two\n";
+        assert_eq!(printable(said), "warning: one; error: two");
+        let many = "fatal: again\n".repeat(1000);
+        assert_eq!(printable(many.as_bytes()).matches("again").count(), 5);
     }
 
     #[test]
