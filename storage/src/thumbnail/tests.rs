@@ -1,0 +1,259 @@
+//! The function's own handler, over buckets in memory.
+
+use super::picture::tests::jpeg;
+use super::*;
+use crate::backend::mock::{Hold, Memory, MemoryBackend};
+use crate::handlers::{AppState, parse_request, thumbnail};
+use serde_json::{Value, json};
+
+struct Shelf {
+    state: AppState,
+    objects: Arc<MemoryBackend>,
+    folder: tempfile::TempDir,
+}
+
+fn shelf() -> Shelf {
+    shelf_with(|_| {})
+}
+
+fn shelf_with(change: impl FnOnce(&mut Thumbnails)) -> Shelf {
+    let folder = tempfile::tempdir().unwrap();
+    let objects = Arc::new(MemoryBackend::default());
+    let mut thumbnails = Thumbnails::new(folder.path().join("thumbnails"));
+    change(&mut thumbnails);
+    let backend: Arc<dyn Backend> = Arc::new(Memory(objects.clone()));
+    let buckets = HashMap::from([("shelf".to_string(), backend)]);
+    Shelf {
+        state: AppState::new(buckets).with_thumbnails(thumbnails),
+        objects,
+        folder,
+    }
+}
+
+async fn ask(state: &AppState, request: Value) -> Result<Thumbnail, String> {
+    thumbnail::handle(state, parse_request(request)?).await
+}
+
+async fn get(shelf: &Shelf, key: &str) -> Result<Thumbnail, String> {
+    ask(
+        &shelf.state,
+        json!({ "bucket": "shelf", "key": key, "edge": 320 }),
+    )
+    .await
+}
+
+fn code(error: &str) -> String {
+    let error: Value = serde_json::from_str(error).unwrap();
+    error["code"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn it_answers_a_picture_of_the_size_asked_for() {
+    let shelf = shelf();
+    // A wrong ending says nothing: the bytes do.
+    shelf.objects.add_bytes("photo.txt", jpeg(1_000, 500));
+    let answer = get(&shelf, "photo.txt").await.unwrap();
+    assert_eq!((answer.width, answer.height), (320, 160));
+    assert_eq!((answer.source_width, answer.source_height), (1_000, 500));
+    assert_eq!(answer.content_type, "image/jpeg");
+    let bytes = STANDARD.decode(&answer.body_base64).unwrap();
+    assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 320);
+    let answer = ask(
+        &shelf.state,
+        json!({ "bucket": "shelf", "key": "photo.txt" }),
+    )
+    .await;
+    assert_eq!(
+        answer.unwrap().width,
+        640,
+        "unless another edge is asked for"
+    );
+}
+
+#[tokio::test]
+async fn questions_that_make_no_sense_are_refused() {
+    let shelf = shelf();
+    for edge in [0, 1, 321, 4_000] {
+        let request = json!({ "bucket": "shelf", "key": "a", "edge": edge });
+        let error = ask(&shelf.state, request).await.unwrap_err();
+        assert_eq!(code(&error), "CONFIG_ERROR");
+    }
+    for (request, expected) in [
+        (
+            json!({ "bucket": "shelf", "key": "never.png" }),
+            "OBJECT_NOT_FOUND",
+        ),
+        (
+            json!({ "bucket": "nowhere", "key": "a.png" }),
+            "UNKNOWN_BUCKET",
+        ),
+    ] {
+        assert_eq!(
+            code(&ask(&shelf.state, request).await.unwrap_err()),
+            expected
+        );
+    }
+    assert_eq!(shelf.objects.gets(), 0);
+}
+
+#[tokio::test]
+async fn what_is_no_picture_is_said_after_the_first_bytes() {
+    let shelf = shelf();
+    shelf.objects.add_bytes("empty.png", Vec::new());
+    shelf
+        .objects
+        .add_bytes("page.png", b"<html>".repeat(4_000_000));
+    for (key, reason, gets) in [
+        ("empty.png", "it is empty", 0),
+        ("page.png", "it is not a", 1),
+    ] {
+        let error = get(&shelf, key).await.unwrap_err();
+        assert_eq!(code(&error), "THUMBNAIL_UNSUPPORTED");
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(shelf.objects.gets(), gets, "{key}");
+    }
+}
+
+#[tokio::test]
+async fn a_large_file_is_read_in_pieces_and_a_larger_one_not_at_all() {
+    let shelf = shelf();
+    let mut photo = jpeg(400, 400);
+    photo.resize(25_000_000, 0);
+    shelf.objects.add_bytes("large.jpg", photo.clone());
+    assert_eq!(get(&shelf, "large.jpg").await.unwrap().width, 320);
+    assert_eq!(shelf.objects.gets(), 3);
+    photo.resize(40_000_001, 0);
+    shelf.objects.add_bytes("larger.jpg", photo);
+    let error = get(&shelf, "larger.jpg").await.unwrap_err();
+    assert!(error.contains("over 40 MB"), "{error}");
+    assert_eq!(shelf.objects.gets(), 3);
+}
+
+#[tokio::test]
+async fn a_picture_that_changes_while_it_is_read_is_not_mixed() {
+    let shelf = shelf();
+    shelf.objects.add_bytes("a.jpg", jpeg(400, 400));
+    let hold = Hold::default();
+    *shelf.objects.hold_get.lock().unwrap() = Some(hold.clone());
+    let question = get(&shelf, "a.jpg");
+    tokio::pin!(question);
+    tokio::select! {
+        _ = &mut question => unreachable!("it waits for the bytes"),
+        () = hold.reached() => {}
+    }
+    shelf.objects.add_bytes("a.jpg", jpeg(300, 300));
+    hold.release();
+    assert_eq!(code(&question.await.unwrap_err()), "SOURCE_CHANGED");
+}
+
+#[tokio::test]
+async fn a_kept_one_is_not_read_again_until_the_object_changes() {
+    let shelf = shelf();
+    shelf.objects.add_bytes("a.jpg", jpeg(400, 200));
+    let first = get(&shelf, "a.jpg").await.unwrap();
+    assert_eq!(get(&shelf, "a.jpg").await.unwrap(), first);
+    assert_eq!(shelf.objects.gets(), 1);
+    // Another worker on the same folder has it too.
+    let folder = shelf.folder.path().join("thumbnails");
+    let backend = shelf.state.backend("shelf").await.unwrap();
+    let state = AppState::new(HashMap::from([("shelf".to_string(), backend)]))
+        .with_thumbnails(Thumbnails::new(folder));
+    let request = json!({ "bucket": "shelf", "key": "a.jpg", "edge": 320 });
+    assert_eq!(ask(&state, request).await.unwrap(), first);
+    assert_eq!(shelf.objects.gets(), 1);
+
+    shelf.objects.add_bytes("a.jpg", jpeg(200, 400));
+    let second = get(&shelf, "a.jpg").await.unwrap();
+    assert_eq!((second.width, second.height), (160, 320));
+    assert_ne!(second.etag, first.etag);
+    // Who can no longer read the object gets nothing of it.
+    shelf.objects.take("a.jpg");
+    assert_eq!(
+        code(&get(&shelf, "a.jpg").await.unwrap_err()),
+        "OBJECT_NOT_FOUND"
+    );
+}
+
+#[tokio::test]
+async fn a_folder_that_cannot_be_written_only_costs_time() {
+    let shelf = shelf();
+    std::fs::write(shelf.folder.path().join("thumbnails"), "a file").unwrap();
+    shelf.objects.add_bytes("a.jpg", jpeg(400, 200));
+    for gets in 1..=2 {
+        assert_eq!(get(&shelf, "a.jpg").await.unwrap().width, 320);
+        assert_eq!(shelf.objects.gets(), gets);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_same_picture_asked_for_at_once_is_made_once() {
+    let shelf = shelf();
+    shelf.objects.add_bytes("a.jpg", jpeg(400, 200));
+    *shelf.objects.get_takes.lock().unwrap() = Duration::from_secs(1);
+    let mut first = Box::pin(get(&shelf, "a.jpg"));
+    let gone = tokio::time::timeout(Duration::from_millis(500), &mut first).await;
+    assert!(gone.is_err());
+    let others = futures_util::future::join_all((0..10).map(|_| get(&shelf, "a.jpg")));
+    // The one who asked first leaves; the others get it all the same.
+    drop(first);
+    for answer in others.await {
+        assert_eq!(answer.unwrap().width, 320);
+    }
+    assert_eq!(shelf.objects.gets(), 1);
+    assert!(shelf.state.thumbnails.making.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_at_a_time_and_whoever_waits_too_long_hears_so() {
+    let shelf = shelf();
+    *shelf.objects.get_takes.lock().unwrap() = Duration::from_secs(3);
+    for n in 0..8 {
+        shelf.objects.add_bytes(&format!("{n}.jpg"), jpeg(64, 64));
+    }
+    let keys: Vec<String> = (0..8).map(|n| format!("{n}.jpg")).collect();
+    let began = tokio::time::Instant::now();
+    let answers = futures_util::future::join_all(keys.iter().map(|key| get(&shelf, key))).await;
+    // Two every three seconds: the last two would begin at nine.
+    let (made, busy): (Vec<_>, Vec<_>) = answers.into_iter().partition(Result::is_ok);
+    assert_eq!((made.len(), busy.len()), (6, 2));
+    for error in busy {
+        let error = error.unwrap_err();
+        assert_eq!(code(&error), "THUMBNAIL_BUSY");
+        assert!(error.contains("retry_after_seconds"));
+    }
+    assert!(began.elapsed() < Duration::from_secs(10));
+    assert_eq!(shelf.objects.gets(), 6);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_provider_that_does_not_answer_gives_its_place_back() {
+    let shelf = shelf();
+    shelf.objects.add_bytes("a.jpg", jpeg(64, 64));
+    *shelf.objects.get_takes.lock().unwrap() = Duration::from_secs(600);
+    let began = tokio::time::Instant::now();
+    let error = get(&shelf, "a.jpg").await.unwrap_err();
+    assert_eq!(code(&error), "THUMBNAIL_TIMEOUT");
+    assert!(began.elapsed() < Duration::from_secs(21));
+    *shelf.objects.get_takes.lock().unwrap() = Duration::ZERO;
+    assert_eq!(shelf.state.thumbnails.places.available_permits(), AT_A_TIME);
+    assert!(
+        get(&shelf, "a.jpg").await.is_ok(),
+        "a timeout is not for ever"
+    );
+}
+
+/// The work a timeout leaves behind still holds its place, so no more than
+/// two are ever under way, and what it made is kept.
+#[tokio::test]
+async fn work_that_took_too_long_is_counted_until_it_ends() {
+    let shelf = shelf_with(|thumbnails| thumbnails.longest = Duration::from_millis(30));
+    shelf.objects.add_bytes("a.jpg", jpeg(4_000, 3_000));
+    let error = get(&shelf, "a.jpg").await.unwrap_err();
+    assert_eq!(code(&error), "THUMBNAIL_TIMEOUT");
+    let places = &shelf.state.thumbnails.places;
+    assert_eq!(places.available_permits(), AT_A_TIME - 1);
+    let _all = places.acquire_many(AT_A_TIME as u32).await.unwrap();
+    let gets = shelf.objects.gets();
+    assert_eq!(get(&shelf, "a.jpg").await.unwrap().width, 320);
+    assert_eq!(shelf.objects.gets(), gets);
+}

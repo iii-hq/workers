@@ -173,6 +173,31 @@ pub enum StorageError {
     #[serde(rename = "LATEST_OFF")]
     #[error("the newest files are turned off (`latest_max_files: 0` in the storage configuration)")]
     LatestOff {},
+
+    /// `storage::thumbnail` cannot make one of this version of the object,
+    /// and asking again changes nothing.
+    #[serde(rename = "THUMBNAIL_UNSUPPORTED")]
+    #[error("no thumbnail of {bucket}/{key}: {reason}")]
+    ThumbnailUnsupported {
+        bucket: String,
+        key: String,
+        reason: String,
+    },
+
+    /// Reading the object and making its thumbnail took too long.
+    #[serde(rename = "THUMBNAIL_TIMEOUT")]
+    #[error("the thumbnail of {bucket}/{key} was not ready in {seconds} s")]
+    ThumbnailTimeout {
+        bucket: String,
+        key: String,
+        seconds: u64,
+    },
+
+    /// Too many thumbnails are being made: retry after
+    /// `retry_after_seconds`.
+    #[serde(rename = "THUMBNAIL_BUSY")]
+    #[error("other thumbnails are being made; retry in {retry_after_seconds} s")]
+    ThumbnailBusy { retry_after_seconds: u64 },
 }
 
 impl StorageError {

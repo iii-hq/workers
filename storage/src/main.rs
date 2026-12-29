@@ -12,7 +12,7 @@ use storage::events::latest_changed;
 use storage::handlers::{
     AppState, buckets, copy_object, delete_object, delete_objects, get_object, head_object,
     latest_objects, list_buckets, list_objects, move_object, multipart, parse_request,
-    presign_post, presign_url, put_object, schema_of, test_bucket, upload,
+    presign_post, presign_url, put_object, schema_of, test_bucket, thumbnail, upload,
 };
 use tokio::sync::RwLock;
 
@@ -340,6 +340,23 @@ async fn run() -> Result<()> {
             .request_format(schema_of::<latest_objects::LatestObjectsReq>())
             .description(
                 "The newest files of every bucket (or of `buckets`), newest first: what arrived last, or what you made last. listObjects goes by key and cannot answer that. It answers within two seconds with what is known: the first question about a bucket reads it (up to 50,000 files unless configured), and until that ends its `state` is `reading` and newer files may still turn up, so ask again; `refresh: true` reads again now. Files put or deleted through this worker show at once; ones somebody else sent straight to a cloud bucket, at the next reading. An object with `rest` stands for `rest.files` more, older ones of the folder `rest.prefix`; list them with listObjects. `buckets` counts each bucket's files and first-level folders, or says in `error` why it could not be read. Page with `before` = `next_cursor`. Show the person each object's `uri`.",
+            ),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::thumbnail",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: thumbnail::ThumbnailReq = parse_request(req)?;
+                    thumbnail::handle(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<thumbnail::ThumbnailReq>())
+            .description(
+                "A light copy of a picture, inline as base64: a PNG, JPEG, GIF (its first frame) or WebP of at most 40 MB and 64 megapixels, made at most `edge` (320, 640 or 1280) on its longest side, upright and without the original's metadata. Answers a JPEG, or a PNG when the picture has transparency, never larger than the original. Use it to look at a picture; getObject has the file itself. THUMBNAIL_UNSUPPORTED says why there is none, and asking again for the same `etag` changes nothing; after THUMBNAIL_BUSY, ask again.",
             ),
         );
     }

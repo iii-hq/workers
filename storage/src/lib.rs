@@ -12,6 +12,7 @@ pub mod manifest;
 pub mod material;
 pub mod redaction;
 pub mod secrets;
+pub mod thumbnail;
 pub mod ui;
 pub mod uri;
 

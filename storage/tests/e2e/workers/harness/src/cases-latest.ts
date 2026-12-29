@@ -1,4 +1,6 @@
-// The newest files: latestObjects and the calls of on-latest-changed.
+// The newest files (latestObjects and the calls of on-latest-changed) and
+// thumbnails.
+import { deflateSync } from 'node:zlib';
 import { forEachProvider, type CaseContext, type Provider, type TestCase } from './cases.ts';
 
 function assertEqual<T>(a: T, e: T, label: string): void {
@@ -32,6 +34,52 @@ async function latest(ctx: CaseContext, request: object = {}): Promise<any> {
 }
 
 const keysOf = (answer: any): string[] => answer.objects.map((o: any) => o.key);
+
+/** A PNG of `width` x `height`, one colour a column. */
+function png(width: number, height: number): Buffer {
+  const table = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const chunk = (name: string, body: Buffer): Buffer => {
+    const data = Buffer.concat([Buffer.from(name), body]);
+    let crc = 0xffffffff;
+    for (const byte of data) crc = table[(crc ^ byte) & 0xff]! ^ (crc >>> 8);
+    const size = Buffer.alloc(4);
+    size.writeUInt32BE(body.length);
+    const check = Buffer.alloc(4);
+    check.writeUInt32BE((crc ^ 0xffffffff) >>> 0);
+    return Buffer.concat([size, data, check]);
+  };
+  const row = Buffer.alloc(1 + width * 3);
+  for (let x = 0; x < width; x++) row.set([x % 256, 80, 160], 1 + x * 3);
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.concat(Array(height).fill(row)))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+// 48 x 32 as stored, turned by its EXIF block to 32 x 48, with a camera's name
+// and a made-up position.
+const PHOTO = Buffer.from(
+  [
+    '/9j/4AAQSkZJRgABAQAAAQABAAD/4QCsRXhpZgAATU0AKgAAAAgAAwEPAAIAAAALAAAAMgESAAMAAAABAAYAAIglAAQAAAABAAAA',
+    'PgAAAABBY21lQ2FtZXJhAAAABAABAAIAAAACUwAAAAACAAUAAAADAAAAdAADAAIAAAACVwAAAAAEAAUAAAADAAAAjAAAAAAAAAAK',
+    'AAAAAQAAABQAAAABAAAAHgAAAAEAAAABAAAAAQAAAAIAAAABAAAAAwAAAAH/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcg',
+    'LikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09P',
+    'T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAAgADADASIAAhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAAAAUG',
+    '/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/EABYBAQEBAAAAAAAAAAAAAAAAAAYHBf/EABkRAQADAQEAAAAAAAAAAAAAAAAGQ4LBwv/a',
+    'AAwDAQACEQMRAD8Az4DGUkQl1CMYndn0KSarXAAxFV0BHVVEJdQjGJ3Z9Ckmq1wAMRV//9k=',
+  ].join(''),
+  'base64',
+);
 
 export function buildLatestCases(providers: readonly Provider[]): TestCase[] {
   return [
@@ -151,6 +199,51 @@ export function buildLatestCases(providers: readonly Provider[]): TestCase[] {
         await observer.dispose();
         fn.unregister();
       }
+    }),
+  ];
+}
+
+export function buildThumbnailCases(providers: readonly Provider[]): TestCase[] {
+  return [
+    ...forEachProvider('thumbnail: a smaller copy, kept until the object changes', providers, async (ctx) => {
+      // The wrong ending and the wrong type: the bytes say what it is.
+      const key = 'harness/thumbnail/picture.txt';
+      const done = await put(ctx, key, png(1_000, 500));
+      const small = await ctx.call('storage::thumbnail', { bucket: ctx.bucket, key, edge: 320 });
+      assertEqual(`${small.width}x${small.height}`, '320x160', 'size');
+      assertEqual(`${small.source_width}x${small.source_height}`, '1000x500', 'the original');
+      assertEqual(small.content_type, 'image/jpeg', 'content_type');
+      assertEqual(small.etag, done.etag, 'etag');
+      assertEqual(Buffer.from(small.body_base64, 'base64').readUInt16BE(0), 0xffd8, 'a JPEG');
+      const again = await ctx.call('storage::thumbnail', { bucket: ctx.bucket, key, edge: 320 });
+      assertEqual(again.body_base64, small.body_base64, 'the same again');
+      assertEqual((await ctx.call('storage::thumbnail', { bucket: ctx.bucket, key })).width, 640, 'the default edge');
+      await put(ctx, key, png(500, 1_000));
+      const changed = await ctx.call('storage::thumbnail', { bucket: ctx.bucket, key, edge: 320 });
+      assertEqual(`${changed.width}x${changed.height}`, '160x320', 'the new version');
+      await remove(ctx, [key]);
+      await ctx.expectError(() => ctx.call('storage::thumbnail', { bucket: ctx.bucket, key, edge: 320 }), 'OBJECT_NOT_FOUND');
+    }),
+    ...forEachProvider('thumbnail: a photo comes upright and without its metadata', providers, async (ctx) => {
+      const key = 'harness/thumbnail/photo.jpg';
+      await put(ctx, key, PHOTO, 'image/jpeg');
+      const small = await ctx.call('storage::thumbnail', { bucket: ctx.bucket, key, edge: 320 });
+      assertEqual(`${small.width}x${small.height}`, '32x48', 'upright, not larger');
+      const bytes = Buffer.from(small.body_base64, 'base64');
+      assertTruthy(PHOTO.includes('AcmeCamera') && PHOTO.includes('Exif'), 'the photo has metadata');
+      assertTruthy(!bytes.includes('AcmeCamera') && !bytes.includes('Exif'), 'the thumbnail has none');
+      await remove(ctx, [key]);
+    }),
+    ...forEachProvider('thumbnail: what is refused', providers, async (ctx) => {
+      const key = 'harness/thumbnail/page.png';
+      const picture = png(8, 8);
+      for (const body of [Buffer.from('<html>'), Buffer.alloc(0), picture.subarray(0, 50)]) {
+        await put(ctx, key, body, 'image/png');
+        await ctx.expectError(() => ctx.call('storage::thumbnail', { bucket: ctx.bucket, key }), 'THUMBNAIL_UNSUPPORTED');
+      }
+      await ctx.expectError(() => ctx.call('storage::thumbnail', { bucket: ctx.bucket, key, edge: 100 }), 'CONFIG_ERROR');
+      await ctx.expectError(() => ctx.call('storage::thumbnail', { bucket: 'nowhere', key }), 'UNKNOWN_BUCKET');
+      await remove(ctx, [key]);
     }),
   ];
 }
