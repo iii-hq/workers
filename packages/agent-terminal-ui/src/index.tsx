@@ -552,6 +552,9 @@ function AgentTerminal({
     if (!container) return
     let disposed = false
     let recovering = false
+    // The same until an attach gets through: when only the answer to one was
+    // lost, the worker knows the next for the same, old token and all.
+    let recoverRequest: string | null = null
     let unsubscribe: (() => void) | null = null
     let conn: { sessionId: string; accessKey: string } | null = null
     // The token this terminal was last given: storage is shared with the other windows.
@@ -659,9 +662,11 @@ function AgentTerminal({
       if (disposed || recovering || !conn) return
       const { sessionId } = conn
       recovering = true
+      recoverRequest ??= crypto.randomUUID()
       try {
         const lease = readLease(leasePrefix, tabId)
         const attached = await call<AttachResponse>('shell::pty::attach', {
+          request_id: recoverRequest,
           session_id: conn.sessionId,
           // Not the book's: that one may be another window's, and a stall must not take it.
           reconnect_token: lease?.sessionId === sessionId ? lease.reconnectToken : heldToken,
@@ -670,6 +675,7 @@ function AgentTerminal({
           cols: term.cols,
           rows: term.rows,
         })
+        recoverRequest = null
         if (disposed) {
           // The cleanup detached with the key this attach replaced: keep the new token, let go again.
           book(sessionId, attached.reconnect_token)
@@ -703,6 +709,8 @@ function AgentTerminal({
         }
       } finally {
         recovering = false
+        // Still a gap, and maybe no more output to notice it: waits again.
+        if (!disposed) writer.base(writer.lastSeq())
       }
     }
 
@@ -854,6 +862,9 @@ function AgentTerminal({
           ...(cwd ? { cwd } : {}),
         })
         if (orphan) {
+          // Before the first event: what arrives ahead of the answer stays.
+          term.reset()
+          writer.reset(0)
           unsubscribe = router.subscribe(orphan, handleEvent)
           try {
             const adopted = await call<AttachResponse>('shell::pty::adopt', {
@@ -865,11 +876,10 @@ function AgentTerminal({
             })
             conn = { sessionId: orphan, accessKey: adopted.access_key }
             hold(orphan, adopted.reconnect_token, { cwd })
-            term.reset()
             if (adopted.truncated) {
-              writer.reset(adopted.frames.at(-1)?.sequence ?? 0)
+              term.reset()
+              writer.base(adopted.frames.at(-1)?.sequence ?? 0)
             } else {
-              writer.reset(0)
               for (const frame of adopted.frames) writer.feed(frameToEvent(orphan, frame))
             }
             setStatus('running')
