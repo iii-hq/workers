@@ -43,7 +43,6 @@ function HealthView() {
         'cpu',
         'ram',
         // How a Mac's memory is judged.
-        'psi.cpu',
         'psi.mem',
         ...(s?.temps ?? []).filter((t) => t && typeof t.id === 'string').map((t) => `temp:${t.id}`),
         ...(s?.volumes ?? []).filter((v) => v && typeof v.mount === 'string').map((v) => `space:${v.mount}`),
@@ -54,6 +53,7 @@ function HealthView() {
   })
   const result = createMemo(() =>
     checkHealth({
+      mac: feed.snapshot()?.host?.kernel?.startsWith('Darwin') ?? false,
       step_s: feed.history()?.step_s ?? 10,
       series: feed.history()?.series ?? {},
       values: feed.values(),

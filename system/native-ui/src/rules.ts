@@ -32,6 +32,8 @@ export interface Check {
 }
 
 export interface HealthInput {
+  /** The machine runs macOS. */
+  mac: boolean
   step_s: number
   series: Record<string, Points>
   values: Record<string, number>
@@ -64,8 +66,8 @@ export function checkHealth(input: HealthInput): { checks: Check[]; findings: Fi
   checks.push({ key: 'cpu', label: 'CPU', value: `${pct(cpu)}%`, level })
 
   const ram = now('ram')
-  // Only macOS gives a figure for memory (its pressure level, 0 normal) and none for the CPU.
-  const calmMac = now('psi.mem') === 0 && now('psi.cpu') === null
+  // On a Mac `psi.mem` is the kernel's pressure level, 0 normal.
+  const calmMac = input.mac && now('psi.mem') === 0
   level = 'ok'
   if (!calmMac && ram !== null && ram >= RULES.ram.limit && held('ram', RULES.ram.limit) >= RULES.ram.for_s) {
     level = ram >= RULES.ram.danger ? 'danger' : 'warning'
