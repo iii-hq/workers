@@ -1621,8 +1621,9 @@ keyboard, with the text and the caret. `by` says whether a `person` who
 watches, an `agent` or the `page` gave it the focus.
 
 - **Edits** are `{ n, rev, from, to, text }` (a stretch replaced, in UTF-16
-  units), `{ n, rev, select: [from, to] }` or `{ n, key }` (`Enter`, `Tab`,
-  `Escape`). `rev` is the state the viewer's text began from. Edits in a row
+  units), `{ n, rev, select: [from, to] }`, `{ n, key }` (`Enter`, `Tab`,
+  `Escape`) or `{ n, step }` (`1` or `-1`, once the edits before it are done:
+  a keyboard's Next needs no round trip). `rev` is the state the viewer's text began from. Edits in a row
   carry the same one, and each counts in what those before it made of that
   text, so letters typed faster than the network land in order, also while the
   page puts spaces in a card number.
@@ -1634,7 +1635,9 @@ watches, an `agent` or the `page` gave it the focus.
   goes on from its `ack`.
 - **The page has the last word.** The text is written as a keyboard writes it,
   so the page hears `beforeinput`, `input` and `change`, and a limit, a mask or
-  a script of its own answers.
+  a script of its own answers. A `number` keeps the text as it was written
+  (`12.`, `1.0`) while the browser makes of it what it had, and takes a comma
+  for its point.
 - **A password's value never leaves its page**, only its length (`secret`),
   also once the site shows it. Nothing written is in a log or in an error.
 - **Frames and shadow roots** count, those of other sites too (payment forms).

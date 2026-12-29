@@ -252,13 +252,32 @@
     }
   }
 
-  /** What a `number` has written in it while that is no number yet, and the
-   * caret of those that have none. */
+  /** What was written in a field whose `value` is not always that (`12.` in a
+   * `number` is `12`, and `1e` is nothing), with what the browser made of it:
+   * a `value` that is another than that is the page's own. And the caret of
+   * those that have none. */
   const drafts = new WeakMap()
   const carets = new WeakMap()
   const textOf = (el) => {
-    const draft = isWhole(el) && el.validity.badInput ? drafts.get(el) : undefined
-    return draft ?? el.value
+    const draft = isWhole(el) ? drafts.get(el) : undefined
+    const holds = draft && draft.value === el.value && draft.bad === el.validity.badInput
+    return holds ? draft.text : el.value
+  }
+  /** A write that is under way: what the browser made of it, noted before the
+   * page's own listeners change it. */
+  let making = null
+  const onInput = () => {
+    if (making) making.value ??= making.el.value
+    soon()
+  }
+  /** Text for a `number`, which has a point where many write a comma: the
+   * decimal pad of a phone has the one of its language. `rest`: what stays. */
+  const pointed = (text, rest) => {
+    if (text === ',') return /[.,]/.test(rest) ? '' : '.'
+    const commas = text.split(',').length - 1
+    if (!commas) return text
+    if (commas === 1 && !text.includes('.')) return text.replace(',', '.')
+    return text.replaceAll(',', '')
   }
   const selectionOf = (el, text) => {
     if (!isWhole(el)) return [el.selectionStart ?? text.length, el.selectionEnd ?? text.length]
@@ -432,7 +451,7 @@
     ['focusin', say],
     ['focusout', soon],
     ['blur', soon],
-    ['input', soon],
+    ['input', onInput],
     ['selectionchange', soon],
     ['click', onClick],
   ]
@@ -479,9 +498,11 @@
     if (focused() !== el) return false
     if (isWhole(el)) {
       const now = textOf(el)
+      const [head, tail] = [now.slice(0, from), now.slice(to)]
+      if (el.type === 'number') text = pointed(text, head + tail)
       carets.set(el, from + text.length)
-      text = now.slice(0, from) + text + now.slice(to)
-      drafts.set(el, text)
+      text = head + text + tail
+      making = { el }
       el.select()
     } else {
       el.setSelectionRange(from, to)
@@ -495,7 +516,14 @@
         composed: true,
       }),
     )
-    if (goes && focused() === el) command(text ? 'insertText' : 'delete', false, text)
+    if (goes && focused() === el) {
+      command(text ? 'insertText' : 'delete', false, text)
+      if (making) {
+        const { value = el.value } = making
+        drafts.set(el, { text, value, bad: el.validity.badInput })
+      }
+    }
+    making = null
     key('keyup', focused())
     return true
   }

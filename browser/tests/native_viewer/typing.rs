@@ -368,6 +368,120 @@ async fn what_is_written_lands_in_order_in_a_field_that_changes_it() {
     on.client.shutdown_async().await;
 }
 
+/// The keyboard's Next, right after letters and before the page answered:
+/// it goes on once they are written, and what was still meant for the field it
+/// left lands nowhere.
+#[tokio::test]
+async fn a_step_among_the_letters_waits_for_those_before_it() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let mut on = Typing::on(&h, FORM).await;
+    on.page("document.getElementById('name').focus(); true")
+        .await;
+    let name = on.get().await;
+    let (id, rev) = (&name["field"]["id"], &name["rev"]);
+    assert_eq!(name["field"]["label"], "Name");
+    let card = on
+        .edit(
+            id,
+            json!([
+                { "rev": rev, "from": 0, "to": 0, "text": "A" },
+                { "rev": rev, "from": 1, "to": 1, "text": "na" },
+                { "step": 1 },
+                { "rev": rev, "from": 3, "to": 3, "text": "!" },
+            ]),
+        )
+        .await;
+    assert_eq!(card["field"]["label"], "Card", "{card}");
+    assert_eq!(card["field"]["value"], "");
+    assert_eq!(card["ack"], on.ack());
+    assert_eq!(card["refused"], json!({ VIEWER_ID: [4] }));
+    let name = on.page("document.getElementById('name').value").await;
+    assert_eq!(name, "Ana");
+    let back = on.edit(&card["field"]["id"], json!([{ "step": -1 }])).await;
+    assert_eq!(back["field"]["label"], "Name", "{back}");
+    assert_eq!(back["field"]["value"], "Ana");
+    on.client.shutdown_async().await;
+}
+
+const NUMBERS: &str = "<!doctype html><meta name=viewport content='width=device-width'>\
+    <label>Amount <input id=amount type=number step=any></label>\
+    <label>Price <input id=price type=number step=any></label>\
+    <label>Text <input id=text inputmode=decimal></label><button id=out>Out</button><script>\
+    price.addEventListener('input', () => {\
+      if (/\\.\\d{3}/.test(price.value)) price.value = Number(price.value).toFixed(2)\
+    })</script>";
+
+/// `12.` in a number field is `12` for the browser: what is written there is
+/// kept and said as it is, so the next digit lands after the point. A comma is
+/// a point, as on the decimal pad of a phone in German; a pasted number loses
+/// those between its thousands. When the page itself changes the value, that
+/// is what the field has.
+#[tokio::test]
+async fn a_number_keeps_the_point_that_is_written_in_it() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let mut on = Typing::on(&h, NUMBERS).await;
+    for (field, letters, value) in [
+        ("amount", "12.5", "12.5"),
+        ("amount", "1.05", "1.05"),
+        ("amount", "0.50", "0.50"),
+        ("amount", "-3.2", "-3.2"),
+        ("amount", "12,5", "12.5"),
+        ("amount", "1.5,", "1.5"),
+        ("price", "1.237", "1.24"),
+        ("text", "12,5", "12,5"),
+    ] {
+        // Each letter on the text that the last answer had, and then all of
+        // them within one round trip.
+        for at_once in [false, true] {
+            let begin = format!("out.focus(); {field}.value = ''; {field}.focus(); true");
+            on.page(&begin).await;
+            let mut state = on.get().await;
+            let id = state["field"]["id"].clone();
+            assert_eq!(state["field"]["value"], "", "{state}");
+            if at_once {
+                let rev = state["rev"].clone();
+                let edits: Vec<Value> = letters
+                    .char_indices()
+                    .map(|(at, text)| json!({ "rev": rev, "from": at, "to": at, "text": text }))
+                    .collect();
+                state = on.edit(&id, json!(edits)).await;
+            } else {
+                for letter in letters.chars() {
+                    let at = state["field"]["length"].clone();
+                    let edit = json!({ "rev": state["rev"], "from": at, "to": at, "text": letter });
+                    state = on.edit(&id, json!([edit])).await;
+                }
+            }
+            assert_eq!(
+                state["field"]["value"], value,
+                "{letters} at once {at_once}"
+            );
+            let there = on.page(&format!("{field}.value")).await;
+            assert_eq!(there, value, "{letters} at once {at_once}");
+        }
+    }
+
+    on.page("out.focus(); amount.value = ''; amount.focus(); true")
+        .await;
+    let state = on.get().await;
+    let id = state["field"]["id"].clone();
+    let pasted = json!([{ "rev": state["rev"], "from": 0, "to": 0, "text": "1,234.50" }]);
+    let state = on.edit(&id, pasted).await;
+    assert_eq!(state["field"]["value"], "1234.50", "{state}");
+    let point = json!([{ "rev": state["rev"], "from": 0, "to": 7, "text": "7." }]);
+    let state = on.edit(&id, point).await;
+    assert_eq!(state["field"]["value"], "7.", "{state}");
+    on.page("amount.value = '9'; true").await;
+    assert_eq!(on.get().await["field"]["value"], "9");
+    on.client.shutdown_async().await;
+}
+
 /// An edit counts once however often it is sent, and one for a field that is
 /// not there any more lands nowhere and is named.
 #[tokio::test]

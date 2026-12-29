@@ -1061,7 +1061,7 @@ impl Fields {
             edits.into_iter().filter(new).collect()
         };
         // A key is the browser's to press; what is between two goes at once.
-        for run in edits.chunk_by(|a, b| a.key.is_none() && b.key.is_none()) {
+        for run in edits.chunk_by(|a, b| a.is_text() && b.is_text()) {
             let refused = self.apply_run(viewer, field, run).await;
             let mut inner = self.lock();
             if let Some(taken) = inner.taken.get_mut(viewer) {
@@ -1111,6 +1111,12 @@ impl Fields {
             let (doc, _) = found.path.last().expect("a field is in a document");
             (doc.clone(), edits)
         };
+        if let Some(way) = run[0].step {
+            return match self.walk(Some(field), way.signum()).await {
+                Ok(()) => Vec::new(),
+                Err(_) => all(),
+            };
+        }
         let call = if let Some(key) = run[0].key.as_deref() {
             if self.press(key).await.is_err() {
                 return all();

@@ -33,7 +33,7 @@
     },
     "definitions": {
       "Edit": {
-        "description": "One thing the keyboard did: a stretch replaced (`from`, `to`, `text`), the caret moved (`select`), or a `key`.",
+        "description": "One thing the keyboard did: a stretch replaced (`from`, `to`, `text`), the caret moved (`select`), a `key`, or a `step` to another field.",
         "type": "object",
         "properties": {
           "from": {
@@ -87,6 +87,15 @@
             },
             "maxItems": 2,
             "minItems": 2
+          },
+          "step": {
+            "description": "`1` goes to the next field, `-1` to the previous one, once the edits before it are done. Those after it are for the field that was left.",
+            "default": null,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           },
           "text": {
             "default": null,

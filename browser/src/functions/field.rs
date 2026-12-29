@@ -34,7 +34,7 @@ pub struct FieldEditInput {
 }
 
 /// One thing the keyboard did: a stretch replaced (`from`, `to`, `text`), the
-/// caret moved (`select`), or a `key`.
+/// caret moved (`select`), a `key`, or a `step` to another field.
 #[derive(Clone, Deserialize, JsonSchema)]
 pub struct Edit {
     /// 1, 2, 3… for one viewer, over the video too. One not above the last
@@ -58,6 +58,17 @@ pub struct Edit {
     /// `Enter`, `Tab` or `Escape`.
     #[serde(default)]
     pub key: Option<String>,
+    /// `1` goes to the next field, `-1` to the previous one, once the edits
+    /// before it are done. Those after it are for the field that was left.
+    #[serde(default)]
+    pub step: Option<i32>,
+}
+
+impl Edit {
+    /// Letters and the caret are the page's script's to do, several at once.
+    pub fn is_text(&self) -> bool {
+        self.key.is_none() && self.step.is_none()
+    }
 }
 
 /// What is written stays out of the error, which goes in logs.
@@ -66,7 +77,10 @@ fn edits<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Edit>, D::Error> {
     let edits: Vec<Edit> = Value::deserialize(from)
         .and_then(|edits| serde_json::from_value(edits).map_err(serde::de::Error::custom))
         .map_err(|_: D::Error| {
-            refused("a list of { n, rev, from, to, text }, { n, rev, select: [from, to] } or { n, key }")
+            refused(
+                "a list of { n, rev, from, to, text }, { n, rev, select: [from, to] }, \
+                 { n, key } or { n, step }",
+            )
         })?;
     if edits.len() > MAX_EDITS {
         return Err(refused("at most 1000 in a call"));
