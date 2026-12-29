@@ -1,5 +1,5 @@
 import { ChevronDown } from '@iii-workers/icons'
-import { type RefObject, useEffect, useRef, useState } from 'react'
+import { type RefObject, useState } from 'react'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -13,9 +13,6 @@ import { approvalHolds } from '@/lib/chat-snooze'
 import type { Conversation } from '@/types/chat'
 import type { SettleActions } from './use-settle-actions'
 import type { SnoozeActions } from './use-snooze-actions'
-
-// Give a mouse a second click on the name before showing the menu.
-const DOUBLE_CLICK_MS = 350
 
 export interface ChatTitleActions {
   conversations: readonly Conversation[]
@@ -56,9 +53,6 @@ export function ChatTitleMenu({
   actions: ChatTitleActions
 }) {
   const [open, setOpen] = useState(false)
-  const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const cancelMenu = () => clearTimeout(pending.current)
-  useEffect(() => () => clearTimeout(pending.current), [])
   const { id } = conversation
   // Look through the chats below this one only while the menu is open.
   const hold =
@@ -71,33 +65,13 @@ export function ChatTitleMenu({
     snooze.available &&
     approvalHolds(conversations).has(id)
   return (
-    <DropdownMenu
-      open={open}
-      onOpenChange={(next, details) => {
-        cancelMenu()
-        const { event } = details
-        if (
-          next &&
-          event instanceof MouseEvent &&
-          event.detail > 0 &&
-          !('pointerType' in event && event.pointerType === 'touch')
-        ) {
-          details.cancel()
-          if (event.detail === 1)
-            pending.current = setTimeout(() => setOpen(true), DOUBLE_CLICK_MS)
-          return
-        }
-        setOpen(next)
-      }}
-    >
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger
+        // The first click opens the menu at once: nobody waits for a second one.
         onDoubleClick={() => {
-          cancelMenu()
           setOpen(false)
           onDetails()
         }}
-        onBlur={cancelMenu}
-        onKeyDown={cancelMenu}
         render={
           <Pressable
             ref={triggerRef}

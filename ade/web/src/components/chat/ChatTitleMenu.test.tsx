@@ -190,19 +190,11 @@ it.each([
   expect(title()).toBeNull()
 })
 
-it('opens the menu on a single mouse click', async () => {
-  await render()
-  await click(title())
-  await act(async () => void (await vi.advanceTimersByTimeAsync(500)))
-  expect(item('Conversation details')).toBeDefined()
-})
-
-it('opens the name directly on a double click without flashing the menu', async () => {
+it('opens the menu with the first click, and the name with a double click', async () => {
   await render()
   const button = title()
   await click(button)
-  await act(async () => void (await vi.advanceTimersByTimeAsync(150)))
-  expect(entries()).toHaveLength(0)
+  expect(item('Conversation details')).toBeDefined()
   await click(button, 2)
   await act(async () => {
     button?.dispatchEvent(
