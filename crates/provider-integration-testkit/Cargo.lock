@@ -1230,6 +1230,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-attachment-download"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
+name = "iii-attachment-names"
+version = "0.1.0"
+dependencies = [
+ "mention-contract",
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "iii-config-client"
 version = "0.1.0"
 dependencies = [
@@ -1550,6 +1569,15 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "mention-contract"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "mime"
@@ -1972,7 +2000,7 @@ dependencies = [
 
 [[package]]
 name = "provider-claude-code"
-version = "0.13.0"
+version = "0.14.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1982,6 +2010,8 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "iii-attachment-download",
+ "iii-attachment-names",
  "iii-sdk",
  "libc",
  "llm-router",
@@ -2110,7 +2140,7 @@ dependencies = [
 
 [[package]]
 name = "provider-openai-codex"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2607,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "secrets"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
