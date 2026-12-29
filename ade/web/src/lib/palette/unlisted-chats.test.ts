@@ -179,9 +179,7 @@ describe('withUnlistedChats', () => {
   })
 
   it('gives the rows that need no read before it reads', async () => {
-    const read = vi.fn(
-      (_: string) => new Promise<SessionMeta | null>(() => {}),
-    )
+    const read = vi.fn((_: string) => new Promise<SessionMeta | null>(() => {}))
     const onKnown = vi.fn()
     void withUnlistedChats(
       [

@@ -211,8 +211,7 @@ describe('CommandPalette row tags', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 200))
     })
-    const count = () =>
-      document.querySelectorAll('[data-palette-index]').length
+    const count = () => document.querySelectorAll('[data-palette-index]').length
     expect(document.body.textContent).toContain('Chat known')
     expect(count()).toBe(1)
     await act(async () => finish())
