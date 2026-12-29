@@ -193,8 +193,11 @@ pub struct Steer {
     /// The turn that took it.
     pub turn_id: String,
     /// What was typed; None while its attachments are saved (nothing is
-    /// typed yet).
+    /// typed yet). In the form it is compared in.
     pub text: Option<String>,
+    /// The same, as it was typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed: Option<String>,
     /// Claude Code's turn ended (a `turn_duration`, an interruption) since
     /// it was typed: Claude Code runs it right away, or never.
     #[serde(default)]
@@ -540,9 +543,11 @@ pub struct Sess {
     /// The last prompt Claude Code read, by the id it gives each turn of its
     /// own (`turnPromptId`, a hook's `prompt_id`), and when.
     pub prompt: Option<(String, u64)>,
-    /// The `!` message typed last, whole, until the transcript says its
-    /// command is over (`shell.rs`).
-    pub shell: Option<String>,
+    /// What the Chat typed last, while Claude Code may put it back in its
+    /// prompt (`put_back.rs`).
+    pub typed: Option<crate::cli::put_back::Typed>,
+    /// The number Claude Code gave the last long paste from the Chat.
+    pub pasted: Option<u32>,
     /// A Stop came while a held message's dialog was up, where Escape would
     /// decline the message: Claude stops at its next tool call, or once the
     /// dialog went. Only in the turn of its own it ran then.
@@ -716,7 +721,8 @@ impl Sess {
             due: Vec::new(),
             away: Vec::new(),
             prompt: None,
-            shell: None,
+            typed: None,
+            pasted: None,
             stop_owed: None,
             term_by_hand: None,
             none_beside: false,
@@ -840,12 +846,17 @@ pub struct SavedSession {
     /// Messages delivered here that the transcript had not shown yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub let_through: Vec<crate::cli::peer::Given>,
-    /// [`Sess::prompt`], [`Sess::shell`] and [`Sess::stop_owed`]: Claude Code
+    /// [`Sess::prompt`], [`Sess::typed`] and [`Sess::stop_owed`]: Claude Code
     /// goes on while the worker is away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<(String, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed: Option<crate::cli::put_back::Typed>,
+    /// Where a worker before `typed` kept a `!` command.
+    #[serde(default, skip_serializing)]
     pub shell: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pasted: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_owed: Option<crate::cli::message::Owed>,
     /// [`Sess::away`]: `offset` is past them.

@@ -79,6 +79,7 @@ const FORBIDDEN: &[&str] = &[
     "home::chat::talk",
     "home::state::get",
     "home::state::compare-and-set",
+    "palette::picked",
     "home::import",
     "home::here",
     "home::on-engine-change",

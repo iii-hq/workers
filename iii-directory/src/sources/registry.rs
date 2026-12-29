@@ -268,6 +268,7 @@ pub fn write_response(
                 continue;
             }
             let dest = agents_folder.join(format!("{id}.md"));
+            let _writes = super::lock_agent_writes();
             let current = read_existing(&dest)?;
             let same = current.as_deref() == Some(body);
             if let Some(current) = &current {
