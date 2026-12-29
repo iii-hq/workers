@@ -4,7 +4,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { act, Activity, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
-import { VscodePage } from './index'
+import { VscodePage } from '../src/page/index'
 
 vi.mock('@iii-dev/console-ui', () => {
   const box = ({ children }: { children: ReactNode }) => <>{children}</>
