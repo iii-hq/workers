@@ -253,17 +253,42 @@ pub(crate) fn group_runs(pid: u32) -> bool {
 #[cfg(target_os = "macos")]
 pub(crate) fn group_runs(pid: u32) -> bool {
     let mut pids = [0 as libc::pid_t; 1024];
-    // SAFETY: each call writes at most the size of the buffer it is given.
-    unsafe {
+    // SAFETY: each call writes at most the size of the buffer it is given. A
+    // listing that failed says 0, as an empty one does, and why in errno.
+    let listed = unsafe {
         let size = std::mem::size_of_val(&pids) as libc::c_int;
-        libc::proc_listpgrppids(pid as libc::pid_t, pids.as_mut_ptr().cast(), size);
-        pids.iter().filter(|pid| **pid != 0).any(|pid| {
+        *libc::__error() = 0;
+        let listed = libc::proc_listpgrppids(pid as libc::pid_t, pids.as_mut_ptr().cast(), size);
+        if *libc::__error() == 0 { listed } else { -1 }
+    };
+    any_runs(&pids, listed, |pid| {
+        // SAFETY: as above.
+        unsafe {
             let mut info: libc::proc_bsdinfo = std::mem::zeroed();
             let size = std::mem::size_of_val(&info) as libc::c_int;
             let into = std::ptr::from_mut(&mut info).cast();
-            libc::proc_pidinfo(*pid, libc::PROC_PIDTBSDINFO, 0, into, size) == size
-                && info.pbi_status != libc::SZOMB
-        })
+            let read = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, into, size);
+            (read == size).then_some(info.pbi_status == libc::SZOMB)
+        }
+    })
+}
+
+/// Whether one of the `listed` first `pids` runs; `ended` says of one that it
+/// only waits to be reaped, `None` when it can't be asked. A listing that failed
+/// or filled its room, and a process that can't be asked, are no proof that the
+/// group is idle: what runs unseen would be out of the person's reach.
+#[cfg(any(target_os = "macos", test))]
+fn any_runs(
+    pids: &[libc::pid_t],
+    listed: libc::c_int,
+    ended: impl Fn(libc::pid_t) -> Option<bool>,
+) -> bool {
+    let whole = usize::try_from(listed).ok().and_then(|n| pids.get(..n));
+    match whole {
+        Some(whole) if whole.len() < pids.len() => {
+            whole.iter().any(|pid| ended(*pid) != Some(true))
+        }
+        _ => true,
     }
 }
 
@@ -527,6 +552,24 @@ fn host_exec_error(e: String) -> ExecError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What macOS lists of a group, as `group_runs` reads it there.
+    #[test]
+    fn a_group_is_idle_only_when_all_of_it_was_seen_to_be() {
+        let pids = [7, 8, 9, 0];
+        let ended = |pid| (pid != 9).then_some(pid == 7);
+        assert!(!any_runs(&pids, 0, ended));
+        assert!(!any_runs(&pids, 1, ended));
+        assert!(any_runs(&pids, 2, ended), "8 runs");
+        let ended = |pid| (pid != 9).then_some(true);
+        assert!(!any_runs(&pids, 2, ended));
+        assert!(any_runs(&pids, 3, ended), "9 can't be asked");
+        let ended = |_| Some(true);
+        assert!(!any_runs(&pids, 3, ended));
+        assert!(any_runs(&pids, 4, ended), "there may be more");
+        assert!(any_runs(&pids, 5, ended));
+        assert!(any_runs(&pids, -1, ended), "it was not listed");
+    }
 
     fn test_cfg() -> ShellConfig {
         let mut c = ShellConfig {
