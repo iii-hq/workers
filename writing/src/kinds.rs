@@ -231,6 +231,8 @@ pub struct KindsResponse {
     pub kinds: Vec<KindRow>,
     /// The `writing_kind` declarations that don't count, and why.
     pub refused: Vec<Refused>,
+    /// The scopes that have settings of their own, such as `repo:owner/name`.
+    pub places: Vec<String>,
     /// `false` when the engine didn't answer: these are the last ones it named,
     /// and one with `running: false` may well run.
     pub complete: bool,
@@ -324,6 +326,7 @@ pub fn list(
     KindsResponse {
         kinds: ids.into_iter().map(row).collect(),
         refused: listed.refused,
+        places: config.scopes.keys().cloned().collect(),
         complete: listed.complete,
         automatic_model: models.automatic,
         chosen_model: models.chosen,

@@ -34,7 +34,7 @@ iii call writing::draft kind=greeting instructions="Two warm sentences to a new 
 |---|---|---|
 | `writing::title` | `{ kind, text, scope?, previous_title? }` | Writes a title: one line of at most 60 characters, never empty. Returns `{ title, model, usage? }` |
 | `writing::draft` | `{ kind, text, scope?, instructions?, previous?, change? }` | Writes a draft of a text of this kind. Returns `{ text, model, usage? }` |
-| `writing::kinds` | `{ scope? }` | Lists the kinds of text: `{ kinds: [{ id, label, worker, running, settings, defaults, asks }], refused: [{ id, function, worker, problem }], automatic_model, chosen_model, model_chosen, complete }` |
+| `writing::kinds` | `{ scope? }` | Lists the kinds of text: `{ kinds: [{ id, label, worker, running, settings, defaults, asks }], refused: [{ id, function, worker, problem }], places, automatic_model, chosen_model, model_chosen, complete }` |
 | `writing::on-config-change` | the `configuration::on-updated` event | Internal: reads the settings again |
 | `writing::configuration-id` | `{}` | Internal: the id of the settings entry, `{ id }` |
 | `writing::ui-content` | `{ path }` | Internal: the files of the settings page |
@@ -88,7 +88,9 @@ A worker adds a kind by putting `writing_kind` into the metadata of a function i
 
 For a draft, this worker lists the functions at most every 15 seconds, and sooner when it needs a kind it doesn't know yet. `writing::kinds` lists them on every call. Nothing has to be registered again when either side restarts. When two functions bring the same kind, the one whose id sorts first counts. `title` and `chat` are built in and can't be replaced; the [everyday kinds](#everyday-kinds) can. A declaration that loses is under `refused` too, with what holds its id.
 
-In `writing::kinds`, `defaults` is what the worker says about its kind: `instructions`, `template` and `max_chars`. `settings` is what the person saved for it. `asks` names every model that may get a text of this kind, as `provider::model` and in the order they are asked: the settings of the kind and of `scope` count, and the next model gets the text only when the one before can't write. It is empty when nothing can write now, and `null` when the router doesn't say. A page that tells a person where their text goes names all of them. `automatic_model` is the model that writes now while none is chosen, or `null`. `chosen_model` is the one chosen for all texts, always as `provider::model`, also when a shorter name such as `gpt-6-luna` was saved: then the first provider that has it and can write now, the one this worker asks first too. It is `null` when none is chosen, and when a shorter name can't be told now because no such provider can write or the router doesn't answer. `model_chosen` keeps the two apart: `true` whenever a model is saved for all texts. A worker that sends texts to the chosen model sends them to nobody while `model_chosen` is `true` and `chosen_model` is `null`, or when `model_chosen` is missing (an older `writing`).
+In `writing::kinds`, `places` are the scopes that have settings of their own.
+
+`defaults` is what the worker says about its kind: `instructions`, `template` and `max_chars`. `settings` is what the person saved for it. `asks` names every model that may get a text of this kind, as `provider::model` and in the order they are asked: the settings of the kind and of `scope` count, and the next model gets the text only when the one before can't write. It is empty when nothing can write now, and `null` when the router doesn't say. A page that tells a person where their text goes names all of them. `automatic_model` is the model that writes now while none is chosen, or `null`. `chosen_model` is the one chosen for all texts, always as `provider::model`, also when a shorter name such as `gpt-6-luna` was saved: then the first provider that has it and can write now, the one this worker asks first too. It is `null` when none is chosen, and when a shorter name can't be told now because no such provider can write or the router doesn't answer. `model_chosen` keeps the two apart: `true` whenever a model is saved for all texts. A worker that sends texts to the chosen model sends them to nobody while `model_chosen` is `true` and `chosen_model` is `null`, or when `model_chosen` is missing (an older `writing`).
 
 While a kind's worker is stopped, `writing::kinds` lists the kind with `running: false` and `defaults: null` if it has saved settings. A draft of it then needs `instructions`; its settings still count. When the engine doesn't answer, `complete` is `false`: the list is the last one it gave, and a draft of a kind that isn't in it fails with `writing/no_model`, also with `instructions`.
 
@@ -104,6 +106,10 @@ The error's `code` says what to do:
 | `writing/unknown_kind` | `writing::draft` only: no running worker brings this kind and the call has no `instructions`, or the worker's `writing_kind` is invalid | Start the worker that brings it, send `instructions`, or correct the `writing_kind` as the message says |
 
 While the worker is stopped, the engine answers `function_not_found`. Treat it like `writing/no_model`.
+
+## Write a text yourself
+
+In the ADE, open the command palette (Ctrl K, or Cmd K on a Mac), type `write` and choose **Write a text**, or a kind such as **Write: Email**. Type what you want to say, and what it answers if it does. **Generate** writes it; **Shorter**, **Try again** and **Undo** change it; **Into the chat** puts it into the message box without sending it, and **Copy** on the clipboard. When a place has settings of its own, such as a channel, you can choose it there.
 
 ## Which model writes
 

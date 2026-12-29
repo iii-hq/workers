@@ -148,3 +148,45 @@
   min-width: 180px;
   flex: 1;
 }
+
+[data-iii-ui='writing'] .writing-ui-window {
+  display: flex;
+  max-height: min(860px, calc(100dvh - 32px));
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+[data-iii-ui='writing'] .writing-ui-window label {
+  color: var(--color-ink-faint);
+  font-size: var(--text-sm);
+}
+
+[data-iii-ui='writing'] .writing-ui-window textarea {
+  flex-shrink: 0;
+}
+
+[data-iii-ui='writing'] :is(.writing-ui-window-choices, .writing-ui-window-row) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+[data-iii-ui='writing'] .writing-ui-start {
+  align-self: flex-start;
+}
+
+[data-iii-ui='writing'] .writing-ui-window-said {
+  min-width: 0;
+  color: var(--color-ink-faint);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+[data-iii-ui='writing'] .writing-ui-window-error {
+  margin: 0;
+  color: var(--color-alert);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
