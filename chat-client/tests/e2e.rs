@@ -348,6 +348,53 @@ impl Machine {
         self.get("chat-client::team::join", invite).await;
     }
 
+    /// A provider of accounts, as the `iii-cloud` worker is one, with somebody signed in to it here: `<who>-<machine>`.
+    async fn accounts(&self, signed_in: &'static str) {
+        const UNTIL: &str = "2099-01-01T00:00:00Z";
+        self.iii.register_function(
+            "identity-acme::token",
+            RegisterFunction::new(move |input: Value| {
+                let audience = input["audience"].as_str().unwrap();
+                Ok::<_, Error>(json!({
+                    "token": format!("{signed_in}/{audience}"),
+                    "expires_at": UNTIL,
+                }))
+            }),
+        );
+        self.iii.register_function(
+            "identity-acme::verify",
+            RegisterFunction::new(move |input: Value| {
+                let account = input["token"].as_str().unwrap().split_once('/').unwrap().0;
+                let (who, _) = account.split_once('-').unwrap();
+                Ok::<_, Error>(json!({
+                    "subject": who,
+                    "handle": who,
+                    "display_name": who,
+                    "machine": account,
+                    "expires_at": UNTIL,
+                }))
+            }),
+        );
+        self.answers("configuration::list").await;
+        let id = json!({ "id": "identity" });
+        let mut value = self.get("configuration::get", id).await["value"].take();
+        value["provider"] = "acme".into();
+        let set = json!({ "id": "identity", "value": value });
+        self.get("configuration::set", set).await;
+    }
+
+    /// Joins by the address alone, with the account that is signed in here.
+    async fn join_with_account(&self, address: &str) {
+        let join = json!({ "invite": address });
+        let mut last = self.ask("chat-client::team::join", join.clone()).await;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while let Err(error) = &last {
+            assert!(Instant::now() < deadline, "no account taken: {error}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            last = self.ask("chat-client::team::join", join.clone()).await;
+        }
+    }
+
     async fn say(&self, conversation: &str, text: &str) -> Value {
         let send = json!({ "conversation": conversation, "text": text });
         let sent = self.get("chat-client::message::send", send).await;
@@ -373,6 +420,21 @@ impl Machine {
             self.said(conversation).await == expected
         })
         .await;
+    }
+
+    /// The other machine shows a code; this one shows the same and lets it in.
+    async fn lets_in(&self, other: &Machine, name: &str) {
+        let code = other.status().await["pairing_code"].clone();
+        until("the first machine is asked", async || {
+            let machines = self.get("chat-client::machine::list", json!({})).await;
+            machines["waiting"][0]["code"] == code
+        })
+        .await;
+        let machines = self.get("chat-client::machine::list", json!({})).await;
+        let waiting = &machines["waiting"][0];
+        assert_eq!(waiting["name"], name);
+        let approve = json!({ "id": waiting["id"], "code": code });
+        self.get("chat-client::machine::approve", approve).await;
     }
 
     /// Every file of this machine that holds `text`.
@@ -459,17 +521,7 @@ async fn two_people_on_three_machines_talk_through_a_fourth() {
     // Ana's second machine shows a code; the first shows the same and lets it in.
     desktop.join(&server, "ana").await;
     desktop.stage("new_machine").await;
-    let code = desktop.status().await["pairing_code"].clone();
-    until("Ana's laptop is asked", async || {
-        let machines = ana.get("chat-client::machine::list", json!({})).await;
-        machines["waiting"][0]["code"] == code
-    })
-    .await;
-    let machines = ana.get("chat-client::machine::list", json!({})).await;
-    let waiting = &machines["waiting"][0];
-    assert_eq!(waiting["name"], "ana-desktop");
-    let approve = json!({ "id": waiting["id"], "code": code });
-    ana.get("chat-client::machine::approve", approve).await;
+    ana.lets_in(&desktop, "ana-desktop").await;
     desktop.stage("ready").await;
     desktop.sees("@bia", &["O contrato está fechado"]).await;
 
@@ -676,4 +728,63 @@ async fn a_session_that_the_proxy_ends_begins_again_and_nobody_is_told() {
     // A server that is away is another matter.
     server.others.pop().expect("the proxy came last");
     until("Ana is told", async || told().is_some()).await;
+}
+
+/// Without an invite: a provider, such as the `iii-cloud` worker, says who somebody is.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_has_an_account_joins_by_the_address_on_each_machine() {
+    let Some(binaries) = binaries() else {
+        return;
+    };
+    let (server, bia, desktop, ana) = tokio::join!(
+        Machine::server(&binaries),
+        Machine::person(&binaries, "bia-laptop"),
+        Machine::person(&binaries, "bia-desktop"),
+        Machine::person(&binaries, "ana-laptop"),
+    );
+    tokio::join!(
+        server.accounts("nobody-here"),
+        bia.accounts("bia-laptop"),
+        desktop.accounts("bia-desktop"),
+    );
+    let team = server.get("identity::team::get", json!({})).await;
+    let address = team["url"].as_str().unwrap();
+
+    ana.join(&server, "ana").await;
+    bia.join_with_account(address).await;
+    for person in [&ana, &bia] {
+        person.stage("new_person").await;
+        person.get("chat-client::setup::create", json!({})).await;
+        person.stage("ready").await;
+    }
+    until("Bia knows Ana", async || {
+        let direct = json!({ "people": ["ana"] });
+        bia.ask("chat-client::conversation::open-direct", direct)
+            .await
+            .is_ok()
+    })
+    .await;
+    bia.say("@ana", "Entrei com a minha conta").await;
+    ana.sees("@bia", &["Entrei com a minha conta"]).await;
+
+    // An invite would outlast the account, so there is none: the page shows the address in its place.
+    let host = address.trim_start_matches("ws://");
+    let invite = json!({ "name": "bia", "server": host });
+    let refused = bia.ask("identity::member::invite", invite).await;
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("with an account"), "{refused}");
+    let team = bia
+        .get("identity::team::get", json!({ "server": host }))
+        .await;
+    assert_eq!(team["url"], address);
+    let members = team["members"].as_array().unwrap();
+    let me = members.iter().find(|m| m["name"] == "bia").unwrap();
+    assert_eq!(me["provider"], "acme");
+    assert!(me["machines"][0]["expires_at"].is_string(), "{me:#}");
+
+    desktop.join_with_account(address).await;
+    desktop.stage("new_machine").await;
+    bia.lets_in(&desktop, "bia-desktop").await;
+    desktop.stage("ready").await;
+    desktop.sees("@ana", &["Entrei com a minha conta"]).await;
 }

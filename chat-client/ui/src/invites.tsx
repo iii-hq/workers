@@ -8,6 +8,7 @@ import { CopyButton, Face, SwitchRow, useWhen } from './bits'
 import { enterSubmits, Field } from './dialogs'
 import type { ChatModel } from './model'
 import { say } from './say'
+import { at, type TeamList } from './team'
 
 export function Group({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
@@ -27,30 +28,6 @@ export function InviteText({ invite, text }: { invite: Invite; text: string }) {
       <p>{text}</p>
     </Card>
   )
-}
-
-interface OpenInvite {
-  id: string
-  name: string
-  admin: boolean
-  expires_at: string
-}
-
-interface Member {
-  name: string
-  display_name: string
-  admin: boolean
-  /** False for somebody who was removed: their name is still theirs. */
-  active: boolean
-  machines: unknown[]
-}
-
-interface TeamList {
-  host: string | null
-  /** Where the others reach this computer. */
-  url: string | null
-  members: Member[]
-  invites: OpenInvite[]
 }
 
 export const ADDRESS = 'An address begins with wss://, or with ws:// inside your own network.'
@@ -154,8 +131,6 @@ function Address({ model, team, onChanged }: { model: ChatModel; team: TeamList;
     </Group>
   )
 }
-
-const at = (server: string | null) => (server ? { server } : {})
 
 export function Invites({
   model,

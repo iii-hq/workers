@@ -23,8 +23,10 @@ this machine's keys.
 ## Quickstart
 
 Open **Team chat** in the ADE, or in the iii app, and paste the invite that an
-admin gave you. Save the recovery code it shows: with your machines lost, it is
-the only way back to your private messages.
+admin gave you. With an account of the team's provider, such as iii cloud (see
+[`identity`](https://github.com/iii-hq/workers/tree/main/identity)), paste the
+team's address instead. Save the recovery code it shows: with your machines
+lost, it is the only way back to your private messages.
 
 Your agents can use the chat, too:
 
@@ -48,6 +50,9 @@ shows the same code and lets it in, with your earlier private messages. You
 remove a machine in the same place, and a removed one deletes its copy the next
 time it connects. A machine that leaves the team by itself is taken off your
 list by your next machine that connects.
+
+Who is on the team with an account gets no invite there: sign in with the same
+account on the other machine and paste the team's address, which the page shows.
 
 Your machines tell you when another one asks to come in, or came in elsewhere.
 If one that asks is not yours, press **Not mine**: it cannot ask again, nor start

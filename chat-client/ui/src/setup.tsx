@@ -264,9 +264,9 @@ function whatIsWrong(line: string): string | null {
   return null
 }
 
-/** Why the team did not take it, when the line itself says so better than the server can. */
+/** Who comes with an account pastes only the address. For everybody else that is an invite without its half. */
 const whyRefused = (line: string, error: unknown): unknown =>
-  line.includes('#')
+  line.includes('#') || !say(error).includes('no account to come with')
     ? error
     : new Error('This is only the address of the team. Paste the whole line you got, with the part after the #.')
 

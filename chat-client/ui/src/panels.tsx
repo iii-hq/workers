@@ -17,12 +17,13 @@ import {
 } from '@iii-workers/icons'
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { type Conversation, type Invite, type Person, THIS_ENGINE } from './api'
-import { ActButton, Avatar, SwitchRow, Tile, useWhen } from './bits'
+import { ActButton, Avatar, CopyButton, SwitchRow, Tile, useWhen } from './bits'
 import { AddPeople, channelName, Field, isName } from './dialogs'
 import { Group, Invites, InviteText } from './invites'
 import { useChat } from './model'
 import { useScreen } from './screen'
 import { RecoveryCode } from './setup'
+import { addressForAccount, at, type TeamList } from './team'
 
 export function Panel({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const { narrow } = useScreen()
@@ -489,6 +490,20 @@ export function Machines({ onClose }: { onClose: () => void }) {
       stale = true
     }
   }, [open, model])
+  const team = here ? null : (status.team?.id ?? null)
+  const name = me?.name ?? status.team?.name
+  const [address, setAddress] = useState<string | null>(null)
+  useEffect(() => {
+    let stale = false
+    model.identity<TeamList>('team::get', at(team)).then(
+      (t) => !stale && setAddress(addressForAccount(t, name)),
+      // Without the list there is still the button, and the team says why it makes no invite.
+      () => {},
+    )
+    return () => {
+      stale = true
+    }
+  }, [model, team, name])
   const [refused, setRefused] = useState<string | null>(null)
   const code = machines.find((m) => m.recovery)
   return (
@@ -584,9 +599,16 @@ export function Machines({ onClose }: { onClose: () => void }) {
       </Group>
       <Group title="Add another machine">
         <p className="tc-panel__faint">
-          Make an invite here, paste it in Team chat on the other machine, then let that machine in from this one.
+          {address
+            ? 'You are here with an account. On the other machine, sign in with the same account, paste this address in Team chat where it asks for your invite, then let that machine in from this one.'
+            : 'Make an invite here, paste it in Team chat on the other machine, then let that machine in from this one.'}
         </p>
-        {invite ? (
+        {address ? (
+          <div className="tc-address">
+            <code>{address}</code>
+            <CopyButton label="Copy address" text={address} />
+          </div>
+        ) : invite ? (
           <InviteText
             invite={invite}
             text="Only for a machine of yours: whoever has it can sign in as you. It works once. After that, a code shows here for you to compare."
@@ -598,8 +620,8 @@ export function Machines({ onClose }: { onClose: () => void }) {
               void run('invite', async () =>
                 setInvite(
                   await model.identity<Invite>('member::invite', {
-                    name: me?.name ?? status.team?.name,
-                    ...(here ? {} : { server: status.team?.id }),
+                    name,
+                    ...at(team),
                   }),
                 ),
               )
