@@ -139,6 +139,9 @@
   `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
   conversation with limits iii is told that a card, not words, takes the yes. No agent
   calls `voice::talk::*`.
+- **Agents link the chats they name.** The default prompt says to write
+  `@session(id="…")` for a chat, never a bare id, also without the `judge`
+  worker, whose `<mention_providers>` block was the only thing that named it.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

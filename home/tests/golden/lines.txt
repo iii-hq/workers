@@ -246,6 +246,16 @@ github::api  each time
 github::branch::create  each time
 github::commit::create  each time
 github::exec  each time
+github::gist::comment  each time
+github::gist::comment::delete  each time
+github::gist::comment::edit  each time
+github::gist::comments  asks
+github::gist::create  each time
+github::gist::delete  each time
+github::gist::edit  each time
+github::gist::list  asks
+github::gist::revisions  asks
+github::gist::view  asks
 github::info  read
 github::issue::close  each time
 github::issue::comment  each time
