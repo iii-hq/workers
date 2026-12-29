@@ -323,13 +323,11 @@ describe('ConversationRow row actions', () => {
         'data-caret-placeholder',
       )
     }
-    for (const variant of ['folder', 'folder-multiline'] as const) {
-      const line = html({ variant, touch: true }, true)
-      order(line, 'data-row-title', caret, 'data-row-time', 'data-row-controls')
-      expect(html({ variant, touch: true }, false)).not.toContain(
-        'data-caret-placeholder',
-      )
-    }
+    const line = html({ variant: 'folder', touch: true }, true)
+    order(line, 'data-row-title', caret, 'data-row-time', 'data-row-controls')
+    expect(html({ variant: 'folder', touch: true }, false)).not.toContain(
+      'data-caret-placeholder',
+    )
   })
 
   it('names its session, since the model may rename the title', () => {
@@ -580,7 +578,7 @@ describe('ConversationRow gestures', () => {
     onDiscardDraft: vi.fn(),
   }
 
-  it.each(['folder', 'folder-multiline', 'slim'] as const)(
+  it.each(['folder', 'slim'] as const)(
     'leaves the title of a one-line row its half (%s)',
     (variant) => {
       const view = { ...CARD, variant }

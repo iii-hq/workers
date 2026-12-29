@@ -28,6 +28,7 @@ import { sidebarRowContent } from './sidebarRowContent'
 import {
   CARD_GAP_PX,
   namesHarness,
+  namesModel,
   resolveSidebarRowShape,
   sidebarRowItemFlexClassName,
 } from './sidebarRowLines'
@@ -112,8 +113,6 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
           { id: 'title', form: null },
           titleStretches,
         ),
-        // Beside a status in words it is the title that gives way.
-        variant === 'folder-multiline' && 'min-w-0',
         shouldRecede ? 'font-normal' : 'font-medium',
         titleWraps ? 'line-clamp-2 break-words whitespace-normal' : 'truncate',
         'group-hover/sidebar-row:text-ink group-focus-visible/sidebar-row:text-ink',
@@ -137,9 +136,11 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       topStatus={topStatus}
       status={status}
       thread={thread}
+      // On one line the title has the room.
+      iconOnly={variant !== 'card'}
     />
   ) : props.hasWoken ? (
-    <WokeLabel />
+    <WokeLabel iconOnly={variant !== 'card'} />
   ) : (
     <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
   )
@@ -197,12 +198,9 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
     !layout.hidden.some((token) => token.id === id)
   const slotTime =
     layout.top.at(-1)?.id === 'time' ? layout.top.at(-1) : undefined
-  // One-line rows and those under a project always show it there. A hidden time leaves the status in
-  // the corner, so a status never goes missing.
-  const ownsTime =
-    variant === 'folder-multiline'
-      ? props.underProject || shows('time')
-      : variant !== 'card' || slotTime !== undefined
+  // One-line rows always show it there. A hidden time leaves the status in the corner, so a status
+  // never goes missing.
+  const ownsTime = variant !== 'card' || slotTime !== undefined
   const slot = ownsTime || (saysMore && !shows('time')) ? time : null
   const statusSlot = <SidebarStatusSlot row={props}>{slot}</SidebarStatusSlot>
 
@@ -214,8 +212,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
           // A kept line holds its height with nothing on it.
           'mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-xs text-ink-faint',
           LINE_END_ROOM,
-          variant === 'card' &&
-            titleLine === 'bottom' &&
+          titleLine === 'bottom' &&
             (titleWraps
               ? titleGrows
                 ? 'min-h-5 items-start'
@@ -243,12 +240,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
     // The list says how far in a row stands (conversation-tree.css).
     variant === 'folder' &&
       'flex items-center gap-2.5 ps-(--thread-row-inset) pe-2.5',
-    variant === 'folder-multiline' &&
-      'flex flex-col justify-center py-1.5 ps-(--thread-row-inset) pe-2.5',
-    (variant === 'slim' ||
-      variant === 'folder' ||
-      (variant === 'folder-multiline' && metaLine === null)) &&
-      (touch ? 'h-11' : 'h-9'),
+    variant !== 'card' && (touch ? 'h-11' : 'h-9'),
   )
   const projectIcon =
     project && shows('projectIcon') ? (
@@ -265,10 +257,13 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
     ) : null
 
   // The pin sits after a leading project icon, where it sat before the line could be arranged, or
-  // after the harness that stands in for one.
+  // after the harness or the model that stands in for one.
   const topTokens = (lines.top ?? []).filter((token) => token !== slotTime)
   const leadingTopTokens =
-    topTokens[0]?.id === 'projectIcon' || topTokens.some(namesHarness) ? 1 : 0
+    topTokens[0]?.id === 'projectIcon' ||
+    topTokens.some((token) => namesHarness(token) || namesModel(token))
+      ? 1
+      : 0
 
   return (
     // The files' target is the whole place in the list, the gap to the next card included.
@@ -307,7 +302,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
         {variant === 'card' ? (
           <div
             className={cn(
-              'px-2.5 py-2',
+              'py-2 ps-(--thread-row-inset,0.625rem) pe-2.5',
               titleGrows
                 ? 'min-h-(--sidebar-card-height)'
                 : 'h-(--sidebar-card-height)',
@@ -368,45 +363,18 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
           </div>
         ) : (
           <>
-            {/* `contents` keeps one-line rows a single flex row. */}
-            <div
-              data-row-line="title"
-              className={
-                variant === 'folder-multiline'
-                  ? 'flex h-6 min-w-0 items-center gap-2.5'
-                  : 'contents'
-              }
-            >
-              {/* Clipped, as on a card: the status slot keeps its room. */}
-              <div
-                className={
-                  variant === 'folder-multiline'
-                    ? 'flex min-w-0 flex-1 items-center gap-2.5 overflow-x-clip'
-                    : 'contents'
-                }
-              >
-                {variant === 'slim' ? projectIcon : null}
-                {draftIndicator}
-                {title}
-                {variant === 'folder-multiline' && lines.middle
-                  ? items(lines.middle)
-                  : null}
-                {pinIndicator}
-                {props.tag}
-              </div>
-              {variant === 'folder-multiline' || !shows('terminals')
-                ? null
-                : props.terminals}
-              {variant === 'folder-multiline' || !shows('issues')
-                ? null
-                : props.issueBadge}
-              {/* A finger finds ⋯ at the edge of every row. With a pointer the
+            {variant === 'slim' ? projectIcon : null}
+            {draftIndicator}
+            {title}
+            {pinIndicator}
+            {props.tag}
+            {shows('terminals') ? props.terminals : null}
+            {shows('issues') ? props.issueBadge : null}
+            {/* A finger finds ⋯ at the edge of every row. With a pointer the
  caret closes the row: hover's wider controls would push it. */}
-              {touch ? props.caret : null}
-              {statusSlot}
-              {touch ? null : props.caret}
-            </div>
-            {variant === 'folder-multiline' ? metaLine : null}
+            {touch ? props.caret : null}
+            {statusSlot}
+            {touch ? null : props.caret}
           </>
         )}
       </ThreadHoverCardTrigger>

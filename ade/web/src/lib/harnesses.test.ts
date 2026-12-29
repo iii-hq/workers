@@ -261,9 +261,14 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     )
   })
 
-  it('names a harness the catalogue doesn’t list by its id, with every control', () => {
-    const entry = harnessEntry(parseHarnessCatalog(LIST), 'claude-code')
-    expect(entry).toMatchObject({ id: 'claude-code', name: 'claude-code' })
+  it('names a harness the catalogue doesn’t list as people know it, else by its id, with every control', () => {
+    const catalog = parseHarnessCatalog(LIST)
+    const names = ['claude-code', 'acp-codex', 'acp-other'].map(
+      (id) => harnessEntry(catalog, id).name,
+    )
+    expect(names).toEqual(['Claude Code', 'Codex', 'acp-other'])
+    const entry = harnessEntry(catalog, 'claude-code')
+    expect(entry.id).toBe('claude-code')
     expect(entry.capabilities).toEqual(ALL_HARNESS_CAPABILITIES)
     expect(harnessEntry(BUILT_IN_CATALOG, 'iii').name).toBe('iii')
   })
