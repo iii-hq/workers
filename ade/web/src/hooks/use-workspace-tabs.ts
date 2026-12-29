@@ -40,11 +40,15 @@ import {
   parseChatPanels,
   type ShownChats,
   withChatPanels,
-  withoutPanel,
   withPaneChat,
   withPanelOpened,
 } from '@/lib/chat-panels'
-import { inChatView, projectTab } from '@/lib/chat-panels-view'
+import {
+  chatBeside,
+  inChatView,
+  projectTab,
+  withPanelClosed,
+} from '@/lib/chat-panels-view'
 import {
   askingChatIn,
   chatsShown,
@@ -403,8 +407,13 @@ export interface UseWorkspaceTabsReturn {
   movePaneTab: (id: string, paneId: string, from: number, to: number) => void
   /** Give what a pane shows to one chat, or to every chat (`null`). */
   givePaneToChat: (id: string, paneId: string, chatId: string | null) => void
-  /** Close a chat's pane whichever chat is on screen. */
-  closeChatPane: (paneId: string, tabIds?: readonly string[]) => void
+  /** Close a chat's pane whichever chat is on screen. `beside` is the chat it
+      stood beside: another one's is closed there, and stays its own. */
+  closeChatPane: (
+    paneId: string,
+    tabIds?: readonly string[],
+    beside?: string,
+  ) => void
   /** Pages closed beside a chat that its sub-agents still have open. */
   closedPages: ClosedPagesActions
 }
@@ -1103,25 +1112,37 @@ export function useWorkspaceTabs({
   )
 
   const closeChatPane = useCallback(
-    (paneId: string, tabIds?: readonly string[]) =>
-      write(() => (state) => ({
-        ...state,
-        chatPanels: withoutPanel(state.chatPanels ?? {}, paneId, tabIds),
-      })),
+    (paneId: string, tabIds?: readonly string[], beside?: string) =>
+      write(
+        () => (state) =>
+          withPanelClosed(
+            state,
+            paneId,
+            tabIds,
+            beside,
+            latestRef.current.partOf,
+          ),
+      ),
     [write],
   )
 
   const closedPagesActions = useMemo(
     (): ClosedPagesActions => ({
       elsewhere: (chatId) =>
-        pagesElsewhere(chatId, closedPages, chatPanels, partOf),
+        pagesElsewhere(
+          chatId,
+          closedPages,
+          chatPanels,
+          (id) => chatBeside(id, shown[activeTabId] ?? [], partOf)?.chatId,
+          partOf,
+        ),
       bringBack: (chatId, page) =>
         write(() => (state) => ({
           ...state,
           closedPages: withPageBack(state.closedPages ?? {}, chatId, page),
         })),
     }),
-    [chatPanels, closedPages, partOf, write],
+    [activeTabId, chatPanels, closedPages, partOf, shown, write],
   )
 
   const givePaneToChat = useCallback(

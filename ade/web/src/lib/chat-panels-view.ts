@@ -6,8 +6,10 @@
 import {
   type ChatPanel,
   type ChatPanels,
+  chatHasScreen,
   type ShownChat,
   type ShownChats,
+  withoutPanel,
   withPanelsOf,
 } from '@/lib/chat-panels'
 import { type PaneTab, paneTabsOf } from '@/lib/pane-tabs'
@@ -95,7 +97,7 @@ function panelsBeside(
   const pages = new Set(
     own.flatMap(({ panel }) => tabsOf(panel).map((tab) => tab.screen)),
   )
-  for (const page of closed[chat.chatId] ?? []) pages.add(page)
+  for (const page of closed[chat.chatId]?.pages ?? []) pages.add(page)
   if (opening !== undefined) pages.add(opening)
   // In the order they were started: stored, a chat just edited comes last.
   const since = (id: string) => partOf?.(id)?.since ?? 0
@@ -395,6 +397,21 @@ function settleTab(
   }
 }
 
+/** Whether one of the parts of `chatId` has `screen` open. */
+function partHas(
+  chatId: string,
+  screen: TabScreen,
+  all: ChatPanels,
+  besideOf: (id: string) => string | undefined,
+): boolean {
+  return Object.keys(all).some(
+    (id) =>
+      id !== chatId &&
+      besideOf(id) === chatId &&
+      chatHasScreen(all, id, screen),
+  )
+}
+
 /** The pages an edit closed beside each chat that a part of it has open: its
     own page, whose copy would come up now, or the part's. */
 function withClosings(
@@ -405,27 +422,65 @@ function withClosings(
   rules: ChatViewRules,
 ): ClosedPages {
   const chats = chatColumns(after, rules.shown[after.id] ?? [])
+  const besideOf = (id: string) =>
+    chatBeside(id, chats, rules.partOf)?.chatId
+  /** Every page on screen, with the chat it stands beside. */
   const pagesOf = (tab: WorkspaceTab) =>
-    tabPaneIds(tab).flatMap((paneId) =>
-      paneTabsOf(tab, paneId).map(({ screen }) => ({ paneId, screen })),
+    tabPaneIds(tab).flatMap((paneId) => {
+      const owner = tab.paneChats?.[paneId]
+      const chatId = owner === undefined ? undefined : besideOf(owner)
+      return paneTabsOf(tab, paneId).map((entry) => ({ ...entry, chatId }))
+    })
+  const still = pagesOf(after)
+  return pagesOf(before).reduce((next, { id, screen, chatId }) => {
+    // Given to every chat it is still there, as itself.
+    const stands = still.some(
+      (page) =>
+        page.id === id || (page.chatId === chatId && page.screen === screen),
     )
-  const still = new Set(pagesOf(after).map(({ screen }) => screen))
-  const gone = pagesOf(before).filter(({ screen }) => !still.has(screen))
-  let next = closed
-  for (const { paneId, screen } of gone) {
-    const owner = before.paneChats?.[paneId]
-    const chatId =
-      owner && chatBeside(owner, chats, rules.partOf)?.chatId
-    if (!chatId) continue
-    const partHasIt = Object.entries(all).some(
-      ([id, { panels }]) =>
-        id !== chatId &&
-        chatBeside(id, chats, rules.partOf)?.chatId === chatId &&
-        panels.some((panel) => tabsOf(panel).some((tab) => tab.screen === screen)),
-    )
-    if (partHasIt) next = withPagesClosed(next, chatId, [screen])
+    return chatId && !stands && partHas(chatId, screen, all, besideOf)
+      ? withPagesClosed(next, chatId, [screen])
+      : next
+  }, closed)
+}
+
+/**
+ * Close a pane that has left the screen with its chat meanwhile. `beside` is
+ * the chat it stood beside: another one's panel is closed there only.
+ */
+export function withPanelClosed(
+  state: WorkspaceState,
+  paneId: string,
+  tabIds: readonly string[] | undefined,
+  beside: string | undefined,
+  partOf?: PartOf,
+): WorkspaceState {
+  const all = state.chatPanels ?? {}
+  const [owner, set] =
+    Object.entries(all).find(([, { panels }]) =>
+      panels.some(({ id }) => id === paneId),
+    ) ?? []
+  const panel = set?.panels.find(({ id }) => id === paneId)
+  if (!owner || !panel) return state
+  const pages = tabsOf(panel)
+    .filter(({ id }) => !tabIds || tabIds.includes(id))
+    .map(({ screen }) => screen)
+  const chatPanels =
+    beside === undefined || beside === owner
+      ? withoutPanel(all, paneId, tabIds)
+      : all
+  if (beside === undefined) return { ...state, chatPanels }
+  const here = [{ paneId: '', chatId: beside }]
+  const besideOf = (id: string) => chatBeside(id, here, partOf)?.chatId
+  return {
+    ...state,
+    chatPanels,
+    closedPages: withPagesClosed(
+      state.closedPages ?? {},
+      beside,
+      pages.filter((page) => partHas(beside, page, chatPanels, besideOf)),
+    ),
   }
-  return next
 }
 
 /** Run a workspace edit on the tabs as this browser draws them, and store what

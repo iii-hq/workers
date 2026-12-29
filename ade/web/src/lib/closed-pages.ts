@@ -12,7 +12,7 @@
  */
 
 import { createContext } from 'react'
-import type { ChatPanels } from '@/lib/chat-panels'
+import { type ChatPanels, chatHasScreen } from '@/lib/chat-panels'
 import type { PartOf } from '@/lib/session-parents'
 import {
   isValidScreen,
@@ -20,21 +20,28 @@ import {
   type WorkspaceLayoutDocument,
 } from '@/lib/workspace-tabs'
 
-export type ClosedPages = Readonly<Record<string, readonly TabScreen[]>>
+interface ClosedSet {
+  /** When one was closed last, epoch ms: the longest unchanged leave first. */
+  at: number
+  pages: readonly TabScreen[]
+}
+
+/** By the chat they were closed beside. */
+export type ClosedPages = Readonly<Record<string, ClosedSet>>
 
 const CLOSED_PAGES_KEY = 'chatClosedPages'
 /** As many chats as have panels (`MAX_CHATS_WITH_PANELS`). */
 const MAX_CHATS = 300
-/** As far up as `crates/calling-chat` looks. */
-const MAX_PARENTS = 8
 
 export function parseClosedPages(layout: WorkspaceLayoutDocument): ClosedPages {
   const raw = layout[CLOSED_PAGES_KEY]
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
   return Object.fromEntries(
-    Object.entries(raw).flatMap(([chatId, pages]) => {
+    Object.entries(raw).flatMap(([chatId, set]) => {
+      const { at, pages } = (set ?? {}) as Record<string, unknown>
       const kept = Array.isArray(pages) ? pages.filter(isValidScreen) : []
-      return kept.length > 0 ? [[chatId, kept]] : []
+      if (kept.length === 0) return []
+      return [[chatId, { at: typeof at === 'number' ? at : 0, pages: kept }]]
     }),
   )
 }
@@ -43,8 +50,9 @@ export function withClosedPages(
   layout: WorkspaceLayoutDocument,
   closed: ClosedPages,
 ): WorkspaceLayoutDocument {
-  // The chats closed last stay.
-  const kept = Object.entries(closed).slice(-MAX_CHATS)
+  const kept = Object.entries(closed)
+    .sort(([, a], [, b]) => b.at - a.at)
+    .slice(0, MAX_CHATS)
   return { ...layout, [CLOSED_PAGES_KEY]: Object.fromEntries(kept) }
 }
 
@@ -54,11 +62,12 @@ export function withPagesClosed(
   closed: ClosedPages,
   chatId: string,
   pages: readonly TabScreen[],
+  now: () => number = Date.now,
 ): ClosedPages {
-  const { [chatId]: before = [], ...rest } = closed
+  const before = closed[chatId]?.pages ?? []
   const added = pages.filter((page) => !before.includes(page))
   if (added.length === 0) return closed
-  return { ...rest, [chatId]: [...before, ...added] }
+  return { ...closed, [chatId]: { at: now(), pages: [...before, ...added] } }
 }
 
 export function withPageBack(
@@ -66,10 +75,10 @@ export function withPageBack(
   chatId: string,
   page: TabScreen,
 ): ClosedPages {
-  const { [chatId]: before = [], ...rest } = closed
-  if (!before.includes(page)) return closed
-  const left = before.filter((candidate) => candidate !== page)
-  return left.length > 0 ? { ...rest, [chatId]: left } : rest
+  const { [chatId]: before, ...rest } = closed
+  if (!before?.pages.includes(page)) return closed
+  const pages = before.pages.filter((candidate) => candidate !== page)
+  return pages.length > 0 ? { ...rest, [chatId]: { ...before, pages } } : rest
 }
 
 /** A page closed beside a chat that one of its parts still has open. */
@@ -79,35 +88,25 @@ export interface PageElsewhere {
   owner: string
 }
 
-function isPartOf(id: string, chatId: string, partOf: PartOf): boolean {
-  let parent = partOf(id)?.parent
-  for (let up = 0; parent !== undefined && up < MAX_PARENTS; up += 1) {
-    if (parent === chatId) return true
-    parent = partOf(parent)?.parent
-  }
-  return false
-}
-
-/** Each page once, with the one that would be shown if it were brought back. */
+/** What bringing back would show beside `chatId`: each page once, with the one
+    it would be shown for. */
 export function pagesElsewhere(
   chatId: string,
   closed: ClosedPages,
   panels: ChatPanels,
+  /** The chat on screen that another one's panels stand beside. */
+  besideOf: (id: string) => string | undefined,
   partOf: PartOf,
 ): PageElsewhere[] {
-  const pages = closed[chatId]
+  const pages = closed[chatId]?.pages
   if (!pages) return []
   const parts = Object.keys(panels)
-    .filter((id) => isPartOf(id, chatId, partOf))
+    .filter((id) => id !== chatId && besideOf(id) === chatId)
     .sort((a, b) => (partOf(a)?.since ?? 0) - (partOf(b)?.since ?? 0))
   return pages.flatMap((page) => {
-    const owner = parts.find((id) =>
-      panels[id].panels.some(
-        (panel) =>
-          panel.screen === page ||
-          panel.tabs?.some((tab) => tab.screen === page),
-      ),
-    )
+    // Its own copy stands there.
+    if (chatHasScreen(panels, chatId, page)) return []
+    const owner = parts.find((id) => chatHasScreen(panels, id, page))
     return owner === undefined ? [] : [{ page, owner }]
   })
 }

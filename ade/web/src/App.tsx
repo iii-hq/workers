@@ -779,8 +779,9 @@ interface PanelPresence {
   paneId: string
   direction: PanelMotionDirection
   token: number
-  /** The tabs it had when it was closed. */
+  /** The tabs it had when it was closed, and the chat it stood beside. */
   tabIds?: readonly string[]
+  beside?: string
 }
 
 interface PendingPanelEntry {
@@ -793,6 +794,7 @@ interface PendingPanelRemoval {
   tabId: string
   paneId: string
   tabIds: readonly string[]
+  beside?: string
 }
 
 interface PanelDragState {
@@ -898,7 +900,11 @@ export function WorkspacePanes({
       exitingPanelRef.current = null
       setExitingPanel(null)
       // It left with its chat before it was gone: close it there.
-      workspaceRef.current.closeChatPane(exiting.paneId, exiting.tabIds)
+      workspaceRef.current.closeChatPane(
+        exiting.paneId,
+        exiting.tabIds,
+        exiting.beside,
+      )
     }
     const previousLayout = previousPanelLayoutRef.current
     if (previousLayout.signature === layoutSignature) {
@@ -1279,6 +1285,7 @@ export function WorkspacePanes({
             tabId: activeTab.id,
             paneId,
             tabIds: tabIdsOf(paneId),
+            beside: chatOfPanel(workspaceRef.current.activeTab, paneId)?.chatId,
           })
         }
         return
@@ -1308,6 +1315,7 @@ export function WorkspacePanes({
         direction: panelMotionDirection(column, columns),
         token: ++panelMotionTokenRef.current,
         tabIds: tabIdsOf(paneId),
+        beside: chatOfPanel(workspaceRef.current.activeTab, paneId)?.chatId,
       }
       exitingPanelRef.current = nextExit
       setExitingPanel(nextExit)
@@ -1354,7 +1362,11 @@ export function WorkspacePanes({
       }
       const column = paneIds.indexOf(pending.paneId)
       if (column < 0)
-        workspaceRef.current.closeChatPane(pending.paneId, pending.tabIds)
+        workspaceRef.current.closeChatPane(
+          pending.paneId,
+          pending.tabIds,
+          pending.beside,
+        )
       if (column < 0 || columns <= 1) continue
       requestPanelRemoval(column)
       return
