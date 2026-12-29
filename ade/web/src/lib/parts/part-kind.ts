@@ -38,8 +38,8 @@ export interface PartKind<T extends PartOffer = PartOffer> {
   /** The person's own choice, on this screen. */
   choose(key: string): void
   answer(yes: boolean): void
-  /** What the engine has. Answers with a choice it has to be given. */
-  receive(value: unknown): string | null
+  /** What the engine has. A choice made here that it hasn't got goes up. */
+  receive(value: unknown): void
   /** Where a choice is stored besides this browser. */
   storeWith(save: ((value: string) => Promise<void>) | undefined): void
 }
@@ -50,21 +50,31 @@ interface Kept {
   choice: string | null
   /** The engine has it. */
   sent: boolean
+  /** The engine has answered here before. */
+  met: boolean
   /** The worker's look drawn here now: new code of it is no question. */
   inUse: string | null
   yes: Record<string, string>
   no: string[]
 }
 
-const NOTHING: Kept = { choice: null, sent: true, inUse: null, yes: {}, no: [] }
+const NOTHING: Kept = {
+  choice: null,
+  sent: true,
+  met: false,
+  inUse: null,
+  yes: {},
+  no: [],
+}
 const isOwn = (key: string) => key.startsWith('ade:')
 
 function readKept(raw: string | null): Kept {
   try {
-    const { choice, sent, inUse, yes, no } = JSON.parse(raw ?? '{}')
+    const { choice, sent, met, inUse, yes, no } = JSON.parse(raw ?? '{}')
     return {
       choice: readPartChoice(choice),
       sent: sent !== false,
+      met: met === true,
       inUse: readPartChoice(inUse),
       yes: Object.fromEntries(
         Object.entries(yes ?? {}).filter(
@@ -103,7 +113,7 @@ export function createPartKind<T extends PartOffer>({
   /** Kept for this visit alone, where the browser stores nothing. */
   let unsaved: Kept | undefined
   let save: ((value: string) => Promise<void>) | undefined
-  let saving = 0
+  let saving = false
   let current: PartView<T>
 
   const kept = (): Kept => {
@@ -184,6 +194,26 @@ export function createPartKind<T extends PartOffer>({
     settle()
   }
 
+  /** One at a time, so the engine ends up with the choice made last. */
+  const store = () => {
+    const { choice, sent } = kept()
+    if (!save || saving || sent || choice === null) return
+    saving = true
+    save(choice)
+      .then(
+        () => {
+          const now = kept()
+          if (now.choice === choice) keep({ ...now, sent: true })
+        },
+        // It counts here, and goes up with the engine's next answer.
+        (error) => console.error(`[console] ${entry} wasn't stored`, error),
+      )
+      .finally(() => {
+        saving = false
+        if (kept().choice !== choice) store()
+      })
+  }
+
   settle()
   return {
     entry,
@@ -217,20 +247,7 @@ export function createPartKind<T extends PartOffer>({
     choose(key) {
       keep({ ...agree(kept(), key), choice: key, sent: false })
       settle()
-      if (!save) return
-      saving += 1
-      save(key)
-        .then(
-          () => {
-            const now = kept()
-            if (now.choice === key) keep({ ...now, sent: true })
-          },
-          // It counts here, and the next answer of the engine decides.
-          (error) => console.error(`[console] ${entry} wasn't stored`, error),
-        )
-        .finally(() => {
-          saving -= 1
-        })
+      store()
     },
     answer(yes) {
       const key = current.question?.key
@@ -240,15 +257,18 @@ export function createPartKind<T extends PartOffer>({
       settle()
     },
     receive(value) {
+      if (saving) return
       const now = kept()
       const choice = readPartChoice(value)
-      if (saving > 0) return null
-      if (choice === null && !now.sent) return now.choice
-      if (choice !== now.choice || !now.sent) {
-        keep({ ...now, choice, sent: true })
-        settle()
+      // Chosen here while the engine was away: that is the newer one. A browser
+      // that meets the engine for the first time follows what is there.
+      if (!now.sent && choice !== now.choice && (now.met || choice === null)) {
+        if (!now.met) keep({ ...now, met: true })
+        return store()
       }
-      return null
+      if (choice === now.choice && now.sent && now.met) return
+      keep({ ...now, choice, sent: true, met: true })
+      settle()
     },
     storeWith(next) {
       save = next

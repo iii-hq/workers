@@ -34,7 +34,7 @@ describe('a part with more than one look', () => {
 
   it("follows the engine with the console's own looks, without a question", () => {
     const part = kind()
-    expect(part.receive('ade:old')).toBeNull()
+    part.receive('ade:old')
     expect(part.view()).toMatchObject({ wanted: 'ade:old' })
     expect(part.view().question).toBeUndefined()
     part.receive(null)
@@ -139,36 +139,78 @@ describe('a part with more than one look', () => {
     },
   )
 
-  it('gives the engine a choice made before it could keep one', async () => {
+  it('gives the engine a choice made while it was away, whatever it has', async () => {
+    const before = kind()
+    before.receive('ade:new')
+    before.choose('ade:old')
+    // The next visit: still not stored.
     const part = kind()
-    part.choose('ade:old')
-    expect(part.receive(null)).toBe('ade:old')
     const save = vi.fn(async () => undefined)
     part.storeWith(save)
-    part.choose('ade:old')
-    expect(save).toHaveBeenCalledWith('ade:old')
-    // An older answer on its way changes nothing while it is stored.
-    expect(part.receive('ade:new')).toBeNull()
+    part.receive('ade:new')
     expect(part.view().wanted).toBe('ade:old')
+    expect(save.mock.calls).toEqual([['ade:old']])
     await vi.waitFor(() => {
-      expect(part.receive(null)).toBeNull()
-      expect(part.view().choice).toBeNull()
-    })
-  })
-
-  it('lets the engine win over a choice it could not store', async () => {
-    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const part = kind()
-    part.storeWith(async () => {
-      throw new Error('away')
-    })
-    part.choose('ade:old')
-    expect(part.view().wanted).toBe('ade:old')
-    await vi.waitFor(() => expect(said).toHaveBeenCalled())
-    await vi.waitFor(() => {
+      // Stored: from now on the engine's word counts.
       part.receive('ade:new')
       expect(part.view().wanted).toBe('ade:new')
     })
+    expect(save).toHaveBeenCalledTimes(1)
+  })
+
+  it('hands its choice over once, to an engine that has none yet', () => {
+    const save = vi.fn(async () => undefined)
+    const first = kind()
+    first.choose('ade:old')
+    first.storeWith(save)
+    first.receive(null)
+    expect(save.mock.calls).toEqual([['ade:old']])
+    // Another browser with a choice of its own comes later: it follows.
+    localStorage.clear()
+    const second = kind()
+    second.choose('ade:new')
+    second.storeWith(save)
+    second.receive('ade:old')
+    expect(second.view().wanted).toBe('ade:old')
+    expect(save).toHaveBeenCalledTimes(1)
+  })
+
+  it('stores one choice at a time, the last one last', async () => {
+    const part = kind()
+    const done: (() => void)[] = []
+    const save = vi.fn(
+      (_: string) => new Promise<void>((resolve) => done.push(resolve)),
+    )
+    part.storeWith(save)
+    part.choose('ade:old')
+    part.choose('ade:new')
+    part.choose('ade:old')
+    part.choose('ade:new')
+    expect(save.mock.calls).toEqual([['ade:old']])
+    // An answer on its way changes nothing meanwhile.
+    part.receive('ade:old')
+    expect(part.view().wanted).toBe('ade:new')
+    done[0]()
+    await vi.waitFor(() =>
+      expect(save.mock.calls).toEqual([['ade:old'], ['ade:new']]),
+    )
+  })
+
+  it('tries again with the next answer when it could not store', async () => {
+    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const part = kind()
+    const save = vi.fn(async (_: string) => undefined)
+    save.mockRejectedValueOnce(new Error('away'))
+    part.receive(null)
+    part.storeWith(save)
+    part.choose('ade:old')
+    await vi.waitFor(() => expect(said).toHaveBeenCalled())
+    await vi.waitFor(() => {
+      part.receive('ade:new')
+      expect(save).toHaveBeenCalledTimes(2)
+    })
+    expect(part.view().wanted).toBe('ade:old')
+    said.mockRestore()
   })
 
   it('works for this visit when the browser keeps nothing', () => {

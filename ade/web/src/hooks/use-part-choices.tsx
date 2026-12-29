@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useSyncExternalStore } from 'react'
+import { getIiiClient } from '@/lib/iii-client'
 import { subscribeObserved } from '@/lib/observe-events'
 import { loadPartChoice, storePartChoice } from '@/lib/part-entries'
 import type { PartKind, PartOffer, PartView } from '@/lib/parts/part-kind'
@@ -33,15 +34,24 @@ function PartChoice({ kind }: { kind: PartKind }) {
       qc.setQueryData([entry], value)
     }
     kind.storeWith(save)
-    // Chosen here before the engine could keep it.
-    const owed = kind.receive(data)
-    if (owed !== null) kind.choose(owed)
+    kind.receive(data)
   }, [kind, entry, data, dataUpdatedAt, qc])
 
   useEffect(() => {
     let cancelled = false
     let dispose: (() => void) | undefined
+    let offConnection: (() => void) | undefined
     const refresh = () => void qc.invalidateQueries({ queryKey: [entry] })
+    // Nothing else says that an engine is back.
+    getIiiClient().then(
+      (client) => {
+        if (cancelled) return
+        offConnection = client.addConnectionStateListener((state) => {
+          if (state === 'connected') refresh()
+        })
+      },
+      () => undefined,
+    )
     subscribeObserved(
       'configuration::on-updated',
       {
@@ -65,6 +75,7 @@ function PartChoice({ kind }: { kind: PartKind }) {
     return () => {
       cancelled = true
       dispose?.()
+      offConnection?.()
     }
   }, [entry, qc])
   return null
