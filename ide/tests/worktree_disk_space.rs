@@ -51,8 +51,11 @@ async fn made(repo: &Path, keep_free_mb: u64) -> Result<CreateResponse, &'static
         branch: Some("a".into()),
         base: None,
         from_remote: false,
+        setup: None,
     };
-    create(ask, Arc::new(cfg), None).await.map_err(|e| e.code)
+    create(ask, Arc::new(cfg), None, None)
+        .await
+        .map_err(|e| e.code)
 }
 
 #[test]

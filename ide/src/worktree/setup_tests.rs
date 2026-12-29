@@ -48,6 +48,8 @@ async fn make(
 ) -> Result<CreateResponse, FsError> {
     let mut cfg = ShellConfig::default();
     cfg.fs.allow_unjailed = true;
+    // Nobody knows how full the disk is a test runs on.
+    cfg.worktrees.keep_free_mb = 0;
     let req = CreateRequest {
         path: repo.to_string_lossy().into_owned(),
         branch: Some(branch.into()),
@@ -56,7 +58,7 @@ async fn make(
         setup: Some(id.into()),
     };
     let setup = all.begin(id)?;
-    create(req, Arc::new(cfg), Some(setup)).await
+    create(req, Arc::new(cfg), None, Some(setup)).await
 }
 
 fn answer() -> CreateResponse {
@@ -68,6 +70,7 @@ fn answer() -> CreateResponse {
         base: None,
         commit: None,
         note: None,
+        disk: None,
     }
 }
 

@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::clone_dir::{blocking, kept_in, probe, same_volume};
 use super::fast_checkout::CheckoutCache;
@@ -17,7 +17,7 @@ const BLOCK: u64 = 4096;
 const MB: u64 = 1 << 20;
 const GB: u64 = 1 << 30;
 
-#[derive(Debug, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 pub struct DiskUse {
     /// What the worktree's files take on the disk now. When they are shared, only
     /// those that differ from the kept checkout.
