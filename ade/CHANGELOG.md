@@ -78,7 +78,8 @@
   or failed. Pinned and snoozed chats stay where they are, and a chat that only waits for an observer
   is not at work. Off at first; needs a harness with the Needs-you index.
 - **Archive and pin the open chat by key.** Alt+Shift+S and Alt+Shift+P, on a Mac ⌃⌘S and ⌃⌘P,
-  while the chat pane has the keyboard; also in the palette, and shown in the menu of the open chat.
+  while the chat pane has the keyboard, also when it is too narrow to show the list; also in the
+  palette, and shown in the menu of the open chat.
   A chat that waits for you still asks first.
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
   words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
@@ -141,7 +142,7 @@
   itself, on every device. It comes back early when it needs you: an approval, a new question or a
   failure. A turn that merely ends leaves it asleep, and a question that was open before stays put
   off. Undo gives an earlier time back, unless the chat needs you by then or was changed elsewhere;
-  with the list out of sight it is above the message. Snoozing the open chat goes on to the next one;
+  with the list out of sight it is above the message. Snoozing the open chat goes on to the next one at once;
   a sleeping chat you open says how long is left, with "Wake now", and does not ring when its turn
   ends. "Woke" stays on a row until you open the chat. Needs a session-manager with `session::snooze`
   and a harness that wakes a snoozed chat when it needs you; with older ones nothing changes.

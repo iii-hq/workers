@@ -399,6 +399,71 @@ it('knows what waits on the person with the list out of sight too', async () => 
   expect(snoozeCommand()).toBeUndefined()
 })
 
+describe('archive and pin with the list out of sight', () => {
+  const archiveChat = vi.fn(async (_id: string, archived: boolean) => ({
+    archived,
+  }))
+  const narrow = (
+    conversations: Conversation[],
+    activeId: string,
+    needs: [string, string][] = [],
+  ) => {
+    mocks.narrow = true
+    return render(conversations, activeId, {
+      backend: { listNeedsYou: async () => new Map(needs) },
+      archivedConversations: {
+        available: true,
+        chats: [],
+        below: [],
+        set: archiveChat,
+      },
+    })
+  }
+  const run = (title: string) =>
+    act(async () =>
+      offered.find((c) => c.title === title && c.enabled?.())?.run(),
+    )
+
+  it('answers to the keys, and goes on to the next', async () => {
+    await narrow(
+      [chat('a', { updatedAt: 3 }), chat('b', { updatedAt: 2 })],
+      'a',
+    )
+    expect(mocks.list).toBeUndefined()
+    await run('Pin chat')
+    expect(localStorage.getItem('iii-chat-pinned')).toBe('["a"]')
+    await run('Unpin chat')
+    await run('Archive chat')
+    expect(archiveChat).toHaveBeenCalledExactlyOnceWith('a', true)
+    expect(calls.select).toHaveBeenCalledExactlyOnceWith('b')
+  })
+
+  it('asks before it archives one that waits, and leaves one that works', async () => {
+    await narrow([chat('a'), chat('b')], 'a', [['a', 'question']])
+    await run('Archive chat')
+    expect(archiveChat).not.toHaveBeenCalled()
+    const question = document.querySelector('[role="alertdialog"]')
+    expect(question?.textContent).toContain('“a” asks for an answer')
+    await act(async () =>
+      [...(question?.querySelectorAll('button') ?? [])]
+        .find((b) => b.textContent === 'Archive')
+        ?.click(),
+    )
+    expect(archiveChat).toHaveBeenCalledExactlyOnceWith('a', true)
+    archiveChat.mockClear()
+    await narrow([chat('a', { status: 'working' }), chat('b')], 'a')
+    await run('Archive chat')
+    expect(archiveChat).not.toHaveBeenCalled()
+    expect(away()?.textContent).toContain('still works')
+  })
+
+  it('has them once, with the list there', async () => {
+    await render([chat('a')], 'a')
+    // The list, which stands in here, brings its own.
+    expect(offered.some((c) => c.title === 'Archive chat')).toBe(false)
+  })
+})
+
 it('tells the list once it is known what waits on the person', async () => {
   let answer = (_: Map<string, string>) => {}
   const listNeedsYou = () =>

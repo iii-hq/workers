@@ -29,7 +29,6 @@ import {
 import { UsageFooter } from '@/components/chat/UsageFooter'
 import { ProjectMenu } from '@/components/projects/ProjectMenu'
 import { Button } from '@/components/shadcn/button'
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
@@ -96,6 +95,7 @@ import type { PageCommandsApi } from '@/types/injectable-ui'
 import type { GroupActions } from '../chat/use-group-actions'
 import type { ChatArchiving } from '../chat/use-leave-archived'
 import type { SnoozeActions } from '../chat/use-snooze-actions'
+import { ArchiveQuestion } from './ArchiveQuestion'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
 import { archiveSeveral, fromTheLastPin } from './archive-several'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
@@ -2067,25 +2067,15 @@ export function ConversationSidebar({
       </div>
       <UndoNotice />
       {listGroups.dialog}
-      <ConfirmDialog
-        open={askArchive !== null}
-        onOpenChange={(open) => {
-          if (!open) setAskArchive(null)
-        }}
-        title={
-          (askArchive?.chats.length ?? 0) > 1
-            ? `Archive ${askArchive?.chats.filter(({ id }) => holds.get(id) !== 'work').length} chats?`
-            : 'Archive a chat that waits for you?'
+      <ArchiveQuestion
+        waiting={askArchive?.waiting ?? null}
+        count={
+          askArchive && askArchive.chats.length > 1
+            ? askArchive.chats.filter(({ id }) => holds.get(id) !== 'work')
+                .length
+            : 1
         }
-        description={
-          <>
-            {askArchive?.waiting.map(({ title }) => `“${title}”`).join(', ')}{' '}
-            {(askArchive?.waiting.length ?? 0) > 1
-              ? 'ask for an answer or an approval. Their questions stay open, and Archived shows that they wait.'
-              : 'asks for an answer or an approval. Its question stays open, and Archived shows that it waits.'}
-          </>
-        }
-        confirmLabel="Archive"
+        onClose={() => setAskArchive(null)}
         onConfirm={() => {
           if (!askArchive) return
           archiveSeveral(askArchive.chats, {

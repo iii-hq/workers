@@ -10,6 +10,7 @@ import { PINNED_CONVERSATIONS_KEY } from '@/lib/pinned-conversations'
 import { currentUndo } from '@/lib/undo-offers'
 import type { Conversation } from '@/types/chat'
 import { CustomSnoozeDialogHost } from '../chat/CustomSnoozeDialog'
+import { useGoOn } from '../chat/use-go-on'
 import { useSnoozeActions } from '../chat/use-snooze-actions'
 import { ConversationSidebar } from './ConversationSidebar'
 
@@ -74,8 +75,15 @@ function List({
       now: (id) => shown.find((c) => c.id === id)?.snoozed,
     },
     conversations,
-    openId,
-    onLeave: (next) => left.push(next),
+    goOn: useGoOn({
+      listed: conversations,
+      archived: [],
+      openId,
+      onLeave: (next) => {
+        left.push(next)
+        return next ?? 'new'
+      },
+    }),
   })
   return (
     <>
@@ -295,7 +303,7 @@ describe('the open chat', () => {
     chat('c', { updatedAt: 1 }),
   ]
 
-  it('gives way to the next one that is awake, once it sleeps', async () => {
+  it('gives way to the next one that is awake, before the engine answers', async () => {
     let done = () => {}
     answer = new Promise((resolve) => {
       done = resolve
@@ -303,21 +311,7 @@ describe('the open chat', () => {
     const chats = [three[0], { ...three[1], snoozed: { at: 1 } }, three[2]]
     render(chats, { openId: 'a' })
     await pick('a', 'In 1 hour')
-    expect(left).toEqual([])
-    await act(async () => done())
     expect(left).toEqual(['c'])
-  })
-
-  it('passes over one that fell asleep elsewhere meanwhile', async () => {
-    let done = () => {}
-    answer = new Promise((resolve) => {
-      done = resolve
-    })
-    render(three, { openId: 'a' })
-    await pick('a', 'In 1 hour')
-    act(() =>
-      show(shown.map((c) => (c.id === 'b' ? { ...c, snoozed: { at: 1 } } : c))),
-    )
     await act(async () => done())
     expect(left).toEqual(['c'])
   })
@@ -332,13 +326,13 @@ describe('the open chat', () => {
     expect(left).toEqual(['a', undefined])
   })
 
-  it('stays when that fails, or was undone, or another one was snoozed', async () => {
+  it('opens again when the engine refuses, and not when it was undone', async () => {
     refuses = true
     render(three, { openId: 'a' })
     await pick('a', 'In 1 hour')
     expect(failure).toContain('The chat was not snoozed')
+    expect(left).toEqual(['b', 'a'])
     refuses = false
-    await pick('b', 'In 1 hour')
     let done = () => {}
     answer = new Promise((resolve) => {
       done = resolve
@@ -346,26 +340,13 @@ describe('the open chat', () => {
     await pick('a', 'In 1 hour')
     await act(async () => currentUndo()?.undo())
     await act(async () => done())
-    expect(left).toEqual([])
+    expect(left).toEqual(['b', 'a', 'b'])
   })
 
-  it('stays when it was woken in the same moment, or asks by now', async () => {
-    for (const since of [
-      { snoozed: undefined },
-      { needsYou: 'approval' as const },
-    ]) {
-      let done = () => {}
-      answer = new Promise((resolve) => {
-        done = resolve
-      })
-      render(three, { openId: 'a' })
-      act(() => show(three))
-      await pick('a', 'In 1 hour')
-      // Elsewhere, or by the engine.
-      act(() => show(shown.map((c) => (c.id === 'a' ? { ...c, ...since } : c))))
-      await act(async () => done())
-      expect(left).toEqual([])
-    }
+  it('stays when another one was snoozed', async () => {
+    render(three, { openId: 'a' })
+    await pick('b', 'In 1 hour')
+    expect(left).toEqual([])
   })
 })
 

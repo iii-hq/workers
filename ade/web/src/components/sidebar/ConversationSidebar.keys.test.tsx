@@ -73,8 +73,8 @@ it('takes no key of the console, nor one it knows to be a browser’s', () => {
   for (const key of [ARCHIVE_KEY, PIN_KEY])
     for (const platform of ['mac', 'other'] as const)
       expect(shortcutClaimReason(key[platform][0], platform)).toBeNull()
-  expect(keyLabel(PIN_KEY, 'mac')).toBe('⌃⌘P')
-  expect(keyLabel(PIN_KEY, 'other')).toBe('alt+shift+P')
+  expect(keyLabel('pin', 'mac')).toBe('⌃⌘P')
+  expect(keyLabel('pin', 'other')).toBe('alt+shift+P')
 })
 
 it('pins and unpins the open chat', async () => {
@@ -146,7 +146,7 @@ it('offers neither for a sub-agent, and none once the list is gone', async () =>
   })
   const menu = document.querySelector('[role="menu"]')?.textContent
   expect(menu).toContain('Pin')
-  expect(menu).not.toContain(keyLabel(PIN_KEY))
+  expect(menu).not.toContain(keyLabel('pin'))
   await act(async () => root.unmount())
   expect(offered).toEqual([])
   root = createRoot(host)
@@ -164,7 +164,7 @@ it('shows the keys in the menu of the open chat alone', async () => {
     })
     return document.querySelector('[role="menu"]')?.textContent
   }
-  expect(await menuOf('b')).not.toContain(keyLabel(PIN_KEY))
+  expect(await menuOf('b')).not.toContain(keyLabel('pin'))
   await act(async () => {
     document.activeElement?.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
@@ -174,6 +174,6 @@ it('shows the keys in the menu of the open chat alone', async () => {
   root = createRoot(host)
   await render([chat('a'), chat('b')], 'a')
   const text = await menuOf('a')
-  expect(text).toContain(keyLabel(PIN_KEY))
-  expect(text).toContain(keyLabel(ARCHIVE_KEY))
+  expect(text).toContain(keyLabel('pin'))
+  expect(text).toContain(keyLabel('archive'))
 })
