@@ -143,6 +143,9 @@ rules:
   # Harness-internal stop sweep: kills every job a session owns, so a model
   # could reap another session's jobs. harness::stop calls it worker-to-worker.
   - '!shell::kill-session-jobs'
+  - '!shell::list-session-jobs'
+  # A person's Stop on a job. An agent has shell::kill, which doesn't say a person did it.
+  - '!shell::stop-job'
   # The agent-CLI terminals (the terminal halves of claude-code and pi) are opened by
   # a person from the console: their describe/activity/ui-content surfaces are
   # plumbing, `activity` writes to the events stream on the session's behalf,
@@ -161,6 +164,14 @@ rules:
   - shell::pty::sessions
   # Interactive PTY lifecycle is driven only by the console UI.
   - '!shell::pty::*'
+  # Which programs listen on a port, and whose they are: read only, no request
+  # to any port, and a chat's call learns no other chat's id.
+  - shell::servers::list
+  # The person's click: it ends any chat's server, and one iii didn't start.
+  # The harness refuses it to agents by itself; this line only says so. An
+  # agent has shell::servers::stop-own, which reaches the servers of its own
+  # chat alone and has no rule here, so each call of it asks.
+  - '!shell::servers::stop'
   # The explorer page's per-pane state (open tabs, folder, terminal layout):
   # developer-local files the console reads and writes on the person's behalf.
   - '!shell::ui-state::*'
@@ -184,6 +195,12 @@ rules:
   # never an agent's. session::sizes is a read and follows session::list.
   - '!session::archive'
   - '!session::unarchive'
+  # So are snoozing one and sorting them into groups.
+  - '!session::snooze'
+  - '!session::unsnooze'
+  - '!session::groups::save'
+  - '!session::groups::assign'
+  - '!session::groups::delete'
   - '!session::set-harness'
   - '!session::set-draft'
   - '!session::set-status'
@@ -315,6 +332,10 @@ rules:
   - '!harness::folders::delete'
   - '!harness::chat-settings::set'
   - '!harness::chat-settings::on-changed'
+  # Notices: the person's consoles say that they are there and what they
+  # showed; an agent that could would silence what waits on the person. The
+  # change event and cron's word on a run are delivered by iii.
+  - '!harness::notices::*'
   # Chat harnesses: the change event of a harness's model list is delivered
   # by iii to the apps and the console, never called by agents.
   - '!harness::harnesses::on-models-changed'
@@ -689,6 +710,9 @@ rules:
   # any session's.
   - harness::observe
   - harness::unobserve
+  # A line of text on something the calling session already waits for; the harness stamps
+  # the session.
+  - harness::waiting::needs-person
   # Public worker-registry catalogue reads — the system prompt's
   # search-before-build ladder starts here. compose::add stays approval-gated.
   - directory::registry::workers::list
@@ -1074,10 +1098,13 @@ rules:
   - '!mesh::ui-content'
   - '!mesh::configuration-id'
   - '!*::shell::pty::*'
+  - '!*::shell::servers::stop'
   - '!*::shell::scm::*'
   - '!*::shell::ui-state::*'
   - '!*::shell::config-status'
   - '!*::shell::kill-session-jobs'
+  - '!*::shell::list-session-jobs'
+  - '!*::shell::stop-job'
   - '!*::shell::on-config-change'
 
   # iii-cloud: the agent may call everything except what the person does on the

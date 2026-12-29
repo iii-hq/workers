@@ -362,6 +362,10 @@ harness::metrics  asks
 harness::metrics::account-split  asks
 harness::metrics::usage  asks
 harness::needs-you::list  asks
+harness::notices::list  asks
+harness::notices::on-changed  asks
+harness::notices::present  asks
+harness::notices::shown  asks
 harness::observe  each time
 harness::observers::dispose  asks
 harness::observers::list  read
@@ -400,6 +404,7 @@ harness::todo  asks
 harness::turn  each time
 harness::turn::report  each time
 harness::unobserve  act
+harness::waiting::needs-person  asks
 iii-cloud::agent::answer  each time
 iii-cloud::agent::feed  each time
 iii-cloud::agent::send  each time
@@ -691,6 +696,10 @@ session::fork  asks
 session::get  asks
 session::get-attachment  asks
 session::get-message  asks
+session::groups::assign  asks
+session::groups::delete  each time
+session::groups::list  asks
+session::groups::save  asks
 session::list  asks
 session::list-attachments  asks
 session::mention::get  read
@@ -715,6 +724,7 @@ session::set-harness  asks
 session::set-meta  never
 session::set-status  asks
 session::sizes  read
+session::snooze  asks
 session::store::add-attachment  never
 session::store::append-upload  never
 session::store::commit-append  never
@@ -746,6 +756,7 @@ session::store::read-attachment  never
 session::store::set-active-leaf  never
 session::store::stored-sizes  never
 session::unarchive  asks
+session::unsnooze  asks
 session::update-message  never
 session::upload-abort  asks
 session::upload-chunk  asks

@@ -76,6 +76,14 @@ pub fn groups(target: &Target) -> Result<Vec<i32>, String> {
     }
 }
 
+/// Names the process groups of `target`, comparable with what other workers of this
+/// machine name. Empty when none is found. Blocking.
+pub fn group_keys(target: &Target) -> Vec<String> {
+    let groups = groups(target).unwrap_or_default();
+    let ids = groups.into_iter().filter_map(|g| u32::try_from(g).ok());
+    ids.filter_map(iii_processes::group_key).collect()
+}
+
 /// The groups among `procs` whose leader is one of `writers` (the
 /// processes that hold the shell's file open for writing), or whose leader is
 /// gone while a writer is in a session of the group's own.
@@ -535,6 +543,9 @@ mod tests {
             output: out.clone(),
         };
         assert_eq!(groups(&target).unwrap(), vec![task_pid]);
+        // What the shell worker calls the same group.
+        let key = iii_processes::group_key(task_pid as u32).unwrap();
+        assert_eq!(group_keys(&target), [key]);
 
         assert_eq!(stop(&target).unwrap(), Outcome::Ended);
         assert!(task.join().unwrap().is_some());

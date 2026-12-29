@@ -53,6 +53,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::types::{AgentMessage, CustomPayload, JsonMap, SessionStatus};
+use crate::wakes::NextWake;
 
 pub const ON_CREATED_FN: &str = "session::on-created";
 pub const ON_MESSAGE_ADDED_FN: &str = "session::on-message-added";
@@ -503,6 +504,8 @@ pub struct Emitter {
     /// mode). A bridged instance's emitter never does: its events reach the
     /// other instances through the main.
     feeds_bridges: bool,
+    /// Hears of every snooze that passes here, observed or not.
+    pub next_wake: NextWake,
 }
 
 impl Emitter {
@@ -511,6 +514,7 @@ impl Emitter {
         Self {
             deliverer,
             feeds_bridges: false,
+            next_wake: NextWake::default(),
         }
     }
 
@@ -519,6 +523,7 @@ impl Emitter {
         Self {
             deliverer,
             feeds_bridges: true,
+            next_wake: NextWake::default(),
         }
     }
 
@@ -564,6 +569,7 @@ impl Emitter {
 
     /// Call the event's function, when anything observes it.
     async fn emit(&self, ev: &EmittableEvent) {
+        self.next_wake.hear(ev.session_metadata.as_ref());
         let function_id = ev.event.kind().function_id();
         if !self.deliverer.is_observed(function_id) {
             return;

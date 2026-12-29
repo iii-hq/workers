@@ -396,6 +396,15 @@ pub(crate) async fn send_and_settle(
         written_at,
     ))
     .await?;
+    // They are there, and the agent reads them: it can say it again.
+    if person && response.deduplicated.is_none() {
+        let (deps, session_id) = (deps.clone(), response.session_id.clone());
+        tokio::spawn(async move {
+            if let Err(error) = super::waiting::clear_needs_person(&deps, &session_id, None).await {
+                tracing::warn!(session_id, %error, "a chat still says that it needs the person");
+            }
+        });
+    }
     let settle = answer.map(|text| {
         let (deps, session_id) = (deps.clone(), response.session_id.clone());
         let known = response.deduplicated.is_some();
@@ -566,6 +575,15 @@ async fn handle_with_delivery_lock(
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;
+    if written_at.is_some()
+        && let (Some(id), Some(stored)) = (req.session_id.as_deref(), &stored)
+        && crate::snooze::is_asleep(&stored.metadata, AgentMessage::now_ms())
+    {
+        crate::snooze::wake(deps, id, Some(AgentMessage::now_ms()));
+    }
+    if let (Some(_), Some(id)) = (written_at, req.session_id.as_deref()) {
+        crate::notices::person_wrote(deps, id);
+    }
     if let super::harnesses::Route::Foreign(target) = route {
         // A harness that takes `/compact` gets it as its turn's message: its
         // agent compacts its own conversation.
@@ -3310,15 +3328,19 @@ pub(crate) struct Opening {
     /// The send that opens it, for [`TurnRecord::sends`]: the turn has its id
     /// only once it is seeded.
     pub send: Option<IdemRecord>,
+    /// See [`TurnRecord::fired_observers`].
+    pub fired_observers: Vec<String>,
 }
 
 impl Opening {
     fn of(session_id: &str, d: &Delivery<'_>, queued: bool) -> Self {
+        let fired = crate::bindings::fired_observer(d.entry_id.unwrap_or_default(), d.origin);
         Self {
             preview: message_preview(d.message),
             written_at: d.written_at,
             // Whoever takes a queued message off the queue notes its key.
             send: d.idem_record(session_id, "").filter(|_| !queued),
+            fired_observers: fired.map(str::to_owned).into_iter().collect(),
         }
     }
 }
@@ -3422,7 +3444,7 @@ pub(crate) async fn seed_new(
         reseed_queue_id: prior
             .filter(|r| r.continues)
             .and_then(|r| r.reseed_queue_id.clone()),
-        fired_observers: Vec::new(),
+        fired_observers: opening.fired_observers,
         watermark_entry_id: None,
         stream_request_id: None,
         options,

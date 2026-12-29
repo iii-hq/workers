@@ -1,0 +1,53 @@
+{
+  "function_id": "session::groups::assign",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "group_id": {
+        "default": null,
+        "description": "The group they join (`session/not_found` when no conversation carries it). Null or omitted: they leave their group.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_ids": {
+        "description": "Root conversations, at most 500. One in another group leaves it.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "session_ids"
+    ],
+    "title": "AssignRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "missing": {
+        "description": "The given conversations that don't exist.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "moved": {
+        "description": "The conversations that moved.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "missing",
+      "moved"
+    ],
+    "title": "AssignResponse",
+    "type": "object"
+  }
+}

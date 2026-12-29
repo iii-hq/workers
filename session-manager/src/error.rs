@@ -38,6 +38,10 @@ pub enum SessionError {
     #[error("session/invalid_request: {0}")]
     InvalidRequest(String),
 
+    /// The record changed since the revision the request is based on.
+    #[error("session/conflict: {0}")]
+    Conflict(String),
+
     /// An attachment exceeds the configured `max_attachment_bytes` (or, in
     /// parts, `max_upload_bytes`), or is too large to be read whole.
     #[error("session/attachment_too_large: {0}")]
@@ -90,6 +94,7 @@ impl SessionError {
             SessionError::EmptyBatch(_) => "session/empty_batch",
             SessionError::InvalidCursor(_) => "session/invalid_cursor",
             SessionError::InvalidRequest(_) => "session/invalid_request",
+            SessionError::Conflict(_) => "session/conflict",
             SessionError::AttachmentTooLarge(_) => "session/attachment_too_large",
             SessionError::AttachmentInUse(_) => "session/attachment_in_use",
             SessionError::UploadNotFound(_) => "session/upload_not_found",
@@ -134,6 +139,7 @@ mod tests {
             SessionError::EmptyBatch("m".into()),
             SessionError::InvalidCursor("m".into()),
             SessionError::InvalidRequest("m".into()),
+            SessionError::Conflict("m".into()),
             SessionError::AttachmentTooLarge("m".into()),
             SessionError::AttachmentInUse("m".into()),
             SessionError::UploadNotFound("m".into()),

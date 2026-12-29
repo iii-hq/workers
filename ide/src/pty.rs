@@ -19,6 +19,7 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, RwLock, Semaphore};
 use uuid::Uuid;
 
 use crate::code::state::ResolverCell;
+use crate::exec::policy::worker_env_refusal;
 
 mod output_buffer;
 mod protocol;
@@ -564,6 +565,17 @@ impl PtyManager {
         }
     }
 
+    /// The pid of every terminal whose program still runs.
+    pub(crate) async fn running(&self) -> Vec<u32> {
+        self.sessions
+            .read()
+            .await
+            .values()
+            .filter(|session| !session_exited(session).unwrap_or(true))
+            .filter_map(|session| session.pid)
+            .collect()
+    }
+
     async fn session(&self, session_id: &str) -> Result<Arc<PtySession>, String> {
         let sessions = self.sessions.read().await;
         sessions
@@ -850,6 +862,9 @@ fn spawn_process(
     for key in crate::exec::policy::IDENTITY_ENV_KEYS {
         command.env_remove(key);
     }
+    for key in crate::exec::policy::CHAT_ENV_KEYS {
+        command.env_remove(key);
+    }
     // Per-call env last: a caller may override TERM* for its own program, and
     // the dangerous keys are already refused before the spawn.
     for (key, value) in env {
@@ -889,6 +904,9 @@ fn reject_dangerous_env(env: &BTreeMap<String, String>) -> Result<(), String> {
                 "terminal env key '{key}' is not an environment variable name \
                  ([A-Za-z_][A-Za-z0-9_]*); remove it"
             ));
+        }
+        if let Some(refusal) = worker_env_refusal(key) {
+            return Err(format!("terminal {refusal}"));
         }
         if crate::exec::policy::is_dangerous_env_key(key) {
             return Err(format!(
@@ -2537,30 +2555,44 @@ mod tests {
     }
 
     /// The PTY path does not go through `build_command`, so it strips the
-    /// worker identity on its own: a program printing `$III_NAMESPACE` sees
-    /// it empty even though the worker process has it set. (Uses a key the
-    /// exec::host twin does not touch, so the two never race on process env.)
+    /// worker identity on its own, and the chat the worker was started from: a
+    /// program printing `$III_NAMESPACE` sees it empty even though the worker
+    /// process has it set. (Uses keys the exec::host twin does not touch, so
+    /// the two never race on process env.)
     #[tokio::test]
     async fn worker_identity_env_never_reaches_the_program() {
-        const KEY: &str = "III_NAMESPACE";
-        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
-        unsafe { std::env::set_var(KEY, "leaked-namespace") };
+        const KEYS: [&str; 2] = ["III_NAMESPACE", "III_SESSION_ID"];
+        for key in KEYS {
+            // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+            unsafe { std::env::set_var(key, "leaked") };
+        }
         let harness = PtyTestHarness::unpinned().await;
         let opened = harness
             .open_request(
                 Some("/bin/sh"),
                 Some(vec![
                     "-c".to_string(),
-                    "printf 'ns=[%s]\\n' \"$III_NAMESPACE\"; sleep 30".to_string(),
+                    "printf 'ns=[%s%s]\\n' \"$III_NAMESPACE\" \"$III_SESSION_ID\"; sleep 30"
+                        .to_string(),
                 ]),
                 None,
             )
             .await
             .expect("session opens");
         harness.wait_for_output(&opened.session_id, "ns=[]").await;
-        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
-        unsafe { std::env::remove_var(KEY) };
+        for key in KEYS {
+            // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+            unsafe { std::env::remove_var(key) };
+        }
         let _ = harness.manager.close_all().await;
+    }
+
+    #[test]
+    fn a_terminal_cant_name_the_chat_it_was_started_from() {
+        use crate::exec::policy::STARTED_FROM_KEY;
+        let env = BTreeMap::from([(STARTED_FROM_KEY.to_string(), "another".to_string())]);
+        let error = reject_dangerous_env(&env).unwrap_err();
+        assert!(error.contains(STARTED_FROM_KEY), "{error}");
     }
 
     #[tokio::test]

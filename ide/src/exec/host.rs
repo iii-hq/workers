@@ -11,7 +11,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
 use crate::config::ShellConfig;
-use crate::exec::policy::ExecOverrides;
+use crate::exec::policy::{ExecOverrides, STARTED_FROM_KEY, started_from_value};
 use crate::exec::{ExecCallResult, ExecOutcome, backend::ExecBackend, error::ExecError};
 
 pub fn parse_argv(command: &str, args: Option<&Vec<String>>) -> Result<Vec<String>, String> {
@@ -88,6 +88,12 @@ pub fn build_command(
             cmd.env_remove(k);
         }
     }
+    for k in crate::exec::policy::CHAT_ENV_KEYS {
+        cmd.env_remove(k);
+    }
+    if let Some(session) = started_from_value(overrides.started_from.as_deref()) {
+        cmd.env(STARTED_FROM_KEY, session);
+    }
     // Per-call env overrides are applied LAST so a permitted key's per-call
     // value wins over the config-forwarded value. Keys were already gated
     // against DANGEROUS_ENV_KEYS in the handler (deny-only — env.allow plays
@@ -161,11 +167,22 @@ pub fn build_command(
 /// a vanished process (ESRCH) is ignored.
 #[cfg(unix)]
 pub(crate) fn kill_process_group(pid: Option<u32>) {
+    signal_process_group(pid, libc::SIGKILL);
+}
+
+/// [`kill_process_group`], but SIGTERM: the group may end by itself.
+#[cfg(unix)]
+pub(crate) fn end_process_group(pid: Option<u32>) {
+    signal_process_group(pid, libc::SIGTERM);
+}
+
+#[cfg(unix)]
+fn signal_process_group(pid: Option<u32>, signal: libc::c_int) {
     if let Some(pid) = pid {
-        // SAFETY: see the doc above — `pid` is an un-reaped child we own, and the
-        // negative value signals its process group.
+        // SAFETY: see `kill_process_group` — `pid` is an un-reaped child we own,
+        // and the negative value signals its process group.
         unsafe {
-            libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            libc::kill(-(pid as libc::pid_t), signal);
         }
     }
 }
@@ -806,6 +823,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out.stdout.trim(), "explicit", "explicit override lands");
+    }
+
+    /// A command knows the chat it was started from, and so does what it
+    /// leaves running. The worker's own mark is not the command's.
+    #[tokio::test]
+    async fn a_command_carries_the_chat_it_came_from() {
+        let _guard = EnvVarGuard::new(&[STARTED_FROM_KEY]);
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var(STARTED_FROM_KEY, "the-workers-own") };
+        let printenv = ["printenv".to_string(), STARTED_FROM_KEY.to_string()];
+        let mut cfg = test_cfg();
+        for inherit in [true, false] {
+            cfg.env.inherit = inherit;
+            cfg.env.allow = vec!["PATH".into(), STARTED_FROM_KEY.into()];
+            for (session, printed) in [(Some("chat-1"), "chat-1"), (None, "")] {
+                let overrides = ExecOverrides {
+                    started_from: session.map(str::to_string),
+                    ..Default::default()
+                };
+                let out = run_to_completion(&printenv, &cfg, 5000, &overrides)
+                    .await
+                    .unwrap();
+                assert_eq!(out.stdout.trim(), printed, "inherit: {inherit}");
+            }
+        }
     }
 
     /// The engine address and Compose project keys the worker got from

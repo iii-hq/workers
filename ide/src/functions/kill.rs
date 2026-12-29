@@ -2,9 +2,18 @@ use crate::exec::error::ExecError;
 use crate::functions::types::{
     KillRequest, KillResponse, KillSessionJobsRequest, KillSessionJobsResponse,
 };
-use crate::jobs::{self, JobStatus};
+use crate::jobs::{self, JobStatus, StoppedBy};
 
 pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
+    kill(req, None).await
+}
+
+/// `shell::stop-job`: the same, by a person. The job says so.
+pub async fn handle_person(req: KillRequest) -> Result<KillResponse, ExecError> {
+    kill(req, Some(StoppedBy::Person)).await
+}
+
+async fn kill(req: KillRequest, by: Option<StoppedBy>) -> Result<KillResponse, ExecError> {
     // Return the TYPED ExecError (not its JSON string): main.rs's
     // `.map_err(Error::from)` lifts it to `Error::Remote`, so the S-code
     // lands as the top-level wire `code` and an agent's single shell:: error
@@ -23,6 +32,8 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
             reason: Some("not running".into()),
         });
     }
+    // Every way below ends it.
+    h.record.stopped_by = by;
 
     // Branch 1: the in-handle Child is still present (job spawned but its drain
     // task has not yet taken the Child). We still own the un-reaped Child, so
@@ -64,7 +75,7 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
         // acquire it immediately to perform the group-kill and finalize.
         drop(h);
         if let Some(n) = notify {
-            n.notify_one();
+            n.kill.notify_one();
         }
         return Ok(KillResponse {
             job_id: req.job_id,
@@ -98,7 +109,7 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
 /// sessions own, through the same per-job paths as `shell::kill`.
 pub async fn handle_session(req: KillSessionJobsRequest) -> KillSessionJobsResponse {
     let mut killed = Vec::new();
-    for job_id in jobs::running_owned_by(&req.session_ids).await {
+    for jobs::OwnedJob { job_id, .. } in jobs::running_owned_by(&req.session_ids).await {
         // A job that finished or was pruned since the scan has nothing to kill.
         if let Ok(resp) = handle(KillRequest { job_id }).await
             && resp.killed
@@ -174,6 +185,7 @@ mod sandbox_kill_tests {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            stopped_by: None,
         };
         jobs::JOBS.map.lock().await.insert(
             id.clone(),
@@ -183,6 +195,7 @@ mod sandbox_kill_tests {
                 child: None,
                 host_pid: None,
                 owner_session_id: None,
+                started_for: None,
             })),
         );
 
@@ -306,6 +319,50 @@ mod host_kill_tests {
         jobs::JOBS.map.lock().await.remove(&id);
     }
 
+    // Prevents: a job a person stopped taken for a crash, one an agent killed blamed on the
+    // person, and one that ended by itself said to be stopped.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_a_persons_stop_says_so() {
+        use crate::jobs::{GAUGE_TEST_GUARD, HOST_SWEEP_TEST_GUARD};
+
+        let _gauge_gate = GAUGE_TEST_GUARD.lock().await;
+        let _guard = HOST_SWEEP_TEST_GUARD.lock().await;
+        for (person, script, expected) in [
+            (true, "sleep 30", Some(StoppedBy::Person)),
+            (false, "sleep 30", None),
+            (true, "exit 3", None),
+        ] {
+            let resp = crate::functions::exec_bg::spawn_host_job(
+                None,
+                None,
+                Arc::new(open_cfg()),
+                ["sh", "-c", script].map(str::to_string).to_vec(),
+                ExecOverrides::default(),
+            )
+            .await
+            .expect("spawn host bg job");
+            let req = KillRequest {
+                job_id: resp.job_id.clone(),
+            };
+            if script == "exit 3" {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
+            match person {
+                true => handle_person(req).await.unwrap(),
+                false => handle(req).await.unwrap(),
+            };
+            let job = jobs::get(&resp.job_id).await.expect("job exists");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !job.lock().await.finalized {
+                assert!(std::time::Instant::now() < deadline, "{script} never ends");
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert_eq!(job.lock().await.record.stopped_by, expected, "{script}");
+            jobs::JOBS.map.lock().await.remove(&resp.job_id);
+        }
+    }
+
     /// MOT-5407: a session sweep kills only the jobs that session owns.
     #[cfg(unix)]
     #[tokio::test]
@@ -391,6 +448,7 @@ mod host_kill_tests {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            stopped_by: None,
         };
         jobs::JOBS.map.lock().await.insert(
             id.clone(),
@@ -400,6 +458,7 @@ mod host_kill_tests {
                 child: Some(child),
                 host_pid: Some(pid),
                 owner_session_id: None,
+                started_for: None,
             })),
         );
 

@@ -23,8 +23,8 @@ pub struct EnsureRequest {
     /// then `iii`.
     pub harness: Option<String>,
     /// Metadata applied only when the session is created; then
-    /// `archived_at` is refused (`session/invalid_request`): only
-    /// `session::archive` writes it.
+    /// `archived_at`, `snoozed` and `chat_group` are refused
+    /// (`session/invalid_request`): only their own functions write them.
     pub metadata: Option<JsonMap>,
 }
 

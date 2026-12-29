@@ -152,13 +152,13 @@ rather than inlining them.
 
 ## Observable functions
 
-The worker hosts four private event functions: observe them, never call
+The worker hosts private event functions: observe them, never call
 them. An agent observes through `harness::observe`
 (`{ function_id, args?, filters?, once? }`); a worker uses `iii.observe`.
 
 - `shell::on-job-finished`, args `{ job_id? }`: called once when a
   background job finishes, is killed, or fails, with
-  `{ job_id, argv, status, exit_code, started_at_ms, finished_at_ms, duration_ms }`.
+  `{ job_id, argv, status, exit_code, started_at_ms, finished_at_ms, duration_ms, stopped_by? }`.
   Pass your own `job_id` to `shell::exec_bg` and observe it before starting
   the job, or observe the returned one: an observer added after its job
   finished receives the event while the job is retained. Read the output

@@ -28,6 +28,17 @@ enum Command {
     Validate(SelectionArgs),
     /// Boot one stack and ADE for manual or Playwright stimulus.
     Playground(PlaygroundArgs),
+    /// Be a command that INT-089 starts: go on until the file is there, then listen on a
+    /// free port with `--listen`, or else end.
+    #[command(hide = true)]
+    WaitFor(WaitForArgs),
+}
+
+#[derive(Debug, Args)]
+struct WaitForArgs {
+    file: PathBuf,
+    #[arg(long)]
+    listen: bool,
 }
 
 #[derive(Debug, Args)]
@@ -121,6 +132,7 @@ async fn dispatch(cli: Cli) -> i32 {
         Command::Run(args) => return run(args).await,
         Command::Validate(args) => validate(args),
         Command::Playground(args) => return playground(args).await,
+        Command::WaitFor(args) => wait_for(&args).map_err(anyhow::Error::from),
     };
     match result {
         Ok(message) => {
@@ -134,6 +146,24 @@ async fn dispatch(cli: Cli) -> i32 {
             3
         }
     }
+}
+
+/// The scenario says when, so nothing depends on how fast a machine is. The limits are for
+/// a run that was cut off.
+fn wait_for(args: &WaitForArgs) -> std::io::Result<String> {
+    let limit = std::time::Duration::from_secs(300);
+    let since = std::time::Instant::now();
+    while !args.file.exists() {
+        if since.elapsed() > limit {
+            return Ok(String::new());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if args.listen {
+        let _listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        std::thread::sleep(limit);
+    }
+    Ok(String::new())
 }
 
 async fn run(args: RunArgs) -> i32 {

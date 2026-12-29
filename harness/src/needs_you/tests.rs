@@ -214,6 +214,7 @@ fn a_held_call_is_high_risk_unless_the_gate_marks_it_ordinary() {
 fn an_item_takes_its_tree() {
     let child = Tree {
         root_session_id: "root".into(),
+        side_chat_of: None,
         parent_session_id: Some("root".into()),
         title: Some("Pricing page review".into()),
         name: Some("Update billing tests".into()),
@@ -309,12 +310,42 @@ fn an_item_that_moves_tells_both_roots() {
     assert_eq!(index.apply("a", Some(changed)).len(), 1, "within one root");
 }
 
+// Prevents: a question that ends the snooze it was put off with, and an
+// approval that stays hidden behind one the person made without seeing it.
+#[test]
+fn only_what_can_be_put_off_respects_a_later_snooze() {
+    let index = NeedsYou::starting_at(0);
+    for (kind, since) in [
+        (ItemKind::Question, Some(7)),
+        (ItemKind::RelayFailed, Some(7)),
+        (ItemKind::Permission, None),
+        (ItemKind::Approval, None),
+    ] {
+        let mut waits = item("a", "main", 7);
+        waits.kind = kind;
+        index.apply("a", Some(waits));
+        assert_eq!(index.wakes("a"), Some(("main".into(), since)), "{kind:?}");
+    }
+    index.apply("a", None);
+    assert_eq!(index.wakes("a"), None);
+}
+
 // Prevents: a restarted harness reusing revisions an app already saw, so the
 // app takes the new index for a stale one.
 #[test]
 fn the_revision_starts_from_the_clock() {
     let before = AgentMessage::now_ms() as u64;
     assert!(NeedsYou::default().revision() >= before);
+}
+
+// Prevents: a client that offers snooze with a harness that wakes nobody.
+#[test]
+fn the_list_says_that_what_waits_ends_a_snooze() {
+    let answer = NeedsYou::starting_at(7).list(&ListRequest::default());
+    assert_eq!(
+        serde_json::to_value(answer).unwrap(),
+        json!({ "items": [], "revision": 7, "wakes_snoozed": true })
+    );
 }
 
 // Prevents: a conversation's row counting another conversation's items.
@@ -552,4 +583,17 @@ fn the_kept_revision_mark_stays_ahead_of_the_counter() {
     let index = NeedsYou::starting_at(9_000);
     index.seed(10);
     assert_eq!(index.revision(), 9_000);
+}
+
+// Prevents: the chat a card sits in not told that the card went.
+#[test]
+fn an_item_id_names_its_session() {
+    for id in [
+        ask_item_id("s_1.a", "q_1"),
+        approval_item_id("s_1.a", "c.2"),
+    ] {
+        assert_eq!(session_of(&id), Some("s_1.a"));
+    }
+    assert_eq!(session_of("ny_q_99_s.q"), None);
+    assert_eq!(session_of("a"), None);
 }

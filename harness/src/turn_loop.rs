@@ -769,6 +769,7 @@ async fn generate_step(
             .await
             .map(PreparedStep::Finished);
         }
+        crate::notices::turn_started(deps, &record.session_id);
         deps.events
             .emit_started(
                 &record.session_id,
@@ -3238,7 +3239,9 @@ async fn finish_step(
             // intercepted (trusted session injected); everything else invokes the
             // target. Then the post_call chain runs over the result.
             //
-            let raw = match invoke_unless_stopped(deps, &engine, &policy, &record, call, &eff_args)
+            // This session's own turn makes the call.
+            let own = engine.in_own_turn();
+            let raw = match invoke_unless_stopped(deps, &own, &policy, &record, call, &eff_args)
                 .await
             {
                 Some(raw) => raw,
@@ -3819,6 +3822,7 @@ async fn reseed_after_finalize_drain(
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,
+            fired_observers: record.fired_observers.clone(),
             ..Default::default()
         },
         &lineage,
@@ -3864,6 +3868,12 @@ async fn settle_unreseeded(
     // `continues`, which must not happen after a terminal completion.
     crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
+    if failed {
+        crate::snooze::turn_failed(deps, &record.session_id);
+    }
+    if failed || terminal {
+        crate::notices::turn_ended(deps, record);
+    }
     let error = record.result_error.as_deref().filter(|_| failed);
     deps.events
         .emit_completed(
@@ -4205,6 +4215,9 @@ async fn finalize_completed(
     }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     crate::session_status::project(session, record).await;
+    if terminal {
+        crate::notices::turn_ended(deps, record);
+    }
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "completed");
     deps.events
@@ -4590,6 +4603,12 @@ async fn finalize_failed(
         )
         .await;
     crate::session_status::project(session, record).await;
+    // An observer that may still fire is no reason to keep a failure back; a
+    // message that starts the next turn is.
+    if !drained_message {
+        crate::snooze::turn_failed(deps, &record.session_id);
+        crate::notices::turn_ended(deps, record);
+    }
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "failed");
     deps.events

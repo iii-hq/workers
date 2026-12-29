@@ -271,7 +271,9 @@ pub const OBSERVE_DIRECT_DESC: &str = "Observe a function for the harness sessio
      Without a `target`, set `lifecycle.expires_in_ms` (except on a timer); a one-shot observer \
      without it expires after 10 minutes with a notice. The session's last turn policy, or \
      `default_functions` when it ran none, decides what may be observed and called. Returns \
-     `{ observer_id, once }`; a `note` is advice about the observer, which was created either way.";
+     `{ observer_id, once }`; a `note` is advice about the observer, which was created either way. \
+     If only the person can end the wait (wake their computer), then say so with \
+     harness::waiting::needs-person.";
 pub const UNOBSERVE_DIRECT_DESC: &str = "Remove an observer the session named in `session_id` (required outside a turn) created; \
      `id` is the observer_id harness::observe returned.";
 
@@ -477,15 +479,17 @@ pub async fn invoke(
             crate::functions::observers_list::OBSERVERS_LIST_ID
             | crate::functions::observers_list::OBSERVERS_DISPOSE_ID
             | crate::ask_store::WITHDRAW_ID
+            | crate::functions::waiting::NEEDS_PERSON_ID
             | crate::functions::link_card::ID => {
                 // In-turn controls always target their caller. External console
                 // calls bypass this chokepoint and continue supplying session_id.
                 let args = with_caller_session_id(arguments, session_id);
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
-            // Tag the job with its owner so `harness::stop` can reap it
-            // (`shell::kill-session-jobs`); the stamp overwrites a forged one.
-            "shell::exec_bg" => {
+            // `shell::exec_bg`: its owner, so that `harness::stop` can reap the
+            // job (`shell::kill-session-jobs`). Both: what the command leaves
+            // running is shown with this chat. The stamp overwrites a forged one.
+            "shell::exec" | "shell::exec_bg" => {
                 let args = with_caller_session_id(arguments, session_id);
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
@@ -615,11 +619,17 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // Needs-you index is the person's, kept from the gate's events.
         || function_id == crate::ask_store::RELAY_ID
         || function_id == crate::needs_you::LIST_ID
+        // What any chat waits for, its cards included, and the person's Stop on it.
+        || function_id == crate::functions::waiting::LIST_ID
+        || function_id == crate::functions::waiting::STOP_ID
         || function_id == crate::needs_you::approvals::ON_APPROVAL_ID
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
         || function_id == crate::clients::session::SET_HARNESS_FN
+        // The person's control, until it can ask in every mode.
+        || function_id == "shell::servers::stop"
+        || function_id == "shell::stop-job"
         || [
             "harness::state::",
             // What a conversation asks the person about, and what the person
@@ -639,6 +649,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             "claude-code::",
             // The hand-off text is for the worker that opens an agent session.
             crate::handoff::HANDOFF_PREFIX,
+            // Who is there, and what was shown to them, is for the person's
+            // devices to say.
+            "harness::notices::",
             // An import with `continue_in`, and an attach, make the ADE call `<ns>::harness::adopt` one hop later.
             "ade::conversations::",
             // A call that is charged by the minute, and the person's yes to it.
@@ -3258,6 +3271,10 @@ pub(crate) mod tests {
     }
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
+        "harness::waiting::list",
+        "harness::waiting::stop",
+        "shell::servers::stop",
+        "shell::stop-job",
         "harness::ask::answer",
         "kanban::question::answer",
         "harness::state::get",
@@ -3308,6 +3325,12 @@ pub(crate) mod tests {
         crate::ask_store::RELAY_ID,
         crate::needs_you::LIST_ID,
         crate::needs_you::approvals::ON_APPROVAL_ID,
+        // The person's devices, what was shown on them, and cron's word.
+        crate::notices::PRESENT_ID,
+        crate::notices::SHOWN_ID,
+        crate::notices::LIST_ID,
+        crate::notices::ON_CHANGED_FN,
+        crate::notices::ON_RUN_ID,
         "acp-client::agents::probe",
         "acp-client::sessions::preview",
         "claude-code::sessions::list",
@@ -3890,6 +3913,8 @@ pub(crate) mod tests {
             "provider::openai-codex::authenticate",
             "provider-openai-codex::state-info",
             "engine::observers::list",
+            "shell::servers::list",
+            "shell::servers::stop-own",
         ] {
             assert!(
                 !agent_call_forbidden(id),
