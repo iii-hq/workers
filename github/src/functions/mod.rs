@@ -654,13 +654,24 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         OK,
         actions::run_view_args,
     );
-    register_text(
+    register_write(
         iii,
         cell,
         emitter,
-        actions::RUN_RERUN_ID,
-        actions::RUN_RERUN_DESC,
-        actions::run_rerun_args,
+        (actions::RUN_RERUN_ID, actions::RUN_RERUN_DESC),
+        |r: &actions::RunRerunRequest| About {
+            summary: events::summarize_args(&actions::run_rerun_args(r)),
+            repo: r.repo.as_str().into(),
+            items: Vec::new(),
+        },
+        |cfg, r| async move {
+            actions::may_rerun(&r)?;
+            let out = gh::run(&cfg, &actions::run_rerun_args(&r), None, None)
+                .await
+                .map_err(Error::from)?;
+            let out = expect_ok(actions::RUN_RERUN_ID, out, OK)?;
+            Ok::<_, Error>(TextResponse::of(&out))
+        },
     );
     register_text(
         iii,

@@ -64,7 +64,7 @@
         "description": "Something that can be done, and with which call.",
         "properties": {
           "action": {
-            "description": "`comment`, `review`, `approve`, `unapprove`, `merge`, `auto_merge`, `stop_auto_merge`, `leave_queue`, `ready`, `draft`, `update_branch`, `close`, `reopen`, `edit`, `labels`, `reviewers`, `assignees`, `milestone`, `react`, `revert`, `rerun` or `watch`; and with something in the conversation also `resolve` and `delete`, and with a file `view_file`. For `watch` the page adds `watch_id` and `expires_at`, and observes first.",
+            "description": "`comment`, `review`, `approve`, `unapprove`, `merge`, `auto_merge`, `stop_auto_merge`, `leave_queue`, `ready`, `draft`, `update_branch`, `close`, `reopen`, `edit`, `labels`, `reviewers`, `assignees`, `milestone`, `react`, `revert`, `rerun` or `watch`; and with something in the conversation also `resolve` and `delete`, with a file `view_file`, and with a check `log` and `rerun_check`. For `watch` the page adds `watch_id` and `expires_at`, and observes first.",
             "type": "string"
           },
           "asks": {

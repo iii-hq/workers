@@ -93,6 +93,27 @@ fn push(state: &mut Value) {
     }));
 }
 
+// Prevents: a run beside the job passed over without a word, as gh does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_job_runs_again_by_its_number() {
+    let day = Day::new(json!({})).await;
+    let failed = "/card/pr/checks/failed";
+    assert_eq!(day.item(482).await.pointer(failed), Some(&json!(1)));
+    let job = json!({ "repo": "acme/shop", "job_id": 4_820_014 });
+    for (field, value) in [("run_id", json!(482_001)), ("failed", json!(true))] {
+        let mut wrong = job.clone();
+        wrong[field] = value;
+        let (code, words) = day.refused("github::run::rerun", wrong).await;
+        assert_eq!(code, "invalid_request", "{words}");
+    }
+    day.call("github::run::rerun", job).await;
+    let runs = day.runs();
+    let runs: Vec<_> = runs.iter().filter(|args| args[0] == "run").collect();
+    let wants = json!(["run", "rerun", "--job", "4820014", "-R", "acme/shop"]);
+    assert_eq!(runs, [&wants]);
+    assert_eq!(day.item(482).await.pointer(failed), Some(&json!(0)));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_is_approved_is_the_commit_that_was_read() {
     let day = Day::new(json!({})).await;

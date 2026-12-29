@@ -8,7 +8,8 @@ use serde_json::{Map, Value, json};
 use super::format::{Category, Item, Kind, MergeState};
 use super::said::REACTIONS;
 use crate::functions::{actions, comments, issue, people, pr, pulls, writes};
-use crate::reads::facts::Outcome;
+use crate::reads::facts::{self, Outcome, id};
+use crate::reads::failed_log::{FAILED_LOG_ID, MOST_LINES};
 use crate::reads::item::ItemResponse;
 use crate::webhooks::issues;
 
@@ -19,7 +20,8 @@ pub struct Action {
     /// `stop_auto_merge`, `leave_queue`, `ready`, `draft`, `update_branch`,
     /// `close`, `reopen`, `edit`, `labels`, `reviewers`, `assignees`,
     /// `milestone`, `react`, `revert`, `rerun` or `watch`; and with something in
-    /// the conversation also `resolve` and `delete`, and with a file `view_file`.
+    /// the conversation also `resolve` and `delete`, with a file `view_file`, and
+    /// with a check `log` and `rerun_check`.
     /// For `watch` the page adds `watch_id` and `expires_at`, and observes first.
     pub action: String,
     /// This worker's function for it.
@@ -443,16 +445,53 @@ fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) 
         }
         all.extend(runs.into_iter().map(|run| {
             let input = json!({ "repo": repo, "run_id": run, "failed": true });
-            // Several projects report that GitHub refuses it while the run goes.
-            let mut checks = pull.checks.iter().filter(|c| c.run_id == Some(run));
-            let goes = checks.any(|c| c.outcome == Outcome::Running);
             Action::new("rerun", actions::RUN_RERUN_ID)
                 .with(input)
                 .asks()
-                .blocked_by(goes.then(|| Blocked::new("Other jobs of this run are not done yet.")))
+                .blocked_by(goes_on(&pull.checks, run))
         }));
     }
     all
+}
+
+/// Why nothing of this run can be started again now. Several projects report that
+/// GitHub refuses it while the run goes.
+fn goes_on(checks: &[facts::Check], run: u64) -> Option<Blocked> {
+    let mut checks = checks.iter().filter(|c| c.run_id == Some(run));
+    let goes = checks.any(|c| c.outcome == Outcome::Running);
+    goes.then(|| Blocked::new("Other jobs of this run are not done yet."))
+}
+
+/// What can be done with one `check` of the item: with a failed job of Actions,
+/// and with nothing else. The number of its check is the job's.
+pub(super) fn on_check(
+    repo: &str,
+    node: &Value,
+    check: &Value,
+    read: &ItemResponse,
+) -> Option<Vec<Action>> {
+    let job = id(&check["databaseId"])?;
+    let this = facts::check(check);
+    let run = this.run_id?;
+    // What a job reports as a check of its own is of the same run, and no job.
+    let address = format!("/actions/runs/{run}/job/{job}");
+    let is_job = this.link.is_some_and(|link| link.ends_with(&address));
+    if !is_job || is_archived(node) {
+        return None;
+    }
+    let to = |action: &str, function: &str| {
+        Action::new(action, function).with(json!({ "repo": repo, "job_id": job }))
+    };
+    let mut all = Vec::new();
+    if this.outcome == Outcome::Failed {
+        all.push(to("log", FAILED_LOG_ID).with(json!({ "lines": MOST_LINES })));
+    }
+    if read.can.write && matches!(this.outcome, Outcome::Failed | Outcome::Cancelled) {
+        // A job can deploy, and nothing says so before it does.
+        let again = to("rerun_check", actions::RUN_RERUN_ID).asks();
+        all.push(again.blocked_by(goes_on(&read.pull.as_ref()?.checks, run)));
+    }
+    (!all.is_empty()).then_some(all)
 }
 
 /// The function replaces the whole text. When only the start of it was read,

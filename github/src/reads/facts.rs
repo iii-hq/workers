@@ -537,7 +537,8 @@ pub(crate) fn last_runs(rollup: &Value) -> Vec<&Value> {
     seen.into_iter().map(|(_, _, node)| node).collect()
 }
 
-fn check(node: &Value) -> Check {
+/// One node of a rollup.
+pub(crate) fn check(node: &Value) -> Check {
     if node["__typename"] == "StatusContext" {
         return Check {
             name: text(&node["context"]),

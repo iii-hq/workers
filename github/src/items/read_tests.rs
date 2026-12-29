@@ -155,7 +155,10 @@ async fn what_can_be_done_is_what_was_seen() {
         let answers = answers.filter_map(|reply| reply.can.as_ref());
         t.can.iter().chain(answers).flatten()
     });
+    let of_checks = got.checks.iter().flatten();
+    let of_checks = of_checks.filter_map(|check| check.can.as_ref()).flatten();
     let every = got.can.iter().chain(&issue.can).chain(&merged.can);
+    let every = every.chain(of_checks);
     for action in every.chain(said) {
         let id = &action.function_id;
         let function = all.iter().find(|f| f.function_id == id).unwrap();

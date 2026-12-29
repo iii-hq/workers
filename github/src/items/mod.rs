@@ -21,6 +21,8 @@ mod change;
 pub mod changes;
 #[cfg(all(test, unix))]
 mod changes_tests;
+#[cfg(all(test, unix))]
+mod check_tests;
 pub mod choices;
 #[cfg(all(test, unix))]
 mod choices_tests;

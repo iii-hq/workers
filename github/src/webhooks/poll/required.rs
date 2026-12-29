@@ -16,15 +16,34 @@ use crate::webhooks::notifications::{NotificationPolicy, effective};
 use crate::webhooks::types::{Category, Data, Watch};
 use crate::webhooks::{Failure, standing};
 
-/// The older branch protection and the rulesets: a branch can have both.
-pub(crate) const QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) { pullRequest(number: $number) { baseRef {
-    refUpdateRule { requiredStatusCheckContexts }
+/// The older branch protection and the rulesets: a branch can have both. Of the
+/// `baseRef`, for [`names_in`].
+pub(crate) const RULES: &str = "refUpdateRule { requiredStatusCheckContexts }
     rules(first: 100) { nodes { parameters {
       ... on RequiredStatusChecksParameters { requiredStatusChecks { context } }
-    } } }
-  } } }
-}";
+    } } }";
+
+pub(crate) fn query() -> String {
+    format!(
+        "query($owner: String!, $name: String!, $number: Int!) {{
+  repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{ baseRef {{
+    {RULES}
+  }} }} }}
+}}"
+    )
+}
+
+/// The checks that this `baseRef` requires, by their names.
+pub(crate) fn names_in(base: &Value) -> Vec<String> {
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let mut names = list(&base["refUpdateRule"]["requiredStatusCheckContexts"]);
+    for rule in nodes(&base["rules"]) {
+        let checks = list(&rule["parameters"]["requiredStatusChecks"]);
+        names.extend(checks.iter().map(|check| check["context"].clone()));
+    }
+    let names: BTreeSet<&str> = names.iter().filter_map(Value::as_str).collect();
+    names.into_iter().map(str::to_owned).collect()
+}
 
 /// How long an answer is kept: a missing check would cost a request at every look.
 const KEPT: Duration = Duration::from_secs(15 * 60);
@@ -71,7 +90,7 @@ impl Kept {
 async fn names(cfg: &Config, repo: &str, number: u64) -> Option<Vec<String>> {
     let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
     let vars = json!({ "owner": owner, "name": name, "number": number });
-    let answer = match graphql(cfg, None, QUERY, vars).await {
+    let answer = match graphql(cfg, None, &query(), vars).await {
         Ok(answer) => answer,
         Err(e) => {
             tracing::warn!(error = %e, "cannot read which checks {repo}#{number} requires");
@@ -80,15 +99,9 @@ async fn names(cfg: &Config, repo: &str, number: u64) -> Option<Vec<String>> {
             return (unknown || !Failure::read(e).passes()).then(Vec::new);
         }
     };
-    let base = &answer.data["repository"]["pullRequest"]["baseRef"];
-    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
-    let mut names = list(&base["refUpdateRule"]["requiredStatusCheckContexts"]);
-    for rule in nodes(&base["rules"]) {
-        let checks = list(&rule["parameters"]["requiredStatusChecks"]);
-        names.extend(checks.iter().map(|check| check["context"].clone()));
-    }
-    let names: BTreeSet<&str> = names.iter().filter_map(Value::as_str).collect();
-    Some(names.into_iter().map(str::to_owned).collect())
+    Some(names_in(
+        &answer.data["repository"]["pullRequest"]["baseRef"],
+    ))
 }
 
 /// Whether somebody who hears `w` wants to know when all its checks have passed.

@@ -43,7 +43,7 @@
         "description": "Something that can be done, and with which call.",
         "properties": {
           "action": {
-            "description": "`comment`, `review`, `approve`, `unapprove`, `merge`, `auto_merge`, `stop_auto_merge`, `leave_queue`, `ready`, `draft`, `update_branch`, `close`, `reopen`, `edit`, `labels`, `reviewers`, `assignees`, `milestone`, `react`, `revert`, `rerun` or `watch`; and with something in the conversation also `resolve` and `delete`, and with a file `view_file`. For `watch` the page adds `watch_id` and `expires_at`, and observes first.",
+            "description": "`comment`, `review`, `approve`, `unapprove`, `merge`, `auto_merge`, `stop_auto_merge`, `leave_queue`, `ready`, `draft`, `update_branch`, `close`, `reopen`, `edit`, `labels`, `reviewers`, `assignees`, `milestone`, `react`, `revert`, `rerun` or `watch`; and with something in the conversation also `resolve` and `delete`, with a file `view_file`, and with a check `log` and `rerun_check`. For `watch` the page adds `watch_id` and `expires_at`, and observes first.",
             "type": "string"
           },
           "asks": {
@@ -199,6 +199,16 @@
       "Check": {
         "description": "One check, as its last run.",
         "properties": {
+          "can": {
+            "description": "For a job of Actions that failed: `log` reads what it printed, and `rerun_check` starts it again, with the jobs that need it.",
+            "items": {
+              "$ref": "#/definitions/Action"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "group": {
             "description": "The workflow it belongs to.",
             "type": [
@@ -216,6 +226,13 @@
             "description": "GitHub's word: `timed_out`, `cancelled`, `action_required`…",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "required": {
+            "description": "True when the branch it goes into requires it. Not there when it does not, or when GitHub did not say.",
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -248,7 +265,7 @@
             "type": "string"
           },
           {
-            "description": "For a person.",
+            "description": "For a person, or to be reported: `name_of_state` is `expected` then.",
             "enum": [
               "waiting"
             ],
@@ -1382,7 +1399,7 @@
         "type": "array"
       },
       "checks": {
-        "description": "Of a pull request's newest commit, 100 at most.",
+        "description": "Of a pull request's newest commit, 100 at most. Of an open one the checks that its branch requires and that have not reported come after them.",
         "items": {
           "$ref": "#/definitions/Check"
         },

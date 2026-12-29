@@ -216,6 +216,12 @@ pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
         if !partial || body["data"].is_null() {
             return Err(failure(code, message));
         }
+        // Which checks its branch requires is a word beside them. Kept back, it is
+        // not said, and nothing else of the answer is missing.
+        let mut path = error["path"].as_array().into_iter().flatten();
+        if path.any(|part| part == "baseRef") {
+            continue;
+        }
         if !problems.iter().any(|p| p.message == message) {
             problems.push(problem());
         }
@@ -542,6 +548,19 @@ mod tests {
         assert_eq!(answer.data["viewer"]["login"], "ana");
         let codes: Vec<_> = answer.problems.iter().map(|p| p.code.as_str()).collect();
         assert_eq!(codes, ["missing_scope", "saml"]);
+    }
+
+    // Prevents: a page that says its checks were kept back when only the rules of
+    // the branch were.
+    #[test]
+    fn rules_that_are_kept_back_are_no_problem() {
+        let answer = read_answer(json!({
+            "data": { "repository": { "issueOrPullRequest": { "baseRef": { "refUpdateRule": null } } } },
+            "errors": [{ "type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+                "path": ["repository", "issueOrPullRequest", "baseRef", "refUpdateRule"] }]
+        }))
+        .unwrap();
+        assert!(answer.problems.is_empty() && answer.kept_back.is_empty());
     }
 
     #[test]

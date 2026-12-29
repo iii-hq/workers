@@ -31,6 +31,9 @@
   with `changed` when somebody else changed the old one meanwhile.
 - Working on a pull request and on comments, reading files and commits, and
   lists for a page: see the README.
+- `job_id` in `github::run::failed-log` and `github::run::rerun`, in place of
+  `run_id`: one job by its number, never by its name. Its log is there while
+  other jobs of the run go on.
 - A page needs no timer: `github::items::on-change` takes the items somebody has
   open as `ids`, reads them again when they are due and tells when one changed.
   It looks at lists at their own pace, and tells when GitHub answers again.

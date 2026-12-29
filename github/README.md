@@ -874,7 +874,7 @@ a branch of that repository.
 | `github::pr::files` | `{ repo, number, path?, patches?, after? }` | The files with their patches, the threads on their lines, and which the person has read. 300 at a time: `next`, sent back as `after`, gives the ones after them. With 100 files or more they take several requests. When a commit arrives between two of them, or another branch becomes the base, it is another list: `head_moved` or `base_moved`, begin again. With fewer that is not noticed, and `head_sha` is then the older commit. The threads of all parts come with the first; `more_threads` says how many are missing past the first 100 |
 | `github::repo::file` | `{ repo, commit, path }` | A file as it is at a commit. `kind` is `text`, with all of it in `text` up to 1 MB, byte for byte, or says why there is none: `binary`, `other_encoding` (no UTF-8), `too_big`, `lfs` (with the size of the real one), `submodule` (with its repository and commit), `folder`. Of a `link`, `text` is where it points |
 | `github::commit::files` | `{ repo, commit, page?, path? }` | What one commit changes, 100 files a page, with their patches, and its message. `next_page` leads on; `more` says that GitHub's list ends at 3,000 files and the commit may not; `path` gives the patch of one that was `too_big` for the page |
-| `github::run::failed-log` | `{ repo, run_id, lines? }` | The end of what the failed steps printed, and the errors in it |
+| `github::run::failed-log` | `{ repo, run_id, lines? }` or `{ repo, job_id, lines? }` | The end of what the failed steps printed, and the errors in it: of a run once all of it is done, or of one job as soon as that is |
 | `github::pr::artifacts` | `{ repo, number }` | The reports of the pull request's Artifacts tab, each with how many commits came after it. `available: false` says why there is no such tab |
 | `github::pr::artifact` | `{ repo, number, artifact, version? }` | One, in one of its versions |
 | `github::pr::artifact-media` | `{ repo, number, url?, artifact?, version?, width?, login?, offset?, length? }` | `{ data, size, mime, width?, height? }`: part of a picture, a video or an HTML report, in base64, and of a picture's first part how large the whole one is. With `width`, a picture made smaller; with `login`, refused (`account_changed`) when somebody else is signed in |
@@ -966,7 +966,7 @@ every worker with such items answers, so the page needs to know none of them:
 |---|---|---|
 | `github::items::sources` | `{}` | The accounts, one for each host: gh's own, and those in `allowed_hosts`. One that is not signed in is there with its `problem`. `watches` names what needs no timer: `item` and `list` |
 | `github::items::list` | `{ kind, sources?, places?, mine?, state?, filters?, search?, sort?, cursor?, limit?, fresh? }` | Pull requests or issues over any repositories, a page at a time, with what could not be read in `problems` |
-| `github::items::read` | `{ id, account?, before?, fresh? }` | One of them whole: its text, conversation, checks and reviewers, what is missing in `unread`, and in `can` what the login can do with it now |
+| `github::items::read` | `{ id, account?, before?, fresh? }` | One of them whole: its text, conversation, checks (`required` where its branch asks for one, also for one that has not reported) and reviewers, what is missing in `unread`, and in `can` what the login can do with it now |
 | `github::items::files` | `{ id, head_sha?, commit?, after?, path?, patches?, fresh? }` | What a pull request changes, or one `commit` of it: 300 files at a time with the marks of the login, and the threads as `read` has them. `path` and `patches` add the patches |
 | `github::items::file` | `{ id, path, head_sha, side? }` | One whole file of a pull request with the change (`new`), or as it was where its branch began (`old`) |
 | `github::items::choices` | `{ kind, field, id?, places?, search? }` | People, labels or milestones to choose from, each with its name and with the `id` that a filter or a call takes |
@@ -1006,7 +1006,9 @@ is empty in an archived repository. `watch` is there while the item is open: add
 that was read in `was`, so nobody's words are overwritten, and names no `body`
 when the text was too long to be read whole, since the function replaces all of
 it. A `choice` can have `needs` of its own, such as the message of a squash
-commit.
+commit. A failed job of Actions has a `can` in its check: `log` for what it
+printed, and `rerun_check`, which starts it again with the jobs that need it. A
+check of another service has only its `url`.
 
 Comments, reviews, threads and the answers in them have a `can` too: `resolve` a
 thread, `react`, and `edit` and `delete` for what the login wrote itself. Those

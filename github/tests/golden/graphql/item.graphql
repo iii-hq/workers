@@ -9,6 +9,10 @@ query($owner: String!, $name: String!, $number: Int!, $before: String) {
         ...PullCard ...PullRuns ...PullRow ...PullParts body closedAt mergedAt mergedBy { ...Who } mergeCommit { abbreviatedOid }
         locked repository { isArchived }
         headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue mergeQueueEntry { position }
+        baseRef { refUpdateRule { requiredStatusCheckContexts }
+    rules(first: 100) { nodes { parameters {
+      ... on RequiredStatusChecksParameters { requiredStatusChecks { context } }
+    } } } }
         viewerDidAuthor viewerCanUpdate viewerCanClose viewerCanReopen viewerCanEnableAutoMerge viewerCanUpdateBranch
         due: milestone { ...Progress }
         viewerLatestReview { fullDatabaseId state commit { oid } }

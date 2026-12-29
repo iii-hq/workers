@@ -523,9 +523,24 @@ class Graph:
             out.append({'__typename': 'CheckRun', 'databaseId': c['run'] * 10 + n, 'name': c['name'],
                         'status': 'COMPLETED' if done else c.get('status', 'IN_PROGRESS'), 'conclusion': c['conclusion'] if done else None,
                         'startedAt': c['startedAt'], 'completedAt': iso(end) if done else None,
-                        'detailsUrl': f"https://github.com/acme/{i['repo']}/actions/runs/{c['run']}/job/{c['run'] * 10 + n}",
-                        'checkSuite': {'workflowRun': {'databaseId': c['run'], 'event': 'pull_request', 'workflow': {'name': 'CI'}}}})
+                        # `link`: another service has its own, and so has what a job reports as a check.
+                        'detailsUrl': c.get('link') or f"https://github.com/acme/{i['repo']}/actions/runs/{c['run']}/job/{c['run'] * 10 + n}",
+                        'checkSuite': {'workflowRun': None if c.get('service') else {'databaseId': c['run'], 'event': 'pull_request', 'workflow': {'name': 'CI'}}}})
         return out
+
+    def job(self, repo, number):
+        """The check with this number, which is that of its job."""
+        for i in self.s['items']:
+            for n, c in enumerate(i['checks'] if (i['kind'], i['repo']) == ('pr', repo) else []):
+                if c['run'] * 10 + n == number:
+                    return c
+        return None
+
+    def requires(self, i):
+        """`required` of a pull request: the first in the older protection of its branch, the others in a ruleset."""
+        names = i.get('required', [])
+        rule = {'__typename': 'RequiredStatusChecksParameters', 'requiredStatusChecks': [{'context': name} for name in names[1:]]}
+        return {'refUpdateRule': {'requiredStatusCheckContexts': names[:1]} if names else None, 'rules': [{'parameters': None}, {'parameters': rule}] if names[1:] else []}
 
     def tie(self, ref):
         repo, number = ref.split('#')
@@ -609,7 +624,7 @@ class Graph:
             mergeable='UNKNOWN' if unknown else 'CONFLICTING' if i['conflicts'] else 'MERGEABLE', mergeStateStatus=merge, reviewDecision=decision,
             autoMergeRequest={'mergeMethod': i['auto']} if i['auto'] else None, reviewRequests=[{'requestedReviewer': self.person(w)} for w in waits],
             latestOpinionatedReviews=opinions, reviewThreads=threads, reviews=[t for t in talk if t['__typename'] == 'PullRequestReview'], closingIssuesReferences=lambda: [self.item(self.tie(r)) for r in i['closes']],
-            commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName=i.get('base', 'main'), isCrossRepository=False, isMergeQueueEnabled=bool(i.get('queue')), isInMergeQueue=bool(i.get('queue')),
+            commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName=i.get('base', 'main'), baseRef=lambda: self.requires(i), isCrossRepository=False, isMergeQueueEnabled=bool(i.get('queue')), isInMergeQueue=bool(i.get('queue')),
             mergeQueueEntry={'position': i['queue'], 'state': 'QUEUED'} if i.get('queue') else None,
             mergedAt=i['mergedAt'], mergedBy=self.person(i['mergedBy']) if i['mergedBy'] else None,
             mergeCommit={'abbreviatedOid': i['mergeSha'], 'oid': demo_work.oid(i['mergeSha']), 'parents': [{'oid': demo_work.BEFORE_MERGE}]} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED' or 'merge_state' in i, viewerCanUpdateBranch=i['state'] == 'OPEN' and bool(i.get('behind')) and self.writes(),
@@ -1116,6 +1131,25 @@ def reviewed(state, item, kind, body, now, commit=None, comments=()):
     return comment(state, item, body, now, 'PullRequestReview', state=kind, submittedAt=iso(now), commit={'oid': commit or commits[0]})
 
 
+def job(state, graph, now, repo, number, log):
+    """One of Actions: what it is with its steps, or all that it printed."""
+    c = graph.job(repo, number)
+    if c is None or log and state.get('no_logs'):
+        refuse(404, 'Not Found')
+    start = when(c['startedAt'])
+    end = start + dt.timedelta(seconds=c['seconds'])
+    second, last = dt.timedelta(seconds=1), end - 5 * dt.timedelta(seconds=1)
+    steps = [('Set up job', start, start, 'SUCCESS', 'Ready'), ('Run the tests', start + 2 * second, last, c['conclusion'], c.get('log', LOG)),
+             ('Clean up', last + 2 * second, end, 'SUCCESS', 'Post job cleanup.')]
+    if log:
+        print('\ufeff' + '\n'.join(f'{iso(at)[:-1]}.1234567Z {line}' for _, at, _, _, said in steps for line in said.split('\n')))
+        return
+    done = end <= now
+    print(json.dumps({'id': number, 'run_id': c['run'], 'name': c['name'], 'status': 'completed' if done else 'in_progress', 'conclusion': c['conclusion'].lower() if done else None,
+                      'steps': [{'name': name, 'number': n + 1, 'status': 'completed', 'conclusion': how.lower(), 'started_at': iso(at), 'completed_at': iso(to)}
+                                for n, (name, at, to, how, _) in enumerate(steps)] if done else []}))
+
+
 def rest(state, graph, now, args, stdin):
     f, plain = flags(args, SINGLE)
     path, method = plain[0].split('?')[0], f.get('-X', ['GET'])[0]
@@ -1151,6 +1185,9 @@ def rest(state, graph, now, args, stdin):
     if path == 'user':
         print(state['login'])
         return
+    m = re.fullmatch(r'repos/acme/([\w-]+)/actions/jobs/(\d+)(/logs)?', path)
+    if m and method == 'GET':
+        return job(state, graph, now, m[1], int(m[2]), bool(m[3]))
     if path == 'rate_limit':
         rate = {'resetAt': iso(now), **state['rate']}
         print(json.dumps({'resources': {'graphql': {'limit': rate['limit'], 'remaining': rate['remaining'], 'reset': int(when(rate['resetAt']).timestamp())}}}))
@@ -1250,6 +1287,13 @@ def command(state, graph, now, argv, stdin):
     f, plain = flags(args, single)
     repo = f.get('-R', f.get('--repo', ['']))[0].split('/')[-1]
     number = int(plain[0]) if plain and plain[0].isdigit() else 0
+    if verb == 'run rerun' and '--job' in f:
+        # The job alone, whatever run is named beside it.
+        again = graph.job(repo, int(f['--job'][0]))
+        if again is None:
+            fail('failed to get job: HTTP 404: Not Found')
+        again.update(startedAt=iso(now), seconds=45, conclusion='SUCCESS')
+        return
     if verb in ('run rerun', 'run view'):
         found = [i for i in state['items'] if i['kind'] == 'pr' and any(c['run'] == number for c in i['checks'])]
         if not found:
