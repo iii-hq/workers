@@ -212,9 +212,18 @@ export function SecurityScanPage({
     retry,
     requestSuggestions,
   } = useSecurityRunsLive(host, filters, selectedId)
-  const reconciliation = useSecurityReconciliation(host, selectedId, reconciliationRefreshRevision)
-  const actions = useSecurityActions(host, fresh)
-  useFollowAnalysisChat(host, followRunId, followStartConversationId, conversationId, () => setFollowRunId(null))
+  const selected = useMemo(() => runs.find((run) => run.run_id === selectedId) ?? null, [runs, selectedId])
+  const selectedStatus = selected?.status
+  // Reconciliation can start a GitHub collection, even on an automatic read.
+  const reconciliation = useSecurityReconciliation(
+    host,
+    fresh && selected ? selectedId : null,
+    reconciliationRefreshRevision,
+  )
+  const actions = useSecurityActions(host, fresh && (!detail || !selected || detail.updated_at >= selected.updated_at))
+  useFollowAnalysisChat(host, fresh ? followRunId : null, followStartConversationId, conversationId, () =>
+    setFollowRunId(null),
+  )
 
   const statusOptions = useMemo(
     () =>
@@ -225,7 +234,6 @@ export function SecurityScanPage({
     [statusCounts, totalRuns],
   )
 
-  const selected = useMemo(() => runs.find((run) => run.run_id === selectedId) ?? null, [runs, selectedId])
   const runIdsSignature = useMemo(
     () =>
       runs
@@ -263,7 +271,7 @@ export function SecurityScanPage({
   }, [host, runIdsSignature])
 
   useEffect(() => {
-    if (!fresh || !selectedId || analysisSessionIds[selectedId]) return
+    if (!fresh || !selectedStatus || !selectedId || analysisSessionIds[selectedId]) return
     let cancelled = false
     void ensureAnalysisConversation(host, selectedId)
       .then((sessionId) => {
@@ -274,7 +282,7 @@ export function SecurityScanPage({
     return () => {
       cancelled = true
     }
-  }, [analysisSessionIds, fresh, host, selected?.status, selectedId])
+  }, [analysisSessionIds, fresh, host, selectedId, selectedStatus])
 
   useEffect(() => {
     const pendingId = pendingNewRunId ?? pendingSuggestionRunId
@@ -356,6 +364,7 @@ export function SecurityScanPage({
     let cancelError: string | null = null
     try {
       await cancelRun(host, runId)
+      refresh()
       if (followRunId === runId) setFollowRunId(null)
     } catch (error) {
       cancelError = errorMessage(error)

@@ -19,7 +19,7 @@ vi.mock('@iii-dev/console-ui', () => {
     Eyebrow: box,
     LiveBadge: () => null,
     Input: ({ id, value, onChange }: { id: string; value: string; onChange: (value: string) => void }) => (
-      <input id={id} value={value} onInput={(event) => onChange(event.currentTarget.value)} />
+      <input id={id} value={value} readOnly onInput={(event) => onChange(event.currentTarget.value)} />
     ),
     SearchField: () => null,
     Select: () => null,
@@ -75,7 +75,13 @@ it('keeps the scan draft and waits for current runs before allowing stop on retu
   try {
     await render('visible')
     const initial = sources()
-    expect(initial).toContain('security-scan::on-run-changed')
+    expect(initial).toEqual([
+      'router::models::on-changed',
+      'security-scan::on-action-changed',
+      'security-scan::on-reconciliation-changed',
+      'security-scan::on-run-changed',
+      'session::on-created',
+    ])
     const input = () => container.querySelector<HTMLInputElement>('#security-scan-new-sha')!
     const stop = () => container.querySelector<HTMLButtonElement>('[aria-label="Stop repo scan"]')!
     expect(stop().disabled).toBe(false)
@@ -93,6 +99,16 @@ it('keeps the scan draft and waits for current runs before allowing stop on retu
     expect(stop().disabled).toBe(true)
     await act(async () => next.resolve({ runs: [run] }))
     expect(stop().disabled).toBe(false)
+
+    await act(async () => root.render(null))
+    list.mockRejectedValueOnce({ code: 'TIMEOUT', message: 'No answer' })
+    await render('visible')
+    expect(stop().disabled).toBe(true)
+    expect(container.querySelector('[data-run-id="run"]')?.hasAttribute('aria-current')).toBe(false)
+    await act(async () => root.render(null))
+    list.mockRejectedValueOnce({ code: 'invocation_failed', message: 'Refused' })
+    await render('visible')
+    expect(container.querySelector('[data-run-id="run"]')).toBeNull()
   } finally {
     act(() => root.unmount())
     vi.unstubAllGlobals()
