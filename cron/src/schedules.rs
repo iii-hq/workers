@@ -51,7 +51,7 @@ pub const LIST_DESCRIPTION: &str = "Every schedule this worker runs: { store, du
      filtered, broken? }] }, the next to run first. A saved one (cron::schedules::create) also has last?, \
      skipped_at? (the next time, when somebody asked to skip it; next_at is the one after) and \
      skipped_by? ({ name, session_id? }), \
-     waiting? ({ reason: 'limit', since, until?, provider_named, passed }: its model is at its usage \
+     waiting? ({ reason: 'limit' | 'unknown', since, until?, provider_named, passed }: its model is at its usage \
      limit, nothing runs, and one run is made at until for the fires that passed), \
      last_failed?, fired, running, running_ids?, missed, overlap, timeout_ms, max_fires?, expires_at?, authority?, revision, \
      created_by, created_at and updated_at. store is 'ready', 'starting' or 'none' (no state \

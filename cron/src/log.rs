@@ -88,6 +88,9 @@ pub struct Skip {
 pub enum Reason {
     /// Its model is at its usage limit.
     Limit,
+    /// Something a newer cron worker names and this one doesn't know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A schedule that waits until its model can work, and then runs once,
@@ -906,9 +909,14 @@ mod tests {
         let log = Log::of("s1").held(1000, None, Some(begins(1000))).unwrap();
         let stored = serde_json::to_value(&log).unwrap();
         assert_eq!(stored["waiting"]["until"], 9000);
-        assert_eq!(serde_json::from_value::<Log>(stored).unwrap(), log);
+        assert_eq!(Log::deserialize(&stored).unwrap(), log);
         let after = serde_json::to_value(log.waited_in_vain().unwrap()).unwrap();
         assert!(after.get("waiting").is_none());
+        // A reason of a newer worker does not make the schedule unreadable.
+        let mut newer = stored;
+        newer["waiting"]["reason"] = "asleep".into();
+        let read = Log::deserialize(&newer).unwrap();
+        assert_eq!(read.waiting.unwrap().reason, Reason::Unknown);
     }
 
     #[test]
