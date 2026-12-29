@@ -237,7 +237,13 @@ mod tests {
         };
         round(&mut flow, 16, Some(Duration::from_secs(1))).await;
         assert_eq!(flow.limit, MOST_UNANSWERED);
-        // The first of them had little ahead of it.
+        for _ in 0..15 {
+            assert!(flow.asks("a", QUESTION, Instant::now()));
+            flow.asked(tokio::spawn(ready(Some(Duration::from_secs(1)))));
+        }
+        round(&mut flow, 1, Some(Duration::from_secs(3))).await;
+        assert_eq!(flow.limit, 192 * 1024, "half of the 16 questions");
+        // With little on its way, a slow answer says the line is slow.
         round(&mut flow, 1, Some(Duration::from_secs(3))).await;
         assert_eq!(flow.limit, LEAST_UNANSWERED);
 
