@@ -824,7 +824,9 @@ pub struct OpenInput {
     #[serde(default)]
     pub belongs_to: Option<BelongsTo>,
     /// Only with `screen: "traces"`: open Traces as the calling
-    /// conversation's own panel, with this filter. The person sees that it is
+    /// conversation's own panel, with this filter. That panel lists what this
+    /// conversation did: for something that ran elsewhere every filter comes
+    /// up empty, and only `trace_id` opens it. The person sees that it is
     /// yours and can go back to their own. While they use the panel, or after
     /// they changed or turned down one of yours, it is only offered to them:
     /// say what to look for, too. With another page in front in your panel,
@@ -1393,8 +1395,9 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
              The browser, the IDE and other pages that belong to a conversation open as \
              yours alone, seen beside it (a \
              sub-agent's beside the conversation it is part of, too); from a shell, pass `conversation_id: $III_SESSION_ID` for that. \
-             With a `traces` filter, Traces opens as your conversation's own and says that the \
-             filter is yours; while the person uses it, the filter is only offered.",
+             With a `traces` filter, Traces opens as your conversation's own, lists what your \
+             conversation did and says that the filter is yours; while the person uses it, the \
+             filter is only offered.",
         ),
     );
 
