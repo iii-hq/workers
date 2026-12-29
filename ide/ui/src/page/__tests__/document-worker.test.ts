@@ -9,8 +9,37 @@ afterEach(() => vi.useRealTimers())
 
 function engine(answer: (id: string, payload: Record<string, unknown>) => unknown) {
   const call = vi.fn(async (id: string, payload: Record<string, unknown>) => answer(id, payload))
-  return { host: { iii: { call } } as unknown as Host, call }
+  const handlers = new Map<string, (event: unknown) => void>()
+  const observed = new Map<string, string>()
+  const connection = new Set<(state: unknown) => void>()
+  const iii = {
+    call,
+    browserId: 'tab',
+    on: (id: string, handler: (event: unknown) => void) => {
+      handlers.set(`${id}::tab`, handler)
+      return () => void handlers.delete(`${id}::tab`)
+    },
+    observe: ({ function_id }: { function_id: string }, target: string) => {
+      observed.set(function_id, target)
+      return () => void observed.delete(function_id)
+    },
+    addConnectionStateListener: (listener: (state: unknown) => void) => {
+      connection.add(listener)
+      return () => void connection.delete(listener)
+    },
+  }
+  return {
+    host: { iii } as unknown as Host,
+    call,
+    emit: (id: string, event: unknown = {}) => handlers.get(observed.get(id) ?? '')?.(event),
+    connect: () => {
+      for (const listener of connection) listener('connected')
+    },
+    left: () => handlers.size + observed.size + connection.size,
+  }
 }
+/** Lets every answer that is there arrive; no time goes by. */
+const settle = () => vi.advanceTimersByTimeAsync(0)
 const file = new Blob(['hello'])
 
 describe('reading a document', () => {
@@ -102,31 +131,72 @@ describe('the worker in this project', () => {
     expect(workerState({ projects: [project('/a', ['ide', 'ready']), project('/b', ['ide', 'ready'])] })).toBeNull()
   })
 
-  it('is added, followed to the end and waited for', async () => {
+  const FILE = '/a/worker-compose.yaml'
+  /** An engine whose operation and worker are only there once said so. */
+  function setup() {
     vi.useFakeTimers()
-    let polls = 0
-    let detects = 0
-    const { host, call } = engine((id) => {
-      if (id === 'compose::operation') return { status: ++polls < 3 ? 'running' : 'succeeded' }
-      if (id === 'document::detect' && ++detects < 3) throw new Error('Function document::detect not found')
+    const now = { added: false, there: false }
+    const fake = engine((id) => {
+      if (id === 'compose::operation') return { status: now.added ? 'succeeded' : 'running' }
+      if (id === 'document::detect' && !now.there) throw new Error('Function document::detect not found')
       return {}
     })
+    const asked = (id: string) => fake.call.mock.calls.filter(([called]) => called === id).length
+    return { ...fake, now, asked }
+  }
+
+  it('is added, followed to the end and waited for, without asking again and again', async () => {
+    const { host, call, emit, left, now, asked } = setup()
     const notes: string[] = []
     const stop = onSetupNote(() => {
       const note = setupNote()
       if (note !== null) notes.push(note)
     })
-    const done = bringWorker(host, { is: 'absent', file: '/a/worker-compose.yaml' })
+    const done = bringWorker(host, { is: 'absent', file: FILE })
     // A second document asks for the same thing.
-    expect(bringWorker(host, { is: 'absent', file: '/a/worker-compose.yaml' })).toBe(done)
-    await vi.runAllTimersAsync()
+    expect(bringWorker(host, { is: 'absent', file: FILE })).toBe(done)
+    await settle()
+    expect(call.mock.calls[0]).toEqual(['compose::add', { file: FILE, workers: ['document'], operation_id: expect.any(String) }, expect.anything()])
+    const { operation_id } = call.mock.calls[0][1]
+    expect(call.mock.calls[1][1]).toEqual({ operation_id })
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    emit('compose::on-operation-progress', { operation_id, phase: 'downloading', terminal: false })
+    await settle()
+    expect(asked('compose::operation')).toBe(1)
+    now.added = true
+    emit('compose::on-operation-progress', { operation_id, phase: 'complete', terminal: true })
+    await settle()
+    expect(asked('compose::operation')).toBe(2)
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(asked('document::detect')).toBe(1)
+    now.there = true
+    emit('engine::on-functions-changed')
+    await settle()
     await done
     stop()
-    expect(setupNote()).toBeNull()
-    expect(call.mock.calls[0]).toEqual(['compose::add', { file: '/a/worker-compose.yaml', workers: ['document'], operation_id: expect.any(String) }, expect.anything()])
-    expect(call.mock.calls[1][1]).toEqual({ operation_id: call.mock.calls[0][1].operation_id })
-    expect(call.mock.calls.map(([id]) => id)).toEqual(['compose::add', ...Array(3).fill('compose::operation'), ...Array(3).fill('document::detect')])
+    expect(asked('document::detect')).toBe(2)
     expect(notes).toEqual(['Adding the document worker…', 'Waiting for it to start…'])
+    expect([setupNote(), left()]).toEqual([null, 0])
+  })
+
+  it('looks again when the connection is back, for what it missed', async () => {
+    const { host, connect, now } = setup()
+    const done = bringWorker(host, { is: 'absent', file: FILE })
+    await settle()
+    Object.assign(now, { added: true, there: true })
+    connect()
+    await settle()
+    await done
+  })
+
+  it('gives up after a while, and says where to look', async () => {
+    const { host, left } = setup()
+    const failed = expect(bringWorker(host, { is: 'starting' })).rejects.toThrow('It did not start. The Workers page has its log.')
+    await vi.advanceTimersByTimeAsync(90_000)
+    await failed
+    expect(left()).toBe(0)
   })
 
   it('is started, and a failure says why', async () => {

@@ -40,10 +40,12 @@ function draw(answers: Answers, view: (host: Host) => ReactNode) {
     if (answer instanceof Error) throw answer
     return await answer
   })
+  const off = () => () => {}
+  const iii = { call, on: off, observe: off, addConnectionStateListener: off, browserId: 'tab' }
   const page = document.createElement('div')
   const root = createRoot(page)
   close = () => act(() => root.unmount())
-  act(() => root.render(view({ iii: { call } } as unknown as Host)))
+  act(() => root.render(view({ iii } as unknown as Host)))
   return { page, call, ids: () => call.mock.calls.map(([id]) => id) }
 }
 

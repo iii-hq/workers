@@ -1,11 +1,11 @@
 /* Adding or starting the `document` worker, once the person said so. */
 
 import type { Host } from '@iii-dev/console-ui'
+import { composeOperations, GIVE_UP_MS } from '../new-worker'
 import { isMissingFunction } from './read'
 
 const WORKER = 'document'
 const ASK_MS = 10_000
-const POLL_MS = 1_000
 const START_MS = 90_000
 
 export interface WorkerState {
@@ -26,7 +26,10 @@ export function workerState(list: { projects?: unknown } | null): WorkerState | 
   const projects = Array.isArray(list?.projects) ? (list.projects as { file?: unknown; containers?: unknown }[]) : []
   const named = projects.map((project) => ({
     file: typeof project?.file === 'string' ? project.file : undefined,
-    containers: (Array.isArray(project?.containers) ? project.containers : []) as { container?: unknown; state?: unknown }[],
+    containers: (Array.isArray(project?.containers) ? project.containers : []) as {
+      container?: unknown
+      state?: unknown
+    }[],
   }))
   // One engine can serve several projects, and an IDE can run in none of them:
   // this one has the IDE in it.
@@ -46,7 +49,75 @@ interface Operation {
 }
 
 const words = (value: unknown, otherwise: string) => (typeof value === 'string' && value !== '' ? value : otherwise)
-const pause = () => new Promise<void>((done) => setTimeout(done, POLL_MS))
+
+/** Calls `look` now, and again when an event says that something changed or
+    the page is connected again, until it says yes. After `ms` it is called a
+    last time. */
+function waitUntil(
+  host: Host,
+  listen: (changed: () => void) => () => void,
+  look: () => Promise<boolean>,
+  { ms, late }: { ms: number; late: string },
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let over = false
+    let looking = false
+    let again = false
+    let due = false
+    const end = (settle: () => void) => {
+      if (over) return
+      over = true
+      clearTimeout(timer)
+      for (const off of offs) off()
+      settle()
+    }
+    const check = async (): Promise<void> => {
+      again = looking
+      if (over || looking) return
+      looking = true
+      try {
+        if (await look()) end(resolve)
+        else if (due) end(() => reject(new Error(late)))
+      } catch (error) {
+        end(() => reject(error))
+      }
+      looking = false
+      // Something changed while it looked.
+      if (again) void check()
+    }
+    const timer = setTimeout(() => {
+      due = true
+      void check()
+    }, ms)
+    // Before the first look, so that nothing happens unseen between the two.
+    const offs = [
+      listen(() => void check()),
+      // What happened while the connection was gone is not sent again.
+      host.iii.addConnectionStateListener((state) => {
+        if (state === 'connected') void check()
+      }),
+    ]
+    void check()
+  })
+}
+
+let waits = 0
+
+/** Hears of every change to what the engine can call. */
+function onFunctions(host: Host, changed: () => void): () => void {
+  const id = `iii::shell-ui::document-functions::${++waits}`
+  const offHandler = host.iii.on(id, changed)
+  let offObserver = () => {}
+  try {
+    offObserver = host.iii.observe({ function_id: 'engine::on-functions-changed' }, `${id}::${host.iii.browserId}`)
+  } catch {
+    // Not connected now: the page looks again when it is.
+  }
+  return () => {
+    offObserver()
+    offHandler()
+  }
+}
 
 /* One setup for all documents of this page: a second one joins the first, and
    a tab that comes back finds it still running. */
@@ -90,16 +161,19 @@ async function bring(host: Host, state: WorkerState): Promise<void> {
     if (outcome?.status === 'failed') throw new Error(words(outcome.error?.message, 'It could not be started.'))
   }
   setNote('Waiting for it to start…')
-  const until = Date.now() + START_MS
-  for (;;) {
-    try {
-      await host.iii.call('document::detect', { bytes_base64: 'YSxiCg==', file_name: 'a.csv' }, { timeoutMs: ASK_MS })
-      return
-    } catch (error) {
-      if (!isMissingFunction(error)) throw error
-      if (Date.now() > until) throw new Error('It did not start. The Workers page has its log.')
-    }
-    await pause()
+  await waitUntil(host, (changed) => onFunctions(host, changed), () => answers(host), {
+    ms: START_MS,
+    late: 'It did not start. The Workers page has its log.',
+  })
+}
+
+async function answers(host: Host): Promise<boolean> {
+  try {
+    await host.iii.call('document::detect', { bytes_base64: 'YSxiCg==', file_name: 'a.csv' }, { timeoutMs: ASK_MS })
+    return true
+  } catch (error) {
+    if (isMissingFunction(error)) return false
+    throw error
   }
 }
 
@@ -108,10 +182,14 @@ async function add(host: Host, project: { file?: string }): Promise<void> {
   const id = `ide-document:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
   const accepted = await host.iii.call<Operation>('compose::add', { ...project, workers: [WORKER], operation_id: id }, { timeoutMs: 600_000 })
   if (accepted?.status === 'failed') throw new Error(words(accepted.error?.message, 'It could not be added.'))
-  for (;;) {
-    const now = await host.iii.call<Operation>('compose::operation', { operation_id: words(accepted?.operation_id, id) }, { timeoutMs: ASK_MS })
+  const operation = words(accepted?.operation_id, id)
+  const ended = async () => {
+    const now = await host.iii.call<Operation>('compose::operation', { operation_id: operation }, { timeoutMs: ASK_MS })
     if (now?.status === 'failed' || now?.status === 'cancelled') throw new Error(words(now.last_event?.detail, 'It could not be added.'))
-    if (now?.status !== 'running') return
-    await pause()
+    return now?.status !== 'running'
   }
+  await waitUntil(host, (changed) => composeOperations(host.iii)(operation, (event) => event.terminal && changed()), ended, {
+    ms: GIVE_UP_MS,
+    late: 'It is still being added after ten minutes. The Workers page shows how far it is.',
+  })
 }
