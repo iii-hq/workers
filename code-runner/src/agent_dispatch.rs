@@ -122,6 +122,11 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "harness::ask::answer"
         || function_id == "harness::switch"
         || function_id == "session::set-harness"
+        // Any conversation. An agent says it of its own with a call of its
+        // turn, never from a script.
+        || function_id == "harness::settle"
+        || function_id == "session::settle"
+        || function_id == "session::reopen"
         || KANBAN_PERSONS.contains(&function_id)
         // The person's word that a conversation's own limits do the asking.
         || function_id == "approval::let-through"

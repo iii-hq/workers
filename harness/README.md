@@ -2967,6 +2967,25 @@ and other agents until one of them needs the person. A wake that fails (while
 session-manager restarts, say) is tried again after 2, 10 and 60 seconds, then
 given up with a warning in the log.
 
+A settled conversation (`session::settle`) counts as open while something waits
+for the person in it, in one of its sub-agents or in one of its side chats: an
+item that appears opens it again (`session::reopen`), and so does the harness
+when it hears that a conversation was settled while an item is there
+(`session::on-settled-changed`).
+
+`harness::settle { settled? }` is how an agent says that its own conversation is
+done (`settled: false` opens it again). In a turn the harness stamps the
+conversation's id, so it reaches no other one, and it runs without a card where
+the policy allows it or asks. As the `target` of a `harness::observe` it settles the
+conversation the observer belongs to, whatever the event carries, and starts no
+turn; the approval gate is asked when the rule is made and each time it fires.
+A rule on `session::on-settled-changed`, `session::on-meta-updated` or
+`session::on-message-added` can't settle: it would undo the person's own
+"Reopen", or what their next message does. While something waits it answers
+`settled: false` with a `reason`; a rule that fires then does not settle later.
+An agent settles only the conversation it works in: `session::settle` and
+`session::reopen` stay with the person, and a script can't call any of the three.
+
 | `kind` | Source | `summary` | `risk` / `quick` |
 |---|---|---|---|
 | `permission` | an open or answering card with `permission` | `permission.plain` | `normal` only when `permission.risk.level` is `normal` and no mark is `outside_project`, `others_content`, `network`, `folder_trust` or `fresh_clone`, else `high`; `quick` (two `harness::ask::answer` call templates, `allow_once` and `deny` labels; the client adds `by` before it calls) only at `normal`, for an open card with one single-select question (none once its answer is reserved) |

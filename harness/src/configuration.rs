@@ -28,7 +28,7 @@ use tokio::sync::RwLock;
 use crate::config::{CHAT_ENTRY_KEYS, ChatEntry, WorkerConfig};
 use crate::functions::sweep_pending::SWEEP_PENDING_ID;
 use crate::observers::Kept;
-use crate::subscriptions::ON_SESSION_DELETED_ID;
+use crate::subscriptions::{ON_SESSION_DELETED_ID, ON_SESSION_SETTLED_ID};
 
 /// Hot-swappable config snapshot shared with every handler.
 pub type ConfigCell = Arc<RwLock<Arc<WorkerConfig>>>;
@@ -448,6 +448,8 @@ pub async fn apply_config(cell: &ConfigCell, cfg: WorkerConfig) {
 const ON_TICK_FN: &str = "cron::on-tick";
 /// session-manager's deletion event.
 const ON_SESSION_DELETED_FN: &str = "session::on-deleted";
+/// session-manager's word that a conversation was settled or opened.
+pub(crate) const ON_SETTLED_CHANGED_FN: &str = "session::on-settled-changed";
 /// The engine's configuration change event.
 const ON_CONFIGURATION_UPDATED_FN: &str = "configuration::on-updated";
 
@@ -455,13 +457,15 @@ const ON_CONFIGURATION_UPDATED_FN: &str = "configuration::on-updated";
 pub struct LifecycleObservers {
     pub sweep: std::sync::Mutex<Kept>,
     _session_deleted: Kept,
+    _session_settled: Kept,
 }
 
 impl LifecycleObservers {
-    pub fn new(sweep: Kept, session_deleted: Kept) -> Self {
+    pub fn new(sweep: Kept, session_deleted: Kept, session_settled: Kept) -> Self {
         Self {
             sweep: std::sync::Mutex::new(sweep),
             _session_deleted: session_deleted,
+            _session_settled: session_settled,
         }
     }
 }
@@ -491,6 +495,19 @@ pub fn observe_session_deleted(iii: &IIIClient) -> Kept {
             ON_SESSION_DELETED_ID,
         );
         log_failure(&handle, ON_SESSION_DELETED_FN);
+        handle
+    })
+}
+
+/// Pending for as long as session-manager is one that settles nothing.
+pub fn observe_session_settled(iii: &IIIClient) -> Kept {
+    let iii = iii.clone();
+    crate::observers::keep(move || {
+        let handle = iii.observe(
+            Source::function(ON_SETTLED_CHANGED_FN).capture([Capture::Output]),
+            ON_SESSION_SETTLED_ID,
+        );
+        log_failure(&handle, ON_SETTLED_CHANGED_FN);
         handle
     })
 }

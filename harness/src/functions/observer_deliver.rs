@@ -694,7 +694,8 @@ async fn call_target(
     target: &str,
     mut payload: Value,
 ) -> (Value, Result<(), String>) {
-    if let Err(e) = call_allowed(binding, target) {
+    let settles = target == crate::functions::settle::ID;
+    if !settles && let Err(e) = call_allowed(binding, target) {
         return (payload, Err(e));
     }
     let cfg = deps.cfg().await;
@@ -710,6 +711,25 @@ async fn call_target(
         // Never run, or run by another harness.
         None => crate::limits::by_now(deps, binding).await,
     };
+    if settles {
+        // As a call of the agent's own: allowed when the rule was made and
+        // now, and no card. The approval gate is asked again too.
+        let may = |policy: Option<&_>| CompiledPolicy::from(policy).offers(target);
+        let now = match now {
+            Err(e) => return (payload, Err(e)),
+            Ok(now) if may(binding.capability.as_ref()) && (now.is_none() || may(now.as_ref())) => {
+                now
+            }
+            Ok(_) => {
+                let refused = format!("`{target}` is not allowed in this conversation");
+                return (payload, Err(refused));
+            }
+        };
+        let owner = &binding.owner.session_id;
+        let stored = binding.target.payload.as_ref();
+        let limited = now.is_some_and(|now| now.asks());
+        return crate::functions::settle::of_a_rule(deps, owner, stored, limited).await;
+    }
     // A starting scaffold runs compose::add inside the ide, which nobody asks
     // about there.
     let starts = crate::call::scaffold_starts(target, &payload);
@@ -1250,6 +1270,36 @@ mod tests {
             let (_, outcome) = call_target(&fake.deps, &binding, scaffold, payload).await;
             let ran = fake.calls_to(scaffold).len() > before;
             assert_eq!(ran, runs, "{allow:?} {start}: {outcome:?}");
+        }
+    }
+
+    // Prevents: an operator who closes `harness::settle` at the approval gate,
+    // while the rules made before go on settling.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_rule_that_settles_asks_the_approval_gate_when_it_fires() {
+        use crate::side_chat::tests::{Fake, MAIN, main_record};
+        let settle = crate::functions::settle::ID;
+        let fake = Fake::with_conversation().await;
+        // The stand-in's gate allows what a conversation with limits of its own
+        // asks for, and holds everything else back.
+        for (policy, settles) in [
+            (json!({ "allow": ["*"] }), false),
+            (json!({ "ask": ["*"] }), true),
+        ] {
+            let mut record = main_record();
+            record.options.functions = serde_json::from_value(policy.clone()).unwrap();
+            fake.put_turn(&record).await;
+            let binding = serde_json::from_value(json!({
+                "id": "b_1", "created_at": 0, "capability": policy,
+                "owner": { "session_id": MAIN }, "target": { "function_id": settle },
+            }))
+            .unwrap();
+            let (_, outcome) = call_target(&fake.deps, &binding, settle, json!({})).await;
+            assert_eq!(outcome.is_ok(), settles, "{policy}: {outcome:?}");
+            let calls = fake.calls_to("session::settle").len();
+            assert_eq!(calls, usize::from(settles), "{policy}");
+            let asked = fake.calls_to("approval::evaluate").pop().unwrap();
+            assert_eq!(asked["function_id"], settle, "{asked}");
         }
     }
 
