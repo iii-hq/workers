@@ -27,6 +27,7 @@ use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
 use crate::history::{HistoryAnswer, HistoryStatus, Loaded, write_history};
 use crate::host::{Host, state_get, state_list, state_set};
+use crate::left_running::LeftRunning;
 use crate::manager::Manager;
 use crate::options::MOVED;
 use crate::permission::{ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse};
@@ -481,6 +482,9 @@ pub(crate) struct Live {
     /// What its running tool calls named, which a permission request may
     /// leave out.
     pub(crate) named: Named,
+    /// Whether this agent needs a turn after a command ends.
+    pub(crate) continues_commands: bool,
+    pub(crate) left_running: LeftRunning,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

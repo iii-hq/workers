@@ -110,7 +110,7 @@ struct Message {
     calls: Vec<String>,
 }
 
-struct Call {
+pub(crate) struct Call {
     id: String,
     function_id: String,
     done: bool,
@@ -425,6 +425,21 @@ impl Mapper {
             entry_id: format!("e_{}_{suffix}", self.turn_id),
             data,
         }]
+    }
+
+    /// Takes the running calls `ids` out, before `finish` ends them with an
+    /// error: another mapper `adopt`s them and writes their results.
+    pub(crate) fn take_calls<'a>(&mut self, ids: impl Iterator<Item = &'a str>) -> Vec<Call> {
+        let ids: Vec<&str> = ids.collect();
+        let mine = |call: &Call| !call.done && !call.detached && ids.contains(&call.id.as_str());
+        let calls = std::mem::take(&mut self.calls);
+        let (taken, kept) = calls.into_iter().partition(mine);
+        self.calls = kept;
+        taken
+    }
+
+    pub(crate) fn adopt(&mut self, calls: Vec<Call>) {
+        self.calls.extend(calls);
     }
 
     pub fn finish(&mut self, end: End) -> Vec<Write> {
