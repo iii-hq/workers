@@ -25,7 +25,6 @@ function finish(c: Row) {
     c.serverStatusUpdatedAt === undefined ||
     mark.through !==
       Math.max(c.serverStatusUpdatedAt, c.serverActivityAt ?? -Infinity) ||
-    mark.through > Date.now() ||
     !('previous' in mark) ||
     typeof mark.previous !== 'number' ||
     !Number.isSafeInteger(mark.previous) ||

@@ -220,6 +220,15 @@ it('dates a finish even before the chat metadata arrives', () => {
   expect(reader.state()).toBe('read')
 })
 
+it('takes the mark while the clock of this browser is behind', () => {
+  const through = Date.now() + 60_000
+  const reader = tab()
+  const row = chat('done', through, { ...quiet, through })
+  reader.show(row)
+  expect(reader.state()).toBe('read')
+  expect(chatListRow(row).updatedAt).toBe(quiet.previous)
+})
+
 it('keeps the place and unread finish when a mark cannot apply', () => {
   const reader = tab()
   const row = chat('done', 30, quiet)
@@ -230,7 +239,6 @@ it('keeps the place and unread finish when a mark cannot apply', () => {
     functionId: 'reports::send',
     input: {},
   }
-  const future = Date.now() + 60_000
   const cases: Record<string, Partial<Conversation>> = {
     failed: { status: 'error' },
     stopped: { statusReason: 'stopped' },
@@ -259,10 +267,6 @@ it('keeps the place and unread finish when a mark cannot apply', () => {
     },
     empty: { sessionMetadata: { quiet_turn: { previous: 30, through: 30 } } },
     stale: { serverStatusUpdatedAt: 31 },
-    future: {
-      serverStatusUpdatedAt: future,
-      sessionMetadata: { quiet_turn: { ...quiet, through: future } },
-    },
     pending: {
       sessionMetadata: { quiet_turn: { ...quiet, awaiting_answer: true } },
     },
