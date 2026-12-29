@@ -598,7 +598,8 @@ async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>,
     sessions.activate(id).await.map_err(handler_err)
 }
 
-/// The same for a viewer, who does not wait for the page to load.
+/// The same for a viewer, who does not wait for the page to load, and for what
+/// brings another page.
 async fn get_session_to_watch(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>, Error> {
     sessions.activate_to_watch(id).await.map_err(handler_err)
 }
@@ -941,7 +942,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let cfg = sx.config.load_full();
                 sessions::check_scheme(&cfg, &req.url).map_err(handler_err)?;
                 ensure_origin_permission(&cfg, &req.url, OriginPermission::Access)?;
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = get_session_to_watch(&sx, &req.session_id).await?;
                 session.touch();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
                 let _navigation = session.navigation_lock.lock().await;
@@ -1547,7 +1548,11 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: act::ActInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                // A person acts on what they see, loaded or not.
+                let session = match req.ghost_cursor {
+                    Some(false) => get_session_to_watch(&sx, &req.session_id).await?,
+                    _ => get_session(&sx, &req.session_id).await?,
+                };
                 ensure_writable(&session, "browser::act")?;
                 session.touch();
                 let detail = perform(&session, &req).await?;
@@ -3521,7 +3526,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: history::HistoryInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = get_session_to_watch(&sx, &req.session_id).await?;
                 session.touch();
 
                 // Set for a move within Chromium's own history: see the wait
