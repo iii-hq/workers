@@ -18,6 +18,7 @@ import { createPortal } from 'react-dom'
 import renderMarkdownTree, {
   type Components,
   defaultUrlTransform,
+  type Options,
   type UrlTransform,
 } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -1078,8 +1079,11 @@ function remarkListValues() {
 const remarkPlugins = [remarkGfm, remarkListValues]
 const rehypePlugins = [rehypeFnMention]
 
-const remarkPluginsWith = (math: MathChunk | null) =>
-  math ? [math.remarkMath, ...remarkPlugins] : remarkPlugins
+const remarkPluginsWith = (
+  math: MathChunk | null,
+  writing = false,
+): NonNullable<Options['remarkPlugins']> =>
+  math ? [[math.remarkMath, { writing }], ...remarkPlugins] : remarkPlugins
 
 /** Parsed replies kept between renders and mounts; the oldest leave first. */
 const MAX_CACHED = 400
@@ -1158,7 +1162,7 @@ export function parseMarkdownBlocks(
   const tree = renderMarkdownTree({
     children: source,
     urlTransform,
-    remarkPlugins: [...remarkPluginsWith(math), readBlocks],
+    remarkPlugins: [...remarkPluginsWith(math, true), readBlocks],
     rehypePlugins,
     components,
   }) as ReactElement<{ children?: ReactNode }>

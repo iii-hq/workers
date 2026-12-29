@@ -236,7 +236,6 @@ describe('with formulas on', () => {
     ],
     ['dollars that open nothing', '$$ in Bash\n\nis the PID.\n\n- a\n\nEnd.\n'],
     ['a math block', 'One.\n\n```math\nx\n\ny\n```\n\nTwo.\n\nThree.'],
-    ['a lone operator', 'One.\n\n\\[ x\n=\ny \\]\n\nTwo `a`.\n\nEnd.'],
     ['a list and a quote', '- $$\n  x\n  $$\n\n> $$\n> y\n> $$\n\nEnd.\n\nX'],
   ])('writes %s as one reading of the text does', (_, text) => {
     const read = createStreamingMarkdown((part) =>
@@ -247,6 +246,32 @@ describe('with formulas on', () => {
       expect(renderToStaticMarkup(read(prefix)), prefix).toBe(
         renderToStaticMarkup(markdownTree(prefix, false, math)),
       )
+    }
+  })
+
+  it('never makes a heading of half an equation while it is written', () => {
+    for (const formula of [
+      '\\[ x\n=\ny \\]',
+      '\\[\nx\n=\n\ny\n-\nz\n\\]',
+      '$$\nx\n=\ny\n$$',
+      '- $$\n  x\n  -\n  y\n  $$',
+    ]) {
+      const text = `# One\n\n${formula}\n\nTwo \`a\`.\n\nThree\n-\n\nEnd.`
+      const read = createStreamingMarkdown((part) =>
+        parseMarkdownBlocks(part, math),
+      )
+      const host = document.createElement('div')
+      const headings = () =>
+        [...host.querySelectorAll('h1, h2')].map((one) => one.textContent)
+      const written = text.indexOf('Two')
+      for (let end = 5; end <= text.length; end++) {
+        host.innerHTML = renderToStaticMarkup(read(text.slice(0, end)))
+        if (end <= written) {
+          expect(headings(), text.slice(0, end)).toEqual(['One'])
+        }
+      }
+      expect(headings(), text).toEqual(['One', 'Three'])
+      expect(host.innerHTML, text).toBe(draw(text).innerHTML)
     }
   })
 

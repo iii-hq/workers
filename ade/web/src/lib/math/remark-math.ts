@@ -1,7 +1,7 @@
 import { mathFromMarkdown } from 'mdast-util-math'
 import { math } from 'micromark-extension-llm-math'
 import { MAX_LENGTH } from './typeset'
-import { withWholeDisplayMath } from './whole-display-math'
+import { withOpenDisplayMath, withWholeDisplayMath } from './whole-display-math'
 
 interface Node {
   type: string
@@ -45,21 +45,21 @@ function withoutCode(source: string, tree: Node): string {
  * formulas. What is a price, a variable or code is decided by the tokenizer,
  * with T3 Code's changes (`patches/`, see `ade/NOTICE`).
  *
+ * `writing`: the text is still growing at its end.
+ *
  * Each becomes a `code` element with the class `math-inline` or
  * `math-display`, which `markdown.tsx` draws, and carries what was written.
  */
-export function remarkMath(this: unknown) {
+export function remarkMath(this: unknown, { writing = false } = {}) {
   const processor = this as Processor
   const { parser } = processor
   if (parser) {
     // The file keeps the text as it was written, which is what is copied.
-    processor.parser = (document, file) =>
-      parser(
-        withWholeDisplayMath(document, (text) =>
-          withoutCode(text, parser(text, file)),
-        ),
-        file,
-      )
+    processor.parser = (document, file) => {
+      const blank = (text: string) => withoutCode(text, parser(text, file))
+      const whole = withWholeDisplayMath(document, blank)
+      return parser(writing ? withOpenDisplayMath(whole, blank) : whole, file)
+    }
   }
   const data = processor.data()
   data.micromarkExtensions = [

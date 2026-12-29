@@ -1,3 +1,5 @@
+import { MAX_LENGTH } from './typeset'
+
 /** The delimiters, the end of a line before a blank one, and the escape that
  *  keeps `\\[` literal. */
 const TOKEN = /\\\\|\\[[\]]|\n(?=[ \t\r]*\n)/g
@@ -117,4 +119,40 @@ export function withWholeDisplayMath(
     }
   }
   return whole + markdown.slice(copied)
+}
+
+const OPEN_TOKEN = /\\[\\$]|\$\$|\\[[\]]|\n(?=[ \t\r]*\n)/g
+
+/**
+ * The same while a reply is written, for the formula at its end that isn't
+ * closed yet: half of an equation doesn't stand there as a heading until the
+ * rest has come.
+ */
+export function withOpenDisplayMath(
+  markdown: string,
+  withoutCode: (markdown: string) => string,
+): string {
+  if (!/\$\$|\\\[/.test(markdown)) return markdown
+  if (!underlineFinder(markdown)(0, markdown.length)) return markdown
+  let open: { closer: string; start: number; isBlock: boolean } | undefined
+  for (const { 0: text, index } of withoutCode(markdown).matchAll(OPEN_TOKEN)) {
+    if (text === '\n') {
+      // Only a block goes on after a blank line.
+      if (!open?.isBlock) open = undefined
+    } else if (open) {
+      if (text === open.closer) open = undefined
+    } else if (text === '$$' || text === '\\[') {
+      const start = index + 2
+      const lineStart = markdown.lastIndexOf('\n', index) + 1
+      open = {
+        closer: text === '$$' ? '$$' : '\\]',
+        start,
+        isBlock:
+          BLOCK_PLACE.test(markdown.slice(lineStart, index)) &&
+          /^[ \t\r]*(?:\n|$)/.test(markdown.slice(start)),
+      }
+    }
+  }
+  if (!open || markdown.length - open.start > MAX_LENGTH) return markdown
+  return markdown.slice(0, open.start) + joined(markdown.slice(open.start))
 }
