@@ -57,9 +57,15 @@ export function GitCompareFiles({
         {files === null && error !== null ? null : files === null ? (
           [0, 1, 2].map((row) => <Skeleton key={row} className="shui-git-skeleton" />)
         ) : files.length === 0 ? (
-          <EmptyState compact title="No differences" description={`The working tree matches ${label}.`} />
+          !state.status && <EmptyState compact title="No differences" description={`The working tree matches ${label}.`} />
         ) : (
-          <GitFileList files={files} prefix={prefix} top={top} narrow={narrow} onOpen={onOpen} />
+          <GitFileList
+            files={files}
+            prefix={prefix}
+            top={top}
+            narrow={narrow}
+            onOpen={(file) => state.open(file, onOpen)}
+          />
         )}
       </section>
     </div>

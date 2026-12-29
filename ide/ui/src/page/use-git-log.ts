@@ -472,6 +472,7 @@ export function useCommitDetails(
 }
 
 export interface WorkingDiffState {
+  open(file: CommitFile, show: (current: CommitFile) => void): void
   status: string | null
   files: CommitFile[] | null
   truncated: boolean
@@ -498,18 +499,35 @@ export function useWorkingDiff(
     fetch: async () => (enabled ? readWorkingDiff(host, root, prefix, ref) : null),
   })
   const key = enabled ? `${root}\0${prefix}\0${ref}` : null
+  const pending = useRef<{ path: string; show: (current: CommitFile) => void } | null>(null)
   const last = useRef({ key, refreshKey })
   useEffect(() => {
     const before = last.current
     last.current = { key, refreshKey }
+    if (before.key !== key) pending.current = null
     // A new comparison already reads once under its own key.
     if (key !== null && key === before.key && refreshKey !== before.refreshKey) refresh()
   }, [key, refreshKey, refresh])
 
+  // The destination is what was selected. Git supplies its current rename source.
+  const confirmed = fresh && !loading && error === null
+  useEffect(() => {
+    const request = pending.current
+    if (!request || loading) return
+    pending.current = null
+    const file = confirmed && data?.files.find((row) => row.path === request.path)
+    if (file) request.show(file)
+  }, [confirmed, data, loading])
+
   return {
+    open(file, show) {
+      if (confirmed) return show(file)
+      pending.current = { path: file.path, show }
+      if (!loading) refresh()
+    },
     files: data?.files ?? null,
     truncated: data?.truncated ?? false,
-    status: data && !fresh ? (loading ? 'Updating…' : 'Not updated') : null,
+    status: data && !confirmed ? (loading ? 'Updating…' : 'Not updated') : null,
     error,
   }
 }
