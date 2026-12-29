@@ -109,6 +109,14 @@ describe('its words', () => {
       systemWords(from(true), 'Release', { ...names, showWords: true }),
     ).toBe('The build failed')
   })
+
+  it('name a chat as a chat, where the system may show names', () => {
+    const names = { showNames: true, showWords: false }
+    expect(systemWords(notice(), 'iii', names)).toBe('The chat “iii”')
+    expect(systemWords(notice(), undefined, names)).toBeUndefined()
+    const none = { ...names, showNames: false }
+    expect(systemWords(notice(), 'iii', none)).toBeUndefined()
+  })
 })
 
 describe('on the desk', () => {

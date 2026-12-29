@@ -46,7 +46,8 @@ export function systemWords(
   { showNames, showWords }: { showNames: boolean; showWords: boolean },
 ): string | undefined {
   if (told) return showWords ? told.title : undefined
-  return showNames ? name : undefined
+  // As in a toast, it says that this is the name of a chat.
+  return showNames && name ? `The chat “${name}”` : undefined
 }
 
 /**
