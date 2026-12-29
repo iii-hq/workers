@@ -526,6 +526,27 @@ async fn a_hook_that_breaks_the_settings_does_not_lose_the_worktree() {
     assert!(Path::new(&made.path).join("base.txt").exists());
 }
 
+// Prevents: git's bare words about a setting, while a whole worktree is there.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_that_breaks_the_settings_and_fails_leaves_a_folder_that_is_named() {
+    let r = repos();
+    let config = r.repo.join(".git/config");
+    let before = std::fs::read(&config).unwrap();
+    let breaks = format!("echo '[broken' >> '{}'\nexit 1", config.display());
+    after_checkout(&r, &breaks);
+    let error = create(ask(&r.repo, Some("a")), cfg()).await.unwrap_err();
+    let folder = r.repo.with_file_name("repo.a");
+    assert_eq!(error.code, "S216");
+    let named = format!("{} is there", folder.display());
+    assert!(error.message.contains(&named), "{}", error.message);
+    assert!(folder.join("base.txt").exists());
+    // Git can be asked again, and still has all of it.
+    std::fs::write(&config, before).unwrap();
+    assert_eq!(sh(&folder, &["branch", "--show-current"]), "a");
+    assert_eq!(sh(&folder, &["status", "--porcelain"]), "");
+}
+
 /// An empty `core.hooksPath` turns hooks off, and is no reason to refuse.
 #[cfg(unix)]
 #[tokio::test]
