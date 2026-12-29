@@ -539,6 +539,8 @@ it('shows no change of a chat that nobody can save', async () => {
   })
   expect(title()).toBe('Garden')
   setConnectionGone(false)
+})
+
 it('keeps a draft of a closed chat that only repeats an old message', async () => {
   messages.push({ id: 'older', text: 'continue' })
   await start()
