@@ -20,7 +20,9 @@
 //!   reaches them whichever engine it runs on. Each asks for a same-origin
 //!   caller: the `Origin` must match `Host` (as `/ws`), and every non-socket
 //!   route needs the `x-iii-ade` header, which a cross-origin page can't send
-//!   without a preflight this server never answers.
+//!   without a preflight this server never answers. A computer's console
+//!   files are the exception, as module imports send no such header: those
+//!   are answered as files only, never as a page ([`CONSOLE_POLICY`]).
 
 use std::collections::HashMap;
 use std::path::{Path as FsPath, PathBuf};
@@ -47,8 +49,12 @@ pub const CALLER_HEADER: &str = "x-iii-ade";
 /// The device platform this worker signs in as: the cloud's name for a
 /// harness worker acting as the person.
 const PLATFORM: &str = "worker";
-/// What `/runtime` and the injected UI need from a computer's console.
-const CONSOLE_PATHS: [&str; 2] = ["ui/", "ui-files/"];
+/// What the page reads from a computer's console: its injected UI.
+const CONSOLE_PATH: &str = "ui/";
+/// On every file relayed from a computer's console. Its content and type are
+/// the computer's to choose, so opened as a page it gets no scripts and an
+/// origin of its own; a module or stylesheet the page loads is not affected.
+const CONSOLE_POLICY: &str = "default-src 'none'; sandbox; frame-ancestors 'none'";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The signed-in session as kept on disk. `token` never leaves this worker.
@@ -630,11 +636,10 @@ fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// A console path the page may read through the relay: the injected UI and
-/// the files workers serve for their frames, never `..`.
+/// A console path the page may read through the relay: the injected UI only,
+/// never `..`.
 fn console_path_allowed(path: &str) -> bool {
-    !path.split('/').any(|seg| seg == ".." || seg == ".")
-        && CONSOLE_PATHS.iter().any(|p| path.starts_with(p))
+    !path.split('/').any(|seg| seg == ".." || seg == ".") && path.starts_with(CONSOLE_PATH)
 }
 
 fn same_origin_call(headers: &HeaderMap) -> bool {
@@ -955,7 +960,8 @@ struct RawQuery {
     rest: HashMap<String, String>,
 }
 
-/// `GET` of the computer's console (its injected UI), with the session on.
+/// `GET` of the computer's console (its injected UI), with the session on:
+/// scripts and stylesheets for this console's page, never a page themselves.
 async fn console_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -967,6 +973,14 @@ async fn console_handler(
     // the page's own asset reads.
     if !browser_origin_allowed(&headers) {
         return refuse();
+    }
+    // A tab, frame, embed or object opening it. Browsers leave this header
+    // out on plain http to a LAN address: `CONSOLE_POLICY` covers those.
+    if headers
+        .get("sec-fetch-mode")
+        .is_some_and(|mode| mode == "navigate")
+    {
+        return (StatusCode::FORBIDDEN, "not a page").into_response();
     }
     let cloud = match cloud_of(&state) {
         Ok(c) => c,
@@ -1023,18 +1037,10 @@ async fn console_handler(
     }
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    if path.starts_with("ui-files/") {
-        // As `ui_file_handler` serves them locally: these documents exist to
-        // be framed by the injected pages, so allow this origin only.
-        headers.insert(
-            header::X_FRAME_OPTIONS,
-            HeaderValue::from_static("SAMEORIGIN"),
-        );
-        headers.insert(
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("frame-ancestors 'self'; object-src 'none'"),
-        );
-    }
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CONSOLE_POLICY),
+    );
     response
 }
 
@@ -1081,7 +1087,7 @@ mod tests {
     #[test]
     fn the_console_relay_reads_only_the_injected_ui() {
         assert!(console_path_allowed("ui/harness/index.js"));
-        assert!(console_path_allowed("ui-files/stories/index.html"));
+        assert!(!console_path_allowed("ui-files/stories/index.html"));
         assert!(!console_path_allowed("runtime"));
         assert!(!console_path_allowed("ws"));
         assert!(!console_path_allowed("ui/../probe"));
