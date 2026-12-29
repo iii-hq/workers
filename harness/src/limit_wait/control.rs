@@ -25,6 +25,10 @@ pub struct LimitsListRequest {
 pub struct LimitsListResponse {
     /// The one that hit its limit first comes first.
     pub waits: Vec<LimitWait>,
+    /// The chats a send asked to carry on (`options.carry_on`) whose provider is
+    /// away or wants a sign-in (`reason`), the first one first. Absent for none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provider_waits: Vec<LimitWait>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -193,9 +197,13 @@ pub async fn list(deps: &Deps, req: LimitsListRequest) -> Result<LimitsListRespo
         Some(session_id) => store::get(deps, session_id).await?.into_iter().collect(),
         None => store::all(deps).await?,
     };
-    let at_limit = waits.into_iter().map(|wait| wait.shown);
+    let (waits, provider_waits) = waits
+        .into_iter()
+        .map(|wait| wait.shown)
+        .partition(|wait| wait.reason.is_limit());
     Ok(LimitsListResponse {
-        waits: at_limit.filter(|wait| wait.reason.is_limit()).collect(),
+        waits,
+        provider_waits,
     })
 }
 

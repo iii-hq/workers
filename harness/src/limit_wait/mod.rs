@@ -49,7 +49,8 @@ pub(crate) use turns::{foreign_turn_ended, forget, holds_report, starting, turn_
 pub const LIST_ID: &str = "harness::usage-limits::list";
 pub const LIST_DESC: &str = "Internal control-plane: the chats that stand at their provider's usage limit, \
      { waits: [...] }, or only the one named (`session_id`). Each says until when it waits, or why it \
-     does not carry on by itself. A chat leaves the list when an answer gets through.";
+     does not carry on by itself. `provider_waits` are those a send asked to carry on whose provider is \
+     away or wants a sign-in. A chat leaves the list when an answer gets through.";
 pub const CHECK_ID: &str = "harness::usage-limits::check";
 pub const CHECK_DESC: &str = "Internal control-plane: whether a message sent now would meet a usage limit the \
      harness knows of. For a chat, `session_id`; for a new one, or a chat whose model may be another by \
@@ -71,7 +72,8 @@ pub const DONT_WAIT_DESC: &str = "Internal control-plane: a chat stops waiting f
      when there is none.";
 pub const ON_CHANGED_FN: &str = "harness::usage-limits::on-changed";
 pub const ON_CHANGED_DESC: &str = "A chat hit a usage limit, waits for it, tries again or is past it: { session_id, \
-     wait }, `wait` null once an answer got through. For UIs and infrastructure only (filter on \
+     wait, provider_wait? }, `wait` null once an answer got through. `provider_wait` instead: it waits \
+     for its provider or a sign-in. For UIs and infrastructure only (filter on \
      input.session_id): agents cannot observe it.";
 
 /// What a chat at a usage limit does.
@@ -311,6 +313,9 @@ pub struct LimitsChangedEvent {
     /// `null`: the chat stands at no limit any more.
     #[schemars(required, schema_with = "Option::<LimitWait>::json_schema")]
     pub wait: Option<LimitWait>,
+    /// What the chat waits for instead: its provider, or a sign-in (`reason`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_wait: Option<LimitWait>,
 }
 
 #[cfg(test)]

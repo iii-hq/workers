@@ -13,8 +13,9 @@
   `harness::send`, a turn that fails at a usage limit, because the provider gives no
   answer or because it wants a new sign-in runs again by itself, with no second message:
   after 2, 5, 15 and 30 minutes, then every hour for a day. `harness::status` and
-  `harness::on-turn-completed` say so (`waiting_for_provider`), and
-  `harness::usage-limits::dont-wait` takes `by`. A turn that wrote something and then lost
+  `harness::on-turn-completed` say so (`waiting_for_provider`), so do
+  `harness::usage-limits::list` (`provider_waits`) and `::on-changed` (`provider_wait`),
+  and `harness::usage-limits::dont-wait` takes `by`. A turn that wrote something and then lost
   its provider is not run again, nor one whose failure names no reason. An agent that wants a sign-in now gives its turn the failure
   code `llm.auth_expired`.
 - **Whoever starts chats by the clock can ask first.** `harness::usage-limits::check`
