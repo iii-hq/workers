@@ -113,14 +113,14 @@ visited pages, back/forward stack) and come back after a worker restart.
   otherwise the next worker ends it when it starts.
 - **Who can read them.** Whoever can read `data_dir` is signed in wherever
   its tabs are; Chromium's encryption of the cookies in it uses a fixed key.
-  At every start the worker makes `data_dir`, and the profiles, downloads and
-  tab list in it, readable by its own user only, so give it a folder of its
-  own: one that is or holds the project or the home folder, or has the sticky
-  bit like `/tmp`, keeps its mode, and the worker logs a warning. In a folder
-  with that bit it doesn't change who can read what belongs to another user.
-  If the worker cannot take the access away, it logs a warning too and runs
-  anyway, and `browser::doctor` lists the issue while other users can get at
-  any of it.
+  At every start the worker makes `data_dir`, and the profiles, downloads,
+  recordings and tab list in it, readable by its own user only, so give it a
+  folder of its own: one that is or holds the project or the home folder, or
+  has the sticky bit like `/tmp`, keeps its mode, and the worker logs a
+  warning. In a folder with that bit it doesn't change who can read what
+  belongs to another user. If the worker cannot take the access away, it logs a
+  warning too and runs anyway, and `browser::doctor` lists the issue while
+  other users can get at any of it.
   On Windows the worker does neither: restrict the folder yourself.
   This is so on purpose, also for a folder others could read before: access
   given back by hand is taken again at the next start, `downloads/` included,
@@ -721,7 +721,8 @@ when the tab is long gone.
 what is too old goes first, then the oldest until the rest fits. The newest
 recording is never deleted for its size, and one being recorded never at all.
 An unfinished film counts like a video.
-`browser::clear-browser-data` leaves recordings alone.
+`browser::clear-browser-data` leaves recordings alone, and so does removing a
+profile: its recordings stay until these limits take them or you delete them.
 
 With a `path` (absolute, in a folder that exists), the video goes there when
 the recording stops. A file that was there is replaced only then, and only by
@@ -731,9 +732,10 @@ wrote.
 
 A tab that closes or goes to sleep finishes its recording like a stop, and
 the first `browser::recording::stop` after that still returns it. A
-recording cut by a crash of the worker is finished at the next start from what
-was on disk (all but the last seconds), or removed when there is nothing to
-play; it is not listed before that.
+recording cut by a crash of the worker, or not finished within the few seconds
+a stop leaves it, is finished at the next start from what was on disk (all but
+the last seconds), or removed when there is nothing to play; it is not listed
+before that.
 
 A recording of an incognito tab is the one thing of it that reaches the disk,
 because it was asked for. Its record has no title, no address and no still.

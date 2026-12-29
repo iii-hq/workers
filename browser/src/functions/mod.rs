@@ -2558,7 +2558,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     issues.push(doctor::DoctorIssue {
                         what: format!(
                             "other users of this machine can get at '{}', where the browser keeps \
-                             logins, downloads or open tabs",
+                             logins, downloads, recordings or open tabs",
                             path.display()
                         ),
                         enable_how: "the worker takes that access away when it starts and could \

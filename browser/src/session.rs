@@ -2228,9 +2228,10 @@ impl Sessions {
     }
 
     /// The rest of what the worker keeps in `data_dir`.
-    pub fn other_files(&self) -> [PathBuf; 4] {
+    pub fn other_files(&self) -> [PathBuf; 5] {
         [
             self.downloads_dir(),
+            self.recordings.dir().to_path_buf(),
             self.store_path(),
             self.profile_tabs_path(),
             self.data_dir.join("profiles.json"),

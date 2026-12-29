@@ -3870,15 +3870,20 @@ async fn a_login_outlives_sleep_and_a_stop_of_the_whole_group() {
     h.worker.wait().expect("the first worker's exit");
     // A folder from before it was private.
     let data_dir = h.data_dir.join("data/browser");
-    std::fs::create_dir_all(&data_dir).unwrap();
-    std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let recordings = data_dir.join("recordings");
+    std::fs::create_dir_all(&recordings).unwrap();
+    for dir in [&data_dir, &recordings] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     h.worker = spawn(&h);
 
     open("/login").await;
     assert_eq!(checked().await, "dated=true undated=true", "the login");
     open("/other").await;
-    let mode = std::fs::metadata(&data_dir).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o700, "the browser's folder is private");
+    for dir in [&data_dir, &recordings] {
+        let mode = std::fs::metadata(dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "{} is private", dir.display());
+    }
 
     // At once: Chromium has not written the cookies on its own yet. One of
     // the pages is stuck, which must not cost Chromium its time to write.
