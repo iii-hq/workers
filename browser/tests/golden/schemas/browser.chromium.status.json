@@ -280,7 +280,7 @@
             ]
           },
           {
-            "description": "Not used (`code` says why); the launch used the browser's own Chromium.",
+            "description": "Not used (`code` says why): the launch used the browser's own Chromium, or was given up (`launch_cancelled`).",
             "type": "string",
             "enum": [
               "failed"
@@ -305,7 +305,7 @@
             ]
           },
           "code": {
-            "description": "Why it was not used (failed): `provider_unavailable`, `provider_not_named_worker`, `provider_not_configured`, `provider_unsupported_platform`, `provider_refused`, `provider_unrecognized`, `provider_invalid_<part>`, `install_failed`, `install_pending` (still downloading after two minutes), `launch_failed` or `settings_changed` (the browser's settings changed while the provider was asked).",
+            "description": "Why it was not used (failed): `provider_unavailable`, `provider_not_named_worker`, `provider_not_configured`, `provider_unsupported_platform`, `provider_refused`, `provider_unrecognized`, `provider_invalid_<part>`, `install_failed`, `install_pending` (still downloading when the launch stopped waiting), `launch_cancelled` (the launch was given up while it waited, as when a PDF render runs out of time), `launch_failed` or `settings_changed` (the browser's settings changed while the provider was asked).",
             "type": [
               "string",
               "null"
