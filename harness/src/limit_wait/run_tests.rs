@@ -919,6 +919,7 @@ async fn an_answer_in_another_chat_starts_the_ones_that_wait() {
     .unwrap();
     let mut other = stack.record("s1").await;
     (other.provider, other.model) = (named("p"), named("m"));
+    other.user_entry_id = None;
     (other.session_id, other.status) = ("s2".into(), TurnStatus::Completed);
     other.failure = None;
     other.started_at = AgentMessage::now_ms() + 1;

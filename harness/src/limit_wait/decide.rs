@@ -93,19 +93,16 @@ fn too_early(wait: &Wait, ended: &Ended, now: i64) -> Option<Wait> {
         && shown.provider == ended.provider
         && shown.model == ended.model
         && shown.account == ended.account;
-    // Another limit, or a message whose own send asked to be carried on.
-    if !the_same || ended.asked_by_send && shown.by != AskedBy::Send {
+    let by_harness = shown.trying == Some(Trier::Harness);
+    let by_send = shown.by == AskedBy::Send;
+    // Another limit, or a new message whose own send asked to be carried on.
+    if !the_same || ended.asked_by_send && !by_send && !by_harness {
         return None;
     }
     let limit = match &ended.how {
         How::Limit(limit) if !ended.worked && ended.can_carry_on => Some(limit),
-        How::Unreached | How::Unclear if wait.shown.trying == Some(Trier::Harness) => None,
+        How::Unreached | How::Unclear | How::Unexplained if by_harness || by_send => None,
         _ => return None,
-    };
-    let at = limit.and_then(|limit| named(limit, now));
-    let (at, step) = match at {
-        Some(at) => (at, None),
-        None => (Some(was.due_at_ms).filter(|due| *due > now)?, was.step),
     };
     let mut wait = wait.clone();
     if let Some(limit) = limit {
@@ -114,7 +111,21 @@ fn too_early(wait: &Wait, ended: &Ended, now: i64) -> Option<Wait> {
     wait.shown.turn_id = ended.turn_id.clone();
     wait.shown.trying = None;
     wait.shown.last_tried_at_ms = Some(now);
-    wait_until(&mut wait, at, step);
+    match limit.and_then(|limit| named(limit, now)) {
+        // One that moves on each time is a refusal like any other, or it never ends.
+        Some(at) if at > was.due_at_ms => {
+            wait.refused = wait.refused.saturating_add(1);
+            match by_harness && wait.refused >= MAX_REFUSED {
+                true => end_wait(&mut wait, WaitState::GaveUp),
+                false => wait_until(&mut wait, at, None),
+            }
+        }
+        Some(at) => wait_until(&mut wait, at, None),
+        None => {
+            let due = Some(was.due_at_ms).filter(|due| *due > now)?;
+            wait_until(&mut wait, due, was.step);
+        }
+    }
     Some(wait)
 }
 

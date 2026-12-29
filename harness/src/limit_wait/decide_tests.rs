@@ -477,7 +477,7 @@ fn a_chat_looks_early_when_there_is_room_and_goes_back_when_not() {
 
     room_again(&mut wait, NOW - 1, NOW);
     assert_eq!(stands(&wait), (WaitState::Waiting, Some(NOW), None));
-    assert!(is_due(&wait, NOW) && !is_late(&wait, reset + HOUR));
+    assert!(is_due(&wait, NOW) && !is_late(&wait, NOW + MAX_LATE_MS + HOUR));
 
     let tried = tried_by(wait.clone(), Trier::Harness);
     for how in [
@@ -485,6 +485,7 @@ fn a_chat_looks_early_when_there_is_room_and_goes_back_when_not() {
         at_limit(Some(reset)),
         How::Unreached,
         How::Unclear,
+        How::Unexplained,
     ] {
         let back = next(Some(&tried), &ended(how), true, NOW + 5).unwrap();
         assert_eq!(stands(&back), (WaitState::Waiting, Some(reset), None));
@@ -494,6 +495,10 @@ fn a_chat_looks_early_when_there_is_room_and_goes_back_when_not() {
     let later = Some(reset + HOUR);
     let back = again(&tried, later, NOW + 5);
     assert_eq!(stands(&back), (WaitState::Waiting, later, None));
+    // A time that moves on each time is no reason to try for ever.
+    let mut last = tried.clone();
+    last.refused = MAX_REFUSED - 1;
+    assert_eq!(again(&last, later, NOW + 5).shown.state, WaitState::GaveUp);
     // It got through.
     assert_eq!(next(Some(&tried), &ended(How::Over), true, NOW + 5), None);
 
@@ -503,6 +508,33 @@ fn a_chat_looks_early_when_there_is_room_and_goes_back_when_not() {
     assert_eq!(back.shown.due_at_ms, Some(reset));
     room_again(&mut back, NOW + 6, NOW + 31 * MINUTE_MS);
     assert_eq!(back.shown.due_at_ms, Some(NOW + 31 * MINUTE_MS));
+}
+
+// Prevents: a reset days ahead forgotten, because a message that nobody sat in front of
+// looked early, or the person pressed "Try now" just then.
+#[test]
+fn a_send_that_looked_early_keeps_its_time_too() {
+    let reset = NOW + 3 * HOUR;
+    let mut sent = ended(at_limit(Some(reset)));
+    sent.asked_by_send = true;
+    let mut wait = next(None, &sent, false, NOW - HOUR).unwrap();
+    room_again(&mut wait, NOW - 1, NOW);
+    let mut pressed = wait.clone();
+    pressed.shown.by = AskedBy::Person;
+    for (wait, by) in [
+        (&wait, Trier::Harness),
+        (&wait, Trier::Person),
+        // Its retry still carries what its send asked for.
+        (&pressed, Trier::Harness),
+    ] {
+        for how in [at_limit(None), How::Unclear, How::Unreached] {
+            sent.how = how;
+            let tried = tried_by(wait.clone(), by);
+            let back = next(Some(&tried), &sent, false, NOW + 5).unwrap();
+            assert_eq!(stands(&back), (WaitState::Waiting, Some(reset), None));
+            assert_eq!(back.shown.by, wait.shown.by);
+        }
+    }
 }
 
 // Prevents: a chat that nobody asked to wait started because another one got an answer.

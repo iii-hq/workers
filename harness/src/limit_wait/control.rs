@@ -406,7 +406,20 @@ pub(super) async fn room_again(deps: &Deps, session_id: &str, mut ran: CheckRequ
     for wait in waits {
         let mut shown = wait.shown.clone();
         check::apart(&mut shown);
-        if shown.session_id == session_id || !check::same(&shown, &ran) {
+        let mut after = wait.clone();
+        decide::room_again(&mut after, began, now);
+        if shown.session_id == session_id || shown.model != ran.model || after == wait {
+            continue;
+        }
+        // A send may name only the model: then it is the one llm-router picks for it.
+        if shown.harness.is_none() && (shown.provider.is_none() || ran.provider.is_none()) {
+            let model = ran.model.as_deref().unwrap_or_default();
+            let picked = deps.router().await.models_get(None, model).await;
+            let picked = picked.map(|picked| picked.provider);
+            shown.provider = shown.provider.or_else(|| picked.clone());
+            ran.provider = ran.provider.or(picked);
+        }
+        if !check::same(&shown, &ran) {
             continue;
         }
         let looked = store::update(deps, &shown.session_id, |wait| {

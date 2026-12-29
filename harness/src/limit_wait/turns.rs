@@ -122,7 +122,7 @@ async fn consults(deps: &Deps, session_id: &str) -> bool {
 /// [`turn_ended`] for a turn another harness ran.
 pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord) {
     let session_id = record.session_id.as_str();
-    if record.status == TurnStatus::Completed {
+    if record.status == TurnStatus::Completed && asked_a_model(deps, record).await {
         let ran = CheckRequest {
             harness: Some(record.harness.clone()),
             provider: record.provider.clone(),
@@ -236,6 +236,24 @@ fn how(status: TurnStatus, stopped: bool, failure: Option<&TurnFailure>, not_sta
         None if not_started => How::Unreached,
         _ => How::Over,
     }
+}
+
+/// Whether an agent's completed turn says that its provider answers. Not one of a
+/// command (`/name`, `!`), which the agent may have answered by itself.
+async fn asked_a_model(deps: &Deps, record: &ExtTurnRecord) -> bool {
+    if !deps.limit_waits.any() {
+        return false;
+    }
+    let Some(entry_id) = record.user_entry_id.as_deref() else {
+        return true;
+    };
+    let session = deps.session().await;
+    let message = session.message(&record.session_id, entry_id).await;
+    // Without words it is a picture, or a notification.
+    message.ok().flatten().is_some_and(|message| {
+        let words = crate::functions::send::message_preview(&message);
+        words.is_none_or(|words| !words.starts_with(['/', '!']))
+    })
 }
 
 /// Whether the turn's message was `/compact`; `None` when it can't be read.
