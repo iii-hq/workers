@@ -8,7 +8,7 @@ function worker(files: string[], over: { truncated?: boolean } = {}) {
       const paths = payload.paths as { path: string }[]
       return {
         results: paths.map(({ path }) =>
-          files.includes(path)
+          files.some((file) => file === path || file.startsWith(`${path}/`))
             ? { path, success: true }
             : { path, success: false, error: { code: 'C211' } },
         ),
@@ -100,17 +100,49 @@ describe('findChatFile', () => {
     ).rejects.toThrow('Several files fit: /other/x/a.ts, /other/y/a.ts.')
   })
 
-  it('goes on when one of those folders is gone', async () => {
-    const disk = worker(['/other/src/a.ts'])
-    const call: typeof disk = vi.fn(async (id, payload) => {
-      if ((payload.fs_scope as { root?: string })?.root === '/gone')
-        throw new Error('no such folder')
-      return disk(id, payload)
-    })
+  it('passes over a folder that is gone', async () => {
+    const call = worker(['/other/src/a.ts'])
     const worked = async () => ['/gone', '/other']
     expect(await findChatFile('a.ts', '/repo', call, worked)).toBe(
       '/other/src/a.ts',
     )
+    expect(JSON.stringify(call.mock.calls.slice(2))).not.toContain('/gone')
+  })
+
+  it.each<[string, unknown]>([
+    ['fails', new Error('too slow')],
+    ['is cut off with nothing', { path_matches: [], truncated: true }],
+    [
+      'is cut off after one',
+      { path_matches: [{ path: '/repo/src/a.ts' }], truncated: true },
+    ],
+  ])(
+    'opens nothing from elsewhere when the search in the chat’s folder %s',
+    async (_, answer) => {
+      const disk = worker(['/other/src/a.ts'])
+      const call: typeof disk = vi.fn(async (id, payload) => {
+        const { root } = (payload.fs_scope ?? {}) as { root?: string }
+        if (root !== '/repo') return disk(id, payload)
+        if (answer instanceof Error) throw answer
+        return answer as Awaited<ReturnType<typeof disk>>
+      })
+      const find = findChatFile('a.ts', '/repo', call, async () => ['/other'])
+      expect(await find).toBe('/repo/a.ts')
+    },
+  )
+
+  it('opens no older copy when the latest folder does not say', async () => {
+    const call = vi.fn(
+      async (_: string, { paths }: Record<string, unknown>) => ({
+        results: (paths as { path: string }[]).map(({ path }) =>
+          path.startsWith('/old')
+            ? { success: true }
+            : { error: { code: path.startsWith('/new') ? 'C216' : 'C211' } },
+        ),
+      }),
+    )
+    const worked = async () => ['/new', '/old']
+    expect(await findChatFile('a.ts', '/repo', call, worked)).toBe('/repo/a.ts')
   })
 
   it('asks for those folders only when nothing is there', async () => {

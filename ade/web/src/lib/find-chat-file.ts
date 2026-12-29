@@ -60,43 +60,53 @@ export async function findChatFile(
     const { results = [] } = (await call('coder::read-file', {
       paths: places.map((place) => ({ path: place, stat: true })),
     })) as StatWire
-    return {
-      there: places.find((_, i) => results[i]?.success),
-      code: results[0]?.error?.code,
-    }
+    return places.map((place, i) => ({
+      place,
+      there: results[i]?.success === true,
+      missing: results[i]?.error?.code === 'C211',
+    }))
   }
-  const search = async (where: string): Promise<string[]> => {
-    const { path_matches = [], truncated } = (await call(SEARCH_FUNCTION_ID, {
-      query: '',
-      path: '.',
-      fs_scope: workspaceScope(where),
-      include_globs: [`**/${path.replace(/[*?[\]{}]/g, '\\$&')}`],
-      search_content: false,
-      search_paths: true,
-      respect_gitignore: true,
-      max_matches: MATCHES,
-    })) as SearchWire
-    const files = path_matches
-      .filter((match) => match.kind !== 'dir')
-      .map((match) => match.path)
-    // Cut off after one: there can be another.
-    return files.length === 1 && truncated ? [] : files
+  const search = async (where: string) => {
+    const { path_matches = [], truncated = false } = (await call(
+      SEARCH_FUNCTION_ID,
+      {
+        query: '',
+        path: '.',
+        fs_scope: workspaceScope(where),
+        include_globs: [`**/${path.replace(/[*?[\]{}]/g, '\\$&')}`],
+        search_content: false,
+        search_paths: true,
+        respect_gitignore: true,
+        max_matches: MATCHES,
+      },
+    )) as SearchWire
+    return {
+      files: path_matches
+        .filter((match) => match.kind !== 'dir')
+        .map((match) => match.path),
+      truncated,
+    }
   }
   let found: string[] = []
+  // Only a clear "nothing here" leads to the next place. Whatever else a place
+  // answers is for the IDE to say, about the path as written.
   try {
-    const own = await look(placesIn(root, path))
-    // Anything but "not found" is for the IDE to say.
-    if (own.there || own.code !== 'C211') return own.there ?? written
+    const own = (await look(placesIn(root, path))).find((at) => !at.missing)
+    if (own) return own.there ? own.place : written
     const folders = (await worked?.().catch(() => [])) ?? []
-    if (folders.length > 0) {
-      const { there } = await look(folders.flatMap((f) => placesIn(f, path)))
-      if (there) return there
-    }
+    const places = folders.flatMap((f) => placesIn(f, path))
+    const looked = folders.length > 0 ? await look([...places, ...folders]) : []
+    const first = looked.slice(0, places.length).find((at) => !at.missing)
+    if (first) return first.there ? first.place : written
+    const outside = looked
+      .slice(places.length)
+      .filter((at) => !at.missing && !`${at.place}/`.startsWith(`${root}/`))
     // One after the other: each of them walks a tree.
-    const outside = folders.filter((f) => !`${f}/`.startsWith(`${root}/`))
-    for (const where of [root, ...outside]) {
-      // A folder can be gone by now.
-      found = await search(where).catch(() => [])
+    for (const where of [root, ...outside.map((at) => at.place)]) {
+      const { files, truncated } = await search(where)
+      // Cut off before a second one: there can be another.
+      if (truncated && files.length <= 1) return written
+      found = files
       if (found.length > 0) break
     }
   } catch {
