@@ -8,7 +8,7 @@ async fn look(fake: &Fake) {
     age(fake, 2);
     fake.s.poll(true).await.unwrap();
 }
-fn age(fake: &Fake, minutes: i64) {
+pub(super) fn age(fake: &Fake, minutes: i64) {
     fake.change(|d| {
         for stored in d.event_history.values_mut() {
             stored.created_at -= minutes * 60 * 1000;
@@ -26,7 +26,7 @@ async fn says(fake: &Fake, minute: u32, words: &str) {
     look(fake).await;
 }
 /// What the digests say, taken away as if delivered. Of what is no comment the kind.
-fn told(fake: &Fake) -> Vec<String> {
+pub(super) fn told(fake: &Fake) -> Vec<String> {
     let mut said = Vec::new();
     fake.change(|d| {
         d.jobs.retain(|id, job| match job {

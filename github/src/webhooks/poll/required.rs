@@ -47,7 +47,9 @@ pub(crate) fn names_in(base: &Value) -> Vec<String> {
 }
 
 /// How long an answer is kept: a missing check would cost a request at every look.
-const KEPT: Duration = Duration::from_secs(15 * 60);
+/// Less than passes between two whole looks of the clock, so that each sees a rule
+/// that changed.
+const KEPT: Duration = Duration::from_secs(10 * 60);
 
 /// What each pull request required when it was last asked. In memory.
 #[derive(Default, Clone)]
@@ -171,6 +173,8 @@ pub(super) async fn ask(
             look.required = Some(names.clone());
             let at = Instant::now();
             kept.0.insert(thing.clone(), Answer { about, at, names });
+        } else {
+            look.asks_again = true;
         }
     }
 }

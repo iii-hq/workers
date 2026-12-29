@@ -162,12 +162,22 @@ the pull request. Labels, assignments, title edits and deleted comments come
 only by webhook. Without webhooks:
 
 - One request asks for up to 20 pull requests; which checks a branch requires
-  is one more for each, asked only when it matters and kept for 15 minutes. As
+  is one more for each, asked only when it matters and kept for 10 minutes. As
   the login's hourly points run low the worker looks less often, and after a
   refusal it waits 2, 4, 8 and then 15 minutes. `health.last_error` says why the
   last look failed.
-- 50 watched pull requests take about 390 of the login's points in an hour, and
-  660 while checks run in all of them. The looks and those at what pages have
+- With more than five, a glance at all of them comes first, 100 in a request:
+  their state, their newest commit, how many checks are in each state, its check
+  suites, whether they can be merged and when they were updated. The looks every
+  30 seconds begin with one only when checks run in more than 20. Only those where
+  something moved, a bot's edit waits or checks are kept back are read as a whole,
+  and each at least once in 15 minutes, or at one look in seven while few points
+  are left: a comment that was changed does not always move any of this. It can be
+  told that much later, also what a known review bot reports by editing.
+- 50 watched pull requests take about 110 of the login's points in an hour, and
+  200 about 370, while nothing happens. With checks running in a tenth of them it
+  is 90 more. Each that moved is a quarter of a point more, and a point when it
+  is the only one. The looks and those at what pages have
   open share [1,000 points an hour](#what-the-looks-may-use). When they are used
   up, all of them wait, `health.last_error` says until when, and the next look
   brings what happened meanwhile. A watch whose `expires_at` passes until then

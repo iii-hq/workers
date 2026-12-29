@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use super::News;
+use super::glance::Stamp;
 use super::read::{delivery, lower, nodes, said, string, user};
 use super::remarks::{Remark, all_comments, remember, written};
 use crate::reads::gh::Problem;
@@ -37,6 +38,7 @@ pub(crate) struct IssueLook {
     pub(super) comments: Option<BTreeSet<String>>,
     /// What the login may not read of it, as `health` says it.
     kept_back: Option<String>,
+    pub(super) stamp: Stamp,
 }
 
 /// Something done to the issue, as a remark with the event it is told as.
@@ -95,6 +97,7 @@ impl IssueLook {
             remarks,
             comments: all_comments(node),
             kept_back: said(kept),
+            stamp: Stamp::of(node),
         }
     }
 

@@ -237,7 +237,9 @@ Timing: a digest is sent after `quiet_ms` (15s) without new items, and never
 later than `max_wait_ms` (2min) after its first item. `max_items` (30) bounds the
 payload; extra items are counted in `omitted_items`, failed checks before the rest.
 A comment that a bot edits again and again comes once, with its last text, when it
-stands still; the result of a known review bot comes at once.
+stands still; the result of a known review bot comes at once. With more than five
+pull requests watched and no webhooks, a changed comment can be seen up to 15
+minutes late, and later still while few of the login's points are left.
 
 ## Watch lifetime follows its listeners
 

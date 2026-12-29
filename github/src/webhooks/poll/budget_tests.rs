@@ -5,11 +5,11 @@ use std::time::Duration;
 use super::tests::{Fake, check, comment, pr, set_checks};
 use super::*;
 
-const MINUTE: Duration = Duration::from_secs(60);
+pub(super) const MINUTE: Duration = Duration::from_secs(60);
 const NONE: [&str; 0] = [];
 
 /// The clock goes on, and gh runs at its own pace.
-async fn later(by: Duration) {
+pub(super) async fn later(by: Duration) {
     tokio::time::pause();
     tokio::time::advance(by).await;
     tokio::time::resume();
@@ -40,7 +40,7 @@ fn writes(fake: &Fake, number: u64, id: u64) {
     });
 }
 
-async fn watches(fake: &Fake, numbers: std::ops::RangeInclusive<u64>) {
+pub(super) async fn watches(fake: &Fake, numbers: std::ops::RangeInclusive<u64>) {
     fake.edit(|state| {
         for number in numbers.clone() {
             state["nodes"][format!("owner/repo#{number}")] = pr(number);
@@ -237,49 +237,53 @@ async fn one_that_cannot_be_read_to_its_end_is_left_for_later() {
     assert_eq!(fake.kinds(), ["check_run:completed", "check_run:completed"]);
 }
 
-/// The requests and the points of ten minutes of ticks, ten seconds apart.
-async fn ten_minutes(fake: &Fake) -> (usize, u64) {
+/// The requests and the points of so many minutes of ticks, thirty seconds apart.
+async fn takes(fake: &Fake, minutes: usize) -> (usize, u64) {
     let cfg = fake.s.cell.read().await.clone();
     let now = || {
         let calls = fake.calls().into_iter();
         let asked = calls.filter(|call| call["variables"].is_object());
         (asked.count(), budget::used(&cfg, None))
     };
-    // All of them are due.
+    // All of them are due, and nothing is known of any.
     fake.s.clock.lock().await.looked.clear();
     let before = now();
-    for _ in 0..60 {
+    for _ in 0..minutes * 2 {
         fake.s.look_by_itself(false).await.unwrap();
-        later(Duration::from_secs(10)).await;
+        later(MINUTE / 2).await;
     }
     let after = now();
     (after.0 - before.0, after.1 - before.1)
 }
 
-// Prevents: a change after which the looks take much more of the hour.
+// Prevents: a change after which the looks take much more of the hour. All of
+// them are read once in 14 minutes, and then it begins again.
 #[tokio::test]
-async fn what_fifty_watched_pull_requests_take() {
-    let fake = Fake::new().await;
-    watches(&fake, 1..=50).await;
-    fake.edit(|state| {
-        state["rate"] = json!({ "limit": 5000, "remaining": 4990, "cost": "formula",
-            "resetAt": "2099-01-01T00:00:00Z" });
-    });
-    let quiet = ten_minutes(&fake).await;
-    fake.edit(|state| {
-        for number in 1..=50 {
-            let pr = &mut state["nodes"][format!("owner/repo#{number}")];
-            set_checks(pr, json!([check(number, "tests", None)]));
+async fn what_the_looks_take() {
+    let mut found = Vec::new();
+    for watched in [50, 200] {
+        let fake = Fake::new().await;
+        watches(&fake, 1..=watched).await;
+        fake.edit(|state| {
+            state["rate"] = json!({ "limit": 5000, "remaining": 4990, "cost": "formula",
+                "resetAt": "2099-01-01T00:00:00Z" });
+        });
+        let quiet = takes(&fake, 14).await;
+        fake.edit(|state| {
+            for number in 1..=watched / 10 {
+                let pr = &mut state["nodes"][format!("owner/repo#{number}")];
+                set_checks(pr, json!([check(number, "tests", None)]));
+            }
+        });
+        let busy = takes(&fake, 14).await;
+        for (how, (requests, points)) in [("all quiet", quiet), ("checks run in a tenth", busy)] {
+            println!(
+                "{watched} watched, {how}: {requests} requests and {points} points in 14 minutes, {} and {} an hour",
+                requests * 60 / 14,
+                points * 60 / 14
+            );
         }
-    });
-    let busy = ten_minutes(&fake).await;
-    for (how, (requests, points)) in [("all quiet", quiet), ("checks run in all", busy)] {
-        println!(
-            "50 watched, {how}: {} requests and {} points an hour",
-            requests * 6,
-            points * 6
-        );
+        found.extend([quiet, busy]);
     }
-    // Three requests each time: every two minutes, and every 30 seconds.
-    assert_eq!((quiet, busy), ((15, 65), (60, 110)));
+    assert_eq!(found, [(9, 25), (30, 46), (22, 86), (43, 107)]);
 }

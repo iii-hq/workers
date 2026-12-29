@@ -28,6 +28,17 @@ fn job_id(state_key: &str, comment: &str) -> String {
     format!("{WAITS}{state_key}:{comment}")
 }
 
+/// The watches with an edit that waits. Only a whole look says that it stands
+/// still.
+pub(super) fn watches(data: &Data) -> BTreeSet<&str> {
+    let waiting = data.jobs.iter().filter(|(id, _)| waits(id));
+    let of = waiting.filter_map(|(_, job)| match job {
+        Job::ReviewNotify { event, .. } => Some(event.watch_id.as_str()),
+        _ => None,
+    });
+    of.collect()
+}
+
 /// Whether a later text than that of `event` waits in this job: a delivery that
 /// failed comes again, and what was held comes late.
 fn has_later(data: &Data, job_id: &str, event: &PrEvent) -> bool {

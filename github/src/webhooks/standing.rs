@@ -277,6 +277,14 @@ pub(super) fn not_reported(
     Some(event)
 }
 
+/// Whether the time that the newest commit's checks have to report was over at
+/// `now`, and not yet at `before`: a look between them could not tell it.
+pub(super) fn time_is_up(w: &Watch, before: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    let since = w.standing.since.as_ref();
+    let up = since.map(|(_, at)| *at + TIME_TO_REPORT);
+    up.is_some_and(|up| before < up && up <= now)
+}
+
 /// The checks of the newest commit by their key, in every run.
 fn of_newest(snapshot: &Snapshot) -> impl Iterator<Item = (&String, &CiEntity)> {
     let head = snapshot.head_sha.as_deref();

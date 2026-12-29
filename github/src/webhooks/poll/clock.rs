@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{TimeDelta, Utc};
 use tokio::time::Instant;
 
+use super::glance::Stamp;
 use super::required::Kept;
 use crate::reads::gh::Rate;
+use crate::webhooks::standing;
 use crate::webhooks::types::Watch;
 
 const CHECKS_EVERY: Duration = Duration::from_secs(30);
@@ -15,11 +17,23 @@ const CHECKS_EVERY: Duration = Duration::from_secs(30);
 const FIRST_WAIT: Duration = Duration::from_secs(120);
 const LONGEST_WAIT: Duration = Duration::from_secs(15 * 60);
 
-/// When a watch was last looked at: as a whole, and its checks.
-#[derive(Clone, Copy)]
+/// All of it is read at one turn in so many, whatever the glances say: a changed
+/// comment does not always move what they see. That is within 15 minutes, and
+/// later when the turns are further apart because few points are left.
+const WHOLE_EVERY: u32 = 7;
+
+/// When a watch was last looked at, and how it was.
 pub(super) struct Looked {
-    whole: Instant,
+    /// When its turn was last, and that of its checks.
+    turn: Instant,
     checks: Instant,
+    /// When all of it was last read, and how it was. Without it the next turn
+    /// reads all of it.
+    whole: Option<(Instant, Stamp)>,
+    /// How it was when its checks were last read, alone or with all of it.
+    last: Option<Stamp>,
+    /// What `health` said then.
+    error: Option<String>,
 }
 
 /// When to look again. In memory: after a restart everything is due.
@@ -59,13 +73,66 @@ impl Clock {
     }
     pub(super) fn saw(&mut self, id: &str, now: Instant, whole: bool) {
         let looked = self.looked.entry(id.to_owned()).or_insert(Looked {
-            whole: now,
+            turn: now,
             checks: now,
+            whole: None,
+            last: None,
+            error: None,
         });
         looked.checks = now;
         if whole {
-            looked.whole = now;
+            looked.turn = now;
         }
+    }
+    /// How a look that began at `now` found it, and what it left in `health`.
+    pub(super) fn read(&mut self, w: &Watch, now: Instant, whole: bool, stamp: &Stamp) {
+        self.saw(&w.spec.watch_id, now, whole);
+        if let Some(looked) = self.looked.get_mut(&w.spec.watch_id) {
+            if whole {
+                looked.whole = Some((now, stamp.clone()));
+            }
+            looked.last = Some(stamp.clone());
+            looked.error.clone_from(&w.error);
+        }
+    }
+    /// Reads all of it at its next turn, whatever a glance says.
+    pub(in crate::webhooks) fn ask_whole(&mut self, id: &str) {
+        if let Some(looked) = self.looked.get_mut(id) {
+            looked.whole = None;
+        }
+    }
+    /// Whether it is time to read all of it, without a glance first. `checks`:
+    /// somebody waits for its checks, and hears when they do not report.
+    pub(super) fn needs_whole(&self, w: &Watch, now: Instant, checks: bool) -> bool {
+        let whole = self.looked.get(&w.spec.watch_id);
+        let Some((at, _)) = whole.and_then(|looked| looked.whole.as_ref()) else {
+            return true;
+        };
+        let ago = now.duration_since(*at);
+        // A turn comes with a tick, a little early or late.
+        let old = ago + self.every() / 2 >= self.every() * WHOLE_EVERY;
+        let utc = Utc::now();
+        let before = utc - TimeDelta::from_std(ago).unwrap_or_default();
+        old || w.progress.overdue || (checks && standing::time_is_up(w, before, utc))
+    }
+    /// Whether a look would find something else than the one before. At a turn of
+    /// its own that is the last whole one and the last one at its checks: what is
+    /// again as the whole one had it was something else in between.
+    pub(super) fn moved(&self, w: &Watch, stamp: &Stamp, whole: bool) -> bool {
+        let looked = self.looked.get(&w.spec.watch_id);
+        let looks = looked.and_then(|l| Some((&l.whole.as_ref()?.1, l.last.as_ref()?)));
+        looks.is_none_or(|(all, last)| {
+            stamp.moved_since(last, false) || (whole && stamp.moved_since(all, true))
+        })
+    }
+    /// Whether it is in every way as the last look read it.
+    pub(super) fn is_as_read(&self, w: &Watch, stamp: &Stamp) -> bool {
+        let looked = self.looked.get(&w.spec.watch_id);
+        let last = looked.and_then(|looked| looked.last.as_ref());
+        last.is_some_and(|last| !stamp.moved_since(last, true))
+    }
+    pub(super) fn error(&self, w: &Watch) -> Option<&String> {
+        self.looked.get(&w.spec.watch_id)?.error.as_ref()
     }
     /// Looks at a watch again as soon as possible: somebody observes it again.
     pub(in crate::webhooks) fn forget(&mut self, id: &str) {
@@ -90,10 +157,10 @@ impl Clock {
         if self.not_before.is_some_and(|at| now < at) {
             return (Vec::new(), false);
         }
-        let looked = |w: &Watch| self.looked.get(&w.spec.watch_id).copied();
+        let looked = |w: &Watch| self.looked.get(&w.spec.watch_id);
         let every = self.every();
         let waited = |w: &Watch, long: Duration| {
-            looked(w).is_none_or(|l| now.duration_since(l.whole) >= long)
+            looked(w).is_none_or(|l| now.duration_since(l.turn) >= long)
         };
         if observed.iter().any(|w| waited(w, every)) {
             let soon = observed.iter().copied().filter(|w| waited(w, every / 2));
@@ -196,6 +263,27 @@ mod tests {
         assert_eq!(due(&clock), ["new"]);
         tokio::time::advance(Duration::from_secs(1)).await;
         assert_eq!(due(&clock), ["old", "new"]);
+    }
+
+    // Prevents: everything read as a whole at each turn just when few points are left.
+    #[tokio::test(start_paused = true)]
+    async fn with_few_points_a_glance_still_comes_first() {
+        let w = a_watch("w", None);
+        for (remaining, minutes) in [(4990, 2), (500, 10)] {
+            let mut clock = Clock::default();
+            clock.answered(Some(Rate {
+                limit: 5000,
+                remaining,
+                reset_at: "2099-01-01T00:00:00Z".into(),
+            }));
+            let stamp = Stamp::of(&json!({}));
+            clock.read(&w, Instant::now(), true, &stamp);
+            for turn in 1..=7 {
+                tokio::time::advance(Duration::from_secs(minutes * 60)).await;
+                let whole = clock.needs_whole(&w, Instant::now(), false);
+                assert_eq!(whole, turn == 7, "{minutes}: {turn}");
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]

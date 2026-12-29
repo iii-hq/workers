@@ -262,6 +262,14 @@ pub fn documents() -> Vec<(&'static str, String)> {
             crate::webhooks::poll::read::query(&[Topic::Issue], true),
         ),
         (
+            "watched, a glance",
+            crate::webhooks::poll::glance::query(&[Topic::PullRequest; 2]),
+        ),
+        (
+            "watched, a glance with an issue",
+            crate::webhooks::poll::glance::query(&[Topic::PullRequest, Topic::Issue]),
+        ),
+        (
             "watched, more checks",
             crate::webhooks::poll::read::more_checks_query(),
         ),

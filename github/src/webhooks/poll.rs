@@ -3,7 +3,8 @@
 //! It is what a watch uses while `webhooks.enabled` is false, and needs no
 //! tunnel, no public address and no admin rights. Every ten seconds the
 //! maintenance tick asks whether a look is due: a whole one every two minutes,
-//! one at the checks alone every 30 seconds while any are running. Only
+//! one at the checks alone every 30 seconds while any are running. Of many a
+//! [`glance`] says first which of them moved, and only those are looked at. Only
 //! watches that somebody observes are looked at; one nobody observes keeps
 //! where it was, and its next look brings what happened meanwhile.
 
@@ -23,6 +24,9 @@ mod budget_tests;
 mod clock;
 #[cfg(test)]
 mod edits_tests;
+pub(crate) mod glance;
+#[cfg(test)]
+mod glance_tests;
 mod issue;
 #[cfg(test)]
 mod issue_tests;
@@ -36,6 +40,7 @@ mod required_tests;
 #[cfg(test)]
 mod tests;
 pub(super) use clock::Clock;
+use glance::Stamp;
 use read::{Found, Look};
 
 /// A pull request or an issue: its repository and number.
@@ -223,6 +228,9 @@ impl Service {
         let data = self.store()?.read()?;
         clock.keep(|id| data.watches.get(id).is_some_and(Watch::live));
         clock.required.forget_unwatched(&data);
+        for id in edits::watches(&data) {
+            clock.ask_whole(id);
+        }
         let observed: Vec<&Watch> = data
             .watches
             .iter()
@@ -251,12 +259,41 @@ impl Service {
         }
         things.sort_by_key(|thing| tried.get(thing).copied());
         let cfg = self.cell.read().await.clone();
+        let needs_whole = |thing_of: &Thing| {
+            let default = &cfg.webhooks.notifications;
+            let mut of_it = due.iter().filter(|w| thing(w) == *thing_of);
+            of_it.any(|w| {
+                let checks = required::asked_for(&data, &w.spec.watch_id, w, default);
+                clock.needs_whole(w, now, checks)
+            })
+        };
+        // A glance at the others says which of them moved.
+        let glanced: Vec<Thing> = match (anyway, whole) {
+            (true, _) => Vec::new(),
+            (_, true) => {
+                let others = things.iter().filter(|thing| !needs_whole(thing));
+                others.cloned().collect()
+            }
+            (_, false) => things.clone(),
+        };
+        let as_a_glance = if whole {
+            read::AS_A_GLANCE
+        } else {
+            read::AT_ONCE
+        };
+        let mut answered = false;
+        if glanced.len() > as_a_glance {
+            let unmoved = self.unmoved(&cfg, &mut clock, &due, &glanced, whole);
+            let unmoved = unmoved.await?;
+            answered = !unmoved.is_empty();
+            things.retain(|thing| !unmoved.contains(thing));
+        }
         let mut batches: Vec<Vec<Thing>> = things
             .chunks(read::AT_ONCE)
             .map(<[Thing]>::to_vec)
             .rev()
             .collect();
-        let (mut failed, mut answered) = (None, false);
+        let mut failed = None;
         while let Some(mut things) = batches.pop() {
             // They stay due, so the first look after the wait brings all of it.
             if !budget::may_ask(&cfg, None).await {
@@ -288,6 +325,7 @@ impl Service {
                     // tick, it would bring a look at the others each time.
                     for id in failing {
                         clock.saw(&id, now, whole);
+                        clock.ask_whole(&id);
                     }
                     failed = Some(e);
                     continue;
@@ -304,8 +342,19 @@ impl Service {
             if whole {
                 self.end_overdue(&seen).await?;
             }
-            for id in seen {
-                clock.saw(&id, now, whole);
+            let data = self.store()?.read()?;
+            let stamps: BTreeMap<&Thing, Option<&Stamp>> = looks
+                .iter()
+                .map(|(thing, found)| (thing, found.as_ref().ok().and_then(Found::stamp)))
+                .collect();
+            for w in seen.iter().filter_map(|id| data.watches.get(id)) {
+                match stamps.get(&thing(w)).copied().flatten() {
+                    Some(stamp) => clock.read(w, now, whole, stamp),
+                    None => {
+                        clock.saw(&w.spec.watch_id, now, whole);
+                        clock.ask_whole(&w.spec.watch_id);
+                    }
+                }
             }
             // It keeps the error in health, and maintenance publishes again.
             let _ = self.publish_pending().await;
@@ -393,7 +442,12 @@ impl Service {
         })?;
         // The look that is running took its list before this watch was there.
         if let Ok(mut clock) = self.clock.try_lock() {
-            clock.saw(id, Instant::now(), true);
+            let data = self.store()?.read()?;
+            let stamp = looks[0].1.as_ref().ok().and_then(Found::stamp);
+            match (data.watches.get(id), stamp) {
+                (Some(w), Some(stamp)) => clock.read(w, Instant::now(), true, stamp),
+                _ => clock.saw(id, Instant::now(), true),
+            }
             clock.required.learn(known);
         }
         let _ = self.publish_pending().await;

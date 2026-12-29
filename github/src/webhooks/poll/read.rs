@@ -11,6 +11,7 @@ use chrono::Utc;
 use serde_json::{Map, Value, json};
 
 use super::Thing;
+use super::glance::{COUNTS, Stamp};
 use super::issue::{ISSUE, IssueLook};
 use super::remarks::{Remark, all_comments, remarks, remember};
 use crate::config::Config;
@@ -23,6 +24,9 @@ use crate::webhooks::{Failure, Result, normalize};
 
 /// Pull requests in one request. GitHub gives a query ten seconds.
 pub(super) const AT_ONCE: usize = 20;
+/// As many whole ones cost no more than a glance at them, which is one point. Of
+/// the checks alone that is a full request.
+pub(super) const AS_A_GLANCE: usize = 5;
 /// Pages of 100 checks read for one commit, as for the webhooks' baseline.
 const CHECK_PAGES: usize = 5;
 /// What `health` says of a pull request with more of them.
@@ -35,7 +39,7 @@ const WATCHED: &str = "fragment Watched on PullRequest {
   autoMergeRequest { mergeMethod } isInMergeQueue mergeQueueEntry { position state }
   author { ...By }
   commits(last: 1) { nodes { commit { oid
-    statusCheckRollup { contexts(first: 100) { ...Contexts } }
+    statusCheckRollup { state contexts(first: 100) { ...Counts ...Contexts } }
     checkSuites(last: 50) { nodes {
       status conclusion createdAt updatedAt workflowRun { databaseId runAttempt url event workflow { databaseId name } }
     } }
@@ -69,25 +73,52 @@ const REMARKS: &str = "fragment Remarks on PullRequest {
   } }
 }";
 
+/// The variables of a request for these things, and a field for each with these
+/// parts of a pull request or an issue.
+pub(super) fn fields(topics: &[Topic], pull_request: &str, issue: &str) -> (String, String) {
+    let (mut vars, mut fields) = (Vec::new(), String::new());
+    for (i, topic) in topics.iter().enumerate() {
+        vars.push(format!("$o{i}: String!, $n{i}: String!, $p{i}: Int!"));
+        let parts = match topic {
+            Topic::PullRequest => pull_request,
+            Topic::Issue => issue,
+        };
+        let field = field(*topic);
+        fields.push_str(&format!(
+            "  r{i}: repository(owner: $o{i}, name: $n{i}) {{ {field}(number: $p{i}) {{ {parts} }} }}\n"
+        ));
+    }
+    (vars.join(", "), fields)
+}
+
+pub(super) fn field(topic: Topic) -> &'static str {
+    match topic {
+        Topic::PullRequest => "pullRequest",
+        Topic::Issue => "issue",
+    }
+}
+
+/// What those variables are.
+pub(super) fn variables(things: &[Thing]) -> Value {
+    let mut vars = Map::new();
+    for (i, (_, repo, number)) in things.iter().enumerate() {
+        let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
+        vars.insert(format!("o{i}"), json!(owner));
+        vars.insert(format!("n{i}"), json!(name));
+        vars.insert(format!("p{i}"), json!(number));
+    }
+    Value::Object(vars)
+}
+
 /// The request for these things; without `remarks`, only the state of the pull
 /// requests and their checks.
 pub(crate) fn query(topics: &[Topic], remarks: bool) -> String {
-    let (mut vars, mut fields) = (Vec::new(), String::new());
     let also = if remarks { " ...Remarks" } else { "" };
-    for (i, topic) in topics.iter().enumerate() {
-        vars.push(format!("$o{i}: String!, $n{i}: String!, $p{i}: Int!"));
-        let thing = match topic {
-            Topic::PullRequest => format!("pullRequest(number: $p{i}) {{ ...Watched{also} }}"),
-            Topic::Issue => format!("issue(number: $p{i}) {{ ...WatchedIssue }}"),
-        };
-        fields.push_str(&format!(
-            "  r{i}: repository(owner: $o{i}, name: $n{i}) {{ {thing} }}\n"
-        ));
-    }
+    let (vars, fields) = fields(topics, &format!("...Watched{also}"), "...WatchedIssue");
     // GitHub refuses a fragment that nothing uses.
     let mut parts = Vec::new();
     if topics.contains(&Topic::PullRequest) {
-        parts.push(WATCHED);
+        parts.extend([WATCHED, COUNTS]);
         if remarks {
             parts.push(REMARKS);
         }
@@ -99,8 +130,7 @@ pub(crate) fn query(topics: &[Topic], remarks: bool) -> String {
     }
     parts.push(BY);
     format!(
-        "query({}) {{\n  rateLimit {{ cost limit remaining resetAt }}{viewer}\n{fields}}}\n{}",
-        vars.join(", "),
+        "query({vars}) {{\n  rateLimit {{ cost limit remaining resetAt }}{viewer}\n{fields}}}\n{}",
         parts.join("\n")
     )
 }
@@ -140,10 +170,13 @@ pub(crate) struct Look {
     /// The checks its base branch requires. `None`: not asked for, or GitHub could
     /// not answer.
     pub required: Option<Vec<String>>,
+    /// GitHub failed to say which are required this time: the next look asks again.
+    pub asks_again: bool,
     /// `None`: not asked for.
     remarks: Option<Vec<Remark>>,
     /// The ids of all its comments, when this look can say so.
     comments: Option<BTreeSet<String>>,
+    stamp: Stamp,
 }
 
 pub(crate) enum Found {
@@ -172,6 +205,20 @@ impl Found {
     }
 }
 
+impl Found {
+    /// How it was, unless the next look has to read all of it again: as long as
+    /// checks are kept back, nobody knows how they stand.
+    pub(super) fn stamp(&self) -> Option<&Stamp> {
+        match self {
+            Self::PullRequest(look) => {
+                let all = !look.asks_again && !look.unread_checks;
+                all.then_some(&look.stamp)
+            }
+            Self::Issue(look) => Some(&look.stamp),
+        }
+    }
+}
+
 /// The code of one that is not read to its end, since the looks may ask for
 /// nothing more now. It is looked at again as if this look had not been.
 const LEFT: &str = "left_for_later";
@@ -193,27 +240,16 @@ pub(crate) struct Looks {
 }
 
 pub(super) async fn look(cfg: &Config, things: &[Thing], remarks: bool) -> Result<Looks> {
-    let mut vars = Map::new();
-    for (i, (_, repo, number)) in things.iter().enumerate() {
-        let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
-        vars.insert(format!("o{i}"), json!(owner));
-        vars.insert(format!("n{i}"), json!(name));
-        vars.insert(format!("p{i}"), json!(number));
-    }
     let topics: Vec<_> = things.iter().map(|(topic, ..)| *topic).collect();
     let asked_at = Utc::now();
-    let answer = graphql(cfg, None, &query(&topics, remarks), Value::Object(vars)).await;
+    let answer = graphql(cfg, None, &query(&topics, remarks), variables(things)).await;
     // Whoever used up the hour: until when is known afterwards.
     let answer = limit::noted(cfg, None, answer)
         .await
         .map_err(Failure::read)?;
     let mut found = Vec::new();
     for (i, (topic, repo, number)) in things.iter().enumerate() {
-        let field = match topic {
-            Topic::PullRequest => "pullRequest",
-            Topic::Issue => "issue",
-        };
-        let node = &answer.data[format!("r{i}")][field];
+        let node = &answer.data[format!("r{i}")][field(*topic)];
         // One without a place can be about each of them.
         let about = |(at, _): &&(Option<usize>, Problem)| at.is_none_or(|at| at == i);
         let kept = answer.kept_back.iter().filter(about);
@@ -385,8 +421,10 @@ impl Look {
             kept_back: said(kept),
             expected,
             required: None,
+            asks_again: false,
             remarks: node.get("comments").map(|_| remarks(node)),
             comments: all_comments(node),
+            stamp: Stamp::of(node),
         }
     }
 

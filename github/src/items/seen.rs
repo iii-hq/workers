@@ -115,6 +115,14 @@ pub(crate) fn looked(repo: &str, kind: Kind, number: u64, node: &Value, at: Date
     }
 }
 
+/// A glance found it as that look had it.
+pub(crate) fn still(repo: &str, number: u64, at: DateTime<Utc>) {
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = seen.get_mut(&(repo.to_ascii_lowercase(), number)) {
+        (known.at, known.looked) = (at, Instant::now());
+    }
+}
+
 /// What a look since then says of something that was read.
 pub(crate) enum Since {
     /// Nobody looked, or not lately.

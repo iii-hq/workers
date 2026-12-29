@@ -293,3 +293,25 @@ async fn an_issue_is_looked_at_also_with_webhooks() {
     let data = fake.s.store().unwrap().read().unwrap();
     assert!(data.repos.is_empty(), "no hook for an issue");
 }
+
+// Prevents: a watched issue among many others that is only read now and then.
+#[tokio::test]
+async fn an_issue_that_moved_is_read_after_the_glance() {
+    use super::budget_tests::{MINUTE, later, watches};
+    let fake = started("closed").await;
+    watches(&fake, 1..=6).await;
+    let whole = || fake.calls().iter().filter(|c| c["whole"] == true).count();
+    let before = whole();
+    later(2 * MINUTE).await;
+    fake.s.look_by_itself(false).await.unwrap();
+    assert_eq!((whole(), fake.kinds()), (before, vec![]));
+    let at = "2026-01-01T05:00:00Z";
+    set(&fake, |issue| {
+        issue["updatedAt"] = json!(at);
+        issue["comments"]["nodes"] = json!([comment(1, at, "me too")]);
+    });
+    later(2 * MINUTE).await;
+    fake.s.look_by_itself(false).await.unwrap();
+    assert_eq!(whole(), before + 1);
+    assert_eq!(fake.kinds(), ["issue_comment:created"]);
+}

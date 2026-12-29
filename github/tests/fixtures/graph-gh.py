@@ -16,7 +16,8 @@ GH_TOKEN names a private state file, not a token:
   pause  whether gh says that it was asked (<state>.asked) and waits for <state>.answer;
          "rules": only when it is asked for the required checks
   as     whose token gh has, when somebody else signs in
-Each request to GitHub is appended to `calls`. No network.
+Each request to GitHub is appended to `calls`: whether it reads all or only takes
+a glance, and for what. No network.
 """
 import fcntl
 import importlib.util
@@ -27,13 +28,13 @@ import time
 from pathlib import Path
 
 
-def cost(query, variables):
-    """By GitHub's formula, which demo-gh.py has."""
+def demo():
+    """demo-gh.py, which can read a query and has GitHub's formula for its cost."""
     sys.dont_write_bytecode = True
     spec = importlib.util.spec_from_file_location('demo_gh', Path(__file__).with_name('demo-gh.py'))
-    demo = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(demo)
-    return demo.points(query, variables)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 if sys.argv[1:3] == ['auth', 'token']:
@@ -46,7 +47,9 @@ with open(os.environ['GH_TOKEN'], 'r+', encoding='utf-8') as stream:
     state = json.load(stream)
     if sys.argv[1:3] == ['api', 'graphql']:
         body = json.load(sys.stdin)
-        call = {'whole': '...Remarks' in body['query'], 'variables': body['variables']}
+        # An issue is always read as a whole when it is no glance.
+        whole = any(part in body['query'] for part in ('...Remarks', '...WatchedIssue'))
+        call = {'whole': whole, 'glance': '...Glanced' in body['query'], 'variables': body['variables']}
     else:
         body, call = None, {'args': sys.argv[1:]}
     state.setdefault('calls', []).append(call)
@@ -71,6 +74,44 @@ if body is None:
     print(json.dumps({'login': state.get('login', 'me')}))
     sys.exit(0)
 
+
+
+def read(node, call):
+    """What this request reads of it, with how many checks are in each state."""
+    node = json.loads(json.dumps(node))
+    if not call['whole']:
+        for key in ('comments', 'reviews', 'acts'):
+            node.pop(key, None)
+    for row in node.get('commits', {}).get('nodes', []):
+        commit = row['commit']
+        if not commit.get('statusCheckRollup'):
+            continue
+        contexts = commit['statusCheckRollup']['contexts']
+        checks = [check for check in contexts['nodes'] if check]
+        for key, kind in (('checkRunCountsByState', 'CheckRun'), ('statusContextCountsByState', 'StatusContext')):
+            states = [c.get('conclusion') or c.get('status') or c.get('state') for c in checks if c['__typename'] == kind]
+            contexts[key] = [{'state': state, 'count': states.count(state)} for state in dict.fromkeys(states)]
+        contexts['totalCount'] = len(contexts['nodes'])
+    return node
+
+
+def named(node, selections, fragments):
+    """Only the fields that the query names, by the names it gives them."""
+    if not isinstance(node, dict):
+        return [named(one, selections, fragments) for one in node] if isinstance(node, list) else node
+    found = {}
+    for selection in selections:
+        if selection[0] == 'field':
+            _, alias, name, _, inside = selection
+            # The nodes here are written as they are answered, under the alias.
+            value = node.get(alias, node.get(name))
+            found[alias] = named(value, inside, fragments) if inside else value
+        else:
+            inside = selection[2] if selection[0] == 'on' else fragments[selection[1]][1]
+            found.update(named(node, inside, fragments))
+    return found
+
+
 asked = body['variables']
 if 'after' in asked:
     contexts = state['pages'][asked['after']]
@@ -91,8 +132,11 @@ if 'number' in asked:
     sys.exit(0)
 data = {'viewer': {'login': state.get('login', 'me')}, 'rateLimit': state.get('rate', {'limit': 5000, 'remaining': 4990, 'cost': 1, 'resetAt': '2099-01-01T00:00:00Z'})}
 if data['rateLimit'].get('cost') == 'formula':
-    data['rateLimit']['cost'] = cost(body['query'], asked)
+    data['rateLimit']['cost'] = demo().points(body['query'], asked)
 errors = []
+# A glance gets nothing that it does not name: a field it lacks is noticed.
+(_, root), fragments = demo().parse(body['query']) if call['glance'] else ((None, []), {})
+wanted = {field[1]: field[4] for field in root}
 for i in range(len(asked) // 3):
     node = state['nodes'].get(f"{asked[f'o{i}']}/{asked[f'n{i}']}#{asked[f'p{i}']}")
     if state.get('heavy') == f"{asked[f'o{i}']}/{asked[f'n{i}']}#{asked[f'p{i}']}":
@@ -100,8 +144,10 @@ for i in range(len(asked) // 3):
         sys.exit(1)
     if node is None:
         errors.append({'type': 'NOT_FOUND', 'path': [f'r{i}', 'pullRequest'], 'message': 'Could not resolve to a PullRequest'})
-    elif not call['whole'] and 'commits' in node:
-        node = {key: value for key, value in node.items() if key not in ('comments', 'reviews')}
+    else:
+        node = read(node, call)
+        if call['glance']:
+            node = named(node, wanted[f'r{i}'][0][4], fragments)
     # An issue is told from a pull request by what was asked for.
     data[f'r{i}'] = {'issue' if f'issue(number: $p{i})' in body['query'] else 'pullRequest': node}
 for i in range(len(asked) // 3):

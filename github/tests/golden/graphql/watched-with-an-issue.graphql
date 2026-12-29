@@ -8,7 +8,7 @@ fragment Watched on PullRequest {
   autoMergeRequest { mergeMethod } isInMergeQueue mergeQueueEntry { position state }
   author { ...By }
   commits(last: 1) { nodes { commit { oid
-    statusCheckRollup { contexts(first: 100) { ...Contexts } }
+    statusCheckRollup { state contexts(first: 100) { ...Counts ...Contexts } }
     checkSuites(last: 50) { nodes {
       status conclusion createdAt updatedAt workflowRun { databaseId runAttempt url event workflow { databaseId name } }
     } }
@@ -25,6 +25,9 @@ fragment Contexts on StatusCheckRollupContextConnection {
     }
     ... on StatusContext { context state targetUrl createdAt updatedAt }
   }
+}
+fragment Counts on StatusCheckRollupContextConnection {
+  totalCount checkRunCountsByState { state count } statusContextCountsByState { state count }
 }
 fragment Remarks on PullRequest {
   comments(last: 50, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes {

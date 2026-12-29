@@ -103,6 +103,9 @@ impl Limits {
             0
         }
     }
+    pub(crate) fn has_failed(&self) -> bool {
+        self.failed_reads > 0
+    }
     /// A look brought the pull request.
     pub(crate) fn read(&mut self) {
         self.failed_reads = 0;
