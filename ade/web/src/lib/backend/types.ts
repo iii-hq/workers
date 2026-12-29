@@ -67,6 +67,8 @@ export type StreamEvent =
        */
       kind: 'fcall-approval-cleared'
       functionCallId: string
+      /** The chat of the call, whose id is only its own within it. */
+      sessionId?: string
       /**
        * True when the approval was allowed: the released call is now
        * executing, so the card flips to the running state until its result

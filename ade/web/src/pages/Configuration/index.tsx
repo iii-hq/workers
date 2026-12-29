@@ -48,6 +48,7 @@ import { useSkipPermissions } from '@/hooks/use-skip-permissions'
 import type { ThemePreference } from '@/hooks/use-theme'
 import { getDefaultBackend } from '@/lib/backend'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { useChatLists } from '@/lib/chat-parts'
 import {
   configurationFormFamily,
   resolveConfigurationFamily,
@@ -327,6 +328,7 @@ export function Configuration({
   const skipPermissions = useSkipPermissions(
     getDefaultBackend().id === 'real',
   ).visible
+  const offersChatLists = useChatLists().length > 0
   const chatSearch = useMemo(
     () => ({
       projects: chatCaps.projects,
@@ -335,6 +337,7 @@ export function Configuration({
       skipPermissions,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
+      chatLists: offersChatLists,
     }),
     [
       chatCaps.projects,
@@ -344,6 +347,7 @@ export function Configuration({
       skipPermissions,
       chatCaps.autocompact,
       chatCaps.harnesses,
+      offersChatLists,
     ],
   )
   const searchIndex = useMemo(() => {

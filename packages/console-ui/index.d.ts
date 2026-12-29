@@ -758,6 +758,71 @@ export interface OverlayRenderProps {
  * What `setup(host)` receives. Every registrar returns an unregister fn AND
  * is auto-tracked: the loader runs all of them on dispose.
  */
+/** A chat as a list part gets it: what a list needs, never a message. */
+export interface ChatListItem {
+  id: string
+  title: string
+  /**
+   * `needs-you`: it, or a sub-agent, stands still for an answer or a yes. `waiting`: an observer will wake it up.
+   * `finished`: done while the person was elsewhere, not opened since.
+   */
+  state: 'working' | 'needs-you' | 'waiting' | 'failed' | 'finished' | 'idle'
+  /** Who the chat is for; a sub-agent's is under its parent. */
+  kind: string
+  parentId: string | null
+  projectId: string | null
+  folder: string | null
+  createdAt: number
+  /** While it works: when it started. */
+  updatedAt: number
+  pinned: boolean
+  /** By itself, or with its project or main chat. */
+  archived: boolean
+}
+
+export interface ChatListProject {
+  id: string
+  name: string
+  color: string
+  folders: string[]
+}
+
+export interface ChatListProps {
+  /** Every chat of the list, sub-agents included. The same array while none
+      changed, and the same object for a chat that didn't. */
+  chats: readonly ChatListItem[]
+  activeId: string | null
+  projects: readonly ChatListProject[]
+  /** The list is the whole page (a phone): touch sizes. */
+  narrow: boolean
+  /** The same object for the part's whole life. */
+  actions: {
+    open(chatId: string): void
+    /** A new chat, in `folder` when given. */
+    create(folder?: string): void
+  }
+  /**
+   * The console's own row: title, state, age, and the menu with everything a
+   * chat can do. Deleting asks first, as everywhere.
+   */
+  Row: React.ComponentType<{ chatId: string }>
+}
+
+/**
+ * Another chat list for the person to choose in Settings. It draws the chats
+ * alone: search and New chat stand above it and stay the console's.
+ * Registering only offers it. `load` runs once it is chosen, so keep the list in a `module`
+ * asset: `load: () => host.importModule('mywork/list.js')`. While it is
+ * missing, late or broken, the console's own list stands in.
+ */
+export interface ChatListRegistration {
+  /** kebab-case, unique in the worker. */
+  id: string
+  title: string
+  description?: string
+  load(): Promise<{ default: React.ComponentType<ChatListProps> }>
+}
+
 /** One labelled value of a mention preview card. */
 export interface MentionField {
   label: string
@@ -967,6 +1032,9 @@ export interface Host {
     registerComposerAction?(action: ComposerActionRegistration): () => void
     /** Optional on consoles that predate the composer footer control slot. */
     registerComposerControl?(control: ComposerControlRegistration): () => void
+    /** Offer another chat list; the person chooses it in Settings. Optional on
+        consoles that predate it. */
+    registerList?(list: ChatListRegistration): () => void
     registerTranscriptRenderer?(renderer: TranscriptRendererRegistration): () => void
     /** Optional on consoles that predate worker-driven conversation switching. */
     selectConversation?(sessionId: string): void

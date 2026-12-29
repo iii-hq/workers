@@ -37,6 +37,7 @@ export type KeybindingActionId =
   | 'app.settings'
   | 'app.shortcuts'
   | 'chat.new'
+  | 'chat.ownList'
   | 'project.add'
   | 'page.chat'
   | 'page.workers'
@@ -276,6 +277,17 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     bindings: ['Mod+Shift+O'],
     firesWhileTyping: true,
     keywords: ['conversation', 'session', 'create', 'start'],
+  },
+  // The way back from a chat list a worker draws, so it works from a field
+  // too. The panel keys' tier: free on both platforms.
+  {
+    id: 'chat.ownList',
+    title: "The ADE's own chat list, and back",
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Cmd+L'], other: ['Alt+Shift+L'] },
+    firesWhileTyping: true,
+    keywords: ['chat list', 'sidebar', 'reset', 'default'],
   },
   {
     id: 'palette.next',

@@ -1,0 +1,173 @@
+import {
+  type ComponentProps,
+  type MouseEvent,
+  type ReactNode,
+  useLayoutEffect,
+  useState,
+} from 'react'
+import { UsageFooter } from '@/components/chat/UsageFooter'
+import { Button } from '@/components/shadcn/button'
+import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
+import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
+import {
+  BUILT_IN_PART,
+  chooseChatList,
+  markPartsDrawn,
+  useChatLists,
+  useChosenChatList,
+} from '@/lib/chat-parts'
+import { ListTop } from './ListTop'
+import { NeedsYouLine } from './NeedsYouLine'
+import { useLoadedList } from './use-loaded-list'
+import { useWaitingForPerson } from './use-waiting-for-person'
+import { WorkerList } from './WorkerList'
+
+export type ListProps = ComponentProps<typeof ConversationSidebar>
+
+/**
+ * The place of the chat list. The ADE's own list draws it unless the person
+ * chose another, and stands in when that one is missing, late or broken.
+ */
+export function ChatListPart(props: ListProps) {
+  const chosen = useChosenChatList()
+  return chosen === BUILT_IN_PART ? (
+    <ConversationSidebar {...props} />
+  ) : (
+    <ChosenList key={chosen} chosen={chosen} {...props} />
+  )
+}
+
+function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
+  const part = useChatLists().find((list) => list.key === chosen)
+  const { state, retry } = useLoadedList(chosen, part)
+  const waiting = useWaitingForPerson(props.conversations)
+  // Of which version of the code; new code draws again by itself.
+  const [broken, setBroken] = useState<number>()
+  /** Of which version: it drew nothing but its wait. */
+  const [stuck, setStuck] = useState<number>()
+  const name = part?.title ?? 'The chat list you chose'
+  const why =
+    state.is === 'hung'
+      ? `${name} didn't finish drawing last time.`
+      : state.is === 'failed'
+        ? `${name} couldn't be loaded.`
+        : state.is === 'late'
+          ? part
+            ? `${name} is still loading.`
+            : `${name} isn't running.`
+          : state.is === 'ready' && state.version === broken
+            ? `${name} stopped working.`
+            : state.is === 'ready' && state.version === stuck
+              ? `${name} is still loading.`
+              : null
+  return (
+    <>
+      {/* Here before its words, so that a screen reader says them. */}
+      <div role="status" className="sr-only">
+        {why ? `${why} This is the ADE's own list.` : ''}
+      </div>
+      {why ? (
+        <>
+          <ConversationSidebar {...props} />
+          <StandInNotice
+            why={why}
+            onRetry={
+              part
+                ? () => {
+                    setStuck(undefined)
+                    setBroken(undefined)
+                    retry()
+                  }
+                : undefined
+            }
+          />
+        </>
+      ) : (
+        <>
+          <ListTop {...props} />
+          <NeedsYouLine waiting={waiting.mains} {...props} />
+          {part && state.is === 'ready' ? (
+            <ErrorBoundary
+              key={state.version}
+              fallback={() => (
+                <Broke
+                  onBroke={() => {
+                    // It came back from drawing: it didn't hang.
+                    markPartsDrawn(chosen)
+                    setBroken(state.version)
+                  }}
+                />
+              )}
+            >
+              <WorkerList
+                part={part}
+                Body={state.Body}
+                waiting={waiting.all}
+                onStuck={() => setStuck(state.version)}
+                {...props}
+              />
+            </ErrorBoundary>
+          ) : (
+            <div className="min-h-0 flex-1" aria-busy="true" />
+          )}
+          <UsageFooter />
+        </>
+      )}
+    </>
+  )
+}
+
+/** Says so before the empty place is painted. */
+function Broke({ onBroke }: { onBroke: () => void }): ReactNode {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, for the draw that threw.
+  useLayoutEffect(() => onBroke(), [])
+  return null
+}
+
+/** Its buttons go with a click; the focus goes to the list's search then. */
+function keepFocus(event: MouseEvent<HTMLElement>) {
+  const place = event.currentTarget.closest('aside') ?? document
+  requestAnimationFrame(() =>
+    place
+      .querySelector<HTMLElement>('[aria-label="Search and commands"]')
+      ?.focus(),
+  )
+}
+
+function StandInNotice({
+  why,
+  onRetry,
+}: {
+  why: string
+  onRetry?: () => void
+}) {
+  return (
+    <div className="flex flex-col gap-1 border-t border-border px-4 py-2 text-xs text-ink-faint">
+      <span>{why} This is the ADE's own list.</span>
+      <span className="flex gap-1">
+        {onRetry ? (
+          <Button
+            variant="quiet"
+            size="xs"
+            onClick={(event) => {
+              keepFocus(event)
+              onRetry()
+            }}
+          >
+            Try again
+          </Button>
+        ) : null}
+        <Button
+          variant="quiet"
+          size="xs"
+          onClick={(event) => {
+            keepFocus(event)
+            chooseChatList(BUILT_IN_PART)
+          }}
+        >
+          Keep this one
+        </Button>
+      </span>
+    </div>
+  )
+}

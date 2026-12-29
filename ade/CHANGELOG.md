@@ -28,6 +28,12 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **A worker can offer another chat list, and you choose it.** Settings, Workspace, Chat list, or
+  "Chat list" in the command palette; the choice is this browser's. Search and New chat stay above
+  any list, and so does a line for the chats that need you. When the chosen list isn't there, or
+  stops working, the ADE's own takes its place. Ctrl+Cmd+L on a Mac, Alt+Shift+L elsewhere, goes to
+  the ADE's own list and back. Workers: `host.chat.registerList`. Without such a worker nothing
+  changes.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its

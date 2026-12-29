@@ -18,6 +18,11 @@ import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { hashForWorkerPage, workerRouteFromHash } from '@/hooks/use-hash-route'
 import { listSavedFolders, recentFolderPaths } from '@/lib/backend/folders'
 import {
+  offerChatList,
+  readChatList,
+  refreshChatLists,
+} from '@/lib/chat-parts'
+import {
   attachToComposer,
   composerForSession,
   insertIntoComposer,
@@ -93,6 +98,8 @@ interface LoadedScript {
   screenDisposed: boolean
   /** Every host registration + any setup() teardown, run LIFO on dispose. */
   cleanups: Array<() => void>
+  /** What waits for setup() to finish; gone once it has. */
+  staged?: Array<() => void>
 }
 
 interface LoadedStyle {
@@ -196,6 +203,7 @@ function makeHost(
   path: string,
   entry: LoadedScript,
   importModule: (path: string) => Promise<unknown>,
+  readRevision: () => string,
 ): Host {
   const scope = path.split('/')[0]
   const { cleanups } = entry
@@ -533,6 +541,21 @@ function makeHost(
           }),
         )
       },
+      registerList(list) {
+        const offered = readChatList(list, scope, path, readRevision)
+        // With the whole script: a setup that fails later takes no list away.
+        let off: (() => void) | undefined
+        let gone = false
+        const offer = () => {
+          if (!gone) off = offerChatList(offered)
+        }
+        if (entry.staged) entry.staged.push(offer)
+        else offer()
+        return track(() => {
+          gone = true
+          off?.()
+        })
+      },
       compose(draft) {
         // Addressed to one chat (a card inside it): that chat's composer or
         // nothing. Never the chat used last, which may be another session.
@@ -722,16 +745,37 @@ export function startUiLoader(
       hash,
       cleanups,
       screenDisposed: false,
+      staged: [],
     }
+    // The modules are the script's own: `host.importModule` loads them.
+    const scope = path.split('/')[0]
+    const readRevision = () =>
+      [
+        hash,
+        ...[...modules]
+          .filter(([module]) => module.split('/')[0] === scope)
+          .map(([module, version]) => `${module}@${version}`)
+          .sort(),
+      ].join(' ')
     try {
       const mod = await importModule(await assetHref(path, hash))
       if (typeof mod.default !== 'function') {
         throw new Error('no default setup() export')
       }
-      const host = makeHost(api, conversationAdapter, path, entry, importAsset)
+      const host = makeHost(
+        api,
+        conversationAdapter,
+        path,
+        entry,
+        importAsset,
+        readRevision,
+      )
       const teardown = await mod.default(host)
       if (typeof teardown === 'function') cleanups.push(teardown)
       loaded.set(path, entry)
+      const staged = entry.staged ?? []
+      entry.staged = undefined
+      for (const publish of staged) publish()
       if (previous) disposeEntry(previous)
     } catch (err) {
       // Non-fatal and atomic: discard only the failed candidate. The last
@@ -781,8 +825,10 @@ export function startUiLoader(
     // A path that changes kind (script ⇄ module) gets only a `set`: drop
     // what it was first.
     if (kind === 'module') {
+      const changed = modules.get(path) !== hash
       dispose(path)
       modules.set(path, hash)
+      if (changed) refreshChatLists(path.split('/')[0])
       return
     }
     modules.delete(path)

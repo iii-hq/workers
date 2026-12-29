@@ -11,6 +11,7 @@ import type {
   SetupFn,
   UiAssetsEvent,
 } from '../types/injectable-ui'
+import { chatListCommands, offeredChatLists } from './chat-parts'
 import {
   markComposerUsed,
   onComposerInsert,
@@ -814,6 +815,59 @@ describe('injectable UI script updates', () => {
     expect(warn).not.toHaveBeenCalled()
 
     harness.stop()
+  })
+
+  it('offers a chat list once its script has started, and keeps it when a new one fails', async () => {
+    const started = deferred<void>()
+    const offer = (title: string, then: () => Promise<void>): UiModule => ({
+      async default(host) {
+        host.chat.registerList({
+          id: 'mine',
+          title,
+          load: async () => ({ default: () => null }),
+        })
+        await then()
+      },
+    })
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce(offer('First', () => started.promise))
+      .mockResolvedValueOnce(
+        offer('Second', async () => {
+          throw new Error('setup failed')
+        }),
+      )
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const titles = () => {
+      const commands = chatListCommands(offeredChatLists())
+      return commands.slice(1).map((command) => command.title)
+    }
+    const harness = createHarness({ importModule })
+    const set = (hash: string) =>
+      harness.emit({
+        op: 'set',
+        asset: { path: 'mywork/page.js', kind: 'script', hash },
+      })
+    set('one')
+    await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(1))
+    expect(titles()).toEqual([])
+    started.resolve()
+    await vi.waitFor(() => expect(titles()).toEqual(['Chat list: First']))
+    const before = offeredChatLists()[0].revision
+    harness.emit({
+      op: 'set',
+      asset: { path: 'mywork/list.js', kind: 'module', hash: 'm1' },
+    })
+    await vi.waitFor(() =>
+      expect(offeredChatLists()[0].revision).not.toBe(before),
+    )
+    const seen = vi.fn(() => titles())
+    set('two')
+    await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(console.error).toHaveBeenCalled())
+    expect(seen()).toEqual(['Chat list: First'])
+    harness.stop()
+    expect(titles()).toEqual([])
   })
 
   it('retains the last good form when a replacement fails', async () => {

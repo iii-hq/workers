@@ -29,6 +29,7 @@ export const GENERAL_ANCHOR = {
   allowlist: 'settings-general-allowlist',
   workspace: 'settings-general-workspace',
   newChat: 'settings-general-new-chat',
+  chatList: 'settings-general-chat-list',
   tabLimit: 'settings-general-tab-limit',
   providers: 'settings-general-providers',
   setup: 'settings-general-setup',
@@ -285,6 +286,14 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     anchor: A.newChat,
   },
   {
+    key: 'chat-list',
+    label: 'Chat list',
+    trail: ['Workspace'],
+    description: 'How your chats are listed, in this browser.',
+    keywords: ['sidebar', 'conversations', 'sessions', 'layout'],
+    anchor: A.chatList,
+  },
+  {
     key: 'tab-limit',
     label: 'Tab limit',
     trail: ['Workspace'],
@@ -353,6 +362,8 @@ export function generalSearchFields(
     skipPermissions?: boolean
     autocompact?: boolean
     harnesses?: boolean
+    /** A worker offers another chat list. */
+    chatLists?: boolean
   } = {},
 ): SettingsSearchField[] {
   return [
@@ -364,6 +375,8 @@ export function generalSearchFields(
     ...(chat.skipPermissions ? SKIP_PERMISSION_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),
     ...(approvalGateAvailable ? PERMISSION_FIELDS : []),
-    ...TRAILING_FIELDS,
+    ...TRAILING_FIELDS.filter(
+      (field) => field.key !== 'chat-list' || chat.chatLists,
+    ),
   ]
 }

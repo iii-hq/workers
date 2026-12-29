@@ -88,6 +88,7 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
         {
           kind: 'fcall-approval-cleared',
           functionCallId: event.event.function_call_id,
+          sessionId: event.event.session_id,
           running: event.event.outcome === 'allow',
         },
       ]

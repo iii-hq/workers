@@ -5,9 +5,9 @@ import {
   type NewChatDraft,
 } from '@/components/chat/NewChatDialog'
 import { OpenFolderPicker } from '@/components/chat/OpenFolderPicker'
+import { ChatListPart } from '@/components/chat-parts/ChatListPart'
 import { ProjectDialogHost } from '@/components/projects/ProjectDialogHost'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
-import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
@@ -745,7 +745,7 @@ export function ChatPanel({
               </IconButton>
             }
           >
-            <ConversationSidebar
+            <ChatListPart
               conversations={listedConversations}
               finishedUnseen={finishedUnseen}
               activeId={displayedId ?? null}
