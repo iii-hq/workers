@@ -134,13 +134,10 @@
   },
   "src/components/chat/ImportConversationsDialog.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 4
+      "count": 3
     },
     "shadcn/no-inline-styles": {
       "count": 3
-    },
-    "shadcn/no-restyle": {
-      "count": 24
     }
   },
   "src/components/chat/MemoryChip.tsx": {
