@@ -492,6 +492,41 @@ async fn with_hooks_turned_off_there_is_a_worktree_and_no_hook_runs() {
     assert!(!Path::new(&made.path).join("ran.txt").exists());
 }
 
+/// The fast checkout starts the hook itself: one that is turned off stays off.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_fast_checkout_runs_no_hook_that_is_turned_off() {
+    let r = repos();
+    after_checkout(&r, "touch ran.txt");
+    let cache = Arc::new(CheckoutCache::new(r.repo.with_file_name("kept")));
+    let first = create(ask(&r.repo, Some("a")), cfg(), Some(cache.clone()))
+        .await
+        .unwrap();
+    let first = PathBuf::from(first.path);
+    let ran = first.join("ran.txt");
+    std::fs::remove_file(&ran).unwrap();
+    cache.remember(&first, &cfg()).await;
+
+    // What it does once the files are there, also on a disk that cannot clone.
+    let config = cfg();
+    let at = |dir| At { dir, cfg: &config };
+    let on = hooks_of(at(&r.repo)).await.unwrap();
+    assert_eq!(post_checkout(at(&first), &on).await.unwrap(), None);
+    assert!(ran.exists(), "the same hook, while hooks are on");
+    std::fs::remove_file(&ran).unwrap();
+    sh(&r.repo, &["config", "core.hooksPath", ""]);
+    let off = hooks_of(at(&r.repo)).await.unwrap();
+    assert_eq!(post_checkout(at(&first), &off).await.unwrap(), None);
+    assert!(!ran.exists());
+
+    let made = create(ask(&r.repo, Some("b")), cfg(), Some(cache))
+        .await
+        .unwrap();
+    assert_eq!((made.created, made.note), (true, None));
+    assert!(Path::new(&made.path).join("base.txt").exists());
+    assert!(!Path::new(&made.path).join("ran.txt").exists());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn the_hooks_are_the_main_checkouts_and_not_the_start_branchs() {
