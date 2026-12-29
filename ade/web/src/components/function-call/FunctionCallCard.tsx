@@ -622,7 +622,7 @@ function FunctionCallRowFooter({
                 label="request"
                 value={raw.input}
                 hint={raw.requestHint}
-                wrap={pending}
+                waiting={pending}
               />
             )}
             {pending ? null : (
@@ -661,7 +661,7 @@ function WrittenInput({ value, hidden }: { value: unknown; hidden?: boolean }) {
           label="what the agent wrote"
           value={value}
           hint="may differ from the request that will run"
-          wrap
+          waiting
           stacked
         />
       ) : null}
@@ -1133,7 +1133,7 @@ export function FunctionCallCard({
               hint={[hidden && 'some values hidden by the worker', requestHint]
                 .filter(Boolean)
                 .join('; ')}
-              wrap={pending}
+              waiting={pending}
             />
           ) : null}
           {pending && message.writtenInput !== undefined ? (
@@ -1284,8 +1284,9 @@ interface ValuePaneProps {
   stacked?: boolean
   /** Said beside the label. */
   hint?: string
-  /** Wrap long JSON lines, so no part of the value lies off to the side. */
-  wrap?: boolean
+  /** A person decides on the value: long lines wrap, so no part lies off to
+ the side, and a JSON text stays as it is sent. */
+  waiting?: boolean
 }
 
 /* Pane chrome — the same recipe as the traces page's payload panes: Inter
@@ -1492,8 +1493,12 @@ function StreamingArgsPane({ text }: { text: string }) {
  * The non-envelope rendering of a value: its body text, the header hints, and
  * whether the body is highlighted JSON. One derivation, shared by the pane's
  * body and by its copy button (`paneCopyText`) — the two can never disagree.
+ * `asSent` leaves a JSON text as it is: laid out, it loses a repeated key.
  */
-function plainPane(value: unknown): {
+function plainPane(
+  value: unknown,
+  asSent = false,
+): {
   body: string
   hints: string[]
   json: boolean
@@ -1502,12 +1507,9 @@ function plainPane(value: unknown): {
   const single = primitive ? null : singlePrimitiveField(value)
   // A string payload that is itself JSON (double-encoded): render the parsed
   // structure instead of an escaped one-liner, and say so in the header.
+  const text = single ? single.value : value
   const embedded =
-    primitive && typeof value === 'string'
-      ? parseEmbeddedJson(value)
-      : single && typeof single.value === 'string'
-        ? parseEmbeddedJson(single.value)
-        : undefined
+    !asSent && typeof text === 'string' ? parseEmbeddedJson(text) : undefined
   const body =
     embedded !== undefined
       ? formatJson(embedded)
@@ -1533,13 +1535,15 @@ function plainPane(value: unknown): {
  * and the clipboard is redacted with it. A pane that renders `· empty` shows
  * no copy button, so its return value is then unused.
  */
-export function paneCopyText(value: unknown): string {
+export function paneCopyText(value: unknown, asSent = false): string {
   // The envelope pane drops text blocks that merely re-serialize `details`,
   // so its copy is the whole value rather than the deduplicated rendering.
-  return resultEnvelope(value) ? formatJson(value) : plainPane(value).body
+  return resultEnvelope(value)
+    ? formatJson(value)
+    : plainPane(value, asSent).body
 }
 
-function ValuePane({ label, value, stacked, hint, wrap }: ValuePaneProps) {
+function ValuePane({ label, value, stacked, hint, waiting }: ValuePaneProps) {
   const empty = isEmptyValue(value)
   // Only a result comes in the envelope: a request of that shape is shown as
   // it is sent.
@@ -1612,19 +1616,23 @@ function ValuePane({ label, value, stacked, hint, wrap }: ValuePaneProps) {
     )
   }
 
-  const { body, hints, json } = plainPane(value)
+  const { body, hints, json } = plainPane(value, waiting)
 
   return (
     <PaneShell
       label={label}
       hints={hint ? [...hints, hint] : hints}
-      copyText={paneCopyText(value)}
+      copyText={paneCopyText(value, waiting)}
       lineCount={countLines(body)}
-      wrap={wrap}
+      wrap={waiting}
       stacked={stacked}
     >
       {json ? (
-        <JsonHighlight code={body} className={PANE_BODY_PAD_CLS} wrap={wrap} />
+        <JsonHighlight
+          code={body}
+          className={PANE_BODY_PAD_CLS}
+          wrap={waiting}
+        />
       ) : (
         <pre className={TEXT_PRE_CLS}>
           <code>{body}</code>

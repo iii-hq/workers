@@ -11,7 +11,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { RegisteredRenderer } from '@/lib/ui-slots'
 import type { FunctionCallMessage } from '@/types/chat'
 import type { FunctionCallRenderer } from '@/types/injectable-ui'
-import { FunctionCallCard } from './FunctionCallCard'
+import { FunctionCallCard, paneCopyText } from './FunctionCallCard'
 
 const { injected } = vi.hoisted(() => ({
   injected: [] as RegisteredRenderer[],
@@ -344,6 +344,23 @@ describe('the request of a waiting call', () => {
     await show({ ...differs, pendingApproval: false, output: {} })
     await click('toggle')
     expect(toggle()).toBeUndefined()
+  })
+
+  it('has a JSON text as it is sent', async () => {
+    const text = '{"n": 1, "n": 2}'
+    const pane = (label: string) =>
+      host.querySelector(`[data-function-pane="${label}"] pre`)?.textContent
+    for (const input of [{ body: text }, text]) {
+      await show({ input, inputExcerpt: true, writtenInput: input })
+      expect(pane('request')).toBe(text)
+      await click('toggle-written')
+      expect(pane('what the agent wrote')).toBe(text)
+      expect(paneCopyText(input, true)).toBe(text)
+      // It is laid out once the call settled.
+      await show({ input, pendingApproval: false, output: {} })
+      await click('toggle')
+      expect(pane('request')).toBe('{\n  "n": 2\n}')
+    }
   })
 
   it('wraps its long lines, and folds a long one', async () => {

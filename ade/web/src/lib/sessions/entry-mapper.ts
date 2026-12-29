@@ -48,6 +48,7 @@ import type {
   Attachment,
   FunctionCallMessage,
   Message,
+  MessagePatch,
   ObserverFiredData,
   SystemMessage,
   SystemNoticeFailure,
@@ -1357,6 +1358,25 @@ export function applyFcallPatch(
     } as Message
   })
   return { messages: found ? next : messages, found }
+}
+
+/**
+ * Patch the message with this id. A patch that is a function gets the message
+ * as it stands: the one last drawn can be a revision behind.
+ */
+export function applyMessagePatch(
+  messages: Message[],
+  messageId: string,
+  patch: MessagePatch | ((message: Message) => MessagePatch),
+): Message[] {
+  return messages.map((m) =>
+    m.id === messageId
+      ? ({
+          ...m,
+          ...(typeof patch === 'function' ? patch(m) : patch),
+        } as Message)
+      : m,
+  )
 }
 
 /**

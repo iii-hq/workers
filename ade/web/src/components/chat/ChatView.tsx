@@ -433,7 +433,11 @@ interface ChatViewProps {
    */
   onStartNewChat?: (draft: NewChatDraft) => void
   onAppendMessage: (id: string, message: Message) => void
-  onPatchMessage: (id: string, messageId: string, patch: MessagePatch) => void
+  onPatchMessage: (
+    id: string,
+    messageId: string,
+    patch: MessagePatch | ((message: Message) => MessagePatch),
+  ) => void
   onCompactConversation: (id: string, marker: Message) => void
   /**
    * Render as a side chat inside another chat's side panel: no page header,
@@ -2266,15 +2270,15 @@ export function ChatView({
           // Delivered after the call already ran (unordered against the
           // transcript's events): the prompt must not reopen.
           if (isCallSettled(existing)) return
-          onPatchMessage(conversation.id, existing.id, {
+          onPatchMessage(conversation.id, existing.id, (row) => ({
             pendingApproval: true,
             running: false,
-            ...heldCall(event, existing),
+            ...heldCall(event, row as FunctionCallMessage),
             functionCallId: event.functionCallId,
             sessionId: event.sessionId,
             namespace: event.namespace,
             filesystemAccess: event.filesystemAccess,
-          })
+          }))
           return
         }
         const message: FunctionCallMessage = {
@@ -3371,19 +3375,17 @@ export function ChatView({
                       m.functionCallId === event.functionCallId,
                   )?.id
                 if (existing) {
-                  const row = messagesRef.current.find(
-                    (m): m is FunctionCallMessage =>
-                      m.role === 'function-call' && m.id === existing,
-                  )
-                  onPatchMessage(conversationId, existing, {
+                  onPatchMessage(conversationId, existing, (row) => ({
                     pendingApproval: event.pendingApproval,
                     running: !event.pendingApproval,
-                    ...(event.pendingApproval ? heldCall(event, row) : {}),
+                    ...(event.pendingApproval
+                      ? heldCall(event, row as FunctionCallMessage)
+                      : {}),
                     functionCallId: event.functionCallId,
                     sessionId: event.sessionId,
                     namespace: event.namespace,
                     filesystemAccess: event.filesystemAccess,
-                  })
+                  }))
                   fcallId = existing
                   break
                 }

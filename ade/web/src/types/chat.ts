@@ -566,7 +566,8 @@ export type Message =
 /**
  * Loose patch shape passed to updateMessage(). Lists every patchable field
  * across every Message variant; consumers pass only what they need. `id`,
- * `role`, and `createdAt` are never patchable.
+ * `role`, and `createdAt` are never patchable. A patch that reads the message
+ * is passed as a function of it (`applyMessagePatch`).
  */
 export interface MessagePatch {
   content?: string

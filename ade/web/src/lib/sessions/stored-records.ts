@@ -488,7 +488,8 @@ export function heldCall(
   FunctionCallMessage,
   'functionId' | 'unresolvedTarget' | 'inputExcerpt' | 'writtenInput'
 > & { input?: unknown } {
-  // A call still being written has only a start of what is sent.
+  // A call still being written has only a start of what is sent. A finished one
+  // can have an argument of that name: what is there stays as `writtenInput`.
   const known = recordOf(row?.input)?._streaming === undefined ? row : undefined
   // The gate's record can come again: `input` is then its own copy already.
   const again = !!known?.inputExcerpt
@@ -508,6 +509,7 @@ export function heldCall(
     ...target,
     input: request,
     inputExcerpt: true,
-    writtenInput: known?.writtenInput ?? (again ? undefined : input),
+    writtenInput:
+      row?.writtenInput ?? (row?.inputExcerpt ? undefined : row?.input),
   }
 }

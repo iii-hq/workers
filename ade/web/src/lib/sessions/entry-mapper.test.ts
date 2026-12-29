@@ -2316,6 +2316,8 @@ describe('applyEntryUpsert', () => {
             ...heldCall({ functionId: 'notes::update', input }, row),
           }
           expect(row.input).toEqual(input)
+          // What there is of it stays readable, as the agent's.
+          expect(JSON.stringify(row.writtenInput)).toContain(payload.body)
         }
       }
     })

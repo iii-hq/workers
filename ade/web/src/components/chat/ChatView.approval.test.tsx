@@ -1,13 +1,18 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import type { ApprovalStreamEvent } from '@/lib/backend/types'
 import { insertIntoComposer } from '@/lib/composer-insert'
-import { entrySegments } from '@/lib/sessions/entry-mapper'
-import type { Conversation, FunctionCallMessage } from '@/types/chat'
+import {
+  applyEntryUpsert,
+  applyMessagePatch,
+  entrySegments,
+} from '@/lib/sessions/entry-mapper'
+import type { TranscriptItem } from '@/lib/sessions/types'
+import type { Conversation, FunctionCallMessage, Message } from '@/types/chat'
 
 /**
  * A call the approval gate holds: its row takes the function and the request
@@ -86,14 +91,17 @@ const held = {
 let root: Root
 let host: HTMLDivElement
 const append = vi.fn()
-const patch = vi.fn()
 const resolveApproval = vi.fn(async () => {})
 let deliver: (event: ApprovalStreamEvent) => void
+/** The chat's rows as last drawn, and a change to them as the transcript's. */
+let drawn: Message[]
+let change: (next: (rows: Message[]) => Message[]) => void
+const waitingRow = () =>
+  drawn.find((m): m is FunctionCallMessage => m.role === 'function-call')
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   append.mockReset()
-  patch.mockReset()
   resolveApproval.mockClear()
   mocks.call = vi.fn(async (id: string, input: { function_id: string }) =>
     id === 'approval::approve-always'
@@ -134,66 +142,112 @@ const settle = () =>
     await new Promise((resolve) => setTimeout(resolve, 20))
   })
 
+const noop = vi.fn()
+
+/** Keeps the rows as `useConversations` does. */
+function Chat({
+  messages,
+  backend,
+}: {
+  messages: Message[]
+  backend: ChatBackend
+}) {
+  const [rows, setRows] = useState(messages)
+  drawn = rows
+  change = setRows
+  return (
+    <ChatView
+      conversation={{
+        id: 's-1',
+        title: 'Chat',
+        model: MODEL,
+        started: true,
+        hydrated: true,
+        status: 'idle',
+        messages: rows,
+        createdAt: 1,
+        updatedAt: 2,
+      }}
+      backend={backend}
+      modelOptions={[{ id: MODEL, label: 'Astra' }]}
+      catalogLoading={false}
+      onUpdateModel={noop}
+      onUpdateThinkingLevel={noop}
+      onUpdateWorkingDir={noop}
+      onAppendMessage={append}
+      onPatchMessage={(_, id, patch) =>
+        setRows((current) => applyMessagePatch(current, id, patch))
+      }
+      onCompactConversation={noop}
+    />
+  )
+}
+
 async function open(
   messages: Conversation['messages'],
   backend: Partial<ChatBackend> = {},
 ) {
-  const noop = vi.fn()
+  const real = {
+    id: 'real',
+    resolveApproval,
+    watchApprovals: (_: unknown, on: typeof deliver) => {
+      deliver = on
+      return () => {}
+    },
+    ...backend,
+  } as unknown as ChatBackend
   await act(async () =>
     root.render(
       <TooltipProvider>
-        <ChatView
-          conversation={{
-            id: 's-1',
-            title: 'Chat',
-            model: MODEL,
-            started: true,
-            hydrated: true,
-            status: 'idle',
-            messages,
-            createdAt: 1,
-            updatedAt: 2,
-          }}
-          backend={
-            {
-              id: 'real',
-              resolveApproval,
-              watchApprovals: (_: unknown, on: typeof deliver) => {
-                deliver = on
-                return () => {}
-              },
-              ...backend,
-            } as unknown as ChatBackend
-          }
-          modelOptions={[{ id: MODEL, label: 'Astra' }]}
-          catalogLoading={false}
-          onUpdateModel={noop}
-          onUpdateThinkingLevel={noop}
-          onUpdateWorkingDir={noop}
-          onAppendMessage={append}
-          onPatchMessage={patch}
-          onCompactConversation={noop}
-        />
+        <Chat messages={messages} backend={real} />
       </TooltipProvider>,
     ),
   )
   await settle()
 }
 
+const entry = (functionId: string, args: unknown): TranscriptItem => ({
+  entry_id: 'e_a',
+  message: {
+    role: 'assistant',
+    content: [
+      {
+        type: 'function_call',
+        id: 'fc-1',
+        function_id: functionId,
+        arguments: args,
+      },
+    ],
+    stop_reason: 'function_call',
+    model: 'm',
+    provider: 'p',
+    timestamp: 1,
+  },
+})
+
+/** `before` runs right before the event, with nothing drawn between the two. */
 const paths = {
   'the approvals watcher': async (
     messages: Conversation['messages'],
     event: typeof held,
+    before = () => {},
   ) => {
     await open(messages)
-    await act(async () => deliver(event))
+    await act(async () => {
+      before()
+      deliver(event)
+    })
   },
   'the send stream': async (
     messages: Conversation['messages'],
     event: typeof held,
+    before = () => {},
   ) => {
     await open(messages, {
       stream: async function* () {
+        // The send itself is drawn at once: the event comes after that.
+        await new Promise((resolve) => setTimeout(resolve))
+        before()
         yield event
       } as unknown as ChatBackend['stream'],
     })
@@ -207,18 +261,15 @@ describe.each(Object.entries(paths))(
   (_name, send) => {
     it('puts the held function and request on the existing row', async () => {
       await send([row], held)
-      expect(patch).toHaveBeenCalledWith(
-        's-1',
-        row.id,
-        expect.objectContaining({
-          pendingApproval: true,
-          functionId: 'notes::update',
-          unresolvedTarget: false,
-          input: { path: 'a' },
-          inputExcerpt: true,
-          writtenInput: row.input,
-        }),
-      )
+      expect(waitingRow()).toMatchObject({
+        id: row.id,
+        pendingApproval: true,
+        functionId: 'notes::update',
+        unresolvedTarget: false,
+        input: { path: 'a' },
+        inputExcerpt: true,
+        writtenInput: row.input,
+      })
     })
 
     it('leaves the written request when it is the held one', async () => {
@@ -227,42 +278,44 @@ describe.each(Object.entries(paths))(
         ...held,
         input: { path: `${'n'.repeat(256)}…` },
       })
-      const sent = patch.mock.calls.find(([, id]) => id === row.id)?.[2]
-      expect(sent).toMatchObject({
+      expect(waitingRow()).toMatchObject({
         pendingApproval: true,
         functionId: held.functionId,
+        input: { path },
       })
-      expect(sent).not.toHaveProperty('input')
-      expect(sent).not.toHaveProperty('inputExcerpt')
+      expect(waitingRow()?.inputExcerpt).toBeUndefined()
+    })
+
+    it('leaves the request a revision wrote just before the event', async () => {
+      const path = `${'n'.repeat(300)} END`
+      const revision = (payload: unknown, writing = {}) =>
+        entry('agent_call', { function: held.functionId, payload, ...writing })
+      await send(
+        entrySegments(revision({ path: 'nnn' }, { _streaming: 'nnn' })),
+        { ...held, input: { path: `${'n'.repeat(256)}…` } },
+        () => change((rows) => applyEntryUpsert(rows, revision({ path }))),
+      )
+      expect(waitingRow()).toMatchObject({
+        pendingApproval: true,
+        input: { path },
+      })
+      expect(waitingRow()?.inputExcerpt).toBeUndefined()
     })
 
     /* The transcript doesn't say which part of these arguments was sent. */
     it("shows the gate's copy as it is when the arguments read two ways", async () => {
       const args = { lines: 5, payload: { path: 'n'.repeat(300) } }
-      const [written] = entrySegments({
-        entry_id: 'e_a',
-        message: {
-          role: 'assistant',
-          content: [
-            {
-              type: 'function_call',
-              id: 'fc-1',
-              function_id: held.functionId,
-              arguments: args,
-            },
-          ],
-          stop_reason: 'function_call',
-          model: 'm',
-          provider: 'p',
-          timestamp: 1,
-        },
-      })
       const input = { path: `${'n'.repeat(256)}…` }
-      await send([written], { ...held, input })
-      const sent = patch.mock.calls.find(([, id]) => id === written.id)?.[2]
-      expect(sent).toMatchObject({ pendingApproval: true, inputExcerpt: true })
-      expect(sent.input).toEqual(input)
-      expect(sent.writtenInput).toEqual(args)
+      await send(entrySegments(entry(held.functionId, args)), {
+        ...held,
+        input,
+      })
+      expect(waitingRow()).toMatchObject({
+        pendingApproval: true,
+        inputExcerpt: true,
+      })
+      expect(waitingRow()?.input).toEqual(input)
+      expect(waitingRow()?.writtenInput).toEqual(args)
     })
 
     it('says that a row of its own has only the excerpt', async () => {

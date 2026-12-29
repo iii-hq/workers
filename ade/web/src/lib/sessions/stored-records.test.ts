@@ -512,6 +512,7 @@ describe('heldCall', () => {
       { input: undefined },
       { input: written },
       { input: written, writtenInput: { ...written, payload: {} } },
+      { input: { ...written, _streaming: 'é' } },
     ]) {
       const first = { ...row, ...heldCall(held(excerpt), row) }
       const again = { ...first, ...heldCall(held(excerpt), first) }
@@ -530,7 +531,8 @@ describe('heldCall', () => {
     const rows = [
       undefined,
       { input: undefined },
-      // Still being written: the text there is only a start of the one sent.
+      // Still being written, or with an argument of that name: the text there
+      // can be only a start of the one sent.
       { input: { path: 'é'.repeat(260), _streaming: 'é' } },
     ]
     for (const row of rows) {
@@ -539,6 +541,7 @@ describe('heldCall', () => {
           ...kept,
           input: excerpt,
           inputExcerpt: true,
+          writtenInput: row?.input,
         })
       }
     }
