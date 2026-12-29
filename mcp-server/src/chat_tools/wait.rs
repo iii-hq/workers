@@ -171,15 +171,22 @@ async fn look<B: Bus, M: May>(
     Ok(out)
 }
 
-/// What a card is about, in one line. A permission's line can hold a command,
-/// a folder's its whole path: those say only what kind of thing is asked.
+/// What a card is about, in one line. Only a question and the function of a
+/// held call are shown as they are. Another card's line can hold a command, a
+/// path or the name of another chat, and a kind this version does not know can
+/// hold anything: those say only what kind of thing is asked.
 pub(super) fn summary(item: &Value) -> String {
     let line = item["summary"].as_str().unwrap_or_default();
     match item["kind"].as_str() {
+        Some("question") => short(line, MAX_SUMMARY_CHARS),
+        Some("approval") if line.starts_with("Call ") => short(line, MAX_SUMMARY_CHARS),
+        Some("approval") => "Asks for access to a folder".into(),
         Some("permission") => "Asks for a permission".into(),
         Some("trust") => "Asks whether to trust a folder".into(),
-        Some("approval") if !line.starts_with("Call ") => "Asks for access to a folder".into(),
-        _ => short(line, MAX_SUMMARY_CHARS),
+        Some("terminal") => "Needs the person in the terminal".into(),
+        Some("message") => "Holds a message from another chat".into(),
+        Some("relay_failed") => "Did not get the person's answer".into(),
+        _ => "Needs the person".into(),
     }
 }
 

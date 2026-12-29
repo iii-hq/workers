@@ -496,12 +496,22 @@ fn a_card_names_no_command_and_no_path() {
         ),
         ("approval", "Call mail::send", "Call mail::send"),
         ("question", "Which tree?", "Which tree?"),
+        (
+            "message",
+            "Message from Tax letters",
+            "Holds a message from another chat",
+        ),
+        ("not known yet", "Run cat /etc/hosts", "Needs the person"),
     ] {
         assert_eq!(
             wait::summary(&json!({ "kind": kind, "summary": line })),
             shown
         );
     }
+    assert_eq!(
+        wait::summary(&json!({ "summary": "Run cat /etc/hosts" })),
+        "Needs the person"
+    );
 }
 
 #[tokio::test]
