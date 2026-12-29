@@ -37,6 +37,11 @@ fn silence(ns: &str) -> Vec<(String, Option<Vec<Job>>)> {
     vec![(ns.into(), None)]
 }
 
+/// The one change of the item `id`.
+fn one(id: &str, change: Change) -> Vec<(String, Change)> {
+    vec![(id.into(), change)]
+}
+
 fn states(c: &Conversation) -> Vec<(String, State, u64)> {
     let items = c.items(None).into_iter();
     items.map(|i| (i.id, i.state, i.rev)).collect()
@@ -107,19 +112,19 @@ fn a_notice_out_of_order_changes_nothing() {
     let at = Instant::now();
     assert_eq!(
         c.apply("default", parsed(job("a", ROOT, "running", 5)), at, NOW),
-        Some(Change::Added)
+        one("a", Change::Added)
     );
     assert_eq!(
         c.apply("default", parsed(job("a", ROOT, "running", 7)), at, NOW),
-        Some(Change::Output)
+        one("a", Change::Output)
     );
     assert_eq!(
         c.apply("default", parsed(job("a", ROOT, "running", 6)), at, NOW),
-        None
+        []
     );
     assert_eq!(
         c.apply("default", parsed(job("a", ROOT, "exited", 8)), at, NOW),
-        Some(Change::State)
+        one("a", Change::State)
     );
     assert_eq!(states(&c), [("a".into(), State::Exited, NOW + 2)]);
 }
@@ -130,27 +135,59 @@ fn a_job_is_its_own_shell_s_to_speak_of() {
     let at = Instant::now();
     c.apply("default", parsed(job("a", ROOT, "running", 1)), at, NOW);
     let end = parsed(job("a", ROOT, "exited", 9));
-    assert_eq!(c.apply("other", end, at, NOW), None);
+    assert_eq!(c.apply("other", end, at, NOW), []);
     assert_eq!(states(&c), [("a".into(), State::Running, NOW)]);
 }
 
-/// An agent may name its job, and uses the same name for the next one.
+/// An agent may name its job, and gives the name again once the shell worker
+/// restarted, or forgot the job that ended.
 #[test]
 fn a_name_given_again_is_another_job() {
     let mut c = conversation();
     let at = Instant::now();
-    let mut over = job("dev", ROOT, "exited", 40);
-    over["ended_at_ms"] = json!(2_000);
-    c.apply("default", parsed(over.clone()), at, NOW);
-    let mut next = job("dev", ROOT, "running", 1);
-    next["started_at_ms"] = json!(3_000);
-    let change = c.apply("default", parsed(next), at, NOW);
-    assert_eq!(change, Some(Change::Added));
-    // Above what was told of the one before, whose late news is no news.
-    assert_eq!(states(&c), [("dev".into(), State::Running, NOW + 1)]);
-    assert_eq!(c.items(None)[0].n, 2);
-    over["rev"] = json!(41);
-    assert_eq!(c.apply("default", parsed(over), at, NOW), None);
+    let started = |state, rev, ms| {
+        let mut job = job("dev", ROOT, state, rev);
+        job["started_at_ms"] = json!(ms);
+        parsed(job)
+    };
+    let hear = |c: &mut Conversation, job| c.apply("default", job, at, NOW);
+    hear(&mut c, started("exited", 40, 1_000));
+    // An open app takes nothing that runs under the id of what ended.
+    assert_eq!(
+        hear(&mut c, started("running", 1, 3_000)),
+        one("dev~2", Change::Added)
+    );
+    let first = ("dev".into(), State::Exited, NOW);
+    let second = ("dev~2".into(), State::Running, NOW);
+    assert_eq!(states(&c), [first, second]);
+    assert_eq!(c.items(None)[1].n, 2);
+    // The shell answers for the name with the second.
+    assert!(!c.jobs["dev"].has_output() && c.jobs["dev~2"].has_output());
+    assert_eq!(
+        hear(&mut c, started("exited", 41, 1_000)),
+        one("dev", Change::Output)
+    );
+    assert!(!c.jobs["dev"].has_output());
+    let changes = c.compare(
+        &sessions(&[ROOT]),
+        vec![("default".into(), Some(vec![started("running", 1, 3_000)]))],
+        at + Duration::from_millis(1),
+        NOW,
+    );
+    assert!(changes.is_empty());
+    // Of one whose end nobody told: lost, as it had to end.
+    let changes = hear(&mut c, started("running", 1, 4_000));
+    let expected = [one("dev~2", Change::State), one("dev~3", Change::Added)].concat();
+    assert_eq!(changes, expected);
+    assert_eq!(states(&c)[1].1, State::Lost);
+    assert_eq!(hear(&mut c, started("running", 9, 500)), []);
+
+    // An app may still show what left the list.
+    c.jobs.clear();
+    assert_eq!(
+        hear(&mut c, started("running", 1, 5_000)),
+        one("dev~4", Change::Added)
+    );
 }
 
 #[test]
@@ -230,8 +267,8 @@ fn what_a_list_brings_first_is_told_once_by_the_shell_s_notice() {
         assert!(list(&mut c, rev).is_empty());
     }
     let mut notice = |rev| c.apply("default", parsed(job("a", ROOT, "running", rev)), at, NOW);
-    assert_eq!(notice(4), Some(Change::Output));
-    assert_eq!(notice(5), None);
+    assert_eq!(notice(4), one("a", Change::Output));
+    assert_eq!(notice(5), []);
     assert_eq!(states(&c), [("a".into(), State::Running, NOW + 4)]);
 }
 
@@ -299,16 +336,96 @@ fn a_shell_that_does_not_answer_has_a_moment_to_come_back() {
     assert_eq!(changes, [("a".into(), Change::State)]);
     assert_eq!(states(&c), [("a".into(), State::Lost, 7_000)]);
 
-    // It was only away: the job is back, above what the apps have seen.
+    // It was only away: the job is back, as another item, once.
+    let lost = ("a".into(), State::Lost, 7_000);
     let changes = c.compare(&ids, answer("default", &running), at(80), 8_000);
-    assert_eq!(changes, [("a".into(), Change::State)]);
-    assert_eq!(states(&c), [("a".into(), State::Running, 8_000)]);
-    let next = parsed(job("a", ROOT, "running", 11));
+    assert_eq!(changes, one("a~2", Change::Added));
+    let back = |rev| ("a~2".into(), State::Running, rev);
+    assert_eq!(states(&c), [lost.clone(), back(8_000)]);
+    let changes = c.compare(&ids, answer("default", &running), at(81), 8_000);
+    assert!(changes.is_empty());
+    let mut hear = |job| c.apply("default", parsed(job), at(82), 8_000);
     assert_eq!(
-        c.apply("default", next, at(81), 8_000),
-        Some(Change::Output)
+        hear(job("a", ROOT, "running", 11)),
+        one("a~2", Change::Output)
     );
-    assert_eq!(states(&c), [("a".into(), State::Running, 8_001)]);
+    assert_eq!(
+        hear(job("a", ROOT, "exited", 12)),
+        one("a~2", Change::State)
+    );
+    let over = ("a~2".into(), State::Exited, 8_002);
+    assert_eq!(states(&c), [lost, over]);
+}
+
+/// Two questions are out: the later one's answer came first, from a shell that
+/// restarted and has none of the jobs.
+#[test]
+fn an_answer_from_before_the_loss_does_not_undo_it() {
+    let mut c = conversation();
+    let ids = sessions(&[ROOT]);
+    let running = [job("a", ROOT, "running", 4)];
+    let first = Instant::now();
+    let at = |ms| first + Duration::from_millis(ms);
+    c.compare(&ids, answer("default", &running), at(0), NOW);
+    let changes = c.compare(&ids, answer("default", &[]), at(20), NOW + 1);
+    assert_eq!(changes, one("a", Change::State));
+    let lost = [("a".into(), State::Lost, NOW + 1)];
+    let changes = c.compare(&ids, answer("default", &running), at(10), NOW + 2);
+    assert_eq!((changes.len(), states(&c)), (0, lost.to_vec()));
+    // Nor a notice its shell sent before, whose session took a while to find.
+    let late = parsed(job("a", ROOT, "running", 5));
+    assert_eq!(c.apply("default", late, at(15), NOW + 2), []);
+    assert_eq!(states(&c), lost);
+}
+
+/// The new shell answered while the old one was still closing.
+#[test]
+fn how_a_lost_job_ended_is_still_heard() {
+    let mut c = conversation();
+    let ids = sessions(&[ROOT]);
+    let asked = Instant::now();
+    let running = [job("a", ROOT, "running", 4)];
+    c.compare(&ids, answer("default", &running), asked, NOW);
+    let later = asked + Duration::from_secs(1);
+    c.compare(&ids, answer("default", &[]), later, NOW);
+    let end = parsed(job("a", ROOT, "stopped", 5));
+    let changes = c.apply("default", end, later + Duration::from_millis(1), NOW);
+    // The apps let an ended item end another way.
+    assert_eq!(changes, one("a", Change::State));
+    assert_eq!(states(&c), [("a".into(), State::Stopped, NOW + 2)]);
+}
+
+/// An NTP correction or a restored snapshot of the machine, then a restart.
+#[test]
+fn a_clock_that_went_back_takes_no_rev_back() {
+    let mut c = conversation();
+    let at = Instant::now();
+    let wrote = |c: &mut Conversation, rev, now_ms| {
+        let changes = c.apply(
+            "default",
+            parsed(job("a", ROOT, "running", rev)),
+            at,
+            now_ms,
+        );
+        assert_eq!(changes.len(), 1);
+        c.reserve()
+    };
+    assert!(wrote(&mut c, 1, NOW), "never written down");
+    let kept = serde_json::to_value(&c).unwrap();
+    // Told, and not worth a write.
+    assert!(!wrote(&mut c, 2, NOW + 60_000));
+    let told = states(&c)[0].2;
+    let next: Conversation = serde_json::from_value(kept).unwrap();
+    let mut next = next.restored(NOW + 1_000);
+    assert!(
+        states(&next)[0].2 > told,
+        "{:?} after {told}",
+        states(&next)
+    );
+    // The next run writes its own mark, and a job that only writes has one in time.
+    assert!(next.reserve() && !next.reserve());
+    assert!(!wrote(&mut c, 3, NOW + REV_RESERVE_MS));
+    assert!(wrote(&mut c, 4, NOW + REV_RESERVE_MS + 1));
 }
 
 /// What ended has its hour also when no shell is there to say it has it.
@@ -649,6 +766,109 @@ async fn a_shell_that_restarted_leaves_a_lost_job_with_nothing_to_read() {
     assert_eq!(sent[1]["state"], "lost");
 }
 
+/// What an app that was open all along shows, by the rule of the released ones
+/// (`mergeNotice` in the app's repository): an item that ended takes no live
+/// news, and only a list replaces it.
+fn shown(notices: &[Value]) -> BTreeMap<String, String> {
+    let mut items: BTreeMap<String, String> = BTreeMap::new();
+    let live = |state: &str| ["running", "stopping"].contains(&state);
+    for notice in notices {
+        let of = |key: &str| notice[key].as_str().unwrap().to_string();
+        let held = items.get(&of("id"));
+        if held.is_none_or(|held| live(held) || !live(&of("state"))) {
+            items.insert(of("id"), of("state"));
+        }
+    }
+    items
+}
+
+/// [`ROOT`]'s jobs `running`, whose shell stopped answering for longer than they
+/// are waited for.
+fn lost_to_silence(fake: &Fake, running: &[Value]) {
+    let ids = sessions(&[ROOT]);
+    let shell = own_shell();
+    let ago = |secs| Instant::now() - Duration::from_secs(secs);
+    let away = [
+        (answer(&shell, running), ago(90)),
+        (silence(&shell), ago(80)),
+        (silence(&shell), ago(40)),
+    ];
+    for (said, asked) in away {
+        let background = &fake.deps.background;
+        background.change(ROOT, ago(100), now_ms(), |c| {
+            c.compare(&ids, said, asked, now_ms())
+        });
+    }
+}
+
+/// The shell was out of reach for longer than a job is waited for, and nobody
+/// opens the conversation again. Its job wrote nothing meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_said_to_be_lost_is_found_again_when_its_shell_is_back() {
+    let running = [job("a", ROOT, "running", 4)];
+    let fake = fake(Some(Vec::new())).await;
+    lost_to_silence(&fake, &running);
+    restore(&fake.deps).await.unwrap();
+    // The harness that starts next has it too.
+    let next = restarted(&fake, Some(running.to_vec())).await;
+    restore(&next.deps).await.unwrap();
+    fake.data.lock().unwrap().shell = Some(running.to_vec());
+    for (fake, told) in [(&fake, 3), (&next, 1)] {
+        sweep(&fake.deps).await;
+        let sent = notices(fake, told).await;
+        assert_eq!(shown(&sent)["a~2"], "running", "{sent:#?}");
+        sweep(&fake.deps).await;
+        assert!(fake.deps.background.world().outbox.is_empty());
+    }
+    let sent = notices(&fake, 3).await;
+    let expected = [("a", "lost"), ("a~2", "running")];
+    let expected = expected.map(|(id, state)| (id.to_string(), state.to_string()));
+    assert_eq!(shown(&sent), expected.into());
+    assert_h26("on-changed", &sent[2]);
+    // Its shell knows it by its own name.
+    let request = ReadRequest {
+        session_id: ROOT.into(),
+        id: "a~2".into(),
+        after: None,
+        limit: None,
+    };
+    let output = wire(read(&fake.deps, request).await.unwrap());
+    assert_eq!(
+        (&output["id"], &output["text"]),
+        (&json!("a~2"), &json!("one\ntwo\n"))
+    );
+    let request = StopRequest {
+        session_id: ROOT.into(),
+        id: "a~2".into(),
+    };
+    assert_eq!(stop(&fake.deps, request).await.unwrap().id, "a~2");
+    let asked = fake.calls_to(SHELL_STOP);
+    assert_eq!(asked, [json!({ "session_ids": [ROOT], "id": "a" })]);
+}
+
+/// Its shell is back without it: nobody asks about it any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_its_shell_has_no_more_is_asked_about_no_more() {
+    let fake = fake(Some(Vec::new())).await;
+    lost_to_silence(&fake, &[job("a", ROOT, "running", 4)]);
+    assert_eq!(fake.deps.background.due(now_ms()), [ROOT]);
+    sweep(&fake.deps).await;
+    assert!(fake.deps.background.due(now_ms()).is_empty());
+    assert_eq!(listed(&fake, ROOT).await["items"][0]["state"], "lost");
+}
+
+/// A turn the queue kept goes on as soon as `harness::turn` is registered, and
+/// may start a job that ends before anybody else would ask for it.
+#[test]
+fn the_shells_are_heard_before_queued_turns_go_on() {
+    let main = include_str!("../main.rs");
+    let at = |call: &str| main.find(call).unwrap_or_else(|| panic!("no {call}"));
+    let register = at("harness::background::register(&deps)");
+    assert!(register < at("functions::register_all(&iii, &deps)"));
+    // Its first read is of a private scope.
+    assert!(at("claim_private_namespace_at_boot(") < register);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shell_that_restarted_leaves_how_a_job_ended_without_its_output() {
     let mut over = job("a", ROOT, "exited", 4);
@@ -824,6 +1044,7 @@ async fn the_rev_never_goes_back_after_a_restart() {
 
         let after = fake(shell).await;
         let key = (SCOPE.to_string(), ROOT.to_string());
+        assert!(first["rev_reserved"].as_u64() > Some(told));
         after.data.lock().unwrap().state.insert(key, first);
         let answer = listed(&after, ROOT).await;
         assert_eq!(answer["items"][0]["state"], state);
@@ -974,7 +1195,9 @@ async fn many_changes_are_written_together_and_wait_for_nobody() {
     let writes = saves(&fake) as u128;
     assert!((1..=most).contains(&writes), "{writes} writes");
 
-    // The state stops answering in the middle of a write.
+    // The state stops answering in the middle of a write: the next one, as the
+    // answer to the last may still be on its way.
+    tokio::time::sleep(Duration::from_millis(50)).await;
     fake.data.lock().unwrap().silent = [write.to_string()].into();
     let written = saves(&fake);
     told_of(&fake, job("late", ROOT, "running", 1)).await;

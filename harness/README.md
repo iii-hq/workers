@@ -2973,9 +2973,17 @@ live in their shell worker's memory. The harness keeps the ones it knows in stat
 and one whose shell does not answer for 30 s is too, with a notice, or an app
 would show it running for ever. What its shell no longer has stays listed for an
 hour after it ended, without its output, and then leaves the state; a deleted
-session leaves nothing there. `rev` never goes back, a restart included: what the
-state holds may be a little old, so each change takes an item's to the clock, or one
-above the last. The shell's own `rev` only orders what that shell says.
+session leaves nothing there.
+
+An app that shows an item end takes no more live news of it. So a job that was
+only out of reach, and comes back after it was said to be `lost`, is another item
+(`added`), and so is one with the name (`job_id`) of an earlier one: an item's `id`
+is its job's, or `<job_id>~<n>` when the conversation may have shown that id before.
+
+`rev` never goes back, a restart included. Each change takes an item's to the
+clock, or one above the last, and the state holds a mark above all that was told
+(at most an hour), where the next run goes on from if the clock went back. The
+shell's own `rev` only orders what that shell says.
 An older shell worker, or none, is an empty list.
 
 ### Needs-you index
