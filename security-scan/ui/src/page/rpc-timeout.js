@@ -15,7 +15,7 @@ export async function withRpcTimeout(task, label, timeoutMs = RPC_TIMEOUT_MS) {
   let timer
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(
-      () => reject(new Error(`${label} timed out after ${timeoutMs / 1000}s`)),
+      () => reject(Object.assign(new Error(`${label} timed out after ${timeoutMs / 1000}s`), { code: 'TIMEOUT' })),
       timeoutMs,
     )
   })

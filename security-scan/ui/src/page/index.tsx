@@ -76,6 +76,7 @@ function ago(timestamp: number): string {
 function RunListRow({
   run,
   selected,
+  fresh,
   cancelling,
   analysisSessionId,
   onSelect,
@@ -85,6 +86,7 @@ function RunListRow({
 }: {
   run: RunSummary
   selected: boolean
+  fresh: boolean
   cancelling: boolean
   analysisSessionId?: string
   onSelect(): void
@@ -150,7 +152,7 @@ function RunListRow({
             <Button
               variant="ghost"
               size="sm"
-              disabled={cancelling || run.status === 'cancelling'}
+              disabled={!fresh || cancelling || run.status === 'cancelling'}
               aria-label={`Stop ${run.repository} scan`}
               onClick={(event) => {
                 event.preventDefault()
@@ -201,6 +203,7 @@ export function SecurityScanPage({
     loading,
     detailLoading,
     refreshing,
+    fresh,
     live,
     listError,
     detailError,
@@ -210,7 +213,7 @@ export function SecurityScanPage({
     requestSuggestions,
   } = useSecurityRunsLive(host, filters, selectedId)
   const reconciliation = useSecurityReconciliation(host, selectedId, reconciliationRefreshRevision)
-  const actions = useSecurityActions(host)
+  const actions = useSecurityActions(host, fresh)
   useFollowAnalysisChat(host, followRunId, followStartConversationId, conversationId, () => setFollowRunId(null))
 
   const statusOptions = useMemo(
@@ -238,13 +241,13 @@ export function SecurityScanPage({
   }
 
   useEffect(() => {
-    if (!followRunId) return
+    if (!fresh || !followRunId) return
     const followed = runs.find((run) => run.run_id === followRunId)
     if (!followed) return
     if (followed.status === 'failed' || followed.status === 'cancelled') {
       setFollowRunId(null)
     }
-  }, [followRunId, runs])
+  }, [followRunId, fresh, runs])
 
   useEffect(() => {
     let cancelled = false
@@ -260,7 +263,7 @@ export function SecurityScanPage({
   }, [host, runIdsSignature])
 
   useEffect(() => {
-    if (!selectedId || analysisSessionIds[selectedId]) return
+    if (!fresh || !selectedId || analysisSessionIds[selectedId]) return
     let cancelled = false
     void ensureAnalysisConversation(host, selectedId)
       .then((sessionId) => {
@@ -271,20 +274,20 @@ export function SecurityScanPage({
     return () => {
       cancelled = true
     }
-  }, [analysisSessionIds, host, selected?.status, selectedId])
+  }, [analysisSessionIds, fresh, host, selected?.status, selectedId])
 
   useEffect(() => {
     const pendingId = pendingNewRunId ?? pendingSuggestionRunId
-    if (!pendingId) return
+    if (!fresh || !pendingId) return
     if (!runs.some((run) => run.run_id === pendingId)) return
     setSelectedId(pendingId)
     setPendingNewRunId(null)
     setPendingSuggestionRunId(null)
     if (narrow) setNarrowDetailOpen(true)
-  }, [narrow, pendingNewRunId, pendingSuggestionRunId, runs])
+  }, [fresh, narrow, pendingNewRunId, pendingSuggestionRunId, runs])
 
   useEffect(() => {
-    if (loading) return
+    if (!fresh) return
     if (runs.length === 0) {
       if (pendingNewRunId || pendingSuggestionRunId) return
       const focusTarget = automaticFocusTarget(narrow, narrowDetailOpen, null)
@@ -300,7 +303,7 @@ export function SecurityScanPage({
       setSelectedId(nextRunId)
       setNarrowDetailOpen(false)
     }
-  }, [loading, narrow, narrowDetailOpen, pendingNewRunId, pendingSuggestionRunId, runs, selectedId])
+  }, [fresh, narrow, narrowDetailOpen, pendingNewRunId, pendingSuggestionRunId, runs, selectedId])
 
   useEffect(() => {
     if (!narrow) return
@@ -413,6 +416,7 @@ export function SecurityScanPage({
         }
         actions={
           <>
+            {!fresh && !loading && !listError ? <span>Updating…</span> : null}
             <LiveBadge
               live={live}
               label={live ? undefined : 'Offline'}
@@ -525,7 +529,8 @@ export function SecurityScanPage({
                     </Button>
                   }
                 />
-              ) : loading && runs.length === 0 ? (
+              ) : null}
+              {listError && runs.length === 0 ? null : loading && runs.length === 0 ? (
                 <div className="security-scan-ui-list-skeleton" role="status" aria-label="Loading security runs">
                   <Skeleton />
                   <Skeleton />
@@ -545,6 +550,7 @@ export function SecurityScanPage({
                     <RunListRow
                       key={run.run_id}
                       run={run}
+                      fresh={fresh}
                       selected={run.run_id === selectedId}
                       cancelling={cancelStates[run.run_id]?.pending ?? false}
                       analysisSessionId={analysisSessionIds[run.run_id]}

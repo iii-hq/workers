@@ -1,11 +1,12 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { isLiveUpdates, RUN_LIVE_SOURCES, RUNS_HANDLER_ID } from './live-sources.js'
 import {
   listRuns,
   type RetryResult,
+  RUN_LIST_LIMIT,
   RUN_STATUSES,
   type RunFilters,
   type RunStatus,
@@ -27,6 +28,7 @@ export interface SecurityRunsLive {
   loading: boolean
   detailLoading: boolean
   refreshing: boolean
+  fresh: boolean
   live: boolean
   listError: string | null
   detailError: string | null
@@ -55,6 +57,7 @@ export function useSecurityRunsLive(host: Host, filters: RunFilters, selectedId:
     error: listError,
     refresh,
     live: observing,
+    fresh,
   } = useWorkerLive<RepositoryRunList>({
     iii: host.iii,
     // Observe the worker's run/reconciliation change functions first, then
@@ -62,6 +65,7 @@ export function useSecurityRunsLive(host: Host, filters: RunFilters, selectedId:
     // response older than the latest read is dropped by the hook. Without
     // observers the list is re-read on tab focus, never on a timer.
     sources: RUN_LIVE_SOURCES,
+    remember: ['security-scan::list', { repository: repositoryKey, limit: RUN_LIST_LIMIT }],
     fetch: async () => ({
       repositoryKey,
       runs: await listRuns(host, { repository: repositoryKey, status: '' }),
@@ -69,25 +73,16 @@ export function useSecurityRunsLive(host: Host, filters: RunFilters, selectedId:
     handlerId: RUNS_HANDLER_ID,
   })
 
-  // The hook fetches on mount by itself; a repository scope change refetches.
-  const fetchedKeyRef = useRef(repositoryKey)
-  useEffect(() => {
-    if (fetchedKeyRef.current === repositoryKey) return
-    fetchedKeyRef.current = repositoryKey
-    refresh()
-  }, [refresh, repositoryKey])
-
   const [connectionState, setConnectionState] = useState<unknown>('disconnected')
   useEffect(() => {
     try {
       return host.iii.addConnectionStateListener((state) => {
         setConnectionState(state)
-        if (state === 'connected') refresh()
       })
     } catch {
       setConnectionState('disconnected')
     }
-  }, [host, refresh])
+  }, [host])
 
   // The selected run: re-read on selection and whenever the list arrives
   // (change notification, reconnect, tab focus, manual refresh).
@@ -162,6 +157,7 @@ export function useSecurityRunsLive(host: Host, filters: RunFilters, selectedId:
     loading: !scoped && !listError,
     detailLoading: selectedId !== null && (detailFetching || !detailIsCurrent),
     refreshing: fetching && scoped !== null,
+    fresh,
     live: isLiveUpdates(observing, connectionState),
     listError,
     detailError: detailIsCurrent ? detail.error : null,

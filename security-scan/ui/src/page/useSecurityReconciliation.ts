@@ -73,7 +73,7 @@ export function useSecurityReconciliation(
         if (shouldCollect) {
           autoRefreshAttemptedRef.current.add(requestRunId)
           queueMicrotask(() => {
-            if (requestRunId === runIdRef.current)
+            if (requestRunId === runIdRef.current && requestEpoch === requestEpochRef.current)
               void loadFirstPageRef.current(true)
           })
         }
@@ -102,7 +102,6 @@ export function useSecurityReconciliation(
     refreshRevisionRef.current = refreshRevision
     requestEpochRef.current += 1
     loadMorePendingRef.current = false
-    setData(null)
     setError(null)
     setRefreshing(false)
     setLoadingMore(false)
@@ -111,6 +110,9 @@ export function useSecurityReconciliation(
       return
     }
     void loadFirstPage(false)
+    return () => {
+      requestEpochRef.current += 1
+    }
   }, [loadFirstPage, runId])
 
   useEffect(() => {

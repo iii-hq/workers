@@ -4,6 +4,6 @@
     "allowJs": true,
     "checkJs": true
   },
-  "include": ["page.tsx", "src"],
+  "include": ["page.tsx", "page-body.tsx", "src"],
   "exclude": ["src/**/*.test.mjs"]
 }

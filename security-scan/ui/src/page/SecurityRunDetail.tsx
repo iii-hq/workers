@@ -285,6 +285,7 @@ function Progression({ run }: { run: RunSummary | SecurityRun }) {
 }
 
 function ActiveRunPanel({
+  fresh,
   run,
   cancelling,
   cancelError,
@@ -293,6 +294,7 @@ function ActiveRunPanel({
   run: RunSummary | SecurityRun
   cancelling: boolean
   cancelError: string | null
+  fresh: boolean
   onCancel(): void
 }) {
   const details: Partial<Record<RunStatus, string>> = {
@@ -317,7 +319,7 @@ function ActiveRunPanel({
           variant="ghost"
           size="sm"
           onClick={onCancel}
-          disabled={cancelling}
+          disabled={!fresh || cancelling}
         >
           {cancelling ? 'stopping…' : 'stop scan'}
         </Button>
@@ -566,7 +568,7 @@ export function SecurityRunDetail({
                 variant="ghost"
                 size="sm"
                 onClick={onCancel}
-                disabled={cancelling}
+                disabled={!actions.fresh || cancelling}
               >
                 {cancelling ? 'stopping…' : 'stop scan'}
               </Button>
@@ -626,6 +628,7 @@ export function SecurityRunDetail({
         />
       ) : null}
       <ActiveRunPanel
+        fresh={actions.fresh}
         run={current}
         cancelling={cancelling}
         cancelError={cancelError}
@@ -647,7 +650,7 @@ export function SecurityRunDetail({
               variant="primary"
               size="sm"
               onClick={onRetry}
-              disabled={retrying}
+              disabled={!actions.fresh || retrying}
             >
               <RefreshCw
                 size={16}
@@ -680,7 +683,7 @@ export function SecurityRunDetail({
             <p>{run.report.summary}</p>
           </section>
           <SecuritySources
-            runId={current.run_id}
+            fresh={actions.fresh}
             harnessFindingCount={findings.length}
             reconciliation={reconciliation.data}
             loading={reconciliation.loading}
@@ -725,7 +728,7 @@ export function SecurityRunDetail({
                     variant="primary"
                     size="sm"
                     onClick={onRequestSuggestions}
-                    disabled={suggesting}
+                    disabled={!actions.fresh || suggesting}
                   >
                     <WandSparkles size={16} />
                     {suggesting ? 'requesting' : 'get recommended fixes'}
