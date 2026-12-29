@@ -326,6 +326,7 @@ export const {
   RadioTower,
   Receipt,
   Redo,
+  Redo2,
   RefreshCw,
   Regex,
   Replace,
