@@ -25,7 +25,9 @@ ComposerPendingQuestionActions.tsx, question-marks.tsx, question-keys.ts,
 pendingUserInput.ts, pendingUserInputProgress.ts, composerTypingGuard.ts,
 useComposerTypingGuard.ts and the tests beside them,
 web/src/components/ui/ComposerBanner.tsx and
-web/src/hooks/use-stable-callback.ts.
+web/src/hooks/use-stable-callback.ts. The scroll area of its
+own for the question is from commit
+23d9c62ccc4f2f5fd58959e43c290674e11a8c4c.
 
 T3 Code is under this license:
 

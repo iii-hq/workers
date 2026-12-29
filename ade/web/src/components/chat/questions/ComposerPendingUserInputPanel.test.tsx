@@ -104,6 +104,21 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
+it('goes on to the next options when the question itself was focused, to scroll it', async () => {
+  await show(prompt())
+  const area = chat.querySelector(
+    '[data-slot="scroll-area-viewport"]',
+  ) as HTMLElement
+  expect(area.textContent).toContain('Choose for question 1')
+  // The browser makes it a tab stop once it overflows; jsdom has no layout.
+  area.tabIndex = 0
+  area.focus()
+  await key(area, { key: '1', code: 'Digit1', keyCode: 49 })
+  await later()
+  expect(chat.textContent).toContain('Choose for question 2')
+  expect(document.activeElement).toBe(button('Incremental'))
+})
+
 it('keeps the keyboard on the options when a pick moves to the next question', async () => {
   await show(prompt())
   button('Incremental').focus()
@@ -215,12 +230,16 @@ it.each([
 
 it('shows the next question from its top', async () => {
   await show(prompt())
-  const viewport = () =>
-    chat.querySelector('[data-slot="scroll-area-viewport"]') as HTMLElement
-  const before = viewport()
-  before.scrollTop = 80
+  const viewports = () => [
+    ...chat.querySelectorAll<HTMLElement>('[data-slot="scroll-area-viewport"]'),
+  ]
+  const before = viewports()
+  expect(before).toHaveLength(2)
+  for (const viewport of before) viewport.scrollTop = 80
   index = 1
   await show(prompt())
-  expect(viewport()).not.toBe(before)
-  expect(viewport().scrollTop).toBe(0)
+  for (const viewport of viewports()) {
+    expect(before).not.toContain(viewport)
+    expect(viewport.scrollTop).toBe(0)
+  }
 })

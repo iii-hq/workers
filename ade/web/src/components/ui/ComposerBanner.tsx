@@ -82,6 +82,19 @@ function Scroll({
   )
 }
 
+/** Stacked `Scroll` regions that share the height of one. */
+function ScrollGroup({ className, ...props }: ComponentProps<'div'>) {
+  return (
+    <div
+      className={cn(
+        'flex max-h-[min(24rem,40dvh)] flex-col [&_[data-slot=scroll-area]]:flex [&_[data-slot=scroll-area]]:min-h-0 [&_[data-slot=scroll-area]]:flex-col',
+        className,
+      )}
+      {...props}
+    />
+  )
+}
+
 function Count({ className, ...props }: ComponentProps<'span'>) {
   return (
     <span
@@ -128,6 +141,7 @@ export const ComposerBanner = {
   Separator,
   Actions,
   Scroll,
+  ScrollGroup,
   Count,
   Body,
   ToggleIcon,

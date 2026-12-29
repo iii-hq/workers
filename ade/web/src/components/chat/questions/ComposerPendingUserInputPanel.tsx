@@ -93,6 +93,8 @@ function ComposerPendingUserInputCard({
   const responseDisabled = disabled || isResponding
   const autoAdvanceTimerRef = useRef<number | null>(null)
   const optionsRef = useRef<HTMLFieldSetElement>(null)
+  /** The question and its options, each in a scroll area that takes the focus. */
+  const bodyRef = useRef<HTMLDivElement>(null)
   const questionTextId = useId()
   const advance = useStableCallback(onAdvance)
   const [optimisticSingleSelect, setOptimisticSingleSelect] = useState<{
@@ -159,9 +161,9 @@ function ComposerPendingUserInputCard({
     autoAdvanceTimerRef.current = window.setTimeout(() => {
       autoAdvanceTimerRef.current = null
       const hadFocus =
-        optionsRef.current?.contains(document.activeElement) ?? false
+        bodyRef.current?.contains(document.activeElement) ?? false
       flushSync(advance)
-      // The next question's options replace the focused one, so focus would fall to <body>.
+      // The next question replaces what was focused, so focus would fall to <body>.
       const options = optionsRef.current
       if (!hadFocus || !options || options.contains(document.activeElement)) {
         return
@@ -283,95 +285,107 @@ function ComposerPendingUserInputCard({
       </div>
       <CollapsibleContent>
         {/* A new question starts at the top, not at the previous question's scroll offset. */}
-        <ComposerBanner.Scroll key={activeQuestion.id}>
-          <ComposerBanner.Body>
-            <div id={questionTextId} dir="auto">
-              <Markdown className={cn('pt-0.5 text-base', LINE_BREAKS)}>
-                {activeQuestion.question}
-              </Markdown>
-            </div>
-            {prompt.notes.map((note) => (
-              <p key={note} className="mt-1 break-words text-ink-faint">
-                {note}
-              </p>
-            ))}
-            {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
-            <fieldset
-              ref={optionsRef}
-              aria-labelledby={questionTextId}
-              className="-ms-1.5 mt-1.5 min-w-0"
-            >
-              {activeQuestion.options.map((option, index) => {
-                const cap =
-                  index < shortcutOptionCount
-                    ? optionKeyLabel(index + 1, keys)
-                    : null
-                const isSelected =
-                  (optimisticSingleSelect?.questionId === activeQuestion.id &&
-                    optimisticSingleSelect.optionValue === option.value) ||
-                  (!customAnswerActive &&
-                    progress.selectedOptionValues.includes(option.value))
-                // The preview sits outside the button: it can hold links, and a click on a single-select option advances.
-                return (
-                  <div key={`${activeQuestion.id}:${option.value}`}>
-                    <Pressable
-                      aria-pressed={isSelected}
-                      disabled={responseDisabled}
-                      onClick={() =>
-                        handleOptionSelection(activeQuestion.id, option.value)
-                      }
-                      className={cn(
-                        'flex w-full items-start gap-2.5 rounded-md py-2.5 ps-1.5 pe-1 text-start focus-visible:ring-inset @2xl:py-1.5',
-                        isSelected
-                          ? 'text-ink'
-                          : 'text-ink-faint hover:bg-surface-hover hover:text-ink',
-                      )}
-                    >
-                      {/* The h-5 slots match the label's line box, so the indicator and shortcut stay on its first line. */}
-                      <span className="pointer-events-none flex h-5 shrink-0 items-center">
-                        {activeQuestion.multiSelect ? (
-                          <CheckboxMark checked={isSelected} />
-                        ) : (
-                          <OptionRadio checked={isSelected} />
+        <ComposerBanner.ScrollGroup key={activeQuestion.id} ref={bodyRef}>
+          {/* The options get their room first. A longer question shrinks to this height, at most half of the group, and scrolls; `basis-[content]` keeps a shorter one at its own. */}
+          <div className="flex h-[min(5rem,20dvh)] shrink-999 basis-[content] flex-col">
+            <ComposerBanner.Scroll>
+              <ComposerBanner.Body>
+                <div id={questionTextId} dir="auto">
+                  <Markdown className={cn('pt-0.5 text-base', LINE_BREAKS)}>
+                    {activeQuestion.question}
+                  </Markdown>
+                </div>
+                {prompt.notes.map((note) => (
+                  <p key={note} className="mt-1 break-words text-ink-faint">
+                    {note}
+                  </p>
+                ))}
+              </ComposerBanner.Body>
+            </ComposerBanner.Scroll>
+          </div>
+          <ComposerBanner.Scroll>
+            <ComposerBanner.Body>
+              {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
+              <fieldset
+                ref={optionsRef}
+                aria-labelledby={questionTextId}
+                className="-ms-1.5 mt-1.5 min-w-0"
+              >
+                {activeQuestion.options.map((option, index) => {
+                  const cap =
+                    index < shortcutOptionCount
+                      ? optionKeyLabel(index + 1, keys)
+                      : null
+                  const isSelected =
+                    (optimisticSingleSelect?.questionId === activeQuestion.id &&
+                      optimisticSingleSelect.optionValue === option.value) ||
+                    (!customAnswerActive &&
+                      progress.selectedOptionValues.includes(option.value))
+                  // The preview sits outside the button: it can hold links, and a click on a single-select option advances.
+                  return (
+                    <div key={`${activeQuestion.id}:${option.value}`}>
+                      <Pressable
+                        aria-pressed={isSelected}
+                        disabled={responseDisabled}
+                        onClick={() =>
+                          handleOptionSelection(activeQuestion.id, option.value)
+                        }
+                        className={cn(
+                          'flex w-full items-start gap-2.5 rounded-md py-2.5 ps-1.5 pe-1 text-start focus-visible:ring-inset @2xl:py-1.5',
+                          isSelected
+                            ? 'text-ink'
+                            : 'text-ink-faint hover:bg-surface-hover hover:text-ink',
                         )}
-                      </span>
-                      <span className="flex min-w-0 flex-1 flex-col gap-0.5 break-words">
-                        <span className="font-medium text-ink" dir="auto">
-                          {option.label}
-                          {option.recommended ? (
-                            <span className="ms-2 text-xs font-normal text-ink-faint">
-                              Recommended
+                      >
+                        {/* The h-5 slots match the label's line box, so the indicator and shortcut stay on its first line. */}
+                        <span className="pointer-events-none flex h-5 shrink-0 items-center">
+                          {activeQuestion.multiSelect ? (
+                            <CheckboxMark checked={isSelected} />
+                          ) : (
+                            <OptionRadio checked={isSelected} />
+                          )}
+                        </span>
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5 break-words">
+                          <span className="font-medium text-ink" dir="auto">
+                            {option.label}
+                            {option.recommended ? (
+                              <span className="ms-2 text-xs font-normal text-ink-faint">
+                                Recommended
+                              </span>
+                            ) : null}
+                          </span>
+                          {option.description &&
+                          option.description !== option.label ? (
+                            <span className="text-ink-faint" dir="auto">
+                              {option.description}
                             </span>
                           ) : null}
                         </span>
-                        {option.description &&
-                        option.description !== option.label ? (
-                          <span className="text-ink-faint" dir="auto">
-                            {option.description}
+                        {index < 9 ? (
+                          <span className="flex h-5 min-w-6 shrink-0 items-center justify-end pointer-coarse:hidden">
+                            {cap ? <Kbd>{cap}</Kbd> : null}
                           </span>
                         ) : null}
-                      </span>
-                      {index < 9 ? (
-                        <span className="flex h-5 min-w-6 shrink-0 items-center justify-end pointer-coarse:hidden">
-                          {cap ? <Kbd>{cap}</Kbd> : null}
-                        </span>
+                      </Pressable>
+                      {option.preview ? (
+                        <div className="ps-8 pe-2 pb-1.5" dir="auto">
+                          <Markdown
+                            className={cn(
+                              'text-sm text-ink-faint',
+                              LINE_BREAKS,
+                            )}
+                          >
+                            {option.preview}
+                          </Markdown>
+                        </div>
                       ) : null}
-                    </Pressable>
-                    {option.preview ? (
-                      <div className="ps-8 pe-2 pb-1.5" dir="auto">
-                        <Markdown
-                          className={cn('text-sm text-ink-faint', LINE_BREAKS)}
-                        >
-                          {option.preview}
-                        </Markdown>
-                      </div>
-                    ) : null}
-                  </div>
-                )
-              })}
-            </fieldset>
-          </ComposerBanner.Body>
-        </ComposerBanner.Scroll>
+                    </div>
+                  )
+                })}
+              </fieldset>
+            </ComposerBanner.Body>
+          </ComposerBanner.Scroll>
+        </ComposerBanner.ScrollGroup>
         {footnote ? (
           <p className="px-3 pb-1.5 text-ink-faint">{footnote}</p>
         ) : null}
