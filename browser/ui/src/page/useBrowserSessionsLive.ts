@@ -1,6 +1,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { BROWSER_LIFECYCLE_FUNCTION_IDS, type BrowserSessionInfo } from '../lib/browser'
+import { useId, useState } from 'react'
+import { BROWSER_LIFECYCLE_FUNCTION_IDS, BROWSER_SESSIONS_LIST_FUNCTION_ID, type BrowserSessionInfo } from '../lib/browser'
 import { readBrowserSessions } from '../lib/handoffs'
 
 /**
@@ -15,6 +16,7 @@ import { readBrowserSessions } from '../lib/handoffs'
 
 export interface BrowserSessionsLive {
   sessions: BrowserSessionInfo[]
+  fresh: boolean
   loading: boolean
   error: string | null
   /** True while updates arrive through the observers. */
@@ -24,12 +26,37 @@ export interface BrowserSessionsLive {
 
 const EMPTY: BrowserSessionInfo[] = []
 
+// Titles, full addresses and handoff instructions can include sign-in details.
+function overview(sessions: BrowserSessionInfo[]): BrowserSessionInfo[] {
+  return sessions
+    .filter((tab) => !tab.incognito)
+    .map(({ session_id, url, active, headless, created_ms, last_used_ms, console_entries }) => {
+      let origin = ''
+      try {
+        const address = new URL(url)
+        if (address.protocol === 'https:' || address.protocol === 'http:') origin = address.origin
+      } catch {
+        // No site name for a non-URL.
+      }
+      return { session_id, url: origin, active, headless, created_ms, last_used_ms, console_entries }
+    })
+}
+
 export function useBrowserSessionsLive(host: Host): BrowserSessionsLive {
-  const { data, loading, error, live, refresh } = useWorkerLive({
+  const instance = useId()
+  // Only the pane that made a read has its full answer.
+  const [answers] = useState(() => new WeakMap<BrowserSessionInfo[], BrowserSessionInfo[]>())
+  const { data, fresh, loading, error, live, refresh } = useWorkerLive({
     iii: host.iii,
     sources: BROWSER_LIFECYCLE_FUNCTION_IDS,
-    fetch: () => readBrowserSessions(host.iii),
-    handlerId: 'iii::browser-ui::lifecycle',
+    remember: [BROWSER_SESSIONS_LIST_FUNCTION_ID],
+    fetch: async () => {
+      const sessions = await readBrowserSessions(host.iii)
+      const tabs = overview(sessions)
+      answers.set(tabs, sessions)
+      return tabs
+    },
+    handlerId: `iii::browser-ui::lifecycle::${instance}`,
   })
-  return { sessions: data ?? EMPTY, loading, error, live, refresh }
+  return { sessions: data ? (answers.get(data) ?? data) : EMPTY, fresh, loading, error, live, refresh }
 }

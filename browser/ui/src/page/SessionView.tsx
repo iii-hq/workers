@@ -110,7 +110,7 @@ import {
 import { DoctorDialog } from './DoctorDialog'
 import { DownloadsPanel, useDownloadCount } from './DownloadsPanel'
 import { FindBar, type FindState } from './FindBar'
-import { HandoffBar } from './HandoffBar'
+import type { HandoffBar } from './HandoffBar'
 import { HistoryPanel } from './HistoryPanel'
 import { NetworkPanel } from './NetworkPanel'
 import { PageMenu } from './PageMenu'
@@ -188,6 +188,8 @@ const PANE_LABELS: Record<DevtoolsPane, string> = {
 }
 
 interface SessionViewProps {
+  HandoffBar: typeof HandoffBar
+  updating: boolean
   /** Opens the saved-sets dialog (page-level; works without a tab). */
   onOpenSavedSets?: (key?: string | null) => void
   host: Host
@@ -207,6 +209,8 @@ interface SessionViewProps {
 }
 
 export function SessionView({
+  HandoffBar,
+  updating,
   host,
   onOpenSavedSets,
   session,
@@ -1129,6 +1133,7 @@ export function SessionView({
         session.incognito && 'is-incognito',
         session.read_only && 'is-readonly',
       )}
+      inert={updating}
       aria-label={`browser tab ${sessionId}`}
     >
       <div className="br-ui-browser-frame">

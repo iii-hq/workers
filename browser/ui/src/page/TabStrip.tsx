@@ -28,7 +28,7 @@ interface TabStripProps {
   /** Tabs that wait for a person to do something in them. */
   waitingIds?: ReadonlySet<string>
   onSelect: (sessionId: string) => void
-  onClose: (sessionId: string) => void
+  onClose?: (sessionId: string) => void
   onNew: () => void
 }
 
@@ -103,7 +103,7 @@ export function TabStrip({
       }
     } else if (event.key === 'Delete') {
       event.preventDefault()
-      onClose(selectedId)
+      onClose?.(selectedId)
     }
   }
 
@@ -157,7 +157,7 @@ export function TabStrip({
                 // Middle click closes, like every browser.
                 if (event.button === 1) {
                   event.preventDefault()
-                  onClose(tab.session_id)
+                  onClose?.(tab.session_id)
                 }
               }}
             >
@@ -178,12 +178,13 @@ export function TabStrip({
               <span className="br-ui-tab-title">{label}</span>
               <IconButton
                 label={`close ${label}`}
+                disabled={!onClose}
                 tooltip={false}
                 className="br-ui-tab-close"
                 tabIndex={active ? 0 : -1}
                 onClick={(event) => {
                   event.stopPropagation()
-                  onClose(tab.session_id)
+                  onClose?.(tab.session_id)
                 }}
               >
                 <X size={16} aria-hidden />
