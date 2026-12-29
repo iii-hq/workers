@@ -72,6 +72,8 @@ async function show(answer: ItemAnswer) {
     ),
   )
   await settle()
+  // Shown once more, the menu is still open.
+  if (entries().length > 0) return
   await act(async () =>
     document.querySelector<HTMLElement>('[aria-label="Start a chat"]')?.click(),
   )

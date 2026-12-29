@@ -35,6 +35,8 @@ function useCanWatch(
   worker: string,
   kind: ItemKind,
   isListed: boolean,
+  /** There are chats that could watch. */
+  hasChats: boolean,
 ): boolean {
   const { data } = useQuery({
     queryKey: ['items', 'can-watch', worker, kind, isListed],
@@ -56,6 +58,7 @@ function useCanWatch(
       const skills = await listSkills(client)
       return skills.some(({ id }) => id.split('/').at(-1) === 'babysit')
     },
+    enabled: hasChats,
     staleTime: 60_000,
   })
   return data === true
@@ -79,6 +82,7 @@ export function ChatActions() {
     worker,
     item.kind,
     findAction(answer.can, 'watch') !== undefined,
+    chats !== null,
   )
   if (!chats) return null
   const open = (text: string) => {

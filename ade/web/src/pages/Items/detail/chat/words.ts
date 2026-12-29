@@ -9,8 +9,7 @@ const oneLine = (text: string) => text.replace(/[\s\p{C}`]+/gu, '')
 
 /** Its address alone. What it says was written by others: the agent reads that
  * itself, and nothing of it stands here as if the person had written it. */
-const addressOf = ({ item }: ItemAnswer) =>
-  oneLine(webUrl(item.url) ?? item.id)
+const addressOf = ({ item }: ItemAnswer) => oneLine(webUrl(item.url) ?? item.id)
 
 /** What a chat about it begins with; the person writes on below. */
 export const startText = (answer: ItemAnswer) => `${addressOf(answer)}\n\n`
