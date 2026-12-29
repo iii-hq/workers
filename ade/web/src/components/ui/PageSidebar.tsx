@@ -6,6 +6,7 @@ import {
   PanelRightOpen,
 } from '@iii-workers/icons'
 import * as React from 'react'
+import { MAX_PANEL_MS } from '@/lib/appearance-prefs'
 import { cn } from '@/lib/utils'
 import { IconButton } from './IconButton'
 
@@ -15,7 +16,8 @@ const DEFAULT_WIDTH = 280
 const DEFAULT_MIN_WIDTH = 160
 const DEFAULT_MAX_WIDTH = 560
 const KEYBOARD_STEP = 16
-const MOTION_CLEANUP_MS = 260
+/** When a toggle's slide is surely over, at the slowest speed on offer. */
+const MOTION_CLEANUP_MS = MAX_PANEL_MS + 60
 const STORAGE_PREFIX = 'iii:page-sidebar:v1:'
 const STORAGE_SYNC_EVENT = 'iii:page-sidebar-state'
 
@@ -671,7 +673,7 @@ export function PageSidebar({
         animateToggle && !isResizing && 'transition-[width]',
         animateToggle &&
           !isResizing &&
-          '[transition-duration:var(--motion-duration-panel)] [transition-timing-function:var(--motion-ease-standard)]',
+          '[transition-duration:var(--panel-duration)] [transition-timing-function:var(--motion-ease-standard)]',
         isResizing && 'select-none',
         className,
       )}

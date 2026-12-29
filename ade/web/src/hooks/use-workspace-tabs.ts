@@ -23,34 +23,61 @@
  */
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ConfigTransform } from '@/hooks/lib/serialized-config-writer'
 import {
   WORKSPACE_LAYOUT_QUERY_KEY,
   workspaceLayoutWriter,
 } from '@/hooks/lib/workspace-layout-writer'
+import { useAppearance, writeAppearance } from '@/lib/appearance-prefs'
 import {
   publishChatDraftSeeds,
   registerChatDraftRetirer,
 } from '@/lib/chat-draft-seeds'
+import {
+  type ChatPanels,
+  chatHasScreen,
+  chatPanelIds,
+  parseChatPanels,
+  type ShownChats,
+  withChatPanels,
+  withoutPanel,
+  withPaneChat,
+  withPanelOpened,
+} from '@/lib/chat-panels'
+import {
+  inChatView,
+  panelShareOf,
+  projectTab,
+  shownOnly,
+} from '@/lib/chat-panels-view'
+import {
+  askingChatIn,
+  chatsShown,
+  useChatsOnScreenVersion,
+} from '@/lib/chats-on-screen'
 import { getIiiClient } from '@/lib/iii-client'
 import {
+  findPaneTab,
   withPaneTabActivated,
   withPaneTabClosed,
   withPaneTabMoved,
   withScreenInPaneTabs,
 } from '@/lib/pane-tabs'
+import { forgetDeliveredContexts } from '@/lib/panel-context'
 import { moveItem } from '@/lib/reorder'
 import { canCreateTab, DEFAULT_TAB_LIMIT } from '@/lib/tab-limit'
 import type { WorkspaceLayoutValue } from '@/lib/workspace-layout'
 import {
   adjacentTabId,
   defaultTabs,
+  isChatScreen,
   isUnfollowedFunctionActivation,
   type LocalActivation,
   liveChatDrafts,
   newPaneId,
   newTabId,
+  type OpenDirection,
   parseActivation,
   parseActiveTabId,
   parseChatDrafts,
@@ -64,6 +91,7 @@ import {
   type TabScreen,
   tabColumns,
   tabPaneIds,
+  tabSizes,
   type WorkspaceLayoutSource,
   type WorkspaceState,
   type WorkspaceTab,
@@ -100,7 +128,12 @@ function workspaceState(layout: WorkspaceLayoutValue): LocalState {
   const parsedTabs = parseWorkspaceTabs(layout)
   const tabs = parsedTabs.length > 0 ? parsedTabs : defaultTabs()
   const activeTabId = resolveActiveTab(tabs, parseActiveTabId(layout)).id
-  return { tabs, activeTabId, chatDrafts: parseChatDrafts(layout) }
+  return {
+    tabs,
+    activeTabId,
+    chatDrafts: parseChatDrafts(layout),
+    chatPanels: parseChatPanels(layout),
+  }
 }
 
 /** `state` with `screen` swapped into tab `tabId` (see `swappedPlacement`), or `null` when nothing is swapped. */
@@ -152,10 +185,15 @@ export function workspaceLayoutTransform(
     const kept = parseChatDrafts(layout)
     const tabsOnly = withWorkspaceTabs(layout, next.tabs)
     // Rewritten only when they changed: a layout that never had a draft keeps no empty key.
-    const withTabs =
+    const withDrafts =
       JSON.stringify(drafts) === JSON.stringify(kept)
         ? tabsOnly
         : withChatDrafts(tabsOnly, drafts)
+    const panels = next.chatPanels ?? current.chatPanels
+    const withTabs =
+      panels === current.chatPanels || panels === undefined
+        ? withDrafts
+        : withChatPanels(withDrafts, panels)
     if (parseActiveTabId(layout) === next.activeTabId) return withTabs
     return withActiveTabId(withTabs, next.activeTabId, 'browser', now())
   }
@@ -191,6 +229,24 @@ function persistSessionActivation(activation: LocalActivation): void {
     )
   } catch {
     // best-effort
+  }
+}
+
+/** Open `screen` for a chat that is not on screen. One every chat shares is
+    beside that chat already. */
+function withPageForChat(
+  state: LocalState,
+  chatId: string,
+  screen: TabScreen,
+  paneId: string,
+  side?: OpenDirection,
+): LocalState {
+  const all = state.chatPanels ?? {}
+  const shared = state.tabs.some((tab) => findPaneTab(tab, screen) !== null)
+  if (shared && !chatHasScreen(all, chatId, screen)) return state
+  return {
+    ...state,
+    chatPanels: withPanelOpened(all, chatId, screen, paneId, side),
   }
 }
 
@@ -248,7 +304,11 @@ function loadLocal(): LocalState {
     const tabs = parseWorkspaceTabs(parsed)
     if (tabs.length === 0) return fallback
     const activeTabId = parseActiveTabId(parsed)
-    return { tabs, activeTabId: resolveActiveTab(tabs, activeTabId).id }
+    return {
+      tabs,
+      activeTabId: resolveActiveTab(tabs, activeTabId).id,
+      chatPanels: parseChatPanels(parsed),
+    }
   } catch {
     return fallback
   }
@@ -259,7 +319,11 @@ function persistLocal(state: LocalState): void {
   try {
     window.localStorage.setItem(
       LOCAL_KEY,
-      JSON.stringify({ tabs: state.tabs, activeTabId: state.activeTabId }),
+      JSON.stringify({
+        tabs: state.tabs,
+        activeTabId: state.activeTabId,
+        chatPanels: state.chatPanels,
+      }),
     )
   } catch {
     // best-effort
@@ -272,7 +336,12 @@ export interface UseWorkspaceTabsReturn {
       copy. Flips `local` to `server` once a later read succeeds (re-read
       every 5 s while there is no server copy). */
   layoutSource: WorkspaceLayoutSource
+  /** The tabs as this browser draws them: their own columns plus the panels
+      of the chats shown in them (`lib/chat-panels.ts`). */
   tabs: WorkspaceTab[]
+  /** Every pane and pane tab a chat keeps open, on screen or not. */
+  chatPaneIds: readonly string[]
+  panelsFollowChat: boolean
   activeTabId: string
   activeTab: WorkspaceTab
   activateTab: (id: string) => void
@@ -322,6 +391,10 @@ export interface UseWorkspaceTabsReturn {
   closePaneTab: (id: string, paneId: string, paneTabId: string) => void
   /** Move one of a pane's tabs from `from` to `to` (indexes into its tabs). */
   movePaneTab: (id: string, paneId: string, from: number, to: number) => void
+  /** Give what a pane shows to one chat, or to every chat (`null`). */
+  givePaneToChat: (id: string, paneId: string, chatId: string | null) => void
+  /** Close a chat's pane whichever chat is on screen. */
+  closeChatPane: (paneId: string) => void
 }
 
 /** The pane a split starts from, and what the new column shows. */
@@ -329,15 +402,27 @@ export interface SplitTarget {
   paneId: string
   /** Absent or null: an empty column with the attach affordance. */
   screen?: TabScreen | null
+  /** The chat it is opened for (`lib/chats-on-screen.ts`). */
+  forChat?: string | null
 }
 
 export interface UseWorkspaceTabsOptions {
   /** Open-tab ceiling; the caller reads it from configuration (`useTabLimit`). */
   tabLimit?: number
+  /** Pages that stay whichever chat is on screen (`PageRegistration.belongsTo`). */
+  isSharedScreen?: (screen: TabScreen) => boolean
+  /** Panels opened from a chat belong to it (`tabs.follow_chat`). Off, every
+      chat shows the same panels. */
+  panelsFollowChat?: boolean
 }
+
+const EVERY_SCREEN_SHARED = () => true
+const NO_PANELS: ChatPanels = {}
 
 export function useWorkspaceTabs({
   tabLimit = DEFAULT_TAB_LIMIT,
+  isSharedScreen = EVERY_SCREEN_SHARED,
+  panelsFollowChat = true,
 }: UseWorkspaceTabsOptions = {}): UseWorkspaceTabsReturn {
   const qc = useQueryClient()
   const writer = workspaceLayoutWriter(qc)
@@ -438,12 +523,30 @@ export function useWorkspaceTabs({
     })
   }, [])
 
-  const serverTabs = available ? parseWorkspaceTabs(data) : []
-  const tabs = available
-    ? serverTabs.length > 0
-      ? serverTabs
-      : defaultTabs()
-    : local.tabs
+  const stored = useMemo<LocalState>(
+    () => (data ? workspaceState(data) : local),
+    [data, local],
+  )
+  const chatPanels = stored.chatPanels ?? NO_PANELS
+  const chatPaneIds = useMemo(() => chatPanelIds(chatPanels), [chatPanels])
+  const chatsVersion = useChatsOnScreenVersion()
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the version says a chat column shows another chat.
+  const shown = useMemo<ShownChats>(
+    () => (panelsFollowChat ? chatsShown(stored.tabs) : {}),
+    [stored.tabs, chatsVersion, panelsFollowChat],
+  )
+  const [{ sharedPanelWidth, panelShare }] = useAppearance()
+  // One width for the panels of every chat, or each chat its own.
+  const share = sharedPanelWidth ? panelShare : undefined
+  const tabs = useMemo(
+    () =>
+      stored.tabs.map((tab) =>
+        projectTab(tab, chatPanels, shown[tab.id], share),
+      ),
+    [stored.tabs, chatPanels, shown, share],
+  )
+  const latestRef = useRef({ shown, isSharedScreen, panelsFollowChat, share })
+  latestRef.current = { shown, isSharedScreen, panelsFollowChat, share }
 
   const serverActivation = available ? parseActivation(data) : undefined
   const pointer = available
@@ -466,15 +569,25 @@ export function useWorkspaceTabs({
   // the local copy to the server layout. Pre-hydration transforms are
   // composed and replayed through the server path once hydrated — composed,
   // because each is a delta rather than a full snapshot.
-  const pendingWriteRef = useRef<WorkspaceTransform | null>(null)
+  // Built again on replay: the server's panes, and the chats in them, are only
+  // known then.
+  const pendingWriteRef = useRef<(() => WorkspaceTransform)[]>([])
 
-  const persist = useCallback(
-    (update: WorkspaceTransform) => {
+  const tabsRef = useRef(tabs)
+  tabsRef.current = tabs
+  const activeTabIdRef = useRef(activeTabId)
+  activeTabIdRef.current = activeTabId
+  const askingIn = useCallback(
+    (tabId: string) =>
+      askingChatIn(tabsRef.current.find((tab) => tab.id === tabId)),
+    [],
+  )
+
+  const write = useCallback(
+    (build: () => WorkspaceTransform) => {
+      const update = build()
       if (layoutSource === 'pending') {
-        const previous = pendingWriteRef.current
-        pendingWriteRef.current = previous
-          ? (state) => update(previous(state))
-          : update
+        pendingWriteRef.current.push(build)
         setLocal((current) => update(current))
         return
       }
@@ -497,14 +610,52 @@ export function useWorkspaceTabs({
     [available, data, layoutSource, qc, writer],
   )
 
-  persistRef.current = persist
-
   useEffect(() => {
     const pending = pendingWriteRef.current
-    if (!shouldFlushPendingWrite(layoutSource, pending !== null)) return
-    pendingWriteRef.current = null
-    if (pending !== null) persist(pending)
-  }, [layoutSource, persist])
+    if (!shouldFlushPendingWrite(layoutSource, pending.length > 0)) return
+    pendingWriteRef.current = []
+    // The pages opened so far mount again, in the server's panes.
+    forgetDeliveredContexts()
+    write(() => {
+      const updates = pending.map((build) => build())
+      return (state) => updates.reduce((next, update) => update(next), state)
+    })
+  }, [layoutSource, write])
+
+  // Every edit is made on the tabs as this browser draws them right now, and
+  // each panel is stored with the chat it belongs to.
+  const inView = useCallback(
+    (
+      update: WorkspaceTransform,
+      asking: string | null,
+      onlyAskingChat = false,
+      share?: number,
+    ): WorkspaceTransform => {
+      const { shown, isSharedScreen } = latestRef.current
+      return inChatView(update, {
+        shown: onlyAskingChat && asking ? shownOnly(shown, asking) : shown,
+        asking,
+        isShared: isSharedScreen,
+        share,
+      })
+    },
+    [],
+  )
+  const persist = useCallback(
+    (update: WorkspaceTransform, share?: number) => {
+      const asking = askingIn(activeTabIdRef.current)
+      write(() =>
+        inView(
+          update,
+          asking ?? askingIn(activeTabIdRef.current),
+          false,
+          share,
+        ),
+      )
+    },
+    [askingIn, inView, write],
+  )
+  persistRef.current = persist
 
   // The pointer write trails key repeats: only the last activation in a burst
   // reaches the layout store.
@@ -656,7 +807,16 @@ export function useWorkspaceTabs({
           if (beside) {
             return stabilizeAddedPane(
               [tab],
-              [withPaneSplit(tab, beside.paneId, side, beside.screen ?? null)],
+              [
+                withPaneSplit(
+                  tab,
+                  beside.paneId,
+                  side,
+                  beside.screen ?? null,
+                  undefined,
+                  beside.forChat,
+                ),
+              ],
               stablePaneId,
             )[0]
           }
@@ -713,138 +873,206 @@ export function useWorkspaceTabs({
 
   const resizeColumns = useCallback(
     (id: string, sizes: number[]) => {
-      persist((state) => ({
-        ...state,
-        tabs: state.tabs.map((tab) =>
-          tab.id === id && sizes.length === tabColumns(tab)
-            ? { ...tab, sizes }
-            : tab,
-        ),
-      }))
+      const { shown, share } = latestRef.current
+      const tab = tabsRef.current.find((candidate) => candidate.id === id)
+      let dragged: number | undefined
+      if (share !== undefined && tab?.paneChats && shown[id]?.length === 1) {
+        const before = panelShareOf(tab, tabSizes(tab))
+        dragged = panelShareOf(tab, sizes)
+        // Another divider leaves the width alone, also where the tab had no
+        // room to draw all of it.
+        if (Math.abs(dragged - before) >= 0.001)
+          writeAppearance({ panelShare: dragged })
+      }
+      persist(
+        (state) => ({
+          ...state,
+          tabs: state.tabs.map((tab) =>
+            tab.id === id && sizes.length === tabColumns(tab)
+              ? { ...tab, sizes }
+              : tab,
+          ),
+        }),
+        dragged,
+      )
     },
     [persist],
   )
 
+  /**
+   * Build an open in tab `tabId` for the chat that asks: `asked.forChat`, else
+   * the one used last. A chat's page joins that chat's panels, on screen or
+   * not; any other page lands beside the chat, as a column of the tab.
+   */
+  const openFor = useCallback(
+    (
+      tabId: string,
+      screen: TabScreen,
+      asked: ScreenPlacement,
+      paneId: string,
+      place: (placement: ScreenPlacement) => WorkspaceTransform,
+    ): (() => WorkspaceTransform) => {
+      const { forChat, ...plain } = asked
+      const known = forChat ?? askingIn(tabId)
+      return () => {
+        const { shown, isSharedScreen, panelsFollowChat } = latestRef.current
+        const chatId = known ?? askingIn(tabId)
+        if (!panelsFollowChat || !chatId) return inView(place(plain), null)
+        const column = shown[tabId]?.find((chat) => chat.chatId === chatId)
+        const own = !isChatScreen(screen) && !isSharedScreen(screen)
+        if (own && !column)
+          return (state) =>
+            withPageForChat(state, chatId, screen, paneId, plain.direction)
+        const tab = tabsRef.current.find((candidate) => candidate.id === tabId)
+        const chatScreen =
+          tab && column && tab.screens[tabPaneIds(tab).indexOf(column.paneId)]
+        return inView(
+          place({
+            ...plain,
+            // Beside the chat that asks, where several are side by side. A
+            // chat is opened wherever it already is.
+            relativeTo:
+              plain.relativeTo ??
+              (isChatScreen(screen) ? undefined : (chatScreen ?? undefined)),
+            ...(own ? { forChat: chatId } : {}),
+          }),
+          chatId,
+          true,
+        )
+      }
+    },
+    [askingIn, inView],
+  )
+
   const openScreen = useCallback(
-    (screen: TabScreen, placement: ScreenPlacement = {}) => {
+    (screen: TabScreen, asked: ScreenPlacement = {}) => {
       const newScreenTabId = newTabId()
       const newPaneTabId = newPaneId()
       const stablePaneId = { current: null as string | null }
       // The tab this browser shows, which may not be the layout's shared pointer: a swap happens where the caller is.
       const requestTabId = activeTabId
-      const update: WorkspaceTransform = (state) => {
-        const target = state.tabs.some((tab) => tab.id === requestTabId)
-          ? requestTabId
-          : state.activeTabId
-        const swapped = withSwapIn(state, target, screen, placement)
-        if (swapped) return withDraftSeed(swapped, screen, placement)
-        // A page opened from a chat joins the pane beside it as a tab, and
-        // one already behind a tab comes to the front.
-        const tabbed = withScreenInPaneTabs(
-          state.tabs,
-          target,
-          screen,
-          placement,
-          () => newPaneTabId,
-        )
-        if (tabbed) return { ...state, ...tabbed }
-        const next = withWorkspaceScreenOpened(
-          state.tabs,
-          state.activeTabId,
-          screen,
-          () => newScreenTabId,
-          undefined,
-          placement.relativeTo,
-          placement.direction,
-        )
-        return withDraftSeed(
-          {
-            ...state,
-            ...next,
-            tabs: withPlacedSizes(
-              state.tabs,
-              stabilizeAddedPane(state.tabs, next.tabs, stablePaneId),
-              next.activeTabId,
-              placement.sizes,
-            ),
-          },
-          screen,
-          placement,
-        )
-      }
-      const preview = update({ tabs, activeTabId })
+      const place =
+        (placement: ScreenPlacement): WorkspaceTransform =>
+        (state) => {
+          const target = state.tabs.some((tab) => tab.id === requestTabId)
+            ? requestTabId
+            : state.activeTabId
+          const swapped = withSwapIn(state, target, screen, placement)
+          if (swapped) return withDraftSeed(swapped, screen, placement)
+          // A page opened from a chat joins the pane beside it as a tab, and
+          // one already behind a tab comes to the front.
+          const tabbed = withScreenInPaneTabs(
+            state.tabs,
+            target,
+            screen,
+            placement,
+            () => newPaneTabId,
+          )
+          if (tabbed) return { ...state, ...tabbed }
+          const next = withWorkspaceScreenOpened(
+            state.tabs,
+            target,
+            screen,
+            () => newScreenTabId,
+            undefined,
+            placement.relativeTo,
+            placement.direction,
+          )
+          return withDraftSeed(
+            {
+              ...state,
+              ...next,
+              tabs: withPlacedSizes(
+                state.tabs,
+                stabilizeAddedPane(state.tabs, next.tabs, stablePaneId),
+                next.activeTabId,
+                placement.sizes,
+              ),
+            },
+            screen,
+            placement,
+          )
+        }
+      const open = openFor(requestTabId, screen, asked, newPaneTabId, place)
+      const preview = open()({ ...stored, activeTabId })
       if (preview.activeTabId !== activeTabId) choose(preview.activeTabId)
-      persist(update)
+      write(open)
     },
-    [activeTabId, choose, persist, tabs],
+    [activeTabId, choose, openFor, stored, write],
   )
 
   const openScreenInTab = useCallback(
-    (id: string, screen: TabScreen, placement: ScreenPlacement = {}) => {
+    (id: string, screen: TabScreen, asked: ScreenPlacement = {}) => {
       const newScreenTabId = newTabId()
       const newPaneTabId = newPaneId()
       const stablePaneId = { current: null as string | null }
-      persist((state) => {
-        const requestedTabExists = state.tabs.some((tab) => tab.id === id)
-        // A queued request lands in the tab it was made in, with the same swap and draft rules as `openScreen`.
-        const swapped = withSwapIn(
-          state,
-          requestedTabExists ? id : state.activeTabId,
-          screen,
-          placement,
-        )
-        if (swapped) return withDraftSeed(swapped, screen, placement)
-        const tabbed = withScreenInPaneTabs(
-          state.tabs,
-          requestedTabExists ? id : state.activeTabId,
-          screen,
-          placement,
-          () => newPaneTabId,
-        )
-        if (tabbed)
-          return {
-            ...state,
-            tabs: tabbed.tabs,
-            activeTabId: requestedTabExists
-              ? state.activeTabId
-              : tabbed.activeTabId,
-          }
-        const next = withWorkspaceScreenOpened(
-          state.tabs,
-          requestedTabExists ? id : state.activeTabId,
-          screen,
-          () => newScreenTabId,
-          undefined,
-          placement.relativeTo,
-          placement.direction,
-        )
-        return withDraftSeed(
-          {
-            ...state,
-            tabs: withPlacedSizes(
-              state.tabs,
-              stabilizeAddedPane(state.tabs, next.tabs, stablePaneId),
-              next.activeTabId,
-              placement.sizes,
-            ),
-            activeTabId: requestedTabExists
-              ? state.activeTabId
-              : next.activeTabId,
-          },
-          screen,
-          placement,
-        )
-      })
+      const place =
+        (placement: ScreenPlacement): WorkspaceTransform =>
+        (state) => {
+          const requestedTabExists = state.tabs.some((tab) => tab.id === id)
+          // A queued request lands in the tab it was made in, with the same swap and draft rules as `openScreen`.
+          const swapped = withSwapIn(
+            state,
+            requestedTabExists ? id : state.activeTabId,
+            screen,
+            placement,
+          )
+          if (swapped) return withDraftSeed(swapped, screen, placement)
+          const tabbed = withScreenInPaneTabs(
+            state.tabs,
+            requestedTabExists ? id : state.activeTabId,
+            screen,
+            placement,
+            () => newPaneTabId,
+          )
+          if (tabbed)
+            return {
+              ...state,
+              tabs: tabbed.tabs,
+              activeTabId: requestedTabExists
+                ? state.activeTabId
+                : tabbed.activeTabId,
+            }
+          const next = withWorkspaceScreenOpened(
+            state.tabs,
+            requestedTabExists ? id : state.activeTabId,
+            screen,
+            () => newScreenTabId,
+            undefined,
+            placement.relativeTo,
+            placement.direction,
+          )
+          return withDraftSeed(
+            {
+              ...state,
+              tabs: withPlacedSizes(
+                state.tabs,
+                stabilizeAddedPane(state.tabs, next.tabs, stablePaneId),
+                next.activeTabId,
+                placement.sizes,
+              ),
+              activeTabId: requestedTabExists
+                ? state.activeTabId
+                : next.activeTabId,
+            },
+            screen,
+            placement,
+          )
+        }
+      write(openFor(id, screen, asked, newPaneTabId, place))
     },
-    [persist],
+    [openFor, write],
   )
 
   const editTab = useCallback(
-    (id: string, edit: (tab: WorkspaceTab) => WorkspaceTab) => {
-      persist((state) => ({
-        ...state,
-        tabs: state.tabs.map((tab) => (tab.id === id ? edit(tab) : tab)),
-      }))
+    (id: string, edit: (tab: WorkspaceTab) => WorkspaceTab, share?: number) => {
+      persist(
+        (state) => ({
+          ...state,
+          tabs: state.tabs.map((tab) => (tab.id === id ? edit(tab) : tab)),
+        }),
+        share,
+      )
     },
     [persist],
   )
@@ -867,9 +1095,39 @@ export function useWorkspaceTabs({
     [editTab],
   )
 
+  const closeChatPane = useCallback(
+    (paneId: string) =>
+      write(() => (state) => ({
+        ...state,
+        chatPanels: withoutPanel(state.chatPanels ?? {}, paneId),
+      })),
+    [write],
+  )
+
+  const givePaneToChat = useCallback(
+    (id: string, paneId: string, chatId: string | null) => {
+      const { shown, share } = latestRef.current
+      const pinnedAt = chatId === null ? share : undefined
+      const tab = tabsRef.current.find((candidate) => candidate.id === id)
+      if (pinnedAt !== undefined && tab?.paneChats && shown[id]?.length === 1) {
+        // Made every chat's, a panel takes its part of the one width along, so
+        // that nothing moves on screen.
+        const left = panelShareOf(
+          withPaneChat(tab, paneId, null),
+          tabSizes(tab),
+        )
+        if (left > 0) writeAppearance({ panelShare: left })
+      }
+      editTab(id, (tab) => withPaneChat(tab, paneId, chatId), pinnedAt)
+    },
+    [editTab],
+  )
+
   return {
     layoutSource,
     tabs,
+    chatPaneIds,
+    panelsFollowChat,
     activeTabId,
     activeTab,
     activateTab,
@@ -892,5 +1150,7 @@ export function useWorkspaceTabs({
     activatePaneTab,
     closePaneTab,
     movePaneTab,
+    givePaneToChat,
+    closeChatPane,
   }
 }

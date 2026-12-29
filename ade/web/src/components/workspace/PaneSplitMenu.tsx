@@ -2,6 +2,7 @@ import { Columns2, PanelLeft, PanelRight, Square } from '@iii-workers/icons'
 import { type RefObject, useLayoutEffect, useRef, useState } from 'react'
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -125,6 +126,18 @@ export function PaneSplitMenu({ className }: { className?: string }) {
               <DropdownMenuShortcut>{splitLeft}</DropdownMenuShortcut>
             ) : null}
           </DropdownMenuItem>
+          {actions.chat ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuCheckboxItem
+                disabled={actions.busy}
+                checked={actions.chat.inEveryChat}
+                onCheckedChange={actions.chat.setInEveryChat}
+              >
+                Show in every chat
+              </DropdownMenuCheckboxItem>
+            </>
+          ) : null}
           {actions.closeOthers ? (
             <>
               <DropdownMenuSeparator />

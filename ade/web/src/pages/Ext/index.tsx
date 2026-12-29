@@ -13,7 +13,7 @@
 
 import { EmptyState } from '@/components/ui/EmptyState'
 import { PageHeader, PageShell } from '@/components/ui/PageChrome'
-import { usePanelContext } from '@/lib/panel-context'
+import { useFreshContext, usePanelContext } from '@/lib/panel-context'
 import { useExtPages } from '@/lib/ui-slots'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
 
@@ -48,8 +48,10 @@ interface ExtPageProps {
    * filesystem-shaped pages can follow the chat's folder.
    */
   workingDir?: string | null
-  /** Active chat id for session-scoped reactive pages. */
+  /** The chat the page belongs to, else the one used last. */
   conversationId?: string | null
+  /** The page is this chat's own: only what that chat sends reaches it. */
+  ownedByChat?: boolean
   /** Report unsaved work so closing the pane or workspace asks first. */
   setDirty?: (dirty: boolean | string) => void
   commands?: PageCommandsApi
@@ -64,10 +66,16 @@ export function ExtPage({
   onRequestClose,
   workingDir,
   conversationId,
+  ownedByChat = false,
   setDirty,
   commands,
 }: ExtPageProps) {
-  const panelContext = usePanelContext(pageId)
+  const owner = ownedByChat ? (conversationId ?? null) : null
+  const panelContext = useFreshContext(
+    paneId,
+    usePanelContext(pageId, owner ?? undefined),
+    owner,
+  )
   const pages = useExtPages()
   const page = [...pages].reverse().find((p) => p.id === pageId)
 

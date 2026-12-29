@@ -198,6 +198,11 @@ fn schema() -> Value {
                         "maximum": 64,
                         "default": 10,
                         "description": "Most tabs you can have open. Lowering it closes no tabs."
+                    },
+                    "follow_chat": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "A panel opened from a chat belongs to it and comes back with it. Off: every chat shows the same panels."
                     }
                 },
                 "additionalProperties": true
@@ -254,7 +259,8 @@ fn default_value(http_port: u16, data_dir: &str) -> Value {
             }
         },
         "tabs": {
-            "limit": 10
+            "limit": 10,
+            "follow_chat": true
         },
         "injectableUi": {
             "disabledWorkers": []
@@ -801,6 +807,14 @@ mod tests {
         // The out-of-the-box entry states the same number, so the form shows
         // it rather than an empty field.
         assert_eq!(default_value(3113, "data/ade")["tabs"]["limit"], 10);
+    }
+
+    #[test]
+    fn panels_follow_their_chat_unless_switched_off() {
+        let follow = &schema()["properties"]["tabs"]["properties"]["follow_chat"];
+        assert_eq!(follow["type"], "boolean");
+        assert_eq!(follow["default"], true);
+        assert_eq!(default_value(3113, "data/ade")["tabs"]["follow_chat"], true);
     }
 
     #[test]

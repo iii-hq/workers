@@ -29,7 +29,7 @@
 
 .chat-message-stack {
   width: 100%;
-  max-width: 760px;
+  max-width: var(--chat-column);
 }
 
 .chat-message {
