@@ -12,8 +12,8 @@
  * scope (a React-owned subscription would be disposed by Strict Mode).
  * Delivery over the bus is NOT ordered, so frames apply through an ordered
  * writer: only contiguous sequences reach xterm, gaps hold in a pending map,
- * and a stalled gap re-attaches to replay the missing range from the
- * worker's ring buffer. A per-tab lease in sessionStorage reattaches to the
+ * and a gap that stays (`output-gap.ts`) re-attaches to replay the missing
+ * range from the worker's ring buffer. A per-tab lease in sessionStorage reattaches to the
  * live agent across remounts and reloads; because a remount builds an empty
  * xterm, that reattach replays the WHOLE buffer — an agent TUI paints on
  * change, so a tail replay would leave an empty pane.
@@ -36,6 +36,7 @@ import { Terminal } from '@xterm/xterm'
 import { Minus, Plus } from '@iii-workers/icons'
 import { type ReactNode, type Ref, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { FolderPill } from './folder-pill'
+import { createOutputGap } from './output-gap'
 import {
   describePayload,
   type Lease,
@@ -47,7 +48,6 @@ import {
   writeLease,
 } from './session'
 
-const STALL_MS = 250
 const MAX_QUEUED_EVENTS = 4096
 const CALL_TIMEOUT_MS = 10_000
 // Describe prepares the session: on a folder's first start it installs the
@@ -209,10 +209,10 @@ interface OrderedWriterOptions {
 /**
  * Applies frames to the terminal strictly in sequence order. Out-of-order
  * frames wait in `pending`; duplicates (sequence already applied) drop. A
- * gap that persists past STALL_MS calls onStall — the caller re-attaches and
- * replays the missing range.
+ * frame that is lost, not only late, calls onStall — the caller re-attaches
+ * and replays the missing range.
  */
-function createOrderedWriter(opts: OrderedWriterOptions) {
+export function createOrderedWriter(opts: OrderedWriterOptions) {
   let last = 0
   const pending = new Map<number, PtyOutputEvent>()
   // An EOF frame carries no sequence, so it cannot be ordered against frames
@@ -220,7 +220,7 @@ function createOrderedWriter(opts: OrderedWriterOptions) {
   // `last + 1` ended the session before its last output arrived AND took the
   // sequence that output was about to use, which dropped the final chunk.
   let eof: PtyOutputEvent | null = null
-  let timer: number | null = null
+  const gap = createOutputGap(opts.onStall)
 
   const flush = () => {
     while (pending.has(last + 1)) {
@@ -236,17 +236,7 @@ function createOrderedWriter(opts: OrderedWriterOptions) {
       eof = null
       opts.onEof(event)
     }
-    if (pending.size > 0) {
-      if (timer === null) {
-        timer = window.setTimeout(() => {
-          timer = null
-          opts.onStall()
-        }, STALL_MS)
-      }
-    } else if (timer !== null) {
-      window.clearTimeout(timer)
-      timer = null
-    }
+    gap.arrived(pending.size > 0 ? last + 1 : null)
   }
 
   return {
@@ -266,10 +256,7 @@ function createOrderedWriter(opts: OrderedWriterOptions) {
       pending.clear()
       eof = null
       last = sequence
-      if (timer !== null) {
-        window.clearTimeout(timer)
-        timer = null
-      }
+      gap.clear()
     },
     feed(event: PtyOutputEvent) {
       if (event.eof && event.sequence == null) {
@@ -284,7 +271,7 @@ function createOrderedWriter(opts: OrderedWriterOptions) {
     },
     lastSeq: () => last,
     dispose() {
-      if (timer !== null) window.clearTimeout(timer)
+      gap.clear()
       pending.clear()
       eof = null
     },
