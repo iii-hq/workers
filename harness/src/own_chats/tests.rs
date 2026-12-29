@@ -52,6 +52,7 @@ const CHANGES_NONE: &[&str] = &[
     "harness::link-card",
     "harness::metrics",
     "harness::observe",
+    "harness::observers::dispose",
     "harness::observers::list",
     "harness::session-tree",
     "harness::side-chat::consult",
