@@ -557,6 +557,15 @@ const DENIED: &[&str] = &[
     // Another chat, or this one, with a policy of the caller's own.
     "harness::send",
     "harness::chat-settings::set",
+    // The person's own in the console: the harness refuses them to a chat.
+    "harness::filesystem::grant",
+    "harness::folders::upsert",
+    "harness::folders::delete",
+    "harness::projects::create",
+    "harness::projects::update",
+    "harness::projects::upsert",
+    "harness::projects::delete",
+    "harness::projects::assign",
     // The chats as they are written down.
     "session::store::*",
     "session::append*",
@@ -856,6 +865,10 @@ mod tests {
                 "configuration::set",
                 "harness::send",
                 "harness::chat-settings::set",
+                "harness::filesystem::grant",
+                "harness::folders::upsert",
+                "harness::projects::create",
+                "harness::projects::delete",
                 "session::append",
                 "session::append-many",
                 "session::store::get-entries",

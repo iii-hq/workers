@@ -5,7 +5,9 @@
 #   '*::list'          → allow any worker's ::list leaf
 #   '!function_id'     → deny (quote required — bare ! is YAML tag syntax)
 #   no match           → needs_approval
-# Harness loads via config `permissions_path` and hot-reloads on save.
+# No worker loads this file when it runs: the policy in force is the
+# `approval-gate` configuration entry. Tests of fp keep the calls it refuses as
+# steps in line with the denies here.
 
 version: 1
 
@@ -706,11 +708,9 @@ rules:
   # search-before-build ladder starts here. compose::add stays approval-gated.
   - directory::registry::workers::list
   - directory::registry::workers::info
-  # Read-only worktree registry surface; mutating worktree ops stay
-  # approval-gated (see the deny block above).
-  - worktree::list
-  - worktree::get
-  - worktree::status
+  # worktree: says whether a path is a usable repository. The rest stays
+  # approval-gated (see the deny block above), the reads list, get and status
+  # too: each runs git over all the files of the worktrees it is asked about.
   - worktree::validate
   # kanban: reads plus the ticket working loop (claim, report, move) that the
   # bundled agent profiles run — see kanban/skills/kanban-tickets.md.
